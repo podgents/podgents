@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, BookOpen } from "lucide-react";
 
 import { ArchitectureShowcase } from "@/components/site/ArchitectureShowcase";
-import { ContactSection, type ContactTopic } from "@/components/site/ContactSection";
+import { ContactSection, type ContactTopic, type ContactTopicRequest } from "@/components/site/ContactSection";
 import { CrewStudio } from "@/components/site/CrewStudio";
 import { FeatureShowcases } from "@/components/site/FeatureShowcases";
 import { HeroShowcase } from "@/components/site/HeroShowcase";
@@ -13,7 +13,7 @@ import { SitePlaygroundPalette, useMosaicConfetti } from "@/components/site/Site
 import { Button } from "@/components/ui/button";
 import type { Plane } from "@/hooks/useControlPlane";
 import { useI18n } from "@/lib/i18n";
-import { navigate } from "@/lib/router";
+import { navigate, replaceHash } from "@/lib/router";
 import { useSession } from "@/lib/session";
 
 /** Official PodGents product website served at the web application root. */
@@ -29,7 +29,7 @@ export function HomePage({ plane }: { plane: Plane }) {
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [playgroundOpen, setPlaygroundOpen] = useState(false);
-  const [contactTopic, setContactTopic] = useState<ContactTopic | undefined>(undefined);
+  const [contactTopicRequest, setContactTopicRequest] = useState<ContactTopicRequest | null>(null);
 
   const { burst, ConfettiCanvas } = useMosaicConfetti();
 
@@ -79,6 +79,23 @@ export function HomePage({ plane }: { plane: Plane }) {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, []);
 
+  // Scroll to a deferred section target when navigating to Home from another route (e.g. /docs)
+  useEffect(() => {
+    const consumeSectionTarget = () => {
+      const hashQuery = window.location.hash.split("?")[1] ?? "";
+      const params = new URLSearchParams(hashQuery || window.location.search);
+      const section = params.get("section");
+      if (!section) return;
+      window.requestAnimationFrame(() => {
+        document.getElementById(section)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        replaceHash("");
+      });
+    };
+    consumeSectionTarget();
+    window.addEventListener("hashchange", consumeSectionTarget);
+    return () => window.removeEventListener("hashchange", consumeSectionTarget);
+  }, []);
+
   const handleCelebrate = useCallback(
     (x?: number, y?: number) => {
       burst(x, y, 36);
@@ -88,7 +105,9 @@ export function HomePage({ plane }: { plane: Plane }) {
 
   const jumpToContact = useCallback(
     (topic?: ContactTopic) => {
-      if (topic) setContactTopic(topic);
+      if (topic) {
+        setContactTopicRequest((prev) => ({ topic, seq: (prev?.seq ?? 0) + 1 }));
+      }
       jumpSection("contact");
     },
     [jumpSection],
@@ -214,7 +233,7 @@ export function HomePage({ plane }: { plane: Plane }) {
         <LicenseSection onRequestLicense={() => jumpToContact("commercial")} />
 
         {/* Direct Cooperation Form & Copyable Email */}
-        <ContactSection selectedTopic={contactTopic} />
+        <ContactSection topicRequest={contactTopicRequest} />
       </main>
 
       <SitePlaygroundPalette

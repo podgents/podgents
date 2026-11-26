@@ -189,7 +189,7 @@ export function CrewStudio({
                     "group relative flex flex-col items-center rounded-2xl border px-3 pb-4 pt-5 text-center transition-[border-color,background-color,transform,box-shadow] duration-200 hover:-translate-y-1 focus-visible:outline-none focus-visible:shadow-ring",
                     isRelayingHere || isSelected
                       ? "border-brand-400 bg-surface shadow-sm"
-                      : "border-line bg-surface/65 hover:border-line-2 hover:bg-surface",
+                      : "border-line bg-surface hover:border-line-2",
                   )}
                 >
                   {/* Step badge */}

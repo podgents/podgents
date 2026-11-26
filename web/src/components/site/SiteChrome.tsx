@@ -139,18 +139,20 @@ export function SiteHeader({
       onJumpSection(id);
       return;
     }
-    navigate("");
-    window.setTimeout(() => {
-      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 80);
+    navigate("", { section: id });
   }
 
   return (
     <header
       className={cn(
         "sticky top-0 z-30 border-b backdrop-blur-md transition-[border-color,background-color] duration-200",
-        showBorder ? "border-line bg-bg/92" : "border-transparent bg-bg/75",
+        showBorder ? "border-line" : "border-transparent",
       )}
+      style={{
+        backgroundColor: showBorder
+          ? "color-mix(in srgb, var(--bg) 92%, transparent)"
+          : "color-mix(in srgb, var(--bg) 78%, transparent)",
+      }}
     >
       <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-3 px-4 desk:px-6">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -365,7 +367,7 @@ function NavLink({
       onClick={onClick}
       className={cn(
         "rounded-pill px-3.5 py-1.5 text-body font-medium transition-colors",
-        active ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3/70 hover:text-ink",
+        active ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3 hover:text-ink",
       )}
     >
       {children}
@@ -409,14 +411,11 @@ export function SiteFooter({
       el.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
-    navigate("");
-    window.setTimeout(() => {
-      document.getElementById("contact")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 100);
+    navigate("", { section: "contact" });
   }
 
   return (
-    <footer className="border-t border-line bg-surface-2/80">
+    <footer className="border-t border-line bg-surface-2">
       <div className="mx-auto max-w-[1200px] px-4 py-14 desk:px-6 desk:py-16">
         <div className="grid gap-10 desk:grid-cols-[1.45fr_1fr_1fr_1fr]">
           <div className="flex flex-col gap-3">

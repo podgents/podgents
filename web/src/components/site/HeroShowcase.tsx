@@ -325,20 +325,33 @@ export function HeroShowcase({
   const [draft, setDraft] = useState("");
   const [step, setStep] = useState<number>(reduced ? MAX_STEP : 2);
   const [paused, setPaused] = useState(false);
+  const [inView, setInView] = useState(true);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
   const scenario = scenarios[scenarioKey];
   const displayPrompt = customPrompt ?? scenario.humanPrompt;
 
-  // Progress the Free Discussion timeline smoothly while on the Topics view
+  // Pause auto-progression when the hero showcase scrolls out of view
   useEffect(() => {
-    if (reduced || paused || view !== "topics") return;
+    const el = stageRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setInView(Boolean(entry?.isIntersecting)),
+      { threshold: 0.05 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Progress the Free Discussion timeline smoothly while visible on the Topics view
+  useEffect(() => {
+    if (reduced || paused || !inView || view !== "topics") return;
     const delay = step === MAX_STEP ? 4800 : step === 0 ? 1100 : 1900;
     const timer = window.setTimeout(() => {
       setStep((prev) => (prev >= MAX_STEP ? 1 : prev + 1));
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [paused, reduced, step, scenarioKey, customPrompt, view]);
+  }, [paused, reduced, inView, step, scenarioKey, customPrompt, view]);
 
   function selectScenario(next: ScenarioKey) {
     setView("topics");
@@ -401,7 +414,7 @@ export function HeroShowcase({
       ref={stageRef}
       id="hero-stage"
       data-testid="hero-showcase"
-      className="mx-auto w-full max-w-[1200px]"
+      className="mx-auto w-full max-w-[1200px] scroll-mt-20"
     >
       <div className="overflow-hidden rounded-[22px] border border-line-2 bg-surface shadow-[0_28px_80px_-28px_rgba(12,28,23,0.22)]">
         {/* Authentic PodGents Workspace Shell: Left 56px Global Sidebar + Right AppFrame */}
@@ -434,8 +447,8 @@ export function HeroShowcase({
                       active
                         ? "bg-surface-3 text-terra shadow-xs"
                         : clickable
-                          ? "text-ink-3 hover:bg-surface-3/80 hover:text-ink"
-                          : "cursor-default text-ink-4/70",
+                          ? "text-ink-3 hover:bg-surface-3 hover:text-ink"
+                          : "cursor-default text-ink-4 opacity-70",
                     )}
                   >
                     {item.icon}
@@ -506,13 +519,13 @@ export function HeroShowcase({
               </div>
             </div>
 
-            {/* Active Workspace Surface — strictly fixed height across all 4 views */}
-            <div className="h-[448px] bg-surface">
+            {/* Active Workspace Surface — fixed desktop height, adaptive on mobile so nothing clips */}
+            <div className="min-h-[448px] bg-surface desk:h-[448px]">
               {/* VIEW 1: Authentic 3-Column Topics Page with Animated Free Discussion */}
               {view === "topics" ? (
                 <div className="grid h-full desk:grid-cols-[216px_minmax(0,1fr)_196px]">
                   {/* Column 1: Authentic Left TopicRail */}
-                  <div className="hidden flex-col border-r border-line-soft bg-surface-2/75 p-3 desk:flex">
+                  <div className="hidden flex-col border-r border-line-soft bg-surface-2 p-3 desk:flex">
                     <div className="mb-2.5 flex items-center justify-between px-1.5">
                       <span className="text-small font-semibold text-ink">{zh ? "活跃话题" : "Active Topics"}</span>
                       <span className="rounded-pill bg-surface-3 px-2 py-0.5 font-mono text-[10px] text-ink-3">3</span>
@@ -532,7 +545,7 @@ export function HeroShowcase({
                               "flex flex-col gap-1.5 rounded-xl border p-2.5 text-left transition-colors duration-150",
                               active
                                 ? "border-line-2 bg-surface shadow-xs"
-                                : "border-transparent hover:bg-surface/70",
+                                : "border-transparent hover:bg-surface",
                             )}
                           >
                             <div className="flex items-start gap-2">
@@ -576,9 +589,9 @@ export function HeroShowcase({
                   </div>
 
                   {/* Column 2: Clean, Breathable Animated Free Discussion Stream */}
-                  <div className="flex min-w-0 flex-col justify-between bg-surface">
+                  <div className="flex min-h-0 min-w-0 flex-col justify-between bg-surface">
                     {/* Compact Free Discussion Live Presence Bar */}
-                    <div className="flex items-center justify-between gap-2 border-b border-line-soft bg-surface-2/40 px-4 py-2">
+                    <div className="flex items-center justify-between gap-2 border-b border-line-soft bg-surface-2 px-4 py-2">
                       <div className="flex min-w-0 items-center gap-2 overflow-x-auto strip-scroll">
                         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-pill bg-sage-100 px-2 py-0.5 text-micro font-semibold text-brand-soft">
                           <span className="size-1.5 rounded-full bg-jade" />
@@ -596,11 +609,11 @@ export function HeroShowcase({
                               className={cn(
                                 "inline-flex shrink-0 items-center gap-1 rounded-pill border px-2 py-0.5 text-[11px] transition-colors",
                                 isSpeaking
-                                  ? "border-terra/50 bg-terra-50 text-terra-soft"
+                                  ? "border-terra-200 bg-terra-50 text-terra-soft"
                                   : isWorking
-                                    ? "border-brand-400/50 bg-surface text-brand-soft"
+                                    ? "border-brand-400 bg-surface text-brand-soft"
                                     : isDone
-                                      ? "border-ok-line/70 bg-surface text-ok"
+                                      ? "border-ok-line bg-surface text-ok"
                                       : "border-line-soft bg-surface text-ink-3",
                               )}
                             >
@@ -667,7 +680,7 @@ export function HeroShowcase({
                                 />
                               </div>
 
-                              <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-line bg-surface-2/75 px-3 py-2">
+                              <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-line bg-surface-2 px-3 py-2">
                                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                                   <div className="flex items-center gap-1.5">
                                     <span className="text-small font-semibold text-ink">{member.name}</span>
@@ -686,7 +699,7 @@ export function HeroShowcase({
                     </div>
 
                     {/* Authentic Bottom Composer Bar */}
-                    <div className="border-t border-line-soft bg-surface-2/60 px-4 py-2.5 sm:px-5">
+                    <div className="border-t border-line-soft bg-surface-2 px-4 py-2.5 sm:px-5">
                       <form
                         onSubmit={handleSendCustom}
                         className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-1.5 focus-within:border-brand-400"
@@ -710,7 +723,7 @@ export function HeroShowcase({
                   </div>
 
                   {/* Column 3: Authentic Clean Right TopicDetail Rail */}
-                  <aside className="hidden flex-col gap-4 border-l border-line-soft bg-surface-2/50 p-3.5 desk:flex">
+                  <aside className="hidden flex-col gap-4 border-l border-line-soft bg-surface-2 p-3.5 desk:flex">
                     <div className="flex items-center gap-1.5">
                       <span className="inline-flex w-[84px] items-center justify-center gap-1.5 rounded-pill border border-line bg-surface py-1 text-micro font-medium text-ink">
                         <TopicStatusIcon status={step === MAX_STEP ? "done" : "in_progress"} />
@@ -886,7 +899,7 @@ export function HeroShowcase({
                         { cluster: "cn-hangzhou", pods: ["payment-api-v16-x92k", "payment-api-v16-m41q"] },
                         { cluster: "sg-prod", pods: ["payment-api-v16-p81z", "payment-api-v16-k27l"] },
                       ].map((cl) => (
-                        <div key={cl.cluster} className="rounded-xl border border-line bg-surface-2/60 p-4">
+                        <div key={cl.cluster} className="rounded-xl border border-line bg-surface-2 p-4">
                           <div className="mb-3 flex items-center justify-between font-mono text-small">
                             <span className="font-semibold text-ink">{cl.cluster}</span>
                             <span className="inline-flex items-center gap-1 text-ok">
@@ -937,7 +950,7 @@ export function HeroShowcase({
                       height={224}
                       className="border-line bg-surface"
                     />
-                    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-surface-2/60 p-4">
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-surface-2 p-4">
                       <div className="flex items-center justify-between">
                         <span className="text-body font-semibold text-ink">{zh ? "最近值守记录" : "Recent Auto-Ops Runs"}</span>
                         <Badge variant="ok" size="sm">
