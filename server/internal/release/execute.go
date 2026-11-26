@@ -1,0 +1,739 @@
+package release
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/infra"
+)
+
+// This file is the release execution engine: it rolls each target out on the real cluster,
+// reads back evidence, and summarizes the overall result.
+//
+// Key constraints:
+//   - Targets run serially; one target failing does not stop the others, but the release never counts as a success.
+//   - When retrying only failed targets, already succeeded targets are not re-run.
+//   - Exit targets only take down this app environment's workload and ingress backends on that cluster; a failed exit fails the whole release.
+//   - Effective scope (deployment_targets / ApplyScope) is written only after a target truly succeeds.
+
+// targetRun is the context of one release execution.
+type targetRun struct {
+	ReleaseID     string
+	AppID         string
+	EnvironmentID string
+	Actor         Actor
+	Meta          RequestMeta
+}
+
+// execute runs all targets of a release and finalizes the release state.
+func (s *Service) execute(ctx context.Context, workspaceID string, run targetRun, snapshot Snapshot,
+	changeID string) {
+	s.executeWithFilter(ctx, workspaceID, run, snapshot, changeID, nil)
+}
+
+// executeWithFilter runs targets; when only is non-empty it runs only those clusters (retrying
+// failed targets), leaving other target states untouched and not redeployed.
+func (s *Service) executeWithFilter(ctx context.Context, workspaceID string, run targetRun, snapshot Snapshot,
+	changeID string, only []string) {
+	// Execution does not follow request cancellation once started.
+	//
+	// The request context is canceled when the client times out or disconnects; using it to write
+	// state would fail every finalizing write, leaving the release in deploying and targets in
+	// verifying/running. An uncancellable execution context (keeping the request values) is used
+	// instead: a client disconnect no longer leaves a persisted release in a zombie state, and
+	// terminal states are written with the real cause.
+	//
+	// This is not an unbounded wait: every cluster call has its own timeout (client.Timeout()),
+	// rollout readiness is capped by RolloutTimeout, and targets run serially; failures still write
+	// failed/unknown and are never recorded as success.
+	ctx = context.WithoutCancel(ctx)
+	now := s.now()
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE releases SET state = 'deploying', updated_at = $2
+		WHERE workspace_id = $1 AND id = $3 AND state = 'created'`,
+		workspaceID, now, run.ReleaseID); err != nil {
+		s.opts.Logger.Error("release_state_failed", "error", err, "release_id", run.ReleaseID)
+		s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "unavailable"})
+		return
+	}
+	s.emitStage(ctx, workspaceID, run, "preparing")
+
+	environment, err := s.infra.GetEnvironment(ctx, workspaceID, snapshot.EnvironmentID)
+	if err != nil {
+		s.finishRelease(ctx, workspaceID, run, snapshot, changeID,
+			[]Reason{{Code: "environment_unavailable", Detail: "读取环境失败，无法确定目标命名空间"}})
+		return
+	}
+	namespaces := map[string]string{}
+	clusterNames := map[string]string{}
+	for _, item := range environment.Clusters {
+		namespaces[item.ClusterID] = item.Namespace
+		clusterNames[item.ClusterID] = item.ClusterName
+	}
+
+	targets, err := s.loadTargets(ctx, workspaceID, run.ReleaseID)
+	if err != nil {
+		s.opts.Logger.Error("release_targets_load_failed", "error", err, "release_id", run.ReleaseID)
+		s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "unavailable"})
+		return
+	}
+	replicas := replicasByCluster(snapshot.Targets)
+	reasons := make([]Reason, 0)
+
+	s.emitStage(ctx, workspaceID, run, "deploying")
+	selected := map[string]bool{}
+	for _, clusterID := range only {
+		selected[clusterID] = true
+	}
+	for index := range targets {
+		target := &targets[index]
+		if len(selected) > 0 && !selected[target.ClusterID] {
+			continue
+		}
+		if target.ClusterName == "" {
+			target.ClusterName = clusterNames[target.ClusterID]
+		}
+		if target.Namespace == "" {
+			target.Namespace = namespaces[target.ClusterID]
+		}
+		if target.ConfigVersion == 0 {
+			target.ConfigVersion = snapshot.ConfigVersion
+		}
+		var result Target
+		if targetIsExitRow(*target) {
+			result = s.exitTarget(ctx, workspaceID, run, *target, snapshot, namespaces)
+		} else {
+			result = s.deployTarget(ctx, workspaceID, run, *target, snapshot, replicas[target.ClusterID], namespaces)
+		}
+		targets[index] = result
+		if result.State != "succeeded" && result.State != "exited" {
+			reasons = append(reasons, Reason{
+				Code: failureCode(result.Error, "target_failed"), Target: result.ClusterID,
+				Detail: result.Detail,
+			})
+		}
+	}
+	s.emitStage(ctx, workspaceID, run, "finished")
+	s.finishRelease(ctx, workspaceID, run, snapshot, changeID, reasons)
+}
+
+// targetIsExitRow reports whether the target row is an exit target: only exit targets carry workload.action=exit.
+// It checks the row itself rather than this execution's snapshot, so retries of failed targets are classified correctly.
+func targetIsExitRow(target Target) bool {
+	action, _ := target.Workload["action"].(string)
+	return action == "exit"
+}
+
+func failureCode(failure *Failure, fallback string) string {
+	if failure == nil || failure.Code == "" {
+		return fallback
+	}
+	return failure.Code
+}
+
+// deployTarget performs one rolling update on a single cluster and reads back evidence.
+func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targetRun, target Target,
+	snapshot Snapshot, desired int, namespaces map[string]string) Target {
+	now := s.now()
+	target.State = "deploying"
+	target.Health = "unknown"
+	target.Ingress = "unknown"
+	target.StartedAt = &now
+	target.ConfigVersion = snapshot.ConfigVersion
+	target.Replicas = desired
+	s.saveTarget(ctx, workspaceID, target)
+	s.emitTarget(ctx, workspaceID, run, target)
+
+	fail := func(stage, code, detail string) Target {
+		return s.failTarget(ctx, workspaceID, run, target, stage, code, detail)
+	}
+
+	if target.Namespace == "" {
+		target.Namespace = namespaces[target.ClusterID]
+	}
+	if target.Namespace == "" {
+		return fail("preparing", "namespace_missing", "环境映射中没有该集群的命名空间，无法部署")
+	}
+	client, err := s.infra.ClusterClientFor(ctx, workspaceID, target.ClusterID)
+	if err != nil {
+		return fail("preparing", apiReason(err, "cluster_credential_missing"),
+			"无法连接目标集群："+err.Error())
+	}
+
+	// Secret values are resolved in memory only and written to the cluster Secret; unavailable refs fail explicitly with no fallback to current values.
+	secretValues, err := s.apps.SecretValues(ctx, workspaceID, snapshot.SecretBindings)
+	if err != nil {
+		return fail("preparing", apiReason(err, "secret_ref_unavailable"),
+			"历史敏感引用不可用，不能部署该快照")
+	}
+	keys := make([]string, 0, len(snapshot.SecretBindings))
+	for _, ref := range snapshot.SecretBindings {
+		keys = append(keys, ref.Key)
+	}
+	workload := workloadTarget{
+		WorkspaceID: workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
+		ClusterID: target.ClusterID, Namespace: target.Namespace, ReleaseID: run.ReleaseID,
+		ConfigVersion: snapshot.ConfigVersion, Spec: snapshot.Config, Image: snapshot.ImageRef,
+		Replicas: desired, SecretKeys: keys, SecretData: secretValues,
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+	secretMeta, err := applySecret(callCtx, client, workload)
+	cancel()
+	if err != nil {
+		return fail("deploying", "secret_apply_failed", "写入应用 Secret 失败："+err.Error())
+	}
+	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+	serviceMeta, err := applyService(callCtx, client, workload)
+	cancel()
+	if err != nil {
+		return fail("deploying", "service_apply_failed", "写入应用 Service 失败："+err.Error())
+	}
+	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+	deploymentMeta, _, err := applyDeployment(callCtx, client, workload)
+	cancel()
+	if err != nil {
+		return fail("deploying", "deployment_apply_failed", "写入应用 Deployment 失败："+err.Error())
+	}
+	target.Workload = map[string]any{
+		"namespace": target.Namespace, "deployment": deploymentMeta["deployment"],
+		"service": serviceMeta["service"], "secret": secretMeta["secret"],
+		"image": snapshot.ImageRef, "image_digest": snapshot.ImageDigest,
+		"config_version": snapshot.ConfigVersion, "replicas": desired,
+	}
+	target.State = "verifying"
+	s.saveTarget(ctx, workspaceID, target)
+
+	rollout := s.waitRollout(ctx, client, workload)
+	target.Health = rollout.Health
+	target.Evidence = rollout.Evidence
+	if !rollout.Stopped && rollout.Health != "ready" {
+		if rollout.Health == "unknown" {
+			return s.failTarget(ctx, workspaceID, run, target, "verifying_health", "unknown", rollout.Detail)
+		}
+		return fail("verifying_health", failureCode(rollout.Failure, "instances_not_ready"), rollout.Detail)
+	}
+
+	s.emitStage(ctx, workspaceID, run, "verifying_ingress")
+	ingressState, ingressDetail, ingressEvidence := s.applyIngressForTarget(ctx, workspaceID, run, snapshot, target)
+	target.Ingress = ingressState
+	target.Detail = firstNonEmpty(ingressDetail, rollout.Detail)
+	target.Evidence = mergeEvidence(rollout.Evidence, ingressEvidence)
+	if ingressState == "not_ready" && !rollout.Stopped {
+		return fail("verifying_ingress", "ingress_not_ready", ingressDetail)
+	}
+
+	finished := s.now()
+	target.State = "succeeded"
+	target.FinishedAt = &finished
+	if err := s.markEffective(ctx, workspaceID, run, target, snapshot, desired); err != nil {
+		return fail("verifying_health", "unavailable", "部署已执行但平台生效记录写入失败，运行态未确认")
+	}
+	s.saveTarget(ctx, workspaceID, target)
+	s.emitTarget(ctx, workspaceID, run, target)
+	return target
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func mergeEvidence(base map[string]any, extra map[string]any) map[string]any {
+	out := map[string]any{}
+	for key, value := range base {
+		out[key] = value
+	}
+	for key, value := range extra {
+		out[key] = value
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// waitRollout polls rollout state until ready, stopped, or timed out. An unreadable state is unknown, not healthy.
+func (s *Service) waitRollout(ctx context.Context, client *infra.ClusterClient, workload workloadTarget) rolloutState {
+	deadline := time.Now().Add(s.opts.RolloutTimeout)
+	var last rolloutState
+	for {
+		callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+		last = observeRollout(callCtx, client, workload, "verifying_health", s.now())
+		if last.Health == "ready" || last.Stopped || last.Health == "unknown" {
+			cancel()
+			return last
+		}
+		// Failure causes come from in-cluster pod state: image pull, container config, and insufficient resources are all identifiable.
+		podsCtx, cancelPods := context.WithTimeout(ctx, client.Timeout())
+		pods, podErr := listPods(podsCtx, client, workload.Namespace, workload.AppID)
+		cancelPods()
+		if podErr == nil && len(pods) > 0 {
+			last.Evidence = mergeEvidence(last.Evidence, map[string]any{"pods": pods})
+			if failure := podFailure(pods); failure != nil {
+				cancel()
+				last.Failure = failure
+				return last
+			}
+		}
+		cancel()
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return last
+		}
+		select {
+		case <-ctx.Done():
+			return last
+		case <-time.After(s.opts.RolloutPollInterval):
+		}
+	}
+}
+
+// podFailure maps pod waiting reasons to stable reason codes instead of surfacing raw cluster text.
+func podFailure(pods []podSummary) *Failure {
+	codes := map[string]string{
+		"ErrImagePull":               "image_pull_failed",
+		"ImagePullBackOff":           "image_pull_failed",
+		"InvalidImageName":           "image_pull_failed",
+		"CrashLoopBackOff":           "container_crash_loop",
+		"CreateContainerConfigError": "container_config_error",
+		"Unschedulable":              "insufficient_resources",
+	}
+	for _, pod := range pods {
+		if code, ok := codes[pod.Reason]; ok {
+			return &Failure{
+				Stage: "verifying_health", Code: code,
+				Message: "实例 " + pod.Name + " 原因：" + pod.Reason,
+			}
+		}
+	}
+	return nil
+}
+
+// applyIngressForTarget updates the ingress backend, applies it to the target cluster, and reads back that cluster's gateway state.
+func (s *Service) applyIngressForTarget(ctx context.Context, workspaceID string, run targetRun,
+	snapshot Snapshot, target Target) (string, string, map[string]any) {
+	names := namesForApp(snapshot.AppID)
+	routes, err := s.infra.ListIngresses(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID)
+	if err != nil {
+		return "not_ready", "读取应用入口失败：" + err.Error(), nil
+	}
+	if len(routes) == 0 {
+		return "not_configured", "应用环境未配置入口，不因此判失败", nil
+	}
+	if _, err := s.infra.SetIngressBackend(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID,
+		names.Service, snapshot.Config.ServicePort); err != nil {
+		return "not_ready", "写入入口后端失败：" + apiReason(err, "unavailable"), nil
+	}
+	states := make([]map[string]any, 0, len(routes))
+	detail := ""
+	allReady := true
+	for _, route := range routes {
+		applyCtx, cancel := context.WithTimeout(ctx, s.opts.RolloutTimeout)
+		_, operation, err := s.infra.ApplyIngress(applyCtx, workspaceID, route.ID, run.Actor.UserID, run.Meta)
+		cancel()
+		if err != nil {
+			allReady = false
+			states = append(states, map[string]any{
+				"ingress_id": route.ID, "state": "failed", "detail": apiReason(err, "gateway_apply_failed"),
+			})
+			detail = "入口下发失败：" + apiReason(err, "gateway_apply_failed")
+			continue
+		}
+		clusterState, clusterDetail := gatewayStateFor(operation, target.ClusterID)
+		states = append(states, map[string]any{
+			"ingress_id": route.ID, "state": clusterState, "detail": clusterDetail,
+			"operation_id": operation.ID, "ingress_state": operation.State,
+		})
+		if clusterState != "ready" {
+			allReady = false
+			if detail == "" {
+				detail = "入口未就绪：" + clusterDetail
+			}
+		}
+	}
+	evidence := map[string]any{"ingress_targets": states, "service": names.Service}
+	if allReady {
+		return "ready", "入口已同步到该集群并指向应用 Service", evidence
+	}
+	return "not_ready", detail, evidence
+}
+
+// gatewayStateFor extracts the target cluster's observation from an ingress apply operation.
+func gatewayStateFor(operation infra.Operation, clusterID string) (string, string) {
+	state, detail := "", ""
+	for _, step := range operation.Steps {
+		if step.Params["cluster_id"] != clusterID {
+			continue
+		}
+		if step.Name == "apply_gateway" && step.State == "failed" && step.Error != nil {
+			return "failed", step.Error.Message
+		}
+		if step.Name == "observe_gateway" {
+			if value, ok := step.Result["state"].(string); ok {
+				state = value
+			}
+			if value, ok := step.Result["detail"].(string); ok {
+				detail = value
+			}
+		}
+	}
+	switch state {
+	case "synced":
+		return "ready", firstNonEmpty(detail, "网关已同步，后端有就绪端点")
+	case "":
+		return "not_ready", firstNonEmpty(detail, "入口下发尚未产生观测结果")
+	default:
+		return "not_ready", firstNonEmpty(detail, "网关层状态："+state)
+	}
+}
+
+// exitTarget takes down this app environment's workload and ingress backend on the exit target, then reads back to confirm.
+func (s *Service) exitTarget(ctx context.Context, workspaceID string, run targetRun, target Target,
+	snapshot Snapshot, namespaces map[string]string) Target {
+	now := s.now()
+	target.State = "deploying"
+	target.Health = "unknown"
+	target.Ingress = "unknown"
+	target.StartedAt = &now
+	target.Replicas = 0
+	target.ConfigVersion = snapshot.ConfigVersion
+	s.saveTarget(ctx, workspaceID, target)
+
+	if target.Namespace == "" {
+		target.Namespace = namespaces[target.ClusterID]
+	}
+	if target.Namespace == "" {
+		return s.failTarget(ctx, workspaceID, run, target, "exiting", "namespace_missing",
+			"环境映射中没有该集群的命名空间，无法确认退出结果")
+	}
+	client, err := s.infra.ClusterClientFor(ctx, workspaceID, target.ClusterID)
+	if err != nil {
+		return s.failTarget(ctx, workspaceID, run, target, "exiting",
+			apiReason(err, "cluster_credential_missing"), "无法连接退出目标集群")
+	}
+	routes, err := s.infra.ListIngresses(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID)
+	if err != nil {
+		return s.failTarget(ctx, workspaceID, run, target, "exiting", "unavailable",
+			"读取应用入口失败，无法确认入口后端是否已下线")
+	}
+	ingressIDs := make([]string, 0, len(routes))
+	for _, route := range routes {
+		ingressIDs = append(ingressIDs, route.ID)
+	}
+	workload := workloadTarget{
+		WorkspaceID: workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
+		ClusterID: target.ClusterID, Namespace: target.Namespace, ReleaseID: run.ReleaseID,
+	}
+	callCtx, cancel := context.WithTimeout(ctx, client.Timeout()*2)
+	result := exitWorkload(callCtx, client, workload, ingressIDs)
+	cancel()
+	target.Workload = map[string]any{"action": "exit"}
+	target.Evidence = map[string]any{"exit": result, "observed_at": s.now().Format(time.RFC3339)}
+	if verified, _ := result["verified"].(bool); !verified {
+		detail := "退出目标收口失败"
+		if failures, ok := result["failures"].([]string); ok && len(failures) > 0 {
+			detail += "：" + failures[0]
+		}
+		return s.failTarget(ctx, workspaceID, run, target, "exiting", "workload_exit_failed", detail)
+	}
+	finished := s.now()
+	target.State = "exited"
+	target.Detail = "已下线该集群上的本应用环境负载与入口后端，未删除无关负载"
+	target.FinishedAt = &finished
+	if err := s.markExited(ctx, workspaceID, run, snapshot, target); err != nil {
+		return s.failTarget(ctx, workspaceID, run, target, "exiting", "unavailable",
+			"退出已执行但平台记录更新失败，需要核对")
+	}
+	s.saveTarget(ctx, workspaceID, target)
+	s.emitTarget(ctx, workspaceID, run, target)
+	return target
+}
+
+// markExited registers the deployment target as exited so dependency checks can proceed with detach or destroy.
+func (s *Service) markExited(ctx context.Context, workspaceID string, run targetRun, snapshot Snapshot,
+	target Target) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE deployment_targets
+		SET state = 'exited', exited_at = $4, updated_at = $4, last_release_id = $5::uuid
+		WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3 AND cluster_id = $6`,
+		workspaceID, snapshot.AppID, snapshot.EnvironmentID, s.now(), run.ReleaseID,
+		target.ClusterID); err != nil {
+		return errUnavailable("")
+	}
+	return nil
+}
+
+func (s *Service) failTarget(ctx context.Context, workspaceID string, run targetRun, target Target,
+	stage, code, detail string) Target {
+	finished := s.now()
+	target.State = "failed"
+	target.Detail = detail
+	target.FinishedAt = &finished
+	target.Error = &Failure{Stage: stage, Code: code, Message: detail, At: finished}
+	s.saveTarget(ctx, workspaceID, target)
+	s.emitTarget(ctx, workspaceID, run, target)
+	return target
+}
+
+// markEffective writes the effective version and confirmed replica baseline after a target truly succeeds.
+func (s *Service) markEffective(ctx context.Context, workspaceID string, run targetRun, target Target,
+	snapshot Snapshot, replicas int) error {
+	workload := target.Workload
+	if workload == nil {
+		workload = map[string]any{}
+	}
+	workload["observed_at"] = s.now().Format(time.RFC3339)
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO deployment_targets (workspace_id, app_id, environment_id, cluster_id, state,
+		                                workload, last_release_id, app_version_id, config_version, updated_at)
+		VALUES ($1,$2,$3,$4,'succeeded',$5,$6::uuid,$7,$8,$9)
+		ON CONFLICT (workspace_id, app_id, environment_id, cluster_id) DO UPDATE
+		SET state = 'succeeded', workload = EXCLUDED.workload, last_release_id = EXCLUDED.last_release_id,
+		    app_version_id = EXCLUDED.app_version_id, config_version = EXCLUDED.config_version,
+		    updated_at = EXCLUDED.updated_at, exited_at = NULL`,
+		workspaceID, snapshot.AppID, snapshot.EnvironmentID, target.ClusterID, marshaled(workload),
+		run.ReleaseID, snapshot.AppVersionID, snapshot.ConfigVersion, s.now()); err != nil {
+		return errUnavailable("")
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO app_env_replica_baselines (workspace_id, app_id, environment_id, cluster_id,
+		                                       replicas, updated_by, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (workspace_id, app_id, environment_id, cluster_id) DO UPDATE
+		SET replicas = EXCLUDED.replicas, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
+		workspaceID, snapshot.AppID, snapshot.EnvironmentID, target.ClusterID, replicas,
+		run.Actor.UserID, s.now()); err != nil {
+		return errUnavailable("")
+	}
+	return nil
+}
+
+// finishRelease aggregates per-target results and finalizes the release: partial success is not success.
+func (s *Service) finishRelease(ctx context.Context, workspaceID string, run targetRun, snapshot Snapshot,
+	changeID string, reasons []Reason) {
+	targets, err := s.loadTargets(ctx, workspaceID, run.ReleaseID)
+	if err != nil {
+		s.opts.Logger.Error("release_summary_failed", "error", err, "release_id", run.ReleaseID)
+		s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "unavailable"})
+		return
+	}
+	succeeded, failed, exited := 0, 0, 0
+	for _, target := range targets {
+		switch target.State {
+		case "succeeded":
+			succeeded++
+		case "exited":
+			exited++
+		default:
+			failed++
+		}
+	}
+	state := "failed"
+	switch {
+	case failed == 0 && len(targets) > 0:
+		state = "succeeded"
+	case succeeded+exited > 0:
+		state = "partial"
+	}
+	if len(reasons) == 0 && state == "failed" {
+		reasons = append(reasons, Reason{Code: "target_failed", Detail: "所有目标均未成功"})
+	}
+	now := s.now()
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE releases SET state = $2, reasons = $3, finished_at = $4, updated_at = $4
+		WHERE workspace_id = $1 AND id = $5`,
+		workspaceID, state, marshaled(reasons), now, run.ReleaseID); err != nil {
+		s.opts.Logger.Error("release_finish_failed", "error", err, "release_id", run.ReleaseID)
+	}
+	exitedIDs := make([]string, 0, exited)
+	deployClusters := make([]string, 0, succeeded)
+	for _, target := range targets {
+		if target.State == "exited" {
+			exitedIDs = append(exitedIDs, target.ID)
+			continue
+		}
+		if !targetIsExitRow(target) {
+			deployClusters = append(deployClusters, target.ClusterID)
+		}
+	}
+	s.emit(ctx, v1.EventEnvelope{
+		WorkspaceID: workspaceID, Type: v1.EventReleaseFinished,
+		Subject:   v1.Subject{ReleaseID: run.ReleaseID, AppID: snapshot.AppID},
+		Causality: v1.Causality{TraceID: traceOr(run.Meta.TraceID, run.Meta.RequestID), CorrelationID: run.ReleaseID},
+		Payload: mustPayload(v1.ReleaseFinishedPayload{
+			State: v1.ReleaseState(state), Exited: exitedIDs, Reasons: reasonCodes(reasons),
+		}),
+	})
+	summary := map[string]any{
+		"state": state, "targets_total": len(targets), "targets_succeeded": succeeded,
+		"targets_exited": exited, "targets_failed": failed, "reasons": reasonCodes(reasons),
+	}
+	// Scope is adopted only when the whole release succeeds; partial success does not pretend the scope took effect.
+	if state == "succeeded" {
+		s.adoptScope(ctx, workspaceID, snapshot, run.ReleaseID, summary, deployClusters)
+		s.markIntentReleased(ctx, workspaceID, snapshot, run.ReleaseID)
+	}
+	s.finishChange(ctx, changeID, state, summary)
+	s.auditChange(ctx, workspaceID, "app.release.finished", "release", run.ReleaseID, run.Actor, run.Meta, summary)
+}
+
+// adoptScope promotes the pending scope to effective, but only when the pending set matches this release's
+// targets, avoiding overwriting scope edits the user saved later with a stale snapshot.
+func (s *Service) adoptScope(ctx context.Context, workspaceID string, snapshot Snapshot, releaseID string,
+	summary map[string]any, deployClusters []string) {
+	scope, err := s.infra.GetScope(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID)
+	if err != nil {
+		summary["scope"] = map[string]any{"state": "unavailable", "detail": "读取部署范围失败"}
+		return
+	}
+	if scope.Pending == nil {
+		summary["scope"] = map[string]any{"state": "unchanged", "detail": "没有待生效范围"}
+		return
+	}
+	pending := map[string]bool{}
+	for _, clusterID := range scope.Pending.ClusterIDs {
+		pending[clusterID] = true
+	}
+	// Adopt only when the pending set exactly matches the targets this release actually deployed;
+	// otherwise the user saved a newer scope edit, so keep it pending instead of overwriting.
+	if len(pending) != len(deployClusters) {
+		summary["scope"] = map[string]any{
+			"state":  "pending_newer_edit",
+			"detail": "待生效范围与本次发布目标不一致（保存了更新的编辑），保留待生效，不覆盖用户编辑",
+		}
+		return
+	}
+	for _, clusterID := range deployClusters {
+		if !pending[clusterID] {
+			summary["scope"] = map[string]any{
+				"state":  "pending_newer_edit",
+				"detail": "待生效范围与本次发布目标不一致，保留待生效",
+			}
+			return
+		}
+	}
+	if _, err := s.infra.ApplyScope(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID, releaseID); err != nil {
+		summary["scope"] = map[string]any{"state": "failed", "detail": apiReason(err, "unavailable")}
+		return
+	}
+	summary["scope"] = map[string]any{"state": "applied", "detail": "部署范围已按本次发布目标生效"}
+}
+
+// markIntentReleased marks a save-and-deploy intent as consumed by a real release.
+func (s *Service) markIntentReleased(ctx context.Context, workspaceID string, snapshot Snapshot, releaseID string) {
+	if s.apps == nil {
+		return
+	}
+	if err := s.apps.MarkDeployIntentReleased(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID,
+		snapshot.ConfigVersion, releaseID); err != nil {
+		s.opts.Logger.Warn("release_intent_mark_failed", "error", err, "release_id", releaseID)
+	}
+}
+
+// loadTargets reads a release's per-target rows.
+func (s *Service) loadTargets(ctx context.Context, workspaceID, releaseID string) ([]Target, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT t.id::text, t.cluster_id::text, coalesce(c.name, ''), t.namespace, t.state,
+		       t.health, t.ingress, t.detail, coalesce(t.config_version, 0), t.replicas,
+		       t.workload, t.evidence, t.error, t.attempt, t.started_at, t.finished_at
+		FROM release_targets t LEFT JOIN clusters c ON c.id = t.cluster_id
+		WHERE t.workspace_id = $1 AND t.release_id = $2
+		ORDER BY t.started_at NULLS LAST, t.id`, workspaceID, releaseID)
+	if err != nil {
+		return nil, errUnavailable("")
+	}
+	defer rows.Close()
+	out := make([]Target, 0)
+	for rows.Next() {
+		var item Target
+		var workload, evidence, failure []byte
+		if err := rows.Scan(&item.ID, &item.ClusterID, &item.ClusterName, &item.Namespace, &item.State,
+			&item.Health, &item.Ingress, &item.Detail, &item.ConfigVersion, &item.Replicas,
+			&workload, &evidence, &failure, &item.Attempt, &item.StartedAt, &item.FinishedAt); err != nil {
+			return nil, errUnavailable("")
+		}
+		item.Workload = unmarshaledMap(workload)
+		item.Evidence = unmarshaledMap(evidence)
+		if len(failure) > 0 && string(failure) != "null" {
+			var parsed Failure
+			if err := json.Unmarshal(failure, &parsed); err == nil {
+				item.Error = &parsed
+			}
+		}
+		item.StartedAt = utcPointer(item.StartedAt)
+		item.FinishedAt = utcPointer(item.FinishedAt)
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errUnavailable("")
+	}
+	return out, nil
+}
+
+// saveTarget persists target state and evidence.
+func (s *Service) saveTarget(ctx context.Context, workspaceID string, target Target) {
+	var failure any
+	if target.Error != nil {
+		failure = marshaled(target.Error)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE release_targets
+		SET namespace = $3, state = $4, health = $5, ingress = $6, detail = $7,
+		    config_version = CASE WHEN $8 = 0 THEN NULL ELSE $8 END, replicas = $9,
+		    workload = $10, evidence = $11, error = $12, started_at = $13, finished_at = $14,
+		    updated_at = $15
+		WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, target.ID, target.Namespace, target.State, target.Health, target.Ingress,
+		target.Detail, target.ConfigVersion, target.Replicas, marshaled(target.Workload),
+		marshaled(target.Evidence), failure, target.StartedAt, target.FinishedAt, s.now()); err != nil {
+		s.opts.Logger.Error("release_target_save_failed", "error", err, "target_id", target.ID)
+	}
+}
+
+func (s *Service) emitTarget(ctx context.Context, workspaceID string, run targetRun, target Target) {
+	payload := v1.ReleaseTargetChangedPayload{
+		TargetState:     v1.TargetState(target.State),
+		Health:          target.Health,
+		Ingress:         target.Ingress,
+		EffectiveConfig: int64(target.ConfigVersion),
+		RetryOfTarget:   target.Attempt > 1,
+	}
+	if target.Error != nil {
+		payload.Code = v1.ErrorCode(target.Error.Code)
+	}
+	s.emit(ctx, v1.EventEnvelope{
+		WorkspaceID: workspaceID, Type: v1.EventReleaseTargetChanged,
+		Subject:   v1.Subject{ReleaseID: run.ReleaseID, TargetID: target.ID, AppID: run.AppID},
+		Causality: v1.Causality{TraceID: traceOr(run.Meta.TraceID, run.Meta.RequestID), CorrelationID: target.ID},
+		Payload:   mustPayload(payload),
+	})
+}
+
+func (s *Service) emitStage(ctx context.Context, workspaceID string, run targetRun, stage string) {
+	s.emit(ctx, v1.EventEnvelope{
+		WorkspaceID: workspaceID, Type: v1.EventReleaseStageChanged,
+		Subject:   v1.Subject{ReleaseID: run.ReleaseID, AppID: run.AppID},
+		Causality: v1.Causality{TraceID: traceOr(run.Meta.TraceID, run.Meta.RequestID), CorrelationID: run.ReleaseID},
+		Payload:   mustPayload(v1.ReleaseStageChangedPayload{Stage: stage}),
+	})
+}
+
+func apiReason(err error, fallback string) string {
+	var apiErr v1.APIError
+	if errors.As(err, &apiErr) {
+		if reason, ok := apiErr.Details["reason"].(string); ok && reason != "" {
+			return reason
+		}
+		if apiErr.Code != "" {
+			return string(apiErr.Code)
+		}
+	}
+	return fallback
+}

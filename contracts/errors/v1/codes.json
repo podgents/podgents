@@ -1,0 +1,359 @@
+[
+  {
+    "code": "agent_usage_denied",
+    "http_status": 403,
+    "retryable": false,
+    "message_key": "error.agent_usage_denied",
+    "description": "私有 Agent 仅创建者可触发"
+  },
+  {
+    "code": "app_not_authorized",
+    "http_status": 403,
+    "retryable": false,
+    "message_key": "error.app_not_authorized",
+    "description": "成员未获得该应用授权"
+  },
+  {
+    "code": "attempt_superseded",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.attempt_superseded",
+    "description": "迟到的旧尝试回报，不覆盖新尝试"
+  },
+  {
+    "code": "cert_expired",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.cert_expired",
+    "description": "证书已过期"
+  },
+  {
+    "code": "cluster_capability_missing",
+    "http_status": 422,
+    "retryable": false,
+    "message_key": "error.cluster_capability_missing",
+    "description": "集群缺少所需能力"
+  },
+  {
+    "code": "cluster_unreachable",
+    "http_status": 409,
+    "retryable": true,
+    "message_key": "error.cluster_unreachable",
+    "description": "集群不可达"
+  },
+  {
+    "code": "config_not_effective",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.config_not_effective",
+    "description": "配置已保存但未生效"
+  },
+  {
+    "code": "conflict",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.conflict",
+    "description": "资源当前状态与请求冲突"
+  },
+  {
+    "code": "context_budget_exceeded",
+    "http_status": 422,
+    "retryable": false,
+    "message_key": "error.context_budget_exceeded",
+    "description": "上下文超出预算，已裁剪并保留来源"
+  },
+  {
+    "code": "dns_unresolved",
+    "http_status": 409,
+    "retryable": true,
+    "message_key": "error.dns_unresolved",
+    "description": "域名未解析到目标入口"
+  },
+  {
+    "code": "elevation_denied",
+    "http_status": 403,
+    "retryable": false,
+    "message_key": "error.elevation_denied",
+    "description": "提权被拒绝或批准人不具备资格"
+  },
+  {
+    "code": "elevation_expired",
+    "http_status": 410,
+    "retryable": false,
+    "message_key": "error.elevation_expired",
+    "description": "提权申请已失效，晚到批准不能复活"
+  },
+  {
+    "code": "elevation_required",
+    "http_status": 403,
+    "retryable": false,
+    "message_key": "error.elevation_required",
+    "description": "Agent 缺少权限点，需要单次提权",
+    "details_keys": [
+      "operation_id"
+    ]
+  },
+  {
+    "code": "forbidden",
+    "http_status": 403,
+    "retryable": false,
+    "message_key": "error.forbidden",
+    "description": "已认证但无权执行该操作"
+  },
+  {
+    "code": "idempotency_key_reused",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.idempotency_key_reused",
+    "description": "同一幂等键用于了不同的请求体"
+  },
+  {
+    "code": "ingress_not_ready",
+    "http_status": 409,
+    "retryable": true,
+    "message_key": "error.ingress_not_ready",
+    "description": "入口未就绪"
+  },
+  {
+    "code": "input_queued",
+    "http_status": 202,
+    "retryable": false,
+    "message_key": "error.input_queued",
+    "description": "已入队，将在当前执行结束后续接"
+  },
+  {
+    "code": "internal_error",
+    "http_status": 500,
+    "retryable": true,
+    "message_key": "error.internal_error",
+    "description": "服务内部错误"
+  },
+  {
+    "code": "invalid_argument",
+    "http_status": 400,
+    "retryable": false,
+    "message_key": "error.invalid_argument",
+    "description": "请求字段缺失、格式或范围错误"
+  },
+  {
+    "code": "invalid_credentials",
+    "http_status": 401,
+    "retryable": false,
+    "message_key": "error.invalid_credentials",
+    "description": "邮箱或密码不正确（不区分账号是否存在）"
+  },
+  {
+    "code": "invitation_invalid",
+    "http_status": 410,
+    "retryable": false,
+    "message_key": "error.invitation_invalid",
+    "description": "邀请已过期、已撤销或已使用"
+  },
+  {
+    "code": "lease_lost",
+    "http_status": 409,
+    "retryable": true,
+    "message_key": "error.lease_lost",
+    "description": "租约已失效，需要重新领取"
+  },
+  {
+    "code": "machine_offline",
+    "http_status": 409,
+    "retryable": true,
+    "message_key": "error.machine_offline",
+    "description": "执行机器离线，等待恢复，不迁移机器"
+  },
+  {
+    "code": "not_found",
+    "http_status": 404,
+    "retryable": false,
+    "message_key": "error.not_found",
+    "description": "资源不存在或对当前主体不可见"
+  },
+  {
+    "code": "operation_in_progress",
+    "http_status": 409,
+    "retryable": true,
+    "message_key": "error.operation_in_progress",
+    "description": "同一逻辑操作正在执行"
+  },
+  {
+    "code": "operation_result_unknown",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.operation_result_unknown",
+    "description": "外部结果不明，需先核验再决定是否重试"
+  },
+  {
+    "code": "operation_voided",
+    "http_status": 410,
+    "retryable": false,
+    "message_key": "error.operation_voided",
+    "description": "操作已因运行结束、参数变化或撤权作废"
+  },
+  {
+    "code": "partial_success",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.partial_success",
+    "description": "部分目标成功，整体不成功"
+  },
+  {
+    "code": "precheck_failed",
+    "http_status": 422,
+    "retryable": false,
+    "message_key": "error.precheck_failed",
+    "description": "发布预校验不满足"
+  },
+  {
+    "code": "precondition_failed",
+    "http_status": 412,
+    "retryable": false,
+    "message_key": "error.precondition_failed",
+    "description": "前置条件不满足，例如版本过期"
+  },
+  {
+    "code": "rate_limited",
+    "http_status": 429,
+    "retryable": true,
+    "message_key": "error.rate_limited",
+    "description": "超出速率限制"
+  },
+  {
+    "code": "role_required",
+    "http_status": 403,
+    "retryable": false,
+    "message_key": "error.role_required",
+    "description": "当前空间角色不足"
+  },
+  {
+    "code": "sample_stale",
+    "http_status": 200,
+    "retryable": true,
+    "message_key": "error.sample_stale",
+    "description": "采集样本过期，不当作零值"
+  },
+  {
+    "code": "secret_ref_unavailable",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.secret_ref_unavailable",
+    "description": "快照引用的敏感版本不可用"
+  },
+  {
+    "code": "session_expired",
+    "http_status": 401,
+    "retryable": false,
+    "message_key": "error.session_expired",
+    "description": "会话过期或已撤销，需要重新登录"
+  },
+  {
+    "code": "session_unavailable",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.session_unavailable",
+    "description": "会话不可用，需重建背景"
+  },
+  {
+    "code": "target_failed",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.target_failed",
+    "description": "某个部署目标失败"
+  },
+  {
+    "code": "target_gone",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.target_gone",
+    "description": "目标集群或环境已不存在"
+  },
+  {
+    "code": "timeout",
+    "http_status": 504,
+    "retryable": true,
+    "message_key": "error.timeout",
+    "description": "上游或操作超时"
+  },
+  {
+    "code": "tool_not_authenticated",
+    "http_status": 422,
+    "retryable": false,
+    "message_key": "error.tool_not_authenticated",
+    "description": "工具未登录"
+  },
+  {
+    "code": "tool_not_installed",
+    "http_status": 422,
+    "retryable": false,
+    "message_key": "error.tool_not_installed",
+    "description": "机器上未安装该工具"
+  },
+  {
+    "code": "tool_version_unsupported",
+    "http_status": 422,
+    "retryable": false,
+    "message_key": "error.tool_version_unsupported",
+    "description": "工具版本低于支持下限"
+  },
+  {
+    "code": "unauthorized",
+    "http_status": 401,
+    "retryable": false,
+    "message_key": "error.unauthorized",
+    "description": "缺少或无法识别凭据"
+  },
+  {
+    "code": "unavailable",
+    "http_status": 503,
+    "retryable": true,
+    "message_key": "error.unavailable",
+    "description": "服务暂不可用"
+  },
+  {
+    "code": "unsupported",
+    "http_status": 422,
+    "retryable": false,
+    "message_key": "error.unsupported",
+    "description": "目标环境或工具不支持该能力（details.reason=streaming_unsupported 等），或端点尚未实现（details.reason=not_implemented，见 details.phase）",
+    "details_keys": [
+      "operation_id"
+    ],
+    "details_reason_values": [
+      "not_implemented",
+      "streaming_unsupported",
+      "email_not_configured",
+      "provider_not_configured",
+      "tool_not_installed",
+      "tool_version_unsupported",
+      "tool_capability_unsupported",
+      "tool_capability_unverified"
+    ],
+    "details_reason_keys": {
+      "not_implemented": [
+        "phase"
+      ]
+    }
+  },
+  {
+    "code": "workspace_delete_blocked",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.workspace_delete_blocked",
+    "description": "空间仍有在途操作或未收口的外部资源"
+  },
+  {
+    "code": "workspace_dir_missing",
+    "http_status": 409,
+    "retryable": false,
+    "message_key": "error.workspace_dir_missing",
+    "description": "工作目录缺失，已按策略重建"
+  },
+  {
+    "code": "workspace_scope_mismatch",
+    "http_status": 403,
+    "retryable": false,
+    "message_key": "error.workspace_scope_mismatch",
+    "description": "目标资源不属于当前工作空间"
+  }
+]

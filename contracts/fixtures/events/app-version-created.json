@@ -1,0 +1,35 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000029",
+  "type": "app.version.created",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 29,
+  "occurred_at": "2026-11-04T02:10:03Z",
+  "source": {
+    "kind": "system",
+    "id": "controlplane"
+  },
+  "subject": {
+    "app_id": "41a2b3c4-0000-4000-8000-000000000010",
+    "app_version_id": "51a2b3c4-0000-4000-8000-000000000011",
+    "build_id": "61a2b3c4-0000-4000-8000-000000000012"
+  },
+  "causality": {
+    "trace_id": "trace-build-1",
+    "correlation_id": "61a2b3c4-0000-4000-8000-000000000012"
+  },
+  "versions": {
+    "app_config_version": 2,
+    "tool": "claude-code",
+    "tool_version": "2.1.270"
+  },
+  "payload": {
+    "source": "git",
+    "commit_sha": "8f3a2c1d4e5f60718293a4b5c6d7e8f901234567",
+    "image_digest": "sha256:8f3a2c1d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef01",
+    "image_ref": "registry.example.com/pay/checkout@sha256:8f3a2c1d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef01",
+    "architecture": "amd64",
+    "os": "linux",
+    "build_id": "61a2b3c4-0000-4000-8000-000000000012"
+  }
+}

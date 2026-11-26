@@ -1,0 +1,30 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000031",
+  "type": "app.build.finished",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 31,
+  "occurred_at": "2026-11-04T02:10:03Z",
+  "source": {
+    "kind": "system",
+    "id": "controlplane"
+  },
+  "subject": {
+    "app_id": "41a2b3c4-0000-4000-8000-000000000010",
+    "build_id": "61a2b3c4-0000-4000-8000-000000000012"
+  },
+  "causality": {
+    "trace_id": "trace-build-1",
+    "correlation_id": "61a2b3c4-0000-4000-8000-000000000012"
+  },
+  "versions": {
+    "app_config_version": 2,
+    "tool": "claude-code",
+    "tool_version": "2.1.270"
+  },
+  "payload": {
+    "state": "succeeded",
+    "stage": "succeeded",
+    "app_version_id": "51a2b3c4-0000-4000-8000-000000000011"
+  }
+}

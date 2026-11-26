@@ -1,0 +1,212 @@
+/*
+ * Console desktop surfaces, matte token hierarchy and animations.
+ */
+
+/* Spatial canvas backdrop with a subtle dot grid aligned to theme tokens. */
+.console-desktop-canvas {
+  background-color: var(--bg);
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 6%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+[data-theme="dark"] .console-desktop-canvas {
+  background-color: var(--bg);
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 5%, transparent) 1px, transparent 1px);
+}
+
+/* Desktop zones use calm matte token surfaces instead of heavy wireframes. */
+.console-zone-surface {
+  background-color: color-mix(in srgb, var(--surface-3) 55%, var(--bg));
+  border: 1px solid var(--line);
+}
+
+[data-theme="dark"] .console-zone-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--line-soft);
+}
+
+/*
+ * Widget cards: flat, matte surfaces with a crisp hairline border and minimal contact shadow;
+ * in dark mode, stepped surface luminance (--surface-2 on --surface) with a low-contrast --line-soft border.
+ */
+.console-widget-card {
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(20, 32, 27, 0.03);
+  transition:
+    transform 0.22s var(--spring),
+    border-color 0.18s var(--ease),
+    box-shadow 0.22s var(--ease),
+    background-color 0.18s var(--ease);
+}
+
+.console-widget-card:hover {
+  border-color: var(--line-2);
+  box-shadow: 0 8px 22px -10px rgba(20, 32, 27, 0.08), 0 2px 6px rgba(20, 32, 27, 0.04);
+}
+
+[data-theme="dark"] .console-widget-card {
+  background-color: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  box-shadow: none;
+}
+
+[data-theme="dark"] .console-widget-card:hover {
+  border-color: var(--line);
+  box-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.45);
+}
+
+/* Matte inset trays inside cards (chat bubbles, KPI cells, env chips, node trays). */
+.console-inset-tile {
+  background-color: color-mix(in srgb, var(--surface-3) 74%, var(--surface));
+  transition:
+    background-color 0.16s var(--ease),
+    transform 0.16s var(--spring),
+    box-shadow 0.16s var(--ease);
+}
+
+.console-inset-tile-interactive {
+  transition:
+    background-color 0.16s var(--ease),
+    transform 0.16s var(--spring),
+    box-shadow 0.16s var(--ease);
+}
+
+.console-inset-tile-interactive:hover {
+  background-color: var(--surface-3);
+  transform: translateY(-1px);
+}
+
+.console-inset-tile-interactive:active {
+  transform: translateY(0) scale(0.985);
+}
+
+[data-theme="dark"] .console-inset-tile {
+  background-color: var(--surface-3);
+}
+
+[data-theme="dark"] .console-inset-tile-interactive:hover {
+  background-color: color-mix(in srgb, var(--surface-3) 82%, var(--line-2));
+}
+
+/* Tactile primary action pill embedded inside desktop widgets and module cards. */
+.console-action-pill {
+  background-color: var(--sage-100);
+  color: var(--brand-soft-ink);
+  transition:
+    background-color 0.18s var(--ease),
+    color 0.18s var(--ease),
+    transform 0.18s var(--spring),
+    box-shadow 0.18s var(--ease);
+}
+
+.console-action-pill:hover:not(:disabled) {
+  background-color: var(--brand-solid);
+  color: var(--on-brand);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px -3px color-mix(in srgb, var(--brand-solid) 38%, transparent);
+}
+
+.console-action-pill:active:not(:disabled) {
+  transform: translateY(0) scale(0.95);
+  box-shadow: none;
+}
+
+/* Subtle secondary utility icon button on cards and rows. */
+.console-icon-pill {
+  background-color: color-mix(in srgb, var(--surface-3) 72%, var(--surface));
+  color: var(--ink-3);
+  transition:
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease),
+    transform 0.16s var(--spring);
+}
+
+.console-icon-pill:hover:not(:disabled) {
+  background-color: var(--surface-3);
+  color: var(--ink);
+  transform: scale(1.06);
+}
+
+.console-icon-pill:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+/* Floating bottom dock surface. */
+.console-dock-glass {
+  background-color: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 14px -6px rgba(19, 32, 28, 0.1);
+}
+
+[data-theme="dark"] .console-dock-glass {
+  background-color: color-mix(in srgb, var(--surface-2) 92%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.45);
+}
+
+/* Hide native horizontal desktop scrollbar; the floating dock provides navigation. */
+.console-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.console-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Quiet thin scrollbar inside large collection widgets. */
+.console-board-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+.console-board-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.console-board-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: var(--line-2);
+}
+
+/* Token chart bars grow from the baseline. */
+.console-chart-bar {
+  transform-origin: bottom;
+  animation: console-bar 0.5s var(--ease) both;
+}
+
+@keyframes console-bar {
+  from {
+    transform: scaleY(0);
+    opacity: 0.4;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+/* Subtle edit-mode entrance on desktop widgets. */
+.console-widget-editing {
+  animation: console-edit-pop 0.24s var(--spring) both;
+}
+
+@keyframes console-edit-pop {
+  from {
+    transform: scale(0.985);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+/* Topic board lanes inside the Topics collection widget. */
+.console-topic-lane {
+  background-color: color-mix(in srgb, var(--surface-3) 55%, var(--surface));
+}
+
+[data-theme="dark"] .console-topic-lane {
+  background-color: color-mix(in srgb, var(--surface-3) 65%, var(--surface-2));
+}

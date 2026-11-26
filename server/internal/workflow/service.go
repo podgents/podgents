@@ -1,0 +1,1084 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/topic"
+)
+
+// TextGenerator is the control plane's helper model, used only to decide natural-language
+// conditions. It is optional: when disabled, conditions fall back to local phrase rules.
+type TextGenerator interface {
+	Enabled() bool
+	GenerateText(ctx context.Context, systemPrompt, userPrompt string) (string, error)
+}
+
+// Options tunes execution for deployments and tests.
+type Options struct {
+	Logger *slog.Logger
+	Now    func() time.Time
+	// PollInterval is how often an agent step checks whether its run finished.
+	PollInterval time.Duration
+	// RunTimeout bounds a whole recipe execution.
+	RunTimeout time.Duration
+	// SchedulerInterval is the scan cadence for due schedules.
+	SchedulerInterval time.Duration
+	// MaxConcurrentRuns limits recipes executing at the same time in one control-plane process.
+	MaxConcurrentRuns int
+}
+
+const (
+	defaultPollInterval      = 2 * time.Second
+	defaultRunTimeout        = 45 * time.Minute
+	defaultSchedulerInterval = 15 * time.Second
+	defaultMaxConcurrentRuns = 4
+)
+
+// Service owns automation definitions, their schedules and execution history.
+type Service struct {
+	pool   *pgxpool.Pool
+	topics *topic.Service
+	llm    TextGenerator
+	opts   Options
+	now    func() time.Time
+	slots  chan struct{}
+}
+
+// New builds the automation service. topics provides the existing topic/run trigger path;
+// llm may be nil or disabled.
+func New(pool *pgxpool.Pool, topics *topic.Service, llm TextGenerator, opts Options) *Service {
+	if opts.Now == nil {
+		opts.Now = func() time.Time { return time.Now().UTC() }
+	}
+	if opts.PollInterval <= 0 {
+		opts.PollInterval = defaultPollInterval
+	}
+	if opts.RunTimeout <= 0 {
+		opts.RunTimeout = defaultRunTimeout
+	}
+	if opts.SchedulerInterval <= 0 {
+		opts.SchedulerInterval = defaultSchedulerInterval
+	}
+	if opts.MaxConcurrentRuns <= 0 {
+		opts.MaxConcurrentRuns = defaultMaxConcurrentRuns
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	return &Service{
+		pool: pool, topics: topics, llm: llm, opts: opts, now: opts.Now,
+		slots: make(chan struct{}, opts.MaxConcurrentRuns),
+	}
+}
+
+// SetClock fixes the clock for tests.
+func (s *Service) SetClock(now func() time.Time) { s.now = now; s.opts.Now = now }
+
+func (s *Service) logger() *slog.Logger { return s.opts.Logger }
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func (s *Service) requireMember(ctx context.Context, workspaceID, userID string) error {
+	var role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT role FROM workspace_members
+		WHERE workspace_id = $1 AND user_id = $2 AND removed_at IS NULL`,
+		workspaceID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v1.NewAPIError(v1.ErrWorkspaceScope, nil)
+	}
+	if err != nil {
+		return unavailable()
+	}
+	return nil
+}
+
+// canManage follows work-group rules: the creator or an administrator can edit, run or delete.
+func (s *Service) canManage(ctx context.Context, workspaceID, workflowID, userID string) (bool, error) {
+	if _, err := uuid.Parse(workflowID); err != nil {
+		return false, notFound()
+	}
+	var createdBy, role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT w.created_by::text, m.role
+		FROM workflows w
+		JOIN workspace_members m ON m.workspace_id = w.workspace_id AND m.user_id = $3 AND m.removed_at IS NULL
+		WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL`,
+		workspaceID, workflowID, userID).Scan(&createdBy, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, notFound()
+	}
+	if err != nil {
+		return false, unavailable()
+	}
+	return createdBy == userID || role == "admin" || role == "superadmin", nil
+}
+
+func (s *Service) canManageGroup(ctx context.Context, workspaceID, groupID, userID string) error {
+	var createdBy, role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT g.created_by::text, m.role
+		FROM work_groups g
+		JOIN workspace_members m ON m.workspace_id = g.workspace_id AND m.user_id = $3 AND m.removed_at IS NULL
+		WHERE g.workspace_id = $1 AND g.id = $2 AND g.deleted_at IS NULL`,
+		workspaceID, groupID, userID).Scan(&createdBy, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return notFound()
+	}
+	if err != nil {
+		return unavailable()
+	}
+	if createdBy != userID && role != "admin" && role != "superadmin" {
+		return forbidden("not_group_manager")
+	}
+	return nil
+}
+
+// validateAgents ensures single-agent steps reference an enabled agent the creator may use.
+func (s *Service) validateAgents(ctx context.Context, workspaceID, userID string, steps []Step) error {
+	ids := map[string]bool{}
+	var walk func([]Step)
+	walk = func(items []Step) {
+		for _, step := range items {
+			if (step.Kind == StepAgent || step.Kind == StepHandoff) && step.AgentID != "" {
+				ids[step.AgentID] = true
+			}
+			walk(step.TrueSteps)
+			walk(step.FalseSteps)
+			walk(step.Body)
+		}
+	}
+	walk(steps)
+	if len(ids) == 0 {
+		return nil
+	}
+	list := make([]string, 0, len(ids))
+	for id := range ids {
+		list = append(list, id)
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text FROM agents
+		WHERE workspace_id = $1 AND id = ANY($2::text[]::uuid[]) AND deleted_at IS NULL AND enabled
+		  AND (visibility = 'public' OR created_by = $3)`, workspaceID, list, userID)
+	if err != nil {
+		return unavailable()
+	}
+	defer rows.Close()
+	found := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return unavailable()
+		}
+		found[id] = true
+	}
+	if rows.Err() != nil {
+		return unavailable()
+	}
+	for id := range ids {
+		if !found[id] {
+			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+				"field": "steps", "reason": "agent_unavailable", "agent_id": id,
+			})
+		}
+	}
+	return nil
+}
+
+// validateGroupTargets keeps fixed agent steps and handoff choices inside the
+// group roster captured by the recipe. Rule-driven steps are checked at runtime.
+func (s *Service) validateGroupTargets(ctx context.Context, workspaceID, groupID string, steps []Step) error {
+	rows, err := s.pool.Query(ctx, `
+		SELECT gm.agent_id::text
+		FROM work_group_members gm
+		JOIN agents a ON a.id = gm.agent_id AND a.workspace_id = gm.workspace_id AND a.deleted_at IS NULL
+		WHERE gm.workspace_id = $1 AND gm.group_id = $2`, workspaceID, groupID)
+	if err != nil {
+		return unavailable()
+	}
+	defer rows.Close()
+	member := map[string]bool{}
+	for rows.Next() {
+		var agentID string
+		if err := rows.Scan(&agentID); err != nil {
+			return unavailable()
+		}
+		member[agentID] = true
+	}
+	if rows.Err() != nil {
+		return unavailable()
+	}
+	var walk func([]Step) error
+	walk = func(items []Step) error {
+		for _, step := range items {
+			fixed := (step.Kind == StepAgent && (step.Target == TargetFixed ||
+				(step.Target == TargetRule && step.AgentID != ""))) ||
+				(step.Kind == StepHandoff && step.AgentID != "")
+			if fixed && !member[step.AgentID] {
+				return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+					"field": "steps", "reason": "handoff_target_not_in_roster", "agent_id": step.AgentID,
+				})
+			}
+			if err := walk(step.TrueSteps); err != nil {
+				return err
+			}
+			if err := walk(step.FalseSteps); err != nil {
+				return err
+			}
+			if err := walk(step.Body); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(steps)
+}
+
+const workflowColumns = `
+	w.id::text, w.workspace_id::text, coalesce(w.work_group_id::text, ''), coalesce(g.name, ''),
+	w.name, w.description, w.icon, w.color, w.enabled, w.hide_topic, w.trigger, w.steps,
+	w.next_run_at, w.last_run_at, w.created_by::text, w.created_at, w.updated_at, w.version, w.archived_at`
+
+func scanWorkflow(row rowScanner) (Workflow, error) {
+	var item Workflow
+	var triggerRaw, stepsRaw []byte
+	err := row.Scan(&item.ID, &item.WorkspaceID, &item.WorkGroupID, &item.WorkGroupName,
+		&item.Name, &item.Description, &item.Icon, &item.Color, &item.Enabled, &item.HideTopic, &triggerRaw, &stepsRaw,
+		&item.NextRunAt, &item.LastRunAt, &item.CreatedBy, &item.CreatedAt, &item.UpdatedAt, &item.Version,
+		&item.ArchivedAt)
+	if err != nil {
+		return Workflow{}, err
+	}
+	if len(triggerRaw) > 0 {
+		if err := json.Unmarshal(triggerRaw, &item.Trigger); err != nil {
+			return Workflow{}, err
+		}
+	}
+	steps, err := decodeSteps(stepsRaw)
+	if err != nil {
+		return Workflow{}, err
+	}
+	item.Steps = steps
+	item.CreatedAt = item.CreatedAt.UTC()
+	item.UpdatedAt = item.UpdatedAt.UTC()
+	item.NextRunAt = utcPtr(item.NextRunAt)
+	item.LastRunAt = utcPtr(item.LastRunAt)
+	item.ArchivedAt = utcPtr(item.ArchivedAt)
+	return item, nil
+}
+
+func utcPtr(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	utc := value.UTC()
+	return &utc
+}
+
+// List returns workspace recipes, optionally narrowed to one work group. Archived recipes are
+// one list of their own: the default list only carries recipes in use.
+func (s *Service) List(ctx context.Context, workspaceID, viewerID, groupID string, archived bool) ([]Workflow, error) {
+	if err := s.requireMember(ctx, workspaceID, viewerID); err != nil {
+		return nil, err
+	}
+	args := []any{workspaceID}
+	filter := ""
+	if groupID != "" {
+		if _, err := uuid.Parse(groupID); err != nil {
+			return nil, invalid("work_group_id", "invalid_uuid")
+		}
+		args = append(args, groupID)
+		filter += ` AND w.work_group_id = $2`
+	}
+	if archived {
+		filter += ` AND w.archived_at IS NOT NULL`
+	} else {
+		filter += ` AND w.archived_at IS NULL`
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+workflowColumns+`,
+		       coalesce(r.status, ''),
+		       (SELECT count(*) FROM workflow_runs wr
+		         WHERE wr.workspace_id = w.workspace_id AND wr.workflow_id = w.id)
+		FROM workflows w
+		LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
+		LEFT JOIN LATERAL (
+			SELECT status FROM workflow_runs
+			WHERE workspace_id = w.workspace_id AND workflow_id = w.id
+			ORDER BY created_at DESC LIMIT 1
+		) r ON true
+		WHERE w.workspace_id = $1 AND w.deleted_at IS NULL`+filter+`
+		ORDER BY w.created_at DESC`, args...)
+	if err != nil {
+		return nil, unavailable()
+	}
+	defer rows.Close()
+	items := make([]Workflow, 0)
+	for rows.Next() {
+		item, err := scanWorkflowWithStatus(rows)
+		if err != nil {
+			return nil, unavailable()
+		}
+		items = append(items, item)
+	}
+	if rows.Err() != nil {
+		return nil, unavailable()
+	}
+	return items, nil
+}
+
+// scanWorkflowWithStatus reads the list query's two trailing summary columns.
+func scanWorkflowWithStatus(row rowScanner) (Workflow, error) {
+	var item Workflow
+	var triggerRaw, stepsRaw []byte
+	err := row.Scan(&item.ID, &item.WorkspaceID, &item.WorkGroupID, &item.WorkGroupName,
+		&item.Name, &item.Description, &item.Icon, &item.Color, &item.Enabled, &item.HideTopic, &triggerRaw, &stepsRaw,
+		&item.NextRunAt, &item.LastRunAt, &item.CreatedBy, &item.CreatedAt, &item.UpdatedAt, &item.Version,
+		&item.ArchivedAt, &item.LastRunStatus, &item.RunCount)
+	if err != nil {
+		return Workflow{}, err
+	}
+	if len(triggerRaw) > 0 {
+		if err := json.Unmarshal(triggerRaw, &item.Trigger); err != nil {
+			return Workflow{}, err
+		}
+	}
+	steps, err := decodeSteps(stepsRaw)
+	if err != nil {
+		return Workflow{}, err
+	}
+	item.Steps = steps
+	item.CreatedAt = item.CreatedAt.UTC()
+	item.UpdatedAt = item.UpdatedAt.UTC()
+	item.NextRunAt = utcPtr(item.NextRunAt)
+	item.LastRunAt = utcPtr(item.LastRunAt)
+	item.ArchivedAt = utcPtr(item.ArchivedAt)
+	return item, nil
+}
+
+// Get returns one recipe visible to the workspace member.
+func (s *Service) Get(ctx context.Context, workspaceID, workflowID, viewerID string) (Workflow, error) {
+	if err := s.requireMember(ctx, workspaceID, viewerID); err != nil {
+		return Workflow{}, err
+	}
+	if _, err := uuid.Parse(workflowID); err != nil {
+		return Workflow{}, notFound()
+	}
+	item, err := scanWorkflow(s.pool.QueryRow(ctx, `
+		SELECT `+workflowColumns+`
+		FROM workflows w
+		LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
+		WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL`,
+		workspaceID, workflowID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workflow{}, notFound()
+	}
+	if err != nil {
+		return Workflow{}, unavailable()
+	}
+	return item, nil
+}
+
+// Create stores a recipe and computes its first scheduled occurrence.
+func (s *Service) Create(ctx context.Context, workspaceID, userID string, in Write) (Workflow, error) {
+	if err := s.requireMember(ctx, workspaceID, userID); err != nil {
+		return Workflow{}, err
+	}
+	in.WorkGroupID = strings.TrimSpace(in.WorkGroupID)
+	if in.WorkGroupID != "" {
+		if _, err := uuid.Parse(in.WorkGroupID); err != nil {
+			return Workflow{}, invalid("work_group_id", "invalid_uuid")
+		}
+		if err := s.canManageGroup(ctx, workspaceID, in.WorkGroupID, userID); err != nil {
+			return Workflow{}, err
+		}
+	}
+	if in.Trigger.Kind == TriggerEvent && in.WorkGroupID == "" {
+		return Workflow{}, invalid("work_group_id", "event_requires_group")
+	}
+	next, err := normalizeWrite(&in, s.now(), in.WorkGroupID != "")
+	if err != nil {
+		return Workflow{}, err
+	}
+	if err := s.validateAgents(ctx, workspaceID, userID, in.Steps); err != nil {
+		return Workflow{}, err
+	}
+	if in.WorkGroupID != "" {
+		if err := s.validateGroupTargets(ctx, workspaceID, in.WorkGroupID, in.Steps); err != nil {
+			return Workflow{}, err
+		}
+	}
+	triggerRaw, _ := json.Marshal(in.Trigger)
+	stepsRaw, _ := json.Marshal(in.Steps)
+	var id string
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO workflows (
+			workspace_id, work_group_id, name, description, icon, color, enabled, hide_topic, trigger, steps,
+			next_run_at, created_by
+		) VALUES ($1, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		RETURNING id::text`,
+		workspaceID, in.WorkGroupID, in.Name, in.Description, in.Icon, in.Color, in.Enabled, in.HideTopic,
+		triggerRaw, stepsRaw, next, userID).Scan(&id)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return Workflow{}, conflict("workflow_name_exists")
+	}
+	if err != nil {
+		return Workflow{}, unavailable()
+	}
+	return s.Get(ctx, workspaceID, id, userID)
+}
+
+// Update fully replaces a recipe, its schedule and its steps.
+func (s *Service) Update(ctx context.Context, workspaceID, workflowID, userID string, in Write, ifMatch *int) (Workflow, error) {
+	if err := s.requireMember(ctx, workspaceID, userID); err != nil {
+		return Workflow{}, err
+	}
+	manage, err := s.canManage(ctx, workspaceID, workflowID, userID)
+	if err != nil {
+		return Workflow{}, err
+	}
+	if !manage {
+		return Workflow{}, forbidden("not_workflow_manager")
+	}
+	in.WorkGroupID = strings.TrimSpace(in.WorkGroupID)
+	if in.WorkGroupID != "" {
+		if _, err := uuid.Parse(in.WorkGroupID); err != nil {
+			return Workflow{}, invalid("work_group_id", "invalid_uuid")
+		}
+		if err := s.canManageGroup(ctx, workspaceID, in.WorkGroupID, userID); err != nil {
+			return Workflow{}, err
+		}
+	}
+	if in.Trigger.Kind == TriggerEvent && in.WorkGroupID == "" {
+		return Workflow{}, invalid("work_group_id", "event_requires_group")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Workflow{}, unavailable()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var current int
+	if err := tx.QueryRow(ctx, `SELECT version FROM workflows
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
+		workspaceID, workflowID).Scan(&current); err != nil {
+		return Workflow{}, notFound()
+	}
+	if ifMatch != nil && *ifMatch != current {
+		return Workflow{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{"expected": *ifMatch, "actual": current})
+	}
+	next, err := normalizeWrite(&in, s.now(), in.WorkGroupID != "")
+	if err != nil {
+		return Workflow{}, err
+	}
+	if err := s.validateAgents(ctx, workspaceID, userID, in.Steps); err != nil {
+		return Workflow{}, err
+	}
+	if in.WorkGroupID != "" {
+		if err := s.validateGroupTargets(ctx, workspaceID, in.WorkGroupID, in.Steps); err != nil {
+			return Workflow{}, err
+		}
+	}
+	triggerRaw, _ := json.Marshal(in.Trigger)
+	stepsRaw, _ := json.Marshal(in.Steps)
+	_, err = tx.Exec(ctx, `
+		UPDATE workflows SET
+			work_group_id = NULLIF($3,'')::uuid, name = $4, description = $5, icon = $6,
+			color = $7, enabled = $8, hide_topic = $9, trigger = $10, steps = $11, next_run_at = $12,
+			version = version + 1, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, workflowID, in.WorkGroupID, in.Name, in.Description, in.Icon,
+		in.Color, in.Enabled, in.HideTopic, triggerRaw, stepsRaw, next)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return Workflow{}, conflict("workflow_name_exists")
+	}
+	if err != nil {
+		return Workflow{}, unavailable()
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Workflow{}, unavailable()
+	}
+	return s.Get(ctx, workspaceID, workflowID, userID)
+}
+
+// Delete soft-deletes a recipe and cancels its queued or running executions.
+func (s *Service) Delete(ctx context.Context, workspaceID, workflowID, userID string) error {
+	if err := s.requireMember(ctx, workspaceID, userID); err != nil {
+		return err
+	}
+	manage, err := s.canManage(ctx, workspaceID, workflowID, userID)
+	if err != nil {
+		return err
+	}
+	if !manage {
+		return forbidden("not_workflow_manager")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return unavailable()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE workflows
+		SET deleted_at = now(), enabled = false, next_run_at = NULL, version = version + 1
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`, workspaceID, workflowID); err != nil {
+		return unavailable()
+	}
+	if _, err := tx.Exec(ctx, `UPDATE workflow_runs
+		SET status = 'cancelled', finished_at = now()
+		WHERE workspace_id = $1 AND workflow_id = $2 AND status IN ('queued', 'running')`,
+		workspaceID, workflowID); err != nil {
+		return unavailable()
+	}
+	// Work the recipe already queued stops with it; otherwise deleting the automation still leaves
+	// its requests waiting for a free machine, and they start hours later as if it had fired again.
+	if _, err := s.topics.CancelWorkflowWorkTx(ctx, tx, workspaceID, workflowID); err != nil {
+		return unavailable()
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return unavailable()
+	}
+	return nil
+}
+
+// SetArchived archives a recipe or restores it. Archiving stops the schedule and cancels work the
+// recipe already queued but never started; the definition, runs and group binding stay, and a
+// restore comes back disabled so it never starts firing on its own.
+func (s *Service) SetArchived(ctx context.Context, workspaceID, workflowID, userID string, archived bool) (Workflow, error) {
+	if err := s.requireMember(ctx, workspaceID, userID); err != nil {
+		return Workflow{}, err
+	}
+	manage, err := s.canManage(ctx, workspaceID, workflowID, userID)
+	if err != nil {
+		return Workflow{}, err
+	}
+	if !manage {
+		return Workflow{}, forbidden("not_workflow_manager")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Workflow{}, unavailable()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var archivedAt any
+	if archived {
+		archivedAt = s.now()
+	}
+	// Archiving stops the schedule; restoring keeps the recipe disabled until someone turns it back on.
+	tag, err := tx.Exec(ctx, `
+		UPDATE workflows
+		SET archived_at = CASE WHEN $3::boolean THEN COALESCE(archived_at, $4::timestamptz) ELSE NULL END,
+		    enabled = CASE WHEN $3::boolean THEN false ELSE enabled END,
+		    next_run_at = CASE WHEN $3::boolean THEN NULL ELSE next_run_at END,
+		    version = version + 1,
+		    updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
+		workspaceID, workflowID, archived, archivedAt)
+	if err != nil {
+		return Workflow{}, unavailable()
+	}
+	if tag.RowsAffected() == 0 {
+		return Workflow{}, notFound()
+	}
+	// Archiving also drops the work this recipe queued and never started: those requests would
+	// otherwise sit on the machine's queue and begin long after the schedule was stopped.
+	if archived {
+		if _, err := s.topics.CancelWorkflowWorkTx(ctx, tx, workspaceID, workflowID); err != nil {
+			return Workflow{}, unavailable()
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Workflow{}, unavailable()
+	}
+	return s.Get(ctx, workspaceID, workflowID, userID)
+}
+
+// RunNow queues a manual execution. The HTTP request returns immediately; the engine runs
+// in the background and streams progress through the run record.
+func (s *Service) RunNow(ctx context.Context, workspaceID, workflowID, userID string) (Run, error) {
+	if err := s.requireMember(ctx, workspaceID, userID); err != nil {
+		return Run{}, err
+	}
+	manage, err := s.canManage(ctx, workspaceID, workflowID, userID)
+	if err != nil {
+		return Run{}, err
+	}
+	if !manage {
+		return Run{}, forbidden("not_workflow_manager")
+	}
+	var archived, groupArchived bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT w.archived_at IS NOT NULL,
+		       EXISTS (SELECT 1 FROM work_groups g
+		               WHERE g.id = w.work_group_id AND g.workspace_id = w.workspace_id
+		                 AND g.archived_at IS NOT NULL)
+		FROM workflows w
+		WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL`,
+		workspaceID, workflowID).Scan(&archived, &groupArchived); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Run{}, notFound()
+		}
+		return Run{}, unavailable()
+	}
+	if archived {
+		return Run{}, conflict("workflow_archived")
+	}
+	if groupArchived {
+		return Run{}, conflict("work_group_archived")
+	}
+	run, err := s.createRun(ctx, workspaceID, workflowID, "manual", userID)
+	if err != nil {
+		return Run{}, err
+	}
+	go s.execute(run.ID, workflowID, workspaceID)
+	return run, nil
+}
+
+func (s *Service) createRun(ctx context.Context, workspaceID, workflowID, trigger, userID string) (Run, error) {
+	var run Run
+	var definition []byte
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO workflow_runs (workspace_id, workflow_id, status, trigger, created_by, definition_version, definition)
+		SELECT $1, $2, 'queued', $3, $4, w.version,
+		       jsonb_build_object(
+		           'name', w.name,
+		           'work_group_id', coalesce(w.work_group_id::text, ''),
+		           'hide_topic', w.hide_topic,
+		           'steps', w.steps
+		       )
+		FROM workflows w
+		WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL
+		RETURNING id::text, workspace_id::text, workflow_id::text, status, trigger,
+		          input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
+		          definition_version, definition, created_at, started_at, finished_at`,
+		workspaceID, workflowID, trigger, userID).Scan(&run.ID, &run.WorkspaceID, &run.WorkflowID,
+		&run.Status, &run.Trigger, &run.Input, &run.Output, &run.Error, &run.TopicID,
+		&run.CreatedBy, &run.DefinitionVersion, &definition, &run.CreatedAt,
+		&run.StartedAt, &run.FinishedAt)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return Run{}, conflict("workflow_run_active")
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Run{}, notFound()
+		}
+		return Run{}, unavailable()
+	}
+	_, _ = s.pool.Exec(ctx, `UPDATE workflows SET last_run_at = now() WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, workflowID)
+	run.Definition = definition
+	run.CreatedAt = run.CreatedAt.UTC()
+	run.StartedAt = utcPtr(run.StartedAt)
+	run.FinishedAt = utcPtr(run.FinishedAt)
+	return run, nil
+}
+
+// ListRuns returns recent executions newest first, without per-step traces.
+func (s *Service) ListRuns(ctx context.Context, workspaceID, workflowID, viewerID string, limit int) ([]Run, error) {
+	if err := s.requireMember(ctx, workspaceID, viewerID); err != nil {
+		return nil, err
+	}
+	if _, err := s.Get(ctx, workspaceID, workflowID, viewerID); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
+		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
+		       definition_version, '{}'::jsonb, created_at, started_at, finished_at
+		FROM workflow_runs
+		WHERE workspace_id = $1 AND workflow_id = $2
+		ORDER BY created_at DESC LIMIT $3`, workspaceID, workflowID, limit)
+	if err != nil {
+		return nil, unavailable()
+	}
+	defer rows.Close()
+	items := make([]Run, 0)
+	for rows.Next() {
+		item, err := scanRun(rows)
+		if err != nil {
+			return nil, unavailable()
+		}
+		items = append(items, item)
+	}
+	if rows.Err() != nil {
+		return nil, unavailable()
+	}
+	return items, nil
+}
+
+// GetRun returns one execution with its step trace.
+func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, viewerID string) (Run, error) {
+	if err := s.requireMember(ctx, workspaceID, viewerID); err != nil {
+		return Run{}, err
+	}
+	if _, err := uuid.Parse(workflowID); err != nil {
+		return Run{}, notFound()
+	}
+	if _, err := uuid.Parse(runID); err != nil {
+		return Run{}, notFound()
+	}
+	run, err := scanRun(s.pool.QueryRow(ctx, `
+		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
+		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
+		       definition_version, '{}'::jsonb, created_at, started_at, finished_at
+		FROM workflow_runs
+		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3`, workspaceID, workflowID, runID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Run{}, notFound()
+	}
+	if err != nil {
+		return Run{}, unavailable()
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, step_id, parent_step_id, kind, status, iteration, input, output, error,
+		       coalesce(decision_id::text, ''), created_at, started_at, finished_at
+		FROM workflow_run_steps
+		WHERE workspace_id = $1 AND run_id = $2
+		ORDER BY created_at`, workspaceID, runID)
+	if err != nil {
+		return Run{}, unavailable()
+	}
+	defer rows.Close()
+	run.Steps = make([]RunStep, 0)
+	for rows.Next() {
+		var step RunStep
+		if err := rows.Scan(&step.ID, &step.StepID, &step.ParentStepID, &step.Kind, &step.Status,
+			&step.Iteration, &step.Input, &step.Output, &step.Error, &step.DecisionID, &step.CreatedAt,
+			&step.StartedAt, &step.FinishedAt); err != nil {
+			return Run{}, unavailable()
+		}
+		step.CreatedAt = step.CreatedAt.UTC()
+		step.StartedAt = utcPtr(step.StartedAt)
+		step.FinishedAt = utcPtr(step.FinishedAt)
+		run.Steps = append(run.Steps, step)
+	}
+	if rows.Err() != nil {
+		return Run{}, unavailable()
+	}
+	return run, nil
+}
+
+func scanRun(row rowScanner) (Run, error) {
+	var item Run
+	var definition []byte
+	if err := row.Scan(&item.ID, &item.WorkspaceID, &item.WorkflowID, &item.Status, &item.Trigger,
+		&item.Input, &item.Output, &item.Error, &item.TopicID, &item.CreatedBy,
+		&item.DefinitionVersion, &definition, &item.CreatedAt,
+		&item.StartedAt, &item.FinishedAt); err != nil {
+		return Run{}, err
+	}
+	item.Definition = definition
+	item.CreatedAt = item.CreatedAt.UTC()
+	item.StartedAt = utcPtr(item.StartedAt)
+	item.FinishedAt = utcPtr(item.FinishedAt)
+	return item, nil
+}
+
+// StartScheduler runs the schedule scanner until the context ends. Only one scanner should be
+// started per process; row locks make additional instances safe but unnecessary.
+func (s *Service) StartScheduler(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = s.opts.SchedulerInterval
+	}
+	s.reconcileInterrupted(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.scanDue(ctx); err != nil {
+				s.logger().Error("workflow_schedule_scan_failed", "error", err)
+			}
+			s.reconcileInterrupted(ctx)
+		}
+	}
+}
+
+// reconcileInterrupted concludes runs no execution owns any more. An execution cancels
+// itself at RunTimeout, so a run still running past that deadline lost its process — for
+// example when the recipe restarted the control plane that was watching it. The verdict
+// is still read from the agent's own run: the record reports what the work did, not who
+// was watching.
+func (s *Service) reconcileInterrupted(ctx context.Context) {
+	grace := s.opts.RunTimeout + 5*time.Minute
+	rows, err := s.pool.Query(ctx, `
+		SELECT workspace_id::text, id::text FROM workflow_runs
+		WHERE status = 'running' AND started_at < now() - make_interval(secs => $1)
+		ORDER BY started_at LIMIT 20`, grace.Seconds())
+	if err != nil {
+		s.logger().Error("workflow_run_recovery_failed", "error", err)
+		return
+	}
+	type orphan struct{ workspaceID, runID string }
+	orphans := make([]orphan, 0, 20)
+	for rows.Next() {
+		var item orphan
+		if err := rows.Scan(&item.workspaceID, &item.runID); err != nil {
+			rows.Close()
+			s.logger().Error("workflow_run_recovery_failed", "error", err)
+			return
+		}
+		orphans = append(orphans, item)
+	}
+	rows.Close()
+	for _, item := range orphans {
+		s.settleInterrupted(ctx, item.workspaceID, item.runID)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs SET status = 'failed', error = 'run_never_started', finished_at = now()
+		WHERE status = 'queued' AND created_at < now() - interval '1 hour'`); err != nil {
+		s.logger().Error("workflow_queue_recovery_failed", "error", err)
+	}
+}
+
+// openStep is a step record left running by the lost execution.
+type openStep struct {
+	id, stepID, parentID, kind, workItemID string
+}
+
+// settleInterrupted closes one orphaned run from its final step. The step must be the
+// recipe's last root step: that is the only position where nothing is left to execute,
+// so the outcome can be adopted instead of re-running work that already happened.
+func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID string) {
+	var definition []byte
+	var startedAt time.Time
+	var detached bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT coalesce(definition, '{}'::jsonb), coalesce(started_at, created_at), detached_at IS NOT NULL
+		FROM workflow_runs
+		WHERE workspace_id = $1 AND id = $2 AND status = 'running'`, workspaceID, runID).
+		Scan(&definition, &startedAt, &detached); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			s.logger().Error("workflow_run_settle_failed", "run_id", runID, "error", err)
+		}
+		return
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, step_id, coalesce(parent_step_id, ''), kind, coalesce(work_item_id::text, '')
+		FROM workflow_run_steps
+		WHERE workspace_id = $1 AND run_id = $2 AND status = 'running'
+		ORDER BY created_at`, workspaceID, runID)
+	if err != nil {
+		s.logger().Error("workflow_run_settle_failed", "run_id", runID, "error", err)
+		return
+	}
+	open := make([]openStep, 0, 2)
+	for rows.Next() {
+		var item openStep
+		if err := rows.Scan(&item.id, &item.stepID, &item.parentID, &item.kind, &item.workItemID); err != nil {
+			rows.Close()
+			s.logger().Error("workflow_run_settle_failed", "run_id", runID, "error", err)
+			return
+		}
+		open = append(open, item)
+	}
+	rows.Close()
+	reason := interruptReason(detached)
+	if len(open) != 1 {
+		s.interruptRun(ctx, runID, open, reason)
+		return
+	}
+	step := open[0]
+	if step.parentID != "" || step.workItemID == "" ||
+		(step.kind != StepAgent && step.kind != StepHandoff) || !lastRootStep(definition, step.stepID) {
+		s.interruptRun(ctx, runID, open, reason)
+		return
+	}
+	pending, active, runs, err := s.chainState(ctx, workspaceID, step.workItemID)
+	if err != nil {
+		s.logger().Error("workflow_run_settle_failed", "run_id", runID, "error", err)
+		return
+	}
+	if pending > 0 || active > 0 {
+		// The agent is still working: the next sweep reads its outcome. A run open for
+		// twice its budget is not progressing, so it stops holding the recipe's slot.
+		if time.Since(startedAt) <= 2*s.opts.RunTimeout {
+			return
+		}
+		s.interruptRun(ctx, runID, open, "run_never_settled")
+		return
+	}
+	if runs == 0 {
+		s.finishStep(step.id, StatusFailed, "", "workflow: no agent was triggered", time.Time{})
+		s.finishRun(ctx, runID, StatusFailed, "", "workflow: no agent was triggered", time.Time{})
+		return
+	}
+	// The run ended when the agent stopped working, not when this sweep found it.
+	endedAt := s.chainEndedAt(ctx, workspaceID, step.workItemID)
+	output, failure := s.collectRuns(ctx, workspaceID, step.workItemID)
+	if failure != nil {
+		s.finishStep(step.id, StatusFailed, "", errorText(failure), endedAt)
+		s.finishRun(ctx, runID, StatusFailed, "", errorText(failure), endedAt)
+		return
+	}
+	s.finishStep(step.id, StatusSucceeded, output, "", endedAt)
+	s.finishRun(ctx, runID, StatusSucceeded, output, "", endedAt)
+}
+
+// interruptRun closes a run whose work cannot be identified: the process died between
+// steps or inside a branch, so there is no outcome to adopt and claiming one would lie.
+func (s *Service) interruptRun(ctx context.Context, runID string, steps []openStep, reason string) {
+	for _, step := range steps {
+		s.finishStep(step.id, StatusFailed, "", reason, time.Time{})
+	}
+	s.finishRun(ctx, runID, StatusFailed, "", reason, time.Time{})
+	s.logger().Info("workflow_run_interrupted", "run_id", runID, "reason", reason)
+}
+
+// chainEndedAt is the moment the last run of a settled chain stopped working. Reporting a
+// run's duration to here keeps the record about the work, not about when the sweep ran.
+func (s *Service) chainEndedAt(ctx context.Context, workspaceID, workID string) time.Time {
+	var endedAt *time.Time
+	err := s.pool.QueryRow(ctx, `
+		WITH RECURSIVE chain AS (
+			SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
+			UNION
+			SELECT w.id
+			FROM topic_work_items w
+			JOIN topic_handoffs h ON h.id = w.trigger_handoff_id AND h.workspace_id = w.workspace_id
+			JOIN runs r ON r.id = h.source_run_id AND r.workspace_id = h.workspace_id
+			JOIN chain c ON r.work_item_id = c.id
+		)
+		SELECT max(r.updated_at) FROM runs r JOIN chain c ON c.id = r.work_item_id`,
+		workspaceID, workID).Scan(&endedAt)
+	if err != nil || endedAt == nil {
+		return time.Time{}
+	}
+	return *endedAt
+}
+
+// interruptReason says why a run had to be closed without an outcome: it spent its budget
+// and could not go on, or its process disappeared.
+func interruptReason(detached bool) string {
+	if detached {
+		return "run_timed_out"
+	}
+	return "control_plane_restarted"
+}
+
+// lastRootStep reports whether stepID is the recipe's final root step.
+func lastRootStep(definition []byte, stepID string) bool {
+	var pinned runDefinition
+	if err := json.Unmarshal(definition, &pinned); err != nil || len(pinned.Steps) == 0 {
+		return false
+	}
+	return pinned.Steps[len(pinned.Steps)-1].ID == stepID
+}
+
+// scanDue claims due recipes one row at a time. The workflow row lock serializes multiple
+// control-plane instances; the unique active-run index is the second guard.
+func (s *Service) scanDue(ctx context.Context) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, workspace_id::text, trigger, enabled, created_by::text
+		FROM workflows
+		WHERE enabled AND deleted_at IS NULL AND archived_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM work_groups g
+		                  WHERE g.id = workflows.work_group_id
+		                    AND g.workspace_id = workflows.workspace_id
+		                    AND g.archived_at IS NOT NULL)
+		  AND next_run_at IS NOT NULL AND next_run_at <= now()
+		ORDER BY next_run_at
+		LIMIT 5
+		FOR UPDATE SKIP LOCKED`)
+	if err != nil {
+		return err
+	}
+	type due struct {
+		id, workspaceID, createdBy string
+		trigger                    Trigger
+	}
+	items := make([]due, 0)
+	for rows.Next() {
+		var item due
+		var raw []byte
+		var enabled bool
+		if err := rows.Scan(&item.id, &item.workspaceID, &raw, &enabled, &item.createdBy); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := json.Unmarshal(raw, &item.trigger); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, item)
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return rows.Err()
+	}
+	now := s.now()
+	launch := make([]string, 0, len(items))
+	for _, item := range items {
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workflow_runs
+			WHERE workflow_id = $1 AND status IN ('queued', 'running'))`, item.id).Scan(&active); err != nil {
+			return err
+		}
+		next, err := NextRun(item.trigger, now)
+		if err != nil {
+			s.logger().Error("workflow_schedule_invalid", "workflow_id", item.id, "error", err)
+			next = nil
+		}
+		enabled := next != nil
+		if _, err := tx.Exec(ctx, `UPDATE workflows SET next_run_at = $2, enabled = $3, last_run_at = $4
+			WHERE id = $1`, item.id, next, enabled, now); err != nil {
+			return err
+		}
+		if active {
+			continue
+		}
+		var runID string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO workflow_runs (workspace_id, workflow_id, status, trigger, created_by, definition_version, definition)
+			SELECT $1, $2, 'queued', 'schedule', NULLIF($3,'')::uuid, w.version,
+			       jsonb_build_object(
+			           'name', w.name,
+			           'work_group_id', coalesce(w.work_group_id::text, ''),
+			           'hide_topic', w.hide_topic,
+			           'steps', w.steps
+			       )
+			FROM workflows w WHERE w.id = $2
+			RETURNING id::text`, item.workspaceID, item.id, item.createdBy).Scan(&runID); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				continue
+			}
+			return err
+		}
+		launch = append(launch, runID+"|"+item.id+"|"+item.workspaceID)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	for _, item := range launch {
+		parts := strings.SplitN(item, "|", 3)
+		if len(parts) == 3 {
+			go s.execute(parts[0], parts[1], parts[2])
+		}
+	}
+	return nil
+}

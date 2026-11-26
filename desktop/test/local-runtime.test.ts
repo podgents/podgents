@@ -1,0 +1,397 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+import { LocalRuntime, type LocalRuntimeOptions } from "../src/local-runtime";
+
+/**
+ * The bundled runtime is what makes the desktop a local execution host. These tests keep the
+ * boundary between "this build has no runtime" and "the runtime is installed but not enrolled",
+ * and check that enrollment never touches the user's own Pi configuration.
+ */
+
+function makeRuntime(overrides: Partial<LocalRuntimeOptions> = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-local-runtime-"));
+  const resources = path.join(root, "resources");
+  const bin = path.join(resources, "runtime", "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  for (const name of ["podgents", "pi"]) fs.writeFileSync(path.join(bin, name), "");
+  const piDir = path.join(resources, "runtime", "pi");
+  fs.mkdirSync(path.join(piDir, "dist", "bundle"), { recursive: true });
+  fs.writeFileSync(path.join(piDir, "package.json"), JSON.stringify({ version: "1.5.2" }));
+  fs.writeFileSync(path.join(piDir, "dist", "bundle", "cli.js"), "bundled");
+  const dataDir = path.join(root, "data");
+
+  const child = { on: vi.fn(), kill: vi.fn(() => true) };
+  const enroll = vi.fn(async (_command: string, args: string[], _options: { env: NodeJS.ProcessEnv; timeout: number }) => {
+    const index = args.indexOf("--data-dir");
+    const target = index >= 0 ? (args[index + 1] ?? "") : "";
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(
+      path.join(target, "registrations.json"),
+      JSON.stringify({
+        version: 1,
+        registrations: [
+          {
+            workspace_id: "ws-1",
+            machine_id: "machine-1",
+            control_plane_url: "https://podgents.example.com",
+          },
+        ],
+      }),
+    );
+  });
+
+  const runtime = new LocalRuntime({
+    resourcesPath: resources,
+    execPath: "/Applications/PodGents.app/Contents/MacOS/PodGents",
+    dataDir,
+    version: "0.1.2",
+    platform: "darwin",
+    spawn: vi.fn(() => child),
+    enroll,
+    ...overrides,
+  });
+  return { runtime, root, resources, dataDir, child, enroll };
+}
+
+const input = {
+  serverUrl: "https://podgents.example.com/",
+  token: "token-1",
+  workspaceId: "ws-1",
+  userId: "user-1",
+};
+
+describe("桌面端本地运行时", () => {
+  it("没有内置二进制时不冒充可用", async () => {
+    const { runtime, resources } = makeRuntime();
+    fs.rmSync(path.join(resources, "runtime"), { recursive: true });
+    expect(runtime.status()).toEqual({ state: "unavailable" });
+    await expect(runtime.enable(input)).rejects.toThrow();
+  });
+
+  it("有二进制但未接入时状态为 idle 并携带随包 Pi 版本", () => {
+    const { runtime } = makeRuntime();
+    expect(runtime.status()).toMatchObject({ state: "idle", version: "0.1.2", piVersion: "1.5.2" });
+  });
+
+  it("接入后记录循环地址、写入独立 Pi 配置并启动 Daemon", async () => {
+    const { runtime, dataDir } = makeRuntime();
+    const status = await runtime.enable(input);
+
+    expect(status).toMatchObject({
+      state: "enrolled",
+      serverUrl: "https://podgents.example.com",
+      machineId: "machine-1",
+      workspaces: ["ws-1"],
+      owners: { "ws-1": "user-1" },
+    });
+    const config = JSON.parse(fs.readFileSync(path.join(dataDir, "runtime", "daemon.json"), "utf8"));
+    expect(config.tools.pi).toBe(
+      path.join(dataDir, "..", "resources", "runtime", "bin", "pi"),
+    );
+    expect(config.workspace_root).toBe(path.join(dataDir, "runtime", "workspaces"));
+    expect(config.bundled_skills).toBeUndefined();
+  });
+
+  it("Daemon 的环境只多出桌面端需要的变量，Pi 状态留在应用目录", async () => {
+    const sent: NodeJS.ProcessEnv[] = [];
+    const { runtime, dataDir } = makeRuntime({
+      spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        sent.push(options.env);
+        return { on: vi.fn(), kill: vi.fn(() => true) };
+      }) as never,
+    });
+    await runtime.enable(input);
+
+    const env = sent[0] ?? {};
+    expect(env.PODGENTS_DAEMON_DESKTOP).toBe("1");
+    expect(env.PI_CODING_AGENT_DIR).toBeUndefined();
+    expect(env.PODGENTS_DAEMON_CONNECT_TOKEN).toBeUndefined();
+    expect(env.PODGENTS_DESKTOP_PI_SCRIPT).toContain(path.join("runtime", "pi", "dist", "bundle", "cli.js"));
+    expect(env.AGENT_BROWSER_SKILLS_DIR).toContain(path.join("runtime", "agent-browser", "skill-data"));
+    expect(env.AGENT_DESKTOP_HOME).toContain(path.join("runtime", "agent-desktop"));
+    expect(env.AGENT_DESKTOP_SESSION).toBeUndefined();
+    expect(env.PATH?.split(":").at(0)).toContain(path.join("runtime", "bin"));
+  });
+
+  it("工具进程继承光标会话，停掉运行时时一并结束", async () => {
+    const sent: NodeJS.ProcessEnv[] = [];
+    const close = vi.fn();
+    const { runtime } = makeRuntime({
+      spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        sent.push(options.env);
+        return { on: vi.fn(), kill: vi.fn(() => true) };
+      }) as never,
+      agentCursor: vi.fn(async () => ({ id: "run-1", close })),
+    });
+    await runtime.enable(input);
+
+    expect(sent[0]?.AGENT_DESKTOP_SESSION).toBe("run-1");
+    runtime.stop();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("没有光标会话时工具进程不带会话变量", async () => {
+    const sent: NodeJS.ProcessEnv[] = [];
+    const { runtime } = makeRuntime({
+      spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        sent.push(options.env);
+        return { on: vi.fn(), kill: vi.fn(() => true) };
+      }) as never,
+      agentCursor: vi.fn(async () => null),
+    });
+    await runtime.enable(input);
+
+    expect(sent[0]?.AGENT_DESKTOP_SESSION).toBeUndefined();
+  });
+
+  it("macOS 上用包内的 Helper 当作 Pi 的 Node 运行时，Pi 进程不再多占一个 Dock 图标", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-dock-"));
+    const execPath = path.join(root, "PodGents.app", "Contents", "MacOS", "PodGents");
+    const helper = path.join(
+      root,
+      "PodGents.app",
+      "Contents",
+      "Frameworks",
+      "PodGents Helper.app",
+      "Contents",
+      "MacOS",
+      "PodGents Helper",
+    );
+    fs.mkdirSync(path.dirname(execPath), { recursive: true });
+    fs.mkdirSync(path.dirname(helper), { recursive: true });
+    fs.writeFileSync(execPath, "");
+    fs.writeFileSync(helper, "");
+    const sent: NodeJS.ProcessEnv[] = [];
+    const { runtime } = makeRuntime({
+      execPath,
+      spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        sent.push(options.env);
+        return { on: vi.fn(), kill: vi.fn(() => true) };
+      }) as never,
+    });
+
+    await runtime.enable(input);
+
+    expect(sent[0]?.PODGENTS_DESKTOP_NODE).toBe(helper);
+  });
+
+  it("其他平台直接用 Electron 自身作为 Pi 的 Node 运行时", async () => {
+    const sent: NodeJS.ProcessEnv[] = [];
+    const execPath = "/opt/podgents/podgents";
+    const { runtime } = makeRuntime({
+      platform: "linux",
+      execPath,
+      spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        sent.push(options.env);
+        return { on: vi.fn(), kill: vi.fn(() => true) };
+      }) as never,
+    });
+
+    await runtime.enable(input);
+
+    expect(sent[0]?.PODGENTS_DESKTOP_NODE).toBe(execPath);
+  });
+
+  it("始终使用随包固定的 Pi 版本，忽略旧版遗留的 pi-updates 目录", async () => {
+    const sent: NodeJS.ProcessEnv[] = [];
+    const { runtime, resources, dataDir } = makeRuntime({
+      spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        sent.push(options.env);
+        return { on: vi.fn(), kill: vi.fn(() => true) };
+      }) as never,
+    });
+    const legacy = path.join(dataDir, "pi-updates", "1.6.0");
+    fs.mkdirSync(path.join(legacy, "dist", "bundle"), { recursive: true });
+    fs.writeFileSync(path.join(legacy, "package.json"), JSON.stringify({ version: "1.6.0" }));
+    fs.writeFileSync(path.join(legacy, "dist", "bundle", "cli.js"), "legacy-updated");
+    fs.mkdirSync(path.join(dataDir, "pi-updates"), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "pi-updates", "active.json"), JSON.stringify({ version: "1.6.0" }));
+
+    const status = await runtime.enable(input);
+    expect(sent[0]?.PODGENTS_DESKTOP_PI_SCRIPT).toBe(path.join(resources, "runtime", "pi", "dist", "bundle", "cli.js"));
+    expect(runtime.bundledPiVersion()).toBe("1.5.2");
+    expect(status.piVersion).toBe("1.5.2");
+  });
+
+  it("断开单个空间时移除本地登记与归属记录，无剩余空间时停掉 Daemon", async () => {
+    const onStatus = vi.fn();
+    const { runtime, child } = makeRuntime({ onStatus });
+    await runtime.enable(input);
+    expect(runtime.status().workspaces).toEqual(["ws-1"]);
+    expect(runtime.status().machineIds).toEqual({ "ws-1": "machine-1" });
+
+    const next = runtime.disable("ws-1");
+    expect(next.state).toBe("idle");
+    expect(next.workspaces).toBeUndefined();
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ state: "idle", piVersion: "1.5.2" }));
+  });
+
+  it("一次性令牌走环境变量，不进入命令行参数", async () => {
+    const { runtime, enroll } = makeRuntime();
+    await runtime.enable(input);
+    const call = enroll.mock.calls[0];
+    if (!call) throw new Error("enroll was not called");
+    const [command, args, options] = call;
+    expect(command).toContain(path.join("runtime", "bin", "podgents"));
+    expect(args).not.toContain("token-1");
+    expect(options?.env.PODGENTS_DAEMON_CONNECT_TOKEN).toBe("token-1");
+  });
+
+  it("重新接入会重启 Daemon，用新凭据继续领取任务", async () => {
+    const { runtime, child, enroll } = makeRuntime();
+    await runtime.enable(input);
+    await runtime.enable({ ...input, token: "token-2" });
+    expect(enroll).toHaveBeenCalledTimes(2);
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("reports the default limits before the user changes them", () => {
+    const { runtime } = makeRuntime();
+    expect(runtime.settings()).toEqual({ capacity: 1, runTimeoutMinutes: 0, idleTimeoutMinutes: 120 });
+  });
+
+  it("stores changed limits, restarts the Daemon and keeps the rest of the configuration", async () => {
+    const { runtime, dataDir, child } = makeRuntime();
+    await runtime.enable(input);
+
+    const saved = runtime.saveSettings({ capacity: 3, runTimeoutMinutes: 60, idleTimeoutMinutes: 30 });
+
+    expect(saved).toEqual({ capacity: 3, runTimeoutMinutes: 60, idleTimeoutMinutes: 30 });
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    const config = JSON.parse(fs.readFileSync(path.join(dataDir, "runtime", "daemon.json"), "utf8"));
+    expect(config).toMatchObject({
+      capacity: 3,
+      run_timeout: "1h",
+      run_idle_timeout: "30m",
+      workspace_root: path.join(dataDir, "runtime", "workspaces"),
+    });
+    expect(config.tools.pi).toBe(path.join(dataDir, "..", "resources", "runtime", "bin", "pi"));
+  });
+
+  it("restarts the Daemon after it exits so new settings apply", async () => {
+    const exits: Array<() => void> = [];
+    const spawn = vi.fn(() => ({
+      on: (_event: "exit", listener: () => void) => {
+        exits.push(listener);
+        return undefined;
+      },
+      kill: vi.fn(() => true),
+    }));
+    const { runtime } = makeRuntime({ spawn: spawn as never });
+
+    await runtime.enable(input);
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    runtime.saveSettings({ capacity: 2 });
+    exits[0]!();
+
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(runtime.status().error).toBeUndefined();
+  });
+
+  it("does not start the runtime when settings are saved while quitting", async () => {
+    const spawn = vi.fn(() => ({ on: vi.fn(), kill: vi.fn(() => true) }));
+    const { runtime } = makeRuntime({ spawn: spawn as never });
+    await runtime.enable(input);
+
+    runtime.stop();
+    spawn.mockClear();
+    runtime.saveSettings({ capacity: 3 });
+
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("keeps saved limits when the app prepares the runtime again", async () => {
+    const { runtime, dataDir } = makeRuntime();
+    await runtime.enable(input);
+    runtime.saveSettings({ capacity: 4, runTimeoutMinutes: 120, idleTimeoutMinutes: 60 });
+
+    await runtime.enable(input);
+
+    const config = JSON.parse(fs.readFileSync(path.join(dataDir, "runtime", "daemon.json"), "utf8"));
+    expect(config.capacity).toBe(4);
+    expect(config.run_timeout).toBe("2h");
+    expect(config.run_idle_timeout).toBe("1h");
+    expect(runtime.settings()).toEqual({ capacity: 4, runTimeoutMinutes: 120, idleTimeoutMinutes: 60 });
+  });
+
+  it("clamps limits to what a computer can run", () => {
+    const { runtime } = makeRuntime();
+    expect(runtime.saveSettings({ capacity: 99 }).capacity).toBe(8);
+    expect(runtime.saveSettings({ capacity: 0 }).capacity).toBe(1);
+    expect(runtime.saveSettings({ capacity: 2.6 }).capacity).toBe(3);
+  });
+
+  it("reads hand-edited durations such as mixed units", () => {
+    const { runtime, dataDir } = makeRuntime();
+    fs.mkdirSync(path.join(dataDir, "runtime"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, "runtime", "daemon.json"),
+      JSON.stringify({ capacity: 2, run_timeout: "1h30m", run_idle_timeout: "0s" }),
+    );
+    expect(runtime.settings()).toEqual({ capacity: 2, runTimeoutMinutes: 90, idleTimeoutMinutes: 0 });
+  });
+
+  it("换账号登录时状态提示需要重新接入", async () => {
+    const { runtime } = makeRuntime();
+    await runtime.enable(input);
+    expect(runtime.status().owners?.["ws-1"]).toBe("user-1");
+    expect(runtime.status().owners?.["ws-1"]).not.toBe("user-2");
+  });
+
+  it("退出应用时停掉 Daemon，不留下继续领取任务的进程", async () => {
+    const { runtime, child } = makeRuntime();
+    await runtime.enable(input);
+    runtime.stop();
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("reports the daemon that already owns this computer", async () => {
+    const exits: Array<() => void> = [];
+    let feed: ((chunk: string) => void) | undefined;
+    const { runtime } = makeRuntime({
+      spawn: vi.fn(() => ({
+        on: (_event: "exit", listener: () => void) => {
+          exits.push(listener);
+          return undefined;
+        },
+        stdout: {
+          on: (_event: "data", listener: (chunk: Buffer | string) => void) => {
+            feed = (chunk: string) => listener(chunk);
+            return undefined;
+          },
+        },
+        stderr: { on: () => undefined },
+        kill: vi.fn(() => true),
+      })) as never,
+    });
+
+    await runtime.enable(input);
+    expect(runtime.status().error).toBeUndefined();
+
+    feed?.(
+      [
+        "{",
+        '  "error": "already_running",',
+        '  "holder": {',
+        '    "pid": 42234,',
+        '    "version": "0.1.57",',
+        '    "data_dir": "/Users/someone/.local/share/podgents",',
+        '    "started_at": "2026-11-18T05:43:34.431611Z"',
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    for (const exit of exits) exit();
+
+    expect(runtime.status().error).toEqual({
+      reason: "already_running",
+      holder: { pid: 42234, version: "0.1.57", dataDir: "/Users/someone/.local/share/podgents" },
+    });
+  });
+});

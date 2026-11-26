@@ -1,0 +1,109 @@
+package executor
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// fakeAgentDesktop puts a script named agent-desktop on PATH that logs every call and answers the
+// overlay request with output.
+func fakeAgentDesktop(t *testing.T, output string) (calls func() []string) {
+	t.Helper()
+	dir := t.TempDir()
+	record := filepath.Join(dir, "calls")
+	script := filepath.Join(dir, "agent-desktop")
+	body := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + record + "\nprintf '%s' '" + output + "'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatalf("write fake CLI: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() []string {
+		content, err := os.ReadFile(record)
+		if err != nil {
+			return nil
+		}
+		return strings.Split(strings.TrimSpace(string(content)), "\n")
+	}
+}
+
+const cursorDrawnEnvelope = `{"version":"2.6","ok":true,"data":{"rendered":true}}`
+
+func TestPrepareDesktopCursorEnablesTheSessionOverlay(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	t.Setenv("AGENT_DESKTOP_SESSION", "run-1")
+
+	enableDesktopCursor(context.Background())
+
+	want := "cursor-overlay enable --session run-1 --size " + desktopCursorSize
+	if got := calls(); len(got) != 1 || got[0] != want {
+		t.Fatalf("calls = %q, want [%q]", got, want)
+	}
+}
+
+func TestPrepareDesktopCursorKeepsWorkingWithoutASession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	t.Setenv("AGENT_DESKTOP_SESSION", "")
+
+	enableDesktopCursor(context.Background())
+
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("calls = %q, want none", got)
+	}
+}
+
+func TestPrepareDesktopCursorRunsOnceAfterADraw(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	t.Setenv("AGENT_DESKTOP_SESSION", "run-2")
+
+	executor := &Executor{}
+	executor.prepareDesktopCursor(context.Background())
+	executor.prepareDesktopCursor(context.Background())
+
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("calls = %q, want one", got)
+	}
+}
+
+func TestPrepareDesktopCursorRetriesAfterAnEmptyDraw(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, `{"version":"2.6","ok":true,"data":{"rendered":false}}`)
+	t.Setenv("AGENT_DESKTOP_SESSION", "run-3")
+
+	executor := &Executor{}
+	executor.prepareDesktopCursor(context.Background())
+	executor.prepareDesktopCursor(context.Background())
+
+	if got := calls(); len(got) != 2 {
+		t.Fatalf("calls = %q, want two", got)
+	}
+}
+
+func TestCursorDrawn(t *testing.T) {
+	cases := map[string]bool{
+		`{"data":{"rendered":true}}`:  true,
+		`{"data":{"rendered":false}}`: false,
+		`{"data":{}}`:                 true,
+		`not json`:                    true,
+		`{"ok":true,"data":{"enabled":true,"rendered":false}}`: false,
+	}
+	for output, want := range cases {
+		if got := cursorDrawn([]byte(output)); got != want {
+			t.Fatalf("cursorDrawn(%s) = %v, want %v", output, got, want)
+		}
+	}
+}

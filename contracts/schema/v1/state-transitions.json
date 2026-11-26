@@ -1,0 +1,267 @@
+{
+  "build": {
+    "cancelled": [],
+    "failed": [],
+    "queued": [
+      "running",
+      "failed",
+      "cancelled"
+    ],
+    "running": [
+      "succeeded",
+      "failed",
+      "cancelled",
+      "unknown"
+    ],
+    "succeeded": [],
+    "unknown": []
+  },
+  "cluster": {
+    "degraded": [
+      "ready",
+      "unreachable",
+      "detaching",
+      "destroying"
+    ],
+    "destroyed": [],
+    "destroying": [
+      "failed",
+      "destroyed"
+    ],
+    "detached": [],
+    "detaching": [
+      "detached"
+    ],
+    "failed": [
+      "installing",
+      "ready",
+      "detaching",
+      "detached",
+      "destroying",
+      "destroyed"
+    ],
+    "installing": [
+      "ready",
+      "degraded",
+      "unreachable",
+      "failed",
+      "destroying"
+    ],
+    "pending": [
+      "installing",
+      "ready",
+      "degraded",
+      "unreachable",
+      "failed",
+      "detaching"
+    ],
+    "ready": [
+      "degraded",
+      "unreachable",
+      "detaching",
+      "destroying"
+    ],
+    "unreachable": [
+      "ready",
+      "degraded",
+      "detaching",
+      "destroying"
+    ]
+  },
+  "infra_operation": {
+    "blocked": [
+      "queued",
+      "cancelled"
+    ],
+    "cancelled": [],
+    "failed": [
+      "queued",
+      "cancelled"
+    ],
+    "queued": [
+      "running",
+      "failed",
+      "blocked",
+      "cancelled"
+    ],
+    "running": [
+      "succeeded",
+      "failed",
+      "blocked",
+      "unknown"
+    ],
+    "succeeded": [],
+    "unknown": [
+      "succeeded",
+      "failed"
+    ]
+  },
+  "message": {
+    "delivered": [
+      "processed",
+      "failed"
+    ],
+    "failed": [
+      "pending"
+    ],
+    "pending": [
+      "delivered",
+      "failed"
+    ],
+    "processed": []
+  },
+  "node": {
+    "drain_failed": [
+      "not_ready",
+      "draining"
+    ],
+    "drained": [
+      "ready",
+      "removing",
+      "removed"
+    ],
+    "draining": [
+      "not_ready",
+      "drained",
+      "drain_failed"
+    ],
+    "joining": [
+      "ready",
+      "not_ready",
+      "removing"
+    ],
+    "not_ready": [
+      "ready",
+      "draining",
+      "removing"
+    ],
+    "ready": [
+      "not_ready",
+      "draining",
+      "removing"
+    ],
+    "removed": [],
+    "removing": [
+      "removed"
+    ]
+  },
+  "operation": {
+    "applied": [],
+    "approved": [
+      "expired",
+      "voided",
+      "applied",
+      "failed",
+      "unknown"
+    ],
+    "expired": [],
+    "failed": [],
+    "rejected": [],
+    "requested": [
+      "approved",
+      "rejected",
+      "expired",
+      "voided"
+    ],
+    "unknown": [
+      "applied",
+      "failed"
+    ],
+    "voided": []
+  },
+  "release": {
+    "created": [
+      "deploying",
+      "failed"
+    ],
+    "deploying": [
+      "succeeded",
+      "partial",
+      "failed"
+    ],
+    "failed": [
+      "deploying",
+      "succeeded",
+      "partial"
+    ],
+    "partial": [
+      "deploying",
+      "succeeded",
+      "failed"
+    ],
+    "succeeded": []
+  },
+  "round": {
+    "ended": [],
+    "open": [
+      "ended"
+    ]
+  },
+  "run": {
+    "cancelled": [],
+    "failed": [
+      "queued"
+    ],
+    "leased": [
+      "queued",
+      "running",
+      "waiting",
+      "failed",
+      "cancelled"
+    ],
+    "queued": [
+      "leased",
+      "waiting",
+      "failed",
+      "cancelled"
+    ],
+    "running": [
+      "waiting",
+      "succeeded",
+      "failed",
+      "unknown",
+      "cancelled"
+    ],
+    "succeeded": [],
+    "unknown": [
+      "queued"
+    ],
+    "waiting": [
+      "queued",
+      "failed",
+      "unknown",
+      "cancelled"
+    ]
+  },
+  "target": {
+    "deploying": [
+      "verifying",
+      "failed",
+      "unknown"
+    ],
+    "exited": [],
+    "failed": [
+      "deploying",
+      "exited"
+    ],
+    "pending": [
+      "deploying",
+      "failed",
+      "exited"
+    ],
+    "succeeded": [
+      "exited"
+    ],
+    "unknown": [
+      "deploying",
+      "succeeded",
+      "failed",
+      "exited"
+    ],
+    "verifying": [
+      "succeeded",
+      "failed",
+      "unknown"
+    ]
+  }
+}

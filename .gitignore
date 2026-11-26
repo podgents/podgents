@@ -1,0 +1,39 @@
+# Build artifacts
+/bin/
+/dist/
+/web/dist/
+/desktop/dist/
+/desktop/release/
+/desktop/runtime/
+/desktop/.runtime-cache/
+*.test
+*.out
+*.exe
+
+# Evidence and prototype scratch directories
+/docs/evidence/
+/prototype/
+
+# Dependencies
+web/node_modules/
+web/.vite/
+node_modules/
+
+# Local configuration and secrets: only *.example.* may be committed
+*.local.yaml
+*.local.yml
+*.local.json
+.env
+.env.*
+
+# Runtime data
+*.log
+.DS_Store
+coverage/
+
+# TypeScript incremental build info
+*.tsbuildinfo
+tmp/
+
+# Temporary work directories for local verification (control-plane binaries, run logs)
+.tmp-*/

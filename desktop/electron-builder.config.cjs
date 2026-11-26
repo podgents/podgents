@@ -1,0 +1,93 @@
+const path = require("node:path");
+
+const updateUrl = process.env.PODGENTS_DESKTOP_UPDATE_URL?.trim();
+const serverUrl = process.env.PODGENTS_DESKTOP_SERVER_URL?.trim() || "";
+// Checkout this build came from, so the app can rebuild itself from the same tree.
+const repoPath = path.resolve(__dirname, "..");
+const targetPlatform = process.env.PODGENTS_DESKTOP_TARGET_PLATFORM?.trim();
+const targetArch = process.env.PODGENTS_DESKTOP_ARCH?.trim();
+// An in-app update packages into a scratch directory, so only normal builds write to release/.
+const buildDir = process.env.PODGENTS_DESKTOP_BUILD_DIR?.trim();
+
+/**
+ * Notarization runs only when the credentials electron-builder understands are present:
+ *   - Apple ID: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
+ *   - API key:  APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
+ * Without them the build stays unsigned or development-signed; scripts/package.mjs then removes
+ * update metadata and points users to scripts/install-desktop.sh.
+ */
+const hasAppleIdCredentials = Boolean(
+  process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID,
+);
+const hasApiKeyCredentials = Boolean(
+  process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER,
+);
+const isUnsignedMacBuild =
+  targetPlatform === "darwin" && !(hasAppleIdCredentials || hasApiKeyCredentials);
+
+/**
+ * Repository builds update from GitHub releases; server builds set PODGENTS_DESKTOP_UPDATE_URL
+ * to a generic feed and may bake their own instance address into the package.
+ */
+module.exports = {
+  appId: "ai.podgents.desktop",
+  productName: "PodGents",
+  copyright: `Copyright © ${new Date().getFullYear()} PodGents`,
+  directories: {
+    output: buildDir ? path.resolve(__dirname, "..", buildDir) : "release",
+    buildResources: "build",
+  },
+  files: ["dist/**/*", "setup/**/*", "build/icon.png", "package.json"],
+  // Daemon, Pi and the bundled tools live outside the asar so they stay directly executable.
+  extraResources: [{ from: "runtime", to: "runtime", filter: ["**/*"] }],
+  extraMetadata: {
+    main: "dist/main.js",
+    podgents: {
+      serverUrl,
+      repoPath,
+    },
+  },
+  asar: true,
+  npmRebuild: false,
+  artifactName: "PodGents-${version}-${os}-${arch}.${ext}",
+  mac: {
+    category: "public.app-category.productivity",
+    darkModeSupport: true,
+    icon: "build/icon-mac.png",
+    hardenedRuntime: true,
+    gatekeeperAssess: false,
+    entitlements: "build/entitlements.mac.plist",
+    entitlementsInherit: "build/entitlements.mac.plist",
+    notarize: hasAppleIdCredentials || hasApiKeyCredentials,
+    // The packaged runtime contains one platform/arch; Apple silicon is the supported package
+    // until the build stages a separate runtime per architecture.
+    target: [
+      { target: "dmg", arch: ["arm64"] },
+      { target: "zip", arch: ["arm64"] },
+    ],
+  },
+  win: {
+    icon: "build/icon.png",
+    target: [{ target: "nsis", arch: ["x64"] }],
+  },
+  nsis: {
+    oneClick: false,
+    perMachine: false,
+    allowToChangeInstallationDirectory: true,
+    createDesktopShortcut: true,
+    deleteAppDataOnUninstall: false,
+  },
+  linux: {
+    category: "Development",
+    icon: "build/icon.png",
+    synopsis: "PodGents desktop client",
+    target: [{ target: "AppImage", arch: targetArch ? [targetArch] : ["x64", "arm64"] }],
+  },
+  ...(isUnsignedMacBuild
+    ? {}
+    : {
+        publish: updateUrl
+          ? [{ provider: "generic", url: updateUrl.replace(/\/+$/, "") }]
+          : [{ provider: "github", owner: "podgents", repo: "podgents" }],
+      }),
+};

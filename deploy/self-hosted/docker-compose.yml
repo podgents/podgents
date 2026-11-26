@@ -1,0 +1,78 @@
+# Self-hosted release stack: PostgreSQL + control plane (web and API same-origin).
+#
+# Usage (run from this directory):
+#   cp .env.example .env && ${EDITOR:-vi} .env      # set password, encryption key, public URL
+#   docker compose up -d                            # first start runs migrations
+#   docker compose ps                               # ready when controlplane is healthy
+#
+# Upgrade: change the image tag and run `docker compose up -d`; migrate runs before the rollout.
+# Backup and restore: see the README in this directory.
+#
+# No hosted service dependency: only the postgres and controlplane services defined here.
+
+name: podgents
+
+services:
+  postgres:
+    image: postgres:${PODGENTS_POSTGRES_VERSION:-16}-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PODGENTS_POSTGRES_USER:-podgents}
+      POSTGRES_PASSWORD: ${PODGENTS_POSTGRES_PASSWORD:?set PODGENTS_POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${PODGENTS_POSTGRES_DB:-podgents}
+    volumes:
+      - podgents-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # The database port is not published; add ports: ["127.0.0.1:5432:5432"] for local psql.
+    expose:
+      - "5432"
+
+  migrate:
+    image: ${PODGENTS_IMAGE:-podgents/podgents:0.1.0.0}
+    restart: "no"
+    command: ["migrate", "up", "-config", "/app/controlplane.yaml"]
+    env_file:
+      - ${PODGENTS_ENV_FILE:-.env}
+    environment: &controlplane-env
+      PODGENTS_DATABASE_URL: postgres://${PODGENTS_POSTGRES_USER:-podgents}:${PODGENTS_POSTGRES_PASSWORD:?set PODGENTS_POSTGRES_PASSWORD in .env}@postgres:5432/${PODGENTS_POSTGRES_DB:-podgents}?sslmode=disable
+      PODGENTS_SECRET_ENCRYPTION_KEY: ${PODGENTS_SECRET_ENCRYPTION_KEY:?set PODGENTS_SECRET_ENCRYPTION_KEY in .env}
+      PODGENTS_PUBLIC_URL: ${PODGENTS_PUBLIC_URL:-http://localhost:8080}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  controlplane:
+    image: ${PODGENTS_IMAGE:-podgents/podgents:0.1.0.0}
+    restart: unless-stopped
+    env_file:
+      - ${PODGENTS_ENV_FILE:-.env}
+    environment: *controlplane-env
+    ports:
+      - "${PODGENTS_HTTP_BIND:-}${PODGENTS_HTTP_PORT:-8080}:8080"
+    # The control plane stops accepting work, then drains in-flight requests (HTTP
+    # shutdown_timeout defaults to 15s). Docker SIGKILLs after 10s by default and would cut
+    # requests mid-write; executors retry leases only within a seconds-long window, so this
+    # budget must not be shorter than the graceful shutdown.
+    stop_grace_period: 20s
+    volumes:
+      # Workspace files and instance data: always back up together with the database.
+      - podgents-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  podgents-db:
+  podgents-data:

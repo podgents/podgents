@@ -1,0 +1,203 @@
+# Agent Runtimes
+
+This file is the baseline for agent tool support: which runtimes PodGents integrates, the upstream
+versions actually verified on a machine, and the interface surface each adapter depends on. When an
+upstream release changes, locate the affected adapter here before following it.
+
+Rules:
+
+- Only versions verified by a real local run are recorded. Release notes, help text and source code are
+  clues, not evidence.
+- Tools without a verified version are marked "unverified". Do not guess a version because it "looks
+  compatible".
+- Adding or removing a tool, changing its protocol, or raising the minimum version updates this table
+  in the same commit as the adapter change.
+
+## 1. Baseline
+
+| Tool | Binary | Protocol | Verified | Date | Upstream |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | `claude` | Claude stream-json | 2.1.326 | 2026-11-17 | `@anthropic-ai/claude-code` |
+| Codex | `codex` | Codex app-server | 0.169.0 | 2026-11-17 | `@openai/codex` |
+| Pi | `pi` | Pi RPC | 1.5.2 | 2026-11-17 | `@earendil-works/pi-coding-agent` |
+| Gemini CLI | `gemini` | ACP v1 | 0.68.0 | 2026-11-17 | `@google/gemini-cli` |
+| Qoder CLI | `qodercli` | Claude stream-json | unverified | - | `@qoder-ai/qodercli` |
+| Qoder CN CLI | `qoderclicn` | Claude stream-json | unverified | - | vendor CLI |
+| Cursor Agent | `cursor-agent` | Cursor stream-json | unverified | - | Cursor CLI |
+| Qwen Code | `qwen` | Claude stream-json | unverified | - | `@qwen-code/qwen-code` |
+| OpenCode | `opencode` | OpenCode NDJSON | unverified | - | `opencode-ai` |
+| DevEco Code | `deveco` | OpenCode NDJSON | unverified | - | vendor CLI |
+| CodeArts Agent | `codearts` | OpenCode NDJSON | unverified | - | vendor CLI |
+| Antigravity | `agy` | Antigravity stream-json | 1.5.12 | 2026-11-19 | vendor CLI |
+| OpenClaw | `openclaw` | OpenClaw JSON | unverified | - | `openclaw` |
+| CodeBuddy Code | `codebuddy` | Claude stream-json | unverified | - | `@tencent-ai/codebuddy-code` |
+| Kimi Code CLI | `kimi` | ACP v1 | unverified | - | `@moonshot-ai/kimi-code` |
+| GitHub Copilot CLI | `copilot` | Copilot JSONL | unverified | - | `@github/copilot` |
+| Hermes | `hermes` | ACP v1 | unverified | - | vendor CLI |
+| Reasonix | `reasonix` | ACP v1 | unverified | - | `reasonix` |
+| Kiro CLI | `kiro-cli` | ACP v1 | unverified | - | vendor CLI |
+| TRAE CLI | `traecli` | ACP v1 | unverified | - | vendor CLI |
+| Grok Build CLI | `grok` | ACP v1 | unverified | - | `@xai-official/grok` |
+| QwenPaw | `qwenpaw` | ACP v1 | unverified | - | vendor CLI |
+| MiniMax Code | `mcode` | ACP v1 | unverified | - | `@minimax-ai/code` |
+| DSH | `dsh` | DSH stdio v2 | unverified | - | vendor CLI |
+| DimCode | `dim` | ACP v1 | unverified | - | `dimcode` |
+| ZeroClaw | `zeroclaw` | ACP v1 | unverified | - | `zeroclaw` |
+
+"Verified" is the last version that ran successfully on a real machine. The minimum supported version
+is a separate compatibility floor, pinned in `daemon/configs/daemon.example.yaml` `min_versions`.
+Today only three tools have a floor: claude-code 2.1.270, codex 0.164.0 and pi 1.4.0. A passing new
+version only updates this table; do not raise `min_versions` without evidence that the floor is
+incompatible. Raising a floor requires a real local run, passing adapter tests and a dated row here.
+
+## 2. Interface surface
+
+### Claude stream-json (Claude Code, CodeBuddy, Qoder, Qoder CN, Qwen)
+
+- Start: `-p --input-format stream-json --output-format stream-json --verbose`. Qwen Code does not
+  support `--input-format stream-json`; its prompt goes through stdin once and closes (no steering).
+- Sessions: `--session-id` to start, `--resume` to continue; Qoder only supports `--resume`.
+- Model and thinking: `--model`, `--effort` (CodeBuddy) or `--reasoning-effort` (Qoder).
+- Non-interactive approval: Claude Code and CodeBuddy use `--permission-mode bypassPermissions`
+  (CodeBuddy also disables `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`), Qoder uses
+  `--dangerously-skip-permissions`, Qwen uses `--yolo`. These flags belong to the adapter;
+  duplicates in `launch_args` are filtered.
+- Skills: `.claude/skills` in the worktree is discovered automatically; `--settings` writes
+  `skillOverrides`.
+- MCP: `--mcp-config`, `--strict-mcp-config`, `--allowedTools mcp__<name>`.
+- Events: `system/init`, `assistant` (text / tool_use / thinking), `user` (tool_result),
+  `result` (result / usage / is_error).
+
+### Codex app-server
+
+- Start: `codex app-server`, JSON-RPC over stdio; first frame is `initialize`.
+- Methods: `thread/start`, `thread/resume`, `turn/start`, `turn/steer`.
+- Notifications: `thread/started`, `turn/started`, `item/started`, `item/completed`,
+  `thread/tokenUsage/updated`, `turn/completed`, `error`.
+- Model catalog: `codex debug models`. Login state: `codex login status`.
+- Non-interactive approval: `thread/start` always sends `approvalPolicy: never` and
+  `sandbox: workspace-write`; approval requests from the server are answered with `-32601` so the
+  upstream fails instead of hanging the turn.
+
+### Pi RPC
+
+- Start: `--mode rpc`, JSON Lines over stdio.
+- Commands: `prompt`, `steer`, `get_state`, `get_available_models`.
+- Events: `message_end`, `turn_end`, `agent_end`, `agent_settled`, `tool_execution_start`,
+  `tool_execution_end`, `error`.
+- Sessions: `--session-id` to start, `--session` to continue; thinking level via `--thinking`.
+- Model catalog: `get_available_models` (fallback `--list-models`).
+- Non-interactive approval: RPC mode has no approval prompt; `--approve` only trusts project files
+  (such as `.pi/mcp.json`), it is not a tool allow switch.
+- The desktop runtime uses the same adapter; Pi is bundled with the desktop app (pinned in
+  `versions.env`, same version as the server image) and started with Electron's Node. It upgrades with
+  desktop releases and never self-updates at runtime.
+
+### Cursor stream-json
+
+- Start: `-p --force --output-format stream-json`; the prompt is positional and cannot be appended.
+  `--force` is the non-interactive approval.
+- Session: `--resume <chatId>`; model via `--model`.
+- MCP: connection is merged into `.cursor/mcp.json` for the run (with `${ENV}` placeholders, restored
+  afterwards) and `--approve-mcps` is passed.
+- Events: native `tool_call` / `tool_use` / `tool_result` / `thinking` / `step_finish`, plus
+  Claude-shaped `system` / `assistant` / `user` / `result`.
+
+### OpenCode NDJSON (OpenCode, DevEco, CodeArts)
+
+- Start: `run --format json`; approval flags vary per tool (`--dangerously-skip-permissions` or
+  `--auto`).
+- OpenCode and DevEco read MCP configuration from `OPENCODE_CONFIG_CONTENT`, not from disk.
+- Options: `--session`, `--model`.
+- Events: `step_start`, `text`, `tool_use`, `step_finish`, `error`.
+
+### Antigravity
+
+- Start: `-p <prompt> --dangerously-skip-permissions --output-format stream-json`.
+- Options: `--model`, `--effort`, `--conversation`.
+- Events: NDJSON discriminated by `event`: `init` (with `conversation_id`), `step_update`
+  (`step_type`: `tool` / `thinking` / `agent_response`, carrying `tool_info`, `text_delta`, `usage`)
+  and `result` (`status`, `response`, `usage`).
+- Model catalog and login: `agy models` (a non-empty list means signed in; model IDs carry a thinking
+  suffix).
+
+### OpenClaw
+
+- Start: `agent --local --json --session-id <id> [--agent <model>] --message <prompt>`.
+- Output is one JSON result with `sessionId`, `text`/`reply` and `usage`.
+- `--local` runs the agent on this machine instead of the gateway; model catalog: `agents list --json`.
+- Non-interactive approval: there is no per-run switch; `agent --local` intersects local
+  `tools.exec.*` with `$OPENCLAW_STATE_DIR/exec-approvals.json`. The upstream default is
+  `security=full` / `ask=off`, but a hardened approvals file silently rejects unattended runs.
+  Before starting, check `exec-policy show --json`; anything other than full/off is refused with the
+  fix command. The adapter never edits this machine-level configuration (it affects other OpenClaw
+  channels); the result is cached for 30 seconds.
+
+### Copilot JSONL
+
+- Start: `--output-format json --allow-all --no-ask-user --no-auto-update [--resume <id>] [--model <m>]`;
+  the prompt goes through stdin once and closes.
+- Approval: `--allow-all` allows every tool and `--no-ask-user` forbids questions; without either a
+  headless run hangs.
+- MCP: `--additional-mcp-config @<file>`.
+- Events: JSONL with `type` such as `session.start`, `assistant.message`, `tool.*`, `result`;
+  `sessionId` is carried on every frame.
+
+### DSH stdio v2
+
+- Start: `--profile podgents --stdio`; first stdin frame is
+  `{"v":2,"type":"execute","request_id","cwd","prompt"}`.
+- Events: `ready` / `session_started`, `thinking_delta`, `text_delta`, `tool_use`, `tool_result`,
+  `usage`, `turn_completed`, `error` (frames carry `session_id` and `status`).
+- Model catalog: `--profile podgents --list-models` (same shape), fallback `--probe`.
+- No steering during a run.
+
+### ACP v1
+
+- Requests: `initialize` (protocolVersion 1), `session/new`, `session/load`, `session/resume`,
+  `session/set_model`, `session/set_config_option`, `session/prompt`, `session/cancel`.
+- Notifications: `session/update` with `sessionUpdate` set to `agent_message_chunk`,
+  `agent_thought_chunk`, `tool_call`, `tool_call_update`, `usage_update`.
+- Non-interactive approval: `session/request_permission` is answered automatically (prefer a
+  session-level allow, then `allow_once` / `allow*`, then the first option). Gemini, TRAE, Kiro and Grok
+  also disable approval through launch flags.
+- No steering. Continuation tries `session/load` first, then `session/resume`.
+- Model and thinking configuration failures do not stop the session (QwenPaw, MiniMax and ZeroClaw do
+  not support `session/set_model`, so no catalog is probed).
+- Gemini CLI: `--acp --approval-mode yolo --skip-trust`. `initialize` declares protocolVersion 1,
+  `loadSession` and authMethods; `session/new` returns `sessionId`, `modes` and
+  `models.availableModels`, and `session/set_model` takes effect. Skills come from project
+  `.gemini/skills` and global `~/.gemini/skills`; the catalog uses `gemini --list-models`. An
+  unauthenticated `session/prompt` returns 400; full turns are not verified.
+
+### Probing
+
+- Every tool: `--version`.
+- Claude Code: `auth status`; Codex: `login status`; Pi: `auth check --provider <p> --json --no-refresh`;
+  Qoder: `--list-models`; Cursor: `status`.
+- Capability detection only reads flags that actually exist in `--help`. A missing help entry is not
+  proof the capability is absent; mark it unverified.
+
+## 3. Change locations
+
+| Content | Location |
+| --- | --- |
+| Tool identity, binary, skill directories, protocol and launch flags | `daemon/internal/tools/registry.go` |
+| Version, login state and `--help` capability probes | `daemon/internal/tools/detect.go` |
+| Model catalog and thinking levels | `daemon/internal/tools/catalog.go` |
+| Structured protocol adapters | `daemon/internal/toolchain/` |
+| Minimum supported versions | `daemon/configs/daemon.example.yaml` |
+| Bundled Pi (server and desktop) and desktop tool versions | `versions.env` |
+| This baseline | `docs/AGENT-RUNTIMES.md` |
+
+## 4. Adding a runtime
+
+Answer these before implementing an adapter:
+
+- Is there a non-interactive entry point that reliably returns the final result and tool events?
+- Can it resume a session, or does it explicitly accept rebuilding context every run?
+- Do login and approval need a human? Can login state be checked without a TTY?
+- How is the binary distributed (npm, install script, vendor package manager), and can it be pinned?
+- Are release notes or source available upstream so protocol changes can be diagnosed?
+
+Four or more "no" answers means do not integrate yet; record it as a candidate with the gaps.

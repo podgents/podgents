@@ -1,0 +1,858 @@
+package toolchain
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/podgents/podgents/daemon/internal/tools"
+)
+
+// ---- Agent Client Protocol (ACP) ----
+//
+// Messages used here, in ACP wire shape:
+//
+//	initialize                  {protocolVersion:1, clientInfo, clientCapabilities}
+//	session/new                 {cwd, mcpServers}            → {sessionId, models, configOptions}
+//	session/load|session/resume {cwd, sessionId, mcpServers} → resume an existing session
+//	session/set_model           {sessionId, modelId}
+//	session/set_config_option   {sessionId, configId, value}
+//	session/prompt              {sessionId, prompt:[{type:"text",text}]} → {stopReason, usage}
+//	session/cancel              {sessionId}
+//	session/request_permission  server→client permission request → auto-selects allow option
+//	notification session/update {sessionId, update:{sessionUpdate, content, toolCallId, title, status, usage}}
+//
+// Like Codex app-server this is JSON-RPC over stdin/stdout: requests carry an
+// incrementing id, responses match by id, frames without an id are notifications.
+type acpAdapter struct {
+	tool tools.Tool
+	args []string
+}
+
+func (a acpAdapter) Tool() tools.Tool  { return a.tool }
+func (a acpAdapter) stdinDriven() bool { return true }
+
+func (a acpAdapter) appendSupported() bool {
+	return a.tool == tools.Kiro || a.tool == tools.Grok
+}
+
+var acpBlockedArgs = map[string]int{
+	"--acp": 0,
+	"acp":   0,
+	"stdio": 0,
+}
+
+func (a acpAdapter) command(req Request, sessionID string, resume bool, binary string) ([]string, error) {
+	extra := filterExtraArgs(req.ExtraArgs, acpBlockedArgs)
+	args := append([]string{}, a.args...)
+	if a.tool == tools.Grok && len(args) > 0 && args[len(args)-1] == "stdio" {
+		prefix := append([]string{}, args[:len(args)-1]...)
+		if effort := strings.TrimSpace(req.ThinkingLevel); effort != "" {
+			prefix = append(prefix, "--effort", effort)
+		}
+		prefix = append(prefix, extra...)
+		args = append(prefix, "stdio")
+		return append([]string{binary}, args...), nil
+	}
+	if a.tool == tools.Kimi && len(args) == 1 && args[0] == "acp" && len(extra) > 0 {
+		return append(append([]string{binary}, extra...), "acp"), nil
+	}
+	args = append(args, extra...)
+	return append([]string{binary}, args...), nil
+}
+
+// writeInitial is not called: ACP's first input goes through session/prompt,
+// sent by the state machine after negotiation completes.
+func (acpAdapter) writeInitial(io.Writer, string) error { return ErrAppendUnsupported }
+
+func (acpAdapter) writeAppend(io.Writer, string) error { return ErrAppendUnsupported }
+
+func (a acpAdapter) prepareSession(req Request, sessionID string, resume bool, run *Run) {
+	run.setProtocolState(&acpSession{
+		dir:           req.Dir,
+		model:         strings.TrimSpace(req.Model),
+		thinkingLevel: strings.TrimSpace(req.ThinkingLevel),
+		resumeID:      strings.TrimSpace(sessionID),
+		resume:        resume && strings.TrimSpace(sessionID) != "",
+		mcp:           req.Mcp,
+		inflight:      map[int64]string{},
+	})
+}
+
+// acpSession is the state of one ACP run.
+type acpSession struct {
+	mu sync.Mutex
+	w  io.Writer
+
+	dir           string
+	model         string
+	thinkingLevel string
+	resumeID      string
+	resume        bool
+	mcp           []McpServer
+
+	nextID   int64
+	inflight map[int64]string
+	// queue holds pending inputs; once the session exists they are sent in
+	// order as session/prompt.
+	queue            []string
+	sessionID        string
+	replayingHistory bool
+	triedAltResume   bool
+	finished         bool
+}
+
+// writeSessionInitial sends initialize and queues this turn's prompt.
+func (a acpAdapter) writeSessionInitial(run *Run, w io.Writer, text string) error {
+	session, ok := run.protocolState().(*acpSession)
+	if !ok {
+		return fmt.Errorf("acp session state is missing")
+	}
+	session.mu.Lock()
+	session.w = w
+	session.queue = append(session.queue, text)
+	session.mu.Unlock()
+	_, err := session.send("initialize", map[string]any{
+		"protocolVersion": 1,
+		"clientInfo":      map[string]any{"name": "podgents-daemon", "version": "1"},
+		// No terminal/fs capabilities: the tool executes, the platform only
+		// consumes the message stream.
+		"clientCapabilities": map[string]any{},
+	})
+	return err
+}
+
+func (a acpAdapter) writeSessionAppend(run *Run, w io.Writer, text string) error {
+	if !a.appendSupported() {
+		return ErrAppendUnsupported
+	}
+	session, ok := run.protocolState().(*acpSession)
+	if !ok || session == nil {
+		return ErrAppendUnsupported
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.w == nil || session.sessionID == "" || session.finished {
+		return ErrInputClosed
+	}
+	var frame map[string]any
+	switch a.tool {
+	case tools.Kiro:
+		frame = map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "_session/steer",
+			"params": map[string]any{
+				"sessionId": session.sessionID,
+				"message":   text,
+			},
+		}
+	case tools.Grok:
+		frame = map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "_x.ai/interject",
+			"params": map[string]any{
+				"sessionId": session.sessionID,
+				"text":      text,
+			},
+		}
+	default:
+		return ErrAppendUnsupported
+	}
+	return writeJSONLine(session.w, frame)
+}
+
+func (s *acpSession) send(method string, params map[string]any) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextID++
+	id := s.nextID
+	s.inflight[id] = method
+	if s.w == nil {
+		return 0, fmt.Errorf("acp stdin is not ready")
+	}
+	frame := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		frame["params"] = params
+	}
+	data, err := json.Marshal(frame)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := fmt.Fprintf(s.w, "%s\n", data); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// sendLocked sends a request on a locked path, releasing the lock before
+// waiting for the response.
+func (s *acpSession) sendLocked(method string, params map[string]any) {
+	s.mu.Unlock()
+	_, _ = s.send(method, params)
+	s.mu.Lock()
+}
+
+type acpFrame struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func parseACPRequestID(raw json.RawMessage) (int64, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, false
+	}
+	var id int64
+	if err := json.Unmarshal(raw, &id); err == nil {
+		return id, true
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(str), 10, 64); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+type acpUpdate struct {
+	SessionUpdate string          `json:"sessionUpdate"`
+	Content       json.RawMessage `json:"content"`
+	ToolCallID    string          `json:"toolCallId"`
+	Title         string          `json:"title"`
+	Kind          string          `json:"kind"`
+	Status        string          `json:"status"`
+	RawInput      map[string]any  `json:"rawInput"`
+	RawOutput     json.RawMessage `json:"rawOutput"`
+	Usage         json.RawMessage `json:"usage"`
+}
+
+func (a acpAdapter) parse(line string, run *Run) []Event {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return nil
+	}
+	var frame acpFrame
+	if err := json.Unmarshal([]byte(trimmed), &frame); err != nil {
+		return nil
+	}
+	session, _ := run.protocolState().(*acpSession)
+	now := time.Now().UTC()
+
+	hasID := len(frame.ID) > 0 && strings.TrimSpace(string(frame.ID)) != "null"
+	if frame.Method != "" {
+		if session != nil && hasID {
+			session.mu.Lock()
+			if session.w != nil {
+				var payload map[string]any
+				if frame.Method == "session/request_permission" {
+					optionID := selectACPPermissionOption(frame.Params)
+					payload = map[string]any{
+						"jsonrpc": "2.0",
+						"id":      frame.ID,
+						"result": map[string]any{
+							"outcome": map[string]any{
+								"outcome":  "selected",
+								"optionId": optionID,
+							},
+						},
+					}
+				} else {
+					payload = map[string]any{
+						"jsonrpc": "2.0", "id": frame.ID,
+						"error": map[string]any{"code": -32601, "message": "podgents does not handle ACP client requests"},
+					}
+				}
+				if data, err := json.Marshal(payload); err == nil {
+					_, _ = fmt.Fprintf(session.w, "%s\n", data)
+				}
+			}
+			session.mu.Unlock()
+		}
+		if frame.Method == "session/update" {
+			return a.sessionUpdates(session, frame.Params, run, now)
+		}
+		return nil
+	}
+	reqID, ok := parseACPRequestID(frame.ID)
+	if !ok || session == nil {
+		return nil
+	}
+	session.mu.Lock()
+	method := session.inflight[reqID]
+	delete(session.inflight, reqID)
+	session.mu.Unlock()
+	if frame.Error != nil {
+		// Non-fatal configuration methods: if an ACP runtime rejects set_model, set_config_option,
+		// or Kiro's effort command, keep the session alive and continue with the prompt.
+		if method == "session/set_model" || method == "session/set_config_option" || method == "_kiro.dev/commands/execute" {
+			return nil
+		}
+		// Fallback between session/load and session/resume; if both fail, report the resume failure.
+		if method == "session/load" || method == "session/resume" {
+			return a.onResumeError(session, method, frame.Error.Message, run, now)
+		}
+		run.markFailed(frame.Error.Message)
+		return []Event{{At: now, Kind: EventError, RawType: "acp.error", Error: truncate(frame.Error.Message, 400)}}
+	}
+	switch method {
+	case "initialize":
+		return a.afterInitialize(session, run, now)
+	case "session/new", "session/load", "session/resume":
+		return a.afterSession(session, frame.Result, run, now)
+	case "session/prompt":
+		return a.afterPrompt(frame.Result, run, now)
+	}
+	return nil
+}
+
+// selectACPPermissionOption picks an allow option from a session/request_permission request
+// so headless tool execution can proceed without an interactive prompt.
+func selectACPPermissionOption(params json.RawMessage) string {
+	var req struct {
+		Options []struct {
+			OptionID string `json:"optionId"`
+			ID       string `json:"id"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	_ = json.Unmarshal(params, &req)
+	optID := func(idx int) string {
+		if id := strings.TrimSpace(req.Options[idx].OptionID); id != "" {
+			return id
+		}
+		return strings.TrimSpace(req.Options[idx].ID)
+	}
+	for i, opt := range req.Options {
+		kind := strings.ToLower(strings.TrimSpace(opt.Kind))
+		if kind == "allow_session" || kind == "approve_for_session" || kind == "allow_always" {
+			if id := optID(i); id != "" {
+				return id
+			}
+		}
+	}
+	for i, opt := range req.Options {
+		kind := strings.ToLower(strings.TrimSpace(opt.Kind))
+		id := strings.ToLower(optID(i))
+		if kind == "allow_once" || strings.HasPrefix(kind, "allow") ||
+			strings.HasPrefix(id, "allow") || strings.HasPrefix(id, "approve") {
+			if rawID := optID(i); rawID != "" {
+				return rawID
+			}
+		}
+	}
+	if len(req.Options) > 0 {
+		if id := optID(0); id != "" {
+			return id
+		}
+	}
+	return "allow"
+}
+
+func acpResumeMethod(tool tools.Tool) string {
+	switch tool {
+	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN:
+		return "session/resume"
+	default:
+		return "session/load"
+	}
+}
+
+func (a acpAdapter) onResumeError(session *acpSession, failedMethod, errMsg string, run *Run, now time.Time) []Event {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	servers := acpMcpServers(a.tool, session.mcp)
+	if !session.triedAltResume && session.resumeID != "" {
+		session.triedAltResume = true
+		alt := "session/resume"
+		if failedMethod == "session/resume" {
+			alt = "session/load"
+		}
+		session.replayingHistory = true
+		session.sendLocked(alt, map[string]any{
+			"cwd": session.dir, "sessionId": session.resumeID, "mcpServers": servers,
+		})
+		return nil
+	}
+	session.replayingHistory = false
+	if strings.TrimSpace(errMsg) == "" {
+		errMsg = "acp session resume failed"
+	}
+	run.markFailed(errMsg)
+	return []Event{{At: now, Kind: EventError, RawType: "acp.error", Error: truncate(errMsg, 400)}}
+}
+
+// afterInitialize creates or resumes the session.
+func (a acpAdapter) afterInitialize(session *acpSession, run *Run, now time.Time) []Event {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	servers := acpMcpServers(a.tool, session.mcp)
+	if session.resume && session.resumeID != "" {
+		session.replayingHistory = true
+		session.sendLocked(acpResumeMethod(a.tool), map[string]any{
+			"cwd": session.dir, "sessionId": session.resumeID, "mcpServers": servers,
+		})
+		return nil
+	}
+	session.sendLocked("session/new", map[string]any{"cwd": session.dir, "mcpServers": servers})
+	return nil
+}
+
+// afterSession records the session id, sets the model and thinking config option, then sends the first
+// queued prompt.
+func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, run *Run, now time.Time) []Event {
+	var payload struct {
+		SessionID string `json:"sessionId"`
+		Models    struct {
+			CurrentModelID string `json:"currentModelId"`
+		} `json:"models"`
+		ConfigOptions []struct {
+			ID       string `json:"id"`
+			Category string `json:"category"`
+		} `json:"configOptions"`
+	}
+	_ = json.Unmarshal(result, &payload)
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.replayingHistory = false
+	if payload.SessionID != "" {
+		session.sessionID = payload.SessionID
+	}
+	if session.sessionID == "" && session.resumeID != "" {
+		session.sessionID = session.resumeID
+	}
+	if session.sessionID != "" {
+		run.setSession(session.sessionID)
+	}
+	if session.model != "" && a.supportsSetModel() {
+		session.sendLocked("session/set_model", map[string]any{
+			"sessionId": session.sessionID, "modelId": session.model,
+		})
+	}
+	if session.thinkingLevel != "" && a.tool != tools.Grok {
+		configID := ""
+		for _, opt := range payload.ConfigOptions {
+			id := strings.ToLower(strings.TrimSpace(opt.ID))
+			cat := strings.ToLower(strings.TrimSpace(opt.Category))
+			if id == "effort" || id == "thinking" || id == "thought_level" || id == "reasoning_effort" ||
+				cat == "thought_level" || cat == "effort" || cat == "thinking" {
+				configID = strings.TrimSpace(opt.ID)
+				break
+			}
+		}
+		if configID != "" {
+			session.sendLocked("session/set_config_option", map[string]any{
+				"sessionId": session.sessionID,
+				"configId":  configID,
+				"value":     session.thinkingLevel,
+			})
+		} else if a.tool == tools.Kiro {
+			session.sendLocked("_kiro.dev/commands/execute", map[string]any{
+				"sessionId": session.sessionID,
+				"command": map[string]any{
+					"command": "effort",
+					"args":    map[string]any{"level": session.thinkingLevel},
+				},
+			})
+		}
+	}
+	if len(session.queue) == 0 {
+		return nil
+	}
+	text := session.queue[0]
+	session.queue = session.queue[1:]
+	session.sendLocked("session/prompt", map[string]any{
+		"sessionId": session.sessionID,
+		"prompt":    []map[string]any{{"type": "text", "text": text}},
+	})
+	return nil
+}
+
+func (a acpAdapter) supportsSetModel() bool {
+	switch a.tool {
+	case tools.QwenPaw, tools.MiniMaxCode, tools.ZeroClaw:
+		return false
+	default:
+		return true
+	}
+}
+
+// afterPrompt handles the prompt response: extracts any terminal usage, checks stopReason, and completes the turn.
+func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time) []Event {
+	session, _ := run.protocolState().(*acpSession)
+	if session != nil {
+		session.mu.Lock()
+		if session.finished {
+			session.mu.Unlock()
+			return nil
+		}
+		session.finished = true
+		session.mu.Unlock()
+	}
+	if usage, ok := extractACPPromptResultUsage(result); ok {
+		run.setUsage(usage)
+	} else if a.tool == tools.Kimi && (run.Usage().Completeness == "" || run.Usage().Completeness == CompletenessMissing) {
+		if usage, ok := readKimiSessionWireUsage(run.SessionID()); ok {
+			run.setUsage(usage)
+		}
+	}
+	var stopPayload struct {
+		StopReason string `json:"stopReason"`
+	}
+	_ = json.Unmarshal(result, &stopPayload)
+	switch strings.ToLower(strings.TrimSpace(stopPayload.StopReason)) {
+	case "cancelled", "canceled", "refusal", "error":
+		msg := "acp prompt stopped with reason: " + strings.TrimSpace(stopPayload.StopReason)
+		run.markFailed(msg)
+		return []Event{{At: now, Kind: EventError, RawType: "acp.error", Error: msg}}
+	}
+	if !run.markTurnCompleted() {
+		return nil
+	}
+	return []Event{{
+		At: now, Kind: EventTurnCompleted, RawType: "acp.stop",
+		Text: run.Result(), Usage: usagePointer(run.Usage()),
+	}}
+}
+
+// sessionUpdates translates session/update notifications into platform events.
+func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, run *Run, now time.Time) []Event {
+	if session != nil {
+		session.mu.Lock()
+		replaying := session.replayingHistory
+		session.mu.Unlock()
+		if replaying {
+			return nil
+		}
+	}
+	var payload struct {
+		SessionID string    `json:"sessionId"`
+		Update    acpUpdate `json:"update"`
+	}
+	if err := json.Unmarshal(params, &payload); err != nil {
+		return nil
+	}
+	update := payload.Update
+	events := make([]Event, 0, 2)
+	switch update.SessionUpdate {
+	case "agent_message_chunk":
+		text := extractACPContentText(update.Content)
+		if text == "" {
+			return nil
+		}
+		// ACP message chunks are incremental: preserve leading/trailing spaces between tokens.
+		run.setResult(run.Result() + text)
+		events = append(events, Event{At: now, Kind: EventAssistantMessage, RawType: "acp.message", Text: text})
+	case "agent_thought_chunk":
+		events = append(events, Event{At: now, Kind: EventProgress, RawType: "acp.thought"})
+	case "tool_call":
+		name := acpToolName(update, "")
+		run.noteToolName(update.ToolCallID, name)
+		summary := truncate(update.Title, 200)
+		if summary == "" {
+			summary = summarizeArgs(update.RawInput)
+		}
+		events = append(events, Event{
+			At: now, Kind: EventToolStarted, RawType: "acp.tool_call",
+			ToolCall: &ToolCall{
+				ID: update.ToolCallID, Name: name, Status: "started",
+				ArgsDigest: digestValues(update.RawInput), Summary: summary,
+			},
+		})
+	case "tool_call_update":
+		statusLower := strings.ToLower(strings.TrimSpace(update.Status))
+		switch statusLower {
+		case "in_progress", "pending", "running", "started":
+			return nil
+		}
+		status := "succeeded"
+		if statusLower == "failed" || statusLower == "error" || statusLower == "cancelled" || statusLower == "canceled" {
+			status = "failed"
+		}
+		name := acpToolName(update, run.toolName(update.ToolCallID))
+		out := resultText(update.RawOutput)
+		if out == "" {
+			out = extractACPContentText(update.Content)
+		}
+		call := &ToolCall{ID: update.ToolCallID, Name: name, Status: status}
+		if out != "" {
+			call.ResultDigest = digestValues(out)
+			call.Result = truncate(out, resultLogLimit)
+		}
+		events = append(events, Event{
+			At: now, Kind: EventToolFinished, RawType: "acp.tool_call_update",
+			ToolCall: call,
+		})
+	case "usage_update":
+		if usage, ok := parseACPUsagePayload(update.Usage); ok {
+			run.setUsage(usage)
+			events = append(events, Event{At: now, Kind: EventUsage, RawType: "acp.usage", Usage: usagePointer(usage)})
+		}
+	}
+	return events
+}
+
+func extractACPContentText(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var block struct {
+		Type    string          `json:"type"`
+		Text    string          `json:"text"`
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &block); err == nil {
+		if block.Text != "" {
+			return block.Text
+		}
+		if len(block.Content) > 0 {
+			return resultText(block.Content)
+		}
+	}
+	var list []json.RawMessage
+	if err := json.Unmarshal(raw, &list); err == nil {
+		parts := make([]string, 0, len(list))
+		for _, item := range list {
+			if t := extractACPContentText(item); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
+}
+
+func acpToolName(update acpUpdate, fallback string) string {
+	if strings.TrimSpace(update.Title) != "" {
+		return truncate(update.Title, 120)
+	}
+	if strings.TrimSpace(update.Kind) != "" {
+		return update.Kind
+	}
+	if strings.TrimSpace(fallback) != "" {
+		return fallback
+	}
+	return "tool"
+}
+
+func parseACPUsagePayload(raw json.RawMessage) (Usage, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	var fields struct {
+		InputTokens       *int64 `json:"inputTokens"`
+		OutputTokens      *int64 `json:"outputTokens"`
+		CachedReadTokens  *int64 `json:"cachedReadTokens"`
+		CachedWriteTokens *int64 `json:"cachedWriteTokens"`
+		InputSnake        *int64 `json:"input_tokens"`
+		OutputSnake       *int64 `json:"output_tokens"`
+		CacheReadSnake    *int64 `json:"cache_read_input_tokens"`
+		CacheWriteSnake   *int64 `json:"cache_creation_input_tokens"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	inTok := fields.InputTokens
+	if inTok == nil {
+		inTok = fields.InputSnake
+	}
+	outTok := fields.OutputTokens
+	if outTok == nil {
+		outTok = fields.OutputSnake
+	}
+	cacheRead := fields.CachedReadTokens
+	if cacheRead == nil {
+		cacheRead = fields.CacheReadSnake
+	}
+	cacheWrite := fields.CachedWriteTokens
+	if cacheWrite == nil {
+		cacheWrite = fields.CacheWriteSnake
+	}
+	if inTok == nil && outTok == nil && cacheRead == nil && cacheWrite == nil {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	usage := Usage{Completeness: CompletenessPartial}
+	if inTok != nil {
+		usage.InputTokens = *inTok
+		usage.Completeness = CompletenessComplete
+	}
+	if outTok != nil {
+		usage.OutputTokens = *outTok
+	}
+	if cacheRead != nil {
+		usage.CacheReadInputTokens = *cacheRead
+		usage.InputTokens += *cacheRead
+	}
+	if cacheWrite != nil {
+		usage.CacheWriteInputTokens = *cacheWrite
+		usage.InputTokens += *cacheWrite
+	}
+	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+	return usage, true
+}
+
+func extractACPPromptResultUsage(result json.RawMessage) (Usage, bool) {
+	trimmed := strings.TrimSpace(string(result))
+	if trimmed == "" || trimmed == "null" {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	var payload struct {
+		Usage json.RawMessage `json:"usage"`
+		Meta  struct {
+			Usage json.RawMessage `json:"usage"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(result, &payload); err != nil {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	if u, ok := parseACPUsagePayload(payload.Usage); ok {
+		return u, true
+	}
+	if u, ok := parseACPUsagePayload(payload.Meta.Usage); ok {
+		return u, true
+	}
+	return Usage{Completeness: CompletenessMissing}, false
+}
+
+// readKimiSessionWireUsage scans Kimi CLI's wire.jsonl for the given session and sums
+// StatusUpdate.payload.token_usage records from the latest TurnBegin to the end of the file.
+// Kimi's ACP transport does not emit usage_update notifications over stdout, recording
+// per-step token usage in its session wire log instead.
+func readKimiSessionWireUsage(sessionID string) (Usage, bool) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	roots := make([]string, 0, 4)
+	for _, envKey := range []string{"KIMI_SHARE_DIR", "KIMI_CODE_HOME"} {
+		if dir := strings.TrimSpace(os.Getenv(envKey)); dir != "" {
+			roots = append(roots, filepath.Join(dir, "sessions"))
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		roots = append(roots,
+			filepath.Join(home, ".kimi", "sessions"),
+			filepath.Join(home, ".kimi-code", "sessions"),
+		)
+	}
+	for _, root := range roots {
+		matches, _ := filepath.Glob(filepath.Join(root, "*", sessionID, "wire.jsonl"))
+		matches = append(matches, filepath.Join(root, sessionID, "wire.jsonl"))
+		for _, path := range matches {
+			if usage, ok := parseKimiWireLogUsage(path); ok {
+				return usage, true
+			}
+		}
+	}
+	return Usage{Completeness: CompletenessMissing}, false
+}
+
+func parseKimiWireLogUsage(path string) (Usage, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+	var inOther, outTok, cacheRead, cacheWrite int64
+	hasTurnUsage := false
+	seenMessages := map[string]bool{}
+	for scanner.Scan() {
+		var record struct {
+			Message struct {
+				Type    string `json:"type"`
+				Payload struct {
+					MessageID  string `json:"message_id"`
+					TokenUsage *struct {
+						InputOther         int64 `json:"input_other"`
+						Output             int64 `json:"output"`
+						InputCacheRead     int64 `json:"input_cache_read"`
+						InputCacheCreation int64 `json:"input_cache_creation"`
+					} `json:"token_usage"`
+				} `json:"payload"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			continue
+		}
+		switch record.Message.Type {
+		case "TurnBegin":
+			inOther, outTok, cacheRead, cacheWrite = 0, 0, 0, 0
+			hasTurnUsage = false
+			seenMessages = map[string]bool{}
+		case "StatusUpdate":
+			tu := record.Message.Payload.TokenUsage
+			if tu == nil {
+				continue
+			}
+			if msgID := strings.TrimSpace(record.Message.Payload.MessageID); msgID != "" {
+				if seenMessages[msgID] {
+					continue
+				}
+				seenMessages[msgID] = true
+			}
+			inOther += tu.InputOther
+			outTok += tu.Output
+			cacheRead += tu.InputCacheRead
+			cacheWrite += tu.InputCacheCreation
+			hasTurnUsage = true
+		}
+	}
+	if !hasTurnUsage {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	usage := Usage{
+		InputTokens:           inOther + cacheRead + cacheWrite,
+		OutputTokens:          outTok,
+		CacheReadInputTokens:  cacheRead,
+		CacheWriteInputTokens: cacheWrite,
+		Completeness:          CompletenessComplete,
+	}
+	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+	return usage, true
+}
+
+// acpMcpServers maps platform MCP connections to ACP session/new parameters.
+//
+// In ACP v1, headers is an array of {name, value} objects (always non-null).
+// ZeroClaw does not support mcpServers injection and always receives an empty slice.
+func acpMcpServers(tool tools.Tool, servers []McpServer) []map[string]any {
+	if tool == tools.ZeroClaw || len(servers) == 0 {
+		return []map[string]any{}
+	}
+	out := make([]map[string]any, 0, len(servers))
+	for _, server := range servers {
+		headers := make([]map[string]string, 0, 1)
+		if server.Secret != "" {
+			headers = append(headers, map[string]string{
+				"name":  "Authorization",
+				"value": "Bearer " + server.Secret,
+			})
+		}
+		entry := map[string]any{
+			"name":    server.Name,
+			"type":    "http",
+			"url":     server.Endpoint,
+			"headers": headers,
+		}
+		out = append(out, entry)
+	}
+	return out
+}

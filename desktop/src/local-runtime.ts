@@ -1,0 +1,823 @@
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+
+import type { AgentCursorSession } from "./agent-cursor";
+import { bundledPiDir, piScript, readPiVersion } from "./lib/pi-versions";
+
+/**
+ * Runtime bundled with the desktop app: a Daemon plus the Pi client, both shipped inside the
+ * package so the user never installs either. It enrolls as the current user's own machine and
+ * keeps every file (configuration, sessions, work directories, Pi state) inside the app's data
+ * directory, separate from any Pi the user installed themselves.
+ *
+ * The shell starts it after sign-in and stops it on quit; the app update replaces the binaries,
+ * so the runtime follows the app version instead of updating itself.
+ */
+
+export type LocalRuntimeState = "unavailable" | "idle" | "enrolled";
+
+/** Why the bundled Daemon is not running, in the words of the Daemon that refused to start. */
+export interface LocalRuntimeError {
+  reason: string;
+  detail?: string;
+  /** Process already holding the host lock, reported when another Daemon owns this machine. */
+  holder?: { pid?: number; version?: string; dataDir?: string };
+}
+
+export interface LocalRuntimeStatus {
+  state: LocalRuntimeState;
+  /** Instance of the first enrollment; a second workspace on the same instance reuses it. */
+  serverUrl?: string;
+  machineId?: string;
+  /** Hardware identity hash reported by the bundled Daemon for this computer. */
+  deviceId?: string;
+  /** Machine ID registered for each workspace on this computer. */
+  machineIds?: Record<string, string>;
+  /** Workspaces this computer is enrolled in; each workspace gets its own device row. */
+  workspaces?: string[];
+  /** Which account enrolled each workspace locally, so switching accounts enrolls again. */
+  owners?: Record<string, string>;
+  version?: string;
+  /** Pinned Pi version bundled inside this desktop build. */
+  piVersion?: string;
+  /** Set while the last Daemon start failed, so the shell can explain an offline runtime. */
+  error?: LocalRuntimeError;
+}
+
+export interface LocalRuntimeEnableInput {
+  serverUrl: string;
+  token: string;
+  workspaceId: string;
+  userId: string;
+}
+
+/** Limits a desktop user can set for the Daemon running on this computer. */
+export interface LocalRuntimeSettings {
+  /** Agent runs this computer executes at the same time. */
+  capacity: number;
+  /** Hard limit for a single run in minutes; 0 means no limit. */
+  runTimeoutMinutes: number;
+  /** A run stops after this many minutes without output; 0 disables the fallback. */
+  idleTimeoutMinutes: number;
+}
+
+/** A fresh install executes one run at a time and only stops runs that went silent. */
+export const DEFAULT_LOCAL_RUNTIME_SETTINGS: LocalRuntimeSettings = {
+  capacity: 1,
+  runTimeoutMinutes: 0,
+  idleTimeoutMinutes: 120,
+};
+
+interface Registration {
+  workspace_id?: string;
+  machine_id?: string;
+  control_plane_url?: string;
+}
+
+interface RuntimeChild {
+  on(event: "exit", listener: () => void): unknown;
+  stdout?: { on(event: "data", listener: (chunk: Buffer | string) => void): unknown } | null;
+  stderr?: { on(event: "data", listener: (chunk: Buffer | string) => void): unknown } | null;
+  kill(signal?: NodeJS.Signals): boolean;
+}
+
+type SpawnLike = (
+  command: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv; stdio: ["ignore", "pipe", "pipe"] },
+) => RuntimeChild;
+
+type EnrollRunner = (
+  command: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv; timeout: number },
+) => Promise<void>;
+
+export interface LocalRuntimeOptions {
+  /** Electron's resources directory; the runtime lives under `<resources>/runtime`. */
+  resourcesPath: string;
+  /** Electron's own executable, reused as the Node runtime for the bundled Pi. */
+  execPath: string;
+  /** App data directory; the runtime keeps everything under `<dataDir>/runtime`. */
+  dataDir: string;
+  version: string;
+  platform?: NodeJS.Platform;
+  fsExists?: (target: string) => boolean;
+  mkdir?: (target: string, options: { recursive: boolean; mode?: number }) => void;
+  readFile?: (target: string, encoding: "utf8") => string;
+  writeFile?: (target: string, content: string, options: { mode?: number }) => void;
+  spawn?: SpawnLike;
+  enroll?: EnrollRunner;
+  /** Starts the session the bundled tools draw their cursor from; omitted keeps the desktop quiet. */
+  agentCursor?: () => Promise<AgentCursorSession | null>;
+  /** Invoked whenever local runtime state changes (enrollment, disconnect, daemon revocation, exit). */
+  onStatus?: (status: LocalRuntimeStatus) => void;
+}
+
+const RESTART_DELAY_MS = 5_000;
+/** Upper bound on the Daemon's own output kept for the failure message: it only prints a short JSON line. */
+const MAX_DIAGNOSTIC_LENGTH = 8_192;
+/** A Daemon that ignores SIGTERM still gets replaced, so new limits are not stuck behind it. */
+const RESTART_FALLBACK_MS = 10_000;
+const MIN_CAPACITY = 1;
+const MAX_CAPACITY = 8;
+const MAX_TIMEOUT_MINUTES = 24 * 60;
+const execFileAsync = promisify(execFile);
+
+export class LocalRuntime {
+  private readonly runtimeRoot: string;
+  private readonly binDir: string;
+  private readonly dataDir: string;
+  private readonly platform: NodeJS.Platform;
+  private readonly opts: LocalRuntimeOptions;
+  private child: RuntimeChild | null = null;
+  private stopping = false;
+  private restartOnExit = false;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private watcher: fs.FSWatcher | null = null;
+  private watchDebounce: ReturnType<typeof setTimeout> | null = null;
+  private agentCursor: AgentCursorSession | null = null;
+  private error: LocalRuntimeError | null = null;
+  private cachedDeviceId: string | undefined = undefined;
+  private deviceIdResolved = false;
+
+  constructor(options: LocalRuntimeOptions) {
+    this.opts = options;
+    this.platform = options.platform ?? process.platform;
+    this.runtimeRoot = path.join(options.resourcesPath, "runtime");
+    this.binDir = path.join(this.runtimeRoot, "bin");
+    this.dataDir = path.join(options.dataDir, "runtime");
+  }
+
+  /** True when this package actually contains the bundled Daemon and Pi. */
+  available(): boolean {
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    return exists(this.daemonPath()) && exists(this.piPath());
+  }
+
+  status(): LocalRuntimeStatus {
+    if (!this.available()) return { state: "unavailable" };
+    const piVersion = this.bundledPiVersion();
+    const registrations = this.registrations();
+    const registration = registrations[0];
+    if (!registration) {
+      return {
+        state: "idle",
+        version: this.opts.version,
+        ...(this.cachedDeviceId ? { deviceId: this.cachedDeviceId } : {}),
+        ...(piVersion ? { piVersion } : {}),
+      };
+    }
+    const workspaces = registrations.map((item) => item.workspace_id).filter(Boolean) as string[];
+    const workspaceSet = new Set(workspaces);
+    const machineIds: Record<string, string> = {};
+    for (const item of registrations) {
+      if (item.workspace_id && item.machine_id) {
+        machineIds[item.workspace_id] = item.machine_id;
+      }
+    }
+    const storedOwners = this.owners();
+    const owners: Record<string, string> = {};
+    for (const workspaceId of workspaceSet) {
+      if (storedOwners[workspaceId]) owners[workspaceId] = storedOwners[workspaceId];
+    }
+    const status: LocalRuntimeStatus = {
+      state: "enrolled",
+      serverUrl: normalizeUrl(registration.control_plane_url),
+      machineId: registration.machine_id,
+      ...(this.cachedDeviceId ? { deviceId: this.cachedDeviceId } : {}),
+      machineIds,
+      workspaces,
+      owners,
+      version: this.opts.version,
+      ...(piVersion ? { piVersion } : {}),
+    };
+    if (this.error) status.error = this.error;
+    return status;
+  }
+
+  /** Resolves the hardware device identity once from the bundled Daemon and returns full status. */
+  async statusWithDeviceId(): Promise<LocalRuntimeStatus> {
+    if (this.available() && !this.deviceIdResolved) {
+      this.deviceIdResolved = true;
+      this.cachedDeviceId = await readDaemonDeviceId(this.daemonPath(), this.childEnv());
+    }
+    return this.status();
+  }
+
+  /** Starts the runtime for an existing enrollment; called once when the shell boots. */
+  async start(): Promise<void> {
+    if (!this.available()) return;
+    if (!this.deviceIdResolved) {
+      this.deviceIdResolved = true;
+      this.cachedDeviceId = await readDaemonDeviceId(this.daemonPath(), this.childEnv());
+    }
+    if (this.registrations().length === 0) return;
+    await this.prepareAgentCursor();
+    this.prepare();
+    this.startDaemon();
+    this.watchRegistrations();
+  }
+
+  /** Version of the client shipped inside this package. */
+  bundledPiVersion(): string | undefined {
+    return readPiVersion(bundledPiDir(this.opts.resourcesPath));
+  }
+
+  /** Daemon limits currently stored for this computer. */
+  settings(): LocalRuntimeSettings {
+    const config = this.readConfig();
+    return {
+      capacity: clampInteger(config.capacity, MIN_CAPACITY, MAX_CAPACITY, DEFAULT_LOCAL_RUNTIME_SETTINGS.capacity),
+      runTimeoutMinutes: clampInteger(
+        durationMinutes(config.run_timeout),
+        0,
+        MAX_TIMEOUT_MINUTES,
+        DEFAULT_LOCAL_RUNTIME_SETTINGS.runTimeoutMinutes,
+      ),
+      idleTimeoutMinutes: clampInteger(
+        durationMinutes(config.run_idle_timeout),
+        0,
+        MAX_TIMEOUT_MINUTES,
+        DEFAULT_LOCAL_RUNTIME_SETTINGS.idleTimeoutMinutes,
+      ),
+    };
+  }
+
+  /**
+   * Stores new limits and restarts the Daemon, which reads its configuration once at startup.
+   * A run in progress on this computer is interrupted by the restart.
+   */
+  saveSettings(input: Partial<LocalRuntimeSettings>): LocalRuntimeSettings {
+    const current = this.settings();
+    const next: LocalRuntimeSettings = {
+      capacity: clampInteger(input.capacity ?? current.capacity, MIN_CAPACITY, MAX_CAPACITY, current.capacity),
+      runTimeoutMinutes: clampInteger(
+        input.runTimeoutMinutes ?? current.runTimeoutMinutes,
+        0,
+        MAX_TIMEOUT_MINUTES,
+        current.runTimeoutMinutes,
+      ),
+      idleTimeoutMinutes: clampInteger(
+        input.idleTimeoutMinutes ?? current.idleTimeoutMinutes,
+        0,
+        MAX_TIMEOUT_MINUTES,
+        current.idleTimeoutMinutes,
+      ),
+    };
+    this.writeConfig({
+      ...this.readConfig(),
+      capacity: next.capacity,
+      run_timeout: formatDuration(next.runTimeoutMinutes),
+      run_idle_timeout: formatDuration(next.idleTimeoutMinutes),
+    });
+    this.reload();
+    return next;
+  }
+
+/** Enrolls this computer and starts the runtime without replacing the user's other devices. */
+  async enable(input: LocalRuntimeEnableInput): Promise<LocalRuntimeStatus> {
+    if (!this.available()) throw new Error("The bundled runtime is not available in this build");
+    const serverUrl = normalizeUrl(input.serverUrl);
+    const token = input.token.trim();
+    const workspaceId = input.workspaceId.trim();
+    const userId = input.userId.trim();
+    if (!serverUrl || !token || !workspaceId || !userId) {
+      throw new Error("A server address, connect token, workspace and account are required");
+    }
+    await this.prepareAgentCursor();
+    this.prepare();
+    // The one-time token goes through the environment, not argv, so it is not visible in `ps`.
+    const env = { ...this.childEnv(), PODGENTS_DAEMON_CONNECT_TOKEN: token };
+    const enroll = this.opts.enroll ?? defaultEnroll;
+    await enroll(
+      this.daemonPath(),
+      [
+        "daemon",
+        "enroll",
+        "--server",
+        serverUrl,
+        "--config",
+        this.configPath(),
+        "--data-dir",
+        this.dataDir,
+      ],
+      { env, timeout: 30_000 },
+    );
+    this.recordOwner(workspaceId, userId);
+    // The running Daemon still holds the credential that enrollment just replaced, so restart it
+    // to pick up the new registration file.
+    if (this.child) {
+      this.stopChild();
+    }
+    this.startDaemon();
+    this.watchRegistrations();
+    const next = this.status();
+    this.emitStatus(next);
+    return next;
+  }
+
+  /**
+   * Disconnects this computer's bundled Daemon from a single workspace locally.
+   * Registrations for other workspaces stay intact; if none remain, the Daemon process stops.
+   */
+  disable(workspaceId: string): LocalRuntimeStatus {
+    const trimmed = workspaceId.trim();
+    if (trimmed) {
+      this.removeRegistration(trimmed);
+      this.removeOwner(trimmed);
+    }
+    const remaining = this.registrations();
+    if (remaining.length === 0) {
+      this.stopChild();
+      this.stopAgentCursor();
+    } else if (this.child) {
+      this.reload();
+    }
+    const next = this.status();
+    this.emitStatus(next);
+    return next;
+  }
+
+  /** Stops the runtime; the shell calls this before quitting so no orphan process keeps claiming. */
+  stop(): void {
+    this.stopWatcher();
+    this.stopChild();
+    this.stopAgentCursor();
+  }
+
+  /** Starts the overlay once per runtime; a failure only means the desktop draws no cursor. */
+  private async prepareAgentCursor(): Promise<void> {
+    if (this.agentCursor || !this.opts.agentCursor) return;
+    try {
+      this.agentCursor = await this.opts.agentCursor();
+    } catch {
+      this.agentCursor = null;
+    }
+  }
+
+  private stopAgentCursor(): void {
+    this.agentCursor?.close();
+    this.agentCursor = null;
+  }
+
+  private stopChild(): void {
+    this.stopping = true;
+    this.restartOnExit = false;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    if (!this.child) return;
+    try {
+      this.child.kill("SIGTERM");
+    } catch {
+      /* The process already exited. */
+    }
+    this.child = null;
+  }
+
+  private startDaemon(): void {
+    if (this.child) return;
+    this.stopping = false;
+    this.error = null;
+    const run = this.opts.spawn ?? spawn;
+    let child: RuntimeChild;
+    try {
+      child = run(
+        this.daemonPath(),
+        ["daemon", "run", "--config", this.configPath(), "--data-dir", this.dataDir],
+        { env: this.childEnv(), stdio: ["ignore", "pipe", "pipe"] },
+      );
+    } catch (failure) {
+      this.error = { reason: "spawn_failed", detail: messageOf(failure) };
+      this.scheduleRestart();
+      return;
+    }
+    // The Daemon reports why it refused to start on its own streams; keep that line so the runtime
+    // can explain itself instead of only retrying in the background.
+    let output = "";
+    const capture = (chunk: Buffer | string) => {
+      if (output.length >= MAX_DIAGNOSTIC_LENGTH) return;
+      output += String(chunk);
+    };
+    child.stdout?.on("data", capture);
+    child.stderr?.on("data", capture);
+    this.child = child;
+    child.on("exit", () => {
+      if (this.child === child) this.child = null;
+      if (this.restartOnExit) {
+        // The exit was requested to apply new settings, so it is not a failure.
+        this.restartOnExit = false;
+        this.startDaemon();
+        return;
+      }
+      this.error = daemonError(output) ?? { reason: "exited", detail: lastLine(output) };
+      this.emitStatus();
+      if (this.stopping) return;
+      // A crashed Daemon should not leave the local runtime silently offline.
+      this.scheduleRestart();
+    });
+  }
+
+  /** Replaces the running Daemon after its configuration changed, waiting for it to exit first. */
+  private reload(): void {
+    // The app is quitting: the runtime must not come back after its last stop.
+    if (this.stopping) return;
+    const child = this.child;
+    if (!child) {
+      if (this.registrations().length > 0) this.startDaemon();
+      return;
+    }
+    this.restartOnExit = true;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      /* The process already exited. */
+    }
+    // A Daemon that ignores SIGTERM is killed, so no second one runs beside the old settings.
+    const fallback = setTimeout(() => {
+      if (this.child !== child || !this.restartOnExit) return;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* The process already exited. */
+      }
+    }, RESTART_FALLBACK_MS);
+    fallback.unref?.();
+  }
+
+  private scheduleRestart(): void {
+    if (this.stopping || this.registrations().length === 0) return;
+    if (this.restartTimer) return;
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      if (!this.stopping && this.registrations().length > 0) this.startDaemon();
+    }, RESTART_DELAY_MS);
+    this.restartTimer.unref?.();
+  }
+
+  /** Writes the Daemon configuration: private directories, the shipped Pi, and no self-update. */
+  private prepare(): void {
+    const mkdir = this.opts.mkdir ?? fs.mkdirSync;
+    mkdir(this.dataDir, { recursive: true, mode: 0o700 });
+    // Tool detection runs the shipped Pi before any Agent home exists; this directory keeps that
+    // probe from writing auth or model cache files into the user's ~/.pi.
+    mkdir(this.piDir(), { recursive: true, mode: 0o700 });
+    // Limits the user changed stay, while paths and the bundled Pi follow this installation.
+    const current = this.readConfig();
+    const tools = typeof current.tools === "object" && current.tools !== null ? current.tools : {};
+    this.writeConfig({
+      ...current,
+      data_dir: this.dataDir,
+      workspace_root: path.join(this.dataDir, "workspaces"),
+      log_file: path.join(this.dataDir, "daemon.log"),
+      log_level: "info",
+      capacity: this.settings().capacity,
+      run_timeout: current.run_timeout ?? formatDuration(DEFAULT_LOCAL_RUNTIME_SETTINGS.runTimeoutMinutes),
+      run_idle_timeout:
+        current.run_idle_timeout ?? formatDuration(DEFAULT_LOCAL_RUNTIME_SETTINGS.idleTimeoutMinutes),
+      tools: { ...tools, pi: this.piPath() },
+    });
+  }
+
+  /** Reads the configuration file; a missing or broken file falls back to the defaults. */
+  private readConfig(): Record<string, unknown> {
+    const readFile = this.opts.readFile ?? fs.readFileSync;
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    const file = this.configPath();
+    if (!exists(file)) return {};
+    try {
+      const parsed = JSON.parse(readFile(file, "utf8")) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** Writes through a temporary file so a crash never leaves a half-written configuration. */
+  private writeConfig(config: Record<string, unknown>): void {
+    const mkdir = this.opts.mkdir ?? fs.mkdirSync;
+    const writeFile = this.opts.writeFile ?? fs.writeFileSync;
+    mkdir(this.dataDir, { recursive: true, mode: 0o700 });
+    const target = this.configPath();
+    const temporary = `${target}.tmp`;
+    writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(temporary, target);
+  }
+
+  private registrations(): Registration[] {
+    const readFile = this.opts.readFile ?? fs.readFileSync;
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    const file = path.join(this.dataDir, "registrations.json");
+    if (!exists(file)) return [];
+    try {
+      const parsed = JSON.parse(readFile(file, "utf8")) as { registrations?: Registration[] };
+      const items = Array.isArray(parsed.registrations) ? parsed.registrations : [];
+      return items.filter(
+        (item) => typeof item.control_plane_url === "string" && typeof item.workspace_id === "string",
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  private owners(): Record<string, string> {
+    const readFile = this.opts.readFile ?? fs.readFileSync;
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    const file = path.join(this.dataDir, "owners.json");
+    if (!exists(file)) return {};
+    try {
+      const parsed = JSON.parse(readFile(file, "utf8")) as { workspaces?: Record<string, string> };
+      return parsed.workspaces && typeof parsed.workspaces === "object" ? parsed.workspaces : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private recordOwner(workspaceId: string, userId: string): void {
+    const writeFile = this.opts.writeFile ?? fs.writeFileSync;
+    const workspaces = { ...this.owners(), [workspaceId]: userId };
+    writeFile(path.join(this.dataDir, "owners.json"), `${JSON.stringify({ workspaces }, null, 2)}\n`, {
+      mode: 0o600,
+    });
+  }
+
+  private removeOwner(workspaceId: string): void {
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    const file = path.join(this.dataDir, "owners.json");
+    if (!exists(file)) return;
+    const workspaces = { ...this.owners() };
+    if (!(workspaceId in workspaces)) return;
+    delete workspaces[workspaceId];
+    const writeFile = this.opts.writeFile ?? fs.writeFileSync;
+    writeFile(file, `${JSON.stringify({ workspaces }, null, 2)}\n`, { mode: 0o600 });
+  }
+
+  private removeRegistration(workspaceId: string): void {
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    const readFile = this.opts.readFile ?? fs.readFileSync;
+    const writeFile = this.opts.writeFile ?? fs.writeFileSync;
+    const file = path.join(this.dataDir, "registrations.json");
+    if (!exists(file)) return;
+    try {
+      const parsed = JSON.parse(readFile(file, "utf8")) as { registrations?: Registration[] };
+      const items = Array.isArray(parsed.registrations) ? parsed.registrations : [];
+      const filtered = items.filter((item) => item.workspace_id !== workspaceId);
+      if (filtered.length === items.length) return;
+      const temporary = `${file}.tmp`;
+      writeFile(temporary, `${JSON.stringify({ ...parsed, registrations: filtered }, null, 2)}\n`, { mode: 0o600 });
+      fs.renameSync(temporary, file);
+    } catch {
+      /* Leave unreadable file untouched; enrollment will rewrite it. */
+    }
+  }
+
+  private emitStatus(status?: LocalRuntimeStatus): void {
+    if (!this.opts.onStatus) return;
+    this.opts.onStatus(status ?? this.status());
+  }
+
+  private watchRegistrations(): void {
+    if (this.watcher || !this.opts.onStatus) return;
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    if (!exists(this.dataDir)) return;
+    try {
+      this.watcher = fs.watch(this.dataDir, (_event, filename) => {
+        if (filename && filename !== "registrations.json") return;
+        if (this.watchDebounce) clearTimeout(this.watchDebounce);
+        this.watchDebounce = setTimeout(() => {
+          this.watchDebounce = null;
+          // If the Daemon dropped the last revoked registration on its own, stop the idle child.
+          if (this.registrations().length === 0 && this.child && !this.stopping) {
+            this.stopChild();
+          }
+          this.emitStatus();
+        }, 150);
+        this.watchDebounce.unref?.();
+      });
+      this.watcher.unref?.();
+      this.watcher.on("error", () => {
+        this.stopWatcher();
+      });
+    } catch {
+      /* Watching is best-effort; callers can still poll status(). */
+    }
+  }
+
+  private stopWatcher(): void {
+    if (this.watchDebounce) {
+      clearTimeout(this.watchDebounce);
+      this.watchDebounce = null;
+    }
+    if (this.watcher) {
+      try {
+        this.watcher.close();
+      } catch {
+        /* Already closed. */
+      }
+      this.watcher = null;
+    }
+  }
+
+  private childEnv(): NodeJS.ProcessEnv {
+    const delimiter = this.platform === "win32" ? ";" : ":";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PODGENTS_DAEMON_DESKTOP: "1",
+      PATH: [this.binDir, process.env.PATH].filter(Boolean).join(delimiter),
+      // The launcher reuses Electron's own Node to run the pinned bundled Pi build.
+      PODGENTS_DESKTOP_NODE: this.nodePath(),
+      PODGENTS_DESKTOP_PI_SCRIPT: piScript(bundledPiDir(this.opts.resourcesPath)),
+      AGENT_BROWSER_SKILLS_DIR: path.join(this.runtimeRoot, "agent-browser", "skill-data"),
+      // Keep desktop automation state inside the app directory instead of the user's home.
+      AGENT_DESKTOP_HOME: path.join(this.dataDir, "agent-desktop"),
+    };
+    // Every bundled tool run draws on the session started with the runtime; without one the
+    // variable stays off so a shell-level value cannot make runs report to another session.
+    if (this.agentCursor) env.AGENT_DESKTOP_SESSION = this.agentCursor.id;
+    else delete env.AGENT_DESKTOP_SESSION;
+    delete env.ELECTRON_RUN_AS_NODE;
+    // The Daemon itself never needs the one-time enrollment token.
+    delete env.PODGENTS_DAEMON_CONNECT_TOKEN;
+    // The Daemon sets this only for the Pi it ships; machine tools must read their own config.
+    delete env.PI_CODING_AGENT_DIR;
+    return env;
+  }
+
+  /**
+   * Electron executable used as the Node runtime for Pi. On macOS the bundle's helper binary runs
+   * the same framework while staying out of the Dock, so one Pi process does not add an app icon.
+   */
+  private nodePath(): string {
+    return resolveDesktopNodePath(this.opts.execPath, this.platform, this.opts.fsExists ?? fs.existsSync);
+  }
+
+  private daemonPath(): string {
+    return path.join(this.binDir, this.platform === "win32" ? "podgents.exe" : "podgents");
+  }
+
+  private piPath(): string {
+    return path.join(this.binDir, this.platform === "win32" ? "pi.exe" : "pi");
+  }
+
+  private piDir(): string {
+    return path.join(this.dataDir, "pi");
+  }
+
+  private configPath(): string {
+    return path.join(this.dataDir, "daemon.json");
+  }
+}
+
+/** Reads the Daemon's own JSON failure report; it prints one indented object. */
+function daemonError(output: string): LocalRuntimeError | null {
+  const text = firstJsonObject(output);
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text) as {
+      error?: string;
+      holder?: { pid?: number; version?: string; data_dir?: string };
+    };
+    if (!parsed.error) return null;
+    const error: LocalRuntimeError = { reason: parsed.error };
+    if (parsed.holder) {
+      error.holder = {
+        pid: parsed.holder.pid,
+        version: parsed.holder.version,
+        dataDir: parsed.holder.data_dir,
+      };
+    }
+    return error;
+  } catch {
+    return null;
+  }
+}
+
+/** Slices the first balanced JSON object out of mixed output, ignoring braces inside strings. */
+function firstJsonObject(output: string): string | null {
+  const start = output.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < output.length; index += 1) {
+    const char = output[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return output.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
+function lastLine(output: string): string | undefined {
+  const lines = output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.at(-1);
+}
+
+function messageOf(failure: unknown): string | undefined {
+  return failure instanceof Error ? failure.message : undefined;
+}
+
+/**
+ * Resolves the Electron helper executable used as the Node runtime on macOS so spawned tools
+ * run under the same helper bundle identity without adding a second Dock icon.
+ */
+export function resolveDesktopNodePath(
+  execPath: string,
+  platform: NodeJS.Platform = process.platform,
+  fsExists: (target: string) => boolean = fs.existsSync,
+): string {
+  if (platform !== "darwin") return execPath;
+  const name = path.basename(execPath);
+  const helper = path.join(
+    path.dirname(execPath),
+    "..",
+    "Frameworks",
+    `${name} Helper.app`,
+    "Contents",
+    "MacOS",
+    `${name} Helper`,
+  );
+  return fsExists(helper) ? helper : execPath;
+}
+
+function clampInteger(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+/** Reads a Daemon duration (`0s`, `30m`, `1h30m`) as whole minutes. */
+function durationMinutes(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.trim();
+  if (text === "") return undefined;
+  const segment = /(\d+(?:\.\d+)?)(h|ms|m|s)/g;
+  let total = 0;
+  let consumed = 0;
+  for (let match = segment.exec(text); match; match = segment.exec(text)) {
+    if (match.index !== consumed) return undefined;
+    const amount = Number(match[1]);
+    const unit = match[2];
+    total += unit === "h" ? amount * 60 : unit === "m" ? amount : unit === "s" ? amount / 60 : amount / 60_000;
+    consumed = match.index + match[0].length;
+  }
+  return consumed === text.length ? Math.round(total) : undefined;
+}
+
+function formatDuration(minutes: number): string {
+  if (minutes <= 0) return "0s";
+  return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+}
+
+/** Reads the computer's hardware identity hash from the bundled Daemon; fails silently when unavailable. */
+async function readDaemonDeviceId(command: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync(command, ["daemon", "device-id"], { env, timeout: 5_000 });
+    const parsed = JSON.parse(stdout) as { device_id?: unknown };
+    return typeof parsed.device_id === "string" && parsed.device_id.trim() ? parsed.device_id.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Runs the Daemon's own enrollment command; failures surface the command's diagnostic text. */
+async function defaultEnroll(
+  command: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv; timeout: number },
+): Promise<void> {
+  try {
+    await execFileAsync(command, args, options);
+  } catch (error) {
+    const failure = error as { stderr?: string; stdout?: string; message?: string };
+    const detail = `${failure.stderr ?? ""}`.trim() || `${failure.stdout ?? ""}`.trim();
+    throw new Error(detail || failure.message || "Enrollment failed");
+  }
+}
+
+/** Base address without trailing slashes; a sub-path deployment must keep its path. */
+function normalizeUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return undefined;
+  }
+}

@@ -1,0 +1,35 @@
+# Reference sample rendered by `sudo podgents daemon service install --managed --infra-executor`;
+# real installs use their actual paths. Installed only on explicit request, disabled by default.
+#
+# Boundary:
+#   - Runs only fixed infrastructure steps (precheck/install/init/join/ingress check/destroy).
+#   - Runs no models, tools or builds; never reads or writes working directories or model credentials.
+#   - The primary daemon still runs as the dedicated podgents account; this unit only adds root for that task.
+[Unit]
+Description=PodGents privileged infrastructure executor
+Documentation=https://github.com/podgents/podgents
+After=network-online.target
+Wants=network-online.target
+# The version selector handles rollback; no start limit, so a bad version is replaced instead of staying failed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=120
+User=root
+Group=root
+ExecStart=/usr/local/bin/podgents daemon service-run --role infra --data-dir /var/lib/podgents
+Restart=always
+RestartSec=5s
+LimitNOFILE=65536
+NoNewPrivileges=true
+# Do not enable PrivateTmp/ProtectHome/ProtectSystem: they create a private mount namespace,
+# hide host mounts from k3s and leave mounts behind on destroy (reproduced by real E2E).
+# Do not use ProtectSystem=strict: k3s install/uninstall writes /usr/local/bin, /etc/systemd/system,
+# /var/lib/{rancher,cni,kubelet}, /opt/cni and cgroups; under strict, cleaning /var/lib/kubelet
+# (leftover tmpfs mounts) turns read-only and fails. The fixed step set and install marker enforce the boundary.
+
+
+[Install]
+WantedBy=multi-user.target

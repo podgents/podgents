@@ -1,0 +1,398 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/pgtest"
+	"github.com/podgents/podgents/server/internal/store"
+)
+
+func TestParseTarget(t *testing.T) {
+	cases := []struct {
+		raw       string
+		wantKind  string
+		wantRef   string
+		wantError bool
+	}{
+		{raw: "machine/build-01", wantKind: KindMachine, wantRef: "build-01"},
+		{raw: "build-01", wantKind: KindMachine, wantRef: "build-01"},
+		{raw: "pod/prod/apps/api:web", wantKind: KindPod, wantRef: "prod/apps/api"},
+		{raw: "workspace/11111111-1111-1111-1111-111111111111/pod/prod/apps/api", wantKind: KindPod, wantRef: "prod/apps/api"},
+		{raw: "pod/prod/Apps/api", wantError: true},
+		{raw: "pod/prod/apps/api:Bad_Name", wantError: true},
+		{raw: "machine/a/b", wantError: true},
+		{raw: "workspace/not-a-uuid/machine/x", wantError: true},
+		{raw: "", wantError: true},
+	}
+	for _, item := range cases {
+		spec, err := parseTarget(item.raw)
+		if item.wantError {
+			if err == nil {
+				t.Fatalf("%q: expected an error", item.raw)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%q: %v", item.raw, err)
+		}
+		if spec.kind != item.wantKind {
+			t.Fatalf("%q: kind = %s, want %s", item.raw, spec.kind, item.wantKind)
+		}
+		gotRef := spec.machine
+		if spec.kind == KindPod {
+			gotRef = spec.cluster + "/" + spec.namespace + "/" + spec.pod
+		}
+		if gotRef != item.wantRef {
+			t.Fatalf("%q: ref = %s, want %s", item.raw, gotRef, item.wantRef)
+		}
+	}
+}
+
+// TestSessionLifecycle exercises the real SQL: create, claim, input ack, output backlog, exit and close.
+func TestSessionLifecycle(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_lifecycle_it")
+	ctx := context.Background()
+	target := fixture.machineTarget(t, "box")
+
+	session, err := fixture.service.Create(ctx, CreateInput{
+		Target: target, Term: "xterm-256color", TTY: true, Cols: 120, Rows: 32,
+		CreatedBy: fixture.userID, ActorKind: "user", ActorID: fixture.userID,
+		ClientAddr: "127.0.0.1:1234",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if session.State != stateQueued {
+		t.Fatalf("state = %s, want queued", session.State)
+	}
+
+	claim, err := fixture.service.Claim(ctx, fixture.machineID, fixture.workspaceID, time.Second)
+	if err != nil || claim == nil {
+		t.Fatalf("claim: %v %v", claim, err)
+	}
+	if claim.Session.ID != session.ID || claim.Session.Target.Kind != KindMachine {
+		t.Fatalf("unexpected claim: %+v", claim.Session)
+	}
+	if claim.Credential != nil {
+		t.Fatal("a machine session must not carry cluster credentials")
+	}
+
+	if _, err := fixture.service.AppendInput(ctx, session.ID, []InputFrame{
+		{Stream: "stdin", Payload: []byte("echo hi\n")},
+		{Stream: "resize", Payload: []byte(`{"cols":100,"rows":40}`)},
+	}); err != nil {
+		t.Fatalf("append input: %v", err)
+	}
+	input, err := fixture.service.Input(ctx, fixture.machineID, session.ID, 0, 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	if len(input.Frames) != 2 || string(input.Frames[1].Payload) != `{"cols":100,"rows":40}` {
+		t.Fatalf("input frames = %+v", input.Frames)
+	}
+	acked := input.Frames[len(input.Frames)-1].Seq
+	next, err := fixture.service.Input(ctx, fixture.machineID, session.ID, acked, 20*time.Millisecond)
+	if err != nil {
+		t.Fatalf("input after ack: %v", err)
+	}
+	if len(next.Frames) != 0 {
+		t.Fatalf("acked frames were redelivered: %+v", next.Frames)
+	}
+	var remaining int
+	if err := fixture.pool.QueryRow(ctx, `SELECT count(*) FROM shell_frames WHERE session_id = $1 AND direction = 'in'`, session.ID).Scan(&remaining); err != nil {
+		t.Fatalf("count frames: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("acked input frames remain: %d", remaining)
+	}
+
+	output, err := fixture.service.AppendOutput(ctx, fixture.machineID, session.ID, []InputFrame{
+		{Stream: "stdout", Payload: []byte("hi\n")},
+	})
+	if err != nil || !output.Accepted {
+		t.Fatalf("append output: %+v %v", output, err)
+	}
+	batch, err := fixture.service.ReadOutput(ctx, session.ID, 0)
+	if err != nil || len(batch.Frames) != 1 {
+		t.Fatalf("read output: %+v %v", batch, err)
+	}
+	if err := fixture.service.AckOutput(ctx, session.ID, batch.Frames[0].Seq); err != nil {
+		t.Fatalf("ack output: %v", err)
+	}
+	batch, _ = fixture.service.ReadOutput(ctx, session.ID, batch.Frames[0].Seq)
+	if len(batch.Frames) != 0 {
+		t.Fatalf("output was redelivered: %+v", batch.Frames)
+	}
+
+	if err := fixture.service.Exit(ctx, fixture.machineID, session.ID, 3, "", ""); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+	var auditedExit string
+	if err := fixture.pool.QueryRow(ctx, `
+		SELECT details->>'exit_code' FROM audit_log
+		WHERE workspace_id = $1 AND action = 'shell.close' AND target_id = $2
+		  AND details->>'reason' = 'exited'`, fixture.workspaceID, session.ID).Scan(&auditedExit); err != nil {
+		t.Fatalf("read exit audit: %v", err)
+	}
+	if auditedExit != "3" {
+		t.Fatalf("audited exit code = %q, want 3", auditedExit)
+	}
+	batch, err = fixture.service.ReadOutput(ctx, session.ID, 0)
+	if err != nil {
+		t.Fatalf("read after exit: %v", err)
+	}
+	if batch.State != stateClosed || batch.ExitCode == nil || *batch.ExitCode != 3 {
+		t.Fatalf("exit state = %+v", batch)
+	}
+	if err := fixture.service.Close(ctx, session.ID, "client_closed"); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := fixture.service.Get(ctx, session.ID); err != nil {
+		t.Fatalf("get after close: %v", err)
+	}
+	var openFrames int
+	if err := fixture.pool.QueryRow(ctx, `SELECT count(*) FROM shell_frames WHERE session_id = $1`, session.ID).Scan(&openFrames); err != nil {
+		t.Fatalf("count frames: %v", err)
+	}
+	if openFrames != 0 {
+		t.Fatalf("frames remain after close: %d", openFrames)
+	}
+}
+
+func TestCreateRejectsOfflineMachineAndLimit(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_limits_it")
+	ctx := context.Background()
+	offline := fixture.addMachine(t, "offline-box", time.Now().Add(-time.Hour))
+	if _, err := fixture.service.Create(ctx, CreateInput{
+		Target:    Target{Kind: KindMachine, WorkspaceID: fixture.workspaceID, MachineID: offline, MachineName: "offline-box"},
+		CreatedBy: fixture.userID,
+	}); err == nil {
+		t.Fatal("offline machine must not accept a session")
+	}
+
+	target := fixture.machineTarget(t, "box")
+	for index := 0; index < 4; index++ {
+		if _, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID}); err != nil {
+			t.Fatalf("create %d: %v", index, err)
+		}
+	}
+	if _, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID}); err == nil {
+		t.Fatal("machine shell limit was not enforced")
+	}
+	var apiErr v1.APIError
+	err := fixture.createError(t, target)
+	if !asAPIError(err, &apiErr) || apiErr.Details["reason"] != "machine_shell_limit" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestPodSessionPicksNodeAndCarriesCredential(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_pod_it")
+	ctx := context.Background()
+	clusterID := fixture.addCluster(t, "prod")
+	nodeMachine := fixture.machineID
+	if _, err := fixture.pool.Exec(ctx, `
+		INSERT INTO cluster_nodes (id, workspace_id, cluster_id, machine_id, name, role, state, updated_at)
+		VALUES ($1,$2,$3,$4,'node-a','control_plane','ready',now())`,
+		uuid.NewString(), fixture.workspaceID, clusterID, nodeMachine); err != nil {
+		t.Fatalf("seed node: %v", err)
+	}
+	target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "pod/prod/apps/api:web")
+	if err != nil {
+		t.Fatalf("resolve pod: %v", err)
+	}
+	session, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID})
+	if err != nil {
+		t.Fatalf("create pod session: %v", err)
+	}
+	if session.Target.MachineID != nodeMachine || session.Target.Namespace != "apps" || session.Target.Container != "web" {
+		t.Fatalf("pod target = %+v", session.Target)
+	}
+	claim, err := fixture.service.Claim(ctx, nodeMachine, fixture.workspaceID, time.Second)
+	if err != nil || claim == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Credential == nil || claim.Credential.APIServer == "" || claim.Credential.Token == "" {
+		t.Fatalf("pod claim must carry exec credentials: %+v", claim)
+	}
+	if claim.Credential.Token != "exec-token" {
+		t.Fatalf("token = %q", claim.Credential.Token)
+	}
+}
+
+func TestResolveTargetAmbiguousAndScoped(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_resolve_it")
+	ctx := context.Background()
+	otherWorkspace := uuid.NewString()
+	otherUser := uuid.NewString()
+	if _, err := fixture.pool.Exec(ctx, `INSERT INTO workspaces (id,name) VALUES ($1,'other')`, otherWorkspace); err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+	if _, err := fixture.pool.Exec(ctx, `INSERT INTO users (id,email,display_name) VALUES ($1,$2,'other')`, otherUser, otherUser[:8]+"@example.test"); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := fixture.pool.Exec(ctx, `
+		INSERT INTO machines (id, workspace_id, name, os, arch, daemon_state, last_seen_at)
+		VALUES ($1,$2,'box','linux','arm64','online',now())`, uuid.NewString(), otherWorkspace); err != nil {
+		t.Fatalf("seed duplicate machine: %v", err)
+	}
+	if _, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID, otherWorkspace}, "machine/box"); err == nil {
+		t.Fatal("same-named machines in two workspaces must be ambiguous")
+	}
+	if target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID, otherWorkspace},
+		"workspace/"+fixture.workspaceID+"/machine/box"); err != nil || target.WorkspaceID != fixture.workspaceID {
+		t.Fatalf("qualified resolve: %+v %v", target, err)
+	}
+	if _, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "workspace/"+otherWorkspace+"/machine/box"); err == nil {
+		t.Fatal("a workspace outside the caller's memberships must be rejected")
+	}
+}
+
+func TestOfficialRuntimeHostIsNotATerminalTarget(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_official_it")
+	ctx := context.Background()
+	officialID := uuid.NewString()
+	if _, err := fixture.pool.Exec(ctx, `
+		INSERT INTO machines (id, workspace_id, name, os, arch, daemon_state, last_seen_at, kind)
+		VALUES ($1,$2,'official-runtime','darwin','arm64','online',now(),'official')`,
+		officialID, fixture.workspaceID); err != nil {
+		t.Fatalf("seed official machine: %v", err)
+	}
+	if _, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "machine/official-runtime"); err == nil {
+		t.Fatal("the official runtime host must not resolve as a terminal target")
+	}
+	_, err := fixture.service.Create(ctx, CreateInput{
+		Target:    Target{Kind: KindMachine, WorkspaceID: fixture.workspaceID, MachineID: officialID, MachineName: "official-runtime"},
+		CreatedBy: fixture.userID,
+	})
+	var apiErr v1.APIError
+	if !asAPIError(err, &apiErr) || apiErr.Details["reason"] != "official_runtime_host" {
+		t.Fatalf("create error = %v", err)
+	}
+}
+
+func TestReaperClosesExpiredSessions(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_reaper_it")
+	ctx := context.Background()
+	target := fixture.machineTarget(t, "box")
+	now := time.Now().UTC()
+	fixture.service.opts.Now = func() time.Time { return now }
+	session, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	fixture.service.opts.Now = func() time.Time { return now.Add(9 * time.Hour) }
+	fixture.service.ReapOnce(ctx)
+	reaped, err := fixture.service.Get(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if reaped.State != stateClosed || reaped.CloseReason != "expired" {
+		t.Fatalf("reaped = %+v", reaped)
+	}
+	var audited int
+	if err := fixture.pool.QueryRow(ctx, `
+		SELECT count(*) FROM audit_log
+		WHERE workspace_id = $1 AND action = 'shell.close' AND target_id = $2
+		  AND details->>'reason' = 'expired'`, fixture.workspaceID, session.ID).Scan(&audited); err != nil {
+		t.Fatalf("read reaper audit: %v", err)
+	}
+	if audited != 1 {
+		t.Fatalf("reaper close audits = %d, want 1", audited)
+	}
+}
+
+type shellFixture struct {
+	pool        *pgxpool.Pool
+	service     *Service
+	workspaceID string
+	userID      string
+	machineID   string
+	otherUserID string
+}
+
+func newShellFixture(t *testing.T, schema string) *shellFixture {
+	t.Helper()
+	dsn := pgtest.DSN(t, schema)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := store.New(pool).MigrateUp(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	fixture := &shellFixture{
+		pool: pool, workspaceID: uuid.NewString(), userID: uuid.NewString(), otherUserID: uuid.NewString(),
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO workspaces (id,name) VALUES ($1,'ws')`, fixture.workspaceID); err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+	for _, userID := range []string{fixture.userID, fixture.otherUserID} {
+		if _, err := pool.Exec(ctx, `INSERT INTO users (id,email,display_name) VALUES ($1,$2,'user')`,
+			userID, userID[:8]+"@example.test"); err != nil {
+			t.Fatalf("seed user: %v", err)
+		}
+	}
+	fixture.machineID = fixture.addMachine(t, "box", time.Now().UTC())
+	fixture.service = New(pool, Options{
+		Now:          func() time.Time { return time.Now().UTC() },
+		OfflineAfter: time.Minute,
+		SessionTTL:   time.Hour,
+		ExecCredential: func(ctx context.Context, workspaceID, clusterID string) (ExecCredential, error) {
+			return ExecCredential{APIServer: "https://kube.example.test:6443", CAPEM: "ca", Token: "exec-token"}, nil
+		},
+	})
+	return fixture
+}
+
+func (f *shellFixture) addMachine(t *testing.T, name string, seen time.Time) string {
+	t.Helper()
+	id := uuid.NewString()
+	if _, err := f.pool.Exec(context.Background(), `
+		INSERT INTO machines (id, workspace_id, name, os, arch, daemon_state, last_seen_at)
+		VALUES ($1,$2,$3,'linux','arm64','online',$4)`, id, f.workspaceID, name, seen); err != nil {
+		t.Fatalf("seed machine: %v", err)
+	}
+	return id
+}
+
+func (f *shellFixture) addCluster(t *testing.T, name string) string {
+	t.Helper()
+	id := uuid.NewString()
+	if _, err := f.pool.Exec(context.Background(), `
+		INSERT INTO clusters (id, workspace_id, name, origin, state, api_server, created_by)
+		VALUES ($1,$2,$3,'created','ready','https://kube.example.test:6443',$4)`,
+		id, f.workspaceID, name, f.userID); err != nil {
+		t.Fatalf("seed cluster: %v", err)
+	}
+	return id
+}
+
+func (f *shellFixture) machineTarget(t *testing.T, name string) Target {
+	t.Helper()
+	target, err := f.service.ResolveTarget(context.Background(), []string{f.workspaceID}, "machine/"+name)
+	if err != nil {
+		t.Fatalf("resolve machine: %v", err)
+	}
+	return target
+}
+
+func (f *shellFixture) createError(t *testing.T, target Target) error {
+	t.Helper()
+	_, err := f.service.Create(context.Background(), CreateInput{Target: target, CreatedBy: f.userID})
+	return err
+}
+
+func asAPIError(err error, target *v1.APIError) bool {
+	return errors.As(err, target)
+}

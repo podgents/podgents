@@ -1,0 +1,212 @@
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Check, Copy } from "lucide-react"
+
+import { AgentMark } from "@/components/agents/AgentMark"
+import { UserAvatar } from "@/components/avatars/UserAvatar"
+import { Message, MessageAvatar, MessageCard, MessageContent, MessageHeader } from "@/components/ui/message"
+import type { ClientConfig } from "@/lib/api"
+import { cn } from "@/lib/cn"
+import { useI18n } from "@/lib/i18n"
+import { useFormat } from "@/lib/useFormat"
+import { isActiveRun, type Message as MessageModel, type MessageAttachment, type Run } from "@/lib/conversation"
+import { referencedAttachmentIds } from "@/lib/attachmentRef"
+import type { Directory } from "./directory"
+import { MessageAttachments, imageAttachmentsOf } from "./AttachmentPreview"
+import { MessageBody } from "./MessageBody"
+import { RunActivity } from "./RunActivity"
+
+/** A terminal run outcome shown as this Agent's message, with its retry entry. */
+export interface MessageFailure {
+  runId: string
+  /** Localized one-line summary of what happened. */
+  summary: string
+  /** Extra caution shown under the summary, e.g. an unverified result. */
+  hint?: string
+  canRetry: boolean
+}
+
+export interface MessageItemProps {
+  message: MessageModel
+  directory: Directory
+  currentUserId: string | null
+  /** Runs whose visible reply is this message. */
+  runs: Run[]
+  onDownload: (attachment: MessageAttachment) => void
+  /** Image attachments preview in a lightbox; the gallery includes every image in this message. */
+  onPreviewAttachment?: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void
+  /** Earlier records in the process card: open the details of this run. */
+  onOpenRun?: (runId: string) => void
+  /** Execution entries follow the run log to show current activity; without this prop only the state is shown. */
+  config?: ClientConfig
+  /** The run failure this message reports; replaces the body with the failure and its retry entry. */
+  failure?: MessageFailure
+  onRetryRun?: (runId: string) => void
+  retryingRunId?: string | null
+}
+
+/**
+ * Single conversation turn.
+ *
+ * Agent replies render as borderless editorial prose on the main canvas; human messages
+ * sit in subtle flat tonal containers. Copy and timestamp cues stay quiet until hovered.
+ */
+export function MessageItem({
+  message,
+  directory,
+  currentUserId,
+  runs,
+  onDownload,
+  onPreviewAttachment,
+  onOpenRun,
+  config,
+  failure,
+  onRetryRun,
+  retryingRunId,
+}: MessageItemProps) {
+  const { t } = useI18n()
+  const format = useFormat()
+  const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<number | null>(null)
+  const author = directory.get(message.author_kind, message.author_id)
+  const mine = message.author_kind === "user" && message.author_id === currentUserId
+  const isAgent = author.kind === "agent"
+  const time = format.time(message.created_at)
+  const mentionNames = useMemo(() => directory.participants.map((entry) => entry.name), [directory])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    }
+  }, [])
+
+  const settledRuns = runs.filter((run) => !isActiveRun(run.state))
+  const attachments = message.attachments ?? []
+  const referenced = new Set(referencedAttachmentIds(message.body))
+  const unreferenced = attachments.filter((item) => !referenced.has(item.file_id))
+  const messageImages = imageAttachmentsOf(attachments)
+  const attachmentContext = {
+    attachments,
+    config,
+    onPreview: (attachment: MessageAttachment) => onPreviewAttachment?.(attachment, messageImages),
+    onDownload,
+  }
+
+  const copyableText = !failure && message.body_format !== "attachment_only" ? (message.body ?? "").trim() : ""
+  const copyMessage = async () => {
+    if (!copyableText || !navigator.clipboard?.writeText) return
+    try {
+      await navigator.clipboard.writeText(copyableText)
+      setCopied(true)
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      /* Clipboard access may be blocked in insecure contexts */
+    }
+  }
+
+  return (
+    <Message
+      align={mine ? "end" : "start"}
+      className={cn(
+        "animate-rise",
+        mine ? "py-2 ps-10" : isAgent ? "py-3.5" : "py-2.5",
+      )}
+      data-message={message.id}
+      data-sequence={message.sequence}
+    >
+      {mine ? null : (
+        <MessageAvatar>
+          {isAgent ? (
+            <AgentMark agentId={author.id} name={author.name} size={26} />
+          ) : (
+            <UserAvatar name={author.name} avatar={author.avatar} size={26} />
+          )}
+        </MessageAvatar>
+      )}
+      <MessageContent>
+        <MessageHeader
+          className={cn(
+            mine &&
+              "opacity-0 transition-opacity duration-150 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
+          )}
+        >
+          {mine ? null : <b className="truncate text-body font-semibold text-ink">{author.name}</b>}
+          <time
+            className="flex-none text-micro tabular-nums text-ink-4 transition-colors duration-150 group-hover/message:text-ink-3"
+            dateTime={message.created_at}
+          >
+            {time}
+          </time>
+          {message.meta?.["type"] === "handoff" ? (
+            <span className="text-tiny text-ink-3">· {t("run.trigger.group_handoff")}</span>
+          ) : null}
+          {copyableText ? (
+            <button
+              type="button"
+              onClick={() => void copyMessage()}
+              aria-label={copied ? t("common.copied") : t("common.copy")}
+              title={copied ? t("common.copied") : t("common.copy")}
+              className={cn(
+                "inline-grid size-6 flex-none place-items-center rounded-md text-ink-4",
+                "opacity-0 transition-[opacity,color,background-color] duration-150",
+                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100",
+                copied && "text-ok opacity-100",
+              )}
+            >
+              {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+            </button>
+          ) : null}
+        </MessageHeader>
+
+        <MessageCard variant={mine ? "mine" : isAgent ? "agent" : "user"}>
+          {failure ? (
+            <div className="flex flex-col gap-1 rounded-xl border border-line-soft bg-surface-2 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-small text-ink-2">
+                <span>{failure.summary}</span>
+                {failure.canRetry && onRetryRun ? (
+                  <button
+                    type="button"
+                    className="text-tiny font-semibold text-brand-soft transition-colors hover:underline disabled:cursor-default disabled:text-ink-4 disabled:no-underline"
+                    disabled={retryingRunId === failure.runId}
+                    onClick={() => onRetryRun(failure.runId)}
+                  >
+                    {t("error.retry")}
+                  </button>
+                ) : null}
+              </div>
+              {failure.hint ? <p className="m-0 text-tiny text-ink-3">{failure.hint}</p> : null}
+            </div>
+          ) : message.body_format === "attachment_only" ? null : (
+            <MessageBody
+              body={message.body ?? ""}
+              bodyFormat={message.body_format}
+              attachments={attachmentContext}
+              mentionNames={mentionNames}
+            />
+          )}
+
+          {unreferenced.length > 0 ? (
+            <MessageAttachments
+              attachments={unreferenced}
+              gallery={messageImages}
+              config={config}
+              onPreview={(attachment, gallery) => onPreviewAttachment?.(attachment, gallery)}
+              onDownload={onDownload}
+            />
+          ) : null}
+
+          {settledRuns.map((run) => (
+            <RunActivity
+              key={run.id}
+              run={run}
+              directory={directory}
+              config={config}
+              onOpenRun={onOpenRun ? () => onOpenRun(run.id) : undefined}
+              className="mt-2.5 max-w-none"
+            />
+          ))}
+        </MessageCard>
+      </MessageContent>
+    </Message>
+  )
+}

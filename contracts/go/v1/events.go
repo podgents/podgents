@@ -1,0 +1,436 @@
+package v1
+
+import (
+	"encoding/json"
+	"sort"
+)
+
+// EventType is the stable identifier for an event type, used in envelopes and the JSON Schema index.
+type EventType string
+
+// Event type list. Events are the only channel for what happened between frontend and backend:
+// Agent state, message state, and release progress in the UI must be derived from these events;
+// fixed timers must not fake progress.
+//
+// Naming: <resource>.<past fact>, all past tense; one fact event per business action,
+// with display state derived by clients via contracts such as DerivePresence/DeriveRoundSilence.
+const (
+	// Message lifecycle.
+	EventMessageCreated   EventType = "message.created"
+	EventMessageDelivered EventType = "message.delivered"
+	EventMessageProcessed EventType = "message.processed"
+	EventMessageFailed    EventType = "message.failed"
+
+	// Discussion rounds.
+	EventRoundOpened EventType = "round.opened"
+	EventRoundEnded  EventType = "round.ended"
+	EventRoundSilent EventType = "round.silent"
+
+	// Runs and attempts.
+	EventRunQueued        EventType = "run.queued"
+	EventRunLeased        EventType = "run.leased"
+	EventRunStarted       EventType = "run.started"
+	EventRunInputAppended EventType = "run.input_appended"
+	EventRunProgress      EventType = "run.progress"
+	EventRunWaiting       EventType = "run.waiting"
+	EventRunSucceeded     EventType = "run.succeeded"
+	EventRunFailed        EventType = "run.failed"
+	// EventRunCancelled means the user aborted the run: a human decision, not a failure; do not show "retry".
+	EventRunCancelled     EventType = "run.cancelled"
+	EventRunNoReply       EventType = "run.no_reply"
+	EventRunResultUnknown EventType = "run.result_unknown"
+
+	// One-time privilege approvals.
+	EventOperationRequested EventType = "operation.requested"
+	EventOperationDecided   EventType = "operation.decided"
+	EventOperationExpired   EventType = "operation.expired"
+	EventOperationVoided    EventType = "operation.voided"
+	EventOperationResult    EventType = "operation.result"
+
+	// Apps, builds, and config.
+	EventAppVersionCreated    EventType = "app.version.created"
+	EventAppBuildStageChanged EventType = "app.build.stage_changed"
+	EventAppBuildFinished     EventType = "app.build.finished"
+	EventAppConfigSaved       EventType = "app.config.saved"
+
+	// App releases.
+	EventReleaseCreated       EventType = "release.created"
+	EventReleasePrecheckDone  EventType = "release.precheck_done"
+	EventReleaseStageChanged  EventType = "release.stage_changed"
+	EventReleaseTargetChanged EventType = "release.target_changed"
+	EventReleaseFinished      EventType = "release.finished"
+)
+
+// MessageCreatedPayload: a user/Agent message was persisted. kind distinguishes human/agent/system.
+type MessageCreatedPayload struct {
+	Kind       string `json:"kind" jsonschema:"enum=user,enum=agent,enum=system"`
+	AuthorID   string `json:"author_id"`
+	BodyFormat string `json:"body_format" jsonschema:"enum=markdown,enum=code,enum=attachment_only"`
+	AgentRunID string `json:"agent_run_id,omitempty"`
+	VisibleTo  string `json:"visible_to" jsonschema:"enum=participants,enum=workspace"`
+}
+
+// MessageDeliveredPayload: the message reached the target Agent's current run or queue (not yet processed).
+type MessageDeliveredPayload struct {
+	Status          MessageState `json:"status"`
+	AppendedToRunID string       `json:"appended_to_run_id,omitempty"`
+	QueuedForRunID  string       `json:"queued_for_run_id,omitempty"`
+}
+
+// MessageProcessedPayload: the target Agent processed up to this message; watermark is that Agent's input watermark.
+type MessageProcessedPayload struct {
+	Watermark int64  `json:"watermark"`
+	RunID     string `json:"run_id,omitempty"`
+	// Reply false means the Agent chose not to speak (run.no_reply) and does not enter the chat.
+	Reply bool `json:"reply"`
+}
+
+// MessageFailedPayload: message send/upload failed; the client keeps the input and may retry.
+type MessageFailedPayload struct {
+	Code      ErrorCode `json:"code"`
+	Retryable bool      `json:"retryable"`
+}
+
+// RoundOpenedPayload: a new discussion round opened. trigger identifies who started it.
+type RoundOpenedPayload struct {
+	TriggerMessageID string `json:"trigger_message_id"`
+	Mode             string `json:"mode" jsonschema:"enum=directed,enum=free"`
+}
+
+// RoundEndedPayload: the user ended automatic replies for this round (topic state unchanged, in-flight runs not cancelled).
+type RoundEndedPayload struct {
+	EndedBy   string `json:"ended_by"`
+	InFlight  int    `json:"in_flight"`
+	Cancelled int    `json:"cancelled_free_replies"`
+}
+
+// RoundSilentPayload: the round is silent: all participating Agents processed the current message and nothing is running or queued.
+// Silence is a derived result, not topic completion.
+type RoundSilentPayload struct {
+	Watermark int64 `json:"watermark"`
+}
+
+// RunQueuedPayload: logical work was enqueued.
+type RunQueuedPayload struct {
+	CorrelationID string `json:"correlation_id"`
+	QueuePosition int    `json:"queue_position"`
+	// retried means a user asked a finished failed or unverified run to run again.
+	Reason string `json:"reason" jsonschema:"enum=capacity,enum=serial_topic_agent,enum=round_ended_pending,enum=retried,enum=failover"`
+}
+
+// RunLeasedPayload: a Daemon leased the run. lease_expires_at is UTC.
+type RunLeasedPayload struct {
+	LeaseExpiresAt string `json:"lease_expires_at"`
+	DaemonInstance string `json:"daemon_instance"`
+}
+
+// RunStartedPayload: the run actually started.
+type RunStartedPayload struct {
+	Tool         string `json:"tool" jsonschema:"enum=claude-code, enum=codex, enum=pi, enum=gemini, enum=qoder, enum=qoderclicn, enum=cursor, enum=codebuddy, enum=qwen, enum=kimi, enum=copilot, enum=opencode, enum=deveco, enum=codearts, enum=openclaw, enum=hermes, enum=reasonix, enum=kiro, enum=traecli, enum=grok, enum=antigravity, enum=qwenpaw, enum=mcode, enum=dsh, enum=dim, enum=zeroclaw"`
+	ToolVersion  string `json:"tool_version"`
+	Model        string `json:"model"`
+	SessionReuse string `json:"session_reuse" jsonschema:"enum=resumed,enum=rebuilt,enum=new"`
+	DirReuse     string `json:"dir_reuse" jsonschema:"enum=resumed,enum=recreated,enum=new"`
+	// ContextGap discloses the gap when the session/directory cannot be restored; silently using a wrong directory is not allowed.
+	ContextGap string `json:"context_gap,omitempty"`
+}
+
+// RunInputAppendedPayload: input appended during a run; queued means the tool cannot append and continues after the run ends.
+type RunInputAppendedPayload struct {
+	MessageID string `json:"message_id"`
+	Mode      string `json:"mode" jsonschema:"enum=appended,enum=queued"`
+	Watermark int64  `json:"watermark"`
+}
+
+// RunProgressPayload: tool call and phase progress. Exposes only visible events, no hidden reasoning.
+type RunProgressPayload struct {
+	Phase      string `json:"phase" jsonschema:"enum=thinking,enum=tool_call,enum=tool_result"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+	SummaryKey string `json:"summary_key,omitempty"`
+	ElapsedMS  int64  `json:"elapsed_ms,omitempty"`
+}
+
+// RunCancelledPayload: the user aborted the run. cancelled_by identifies the user who cancelled.
+type RunCancelledPayload struct {
+	AttemptID   string `json:"attempt_id,omitempty"`
+	CancelledBy string `json:"cancelled_by,omitempty"`
+	// InFlight reports whether the executor was still running at cancellation: true means the state settles after the executor finishes.
+	InFlight bool `json:"in_flight,omitempty"`
+}
+
+// RunWaitingPayload: progress needs an external condition: machine offline, tool not authenticated/installed, or awaiting reconciliation.
+type RunWaitingPayload struct {
+	Reason    string `json:"reason" jsonschema:"enum=machine_offline,enum=tool_not_installed,enum=tool_not_authenticated,enum=tool_version_unsupported,enum=reconciling,enum=capacity"`
+	DetailKey string `json:"detail_key,omitempty"`
+}
+
+// RunSucceededPayload: the run succeeded. Missing usage fields mean the tool did not report them, not zero.
+type RunSucceededPayload struct {
+	AttemptID       string `json:"attempt_id"`
+	DurationMS      int64  `json:"duration_ms"`
+	Usage           *Usage `json:"usage,omitempty"`
+	ResultMessageID string `json:"result_message_id,omitempty"`
+}
+
+// Usage keeps raw and normalized fields separate; cache is part of input.
+type Usage struct {
+	InputTokens         *int64 `json:"input_tokens,omitempty"`
+	OutputTokens        *int64 `json:"output_tokens,omitempty"`
+	CacheReadTokens     *int64 `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens *int64 `json:"cache_creation_tokens,omitempty"`
+	// Completeness partial means some fields are missing; stats must not fill them with 0.
+	Completeness string `json:"completeness" jsonschema:"enum=complete,enum=partial,enum=missing"`
+}
+
+// RunFailedPayload: failures must include stage and recoverability so the UI can offer a continue entry.
+type RunFailedPayload struct {
+	AttemptID    string    `json:"attempt_id"`
+	Code         ErrorCode `json:"code"`
+	FailureStage string    `json:"failure_stage" jsonschema:"enum=lease,enum=spawn,enum=tool,enum=auth,enum=context,enum=quota,enum=report,enum=unknown"`
+	Retryable    bool      `json:"retryable"`
+	ContinueKey  string    `json:"continue_key,omitempty"`
+}
+
+// RunNoReplyPayload: the Agent chose not to speak: no chat message, no other Agent triggered, but usage still counts.
+type RunNoReplyPayload struct {
+	Watermark int64  `json:"watermark"`
+	Usage     *Usage `json:"usage,omitempty"`
+}
+
+// RunResultUnknownPayload: result unknown (an external action may have taken effect): verify first, do not blindly replay.
+type RunResultUnknownPayload struct {
+	AttemptID  string `json:"attempt_id"`
+	VerifyKey  string `json:"verify_key"`
+	ExternalOp string `json:"external_operation_id,omitempty"`
+}
+
+// OperationRequestedPayload: one-time privilege request bound to target, params digest, and logical operation.
+type OperationRequestedPayload struct {
+	PermissionPoint string `json:"permission_point"`
+	TargetResource  string `json:"target_resource"`
+	ParamsDigest    string `json:"params_digest"`
+	ExpiresAt       string `json:"expires_at"`
+	SummaryKey      string `json:"summary_key"`
+}
+
+// OperationDecidedPayload: approved or rejected; an approval is valid only for this operation_id.
+type OperationDecidedPayload struct {
+	Decision     string `json:"decision" jsonschema:"enum=approved,enum=rejected"`
+	DecidedBy    string `json:"decided_by"`
+	ApproverRole string `json:"approver_role" jsonschema:"enum=superadmin,enum=admin,enum=member"`
+}
+
+// OperationExpiredPayload: the request expired; a late approval must not revive it.
+type OperationExpiredPayload struct {
+	Reason string `json:"reason" jsonschema:"enum=ttl,enum=run_finished,enum=params_changed,enum=permission_revoked"`
+}
+
+// OperationVoidedPayload: the request was voided because the run ended, params changed, or permission was revoked.
+type OperationVoidedPayload struct {
+	Reason string `json:"reason" jsonschema:"enum=run_finished,enum=params_changed,enum=permission_revoked"`
+}
+
+// OperationResultPayload: actual result of the privileged operation; explicitly unknown when unclear.
+type OperationResultPayload struct {
+	State            OperationState `json:"state"`
+	Code             ErrorCode      `json:"code,omitempty"`
+	ExternalEvidence string         `json:"external_evidence,omitempty"`
+}
+
+// AppVersionCreatedPayload: an app version was created: source builds pin the commit, existing images pin the digest.
+// Emitted only on a successful build/resolve; failed builds produce no deployable version.
+type AppVersionCreatedPayload struct {
+	Source       string `json:"source" jsonschema:"enum=git,enum=image"`
+	CommitSHA    string `json:"commit_sha,omitempty"`
+	ImageDigest  string `json:"image_digest"`
+	ImageRef     string `json:"image_ref"`
+	Architecture string `json:"architecture,omitempty"`
+	OS           string `json:"os,omitempty"`
+	BuildID      string `json:"build_id,omitempty"`
+}
+
+// AppBuildStageChangedPayload: build stage changed: queued, preparing, resolving, building, pushing, inspecting.
+type AppBuildStageChangedPayload struct {
+	Stage string `json:"stage" jsonschema:"enum=queued,enum=preparing,enum=resolving,enum=building,enum=pushing,enum=inspecting,enum=succeeded,enum=failed"`
+	Kind  string `json:"kind,omitempty" jsonschema:"enum=build,enum=image"`
+	// RetryOf is the original build this retry targets; retries reuse the same params snapshot.
+	RetryOf string `json:"retry_of,omitempty"`
+}
+
+// AppBuildFinishedPayload: final build state. Failed/unknown builds produce no version and must not appear deployable.
+type AppBuildFinishedPayload struct {
+	State        string `json:"state" jsonschema:"enum=succeeded,enum=failed,enum=cancelled,enum=unknown"`
+	Stage        string `json:"stage,omitempty"`
+	AppVersionID string `json:"app_version_id,omitempty"`
+	Code         string `json:"code,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+
+// AppConfigSavedPayload: an app environment config version was saved; pending means it is not yet effective on all targets.
+type AppConfigSavedPayload struct {
+	EnvironmentID string `json:"environment_id"`
+	ConfigVersion int64  `json:"config_version"`
+	AppVersionID  string `json:"app_version_id"`
+	DeployIntent  bool   `json:"deploy_intent"`
+	Pending       bool   `json:"pending"`
+}
+
+// ReleaseCreatedPayload: a release record was created; the snapshot is fixed at creation.
+type ReleaseCreatedPayload struct {
+	AppID            string   `json:"app_id"`
+	EnvironmentID    string   `json:"environment_id"`
+	AppVersionID     string   `json:"app_version_id"`
+	AppConfigVersion int64    `json:"app_config_version"`
+	TargetIDs        []string `json:"target_ids"`
+	Intent           string   `json:"intent" jsonschema:"enum=deploy,enum=rollback,enum=retry_failed"`
+	SnapshotDigest   string   `json:"snapshot_digest"`
+}
+
+// ReleasePrecheckDonePayload: prechecks list all missing items together; on failure no operation starts.
+type ReleasePrecheckDonePayload struct {
+	OK      bool        `json:"ok"`
+	Reasons []ErrorCode `json:"reasons,omitempty"`
+}
+
+// ReleaseStageChangedPayload: release stage: preparing, deploying, verifying health, verifying ingress, finished.
+type ReleaseStageChangedPayload struct {
+	Stage string `json:"stage" jsonschema:"enum=preparing,enum=deploying,enum=verifying_health,enum=verifying_ingress,enum=finished"`
+}
+
+// ReleaseTargetChangedPayload: per-target result; retry retries only failed targets with the original snapshot.
+type ReleaseTargetChangedPayload struct {
+	TargetState     TargetState `json:"state"`
+	EffectiveConfig int64       `json:"effective_config_version,omitempty"`
+	Health          string      `json:"health" jsonschema:"enum=unknown,enum=ready,enum=not_ready"`
+	Ingress         string      `json:"ingress" jsonschema:"enum=unknown,enum=ready,enum=not_ready,enum=not_configured"`
+	RetryOfTarget   bool        `json:"retry_of_target,omitempty"`
+	Code            ErrorCode   `json:"code,omitempty"`
+}
+
+// ReleaseFinishedPayload: overall result; partial success must not display as success.
+type ReleaseFinishedPayload struct {
+	State   ReleaseState `json:"state"`
+	Exited  []string     `json:"exited_target_ids,omitempty"`
+	Reasons []ErrorCode  `json:"reasons,omitempty"`
+}
+
+// payloadRegistry maps event types to payload prototypes. New events must be registered here,
+// otherwise validation and JSON Schema generation fail, preventing events without a contract.
+var payloadRegistry = map[EventType]func() any{
+	EventMessageCreated:   func() any { return &MessageCreatedPayload{} },
+	EventMessageDelivered: func() any { return &MessageDeliveredPayload{} },
+	EventMessageProcessed: func() any { return &MessageProcessedPayload{} },
+	EventMessageFailed:    func() any { return &MessageFailedPayload{} },
+
+	EventRoundOpened: func() any { return &RoundOpenedPayload{} },
+	EventRoundEnded:  func() any { return &RoundEndedPayload{} },
+	EventRoundSilent: func() any { return &RoundSilentPayload{} },
+
+	EventRunQueued:        func() any { return &RunQueuedPayload{} },
+	EventRunLeased:        func() any { return &RunLeasedPayload{} },
+	EventRunStarted:       func() any { return &RunStartedPayload{} },
+	EventRunInputAppended: func() any { return &RunInputAppendedPayload{} },
+	EventRunProgress:      func() any { return &RunProgressPayload{} },
+	EventRunWaiting:       func() any { return &RunWaitingPayload{} },
+	EventRunSucceeded:     func() any { return &RunSucceededPayload{} },
+	EventRunFailed:        func() any { return &RunFailedPayload{} },
+	EventRunCancelled:     func() any { return &RunCancelledPayload{} },
+	EventRunNoReply:       func() any { return &RunNoReplyPayload{} },
+	EventRunResultUnknown: func() any { return &RunResultUnknownPayload{} },
+
+	EventOperationRequested: func() any { return &OperationRequestedPayload{} },
+	EventOperationDecided:   func() any { return &OperationDecidedPayload{} },
+	EventOperationExpired:   func() any { return &OperationExpiredPayload{} },
+	EventOperationVoided:    func() any { return &OperationVoidedPayload{} },
+	EventOperationResult:    func() any { return &OperationResultPayload{} },
+
+	EventAppVersionCreated:    func() any { return &AppVersionCreatedPayload{} },
+	EventAppBuildStageChanged: func() any { return &AppBuildStageChangedPayload{} },
+	EventAppBuildFinished:     func() any { return &AppBuildFinishedPayload{} },
+	EventAppConfigSaved:       func() any { return &AppConfigSavedPayload{} },
+
+	EventReleaseCreated:       func() any { return &ReleaseCreatedPayload{} },
+	EventReleasePrecheckDone:  func() any { return &ReleasePrecheckDonePayload{} },
+	EventReleaseStageChanged:  func() any { return &ReleaseStageChangedPayload{} },
+	EventReleaseTargetChanged: func() any { return &ReleaseTargetChangedPayload{} },
+	EventReleaseFinished:      func() any { return &ReleaseFinishedPayload{} },
+}
+
+// requiredSubject lists the minimum subject identifiers each event requires.
+var requiredSubject = map[EventType][]string{
+	EventMessageCreated:   {"topic_id", "message_id"},
+	EventMessageDelivered: {"topic_id", "message_id", "agent_id"},
+	EventMessageProcessed: {"topic_id", "message_id", "agent_id"},
+	EventMessageFailed:    {"topic_id", "message_id"},
+
+	EventRoundOpened: {"topic_id", "round_id"},
+	EventRoundEnded:  {"topic_id", "round_id"},
+	EventRoundSilent: {"topic_id", "round_id"},
+
+	// Run events must include agent_id: the UI shows state per Agent and must not require the client to look up run→agent.
+	EventRunQueued:        {"topic_id", "run_id", "agent_id"},
+	EventRunLeased:        {"topic_id", "run_id", "agent_id", "attempt_id", "machine_id"},
+	EventRunStarted:       {"topic_id", "run_id", "agent_id", "attempt_id", "machine_id"},
+	EventRunInputAppended: {"topic_id", "run_id", "agent_id", "message_id"},
+	EventRunProgress:      {"topic_id", "run_id", "agent_id", "attempt_id"},
+	EventRunWaiting:       {"topic_id", "run_id", "agent_id"},
+	EventRunSucceeded:     {"topic_id", "run_id", "agent_id", "attempt_id"},
+	EventRunFailed:        {"topic_id", "run_id", "agent_id", "attempt_id"},
+	EventRunCancelled:     {"topic_id", "run_id", "agent_id"},
+	EventRunNoReply:       {"topic_id", "run_id", "agent_id"},
+	EventRunResultUnknown: {"topic_id", "run_id", "agent_id", "attempt_id"},
+
+	EventOperationRequested: {"topic_id", "run_id", "operation_id"},
+	EventOperationDecided:   {"operation_id"},
+	EventOperationExpired:   {"operation_id"},
+	EventOperationVoided:    {"operation_id"},
+	EventOperationResult:    {"operation_id"},
+
+	EventAppVersionCreated:    {"app_id", "app_version_id"},
+	EventAppBuildStageChanged: {"app_id", "build_id"},
+	EventAppBuildFinished:     {"app_id", "build_id"},
+	EventAppConfigSaved:       {"app_id"},
+
+	EventReleaseCreated:       {"release_id"},
+	EventReleasePrecheckDone:  {"release_id"},
+	EventReleaseStageChanged:  {"release_id"},
+	EventReleaseTargetChanged: {"release_id", "target_id"},
+	EventReleaseFinished:      {"release_id"},
+}
+
+// EventTypes returns registered event types sorted by name ascending (generated artifacts depend on this order).
+func EventTypes() []EventType {
+	out := make([]EventType, 0, len(payloadRegistry))
+	for t := range payloadRegistry {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// PayloadFor returns a payload prototype pointer for the event type, for decoding or schema generation.
+func PayloadFor(t EventType) (any, bool) {
+	factory, ok := payloadRegistry[t]
+	if !ok {
+		return nil, false
+	}
+	return factory(), true
+}
+
+// RequiredSubject returns the subject field names required by the event type.
+func RequiredSubject(t EventType) []string {
+	return requiredSubject[t]
+}
+
+// DecodePayload decodes the event payload into its concrete type.
+func DecodePayload(e EventEnvelope) (any, error) {
+	if err := e.Validate(); err != nil {
+		return nil, err
+	}
+	payload, _ := PayloadFor(e.Type)
+	if err := json.Unmarshal(e.Payload, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}

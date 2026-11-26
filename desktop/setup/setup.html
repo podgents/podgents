@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PodGents</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --paper: #f4f1e8;
+        --surface: #ffffff;
+        --surface-2: #fbfcfa;
+        --line: #e2e6df;
+        --line-strong: #cbd2c9;
+        --ink: #14201b;
+        --ink-2: #4a5650;
+        --ink-3: #717d76;
+        --brand: #173f35;
+        --brand-600: #1f5546;
+        --terra: #d36b49;
+        --err: #c93e3e;
+        --err-bg: #fbe7e5;
+        --focus: rgba(43, 106, 87, 0.24);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --paper: #0e2620;
+          --surface: #12332b;
+          --surface-2: #0f2c25;
+          --line: #25473d;
+          --line-strong: #34584c;
+          --ink: #f5f6f2;
+          --ink-2: #c9d3cd;
+          --ink-3: #95a59d;
+          --brand: #4c8a75;
+          --brand-600: #6fa48f;
+          --terra: #e18a6d;
+          --err: #f08a84;
+          --err-bg: rgba(201, 62, 62, 0.16);
+          --focus: rgba(124, 175, 153, 0.28);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        display: grid;
+        place-items: center;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+      main {
+        width: 360px;
+        display: flex;
+        flex-direction: column;
+        animation: rise 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .drag {
+        position: fixed;
+        inset: 0 0 auto 0;
+        height: 22px;
+        z-index: 10;
+        display: none;
+        -webkit-app-region: drag;
+      }
+      .mark {
+        width: 72px;
+        height: 72px;
+        display: grid;
+        place-items: center;
+        border-radius: 18px;
+        background: #f4f1e8;
+        box-shadow: 0 1px 2px rgba(20, 32, 27, 0.08), 0 10px 28px -16px rgba(20, 32, 27, 0.35);
+      }
+      .mark svg {
+        width: 48px;
+        height: 48px;
+      }
+      .brand {
+        margin: 14px 0 0;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: var(--ink-3);
+      }
+      h1 {
+        margin: 22px 0 0;
+        font-size: 26px;
+        line-height: 1.3;
+        letter-spacing: -0.01em;
+      }
+      .hint {
+        margin: 8px 0 0;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--ink-3);
+      }
+      form {
+        margin-top: 26px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--ink-2);
+      }
+      input {
+        width: 100%;
+        height: 44px;
+        padding: 0 12px;
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        background: var(--surface);
+        color: var(--ink);
+        font: inherit;
+        font-size: 14px;
+        outline: none;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        user-select: text;
+      }
+      input::placeholder {
+        color: var(--ink-3);
+        opacity: 0.7;
+      }
+      input:focus {
+        border-color: var(--brand-600);
+        box-shadow: 0 0 0 3px var(--focus);
+      }
+      input[aria-invalid="true"] {
+        border-color: var(--err);
+      }
+      input:disabled {
+        opacity: 0.7;
+      }
+      button {
+        height: 44px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--brand);
+        color: #f5f6f2;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s ease, transform 0.15s ease;
+      }
+      button:hover:not(:disabled) {
+        background: var(--brand-600);
+      }
+      button:active:not(:disabled) {
+        transform: translateY(1px);
+      }
+      button:disabled {
+        cursor: progress;
+        opacity: 0.8;
+      }
+      .spinner {
+        display: inline-block;
+        width: 13px;
+        height: 13px;
+        margin-right: 7px;
+        vertical-align: -2px;
+        border: 2px solid rgba(245, 246, 242, 0.35);
+        border-top-color: #f5f6f2;
+        border-radius: 50%;
+        animation: spin 0.7s linear infinite;
+      }
+      .error {
+        min-height: 18px;
+        margin: 0;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--err);
+      }
+      .error:empty {
+        min-height: 0;
+      }
+      footer {
+        margin-top: 22px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--ink-3);
+      }
+      .link {
+        border: 0;
+        padding: 0;
+        height: auto;
+        background: none;
+        color: var(--ink-3);
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .link:hover {
+        color: var(--ink);
+        background: none;
+      }
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translateY(8px);
+        }
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        main,
+        .spinner {
+          animation: none;
+        }
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="drag" id="drag"></div>
+    <main>
+      <div class="mark" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+          <path d="M24 12H59V39L39 59H12V24C12 17.373 17.373 12 24 12Z" fill="#173F35" />
+          <path d="M69 12H104C110.627 12 116 17.373 116 24V59H89L69 39V12Z" fill="#D36B49" />
+          <path d="M116 69V104C116 110.627 110.627 116 104 116H69V89L89 69H116Z" fill="#173F35" />
+          <path d="M59 116H24C17.373 116 12 110.627 12 104V69H39L59 89V116Z" fill="#6B8A77" />
+        </svg>
+      </div>
+      <p class="brand" id="brand">PodGents</p>
+      <h1 id="title">连接 PodGents</h1>
+      <p class="hint" id="hint">输入实例地址，桌面端会打开同一套 Web 界面。</p>
+      <form id="form" novalidate>
+        <label for="server" id="label">实例地址</label>
+        <input
+          id="server"
+          name="server"
+          type="text"
+          inputmode="url"
+          autocomplete="url"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="https://podgents.example.com"
+          aria-describedby="error"
+        />
+        <button id="submit" type="submit">连接</button>
+        <p class="error" id="error" role="alert"></p>
+      </form>
+      <footer>
+        <span id="version"></span>
+        <button class="link" id="close" type="button">取消</button>
+      </footer>
+    </main>
+    <script>
+      (function () {
+        var zh = navigator.language.toLowerCase().indexOf("zh") === 0;
+        var copy = zh
+          ? {
+              brand: "PodGents",
+              title: "连接 PodGents",
+              hint: "输入实例地址，桌面端会打开同一套 Web 界面。",
+              label: "实例地址",
+              placeholder: "https://podgents.example.com",
+              submit: "连接",
+              connecting: "连接中…",
+              cancel: "取消",
+              invalid: "请输入有效的实例地址",
+              notPodGents: "这个地址不是 PodGents 实例",
+              unreachable: "无法连接，请检查地址和网络",
+              missing: "桌面端组件未就绪，请重新打开应用",
+            }
+          : {
+              brand: "PodGents",
+              title: "Connect PodGents",
+              hint: "Enter the instance address; the desktop app opens the same web client.",
+              label: "Instance address",
+              placeholder: "https://podgents.example.com",
+              submit: "Connect",
+              connecting: "Connecting…",
+              cancel: "Cancel",
+              invalid: "Enter a valid instance address",
+              notPodGents: "This address is not a PodGents instance",
+              unreachable: "Cannot connect. Check the address and network",
+              missing: "Desktop components are unavailable. Reopen the app",
+            };
+
+        var input = document.getElementById("server");
+        var form = document.getElementById("form");
+        var submit = document.getElementById("submit");
+        var error = document.getElementById("error");
+        var close = document.getElementById("close");
+
+        document.documentElement.lang = zh ? "zh-CN" : "en";
+        document.getElementById("brand").textContent = copy.brand;
+        document.getElementById("title").textContent = copy.title;
+        document.getElementById("hint").textContent = copy.hint;
+        document.getElementById("label").textContent = copy.label;
+        document.getElementById("close").textContent = copy.cancel;
+        input.placeholder = copy.placeholder;
+        submit.textContent = copy.submit;
+
+        if (window.podgentsSetup && window.podgentsSetup.version) {
+          document.getElementById("version").textContent = "v" + window.podgentsSetup.version;
+        }
+        if (window.podgentsSetup && window.podgentsSetup.platform === "darwin") {
+          document.getElementById("drag").style.display = "block";
+        }
+
+        var initial = new URLSearchParams(window.location.search).get("initial");
+        if (initial) {
+          input.value = initial;
+        }
+
+        function setError(message) {
+          error.textContent = message;
+          input.setAttribute("aria-invalid", message ? "true" : "false");
+        }
+
+        function setBusy(busy) {
+          submit.disabled = busy;
+          input.disabled = busy;
+          submit.setAttribute("aria-busy", busy ? "true" : "false");
+          submit.innerHTML = busy ? '<span class="spinner"></span>' + copy.connecting : copy.submit;
+        }
+
+        form.addEventListener("submit", function (event) {
+          event.preventDefault();
+          if (submit.disabled) return;
+          var value = input.value.trim();
+          if (!value) {
+            setError(copy.invalid);
+            input.focus();
+            return;
+          }
+          if (!window.podgentsSetup) {
+            setError(copy.missing);
+            return;
+          }
+          setError("");
+          setBusy(true);
+          window.podgentsSetup
+            .connect(value)
+            .then(function (result) {
+              if (result && result.ok) return;
+              setBusy(false);
+              var reason = result && result.error;
+              setError(reason === "invalid" ? copy.invalid : reason === "not_podgents" ? copy.notPodGents : copy.unreachable);
+              input.focus();
+            })
+            .catch(function () {
+              setBusy(false);
+              setError(copy.unreachable);
+              input.focus();
+            });
+        });
+
+        close.addEventListener("click", function () {
+          if (window.podgentsSetup) window.podgentsSetup.close();
+        });
+
+        input.focus();
+        input.select();
+      })();
+    </script>
+  </body>
+</html>

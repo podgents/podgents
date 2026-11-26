@@ -1,0 +1,30 @@
+# Reference sample rendered by `sudo podgents daemon service install --managed`;
+# the generated output is authoritative for real installs.
+[Unit]
+Description=PodGents managed daemon
+Documentation=https://github.com/podgents/podgents
+After=network-online.target
+Wants=network-online.target
+# The version selector handles rollback; no start limit here, otherwise a bad version just stops the unit.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=120
+User=podgents
+Group=podgents
+# Workspace registrations and machine credentials live in /var/lib/podgents/registrations.json (0600), never in the config.
+ExecStart=/usr/local/bin/podgents daemon service-run --data-dir /var/lib/podgents --config /etc/podgents/daemon.yaml
+Restart=always
+RestartSec=5s
+# The daemon file lock enforces a single instance; this only keeps the unit from starting twice.
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/podgents
+
+[Install]
+WantedBy=multi-user.target

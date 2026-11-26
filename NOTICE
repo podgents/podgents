@@ -1,0 +1,19 @@
+PodGents
+Copyright 2026 PodGents Contributors.
+
+This product includes software developed by third parties under their respective licenses:
+
+- Apache License 2.0:
+  - agent-browser (https://www.npmjs.com/package/agent-browser)
+  - agent-desktop (https://www.npmjs.com/package/agent-desktop)
+  - Categraf (https://github.com/flashcatcloud/categraf)
+  - Go and Node ecosystem dependencies declared under Apache-2.0 in go.mod and package.json.
+
+- MIT License:
+  - @earendil-works/pi-coding-agent (Pi)
+  - Electron, React, Vite, Vitest, Chi, Tailwind CSS, Radix UI, and MIT dependencies declared in go.mod and package.json.
+
+- ISC License:
+  - Lucide (`lucide-react`) and ISC dependencies declared in package.json.
+
+All third-party components retain their original copyright notices and license terms.

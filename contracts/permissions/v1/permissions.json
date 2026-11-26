@@ -1,0 +1,440 @@
+{
+  "categories": [
+    "collab",
+    "app_delivery",
+    "app_ops",
+    "infrastructure",
+    "workspace_admin"
+  ],
+  "permissions": [
+    {
+      "point": "collab.topic.create",
+      "category": "collab",
+      "label_key": "perm.collab.topic_create",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "collab.topic.message",
+      "category": "collab",
+      "label_key": "perm.collab.topic_message",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "collab.topic.manage",
+      "category": "collab",
+      "label_key": "perm.collab.topic_manage",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "collab.subtopic.create",
+      "category": "collab",
+      "label_key": "perm.collab.subtopic_create",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "collab.file.upload",
+      "category": "collab",
+      "label_key": "perm.collab.file_upload",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "collab.file.download",
+      "category": "collab",
+      "label_key": "perm.collab.file_download",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "collab.project.read",
+      "category": "collab",
+      "label_key": "perm.collab.project_read",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "collab.project.manage",
+      "category": "collab",
+      "label_key": "perm.collab.project_manage",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "collab.work_group.manage",
+      "category": "collab",
+      "label_key": "perm.collab.work_group_manage",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "collab.automation.manage",
+      "category": "collab",
+      "label_key": "perm.collab.automation_manage",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "collab.event.read",
+      "category": "collab",
+      "label_key": "perm.collab.event_read",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "collab.stats.read",
+      "category": "collab",
+      "label_key": "perm.collab.stats_read",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "app.read",
+      "category": "app_delivery",
+      "label_key": "perm.app.read",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "app.create",
+      "category": "app_delivery",
+      "label_key": "perm.app.create",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "app.build",
+      "category": "app_delivery",
+      "label_key": "perm.app.build",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "app.config.save",
+      "category": "app_delivery",
+      "label_key": "perm.app.config_save",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "app.release.deploy",
+      "category": "app_delivery",
+      "label_key": "perm.app.release",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "app.release.rollback",
+      "category": "app_delivery",
+      "label_key": "perm.app.rollback",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "app.release.retry_failed",
+      "category": "app_delivery",
+      "label_key": "perm.app.retry_failed",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "app.instance.restart",
+      "category": "app_ops",
+      "label_key": "perm.app.restart",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "app.instance.scale",
+      "category": "app_ops",
+      "label_key": "perm.app.scale",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
+      "point": "app.logs.read",
+      "category": "app_ops",
+      "label_key": "perm.app.logs",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "app.metrics.read",
+      "category": "app_ops",
+      "label_key": "perm.app.metrics",
+      "app_scoped": true,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "infra.runtime.local",
+      "category": "infrastructure",
+      "label_key": "perm.infra.runtime_local",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "infra.machine.connect",
+      "category": "infrastructure",
+      "label_key": "perm.infra.machine_connect",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.machine.rename",
+      "category": "infrastructure",
+      "label_key": "perm.infra.machine_rename",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.machine.collector.configure",
+      "category": "infrastructure",
+      "label_key": "perm.infra.machine_collector",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.machine.revoke",
+      "category": "infrastructure",
+      "label_key": "perm.infra.machine_revoke",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.machine.update",
+      "category": "infrastructure",
+      "label_key": "perm.infra.machine_update",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.machine.shell",
+      "category": "infrastructure",
+      "label_key": "perm.infra.machine_shell",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": false
+    },
+    {
+      "point": "infra.cluster.pod_exec",
+      "category": "infrastructure",
+      "label_key": "perm.infra.cluster.pod_exec",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": false
+    },
+    {
+      "point": "infra.cluster.adopt",
+      "category": "infrastructure",
+      "label_key": "perm.infra.cluster_adopt",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.cluster.create",
+      "category": "infrastructure",
+      "label_key": "perm.infra.cluster_create",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.cluster.detach",
+      "category": "infrastructure",
+      "label_key": "perm.infra.cluster_detach",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.cluster.destroy",
+      "category": "infrastructure",
+      "label_key": "perm.infra.cluster_destroy",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.node.manage",
+      "category": "infrastructure",
+      "label_key": "perm.infra.node_manage",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.environment.manage",
+      "category": "infrastructure",
+      "label_key": "perm.infra.environment_manage",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.ingress.manage",
+      "category": "infrastructure",
+      "label_key": "perm.infra.ingress_manage",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.cert.manage",
+      "category": "infrastructure",
+      "label_key": "perm.infra.cert_manage",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.read",
+      "category": "infrastructure",
+      "label_key": "perm.infra.read",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "workspace.settings.update",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.settings",
+      "app_scoped": false,
+      "min_user_role": "superadmin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.repo.read",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.repo_read",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": false
+    },
+    {
+      "point": "workspace.member.invite",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.member_invite",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.member.remove",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.member_remove",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.member.grant_app",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.member_grant_app",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.member.role",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.member_role",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.role.manage",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.role_manage",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.role.transfer",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.role_transfer",
+      "app_scoped": false,
+      "min_user_role": "superadmin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.delete",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.delete",
+      "app_scoped": false,
+      "min_user_role": "superadmin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.connection.manage",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.connection_manage",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.agent.manage_any",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.agent_manage_any",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.skill.manage",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.skill_manage",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "workspace.field.define",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.field_define",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    }
+  ],
+  "roles": [
+    "superadmin",
+    "admin",
+    "member"
+  ]
+}

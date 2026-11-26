@@ -1,0 +1,208 @@
+/*
+ * PodGents design tokens.
+ * Single source of truth: the Tailwind theme (tailwind.config.ts) and all components reference these variables,
+ * with no shadcn default theme.
+ *
+ * Naming: shadcn semantic names (--background/--primary/--border…) all point at PodGents tokens,
+ * so shadcn components inherit the PodGents palette instead of another grey scale.
+ */
+:root {
+  /* Brand scale */
+  --brand-950: #0b201b;
+  --brand-900: #0e2620;
+  --brand-800: #12332b;
+  --brand: #173f35;
+  --brand-600: #1f5546;
+  --brand-500: #2b6a57;
+  --brand-400: #4c8a75;
+
+  /* Accents */
+  --sage: #6d8c79;
+  --sage-300: #aec2b5;
+  --sage-200: #cfdcd3;
+  --sage-100: #e5eee8;
+  --sage-50: #f2f7f3;
+  --terra: #d36b49;
+  --terra-600: #bb5535;
+  --terra-200: #f2c6b4;
+  --terra-100: #fbe7de;
+  --terra-50: #fdf4ef;
+  --paper: #f4f1e8;
+  --jade: #1fa07e;
+  --sky: #3a7fc2;
+  --amber: #d9a21e;
+  --plum: #8a6bb0;
+
+  /* Surfaces and borders */
+  --bg: #f6f8f5;
+  --surface: #ffffff;
+  --surface-2: #fbfcfa;
+  --surface-3: #f0f3ef;
+  --sunken: #f3f5f2;
+  --line: #e7eae4;
+  --line-2: #d7dcd5;
+  --line-soft: #eff2ed;
+  --ink: #14201b;
+  --ink-2: #4a5650;
+  --ink-3: #717d76;
+  --ink-4: #a7b0aa;
+  --on-brand: #f5f6f2;
+
+  /* Semantic states */
+  --ok: #148a5c;
+  --ok-bg: #e2f4eb;
+  --ok-line: #b6e3cc;
+  --warn: #b07a0c;
+  --warn-bg: #fbf0d9;
+  --warn-line: #f0d9a6;
+  --err: #c93e3e;
+  --err-bg: #fbe7e5;
+  --err-line: #f1c2bd;
+  --info: #2f6faf;
+  --info-bg: #e6eff9;
+  --info-line: #c3d8ef;
+  --run: #d36b49;
+
+  /* Code surfaces: message code blocks and run logs share one dark palette, independent of the theme */
+  --code-bg: #0f1f1a;
+  --code-head: #142a23;
+  --code-fg: #d6e4dc;
+  --code-muted: #86a397;
+  --code-line: #1c3029;
+  --code-add: rgba(31, 160, 126, 0.14);
+  --code-del: rgba(201, 62, 62, 0.14);
+  --code-del-fg: #e9a5a0;
+
+  /* Charts (checked for colour-vision deficiency) */
+  --chart-1: #0f8a68;
+  --chart-2: #3a7fc2;
+  --chart-3: #dd6a3f;
+  --grid: #ece8df;
+  --axis: #cfc9ba;
+
+  /* Radius / shadow / focus ring */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r: 12px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --sh-xs: none;
+  --sh-sm: none;
+  --sh: 0 4px 14px -6px rgba(19, 32, 28, 0.12);
+  --sh-lg: 0 12px 32px -12px rgba(19, 32, 28, 0.18);
+  --ring: 0 0 0 3px rgba(43, 106, 87, 0.18);
+  /* Focus ring inside horizontal scrollers (e.g. tab bars): an inner shadow avoids clipped side edges */
+  --ring-inset: inset 0 0 0 2px rgba(43, 106, 87, 0.18);
+
+  /* Fonts and easing */
+  --font: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", "Source Code Pro", ui-monospace, Menlo, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* Brand accents (Gent family, mascot only) */
+  --accent-atlas: #d36b49;
+  --accent-pixel: #3a7fc2;
+  --accent-forge: #d9a21e;
+  --accent-beacon: #1fa07e;
+  --accent-quill: #8a6bb0;
+
+  /* ---- shadcn semantic names to PodGents tokens ---- */
+  --background: var(--bg);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--surface);
+  --popover-foreground: var(--ink);
+  --primary: var(--brand);
+  --primary-foreground: var(--on-brand);
+  --secondary: var(--surface-3);
+  --secondary-foreground: var(--ink);
+  --muted: var(--surface-2);
+  --muted-foreground: var(--ink-3);
+  --accent: var(--surface-3);
+  --accent-foreground: var(--ink);
+  --destructive: var(--err);
+  --destructive-foreground: #fff;
+  --border: var(--line);
+  --input: var(--line-2);
+  --ring-color: var(--ring);
+  /* shadcn Sidebar semantic names, also mapped to PodGents tokens */
+  --sidebar-background: var(--surface-2);
+  --sidebar-foreground: var(--ink-2);
+  --sidebar-primary: var(--brand-solid);
+  --sidebar-primary-foreground: var(--on-brand);
+  --sidebar-accent: var(--surface-3);
+  --sidebar-accent-foreground: var(--ink);
+  --sidebar-border: var(--line);
+  --sidebar-ring: var(--ring);
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #0c1714;
+  --surface: #121f1b;
+  --surface-2: #15241f;
+  --surface-3: #1a2b26;
+  --sunken: #0f1b17;
+  --line: #22342e;
+  --line-2: #2d433c;
+  --line-soft: #1b2b26;
+  --ink: #e9efeb;
+  --ink-2: #b4c2bb;
+  --ink-3: #82938b;
+  --ink-4: #5c6e66;
+  --sage-50: #16261f;
+  --sage-100: #1b2e27;
+  --sage-200: #2a4239;
+  --terra-50: #2a1c16;
+  --terra-100: #3a2219;
+  --terra-200: #6a3a28;
+  --ok: #3cc48c;
+  --ok-bg: #12302a;
+  --ok-line: #1e4a3b;
+  --warn: #e7b649;
+  --warn-bg: #2f2814;
+  --warn-line: #4a3d1a;
+  --err: #f07a72;
+  --err-bg: #34191a;
+  --err-line: #55282a;
+  --info: #6fa8e6;
+  --info-bg: #152639;
+  --info-line: #22405f;
+  --chart-1: #1fa07e;
+  --chart-2: #4f8fd8;
+  --chart-3: #e0703f;
+  --grid: #213430;
+  --axis: #33483f;
+  --sh-sm: none;
+  --sh: 0 6px 18px -8px rgba(0, 0, 0, 0.5);
+  --sh-lg: 0 16px 40px -14px rgba(0, 0, 0, 0.6);
+  --ring: 0 0 0 3px rgba(76, 138, 117, 0.28);
+  --ring-inset: inset 0 0 0 2px rgba(76, 138, 117, 0.28);
+
+  color-scheme: dark;
+}
+
+/* Dark-mode brand steps for buttons and selected states */
+[data-theme="dark"] {
+  --brand-solid: #2e7a63;
+  --brand-solid-hover: #358a70;
+  --brand-soft-ink: #9fd9c3;
+  --terra-soft-ink: #f09a7b;
+}
+
+[data-theme="light"] {
+  --brand-solid: var(--brand);
+  --brand-solid-hover: var(--brand-600);
+  --brand-soft-ink: var(--brand-600);
+  --terra-soft-ink: var(--terra-600);
+}
+
+:root:not([data-theme="dark"]) {
+  --brand-solid: var(--brand);
+  --brand-solid-hover: var(--brand-600);
+  --brand-soft-ink: var(--brand-600);
+  --terra-soft-ink: var(--terra-600);
+}

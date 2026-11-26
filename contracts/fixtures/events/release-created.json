@@ -1,0 +1,36 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000024",
+  "type": "release.created",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 24,
+  "occurred_at": "2026-11-03T05:30:24Z",
+  "source": {
+    "kind": "daemon",
+    "id": "daemon-1"
+  },
+  "subject": {
+    "release_id": "21a2b3c4-0000-4000-8000-000000000008"
+  },
+  "causality": {
+    "trace_id": "trace-0001",
+    "correlation_id": "corr-1",
+    "input_watermark": 42
+  },
+  "versions": {
+    "agent_config_version": 3,
+    "tool": "claude-code",
+    "tool_version": "1.9.0"
+  },
+  "payload": {
+    "app_id": "app-orders",
+    "environment_id": "env-prod",
+    "app_version_id": "ver-9",
+    "app_config_version": 7,
+    "target_ids": [
+      "31a2b3c4-0000-4000-8000-000000000009"
+    ],
+    "intent": "deploy",
+    "snapshot_digest": "sha256:def456"
+  }
+}

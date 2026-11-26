@@ -1,0 +1,238 @@
+/* Presence chips and kinetic status capsules. */
+.presence {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pres {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  height: 34px;
+  padding: 3px;
+  border-radius: 9999px;
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: 12.5px;
+  transition:
+    padding 0.28s var(--spring),
+    gap 0.28s var(--spring),
+    border-color 0.22s var(--ease),
+    background-color 0.22s var(--ease),
+    box-shadow 0.24s var(--ease),
+    transform 0.22s var(--spring);
+  cursor: default;
+}
+
+/* A presence chip that opens something (the agent's run detail) behaves like a button without
+   changing its shape; hover and focus use the same surface as an active chip. */
+.pres.is-link {
+  cursor: pointer;
+}
+
+.pres.is-link:focus-visible {
+  outline: none;
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-500) 16%, transparent);
+}
+
+.pres .ava {
+  --s: 26px;
+  transition: transform 0.24s var(--spring);
+}
+
+.pres:hover .ava {
+  transform: scale(1.05);
+}
+
+/* Idle/done/silent chips tuck away text until hovered; active states unfurl automatically. */
+.pres > span:not(.ava) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    max-width 0.32s var(--spring),
+    opacity 0.2s var(--ease);
+}
+
+.pres:hover,
+.pres:focus-within,
+.pres.working,
+.pres.thinking,
+.pres.waiting,
+.pres.error {
+  gap: 7px;
+  padding: 3px 11px 3px 4px;
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+
+.pres:hover > span:not(.ava),
+.pres:focus-within > span:not(.ava),
+.pres.working > span:not(.ava),
+.pres.thinking > span:not(.ava),
+.pres.waiting > span:not(.ava),
+.pres.error > span:not(.ava) {
+  max-width: 210px;
+  opacity: 1;
+}
+
+/* Crowded headers keep one caption: extra live agents stay avatars until hovered, so the row
+   stays a single line. Badge, ring and tooltip still say what each one is doing. */
+.pres.is-tight:is(.working, .thinking, .waiting, .error) > span:not(.ava) {
+  max-width: 0;
+  opacity: 0;
+}
+
+/* A tight chip is only its avatar: the unfurled capsule would leave an empty tail beside it. */
+.pres.is-tight:is(.working, .thinking, .waiting, .error) {
+  gap: 0;
+  padding: 3px;
+}
+
+.pres.is-tight:hover > span:not(.ava),
+.pres.is-tight:focus-within > span:not(.ava) {
+  max-width: 210px;
+  opacity: 1;
+}
+
+.pres.is-tight:hover,
+.pres.is-tight:focus-within {
+  gap: 7px;
+  padding: 3px 11px 3px 4px;
+}
+
+/* Folded agents: a quiet count next to the avatars instead of a longer row. */
+.pres-more {
+  display: inline-grid;
+  place-items: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.pres b {
+  font-weight: 600;
+  font-size: 12px;
+  display: block;
+  line-height: 1.15;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pres small {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.15;
+  max-width: 172px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pres.working {
+  border-color: var(--terra-200);
+  background: color-mix(in srgb, var(--terra-50) 65%, var(--surface));
+}
+.pres.thinking {
+  border-color: var(--info-line);
+  background: color-mix(in srgb, var(--info-bg) 60%, var(--surface));
+}
+.pres.waiting {
+  border-color: var(--warn-line);
+  background: color-mix(in srgb, var(--warn-bg) 60%, var(--surface));
+}
+.pres.error {
+  border-color: var(--err-line);
+  background: color-mix(in srgb, var(--err-bg) 60%, var(--surface));
+}
+
+.pres.working small {
+  color: var(--terra-600);
+}
+.pres.thinking small {
+  color: var(--info);
+}
+.pres.waiting small {
+  color: var(--warn);
+}
+.pres.error small {
+  color: var(--err);
+}
+
+/* Typing dots used only on the presence chip; message rows use the mosaic loader. */
+.typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.typing i {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: typing 1.2s infinite;
+}
+.typing i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.typing i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.pres-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 3px;
+}
+
+/* Stop-all sits in the presence cluster as one circular button, tinted only on hover. */
+.pres-stop {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 9999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  color: var(--ink-3);
+  transition:
+    color 0.16s var(--ease),
+    border-color 0.16s var(--ease),
+    background-color 0.16s var(--ease),
+    transform 0.18s var(--spring);
+}
+
+.pres-stop:hover {
+  color: var(--err);
+  border-color: var(--err-line);
+  background: var(--err-bg);
+  transform: scale(1.06);
+}
+
+.pres-stop:disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}

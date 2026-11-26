@@ -1,0 +1,32 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000004",
+  "type": "message.processed",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 4,
+  "occurred_at": "2026-11-03T05:30:04Z",
+  "source": {
+    "kind": "daemon",
+    "id": "daemon-1"
+  },
+  "subject": {
+    "topic_id": "5b0f2f4e-9f3a-4c2b-8d6a-1c2b3d4e5f60",
+    "message_id": "c1d2e3f4-0000-4000-8000-000000000002",
+    "agent_id": "d1e2f3a4-0000-4000-8000-000000000003"
+  },
+  "causality": {
+    "trace_id": "trace-0001",
+    "correlation_id": "corr-1",
+    "input_watermark": 42
+  },
+  "versions": {
+    "agent_config_version": 3,
+    "tool": "claude-code",
+    "tool_version": "1.9.0"
+  },
+  "payload": {
+    "watermark": 42,
+    "run_id": "f1a2b3c4-0000-4000-8000-000000000005",
+    "reply": true
+  }
+}

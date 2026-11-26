@@ -1,0 +1,53 @@
+import { app } from "electron";
+import fs from "node:fs";
+import path from "node:path";
+
+export interface WindowBounds {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
+export interface PersistedState {
+  serverUrl?: string;
+  window?: WindowBounds;
+  /** Background app updates; absent means enabled. */
+  autoUpdate?: boolean;
+  /** True after the user completes or dismisses the first-run permissions guide. */
+  permissionsOnboardingCompleted?: boolean;
+}
+
+let cached: PersistedState | null = null;
+
+function statePath(): string {
+  return path.join(app.getPath("userData"), "desktop-state.json");
+}
+
+/** Reads the shell's local state once; malformed or missing state is treated as a first launch. */
+export function loadState(): PersistedState {
+  if (cached) return cached;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statePath(), "utf8")) as PersistedState;
+    cached = parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    cached = {};
+  }
+  return cached;
+}
+
+/** Persists the shell's local state atomically; failures only affect remembering the last window. */
+export function saveState(patch: Partial<PersistedState>): void {
+  const next = loadState();
+  Object.assign(next, patch);
+  try {
+    const target = statePath();
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const temporary = `${target}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
+    fs.renameSync(temporary, target);
+  } catch {
+    /* Keep running with the in-memory state. */
+  }
+}

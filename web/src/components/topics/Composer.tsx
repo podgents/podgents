@@ -1,0 +1,419 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { ArrowUp, AtSign, CornerDownRight, Maximize2, Minimize2, Paperclip, Square, Text } from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import { applyRichTextAction } from "@/lib/richText"
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { InputGroup, InputGroupAddon } from "@/components/ui/input-group"
+import { useI18n } from "@/lib/i18n"
+import { useIsMobile } from "@/hooks/use-mobile"
+import { cn } from "@/lib/cn"
+
+import type { MessageAttachment } from "@/lib/conversation"
+import { draftAttachmentsOf, readDraft, writeDraft } from "@/lib/composerDraft"
+import type { PresenceState } from "@/lib/presence"
+import type { DraftAttachment } from "@/hooks/useAttachmentDraft"
+import { UserAvatar } from "@/components/avatars/UserAvatar"
+import { AgentAvatar } from "@/components/gent/AgentPresence"
+import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor"
+import { ComposerToolbar } from "./ComposerToolbar"
+import type { DirectoryEntry, Directory } from "./directory"
+
+export interface ComposerAttachment {
+  id: string
+  name: string
+  size?: number
+  contentType?: string
+}
+
+export interface ComposerProps {
+  directory: Directory
+  presence: Map<string, { state: PresenceState }>
+  sending: boolean
+  failure: string | null
+  /** Runs in flight or queued for this topic; with empty input the primary action becomes stop. */
+  activeRuns?: number
+  onStop?: () => void
+  /** Attachments not yet sent: uploading placeholders, ready and failed all listed in the composer card. */
+  attachments: DraftAttachment[]
+  onUpload: (files: FileList | File[]) => Promise<void>
+  onRemoveAttachment: (id: string) => void
+  /** Open an attachment in the composer (preview only, does not send). */
+  onPreviewAttachment?: (attachment: MessageAttachment) => void
+  /** Local draft key: restores the body after switching away, refreshing or a failed send. */
+  draftId?: string
+  /** Restore the attachments referenced by the draft into the composer (server files; only id and name needed). */
+  onRestoreAttachments?: (items: DraftAttachment[]) => void
+  /** Returns true when sent; false leaves the body and attachments in place. */
+  onSend: (text: string, mentions: string[]) => void | Promise<boolean>
+  onOpenSubtopic: () => void
+}
+
+/**
+ * Composer.
+ *
+ * The whole block is one `InputGroup`: body, attachments, toolbar and send button
+ * share a single card, and the focus ring appears only on the outer frame.
+ * Mod-Enter sends, Enter adds a newline; typing `@` opens the topic's participant
+ * list and inserts a server-known name, resolved to an id on submit.
+ * Screenshots or files can be pasted directly into the composer, using the same
+ * upload path as the paperclip picker. A failed send keeps the text and attachments.
+ * The body is saved to a local draft as you type (`draftId` scopes it per topic),
+ * so switching away or refreshing does not lose it; it clears only on a real send.
+ * The top-right control expands the card locally: one-line height by default,
+ * extra room for long text without leaving the conversation.
+ * The composer has no separate background and shares the conversation canvas with
+ * messages, so the card floats like a message card; the top gap separates it from
+ * the canvas edge and keeps the rounded corners from being clipped at the bottom.
+ *
+ * While an agent is running with empty input, the send button becomes a stop button
+ * in place: one primary action per position, and send returns as soon as there is
+ * content (messages still queue), so interrupting needs no clearing.
+ */
+export function Composer({
+  directory,
+  presence,
+  sending,
+  failure,
+  activeRuns = 0,
+  onStop,
+  attachments,
+  onUpload,
+  onRemoveAttachment,
+  onPreviewAttachment,
+  draftId,
+  onRestoreAttachments,
+  onSend,
+  onOpenSubtopic,
+}: ComposerProps) {
+  const { t } = useI18n()
+  const isMobile = useIsMobile()
+  const [value, setValue] = useState("")
+  const [tall, setTall] = useState(false)
+  const [mentionOpen, setMentionOpen] = useState(false)
+  const [mentionQuery, setMentionQuery] = useState("")
+  const [activeIndex, setActiveIndex] = useState(0)
+  const editorRef = useRef<ComposerEditorHandle | null>(null)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+
+  // Save as you type: the input is the draft; clearing it deletes this copy.
+  const change = useCallback(
+    (next: string) => {
+      setValue(next)
+      if (draftId) writeDraft(draftId, next)
+    },
+    [draftId],
+  )
+
+  // Restore the local body and attachments when switching to this draft key.
+  useEffect(() => {
+    if (!draftId) return
+    const body = readDraft(draftId)
+    setValue(body)
+    onRestoreAttachments?.(draftAttachmentsOf(body))
+    editorRef.current?.setMarkdown(body)
+  }, [draftId])
+
+  const candidates = useMemo(() => {
+    const query = mentionQuery.trim().toLowerCase()
+    return directory.participants.filter((entry) => (query ? entry.name.toLowerCase().includes(query) : true))
+  }, [directory.participants, mentionQuery])
+
+  useEffect(() => {
+    setActiveIndex(0)
+  }, [mentionQuery, mentionOpen])
+
+
+  const mentionsInText = useMemo(() => {
+    const found = new Set<string>()
+    for (const entry of directory.participants) {
+      if (value.includes(`@${entry.name}`)) found.add(entry.id)
+    }
+    return [...found]
+  }, [directory.participants, value])
+
+  // Attachments without text are allowed: the references in the body are content.
+  const uploading = attachments.some((item) => item.status === "uploading")
+  const canSend = (value.trim().length > 0 || attachments.length > 0) && !uploading && !sending
+
+  const submit = async () => {
+    if (!canSend) return
+    // The body is already Markdown with references (attachments in place); send it as is.
+    const body = editorRef.current?.getMarkdown() ?? value
+    const result = onSend(body, mentionsInText)
+    // Keep everything on a failed send so a retry uses the same content.
+    if (result && (await result) === false) return
+    // Text typed while awaiting the receipt must not be cleared with it.
+    if ((editorRef.current?.getMarkdown() ?? "") !== body) return
+    editorRef.current?.clear()
+    setValue("")
+    setMentionOpen(false)
+    setMentionQuery("")
+  }
+
+  // With a run active and a stop handler, empty input shows only stop: IME composition
+  // is not content, and the button must not vanish mid-typing.
+  // Stop stays clickable: if the executor stalls, a second click finalizes the abort
+  // instead of leaving the UI stuck mid-abort.
+  const showStop = Boolean(onStop) && activeRuns > 0 && value.trim().length === 0 && attachments.length === 0
+  const stopLabel = activeRuns > 1 ? t("chat.stopAll") : t("chat.stop")
+
+  const insertMention = (entry: DirectoryEntry) => {
+    const editor = editorRef.current
+    const before = (editor?.textBeforeCaret() ?? "").replace(/@[\p{L}\p{N}_.-]*$/u, "")
+    const tail = (editor?.getMarkdown() ?? "").slice((editor?.textBeforeCaret() ?? "").length)
+    setMentionOpen(false)
+    setMentionQuery("")
+    editor?.setMarkdown(`${before}@${entry.name} ${tail}`, `${before}@${entry.name} `.length)
+  }
+
+  return (
+    <div className="composer-shell bg-surface px-4 pb-[calc(1rem+var(--safe-bottom))] pt-1 desk:px-6 desk:pb-5">
+      <Popover open={mentionOpen} onOpenChange={(open) => setMentionOpen(open)}>
+        <PopoverAnchor asChild>
+          <InputGroup className="composer-card mx-auto max-w-[780px] flex-col items-stretch gap-0 rounded-[22px] border-line-2 bg-surface-2/60 hover:border-ink-4/50 focus-within:border-ink-4/75 focus-within:bg-surface">
+            <button
+              type="button"
+              className={cn(
+                "absolute end-2.5 top-2.5 z-10 hidden size-7 place-items-center rounded-full desk:grid",
+                "text-ink-4 opacity-50 transition-[opacity,color,background-color] duration-150",
+                "hover:bg-surface-3 hover:text-ink-2 hover:opacity-100 focus-visible:text-ink-2 focus-visible:opacity-100 focus-visible:outline-none",
+              )}
+              aria-pressed={tall}
+              aria-label={t(tall ? "chat.composer.collapse" : "chat.composer.expand")}
+              title={t(tall ? "chat.composer.collapse" : "chat.composer.expand")}
+              onClick={() => setTall((current) => !current)}
+            >
+              {tall ? (
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            <ComposerEditor
+              ref={editorRef}
+              onChange={change}
+              onMention={(query) => {
+                setMentionQuery(query ?? "")
+                setMentionOpen(query !== null)
+              }}
+              onSubmit={submit}
+              onPasteFiles={(files) => void onUpload(files)}
+              attachments={attachments}
+              onRemoveAttachment={onRemoveAttachment}
+              onOpenAttachment={(id) => {
+                const item = attachments.find((entry) => entry.id === id)
+                if (!item?.previewUrl) return
+                onPreviewAttachment?.({
+                  file_id: item.id,
+                  name: item.name,
+                  content_type: item.contentType,
+                  size_bytes: item.size,
+                  status: "attached",
+                })
+              }}
+              ariaLabel={t("chat.composerPlaceholder")}
+              placeholder={
+                isMobile
+                  ? t("chat.composerPlaceholder")
+                  : `${t("chat.composerPlaceholder")} · ${t("chat.composerPlaceholderKeys")}`
+              }
+              className={cn(
+                "ps-4 pt-3 pb-2 text-[14.5px] leading-relaxed transition-[min-height] duration-200 ease-ease",
+                tall ? "min-h-[180px] pe-3.5 desk:pe-11" : "min-h-[60px] pe-3.5 desk:pe-11",
+              )}
+              maxHeight={tall ? "46dvh" : "220px"}
+              onKeyDownCapture={(event) => {
+                // While the mention panel is open, arrows and Enter belong to it, not the body.
+                if (!mentionOpen || candidates.length === 0) return;
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setActiveIndex((index) => (index + 1) % candidates.length);
+                } else if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setActiveIndex((index) => (index - 1 + candidates.length) % candidates.length);
+                } else if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const entry = candidates[activeIndex];
+                  if (entry) insertMention(entry);
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setMentionOpen(false);
+                }
+              }}
+              onBlur={() => window.setTimeout(() => setMentionOpen(false), 120)}
+            />
+
+            <InputGroupAddon align="block-end" className="flex-wrap justify-start gap-0.5 px-2.5 pb-2.5 pt-0.5">
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                className="sr-only"
+                onChange={(event) => {
+                  if (event.target.files && event.target.files.length > 0) void onUpload(event.target.files)
+                  event.target.value = ""
+                }}
+              />
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="size-8 rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+                title={t("chat.attach")}
+                aria-label={t("chat.attach")}
+                onClick={() => fileRef.current?.click()}
+              >
+                <Paperclip className="ic" aria-hidden="true" />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="size-8 rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+                title={t("chat.mention")}
+                aria-label={t("chat.mention")}
+                onClick={() => {
+                  editorRef.current?.insertText("@")
+                  setMentionQuery("")
+                  setMentionOpen(true)
+                }}
+              >
+                <AtSign className="ic" aria-hidden="true" />
+              </Button>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="size-8 rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+                    title={t("richText.format")}
+                    aria-label={t("richText.format")}
+                  >
+                    <Text className="ic" aria-hidden="true" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent side="top" align="start" className="w-auto p-1" onOpenAutoFocus={(event) => event.preventDefault()}>
+                  <ComposerToolbar
+                    onAction={(action) => {
+                      const editor = editorRef.current
+                      if (!editor) return
+                      const { start, end } = editor.selection()
+                      const edit = applyRichTextAction(editor.getMarkdown(), { start, end }, action)
+                      editor.setMarkdown(edit.value, edit.end)
+                    }}
+                  />
+                </PopoverContent>
+              </Popover>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="size-8 rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+                title={t("chat.subtopic")}
+                aria-label={t("chat.subtopic")}
+                onClick={onOpenSubtopic}
+              >
+                <CornerDownRight className="ic" aria-hidden="true" />
+              </Button>
+              <div className="ms-auto flex items-center gap-2">
+                {showStop ? (
+                  <Button
+                    size="icon"
+                    variant="destructive"
+                    aria-label={stopLabel}
+                    title={stopLabel}
+                    onClick={() => onStop?.()}
+                    className={cn(
+                      "size-8 rounded-full border-0 bg-terra text-white shadow-none",
+                      "transition-[transform,background-color] duration-150 ease-ease",
+                      "hover:bg-terra-600 active:scale-95",
+                      "disabled:bg-surface-3 disabled:text-ink-4",
+                    )}
+                  >
+                    <Square className="size-3 fill-current stroke-none" aria-hidden="true" />
+                  </Button>
+                ) : (
+                  <Button
+                    size="icon"
+                    variant="primary"
+                    aria-label={t("chat.send")}
+                    title={t("chat.send")}
+                    disabled={!canSend}
+                    onClick={submit}
+                    className={cn(
+                      "size-8 rounded-full border-0 bg-brand-solid text-on-brand shadow-none",
+                      "transition-[transform,background-color] duration-150 ease-ease",
+                      "hover:bg-brand-solid-hover active:scale-95",
+                      "disabled:bg-surface-3 disabled:text-ink-4",
+                    )}
+                  >
+                    <ArrowUp className="size-4 stroke-[2.2]" aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+            </InputGroupAddon>
+          </InputGroup>
+        </PopoverAnchor>
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={8}
+          className="w-[320px] p-1.5"
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          aria-label={t("chat.mention")}
+        >
+          <div className="px-2 py-1.5 text-tiny text-ink-4">{t("chat.mention")}</div>
+          {candidates.length === 0 ? (
+            <div className="px-2 py-1.5 text-mini text-ink-3">{t("topics.filter.emptyTitle")}</div>
+          ) : null}
+          <div role="listbox" aria-label={t("chat.mention")}>
+            {candidates.map((entry, index) => (
+              <button
+                key={`${entry.kind}:${entry.id}`}
+                type="button"
+                role="option"
+                aria-selected={index === activeIndex}
+                className={cn(
+                  "flex w-full items-center gap-2.5 rounded-[9px] px-2 py-1.5 text-left text-body",
+                  index === activeIndex ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3",
+                )}
+                onMouseDown={(event) => {
+                  event.preventDefault()
+                  insertMention(entry)
+                }}
+              >
+                {entry.kind === "agent" && entry.who ? (
+                  <AgentAvatar who={entry.who} size={26} name={entry.name} state={presence.get(entry.id)?.state ?? "idle"} />
+                ) : (
+                  <UserAvatar name={entry.name} avatar={entry.avatar} size={26} />
+                )}
+                <div className="min-w-0">
+                  <b className="block truncate">{entry.name}</b>
+                  <small className="block text-tiny text-ink-3">
+                    {entry.kind === "agent"
+                      ? `Agent · ${t(`agent.presence.${presence.get(entry.id)?.state ?? "idle"}`)}`
+                      : entry.role === "owner"
+                        ? t("detail.role.owner")
+                        : t("detail.role.member")}
+                  </small>
+                </div>
+              </button>
+            ))}
+          </div>
+        </PopoverContent>
+      </Popover>
+
+      {failure ? (
+        <div className="mt-1.5 flex items-center gap-1.5 text-tiny text-err" role="alert">
+          <span>{failure}</span>
+          <Button size="sm" variant="ghost" onClick={submit} className="h-6 px-1.5">
+            {t("common.refresh")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  )
+}

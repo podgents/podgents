@@ -1,0 +1,240 @@
+[
+  {
+    "required_subject": [
+      "app_id",
+      "build_id"
+    ],
+    "type": "app.build.finished"
+  },
+  {
+    "required_subject": [
+      "app_id",
+      "build_id"
+    ],
+    "type": "app.build.stage_changed"
+  },
+  {
+    "required_subject": [
+      "app_id"
+    ],
+    "type": "app.config.saved"
+  },
+  {
+    "required_subject": [
+      "app_id",
+      "app_version_id"
+    ],
+    "type": "app.version.created"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "message_id"
+    ],
+    "type": "message.created"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "message_id",
+      "agent_id"
+    ],
+    "type": "message.delivered"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "message_id"
+    ],
+    "type": "message.failed"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "message_id",
+      "agent_id"
+    ],
+    "type": "message.processed"
+  },
+  {
+    "required_subject": [
+      "operation_id"
+    ],
+    "type": "operation.decided"
+  },
+  {
+    "required_subject": [
+      "operation_id"
+    ],
+    "type": "operation.expired"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "operation_id"
+    ],
+    "type": "operation.requested"
+  },
+  {
+    "required_subject": [
+      "operation_id"
+    ],
+    "type": "operation.result"
+  },
+  {
+    "required_subject": [
+      "operation_id"
+    ],
+    "type": "operation.voided"
+  },
+  {
+    "required_subject": [
+      "release_id"
+    ],
+    "type": "release.created"
+  },
+  {
+    "required_subject": [
+      "release_id"
+    ],
+    "type": "release.finished"
+  },
+  {
+    "required_subject": [
+      "release_id"
+    ],
+    "type": "release.precheck_done"
+  },
+  {
+    "required_subject": [
+      "release_id"
+    ],
+    "type": "release.stage_changed"
+  },
+  {
+    "required_subject": [
+      "release_id",
+      "target_id"
+    ],
+    "type": "release.target_changed"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "round_id"
+    ],
+    "type": "round.ended"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "round_id"
+    ],
+    "type": "round.opened"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "round_id"
+    ],
+    "type": "round.silent"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id"
+    ],
+    "type": "run.cancelled"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id",
+      "attempt_id"
+    ],
+    "type": "run.failed"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id",
+      "message_id"
+    ],
+    "type": "run.input_appended"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id",
+      "attempt_id",
+      "machine_id"
+    ],
+    "type": "run.leased"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id"
+    ],
+    "type": "run.no_reply"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id",
+      "attempt_id"
+    ],
+    "type": "run.progress"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id"
+    ],
+    "type": "run.queued"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id",
+      "attempt_id"
+    ],
+    "type": "run.result_unknown"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id",
+      "attempt_id",
+      "machine_id"
+    ],
+    "type": "run.started"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id",
+      "attempt_id"
+    ],
+    "type": "run.succeeded"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "run_id",
+      "agent_id"
+    ],
+    "type": "run.waiting"
+  }
+]
