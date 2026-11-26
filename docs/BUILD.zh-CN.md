@@ -213,6 +213,11 @@ make build
    `server/internal/install.DefaultTargets` 定义，修改时两边同时改。
 4. 打 tag：`git tag -a "v$(./scripts/version.sh get controlplane)" -m "PodGents $(./scripts/version.sh get controlplane)"`。
 5. 把控制端与桌面端产物及校验文件上传到 GitHub Releases 或静态目录。
+   如需通过 GitHub Actions 发版，可在 **Actions → Release → Run workflow** 手动触发
+   `.github/workflows/release.yml`：工作流会自动构建服务端/Agent 压缩包与多平台桌面端安装包，
+   将多架构容器镜像推送到 GHCR（`ghcr.io/<owner>/podgents`）和 Docker Hub（`podgents/podgents`，
+   需配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` Secrets），并创建 `v<controlplane_version>`
+   的 GitHub Release 及统一的 `SHA256SUMS`。
 6. 从公网地址校验，不信任本地文件：
 
 ```bash

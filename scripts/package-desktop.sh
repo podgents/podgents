@@ -25,12 +25,15 @@ usage() {
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # Packaging output; the in-app update points this at a scratch directory.
-RELEASE_DIR=${PODGENTS_DESKTOP_BUILD_DIR:-"$ROOT/desktop/release"}
-case "$RELEASE_DIR" in
-  /*) ;;
-  *) RELEASE_DIR="$ROOT/$RELEASE_DIR" ;;
-esac
-export PODGENTS_DESKTOP_BUILD_DIR=$RELEASE_DIR
+if [ -n "${PODGENTS_DESKTOP_BUILD_DIR:-}" ]; then
+  case "$PODGENTS_DESKTOP_BUILD_DIR" in
+    /*) RELEASE_DIR="$PODGENTS_DESKTOP_BUILD_DIR" ;;
+    *) RELEASE_DIR="$ROOT/$PODGENTS_DESKTOP_BUILD_DIR" ;;
+  esac
+  export PODGENTS_DESKTOP_BUILD_DIR
+else
+  RELEASE_DIR="$ROOT/desktop/release"
+fi
 GO=${GO:-go}
 # A GOROOT inherited from the shell can belong to a different Go release than $GO (version
 # managers export one), making go use the wrong compile binary. Let go derive its own GOROOT.

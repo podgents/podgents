@@ -219,6 +219,11 @@ make build
    defined by `server/internal/install.DefaultTargets`; change both sides together.
 4. Tag: `git tag -a "v$(./scripts/version.sh get controlplane)" -m "PodGents $(./scripts/version.sh get controlplane)"`.
 5. Upload control-plane and desktop artifacts plus checksums to GitHub Releases or a static directory.
+   For automated releases from GitHub Actions, run the **Release** workflow (`.github/workflows/release.yml`)
+   via **Actions → Release → Run workflow**: it builds the server/agent archives and cross-platform
+   desktop installers, pushes multi-arch container images to GHCR (`ghcr.io/<owner>/podgents`) and
+   Docker Hub (`podgents/podgents`, requires `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets),
+   and creates the `v<controlplane_version>` GitHub Release with unified `SHA256SUMS`.
 6. Verify from the public URL, not from local files:
 
 ```bash
