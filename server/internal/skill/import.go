@@ -301,7 +301,7 @@ func (s *Service) applyImport(ctx context.Context, workspaceID, actorID string, 
 		if _, err := tx.Exec(ctx, `
 			UPDATE skills SET
 				description = $2, version = $3, source = $4, origin = $5,
-				update_available = false, upstream_hash = $6, last_checked_at = now(), last_check_error = '',
+				update_available = false, upstream_version = '', upstream_hash = $6, last_checked_at = now(), last_check_error = '',
 				updated_at = now()
 			WHERE id = $1`, existingID, write.Description, next, source, originJSON, contentHash(write.Content)); err != nil {
 			return ImportResult{}, v1.NewAPIError(v1.ErrInternal, nil)

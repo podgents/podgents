@@ -175,3 +175,12 @@ func TestEnsureBuiltinCLIsSkipsDownloadWhenPresentOnPath(t *testing.T) {
 		t.Fatalf("expected zero downloads and empty BinDir, got calls=%d res=%+v", calls, res)
 	}
 }
+
+func TestVerifyTarballDigestRequiresDigest(t *testing.T) {
+	if err := verifyTarballDigest(npmDistMeta{}, []byte{1}, []byte{2}); err == nil {
+		t.Fatal("expected error when both integrity and shasum are missing")
+	}
+	if err := verifyTarballDigest(npmDistMeta{Integrity: "sha256-invalid"}, []byte{1}, []byte{2}); err == nil {
+		t.Fatal("expected error when integrity lacks sha512 and shasum is empty")
+	}
+}

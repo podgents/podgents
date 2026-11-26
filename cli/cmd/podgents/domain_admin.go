@@ -538,6 +538,30 @@ func stringSlice(record map[string]any, key, itemKey string) []string {
 	return out
 }
 
+// followLatestSkillIDs extracts skill IDs with follow_latest=true that remain in allowed.
+func followLatestSkillIDs(record map[string]any, allowed []string) []string {
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, id := range allowed {
+		allowedSet[id] = true
+	}
+	values, _ := record["skills"].([]any)
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		item, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		follow, _ := item["follow_latest"].(bool)
+		if !follow {
+			continue
+		}
+		if id, ok := item["id"].(string); ok && allowedSet[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // splitList parses a comma-separated argument; `none` means an explicit empty set.
 func splitList(raw string) []string {
 	raw = strings.TrimSpace(raw)
@@ -1565,22 +1589,27 @@ func runAgentUpdate(inv *invocation) int {
 	if err != nil {
 		return inv.out.Error(err)
 	}
+	skills := stringSlice(current, "skills", "id")
+	if inv.flags.Changed("skills") {
+		skills = splitList(inv.flags.String("skills"))
+	}
 	body := map[string]any{
-		"name":           current["name"],
-		"visibility":     current["visibility"],
-		"machine_id":     current["machine_id"],
-		"tool":           current["tool"],
-		"model":          current["model"],
-		"thinking_level": current["thinking_level"],
-		"fast_mode":      current["fast_mode"],
-		"launch_args":    stringSlice(current, "launch_args", ""),
-		"role_prompt":    current["role_prompt"],
-		"work_dir":       current["work_dir"],
-		"skills":         stringSlice(current, "skills", "id"),
-		"runtime_skills": current["runtime_skills"],
-		"mcp_servers":    stringSlice(current, "mcp_servers", "connection_id"),
-		"enabled":        current["enabled"],
-		"avatar":         current["avatar"],
+		"name":                 current["name"],
+		"visibility":           current["visibility"],
+		"machine_id":           current["machine_id"],
+		"tool":                 current["tool"],
+		"model":                current["model"],
+		"thinking_level":       current["thinking_level"],
+		"fast_mode":            current["fast_mode"],
+		"launch_args":          stringSlice(current, "launch_args", ""),
+		"role_prompt":          current["role_prompt"],
+		"work_dir":             current["work_dir"],
+		"skills":               skills,
+		"follow_latest_skills": followLatestSkillIDs(current, skills),
+		"runtime_skills":       current["runtime_skills"],
+		"mcp_servers":          stringSlice(current, "mcp_servers", "connection_id"),
+		"enabled":              current["enabled"],
+		"avatar":               current["avatar"],
 	}
 	if inv.flags.Changed("name") {
 		body["name"] = strings.TrimSpace(inv.flags.String("name"))
@@ -1606,9 +1635,6 @@ func runAgentUpdate(inv *invocation) int {
 			return inv.out.Error(err)
 		}
 		body["role_prompt"] = rolePrompt
-	}
-	if inv.flags.Changed("skills") {
-		body["skills"] = splitList(inv.flags.String("skills"))
 	}
 	if inv.flags.Changed("mcp") {
 		body["mcp_servers"] = splitList(inv.flags.String("mcp"))

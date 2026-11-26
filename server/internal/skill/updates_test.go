@@ -201,8 +201,23 @@ func TestSkillCheckUpdateApplyAndLinkSource(t *testing.T) {
 		t.Fatalf("ApplyUpdate manual linked = %+v, %v", updatedManual, err)
 	}
 
-	// 4. Clearing source reverts linked repo skill back to manual and disables auto_update.
-	unlinked, err := svc.LinkSource(ctx, workspaceID, userID, updatedManual.ID, LinkSourceInput{URL: ""}, &updatedManual.Version, RequestMeta{})
+	// 4. Manual content update clears stale update_available and upstream tracking state.
+	upstreamBody = "---\nname: custom-skill\nversion: 1.2.0\n---\nnewer upstream"
+	flagged, err := svc.CheckUpdate(ctx, workspaceID, updatedManual.ID)
+	if err != nil || !flagged.UpdateAvailable || flagged.UpstreamVersion != "1.2.0" {
+		t.Fatalf("expected UpdateAvailable=true and UpstreamVersion=1.2.0, got %+v, %v", flagged, err)
+	}
+	newBody := "manual override"
+	edited, err := svc.Update(ctx, workspaceID, userID, flagged.ID, Update{Content: &newBody}, &flagged.Version, RequestMeta{})
+	if err != nil {
+		t.Fatalf("manual Update: %v", err)
+	}
+	if edited.UpdateAvailable || edited.UpstreamVersion != "" || edited.LastCheckError != "" {
+		t.Fatalf("manual content update left stale update metadata: %+v", edited)
+	}
+
+	// 5. Clearing source reverts linked repo skill back to manual and disables auto_update.
+	unlinked, err := svc.LinkSource(ctx, workspaceID, userID, edited.ID, LinkSourceInput{URL: ""}, &edited.Version, RequestMeta{})
 	if err != nil {
 		t.Fatalf("unlink source: %v", err)
 	}
