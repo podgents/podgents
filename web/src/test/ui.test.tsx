@@ -7,6 +7,8 @@ import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
 import { LoginPage } from "@/pages/LoginPage";
+import { RegisterPage } from "@/pages/RegisterPage";
+import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
 import { PreferencesProvider } from "@/providers/preferences";
 import type { Plane } from "@/hooks/useControlPlane";
 import type { Meta } from "@/lib/api";
@@ -331,5 +333,67 @@ describe("桌面端入口", () => {
     } finally {
       delete (window as Window & { podgentsDesktop?: typeof bridge }).podgentsDesktop;
     }
+  });
+});
+
+describe("认证页表单交互", () => {
+  it("密码输入框支持切换明文可见性", () => {
+    renderLogin();
+    const input = screen.getByLabelText("密码") as HTMLInputElement;
+    expect(input.type).toBe("password");
+    const toggle = screen.getByRole("button", { name: "显示密码" });
+    fireEvent.click(toggle);
+    expect(input.type).toBe("text");
+    expect(screen.getByRole("button", { name: "隐藏密码" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("注册页支持密码与验证码切换及输入校验", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/auth/login/providers")) {
+        return json({ providers: ["password", "email"], forgot_password: true, registration: true, oauth: [] });
+      }
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>
+            <SessionProvider baseUrl="">
+              <RegisterPage plane={fakePlane()} />
+            </SessionProvider>
+          </ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("radio", { name: "验证码" }));
+    expect(screen.getByRole("button", { name: "发送验证码" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "密码" }));
+    fireEvent.click(screen.getByRole("button", { name: "创建账号" }));
+    expect(await screen.findByText("请填写工作空间名称。")).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it("重置密码页校验两次密码一致", async () => {
+    render(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>
+            <SessionProvider baseUrl="">
+              <ResetPasswordPage baseUrl="" token="reset-token-1" />
+            </SessionProvider>
+          </ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "password-123" } });
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "password-456" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存新密码" }));
+    expect(await screen.findByText("两次输入的密码不一致。")).toBeInTheDocument();
   });
 });

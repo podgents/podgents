@@ -2,19 +2,19 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, LogIn, UserPlus } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { Gent } from "@/components/gent/Gent";
+import { AuthCardHeader, AuthCenteredShell, asAuthFailure } from "@/components/auth/AuthShell";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
-import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InlineState } from "@/components/ui/state-panel";
+import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { acceptInvitation, listLoginProviders, previewInvitation } from "@/lib/api";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
-import { navigate } from "@/lib/router";
-import { clearPendingInvitation, rememberPendingInvitation } from "@/lib/pendingInvitation";
-import { Centered } from "@/pages/RegisterPage";
-import { useSession } from "@/lib/session";
 import type { InvitationPreview } from "@/lib/identity";
+import { clearPendingInvitation, rememberPendingInvitation } from "@/lib/pendingInvitation";
+import { navigate } from "@/lib/router";
+import { useSession } from "@/lib/session";
 
 /**
  * Landing page for an invitation link.
@@ -53,17 +53,7 @@ export function InvitationPage({ token }: { token: string | null }) {
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setFailure(
-          error instanceof ApiFailure
-            ? error
-            : new ApiFailure({
-                code: "unavailable",
-                message_key: "error.unavailable",
-                retryable: true,
-                schema_version: "v1",
-                details: {},
-              }),
-        );
+        setFailure(asAuthFailure(error, "unavailable"));
         setLoading(false);
       });
     listLoginProviders({ baseUrl }, controller.signal)
@@ -78,56 +68,55 @@ export function InvitationPage({ token }: { token: string | null }) {
 
   if (!token) {
     return (
-      <Centered>
-        <Gent expression="surprised" className="mx-auto w-16" />
-        <h1 className="m-0 mt-3 text-heading font-bold text-ink">{t("login.inviteTitle")}</h1>
-        <div className="mt-4">
+      <AuthCenteredShell>
+        <div className="flex flex-col gap-4">
+          <AuthCardHeader title={t("login.inviteTitle")} expression="surprised" />
           <InlineState kind="notFound" title={t("login.inviteMissingToken")} />
+          <Button className="h-11 w-full rounded-[10px]" onClick={() => navigate(session.status === "authenticated" ? "topics" : "login")}>
+            <ArrowLeft className="ic" aria-hidden="true" />
+            {t(session.status === "authenticated" ? "login.backToTopics" : "login.backToLogin")}
+          </Button>
         </div>
-        <Button className="mt-4 w-full" onClick={() => navigate(session.status === "authenticated" ? "topics" : "login")}>
-          <ArrowLeft className="ic" aria-hidden="true" />
-          {t(session.status === "authenticated" ? "login.backToTopics" : "login.backToLogin")}
-        </Button>
-      </Centered>
+      </AuthCenteredShell>
     );
   }
 
   if (loading || session.status === "booting") {
     return (
-      <Centered>
-        <MosaicSpinner size={28} label={t("common.loading")} />
-      </Centered>
+      <AuthCenteredShell>
+        <div className="flex items-center justify-center py-8">
+          <MosaicSpinner size={28} label={t("common.loading")} />
+        </div>
+      </AuthCenteredShell>
     );
   }
 
   if (failure?.code === "invitation_invalid") {
     return (
-      <Centered>
-        <Gent expression="surprised" className="mx-auto w-16" />
-        <h1 className="m-0 mt-3 text-heading font-bold text-ink">{t("login.inviteInvalid")}</h1>
-        <Button className="mt-4 w-full" onClick={() => navigate(session.status === "authenticated" ? "topics" : "login")}>
-          <ArrowLeft className="ic" aria-hidden="true" />
-          {t(session.status === "authenticated" ? "login.backToTopics" : "login.backToLogin")}
-        </Button>
-      </Centered>
+      <AuthCenteredShell>
+        <div className="flex flex-col gap-4">
+          <AuthCardHeader title={t("login.inviteInvalid")} expression="surprised" />
+          <Button className="h-11 w-full rounded-[10px]" onClick={() => navigate(session.status === "authenticated" ? "topics" : "login")}>
+            <ArrowLeft className="ic" aria-hidden="true" />
+            {t(session.status === "authenticated" ? "login.backToTopics" : "login.backToLogin")}
+          </Button>
+        </div>
+      </AuthCenteredShell>
     );
   }
 
   if (failure || !preview) {
     return (
-      <Centered>
-        <Gent expression="surprised" className="mx-auto w-16" />
-        <h1 className="m-0 mt-3 text-heading font-bold text-ink">{t("login.inviteTitle")}</h1>
-        {failure ? (
-          <div className="mt-4 w-full">
-            <ErrorNotice failure={failure} onRetry={() => setAttempt((value) => value + 1)} />
-          </div>
-        ) : null}
-        <Button className="mt-4 w-full" onClick={() => navigate(session.status === "authenticated" ? "topics" : "login")}>
-          <ArrowLeft className="ic" aria-hidden="true" />
-          {t(session.status === "authenticated" ? "login.backToTopics" : "login.backToLogin")}
-        </Button>
-      </Centered>
+      <AuthCenteredShell>
+        <div className="flex flex-col gap-4">
+          <AuthCardHeader title={t("login.inviteTitle")} expression="surprised" />
+          {failure ? <ErrorNotice failure={failure} onRetry={() => setAttempt((value) => value + 1)} /> : null}
+          <Button className="h-11 w-full rounded-[10px]" onClick={() => navigate(session.status === "authenticated" ? "topics" : "login")}>
+            <ArrowLeft className="ic" aria-hidden="true" />
+            {t(session.status === "authenticated" ? "login.backToTopics" : "login.backToLogin")}
+          </Button>
+        </div>
+      </AuthCenteredShell>
     );
   }
 
@@ -148,17 +137,7 @@ export function InvitationPage({ token }: { token: string | null }) {
       setAccepted(true);
       window.setTimeout(() => navigate("topics"), 700);
     } catch (error) {
-      setAcceptFailure(
-        error instanceof ApiFailure
-          ? error
-          : new ApiFailure({
-              code: "unavailable",
-              message_key: "error.unavailable",
-              retryable: true,
-              schema_version: "v1",
-              details: {},
-            }),
-      );
+      setAcceptFailure(asAuthFailure(error, "unavailable"));
     } finally {
       setSubmitting(false);
     }
@@ -181,54 +160,67 @@ export function InvitationPage({ token }: { token: string | null }) {
   }
 
   return (
-    <Centered>
-      <Gent expression={accepted ? "happy" : "calm"} className="mx-auto w-16" />
-      <h1 className="m-0 mt-3 text-heading font-bold text-ink">
-        {t("login.inviteJoinTitle", { workspace: invitation.workspace_name })}
-      </h1>
-      <p className="m-0 mt-2 text-body leading-relaxed text-ink-3">
-        {accepted
-          ? t("login.inviteAccepted")
-          : alreadyMember
-            ? t("login.inviteAlreadyMember")
-            : t("login.inviteRoleBody", { inviter: invitation.invited_by_name ?? "", role })}
-      </p>
-      {acceptFailure ? (
-        <div className="mt-4 w-full">
-          <ErrorNotice failure={acceptFailure} />
-        </div>
-      ) : null}
+    <AuthCenteredShell
+      footer={
+        accepted || (alreadyMember && session.status === "authenticated") ? null : (
+          <button
+            type="button"
+            onClick={decline}
+            className="rounded-pill px-3 py-1 text-small text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+          >
+            {t("login.inviteDecline")}
+          </button>
+        )
+      }
+    >
+      <div className="flex flex-col gap-5">
+        <AuthCardHeader
+          title={t("login.inviteJoinTitle", { workspace: invitation.workspace_name })}
+          expression={accepted ? "happy" : "calm"}
+          badge={<Badge variant="neutral">{role}</Badge>}
+        />
 
-      {accepted ? null : alreadyMember && session.status === "authenticated" ? (
-        <Button variant="primary" size="lg" className="mt-4 w-full" onClick={enterWorkspace}>
-          <ArrowRight className="ic" aria-hidden="true" />
-          {t("login.inviteEnter")}
-        </Button>
-      ) : session.status === "authenticated" ? (
-        <Button variant="primary" size="lg" className="mt-4 w-full" disabled={submittingVisible} onClick={() => void accept()}>
-          {submittingVisible ? <MosaicSpinner size={14} /> : <UserPlus className="ic" aria-hidden="true" />}
-          {t("login.inviteJoin")}
-        </Button>
-      ) : (
-        <>
-          <Button variant="primary" size="lg" className="mt-4 w-full" onClick={() => continueTo("login")}>
-            <LogIn className="ic" aria-hidden="true" />
-            {t("login.inviteLoginAndJoin")}
+        {accepted ? (
+          <p className="m-0 rounded-xl bg-ok-bg px-3.5 py-2.5 text-body text-ok">{t("login.inviteAccepted")}</p>
+        ) : alreadyMember ? (
+          <p className="m-0 rounded-xl bg-surface-2 px-3.5 py-2.5 text-body text-ink-2">{t("login.inviteAlreadyMember")}</p>
+        ) : invitation.invited_by_name ? (
+          <p className="m-0 text-body text-ink-3">{t("login.inviteRoleBody", { inviter: invitation.invited_by_name, role })}</p>
+        ) : null}
+
+        {acceptFailure ? <ErrorNotice failure={acceptFailure} /> : null}
+
+        {accepted ? null : alreadyMember && session.status === "authenticated" ? (
+          <Button variant="primary" size="lg" className="h-11 w-full rounded-[10px]" onClick={enterWorkspace}>
+            <ArrowRight className="ic" aria-hidden="true" />
+            {t("login.inviteEnter")}
           </Button>
-          {registration ? (
-            <Button size="lg" className="mt-2 w-full" onClick={() => continueTo("register")}>
-              <UserPlus className="ic" aria-hidden="true" />
-              {t("login.inviteRegisterAndJoin")}
+        ) : session.status === "authenticated" ? (
+          <Button
+            variant="primary"
+            size="lg"
+            className="h-11 w-full rounded-[10px]"
+            disabled={submittingVisible}
+            onClick={() => void accept()}
+          >
+            {submittingVisible ? <MosaicSpinner size={14} /> : <UserPlus className="ic" aria-hidden="true" />}
+            {t("login.inviteJoin")}
+          </Button>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            <Button variant="primary" size="lg" className="h-11 w-full rounded-[10px]" onClick={() => continueTo("login")}>
+              <LogIn className="ic" aria-hidden="true" />
+              {t("login.inviteLoginAndJoin")}
             </Button>
-          ) : null}
-        </>
-      )}
-
-      {accepted || (alreadyMember && session.status === "authenticated") ? null : (
-        <button type="button" onClick={decline} className="mt-3 text-small text-ink-3 hover:text-ink">
-          {t("login.inviteDecline")}
-        </button>
-      )}
-    </Centered>
+            {registration ? (
+              <Button size="lg" className="h-11 w-full rounded-[10px]" onClick={() => continueTo("register")}>
+                <UserPlus className="ic" aria-hidden="true" />
+                {t("login.inviteRegisterAndJoin")}
+              </Button>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </AuthCenteredShell>
   );
 }

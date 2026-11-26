@@ -7,6 +7,7 @@ import { navPermission, visibleNav } from "@/components/shell/nav";
 import { DesktopPermissionHost } from "@/components/shell/DesktopPermissionHost";
 import { DesktopRuntimeSync } from "@/components/shell/DesktopRuntimeSync";
 import { DesktopUpdateHost } from "@/components/shell/DesktopUpdateHost";
+import { AuthBackdrop } from "@/components/auth/AuthShell";
 import { GentLoader } from "@/components/gent/GentLoader";
 import { Button } from "@/components/ui/button";
 import { StatePanel } from "@/components/ui/state-panel";
@@ -410,8 +411,9 @@ function crumbsForRoute(route: Route, workspaceName: string, t: (key: string) =>
 function BootScreen({ failure }: { failure?: ReactNode }) {
   const { t } = useI18n();
   return (
-    <div className="grid min-h-screen place-items-center bg-bg px-5">
-      <div className="flex w-full max-w-[440px] flex-col items-center gap-4">
+    <div className="relative grid h-full place-items-center overflow-hidden bg-bg px-5">
+      <AuthBackdrop />
+      <div className="relative z-10 flex w-full max-w-[440px] flex-col items-center gap-4">
         <GentLoader size={84} label={failure ? undefined : t("session.booting")} />
         {failure}
       </div>
