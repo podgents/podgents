@@ -47,3 +47,4 @@ Verify locally with `git log --show-signature -n 1`.
 
 - Engineering architecture, module boundaries, state machines and test commands are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Keep PRs focused, use English commit messages, and run relevant `contracts`, `server`, `daemon`, `cli`, `web`, or `desktop` tests before pushing.
+- CI runs on pull requests only and covers fast static checks (version sync, Go formatting and vet, web and desktop typecheck). It does not run the test suites, so keep your local runs green.

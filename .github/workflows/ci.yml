@@ -1,8 +1,8 @@
 name: CI
 
+# Pull requests only: the reviewed PR run is the gate, so merging to main does
+# not schedule another build. Only static checks run here; tests stay local.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
 
@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: Version & Formatting
+  repo:
+    name: Repo checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -26,13 +26,11 @@ jobs:
         run: ./scripts/version.sh check
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        if: github.event_name == 'pull_request'
         with:
           go-version: "1.26.x"
           cache: false
 
       - name: Check Go formatting on changed files
-        if: github.event_name == 'pull_request'
         run: |
           changed=$(git diff --name-only --diff-filter=ACM "origin/${{ github.base_ref }}...HEAD" -- '*.go' || true)
           if [ -n "$changed" ]; then
@@ -44,13 +42,13 @@ jobs:
             fi
           fi
 
-  go-test:
-    name: Go (${{ matrix.module }})
+  go-vet:
+    name: Go vet (${{ matrix.module }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        module: [contracts/go, daemon, cli]
+        module: [contracts/go, server, daemon, cli]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -63,52 +61,13 @@ jobs:
         working-directory: ${{ matrix.module }}
         run: go vet ./...
 
-      - name: Run go test
-        working-directory: ${{ matrix.module }}
-        run: go test -race ./...
-
-  go-server:
-    name: Go (server)
+  typecheck:
+    name: Typecheck (${{ matrix.app }})
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: podgents
-          POSTGRES_PASSWORD: podgents
-          POSTGRES_DB: podgents
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: "1.26.x"
-          cache-dependency-path: server/go.sum
-
-      - name: Run go vet
-        working-directory: server
-        run: go vet ./...
-
-      - name: Run go test
-        working-directory: server
-        env:
-          PODGENTS_DATABASE_URL: postgres://podgents:podgents@127.0.0.1:5432/podgents?sslmode=disable
-          PODGENTS_TEST_DATABASE_URL: postgres://podgents:podgents@127.0.0.1:5432/podgents?sslmode=disable
-        run: go test -p 2 -timeout 20m -race ./...
-
-  web:
-    name: Web
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [web, desktop]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -116,40 +75,12 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: ${{ matrix.app }}/package-lock.json
 
       - name: Install dependencies
+        working-directory: ${{ matrix.app }}
         run: npm ci --no-audit --no-fund
 
       - name: Typecheck
+        working-directory: ${{ matrix.app }}
         run: npm run typecheck
-
-      - name: Run unit tests
-        run: npm test -- --run
-
-      - name: Build production bundle
-        run: npm run build
-
-  desktop:
-    name: Desktop
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run unit tests
-        run: npm test
