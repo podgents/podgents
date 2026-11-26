@@ -33,6 +33,16 @@ const (
 	IncidentCancelled        = "cancelled"
 )
 
+// isActiveIncidentState reports whether an incident still collects its actions into one outcome.
+func isActiveIncidentState(state string) bool {
+	switch state {
+	case IncidentQueued, IncidentInvestigating, IncidentActing, IncidentAwaitingApproval:
+		return true
+	default:
+		return false
+	}
+}
+
 const (
 	AuthPregranted = "pregranted"
 	AuthElevated   = "elevated"

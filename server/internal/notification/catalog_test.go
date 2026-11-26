@@ -115,3 +115,13 @@ func TestLocalizedPermissionLabelCoversEveryContractSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestCancelledIncidentOutcomeTitle(t *testing.T) {
+	meta := map[string]any{"agent_name": "Sentinel", "object_name": "edge-01", "state": "cancelled"}
+	for _, locale := range []string{"zh-CN", "en"} {
+		title := renderTitle(locale, TypeOpsIncidentCompleted, meta)
+		if !strings.Contains(title, "取消") && !strings.Contains(title, "cancel") {
+			t.Fatalf("%s cancelled outcome title = %q", locale, title)
+		}
+	}
+}

@@ -172,6 +172,9 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	ownerAcc := e.request(http.MethodPost, "/api/v1/auth/register", "", authBody("ops-owner@example.test", "correct horse battery", "Ops Owner"))
 	expectStatus(t, ownerAcc, http.StatusCreated, "register owner")
 	ownerToken := str(ownerAcc.body, "token")
+	ownerSession := e.request(http.MethodGet, "/api/v1/auth/session", ownerToken, nil)
+	expectStatus(t, ownerSession, http.StatusOK, "owner session")
+	ownerID := str(ownerSession.body["user"].(map[string]any), "id")
 
 	space := e.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Ops Lab"})
 	expectStatus(t, space, http.StatusCreated, "create workspace")
@@ -299,6 +302,12 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	}
 
 	// 4. Claim the run as the daemon -> receive a run_token -> execute an authorized mutation without confirmation.
+	// Enable the action receipt so the active-incident suppression is observable.
+	if err := notifSvc.SavePreferences(ctx, ws, ownerID, []notification.PreferenceUpdate{
+		{Type: notification.TypeOpsActionCompleted, Enabled: true},
+	}); err != nil {
+		t.Fatalf("enable action receipts: %v", err)
+	}
 	claim := e.request(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
 		"machine_id": machineID, "daemon_instance": "d-1", "capacity": 1,
 	})
@@ -336,16 +345,11 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	notifsResp := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/notifications", ownerToken, nil)
 	expectStatus(t, notifsResp, http.StatusOK, "list notifications")
 	items, _ := notifsResp.body["items"].([]any)
-	foundActionNotif := false
 	for _, raw := range items {
 		m, _ := raw.(map[string]any)
 		if str(m, "type") == notification.TypeOpsActionCompleted {
-			foundActionNotif = true
-			break
+			t.Fatalf("an active incident action should not notify: %s", notifsResp.raw)
 		}
-	}
-	if !foundActionNotif {
-		t.Fatalf("expected ops.action_completed notification in %s", notifsResp.raw)
 	}
 
 	// 5. Complete the run -> incident transitions to resolved and overview reflects activity.
@@ -359,6 +363,21 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	expectStatus(t, detailResp, http.StatusOK, "get incident detail")
 	if str(detailResp.body, "state") != "resolved" {
 		t.Fatalf("expected incident resolved, got %#v", detailResp.body)
+	}
+
+	notifsResp = e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/notifications", ownerToken, nil)
+	expectStatus(t, notifsResp, http.StatusOK, "list incident notifications")
+	items, _ = notifsResp.body["items"].([]any)
+	foundIncidentNotif := false
+	for _, raw := range items {
+		m, _ := raw.(map[string]any)
+		if str(m, "type") == notification.TypeOpsIncidentCompleted {
+			foundIncidentNotif = true
+			break
+		}
+	}
+	if !foundIncidentNotif {
+		t.Fatalf("expected ops.incident_completed notification in %s", notifsResp.raw)
 	}
 
 	// 6. Trigger an on-demand patrol and inspect object detail & workspace overview.

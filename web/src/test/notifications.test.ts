@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CircleCheck, CircleX, ShieldCheck, ShieldX } from "lucide-react";
+import { Ban, CircleCheck, CircleX, ShieldCheck, ShieldX } from "lucide-react";
 
 import { translate } from "@/lib/i18n";
 import { notificationIcon } from "@/lib/notificationMeta";
@@ -70,6 +70,12 @@ describe("通知图标", () => {
   it("运行完成用完成图标，运行失败用失败图标", () => {
     expect(notificationIcon({ type: "agent.run_succeeded", category: "run" })).toBe(CircleCheck);
     expect(notificationIcon({ type: "agent.run_failed", category: "run" })).toBe(CircleX);
+  });
+
+  it("取消的处置结果使用取消图标", () => {
+    expect(
+      notificationIcon({ type: "ops.incident_completed", category: "ops", metadata: { state: "cancelled" } }),
+    ).toBe(Ban);
   });
 
   it("提权结果跟随决定使用通过或拒绝图标", () => {
