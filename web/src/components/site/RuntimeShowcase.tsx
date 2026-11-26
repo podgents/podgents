@@ -186,11 +186,11 @@ export function RuntimeShowcase() {
             ))}
           </div>
 
-          <div key={filter} className="flex animate-fade flex-wrap gap-2.5">
+          <div className="flex min-h-[210px] content-start flex-wrap gap-2.5">
             {visibleRuntimes.map((item) => (
               <div
                 key={item.tool}
-                className="group inline-flex items-center gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 transition-all duration-200 ease-spring hover:-translate-y-0.5 hover:border-brand-400 hover:shadow-sm"
+                className="group inline-flex h-fit items-center gap-2.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 transition-[transform,border-color,box-shadow] duration-200 ease-spring hover:-translate-y-0.5 hover:border-brand-400 hover:shadow-sm"
               >
                 <RuntimeLogo
                   tool={item.tool}
