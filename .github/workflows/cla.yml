@@ -7,9 +7,13 @@ on:
     types: [opened, closed, synchronize]
 
 permissions:
+  # The action persists signatures in `.github/cla/signatures.json` and comments on the PR.
   contents: write
   pull-requests: write
   statuses: write
+  # When everyone has signed, the action re-runs the previous failed workflow on the branch,
+  # which lists workflows and re-run them through the Actions API.
+  actions: write
 
 jobs:
   CLAAssistant:
