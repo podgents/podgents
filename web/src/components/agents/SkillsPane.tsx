@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Pencil, Plus, RefreshCw } from "lucide-react";
 
 import { EmptyState } from "@/components/EmptyState";
@@ -25,6 +25,7 @@ import {
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { catalogSkillGroup, groupSkills, skillPackageOf } from "./skillGroups";
 
 export interface SkillsPaneProps {
   config: ClientConfig;
@@ -83,13 +84,25 @@ export function SkillsPane({
   const [editing, setEditing] = useState<Skill | "new" | null>(null);
   const [deleting, setDeleting] = useState<Skill | null>(null);
   const selectedSet = new Set(selected);
-  const catalogIds = new Set(catalog.map((skill) => skill.id));
-  const missing = boundRefs.filter((ref) => !catalogIds.has(ref.id));
+  const catalogIds = catalog.map((skill) => skill.id);
+  const catalogIdSet = new Set(catalogIds);
+  const missing = boundRefs.filter((ref) => !catalogIdSet.has(ref.id));
+  const catalogGroups = groupSkills(catalog, catalogSkillGroup);
+  const enabledCatalogCount = catalogIds.filter((id) => selectedSet.has(id)).length;
 
   const toggle = (id: string) => {
     const next = new Set(selectedSet);
     if (next.has(id)) next.delete(id);
     else next.add(id);
+    onChange([...next]);
+  };
+
+  const setSkillsEnabled = (ids: string[], enabled: boolean) => {
+    const next = new Set(selectedSet);
+    for (const id of ids) {
+      if (enabled) next.add(id);
+      else next.delete(id);
+    }
     onChange([...next]);
   };
 
@@ -105,6 +118,15 @@ export function SkillsPane({
 
         <Card>
           <CardHeader>
+            {catalog.length > 0 ? (
+              <SkillBulkCheckbox
+                label={t("agent.skills.toggleAll")}
+                enabled={enabledCatalogCount}
+                total={catalog.length}
+                disabled={Boolean(disabled || readOnly)}
+                onToggle={() => setSkillsEnabled(catalogIds, enabledCatalogCount !== catalog.length)}
+              />
+            ) : null}
             <CardTitle>{t("agent.skills.title")}</CardTitle>
             <span className="text-mini text-ink-3">{t("agent.skills.hint")}</span>
             {canManage ? (
@@ -139,46 +161,62 @@ export function SkillsPane({
               />
             ) : (
               <ul className="m-0 flex list-none flex-col p-0">
-                {catalog.map((skill) => {
-                  const checked = selectedSet.has(skill.id);
+                {catalogGroups.map((group) => {
+                  const enabled = group.items.filter((skill) => selectedSet.has(skill.id)).length;
                   return (
-                    <li key={skill.id} className="border-b border-line-soft last:border-b-0">
-                      <div className="flex items-center gap-3 px-4 py-3">
-                        <label
-                          className={cn(
-                            "flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xs text-left focus-within:shadow-ring",
-                            (disabled || readOnly) && "cursor-not-allowed opacity-60",
-                          )}
-                        >
-                          <Checkbox
-                            checked={checked}
-                            aria-label={skill.name}
-                            onCheckedChange={() => toggle(skill.id)}
-                            disabled={disabled || readOnly}
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-center gap-2">
-                              <b className="truncate text-body font-semibold text-ink">{skill.name}</b>
-                              {skill.is_builtin ? <Tag>{t("settings.skills.source.builtin")}</Tag> : null}
-                            </span>
-                            {skill.description ? (
-                              <span className="block truncate text-tiny text-ink-3">{skill.description}</span>
-                            ) : null}
-                          </span>
-                        </label>
-                        {canManage ? (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            aria-label={t("common.edit")}
-                            title={t("common.edit")}
-                            onClick={() => setEditing(skill)}
-                          >
-                            <Pencil className="ic" aria-hidden="true" />
-                          </Button>
-                        ) : null}
-                      </div>
-                    </li>
+                    <Fragment key={group.key || "ungrouped"}>
+                      {group.key ? (
+                        <SkillGroupHeader
+                          name={group.key}
+                          enabled={enabled}
+                          total={group.items.length}
+                          disabled={Boolean(disabled || readOnly)}
+                          onToggle={() => setSkillsEnabled(group.items.map((skill) => skill.id), enabled !== group.items.length)}
+                        />
+                      ) : null}
+                      {group.items.map((skill) => {
+                        const checked = selectedSet.has(skill.id);
+                        return (
+                          <li key={skill.id} className="border-b border-line-soft last:border-b-0">
+                            <div className="flex items-center gap-3 px-4 py-3">
+                              <label
+                                className={cn(
+                                  "flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xs text-left focus-within:shadow-ring",
+                                  (disabled || readOnly) && "cursor-not-allowed opacity-60",
+                                )}
+                              >
+                                <Checkbox
+                                  checked={checked}
+                                  aria-label={skill.name}
+                                  onCheckedChange={() => toggle(skill.id)}
+                                  disabled={disabled || readOnly}
+                                />
+                                <span className="min-w-0 flex-1">
+                                  <span className="flex items-center gap-2">
+                                    <b className="truncate text-body font-semibold text-ink">{skill.name}</b>
+                                    {skill.is_builtin ? <Tag>{t("settings.skills.source.builtin")}</Tag> : null}
+                                  </span>
+                                  {skill.description ? (
+                                    <span className="block truncate text-tiny text-ink-3">{skill.description}</span>
+                                  ) : null}
+                                </span>
+                              </label>
+                              {canManage ? (
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  aria-label={t("common.edit")}
+                                  title={t("common.edit")}
+                                  onClick={() => setEditing(skill)}
+                                >
+                                  <Pencil className="ic" aria-hidden="true" />
+                                </Button>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </Fragment>
                   );
                 })}
                 {missing.map((ref) => (
@@ -258,6 +296,68 @@ export function SkillsPane({
 }
 
 /**
+ * Batch control shown in a card or group header. It reflects whether every member is enabled and
+ * clicking it turns all of them on or off; the next click restores the opposite state.
+ */
+function SkillBulkCheckbox({
+  label,
+  enabled,
+  total,
+  disabled,
+  onToggle,
+}: {
+  label: string;
+  enabled: number;
+  total: number;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Checkbox
+      checked={enabled === total ? true : enabled > 0 ? "indeterminate" : false}
+      aria-label={label}
+      title={label}
+      onCheckedChange={onToggle}
+      disabled={disabled}
+    />
+  );
+}
+
+/** Header for a skill package: name, enabled count and the package-wide toggle. */
+function SkillGroupHeader({
+  name,
+  enabled,
+  total,
+  disabled,
+  onToggle,
+}: {
+  name: string;
+  enabled: number;
+  total: number;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <li className="border-b border-line-soft bg-surface-2/60">
+      <div className="flex items-center gap-2.5 px-4 py-2">
+        <SkillBulkCheckbox
+          label={t("agent.skills.toggleGroup", { name })}
+          enabled={enabled}
+          total={total}
+          disabled={disabled}
+          onToggle={onToggle}
+        />
+        <span className="min-w-0 flex-1 truncate text-mini font-semibold text-ink-2">{name}</span>
+        <span className="font-mono text-tiny text-ink-3">
+          {enabled}/{total}
+        </span>
+      </div>
+    </li>
+  );
+}
+
+/**
  * Runtime skill toggles.
  *
  * All three tools support disabling skills individually through their own
@@ -292,15 +392,34 @@ function RuntimeSkillsCard({
   // A saved toggle follows its skill when the path changes (for example, the skill moved
   // to the shared library); the next toggle writes the current path.
   const isDisabled = (item: RuntimeSkill) => disabledPaths.has(item.path) || disabledNames.has(item.name);
+  const groups = groupSkills(items, (item) => skillPackageOf(item.path));
+  const enabledCount = items.filter((item) => !isDisabled(item)).length;
 
-  const setItemEnabled = (item: RuntimeSkill, enabled: boolean) => {
-    const rest = selected.filter((entry) => entry.path !== item.path && entry.name !== item.name);
-    onChange(enabled ? rest : [...rest, { tool: item.tool, name: item.name, path: item.path, enabled: false }]);
+  const setItemsEnabled = (targets: RuntimeSkill[], enabled: boolean) => {
+    const paths = new Set(targets.map((item) => item.path));
+    const names = new Set(targets.map((item) => item.name));
+    const rest = selected.filter((entry) => !paths.has(entry.path) && !names.has(entry.name));
+    onChange(
+      enabled
+        ? rest
+        : [...rest, ...targets.map((item) => ({ tool: item.tool, name: item.name, path: item.path, enabled: false }))],
+    );
   };
+
+  const setItemEnabled = (item: RuntimeSkill, enabled: boolean) => setItemsEnabled([item], enabled);
 
   return (
     <Card>
       <CardHeader>
+        {items.length > 0 ? (
+          <SkillBulkCheckbox
+            label={t("agent.runtimeSkills.toggleAll")}
+            enabled={enabledCount}
+            total={items.length}
+            disabled={readOnly}
+            onToggle={() => setItemsEnabled(items, enabledCount !== items.length)}
+          />
+        ) : null}
         <CardTitle>{t("agent.runtimeSkills.title")}</CardTitle>
         <span className="text-mini text-ink-3">{t("agent.runtimeSkills.hint")}</span>
         <Button
@@ -326,24 +445,40 @@ function RuntimeSkillsCard({
           <p className="m-0 px-4 py-3 text-mini text-ink-3">{t("agent.runtimeSkills.empty")}</p>
         ) : (
           <ul className="m-0 flex list-none flex-col p-0">
-            {items.map((item) => (
-              <li key={item.path} className="border-b border-line-soft last:border-b-0">
-                <div className="flex items-center gap-3 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <b className="block truncate text-body font-semibold text-ink">{item.name}</b>
-                    {item.description ? (
-                      <span className="block truncate text-tiny text-ink-3">{item.description}</span>
-                    ) : null}
-                  </span>
-                  <Switch
-                    checked={!isDisabled(item)}
-                    aria-label={item.name}
-                    onCheckedChange={(next) => setItemEnabled(item, Boolean(next))}
-                    disabled={readOnly}
-                  />
-                </div>
-              </li>
-            ))}
+            {groups.map((group) => {
+              const enabled = group.items.filter((item) => !isDisabled(item)).length;
+              return (
+                <Fragment key={group.key || "ungrouped"}>
+                  {group.key ? (
+                    <SkillGroupHeader
+                      name={group.key}
+                      enabled={enabled}
+                      total={group.items.length}
+                      disabled={readOnly}
+                      onToggle={() => setItemsEnabled(group.items, enabled !== group.items.length)}
+                    />
+                  ) : null}
+                  {group.items.map((item) => (
+                    <li key={item.path} className="border-b border-line-soft last:border-b-0">
+                      <div className="flex items-center gap-3 px-4 py-3">
+                        <span className="min-w-0 flex-1">
+                          <b className="block truncate text-body font-semibold text-ink">{item.name}</b>
+                          {item.description ? (
+                            <span className="block truncate text-tiny text-ink-3">{item.description}</span>
+                          ) : null}
+                        </span>
+                        <Switch
+                          checked={!isDisabled(item)}
+                          aria-label={item.name}
+                          onCheckedChange={(next) => setItemEnabled(item, Boolean(next))}
+                          disabled={readOnly}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </Fragment>
+              );
+            })}
           </ul>
         )}
       </CardContent>
