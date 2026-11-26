@@ -42,7 +42,7 @@ const (
 	// rbacManifestVersion identifies the version of the control plane identity manifest.
 	// Re-applying via apply_control_plane_rbac reports it so audit records show which
 	// permission set was written.
-	rbacManifestVersion = "2026-11-17.1"
+	rbacManifestVersion = "2026-11-27.1"
 )
 
 // k3sLeftovers are directories the official uninstall script leaves behind that would
@@ -70,10 +70,13 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "list", "create"]
+    verbs: ["get", "list", "create", "delete"]
   - apiGroups: [""]
-    resources: ["services", "endpoints", "secrets", "pods"]
+    resources: ["services", "endpoints", "secrets", "pods", "configmaps", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/eviction"]
     verbs: ["create"]
@@ -88,17 +91,26 @@ rules:
     resources: ["nodes"]
     verbs: ["get", "list", "patch", "delete"]
   - apiGroups: ["metrics.k8s.io"]
-    resources: ["pods"]
+    resources: ["pods", "nodes"]
     verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["services", "secrets"]
     verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["pods", "configmaps", "persistentvolumeclaims"]
+    verbs: ["delete"]
   - apiGroups: ["apps"]
-    resources: ["deployments", "statefulsets", "replicasets"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["delete"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets", "daemonsets"]
+    verbs: ["delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

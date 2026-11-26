@@ -1,7 +1,9 @@
 package infra
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -50,6 +52,59 @@ func (c *ClusterClient) Do(ctx context.Context, method, path string, body, out a
 		return 0, errUnavailable("cluster_client_missing")
 	}
 	return c.endpoint.do(ctx, method, path, body, out)
+}
+
+// DoRaw performs a cluster API call with an explicit content type and response size cap, returning
+// the raw response body even on non-2xx responses so callers can surface Kubernetes Status messages.
+func (c *ClusterClient) DoRaw(ctx context.Context, method, path string, body []byte, contentType string, maxBytes int64) (int, []byte, error) {
+	if c == nil {
+		return 0, nil, errUnavailable("cluster_client_missing")
+	}
+	if maxBytes <= 0 {
+		maxBytes = 16 << 20
+	}
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, c.endpoint.base+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	} else if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if token := strings.TrimSpace(c.endpoint.token); token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := c.endpoint.client.Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	payload, readErr := io.ReadAll(io.LimitReader(response.Body, maxBytes))
+	if readErr != nil {
+		return response.StatusCode, nil, readErr
+	}
+	return response.StatusCode, payload, nil
+}
+
+// kubeStatusMessage extracts the Kubernetes Status message field from a JSON error response.
+func kubeStatusMessage(payload []byte) string {
+	var status struct {
+		Message string `json:"message"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.Unmarshal(payload, &status); err != nil {
+		return ""
+	}
+	if msg := strings.TrimSpace(status.Message); msg != "" {
+		return msg
+	}
+	return strings.TrimSpace(status.Reason)
 }
 
 // logAccept is the Accept header sent when reading pod logs.
