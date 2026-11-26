@@ -1,33 +1,29 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowRight, CircleCheck, MessagesSquare, Plug, Rocket } from "lucide-react";
+import { ArrowRight, Plug } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { InlineState } from "@/components/ui/state-panel";
-import { LogoMark } from "@/components/brand/Logo";
-import { AgentAvatar } from "@/components/gent/AgentPresence";
-import { Gent } from "@/components/gent/Gent";
-import { GentFigure } from "@/components/gent/GentFigure";
+import { AuthCardHeader, AuthSplitShell, PasswordInput, asAuthFailure } from "@/components/auth/AuthShell";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
-import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
+import { ForgotPasswordDialog } from "@/components/settings/ForgotPasswordDialog";
 import { Button } from "@/components/ui/button";
+import { FieldGroup } from "@/components/ui/field";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
-import { ForgotPasswordDialog } from "@/components/settings/ForgotPasswordDialog";
+import { InlineState } from "@/components/ui/state-panel";
 import type { Plane } from "@/hooks/useControlPlane";
+import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { listLoginProviders, randomState, requestEmailCode } from "@/lib/api";
 import { saveCliPairingIntent, type CliPairingIntent } from "@/lib/cliPairing";
+import { cn } from "@/lib/cn";
 import { desktopBridge } from "@/lib/desktop";
 import { ApiFailure } from "@/lib/errors";
-import { useLocalePreference } from "@/hooks/useProfilePreference";
-import { detectTimeZone } from "@/providers/preferences";
-import { LOCALE_LABEL } from "@/lib/messages";
-import { navigate } from "@/lib/router";
-import { readPendingInvitation } from "@/lib/pendingInvitation";
 import { useI18n } from "@/lib/i18n";
-import { useSession } from "@/lib/session";
-import { cn } from "@/lib/cn";
 import type { LoginProvider, LoginProviders, OAuthProviderInfo } from "@/lib/identity";
+import { readPendingInvitation } from "@/lib/pendingInvitation";
+import { navigate } from "@/lib/router";
+import { useSession } from "@/lib/session";
+import { detectTimeZone } from "@/providers/preferences";
 
 const OAUTH_STATE_KEY = "podgents.oauthState";
 
@@ -50,8 +46,7 @@ export function LoginPage({
   /** Carried in from `#/cli-login` so an OAuth return lands back on the pairing page. */
   cliPairing?: CliPairingIntent;
 }) {
-  const { t } = useI18n();
-  const { locale, available, setLocale } = useLocalePreference();
+  const { t, locale } = useI18n();
   const session = useSession();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -112,7 +107,6 @@ export function LoginPage({
     const timer = window.setTimeout(() => setResendLeft((seconds) => Math.max(0, seconds - 1)), 1000);
     return () => window.clearTimeout(timer);
   }, [resendLeft]);
-  const family = ["atlas", "pixel", "forge", "beacon", "quill"] as const;
 
   function finish() {
     const pending = readPendingInvitation();
@@ -140,7 +134,7 @@ export function LoginPage({
         });
         finish();
       } catch (error) {
-        setFailure(asFailure(error));
+        setFailure(asAuthFailure(error));
       } finally {
         setSubmitting(false);
       }
@@ -158,7 +152,7 @@ export function LoginPage({
       await session.login("password", { email: email.trim(), password });
       finish();
     } catch (error) {
-      setFailure(asFailure(error));
+      setFailure(asAuthFailure(error));
     } finally {
       setSubmitting(false);
     }
@@ -179,7 +173,7 @@ export function LoginPage({
       setCodeSent(true);
       setResendLeft(result.resend_after_seconds ?? 60);
     } catch (error) {
-      setFailure(asFailure(error));
+      setFailure(asAuthFailure(error));
     } finally {
       setSendingCode(false);
     }
@@ -197,13 +191,15 @@ export function LoginPage({
     try {
       window.sessionStorage.setItem(OAUTH_STATE_KEY, JSON.stringify({ provider: info.provider, state }));
     } catch {
-      setFailure(new ApiFailure({
-        code: "unsupported",
-        message_key: "error.unsupported",
-        retryable: false,
-        schema_version: "v1",
-        details: { operation_id: "browser_oauth_state", reason: "storage_unavailable" },
-      }));
+      setFailure(
+        new ApiFailure({
+          code: "unsupported",
+          message_key: "error.unsupported",
+          retryable: false,
+          schema_version: "v1",
+          details: { operation_id: "browser_oauth_state", reason: "storage_unavailable" },
+        }),
+      );
       return;
     }
     const redirectUri = `${window.location.origin}${info.redirect_path}`;
@@ -217,297 +213,224 @@ export function LoginPage({
   }
 
   const passwordEnabledOrUnknown = providers === null ? true : passwordEnabled;
+  const hostText = baseUrl
+    ? t("login.connectedTo", { host: new URL(baseUrl, window.location.origin).host })
+    : window.location.host;
+
+  const hostFooter = (
+    <div className="flex flex-wrap items-center justify-center gap-2 rounded-pill border border-line/70 bg-surface/75 px-3.5 py-1.5 text-tiny text-ink-3 backdrop-blur-sm">
+      <Plug className="ic size-3.5 text-brand-500" aria-hidden="true" />
+      <span className="max-w-[200px] truncate" title={baseUrl || t("login.connectedTo", { host: window.location.host })}>
+        {hostText}
+      </span>
+      {desktop ? (
+        <>
+          <span aria-hidden="true" className="text-ink-4">
+            ·
+          </span>
+          <span className="whitespace-nowrap">{t("desktop.version", { version: desktop.version })}</span>
+        </>
+      ) : downloadUrl ? (
+        <>
+          <span aria-hidden="true" className="text-ink-4">
+            ·
+          </span>
+          <a href={downloadUrl} target="_blank" rel="noreferrer" className="whitespace-nowrap font-medium text-brand-500 hover:underline">
+            {t("desktop.download")}
+          </a>
+        </>
+      ) : null}
+    </div>
+  );
 
   return (
-    <div className="grid min-h-screen bg-surface desk:h-screen desk:grid-cols-[1.1fr_1fr] desk:overflow-hidden">
-      <section className="relative hidden flex-col overflow-hidden border-r border-line bg-surface-2 px-[52px] pb-10 pt-10 desk:flex">
-        {desktop ? (
-          <div className="flex items-center gap-2.5 text-[17px] font-bold text-ink">
-            <LogoMark className="h-7 w-7" />
-            <span>{t("app.name")}</span>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between gap-4">
-            <button
-              type="button"
-              onClick={() => navigate("")}
-              className="flex items-center gap-2.5 text-[17px] font-bold text-ink transition-opacity hover:opacity-80"
-            >
-              <LogoMark className="h-7 w-7" />
-              <span>{t("app.name")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("docs")}
-              className="text-small font-medium text-ink-3 transition-colors hover:text-ink"
-            >
-              {locale === "zh-CN" ? "产品文档" : "Docs"}
-            </button>
-          </div>
-        )}
-
-        <div className="flex flex-1 flex-col items-center justify-center gap-5.5">
-          <GentFigure expression="happy" pose="wave" width={230} />
-          <div className="flex gap-2.5">
-            {family.map((who) => (
-              <AgentAvatar key={who} who={who} size={38} still />
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <h1 className="mb-2.5 text-[32px] leading-[1.3] tracking-[-0.01em] text-ink">
-            {t("login.headlineLead")}
-            <em className="not-italic text-terra">{t("login.headlineAccent")}</em>
-          </h1>
-          <p className="m-0 max-w-[460px] text-base-lg leading-[1.75] text-ink-3">{t("login.heroBody")}</p>
-          <div className="mt-5.5 flex gap-5.5 text-body text-ink-2">
-            <span className="flex items-center gap-2">
-              <MessagesSquare className="ic text-terra" aria-hidden="true" />
-              {t("login.featureTopics")}
-            </span>
-            <span className="flex items-center gap-2">
-              <Rocket className="ic text-terra" aria-hidden="true" />
-              {t("login.featureDelivery")}
-            </span>
-            <span className="flex items-center gap-2">
-              <CircleCheck className="ic text-terra" aria-hidden="true" />
-              {t("login.featureTrace")}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      <section className="relative flex flex-col justify-center gap-4 px-6 py-10 desk:px-[max(60px,calc((100%-400px)/2))] desk:py-0">
-        <div className="absolute right-6 top-6 flex items-center gap-2">
-          <Segmented
-            size="sm"
-            value={locale}
-            options={available.map((value) => ({ value, label: LOCALE_LABEL[value] }))}
-            onValueChange={(value) => void setLocale(value)}
-            label={t("settings.language.title")}
+    <>
+      <AuthSplitShell mode="login" footer={hostFooter}>
+        <div className="flex flex-col gap-5">
+          <AuthCardHeader
+            as="h2"
+            title={t("login.title")}
+            expression={submittingVisible ? "thinking" : failure || notice ? "worried" : "wink"}
           />
-        </div>
 
-        <div className="flex items-center justify-between gap-2.5 desk:hidden">
-          {desktop ? (
-            <div className="flex items-center gap-2.5">
-              <LogoMark className="h-7 w-7" />
-              <span className="text-title-lg font-bold text-ink">{t("app.name")}</span>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => navigate("")}
-              className="flex items-center gap-2.5 text-title-lg font-bold text-ink"
-            >
-              <LogoMark className="h-7 w-7" />
-              <span>{t("app.name")}</span>
-            </button>
-          )}
-        </div>
-
-        <div className="w-14">
-          <Gent expression="wink" />
-        </div>
-        <div>
-          <h2 className="m-0 text-display font-bold text-ink">{t("login.title")}</h2>
-          <p className="m-0 mt-1.5 text-mini text-ink-3">{t("login.subtitle")}</p>
-        </div>
-
-        {meta === null ? (
-          <InlineState kind="offline" title={t("login.instanceUnavailable")} body={t("error.unavailable")} />
-        ) : null}
-
-        {oauthProviders.length > 0 ? (
-          <div className={cn("grid gap-2.5", oauthProviders.length >= 3 ? "grid-cols-3" : oauthProviders.length === 2 ? "grid-cols-2" : "grid-cols-1")}>
-            {oauthProviders.map((provider) => (
-              <OAuthButton
-                key={provider}
-                provider={provider}
-                info={oauth.find((item) => item.provider === provider)}
-                onStart={startOAuth}
-                onMissing={() => setNotice(t("login.oauthUnavailable", { provider: t(`login.provider.${provider}`) }))}
-              />
-            ))}
-          </div>
-        ) : null}
-
-        {oauthProviders.length > 0 && (passwordEnabledOrUnknown || emailCodeEnabled) ? (
-          <div className="flex items-center gap-3 text-small text-ink-4">
-            <span className="h-px flex-1 bg-line" />
-            {t("login.or")}
-            <span className="h-px flex-1 bg-line" />
-          </div>
-        ) : null}
-
-        <form className="flex flex-col gap-4" onSubmit={onPasswordSubmit} noValidate>
-          {emailCodeEnabled && passwordEnabledOrUnknown ? (
-            <Segmented
-              size="sm"
-              value={method}
-              options={[
-                { value: "password", label: t("login.method.password") },
-                { value: "code", label: t("login.method.code") },
-              ]}
-              onValueChange={(value) => {
-                setMethod(value);
-                setNotice(null);
-                setFailure(null);
-              }}
-              label={t("login.method")}
-            />
+          {meta === null ? (
+            <InlineState kind="offline" title={t("login.instanceUnavailable")} body={t("error.unavailable")} />
           ) : null}
 
-          {passwordEnabledOrUnknown || emailCodeEnabled ? (
-            <>
-              <FormField label={t("login.email")} htmlFor="login-email">
-                <Input
-                  id="login-email"
-                  type="email"
-                  autoComplete="username"
-                  inputMode="email"
-                  className="h-[42px]"
-                  placeholder={t("login.emailPlaceholder")}
-                  value={email}
-                  onChange={(event) => {
-                    setEmail(event.target.value);
-                    if (codeSent) {
-                      setCodeSent(false);
-                      setCode("");
-                    }
-                  }}
-                  aria-invalid={Boolean(failure)}
+          {oauthProviders.length > 0 ? (
+            <div
+              className={cn(
+                "grid gap-2.5",
+                oauthProviders.length >= 3 ? "grid-cols-3" : oauthProviders.length === 2 ? "grid-cols-2" : "grid-cols-1",
+              )}
+            >
+              {oauthProviders.map((provider) => (
+                <OAuthButton
+                  key={provider}
+                  provider={provider}
+                  info={oauth.find((item) => item.provider === provider)}
+                  onStart={startOAuth}
+                  onMissing={() => setNotice(t("login.oauthUnavailable", { provider: t(`login.provider.${provider}`) }))}
                 />
-              </FormField>
-              {method === "code" ? (
-                <FormField
-                  label={t("login.code")}
-                  htmlFor="login-code"
-                  aside={
-                    <button
-                      type="button"
-                      onClick={() => void sendCode()}
-                      disabled={sendingCode || resendLeft > 0}
-                      className="text-small font-normal text-brand-500 hover:underline disabled:text-ink-4 disabled:no-underline"
-                    >
-                      {sendingVisible
-                        ? t("login.sendingCode")
-                        : resendLeft > 0
-                          ? t("login.resendIn", { seconds: resendLeft })
-                          : codeSent
-                            ? t("login.resendCode")
-                            : t("login.sendCode")}
-                    </button>
-                  }
-                >
+              ))}
+            </div>
+          ) : null}
+
+          {oauthProviders.length > 0 && (passwordEnabledOrUnknown || emailCodeEnabled) ? (
+            <div className="flex items-center gap-3 text-small text-ink-4">
+              <span className="h-px flex-1 bg-line" />
+              <span>{t("login.or")}</span>
+              <span className="h-px flex-1 bg-line" />
+            </div>
+          ) : null}
+
+          <form className="flex flex-col gap-4" onSubmit={onPasswordSubmit} noValidate>
+            {emailCodeEnabled && passwordEnabledOrUnknown ? (
+              <Segmented
+                size="sm"
+                className="grid w-full grid-cols-2"
+                value={method}
+                options={[
+                  { value: "password", label: t("login.method.password") },
+                  { value: "code", label: t("login.method.code") },
+                ]}
+                onValueChange={(value) => {
+                  setMethod(value);
+                  setNotice(null);
+                  setFailure(null);
+                }}
+                label={t("login.method")}
+              />
+            ) : null}
+
+            {passwordEnabledOrUnknown || emailCodeEnabled ? (
+              <FieldGroup className="gap-3.5">
+                <FormField label={t("login.email")} htmlFor="login-email">
                   <Input
-                    id="login-code"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    className="h-[42px] tracking-[0.3em]"
-                    placeholder={t("login.codePlaceholder")}
-                    value={code}
-                    onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+                    id="login-email"
+                    type="email"
+                    autoComplete="username"
+                    inputMode="email"
+                    className="h-11"
+                    placeholder={t("login.emailPlaceholder")}
+                    value={email}
+                    onChange={(event) => {
+                      setEmail(event.target.value);
+                      if (codeSent) {
+                        setCodeSent(false);
+                        setCode("");
+                      }
+                    }}
                     aria-invalid={Boolean(failure)}
                   />
                 </FormField>
-              ) : (
-                <FormField
-                  label={t("login.password")}
-                  htmlFor="login-password"
-                  aside={
-                    providers?.forgot_password ? (
+                {method === "code" ? (
+                  <FormField
+                    label={t("login.code")}
+                    htmlFor="login-code"
+                    aside={
                       <button
                         type="button"
-                        onClick={() => setForgotOpen(true)}
-                        className="text-small font-normal text-brand-500 hover:underline"
+                        onClick={() => void sendCode()}
+                        disabled={sendingCode || resendLeft > 0}
+                        className="text-small font-medium text-brand-500 hover:underline disabled:text-ink-4 disabled:no-underline"
                       >
-                        {t("login.forgot")}
+                        {sendingVisible
+                          ? t("login.sendingCode")
+                          : resendLeft > 0
+                            ? t("login.resendIn", { seconds: resendLeft })
+                            : codeSent
+                              ? t("login.resendCode")
+                              : t("login.sendCode")}
                       </button>
-                    ) : null
-                  }
-                >
-                  <Input
-                    id="login-password"
-                    type="password"
-                    autoComplete="current-password"
-                    className="h-[42px]"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    aria-invalid={Boolean(failure)}
-                  />
-                </FormField>
-              )}
-            </>
-          ) : oauthProviders.length > 0 ? null : (
-            <p className="m-0 text-body text-ink-3">{t("login.noProviders")}</p>
-          )}
+                    }
+                  >
+                    <Input
+                      id="login-code"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      className="h-11 font-mono tracking-[0.3em]"
+                      placeholder={t("login.codePlaceholder")}
+                      value={code}
+                      onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+                      aria-invalid={Boolean(failure)}
+                    />
+                  </FormField>
+                ) : (
+                  <FormField
+                    label={t("login.password")}
+                    htmlFor="login-password"
+                    aside={
+                      providers?.forgot_password ? (
+                        <button
+                          type="button"
+                          onClick={() => setForgotOpen(true)}
+                          className="text-small font-medium text-brand-500 hover:underline"
+                        >
+                          {t("login.forgot")}
+                        </button>
+                      ) : null
+                    }
+                  >
+                    <PasswordInput
+                      id="login-password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={setPassword}
+                      invalid={Boolean(failure)}
+                    />
+                  </FormField>
+                )}
+              </FieldGroup>
+            ) : oauthProviders.length > 0 ? null : (
+              <p className="m-0 text-body text-ink-3">{t("login.noProviders")}</p>
+            )}
 
-          {codeSent && method === "code" ? (
-            <p className="m-0 text-small text-ink-3">{t("login.codeSent", { minutes: 10 })}</p>
-          ) : null}
-          {notice ? <InlineState kind="offline" title={notice} /> : null}
-          {failure ? <ErrorNotice failure={failure} onRetry={() => void submit()} /> : null}
+            {codeSent && method === "code" ? (
+              <p className="m-0 rounded-lg bg-ok-bg px-3 py-2 text-small text-ok">{t("login.codeSent", { minutes: 10 })}</p>
+            ) : null}
+            {notice ? <InlineState kind="offline" title={notice} /> : null}
+            {failure ? <ErrorNotice failure={failure} onRetry={() => void submit()} /> : null}
 
-          {(method === "code" ? emailCodeEnabled : passwordEnabledOrUnknown) ? (
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              className="w-full"
-              disabled={submittingVisible || (method === "code" && code.trim().length !== 6)}
-            >
-              {submittingVisible ? <MosaicSpinner size={14} label={t("login.submitting")} /> : null}
-              {submittingVisible
-                ? t("login.submitting")
-                : method === "code" && providers?.registration
-                  ? t("login.codeSubmit")
-                  : t("login.submit")}
-            </Button>
-          ) : null}
-        </form>
+            {(method === "code" ? emailCodeEnabled : passwordEnabledOrUnknown) ? (
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                className="h-11 w-full rounded-[10px] transition-transform duration-150 active:scale-[0.99]"
+                disabled={submittingVisible || (method === "code" && code.trim().length !== 6)}
+              >
+                {submittingVisible ? <MosaicSpinner size={14} label={t("login.submitting")} /> : null}
+                {submittingVisible
+                  ? t("login.submitting")
+                  : method === "code" && providers?.registration
+                    ? t("login.codeSubmit")
+                    : t("login.submit")}
+              </Button>
+            ) : null}
+          </form>
 
-        <div className="flex flex-wrap items-center justify-center gap-1.5 text-small text-ink-3">
-          <span>{t("login.noAccount")}</span>
-          {providers?.registration ? (
-            <button
-              type="button"
-              onClick={() => navigate("register")}
-              className="inline-flex items-center gap-1 font-semibold text-terra-600 hover:underline"
-            >
-              {t("login.registerSubmit")}
-              <ArrowRight className="ic h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          ) : (
-            <span className="text-ink-4">{t("login.registrationClosed")}</span>
-          )}
+          <div className="flex flex-wrap items-center justify-center gap-1.5 border-t border-line-soft pt-4 text-small text-ink-3">
+            <span>{t("login.noAccount")}</span>
+            {providers?.registration ? (
+              <button
+                type="button"
+                onClick={() => navigate("register")}
+                className="inline-flex items-center gap-1 font-semibold text-terra-600 transition-colors hover:text-terra hover:underline"
+              >
+                {t("login.registerSubmit")}
+                <ArrowRight className="ic h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="text-ink-4">{t("login.registrationClosed")}</span>
+            )}
+          </div>
         </div>
-
-        <div className="flex items-center justify-center gap-1.5 text-tiny text-ink-4">
-          <Plug className="ic h-3.5 w-3.5" aria-hidden="true" />
-          <span className="truncate" title={baseUrl || t("login.connectedTo", { host: window.location.host })}>
-            {baseUrl ? t("login.connectedTo", { host: new URL(baseUrl, window.location.origin).host }) : window.location.host}
-          </span>
-          {desktop ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="whitespace-nowrap">{t("desktop.version", { version: desktop.version })}</span>
-            </>
-          ) : downloadUrl ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <a href={downloadUrl} target="_blank" rel="noreferrer" className="whitespace-nowrap font-medium text-brand-500 hover:underline">
-                {t("desktop.download")}
-              </a>
-            </>
-          ) : null}
-        </div>
-      </section>
+      </AuthSplitShell>
 
       <ForgotPasswordDialog open={forgotOpen} onClose={() => setForgotOpen(false)} baseUrl={baseUrl} />
-    </div>
+    </>
   );
 }
 
@@ -526,26 +449,15 @@ function OAuthButton({
   return (
     <Button
       size="lg"
+      className="h-10 min-w-0 rounded-[10px] px-2.5 transition-transform duration-150 hover:-translate-y-0.5 sm:px-3.5"
       onClick={() => (info ? onStart(info) : onMissing())}
       aria-disabled={!info}
       title={info ? undefined : t("login.oauthUnavailable", { provider: t(`login.provider.${provider}`) })}
     >
       {provider === "github" ? <GitHubMark /> : provider === "gitlab" ? <GitLabMark /> : <GoogleMark />}
-      {t(`login.provider.${provider}`)}
+      <span className="truncate">{t(`login.provider.${provider}`)}</span>
     </Button>
   );
-}
-
-function asFailure(error: unknown): ApiFailure {
-  return error instanceof ApiFailure
-    ? error
-    : new ApiFailure({
-        code: "internal_error",
-        message_key: "error.internal_error",
-        retryable: true,
-        schema_version: "v1",
-        details: {},
-      });
 }
 
 function GoogleMark() {

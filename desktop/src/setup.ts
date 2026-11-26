@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, nativeTheme } from "electron";
 import path from "node:path";
 
 import { probeInstance, type ProbeResult } from "./instance";
@@ -71,7 +71,7 @@ export function openSetupWindow(options: {
     maximizable: false,
     fullscreenable: false,
     title: "PodGents",
-    backgroundColor: "#f6f8f5",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0c1714" : "#f6f8f5",
     ...(process.platform === "darwin"
       ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 10 } }
       : {}),
