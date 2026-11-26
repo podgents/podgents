@@ -62,7 +62,7 @@ describe("Official website HomePage", () => {
     expect(screen.getAllByText("payment-api · v16").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("supports real App Delivery workbench, Auto-Ops drill, ElevationCard approval, and GroupFlow", () => {
+  it("supports real App Delivery workbench, Auto-Ops drill, Agent Capability Matrix, and GroupFlow", () => {
     renderHome();
 
     fireEvent.click(screen.getByRole("button", { name: /回滚 v15/ }));
@@ -71,8 +71,8 @@ describe("Official website HomePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "加密配置快照" }));
     expect(screen.getByText("DATABASE_URL")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /同意本次/ }));
-    expect(screen.getByText(/snapshot v16 rolled out/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /基础设施/ }));
+    expect(screen.getByText("创建集群")).toBeTruthy();
 
     expect(screen.getAllByText("mac-studio-m4").length).toBeGreaterThanOrEqual(2);
   });

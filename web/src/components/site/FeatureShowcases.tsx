@@ -1,39 +1,44 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  Check,
   CheckCircle2,
   GitBranch,
   Layers,
   Lock,
+  MessageSquare,
   Rocket,
   RotateCcw,
   ScrollText,
   Server,
+  Shield,
   ShieldAlert,
   SlidersHorizontal,
-  Terminal,
 } from "lucide-react";
 
-import { Tool, ToolBlock, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { AppMark } from "@/components/apps/shared";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { GroupFlow } from "@/components/groups/GroupFlow";
 import { MetricChart } from "@/components/monitoring/MetricChart";
 import { QuotaCompactStrip } from "@/components/quota/QuotaSummary";
-import { ElevationCard } from "@/components/topics/ElevationCard";
 import { Button } from "@/components/ui/button";
 import { Pill, StatusDot } from "@/components/ui/pill";
 import { useReveal } from "@/hooks/useReveal";
 import type { AgentTool, ToolQuota, WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import type { Operation, OperationState } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import type { QuerySeries } from "@/lib/monitoring";
+import {
+  PERMISSION_TOTAL,
+  permissionsByCategory,
+  type PermissionCategoryKey,
+} from "@/lib/permissions";
 import { useReducedMotion } from "@/providers/preferences";
 
 type ReleaseVersion = "v15" | "v16";
 type AppWorkbenchTab = "deploy" | "config" | "logs";
+type CapabilityGroupId = "infra" | "apps" | "collab" | "workspace";
 
 interface PoolSlotItem {
   id: string;
@@ -78,15 +83,15 @@ function makeLatencySeries(spiking: boolean, zh: boolean): QuerySeries[] {
 
 /**
  * Live product showcases built directly from real PodGents interface primitives:
- * App Delivery Workbench, Auto-Ops Workbench, Tool + ElevationCard governance,
- * and full-width GroupFlow + Quota-Aware Runtime Pool.
+ * App Delivery Workbench, Auto-Ops Workbench, live Agent Capability Matrix
+ * sourced from the platform permission catalog, and full-width GroupFlow + Quota Pool.
  */
 export function FeatureShowcases({
   onCelebrate,
 }: {
   onCelebrate?: (x?: number, y?: number) => void;
 }) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const reduced = useReducedMotion();
   const zh = locale === "zh-CN";
   const reveal = useReveal();
@@ -99,13 +104,14 @@ export function FeatureShowcases({
   // Stage 2: Real Auto-Ops Workbench state (0=healthy, 1=alert fired, 2=investigating, 3=healed)
   const [opsPhase, setOpsPhase] = useState<0 | 1 | 2 | 3>(0);
 
-  // Stage 3: Real ElevationCard interactive state
-  const [elevState, setElevState] = useState<OperationState>("requested");
+  // Stage 3: Live Agent Capability Matrix domain group selection
+  const [capGroup, setCapGroup] = useState<CapabilityGroupId>("infra");
+  const [capPaused, setCapPaused] = useState(false);
 
   // Stage 4: Quota-Aware Runtime Pool live failover state
   const [poolPhase, setPoolPhase] = useState<0 | 1 | 2>(0);
 
-  // Autonomous subtle failover & Auto-Ops patrol preview without shifting layout
+  // Autonomous cycling for Runtime Pool failover and Capability Matrix domains
   useEffect(() => {
     if (reduced) return;
     const poolTimer = window.setInterval(() => {
@@ -113,6 +119,18 @@ export function FeatureShowcases({
     }, 3400);
     return () => window.clearInterval(poolTimer);
   }, [reduced]);
+
+  useEffect(() => {
+    if (reduced || capPaused) return;
+    const keys: CapabilityGroupId[] = ["infra", "apps", "collab", "workspace"];
+    const timer = window.setInterval(() => {
+      setCapGroup((prev) => {
+        const idx = keys.indexOf(prev);
+        return keys[(idx + 1) % keys.length] ?? "infra";
+      });
+    }, 3600);
+    return () => window.clearInterval(timer);
+  }, [capPaused, reduced]);
 
   // Pod-by-pod rolling animation when user triggers Deploy / Rollback
   useEffect(() => {
@@ -150,27 +168,27 @@ export function FeatureShowcases({
     [opsPhase, zh],
   );
 
-  const demoOperation = useMemo<Operation>(() => {
-    const now = new Date();
-    const expires = new Date(now.getTime() + 15 * 60_000).toISOString();
-    return {
-      id: "op-prod-release-v16",
-      topic_id: "topic-1",
-      run_id: "run-1",
-      agent_id: "beacon",
-      permission_point: "app.release.deploy",
-      target_resource: "payment-api · prod",
-      app_id: "cn-hangzhou, sg-prod",
-      params_digest: "9c4e7f2b81d04a6e3f12b7c9d4e5a6f8",
-      summary_key: "",
-      state: elevState,
-      created_at: now.toISOString(),
-      expires_at: expires,
-      decided_by: elevState === "approved" || elevState === "rejected" ? "chenpeman" : undefined,
-      decided_at: elevState === "approved" || elevState === "rejected" ? now.toISOString() : undefined,
-      can_decide: true,
-    };
-  }, [elevState]);
+  const capabilityGroups = useMemo<
+    {
+      id: CapabilityGroupId;
+      label: string;
+      icon: React.ReactNode;
+      categories: PermissionCategoryKey[];
+    }[]
+  >(
+    () => [
+      { id: "infra", label: zh ? "基础设施" : "Infra", icon: <Server className="size-3.5 shrink-0" />, categories: ["infrastructure"] },
+      { id: "apps", label: zh ? "应用运维" : "Apps & Ops", icon: <Rocket className="size-3.5 shrink-0" />, categories: ["app_delivery", "app_ops"] },
+      { id: "collab", label: zh ? "协作编排" : "Collab", icon: <MessageSquare className="size-3.5 shrink-0" />, categories: ["collab"] },
+      { id: "workspace", label: zh ? "空间治理" : "Workspace", icon: <Shield className="size-3.5 shrink-0" />, categories: ["workspace_admin"] },
+    ],
+    [zh],
+  );
+
+  const activeCapItems = useMemo(() => {
+    const group = capabilityGroups.find((g) => g.id === capGroup) ?? capabilityGroups[0]!;
+    return group.categories.flatMap((cat) => permissionsByCategory(cat));
+  }, [capabilityGroups, capGroup]);
 
   const demoGroup = useMemo<WorkGroup>(
     () => ({
@@ -377,7 +395,7 @@ export function FeatureShowcases({
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-small font-medium transition-colors",
                     appTab === tab.id
-                      ? "bg-surface text-ink shadow-xs border border-line"
+                      ? "border border-line bg-surface text-ink shadow-xs"
                       : "border border-transparent text-ink-3 hover:text-ink",
                   )}
                 >
@@ -490,7 +508,7 @@ export function FeatureShowcases({
           </div>
         </div>
 
-        {/* STAGE 2 & 3: Real Auto-Ops Workbench (6 cols) + Real Tool & ElevationCard Governance (6 cols) */}
+        {/* STAGE 2 & 3: Real Auto-Ops Workbench (6 cols) + Real Agent Capability Matrix (6 cols) */}
         <div className="grid gap-6 desk:grid-cols-12">
           {/* Real AutoOpsView Workbench */}
           <div className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-6">
@@ -579,61 +597,74 @@ export function FeatureShowcases({
             />
           </div>
 
-          {/* Real Agent Control & Live Interactive ElevationCard */}
-          <div className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-6">
+          {/* Real Agent Capability Matrix — directly sourced from the platform permission catalog */}
+          <div
+            className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-6"
+            onMouseEnter={() => setCapPaused(true)}
+            onMouseLeave={() => setCapPaused(false)}
+          >
             <div className="flex items-center justify-between gap-3">
               <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[24px]">
-                {zh ? "Agent 操控一切，敏感操作一键提权" : "Agents operate everything with live elevation."}
+                {zh ? "Agent 操控一切：全栈平台能力" : "Agents operate everything across the platform."}
               </h2>
-              {elevState !== "requested" ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0 rounded-pill px-3"
-                  onClick={() => setElevState("requested")}
-                >
-                  <RotateCcw className="size-3" aria-hidden="true" />
-                  {zh ? "重置审批" : "Reset"}
-                </Button>
-              ) : null}
+              <span className="shrink-0 rounded-pill bg-sage-100 px-2.5 py-0.5 font-mono text-micro font-semibold text-brand-soft">
+                {PERMISSION_TOTAL} {zh ? "项能力" : "actions"}
+              </span>
             </div>
 
-            {/* Real Tool Call Primitive from Conversation */}
-            <div className="rounded-xl border border-line bg-surface p-3">
-              <Tool state="completed" defaultOpen>
-                <ToolHeader
-                  icon={<Terminal />}
-                  name="podgents"
-                  summary="app logs & release deploy payment-api --env prod"
-                  durationMs={1840}
-                />
-                <ToolContent>
-                  <ToolBlock
-                    label="Output"
-                    value={
-                      elevState === "approved"
-                        ? "✓ operation approved · snapshot v16 rolled out across 2 clusters (4/4 Ready)"
-                        : elevState === "rejected"
-                          ? "× operation denied by owner · production release halted safely"
-                          : "elevation_required: app.release.deploy (op-prod-release-v16)"
-                    }
-                  />
-                </ToolContent>
-              </Tool>
+            {/* 4 Balanced Single-Row Capability Domain Tabs */}
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={zh ? "智能体可操作域" : "Agent capability domains"}>
+              {capabilityGroups.map((group) => {
+                const count = group.categories.reduce((sum, cat) => sum + permissionsByCategory(cat).length, 0);
+                const active = capGroup === group.id;
+                return (
+                  <button
+                    key={group.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setCapGroup(group.id);
+                      setCapPaused(true);
+                    }}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-1.5 text-tiny font-medium transition-colors",
+                      active
+                        ? "border-brand-solid bg-brand-solid text-on-brand"
+                        : "border-line bg-surface text-ink-2 hover:border-brand-400 hover:text-ink",
+                    )}
+                  >
+                    {group.icon}
+                    <span>{group.label}</span>
+                    <span className={cn("font-mono text-[10px]", active ? "text-on-brand/80" : "text-ink-4")}>{count}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Real PodGents ElevationCard (.elev) — visitors can click Approve / Deny! */}
-            <ElevationCard
-              operation={demoOperation}
-              agentName="Beacon"
-              decidedByName="chenpeman"
-              onDecide={(decision) => {
-                setElevState(decision);
-                if (decision === "approved") {
-                  onCelebrate?.();
-                }
-              }}
-            />
+            {/* Fixed-height Live Capability Grid mirroring PermissionMatrix items */}
+            <div className="h-[268px] overflow-y-auto rounded-2xl border border-line bg-surface p-3.5">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {activeCapItems.map((item) => (
+                  <div
+                    key={item.point}
+                    className="flex items-center gap-2 rounded-xl border border-line-soft bg-surface-2/80 px-2.5 py-2 transition-colors hover:border-brand-400/60"
+                  >
+                    <span className="grid size-4 shrink-0 place-items-center rounded-[5px] bg-brand-solid text-on-brand">
+                      <Check className="size-2.5 stroke-[3]" aria-hidden="true" />
+                    </span>
+                    <span className="truncate text-small font-medium text-ink" title={t(item.labelKey)}>
+                      {t(item.labelKey)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Compact capability coverage footer */}
+            <div className="flex items-center justify-between text-micro text-ink-3">
+              <span>{zh ? "写代码、建应用、管集群、发版本、查监控、管成员全部原生打通" : "Code, apps, clusters, rollouts, monitoring, and workspace ops—all native."}</span>
+            </div>
           </div>
         </div>
 
