@@ -7,7 +7,7 @@ import { countChanges, draftFrom, toAgentWrite } from "@/components/agents/draft
 import { I18nProvider } from "@/lib/i18n";
 import { ToastProvider } from "@/components/ui/toast";
 import { PreferencesProvider } from "@/providers/preferences";
-import type { Agent, RuntimeSkill, RuntimeSkillToggle } from "@/lib/catalog";
+import type { Agent, RuntimeSkill, RuntimeSkillToggle, Skill } from "@/lib/catalog";
 
 /**
  * Runtime skill toggles and draft semantics.
@@ -48,7 +48,15 @@ const RUNTIME_SKILLS: RuntimeSkill[] = [
   { tool: "pi", name: "deploy", path: "/home/u/.pi/agent/skills/deploy", hash: "h2" },
 ];
 
-function Harness({ tool, initial = [] }: { tool: "pi" | "claude-code" | "codex"; initial?: RuntimeSkillToggle[] }) {
+function Harness({
+  tool,
+  initial = [],
+  skills = RUNTIME_SKILLS,
+}: {
+  tool: "pi" | "claude-code" | "codex";
+  initial?: RuntimeSkillToggle[];
+  skills?: RuntimeSkill[];
+}) {
   const [selected, setSelected] = useState<RuntimeSkillToggle[]>(initial);
   return (
     <SkillsPane
@@ -62,7 +70,7 @@ function Harness({ tool, initial = [] }: { tool: "pi" | "claude-code" | "codex";
       canManage
       boundRefs={[]}
       tool={tool}
-      runtimeSkills={RUNTIME_SKILLS.map((item) => ({ ...item, tool }))}
+      runtimeSkills={skills.map((item) => ({ ...item, tool }))}
       runtimeLoading={false}
       runtimeFailure={null}
       onRuntimeReload={() => {}}
@@ -71,6 +79,58 @@ function Harness({ tool, initial = [] }: { tool: "pi" | "claude-code" | "codex";
     />
   );
 }
+
+function CatalogHarness({ skills, initial = [] }: { skills: Skill[]; initial?: string[] }) {
+  const [selected, setSelected] = useState(initial);
+  return (
+    <SkillsPane
+      config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+      catalog={skills}
+      loading={false}
+      failure={null}
+      onReload={() => {}}
+      selected={selected}
+      onChange={setSelected}
+      canManage={false}
+      boundRefs={[]}
+      tool="pi"
+      runtimeSkills={[]}
+      runtimeLoading={false}
+      runtimeFailure={null}
+      onRuntimeReload={() => {}}
+      runtimeSelected={[]}
+      onRuntimeChange={() => {}}
+    />
+  );
+}
+
+const FEISHU_SKILLS: RuntimeSkill[] = [
+  { tool: "pi", name: "documents", path: "/home/u/.agents/skills/feishu-cli/documents", hash: "h1" },
+  { tool: "pi", name: "messages", path: "/home/u/.agents/skills/feishu-cli/messages", hash: "h2" },
+  { tool: "pi", name: "review", path: "/home/u/.pi/agent/skills/review", hash: "h3" },
+];
+
+const CATALOG: Skill[] = [
+  {
+    id: "s1",
+    name: "documents",
+    content: "",
+    version: 1,
+    source: "runtime",
+    auto_update: false,
+    origin: { path: "/home/u/.agents/skills/feishu-cli/documents" },
+  } as Skill,
+  {
+    id: "s2",
+    name: "messages",
+    content: "",
+    version: 1,
+    source: "runtime",
+    auto_update: false,
+    origin: { path: "/home/u/.agents/skills/feishu-cli/messages" },
+  } as Skill,
+  { id: "s3", name: "review", content: "", version: 1, source: "manual", auto_update: false } as Skill,
+];
 
 function wrap(node: React.ReactNode) {
   return (
@@ -133,6 +193,42 @@ describe("runtime skills", () => {
     const toggle = screen.getByRole("switch", { name: "review" });
     fireEvent.click(toggle);
     expect(toggle.getAttribute("data-state")).toBe("unchecked");
+  });
+
+  it("按技能包分组，整组和全部技能都能一次开关", () => {
+    render(wrap(<Harness tool="pi" skills={FEISHU_SKILLS} />));
+
+    expect(screen.getByText("feishu-cli")).toBeTruthy();
+    expect(screen.getByText("2/2")).toBeTruthy();
+
+    // The package toggle turns off every skill inside it, leaving other packages untouched.
+    fireEvent.click(screen.getByRole("checkbox", { name: "feishu-cli 组：批量开关" }));
+    expect(screen.getByRole("switch", { name: "documents" }).getAttribute("data-state")).toBe("unchecked");
+    expect(screen.getByRole("switch", { name: "messages" }).getAttribute("data-state")).toBe("unchecked");
+    expect(screen.getByRole("switch", { name: "review" }).getAttribute("data-state")).toBe("checked");
+    expect(screen.getByText("0/2")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "feishu-cli 组：批量开关" }));
+    expect(screen.getByRole("switch", { name: "documents" }).getAttribute("data-state")).toBe("checked");
+    expect(screen.getByRole("switch", { name: "messages" }).getAttribute("data-state")).toBe("checked");
+
+    // The card header toggles the whole runtime skill list.
+    fireEvent.click(screen.getByRole("checkbox", { name: "全部运行时技能：批量开关" }));
+    expect(screen.getByRole("switch", { name: "review" }).getAttribute("data-state")).toBe("unchecked");
+    expect(screen.getByRole("switch", { name: "documents" }).getAttribute("data-state")).toBe("unchecked");
+  });
+
+  it("用户配置的技能也按来源分组并支持整组和全部开关", () => {
+    render(wrap(<CatalogHarness skills={CATALOG} />));
+
+    expect(screen.getByText("feishu-cli")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "feishu-cli 组：批量开关" }));
+    expect((screen.getByRole("checkbox", { name: "documents" }) as HTMLElement).dataset.state).toBe("checked");
+    expect((screen.getByRole("checkbox", { name: "messages" }) as HTMLElement).dataset.state).toBe("checked");
+    expect((screen.getByRole("checkbox", { name: "review" }) as HTMLElement).dataset.state).toBe("unchecked");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "全部技能：批量开关" }));
+    expect((screen.getByRole("checkbox", { name: "review" }) as HTMLElement).dataset.state).toBe("checked");
   });
 
   it("Codex 的运行时技能按逐项开关呈现", () => {

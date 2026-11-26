@@ -714,7 +714,10 @@ export function AgentBasicFields({
               {machineField}
               {toolField}
             </div>
-            {modelField}
+            <div className="sheet-pair grid gap-4">
+              {modelField}
+              {thinkingField}
+            </div>
           </>
         )}
 
