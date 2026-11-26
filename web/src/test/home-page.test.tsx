@@ -93,5 +93,12 @@ describe("Official website HomePage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /发送合作意向/ }));
     expect(screen.getByRole("alert")).toHaveTextContent("请填写称呼、联系方式与合作需求说明");
+
+    const partnershipRadio = screen.getByRole("radio", { name: "生态与商务合作" });
+    const commercialRadio = screen.getByRole("radio", { name: "商业授权" });
+    fireEvent.click(partnershipRadio);
+    expect(partnershipRadio.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "申请商业授权" }));
+    expect(commercialRadio.getAttribute("aria-checked")).toBe("true");
   });
 });

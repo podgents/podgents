@@ -13,21 +13,26 @@ import { useI18n } from "@/lib/i18n";
 
 export type ContactTopic = "commercial" | "enterprise" | "partnership" | "feedback";
 
+export interface ContactTopicRequest {
+  topic: ContactTopic;
+  seq: number;
+}
+
 /**
  * Direct contact and cooperation inquiry form with email copy and mail-client launch.
  * Works reliably on both static Cloudflare hosting and air-gapped self-hosted instances.
  */
 export function ContactSection({
-  selectedTopic,
+  topicRequest,
 }: {
-  selectedTopic?: ContactTopic;
+  topicRequest?: ContactTopicRequest | null;
 }) {
   const { locale } = useI18n();
   const { toast } = useToast();
   const zh = locale === "zh-CN";
   const reveal = useReveal();
 
-  const [topic, setTopic] = useState<ContactTopic>(selectedTopic ?? "commercial");
+  const [topic, setTopic] = useState<ContactTopic>(topicRequest?.topic ?? "commercial");
   const [name, setName] = useState("");
   const [contact, setContact] = useState("");
   const [organization, setOrganization] = useState("");
@@ -37,11 +42,11 @@ export function ContactSection({
   const [copiedPayload, setCopiedPayload] = useState(false);
 
   useEffect(() => {
-    if (selectedTopic) {
-      setTopic(selectedTopic);
+    if (topicRequest) {
+      setTopic(topicRequest.topic);
       setSubmitted(false);
     }
-  }, [selectedTopic]);
+  }, [topicRequest]);
 
   const topics: { id: ContactTopic; label: string; subject: string }[] = [
     { id: "commercial", label: zh ? "商业授权" : "Commercial License", subject: "PodGents Commercial License" },
@@ -257,7 +262,7 @@ export function ContactSection({
             ) : null}
 
             {submitted ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ok-line bg-ok-bg/65 px-3.5 py-2.5 text-small text-ink">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ok-line bg-ok-bg px-3.5 py-2.5 text-small text-ink">
                 <span className="inline-flex items-center gap-2 font-medium text-ok">
                   <Check className="size-4 shrink-0" aria-hidden="true" />
                   {zh ? `已唤起邮件客户端发送至 ${SITE_EMAIL}` : `Mail client opened for ${SITE_EMAIL}`}

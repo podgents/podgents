@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Check,
@@ -110,18 +110,32 @@ export function FeatureShowcases({
 
   // Stage 4: Quota-Aware Runtime Pool live failover state
   const [poolPhase, setPoolPhase] = useState<0 | 1 | 2>(0);
+  const [inView, setInView] = useState(true);
+  const sectionRef = useRef<HTMLElement | null>(null);
+
+  // Pause background demo timers while the features section is off-screen
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setInView(Boolean(entry?.isIntersecting)),
+      { threshold: 0.02 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // Autonomous cycling for Runtime Pool failover and Capability Matrix domains
   useEffect(() => {
-    if (reduced) return;
+    if (reduced || !inView) return;
     const poolTimer = window.setInterval(() => {
       setPoolPhase((p) => ((p + 1) % 3) as 0 | 1 | 2);
     }, 3400);
     return () => window.clearInterval(poolTimer);
-  }, [reduced]);
+  }, [inView, reduced]);
 
   useEffect(() => {
-    if (reduced || capPaused) return;
+    if (reduced || capPaused || !inView) return;
     const keys: CapabilityGroupId[] = ["infra", "apps", "collab", "workspace"];
     const timer = window.setInterval(() => {
       setCapGroup((prev) => {
@@ -130,7 +144,7 @@ export function FeatureShowcases({
       });
     }, 3600);
     return () => window.clearInterval(timer);
-  }, [capPaused, reduced]);
+  }, [capPaused, inView, reduced]);
 
   // Pod-by-pod rolling animation when user triggers Deploy / Rollback
   useEffect(() => {
@@ -310,7 +324,7 @@ export function FeatureShowcases({
   const opsActive = opsPhase === 1 || opsPhase === 2;
 
   return (
-    <section id="features" className="relative scroll-mt-16 py-16 desk:py-24">
+    <section ref={sectionRef} id="features" className="relative scroll-mt-16 py-16 desk:py-24">
       <div
         ref={reveal.ref}
         className={cn(
@@ -380,7 +394,7 @@ export function FeatureShowcases({
             </div>
 
             {/* Real App Module Tabs Bar */}
-            <div className="flex items-center gap-1 border-b border-line-soft bg-surface-2/60 px-4 py-2 sm:px-5">
+            <div className="flex items-center gap-1 border-b border-line-soft bg-surface-2 px-4 py-2 sm:px-5">
               {(
                 [
                   { id: "deploy", label: zh ? "构建与发布" : "Deploy", icon: <Rocket className="size-3.5" /> },
@@ -424,7 +438,7 @@ export function FeatureShowcases({
 
                   <div className="grid gap-3.5 desk:grid-cols-2">
                     {clusters.map((cluster, cIdx) => (
-                      <div key={cluster.name} className="rounded-xl border border-line bg-surface-2/60 p-3.5">
+                      <div key={cluster.name} className="rounded-xl border border-line bg-surface-2 p-3.5">
                         <div className="mb-2.5 flex items-center justify-between font-mono text-small">
                           <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
                             <Server className="size-3.5 text-brand-500" aria-hidden="true" />
@@ -458,8 +472,8 @@ export function FeatureShowcases({
                                 className={cn(
                                   "flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[11.5px] transition-colors duration-300",
                                   updated
-                                    ? "border-ok-line/80 bg-ok-bg/45 text-ink"
-                                    : "border-terra-200 bg-terra-50/70 text-ink-2",
+                                    ? "border-ok-line bg-ok-bg text-ink"
+                                    : "border-terra-200 bg-terra-50 text-ink-2",
                                 )}
                               >
                                 <span className="inline-flex items-center gap-1.5 truncate">
@@ -485,7 +499,7 @@ export function FeatureShowcases({
                     { k: "DB_POOL_MAX_CONNS", v: releaseVer === "v16" ? "64" : "20", secret: false },
                     { k: "READINESS_PROBE_PATH", v: "/readyz (async pool init)", secret: false },
                   ].map((row) => (
-                    <div key={row.k} className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/60 px-3.5 py-3">
+                    <div key={row.k} className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-2 px-3.5 py-3">
                       <span className="font-semibold text-ink">{row.k}</span>
                       <span className={row.secret ? "inline-flex items-center gap-1 text-brand-soft" : "text-ink-2"}>
                         {row.secret ? <Lock className="size-3" aria-hidden="true" /> : null}
@@ -541,7 +555,7 @@ export function FeatureShowcases({
             <div
               className={cn(
                 "flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition-colors duration-300",
-                opsActive ? "border-terra-200 bg-terra-50/50" : "border-line bg-surface",
+                opsActive ? "border-terra-200 bg-terra-50" : "border-line bg-surface",
               )}
             >
               <div className="flex min-w-0 items-center gap-3">
@@ -605,7 +619,7 @@ export function FeatureShowcases({
           >
             <div className="flex items-center justify-between gap-3">
               <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[24px]">
-                {zh ? "Agent 操控一切：全栈平台能力" : "Agents operate everything across the platform."}
+                {zh ? "Agent 操控一切：全栈平台能力" : "Agents operate everything."}
               </h2>
               <span className="shrink-0 rounded-pill bg-sage-100 px-2.5 py-0.5 font-mono text-micro font-semibold text-brand-soft">
                 {PERMISSION_TOTAL} {zh ? "项能力" : "actions"}
@@ -636,7 +650,7 @@ export function FeatureShowcases({
                   >
                     {group.icon}
                     <span>{group.label}</span>
-                    <span className={cn("font-mono text-[10px]", active ? "text-on-brand/80" : "text-ink-4")}>{count}</span>
+                    <span className={cn("font-mono text-[10px]", active ? "text-on-brand opacity-80" : "text-ink-4")}>{count}</span>
                   </button>
                 );
               })}
@@ -648,7 +662,7 @@ export function FeatureShowcases({
                 {activeCapItems.map((item) => (
                   <div
                     key={item.point}
-                    className="flex items-center gap-2 rounded-xl border border-line-soft bg-surface-2/80 px-2.5 py-2 transition-colors hover:border-brand-400/60"
+                    className="flex items-center gap-2 rounded-xl border border-line-soft bg-surface-2 px-2.5 py-2 transition-colors hover:border-brand-400"
                   >
                     <span className="grid size-4 shrink-0 place-items-center rounded-[5px] bg-brand-solid text-on-brand">
                       <Check className="size-2.5 stroke-[3]" aria-hidden="true" />
@@ -702,8 +716,8 @@ export function FeatureShowcases({
                     isServing
                       ? "border-brand-400 bg-surface shadow-xs"
                       : isCooling
-                        ? "border-err-line bg-err-bg/45"
-                        : "border-line bg-surface/80",
+                        ? "border-err-line bg-err-bg"
+                        : "border-line bg-surface",
                   )}
                 >
                   <div className="flex min-w-0 items-center gap-2">
