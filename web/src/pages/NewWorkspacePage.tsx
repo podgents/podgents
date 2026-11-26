@@ -1,15 +1,13 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent } from "react";
 import { ArrowLeft, Plus } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { LogoMark } from "@/components/brand/Logo";
-import { Gent } from "@/components/gent/Gent";
+import { AuthCardHeader, AuthCenteredShell, asAuthFailure } from "@/components/auth/AuthShell";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
-import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
@@ -34,14 +32,15 @@ export function NewWorkspacePage() {
 
   if (session.status !== "authenticated") {
     return (
-      <Centered>
-        <Gent expression="sleepy" className="mx-auto w-16" />
-        <h1 className="m-0 mt-3 text-heading font-bold text-ink">{t("newWorkspace.title")}</h1>
-        <p className="m-0 mt-2 text-body text-ink-3">{t("newWorkspace.loginFirst")}</p>
-        <Button variant="primary" size="lg" className="mt-4 w-full" onClick={() => navigate("login")}>
-          {t("login.submit")}
-        </Button>
-      </Centered>
+      <AuthCenteredShell>
+        <div className="flex flex-col gap-5">
+          <AuthCardHeader title={t("newWorkspace.title")} expression="sleepy" />
+          <p className="m-0 text-body text-ink-3">{t("newWorkspace.loginFirst")}</p>
+          <Button variant="primary" size="lg" className="h-11 w-full rounded-[10px]" onClick={() => navigate("login")}>
+            {t("login.submit")}
+          </Button>
+        </div>
+      </AuthCenteredShell>
     );
   }
 
@@ -60,76 +59,60 @@ export function NewWorkspacePage() {
       await session.createWorkspace(value);
       navigate("welcome");
     } catch (error) {
-      setFailure(
-        error instanceof ApiFailure
-          ? error
-          : new ApiFailure({
-              code: "internal_error",
-              message_key: "error.internal_error",
-              retryable: true,
-              schema_version: "v1",
-              details: {},
-            }),
-      );
+      setFailure(asAuthFailure(error));
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <Centered>
-      <div className="mb-3 flex items-center gap-2">
-        <LogoMark className="h-6 w-6" />
-        <span className="text-body font-semibold text-ink">{t("app.name")}</span>
+    <AuthCenteredShell
+      footer={
+        session.workspaces.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => navigate("topics")}
+            className="inline-flex items-center gap-1.5 rounded-pill px-3 py-1 text-small text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+          >
+            <ArrowLeft className="ic h-3.5 w-3.5" aria-hidden="true" />
+            {t("nav.topics")}
+          </button>
+        ) : null
+      }
+    >
+      <div className="flex flex-col gap-5">
+        <AuthCardHeader
+          title={t("newWorkspace.title")}
+          expression={submittingVisible ? "thinking" : failure || invalid ? "worried" : "happy"}
+        />
+
+        <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+          <FormField
+            label={t("newWorkspace.name")}
+            htmlFor="workspace-name"
+            error={invalid ? t("newWorkspace.nameRequired") : undefined}
+          >
+            <Input
+              id="workspace-name"
+              className="h-11"
+              value={name}
+              maxLength={80}
+              autoFocus
+              placeholder={t("newWorkspace.namePlaceholder")}
+              onChange={(event) => {
+                setName(event.target.value);
+                setInvalid(false);
+              }}
+              aria-invalid={invalid}
+            />
+          </FormField>
+          {failure ? <ErrorNotice failure={failure} /> : null}
+          <Button type="submit" variant="primary" size="lg" className="h-11 w-full rounded-[10px]" disabled={submittingVisible}>
+            {submittingVisible ? <MosaicSpinner size={14} /> : <Plus className="ic" aria-hidden="true" />}
+            {submittingVisible ? t("newWorkspace.submitting") : t("newWorkspace.submit")}
+          </Button>
+        </form>
       </div>
-      <Gent expression="happy" className="mx-auto w-16" />
-      <h1 className="m-0 mt-3 text-heading font-bold text-ink">{t("newWorkspace.title")}</h1>
-      <p className="m-0 mt-2 text-body leading-relaxed text-ink-3">{t("newWorkspace.body")}</p>
-
-      <form onSubmit={submit} className="mt-4 flex flex-col gap-3 text-left">
-        <FormField
-          label={t("newWorkspace.name")}
-          htmlFor="workspace-name"
-          error={invalid ? t("newWorkspace.nameRequired") : undefined}
-        >
-          <Input
-            id="workspace-name"
-            value={name}
-            maxLength={80}
-            autoFocus
-            placeholder={t("newWorkspace.namePlaceholder")}
-            onChange={(event) => {
-              setName(event.target.value);
-              setInvalid(false);
-            }}
-            aria-invalid={invalid}
-          />
-        </FormField>
-        {failure ? <ErrorNotice failure={failure} /> : null}
-        <Button type="submit" variant="primary" size="lg" className="w-full" disabled={submittingVisible}>
-          {submittingVisible ? <MosaicSpinner size={14} /> : <Plus className="ic" aria-hidden="true" />}
-          {submittingVisible ? t("newWorkspace.submitting") : t("newWorkspace.submit")}
-        </Button>
-      </form>
-
-      {session.workspaces.length > 0 ? (
-        <button
-          type="button"
-          onClick={() => navigate("topics")}
-          className="mt-4 inline-flex items-center gap-1.5 text-small text-ink-3 hover:text-ink"
-        >
-          <ArrowLeft className="ic h-3.5 w-3.5" aria-hidden="true" />
-          {t("nav.topics")}
-        </button>
-      ) : null}
-    </Centered>
-  );
-}
-
-function Centered({ children }: { children: ReactNode }) {
-  return (
-    <div className="grid min-h-screen place-items-center bg-bg px-5 py-10">
-      <Card className="w-full max-w-[420px] animate-pop px-7 py-8 text-center">{children}</Card>
-    </div>
+    </AuthCenteredShell>
   );
 }

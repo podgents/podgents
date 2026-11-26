@@ -1,24 +1,23 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { ArrowLeft, UserPlus } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { LogoMark } from "@/components/brand/Logo";
-import { Gent } from "@/components/gent/Gent";
+import { AuthCardHeader, AuthSplitShell, PasswordInput, asAuthFailure } from "@/components/auth/AuthShell";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
-import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { FieldGroup } from "@/components/ui/field";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { InlineState } from "@/components/ui/state-panel";
 import type { Plane } from "@/hooks/useControlPlane";
+import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { listLoginProviders, register, requestEmailCode } from "@/lib/api";
 import { ApiFailure } from "@/lib/errors";
-import type { LoginProviders } from "@/lib/identity";
 import { useI18n } from "@/lib/i18n";
-import { navigate } from "@/lib/router";
+import type { LoginProviders } from "@/lib/identity";
 import { readPendingInvitation } from "@/lib/pendingInvitation";
+import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { detectTimeZone } from "@/providers/preferences";
 
@@ -86,18 +85,6 @@ export function RegisterPage({ plane }: { plane: Plane }) {
     navigate(pending ? `invite?token=${encodeURIComponent(pending)}` : "topics");
   }
 
-  function asFailure(error: unknown): ApiFailure {
-    return error instanceof ApiFailure
-      ? error
-      : new ApiFailure({
-          code: "internal_error",
-          message_key: "error.internal_error",
-          retryable: true,
-          schema_version: "v1",
-          details: {},
-        });
-  }
-
   async function sendCode() {
     if (sendingCode || resendLeft > 0) return;
     if (!email.trim()) {
@@ -112,7 +99,7 @@ export function RegisterPage({ plane }: { plane: Plane }) {
       setCodeSent(true);
       setResendLeft(result.resend_after_seconds ?? 60);
     } catch (error) {
-      setFailure(asFailure(error));
+      setFailure(asAuthFailure(error));
     } finally {
       setSendingCode(false);
     }
@@ -160,143 +147,152 @@ export function RegisterPage({ plane }: { plane: Plane }) {
       }
       finish();
     } catch (error) {
-      setFailure(asFailure(error));
+      setFailure(asAuthFailure(error));
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <Centered>
-      <div className="mb-3 flex items-center justify-center gap-2">
-        <LogoMark className="h-6 w-6" />
-        <span className="text-body font-semibold text-ink">{t("app.name")}</span>
-      </div>
-      <Gent expression="happy" className="mx-auto w-16" />
-      <h1 className="m-0 mt-3 text-heading font-bold text-ink">{t("login.registerTitle")}</h1>
-      <p className="m-0 mt-2 text-body leading-relaxed text-ink-3">{t("login.registerBody")}</p>
+    <AuthSplitShell mode="register">
+      <div className="flex flex-col gap-5">
+        <AuthCardHeader
+          title={t("login.registerTitle")}
+          expression={submittingVisible ? "thinking" : failure || invalid || allowed === false ? "worried" : "happy"}
+        />
 
-      {allowed === false ? (
-        <div className="mt-4">
+        {allowed === false ? (
           <InlineState kind="permission" title={t("login.registrationClosed")} />
-        </div>
-      ) : (
-        <form onSubmit={submit} className="mt-4 flex flex-col gap-3 text-left">
-          {passwordEnabled && emailEnabled ? (
-            <Segmented
-              size="sm"
-              value={method}
-              options={[
-                { value: "password", label: t("login.method.password") },
-                { value: "code", label: t("login.method.code") },
-              ]}
-              onValueChange={(value) => {
-                setMethod(value);
-                setInvalid(null);
-                setFailure(null);
-              }}
-              label={t("login.registerMethod")}
-            />
-          ) : null}
-          <FormField label={t("login.displayName")} htmlFor="register-name">
-            <Input
-              id="register-name"
-              autoComplete="name"
-              value={displayName}
-              maxLength={80}
-              onChange={(event) => setDisplayName(event.target.value)}
-            />
-          </FormField>
-          <FormField label={t("login.email")} htmlFor="register-email">
-            <Input
-              id="register-email"
-              type="email"
-              inputMode="email"
-              autoComplete="email"
-              value={email}
-              onChange={(event) => {
-                setEmail(event.target.value);
-                if (codeSent) {
-                  setCodeSent(false);
-                  setCode("");
-                }
-              }}
-              aria-invalid={Boolean(failure || invalid)}
-            />
-          </FormField>
-          {method === "code" ? (
-            <FormField
-              label={t("login.code")}
-              htmlFor="register-code"
-              aside={
-                <button
-                  type="button"
-                  onClick={() => void sendCode()}
-                  disabled={sendingCode || resendLeft > 0}
-                  className="text-small font-normal text-brand-500 hover:underline disabled:text-ink-4 disabled:no-underline"
+        ) : (
+          <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+            {passwordEnabled && emailEnabled ? (
+              <Segmented
+                size="sm"
+                className="grid w-full grid-cols-2"
+                value={method}
+                options={[
+                  { value: "password", label: t("login.method.password") },
+                  { value: "code", label: t("login.method.code") },
+                ]}
+                onValueChange={(value) => {
+                  setMethod(value);
+                  setInvalid(null);
+                  setFailure(null);
+                }}
+                label={t("login.registerMethod")}
+              />
+            ) : null}
+
+            <FieldGroup className="gap-3.5">
+              <FormField label={t("login.displayName")} htmlFor="register-name">
+                <Input
+                  id="register-name"
+                  autoComplete="name"
+                  className="h-11"
+                  value={displayName}
+                  maxLength={80}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                />
+              </FormField>
+
+              <FormField label={t("login.email")} htmlFor="register-email">
+                <Input
+                  id="register-email"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  className="h-11"
+                  placeholder={t("login.emailPlaceholder")}
+                  value={email}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                    if (codeSent) {
+                      setCodeSent(false);
+                      setCode("");
+                    }
+                  }}
+                  aria-invalid={Boolean(failure || invalid)}
+                />
+              </FormField>
+
+              {method === "code" ? (
+                <FormField
+                  label={t("login.code")}
+                  htmlFor="register-code"
+                  aside={
+                    <button
+                      type="button"
+                      onClick={() => void sendCode()}
+                      disabled={sendingCode || resendLeft > 0}
+                      className="text-small font-medium text-brand-500 hover:underline disabled:text-ink-4 disabled:no-underline"
+                    >
+                      {sendingVisible
+                        ? t("login.sendingCode")
+                        : resendLeft > 0
+                          ? t("login.resendIn", { seconds: resendLeft })
+                          : codeSent
+                            ? t("login.resendCode")
+                            : t("login.sendCode")}
+                    </button>
+                  }
                 >
-                  {sendingVisible
-                    ? t("login.sendingCode")
-                    : resendLeft > 0
-                      ? t("login.resendIn", { seconds: resendLeft })
-                      : codeSent
-                        ? t("login.resendCode")
-                        : t("login.sendCode")}
-                </button>
-              }
+                  <Input
+                    id="register-code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    className="h-11 font-mono tracking-[0.3em]"
+                    placeholder={t("login.codePlaceholder")}
+                    value={code}
+                    onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+                    aria-invalid={Boolean(invalid)}
+                  />
+                </FormField>
+              ) : (
+                <FormField label={t("login.password")} htmlFor="register-password">
+                  <PasswordInput
+                    id="register-password"
+                    autoComplete="new-password"
+                    placeholder={t("login.passwordTooShort")}
+                    value={password}
+                    onChange={setPassword}
+                    invalid={Boolean(invalid)}
+                  />
+                </FormField>
+              )}
+            </FieldGroup>
+
+            {codeSent && method === "code" ? (
+              <p className="m-0 rounded-lg bg-ok-bg px-3 py-2 text-small text-ok">{t("login.codeSent", { minutes: 10 })}</p>
+            ) : null}
+            {invalid ? <p className="m-0 text-small text-err">{invalid}</p> : null}
+            {failure ? <ErrorNotice failure={failure} /> : null}
+
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              className="h-11 w-full rounded-[10px] transition-transform duration-150 active:scale-[0.99]"
+              disabled={submittingVisible || allowed === null}
             >
-              <Input
-                id="register-code"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                className="h-[42px] tracking-[0.3em]"
-                placeholder={t("login.codePlaceholder")}
-                value={code}
-                onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
-                aria-invalid={Boolean(invalid)}
-              />
-            </FormField>
-          ) : (
-            <FormField label={t("login.password")} htmlFor="register-password" hint={t("login.passwordTooShort")}>
-              <Input
-                id="register-password"
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                aria-invalid={Boolean(invalid)}
-              />
-            </FormField>
-          )}
-          {codeSent && method === "code" ? (
-            <p className="m-0 text-small text-ink-3">{t("login.codeSent", { minutes: 10 })}</p>
-          ) : null}
-          {invalid ? <p className="m-0 text-small text-err">{invalid}</p> : null}
-          {failure ? <ErrorNotice failure={failure} /> : null}
-          <Button type="submit" variant="primary" size="lg" className="w-full" disabled={submittingVisible || allowed === null}>
-            {submittingVisible ? <MosaicSpinner size={14} /> : <UserPlus className="ic" aria-hidden="true" />}
-            {t("login.registerSubmit")}
-          </Button>
-        </form>
-      )}
+              {submittingVisible ? <MosaicSpinner size={14} /> : <UserPlus className="ic" aria-hidden="true" />}
+              {t("login.registerSubmit")}
+            </Button>
+          </form>
+        )}
 
-      <button
-        type="button"
-        onClick={() => navigate("login")}
-        className="mt-4 inline-flex items-center gap-1.5 text-small text-ink-3 hover:text-ink"
-      >
-        <ArrowLeft className="ic h-3.5 w-3.5" aria-hidden="true" />
-        {t("login.backToLogin")}
-      </button>
-    </Centered>
-  );
-}
-
-export function Centered({ children }: { children: ReactNode }) {
-  return (
-    <div className="grid min-h-screen place-items-center bg-bg px-5 py-10">
-      <Card className="w-full max-w-[420px] animate-pop px-7 py-8 text-center">{children}</Card>
-    </div>
+        <div className="flex flex-wrap items-center justify-center gap-1.5 border-t border-line-soft pt-4 text-small text-ink-3">
+          <span>{t("login.haveAccount")}</span>
+          <button
+            type="button"
+            onClick={() => navigate("login")}
+            className="inline-flex items-center gap-1 font-semibold text-brand-500 transition-colors hover:text-brand-600 hover:underline"
+          >
+            <ArrowLeft className="ic h-3.5 w-3.5" aria-hidden="true" />
+            {t("login.backToLogin")}
+          </button>
+        </div>
+      </div>
+    </AuthSplitShell>
   );
 }

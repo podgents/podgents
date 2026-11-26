@@ -1,13 +1,15 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Check, ShieldCheck, Terminal } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import { AuthCenteredShell } from "@/components/auth/AuthShell";
 import { GentLoader } from "@/components/gent/GentLoader";
+import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatePanel } from "@/components/ui/state-panel";
 import type { Plane } from "@/hooks/useControlPlane";
+import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import {
   createCLIPairingCode,
   isLoopbackRedirect,
@@ -16,7 +18,6 @@ import {
 } from "@/lib/automation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
-import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import type { Route } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { LoginPage } from "@/pages/LoginPage";
@@ -66,24 +67,24 @@ export function CliLoginPage({ plane, route }: { plane: Plane; route: CliLoginRo
 
   if (!valid) {
     return (
-      <PlainShell>
+      <AuthCenteredShell maxWidthClass="max-w-[520px]" plainCard>
         <StatePanel
           kind="permission"
           title={t("cli.login.invalidTitle")}
           body={!validRedirect ? t("cli.login.invalidRedirect") : t("cli.login.invalidChallenge")}
-          action={
-            <p className="m-0 text-tiny text-ink-3">{t("cli.login.reverse")}</p>
-          }
+          action={<p className="m-0 text-tiny text-ink-3">{t("cli.login.reverse")}</p>}
         />
-      </PlainShell>
+      </AuthCenteredShell>
     );
   }
 
   if (session.status === "booting") {
     return (
-      <PlainShell>
-        <GentLoader size={72} label={t("session.booting")} />
-      </PlainShell>
+      <AuthCenteredShell>
+        <div className="flex flex-col items-center py-4">
+          <GentLoader size={72} label={t("session.booting")} />
+        </div>
+      </AuthCenteredShell>
     );
   }
 
@@ -101,7 +102,7 @@ export function CliLoginPage({ plane, route }: { plane: Plane; route: CliLoginRo
 
   if (session.status === "error") {
     return (
-      <PlainShell>
+      <AuthCenteredShell maxWidthClass="max-w-[520px]" plainCard>
         <StatePanel
           kind="error"
           title={t("cli.login.failed")}
@@ -111,24 +112,22 @@ export function CliLoginPage({ plane, route }: { plane: Plane; route: CliLoginRo
             </Button>
           }
         />
-      </PlainShell>
+      </AuthCenteredShell>
     );
   }
 
   const target = new URL(redirect as string);
 
   return (
-    <PlainShell>
-      <Card className="w-full max-w-[440px] shadow-[0_18px_50px_-30px_rgba(19,32,28,0.45)]">
+    <AuthCenteredShell maxWidthClass="max-w-[440px]" plainCard>
+      <Card className="w-full rounded-[20px] border-line/85 bg-surface/95 shadow-lg backdrop-blur-md">
         <CardHeader>
-          <span className="grid h-9 w-9 place-items-center rounded-[11px] bg-sage-100 text-brand-500">
+          <span className="grid size-9 place-items-center rounded-[11px] bg-sage-100 text-brand-500">
             <Terminal className="ic" aria-hidden="true" />
           </span>
           <CardTitle>{t("cli.login.title")}</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <p className="m-0 text-small leading-[1.65] text-ink-3">{t("cli.login.body")}</p>
-
           <div className="flex flex-col gap-1.5 rounded-[10px] border border-line bg-surface-2 px-3 py-2.5">
             <span className="text-micro text-ink-4">{t("cli.login.target")}</span>
             <span className="truncate font-mono text-small text-ink">
@@ -147,7 +146,7 @@ export function CliLoginPage({ plane, route }: { plane: Plane; route: CliLoginRo
 
           {failure ? <ErrorNotice failure={failure} /> : null}
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 pt-1">
             <Button size="sm" variant="ghost" onClick={() => void session.signOut()}>
               {t("common.cancel")}
             </Button>
@@ -162,14 +161,6 @@ export function CliLoginPage({ plane, route }: { plane: Plane; route: CliLoginRo
           </div>
         </CardContent>
       </Card>
-    </PlainShell>
-  );
-}
-
-function PlainShell({ children }: { children: ReactNode }) {
-  return (
-    <div className="grid min-h-screen place-items-center bg-bg px-5 py-10">
-      <div className="flex w-full max-w-[560px] flex-col items-center gap-4">{children}</div>
-    </div>
+    </AuthCenteredShell>
   );
 }

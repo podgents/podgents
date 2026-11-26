@@ -2,279 +2,653 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>PodGents</title>
     <style>
       :root {
         color-scheme: light dark;
-        --paper: #f4f1e8;
+        --bg: #f6f8f5;
         --surface: #ffffff;
         --surface-2: #fbfcfa;
-        --line: #e2e6df;
-        --line-strong: #cbd2c9;
+        --surface-3: #f0f3ef;
+        --line: #e7eae4;
+        --line-2: #d7dcd5;
         --ink: #14201b;
         --ink-2: #4a5650;
         --ink-3: #717d76;
+        --ink-4: #a7b0aa;
         --brand: #173f35;
-        --brand-600: #1f5546;
+        --brand-hover: #1f5546;
+        --brand-400: #4c8a75;
+        --on-brand: #f5f6f2;
+        --jade: #1fa07e;
         --terra: #d36b49;
         --err: #c93e3e;
         --err-bg: #fbe7e5;
-        --focus: rgba(43, 106, 87, 0.24);
+        --err-line: #f1c2bd;
+        --focus: rgba(43, 106, 87, 0.2);
+        --sh-lg: 0 14px 36px -14px rgba(19, 32, 28, 0.16);
       }
+
       @media (prefers-color-scheme: dark) {
         :root {
-          --paper: #0e2620;
-          --surface: #12332b;
-          --surface-2: #0f2c25;
-          --line: #25473d;
-          --line-strong: #34584c;
-          --ink: #f5f6f2;
-          --ink-2: #c9d3cd;
-          --ink-3: #95a59d;
-          --brand: #4c8a75;
-          --brand-600: #6fa48f;
+          --bg: #0c1714;
+          --surface: #121f1b;
+          --surface-2: #15241f;
+          --surface-3: #1a2b26;
+          --line: #22342e;
+          --line-2: #2d433c;
+          --ink: #e9efeb;
+          --ink-2: #b4c2bb;
+          --ink-3: #82938b;
+          --ink-4: #5c6e66;
+          --brand: #2e7a63;
+          --brand-hover: #358a70;
+          --brand-400: #4c8a75;
+          --on-brand: #f5f6f2;
+          --jade: #1fa07e;
           --terra: #e18a6d;
-          --err: #f08a84;
-          --err-bg: rgba(201, 62, 62, 0.16);
-          --focus: rgba(124, 175, 153, 0.28);
+          --err: #f07a72;
+          --err-bg: #34191a;
+          --err-line: #55282a;
+          --focus: rgba(76, 138, 117, 0.28);
+          --sh-lg: 0 18px 44px -14px rgba(0, 0, 0, 0.55);
         }
       }
+
       * {
         box-sizing: border-box;
       }
+
       html,
       body {
         height: 100%;
-      }
-      body {
         margin: 0;
+      }
+
+      body {
+        position: relative;
         display: grid;
         place-items: center;
-        background: var(--paper);
+        overflow: hidden;
+        padding: 24px;
+        background: var(--bg);
         color: var(--ink);
         font-family: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
         user-select: none;
       }
-      main {
-        width: 360px;
-        display: flex;
-        flex-direction: column;
-        animation: rise 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+
+      .backdrop {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+        z-index: 0;
       }
+
+      .orb {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(48px);
+        opacity: 0.72;
+        animation: orb-drift 12s ease-in-out infinite;
+      }
+
+      .orb-jade {
+        width: 340px;
+        height: 340px;
+        top: -110px;
+        left: -90px;
+        background: radial-gradient(circle, rgba(31, 160, 126, 0.2), transparent 70%);
+      }
+
+      .orb-terra {
+        width: 320px;
+        height: 320px;
+        bottom: -110px;
+        right: -80px;
+        animation-delay: -5s;
+        background: radial-gradient(circle, rgba(211, 107, 73, 0.16), transparent 70%);
+      }
+
+      .grid-dots {
+        position: absolute;
+        inset: 0;
+        opacity: 0.45;
+        background-image: radial-gradient(var(--line-2) 1px, transparent 1px);
+        background-size: 28px 28px;
+        -webkit-mask-image: radial-gradient(ellipse 80% 80% at 50% 48%, black 25%, transparent 100%);
+        mask-image: radial-gradient(ellipse 80% 80% at 50% 48%, black 25%, transparent 100%);
+      }
+
       .drag {
         position: fixed;
         inset: 0 0 auto 0;
-        height: 22px;
-        z-index: 10;
+        height: 32px;
+        z-index: 20;
         display: none;
         -webkit-app-region: drag;
       }
-      .mark {
-        width: 72px;
-        height: 72px;
-        display: grid;
-        place-items: center;
-        border-radius: 18px;
-        background: #f4f1e8;
-        box-shadow: 0 1px 2px rgba(20, 32, 27, 0.08), 0 10px 28px -16px rgba(20, 32, 27, 0.35);
-      }
-      .mark svg {
-        width: 48px;
-        height: 48px;
-      }
-      .brand {
-        margin: 14px 0 0;
-        font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 0.02em;
-        color: var(--ink-3);
-      }
-      h1 {
-        margin: 22px 0 0;
-        font-size: 26px;
-        line-height: 1.3;
-        letter-spacing: -0.01em;
-      }
-      .hint {
-        margin: 8px 0 0;
-        font-size: 13px;
-        line-height: 1.6;
-        color: var(--ink-3);
-      }
-      form {
-        margin-top: 26px;
+
+      main {
+        position: relative;
+        z-index: 1;
+        width: 100%;
+        max-width: 384px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        align-items: center;
+        gap: 14px;
+        animation: card-enter 0.34s cubic-bezier(0.2, 0.8, 0.2, 1) both;
       }
-      label {
+
+      .card {
+        width: 100%;
+        padding: 26px;
+        border-radius: 20px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        box-shadow: var(--sh-lg);
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .gent-box {
+        width: 52px;
+        height: 52px;
+        flex: none;
+        display: grid;
+        place-items: center;
+        border-radius: 14px;
+        border: 1px solid var(--line);
+        background: var(--surface-2);
+      }
+
+      .gent-svg {
+        width: 38px;
+        height: 38px;
+        overflow: visible;
+      }
+
+      .gent-bob {
+        animation: gent-bob 3.2s ease-in-out infinite;
+      }
+
+      .gent-eyes {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: blink 5s infinite;
+      }
+
+      .gent-tip {
+        transform-box: fill-box;
+        transform-origin: center;
+      }
+
+      main[data-state="busy"] .gent-tip {
+        animation: tip-pulse 0.9s ease-in-out infinite;
+      }
+
+      main[data-state="error"] .gent-eyes {
+        animation: none;
+      }
+
+      .header-text {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .brand-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
         font-size: 12px;
+        font-weight: 600;
+        color: var(--ink-3);
+      }
+
+      .brand-row svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        line-height: 1.25;
+        letter-spacing: -0.015em;
+        color: var(--ink);
+      }
+
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      label {
+        font-size: 12.5px;
         font-weight: 600;
         color: var(--ink-2);
       }
+
+      .input-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+        height: 46px;
+        border-radius: 12px;
+        border: 1px solid var(--line-2);
+        background: var(--surface);
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+
+      .input-wrap:focus-within {
+        border-color: var(--brand-400);
+        box-shadow: 0 0 0 3px var(--focus);
+      }
+
+      .input-wrap[data-invalid="true"] {
+        border-color: var(--err);
+        box-shadow: 0 0 0 3px var(--err-bg);
+      }
+
+      .input-icon {
+        width: 16px;
+        height: 16px;
+        margin-left: 13px;
+        flex: none;
+        color: var(--ink-3);
+        pointer-events: none;
+      }
+
       input {
         width: 100%;
-        height: 44px;
-        padding: 0 12px;
-        border: 1px solid var(--line-strong);
-        border-radius: 10px;
-        background: var(--surface);
+        height: 100%;
+        padding: 0 10px;
+        border: 0;
+        background: transparent;
         color: var(--ink);
         font: inherit;
         font-size: 14px;
         outline: none;
-        transition: border-color 0.15s ease, box-shadow 0.15s ease;
         user-select: text;
       }
+
       input::placeholder {
-        color: var(--ink-3);
-        opacity: 0.7;
+        color: var(--ink-4);
       }
-      input:focus {
-        border-color: var(--brand-600);
-        box-shadow: 0 0 0 3px var(--focus);
-      }
-      input[aria-invalid="true"] {
-        border-color: var(--err);
-      }
+
       input:disabled {
-        opacity: 0.7;
+        opacity: 0.65;
       }
-      button {
+
+      .clear-btn {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        margin-right: 8px;
+        padding: 0;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--ink-3);
+        cursor: pointer;
+        flex: none;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+
+      .clear-btn[data-visible="true"] {
+        display: inline-flex;
+      }
+
+      .clear-btn:hover {
+        background: var(--surface-3);
+        color: var(--ink);
+      }
+
+      .error {
+        display: none;
+        align-items: flex-start;
+        gap: 8px;
+        margin: 0;
+        padding: 9px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--err-line);
+        background: var(--err-bg);
+        font-size: 12.5px;
+        line-height: 1.45;
+        color: var(--err);
+        animation: fade-in 0.18s ease both;
+      }
+
+      .error[data-visible="true"] {
+        display: flex;
+      }
+
+      .error svg {
+        width: 15px;
+        height: 15px;
+        margin-top: 2px;
+        flex: none;
+      }
+
+      .submit-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
         height: 44px;
         border: 0;
-        border-radius: 10px;
+        border-radius: 11px;
         background: var(--brand);
-        color: #f5f6f2;
+        color: var(--on-brand);
         font: inherit;
         font-size: 14px;
         font-weight: 600;
         cursor: pointer;
-        transition: background 0.15s ease, transform 0.15s ease;
+        transition: background 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
       }
-      button:hover:not(:disabled) {
-        background: var(--brand-600);
+
+      .submit-btn:hover:not(:disabled) {
+        background: var(--brand-hover);
       }
-      button:active:not(:disabled) {
-        transform: translateY(1px);
+
+      .submit-btn:active:not(:disabled) {
+        transform: scale(0.99);
       }
-      button:disabled {
+
+      .submit-btn:disabled {
         cursor: progress;
-        opacity: 0.8;
+        opacity: 0.78;
       }
-      .spinner {
-        display: inline-block;
-        width: 13px;
-        height: 13px;
-        margin-right: 7px;
-        vertical-align: -2px;
-        border: 2px solid rgba(245, 246, 242, 0.35);
-        border-top-color: #f5f6f2;
-        border-radius: 50%;
-        animation: spin 0.7s linear infinite;
+
+      .mosaic-spin {
+        width: 14px;
+        height: 14px;
+        display: inline-grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 2px;
+        flex: none;
       }
-      .error {
-        min-height: 18px;
-        margin: 0;
-        font-size: 12px;
-        line-height: 1.5;
-        color: var(--err);
+
+      .mosaic-spin i {
+        border-radius: 2px;
+        background: currentColor;
+        animation: mosaic-pulse 1s ease-in-out infinite;
       }
-      .error:empty {
-        min-height: 0;
+
+      .mosaic-spin i:nth-child(2) {
+        animation-delay: 0.25s;
+        background: var(--terra);
       }
+
+      .mosaic-spin i:nth-child(4) {
+        animation-delay: 0.5s;
+      }
+
+      .mosaic-spin i:nth-child(3) {
+        animation-delay: 0.75s;
+        opacity: 0.6;
+      }
+
       footer {
-        margin-top: 22px;
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: center;
+        gap: 10px;
         font-size: 12px;
         color: var(--ink-3);
       }
-      .link {
+
+      .version-pill {
+        display: none;
+        padding: 3px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: var(--surface-2);
+        font-size: 11.5px;
+      }
+
+      .version-pill[data-visible="true"] {
+        display: inline-block;
+      }
+
+      .cancel-btn {
         border: 0;
-        padding: 0;
-        height: auto;
-        background: none;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: transparent;
         color: var(--ink-3);
         font: inherit;
+        font-size: 12px;
         font-weight: 500;
         cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
       }
-      .link:hover {
+
+      .cancel-btn:hover {
+        background: var(--surface-3);
         color: var(--ink);
-        background: none;
       }
-      @keyframes rise {
+
+      @keyframes card-enter {
         from {
           opacity: 0;
-          transform: translateY(8px);
+          transform: translateY(10px) scale(0.985);
         }
-      }
-      @keyframes spin {
         to {
-          transform: rotate(360deg);
+          opacity: 1;
+          transform: none;
         }
       }
-      @media (prefers-reduced-motion: reduce) {
-        main,
-        .spinner {
-          animation: none;
+
+      @keyframes fade-in {
+        from {
+          opacity: 0;
+          transform: translateY(-2px);
         }
-        * {
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+
+      @keyframes orb-drift {
+        0%,
+        100% {
+          transform: translate3d(0, 0, 0) scale(1);
+        }
+        50% {
+          transform: translate3d(12px, -10px, 0) scale(1.05);
+        }
+      }
+
+      @keyframes gent-bob {
+        0%,
+        100% {
+          transform: translateY(0);
+        }
+        50% {
+          transform: translateY(-2.5px);
+        }
+      }
+
+      @keyframes blink {
+        0%,
+        92%,
+        100% {
+          transform: scaleY(1);
+        }
+        95% {
+          transform: scaleY(0.1);
+        }
+      }
+
+      @keyframes tip-pulse {
+        0%,
+        100% {
+          transform: scale(1);
+          opacity: 1;
+        }
+        50% {
+          transform: scale(1.3);
+          opacity: 0.7;
+        }
+      }
+
+      @keyframes mosaic-pulse {
+        0%,
+        100% {
+          transform: scale(0.55);
+          opacity: 0.5;
+        }
+        40% {
+          transform: scale(1);
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
           transition: none !important;
         }
       }
     </style>
   </head>
   <body>
+    <div class="backdrop" aria-hidden="true">
+      <div class="orb orb-jade"></div>
+      <div class="orb orb-terra"></div>
+      <div class="grid-dots"></div>
+    </div>
     <div class="drag" id="drag"></div>
-    <main>
-      <div class="mark" aria-hidden="true">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-          <path d="M24 12H59V39L39 59H12V24C12 17.373 17.373 12 24 12Z" fill="#173F35" />
-          <path d="M69 12H104C110.627 12 116 17.373 116 24V59H89L69 39V12Z" fill="#D36B49" />
-          <path d="M116 69V104C116 110.627 110.627 116 104 116H69V89L89 69H116Z" fill="#173F35" />
-          <path d="M59 116H24C17.373 116 12 110.627 12 104V69H39L59 89V116Z" fill="#6B8A77" />
-        </svg>
+
+    <main id="main" data-state="idle">
+      <div class="card">
+        <div class="header">
+          <div class="gent-box" aria-hidden="true">
+            <svg class="gent-svg" viewBox="0 -4 120 124" fill="none">
+              <g class="gent-bob">
+                <path d="M12 31A19 19 0 0 1 31 12H57V30.65A29.5 29.5 0 0 0 30.65 57H12Z" fill="#173F35" />
+                <path d="M108 31A19 19 0 0 0 89 12H63V30.65A29.5 29.5 0 0 1 89.35 57H108Z" fill="#D36B49" />
+                <path d="M108 89A19 19 0 0 1 89 108H63V89.35A29.5 29.5 0 0 0 89.35 63H108Z" fill="#173F35" />
+                <path d="M12 89A19 19 0 0 0 31 108H57V89.35A29.5 29.5 0 0 1 30.65 63H12Z" fill="#6B8A77" />
+                <circle cx="60" cy="60" r="24" fill="#FFFDF8" />
+                <path d="M60 36V23" stroke="#173F35" stroke-width="4" stroke-linecap="round" />
+                <circle class="gent-tip" cx="60" cy="20" r="5" fill="#D36B49" />
+                <g class="gent-eyes">
+                  <circle cx="51" cy="58" r="3.4" fill="#173F35" />
+                  <circle cx="69" cy="58" r="3.4" fill="#173F35" />
+                </g>
+                <path id="gent-mouth" d="M54 67Q60 72 66 67" stroke="#173F35" stroke-width="3" stroke-linecap="round" fill="none" />
+              </g>
+            </svg>
+          </div>
+
+          <div class="header-text">
+            <span class="brand-row">
+              <svg viewBox="0 0 128 128" fill="none" aria-hidden="true">
+                <path d="M24 12H59V39L39 59H12V24C12 17.373 17.373 12 24 12Z" fill="#173F35" />
+                <path d="M69 12H104C110.627 12 116 17.373 116 24V59H89L69 39V12Z" fill="#D36B49" />
+                <path d="M116 69V104C116 110.627 110.627 116 104 116H69V89L89 69H116Z" fill="#173F35" />
+                <path d="M59 116H24C17.373 116 12 110.627 12 104V69H39L59 89V116Z" fill="#6B8A77" />
+              </svg>
+              <span id="brand">PodGents</span>
+            </span>
+            <h1 id="title">连接实例</h1>
+          </div>
+        </div>
+
+        <form id="form" novalidate>
+          <div class="field">
+            <label for="server" id="label">实例地址</label>
+            <div class="input-wrap" id="input-wrap" data-invalid="false">
+              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+                <path d="M2 12h20" />
+              </svg>
+              <input
+                id="server"
+                name="server"
+                type="text"
+                inputmode="url"
+                autocomplete="url"
+                autocapitalize="off"
+                spellcheck="false"
+                placeholder="https://podgents.example.com"
+                aria-describedby="error"
+              />
+              <button class="clear-btn" id="clear" type="button" data-visible="false" aria-label="清除">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="error" id="error" role="alert" data-visible="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" x2="12" y1="8" y2="12" />
+              <line x1="12" x2="12.01" y1="16" y2="16" />
+            </svg>
+            <span id="error-text"></span>
+          </div>
+
+          <button class="submit-btn" id="submit" type="submit">连接</button>
+        </form>
       </div>
-      <p class="brand" id="brand">PodGents</p>
-      <h1 id="title">连接 PodGents</h1>
-      <p class="hint" id="hint">输入实例地址，桌面端会打开同一套 Web 界面。</p>
-      <form id="form" novalidate>
-        <label for="server" id="label">实例地址</label>
-        <input
-          id="server"
-          name="server"
-          type="text"
-          inputmode="url"
-          autocomplete="url"
-          autocapitalize="off"
-          spellcheck="false"
-          placeholder="https://podgents.example.com"
-          aria-describedby="error"
-        />
-        <button id="submit" type="submit">连接</button>
-        <p class="error" id="error" role="alert"></p>
-      </form>
+
       <footer>
-        <span id="version"></span>
-        <button class="link" id="close" type="button">取消</button>
+        <span class="version-pill" id="version" data-visible="false"></span>
+        <button class="cancel-btn" id="close" type="button">取消</button>
       </footer>
     </main>
+
     <script>
       (function () {
         var zh = navigator.language.toLowerCase().indexOf("zh") === 0;
+        var initial = new URLSearchParams(window.location.search).get("initial");
+        var isSwitching = Boolean(initial && initial.trim());
+
         var copy = zh
           ? {
               brand: "PodGents",
-              title: "连接 PodGents",
-              hint: "输入实例地址，桌面端会打开同一套 Web 界面。",
+              title: isSwitching ? "切换实例" : "连接实例",
               label: "实例地址",
               placeholder: "https://podgents.example.com",
+              clear: "清除",
               submit: "连接",
               connecting: "连接中…",
               cancel: "取消",
@@ -285,10 +659,10 @@
             }
           : {
               brand: "PodGents",
-              title: "Connect PodGents",
-              hint: "Enter the instance address; the desktop app opens the same web client.",
+              title: isSwitching ? "Switch Instance" : "Connect Instance",
               label: "Instance address",
               placeholder: "https://podgents.example.com",
+              clear: "Clear",
               submit: "Connect",
               connecting: "Connecting…",
               cancel: "Cancel",
@@ -298,44 +672,84 @@
               missing: "Desktop components are unavailable. Reopen the app",
             };
 
+        var main = document.getElementById("main");
+        var mouth = document.getElementById("gent-mouth");
         var input = document.getElementById("server");
+        var inputWrap = document.getElementById("input-wrap");
+        var clearBtn = document.getElementById("clear");
         var form = document.getElementById("form");
         var submit = document.getElementById("submit");
         var error = document.getElementById("error");
+        var errorText = document.getElementById("error-text");
+        var versionEl = document.getElementById("version");
         var close = document.getElementById("close");
 
         document.documentElement.lang = zh ? "zh-CN" : "en";
         document.getElementById("brand").textContent = copy.brand;
         document.getElementById("title").textContent = copy.title;
-        document.getElementById("hint").textContent = copy.hint;
         document.getElementById("label").textContent = copy.label;
         document.getElementById("close").textContent = copy.cancel;
+        clearBtn.setAttribute("aria-label", copy.clear);
         input.placeholder = copy.placeholder;
         submit.textContent = copy.submit;
 
         if (window.podgentsSetup && window.podgentsSetup.version) {
-          document.getElementById("version").textContent = "v" + window.podgentsSetup.version;
+          versionEl.textContent = "v" + window.podgentsSetup.version;
+          versionEl.setAttribute("data-visible", "true");
         }
         if (window.podgentsSetup && window.podgentsSetup.platform === "darwin") {
           document.getElementById("drag").style.display = "block";
         }
 
-        var initial = new URLSearchParams(window.location.search).get("initial");
         if (initial) {
           input.value = initial;
         }
 
+        function syncClear() {
+          clearBtn.setAttribute("data-visible", input.value.length > 0 && !input.disabled ? "true" : "false");
+        }
+
+        function setState(state) {
+          main.setAttribute("data-state", state);
+          if (state === "error") {
+            mouth.setAttribute("d", "M54 70Q60 65 66 70");
+          } else {
+            mouth.setAttribute("d", "M54 67Q60 72 66 67");
+          }
+        }
+
         function setError(message) {
-          error.textContent = message;
+          errorText.textContent = message;
+          error.setAttribute("data-visible", message ? "true" : "false");
+          inputWrap.setAttribute("data-invalid", message ? "true" : "false");
           input.setAttribute("aria-invalid", message ? "true" : "false");
+          setState(message ? "error" : "idle");
         }
 
         function setBusy(busy) {
           submit.disabled = busy;
           input.disabled = busy;
+          syncClear();
           submit.setAttribute("aria-busy", busy ? "true" : "false");
-          submit.innerHTML = busy ? '<span class="spinner"></span>' + copy.connecting : copy.submit;
+          submit.innerHTML = busy
+            ? '<span class="mosaic-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' + copy.connecting
+            : copy.submit;
+          if (busy) setState("busy");
         }
+
+        input.addEventListener("input", function () {
+          syncClear();
+          if (error.getAttribute("data-visible") === "true") {
+            setError("");
+          }
+        });
+
+        clearBtn.addEventListener("click", function () {
+          input.value = "";
+          syncClear();
+          setError("");
+          input.focus();
+        });
 
         form.addEventListener("submit", function (event) {
           event.preventDefault();
@@ -372,6 +786,13 @@
           if (window.podgentsSetup) window.podgentsSetup.close();
         });
 
+        window.addEventListener("keydown", function (event) {
+          if (event.key === "Escape" && window.podgentsSetup) {
+            window.podgentsSetup.close();
+          }
+        });
+
+        syncClear();
         input.focus();
         input.select();
       })();

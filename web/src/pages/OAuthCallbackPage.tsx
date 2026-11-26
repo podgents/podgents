@@ -2,17 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { AuthCardHeader, AuthCenteredShell, asAuthFailure } from "@/components/auth/AuthShell";
 import { GentLoader } from "@/components/gent/GentLoader";
 import { Button } from "@/components/ui/button";
 import { InlineState } from "@/components/ui/state-panel";
 import { login } from "@/lib/api";
+import { cliLoginRoute, takeCliPairingIntent } from "@/lib/cliPairing";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
-import { navigate, replaceRoute } from "@/lib/router";
 import { readPendingInvitation } from "@/lib/pendingInvitation";
+import { navigate, replaceRoute } from "@/lib/router";
 import { useSession } from "@/lib/session";
-import { cliLoginRoute, takeCliPairingIntent } from "@/lib/cliPairing";
-import { Centered } from "@/pages/RegisterPage";
 
 const OAUTH_STATE_KEY = "podgents.oauthState";
 
@@ -58,13 +58,15 @@ export function OAuthCallbackPage({
     }
 
     if (provider !== "github" && provider !== "gitlab" && provider !== "google") {
-      setFailure(new ApiFailure({
-        code: "invalid_argument",
-        message_key: "error.invalid_argument",
-        retryable: false,
-        schema_version: "v1",
-        details: { field: "provider" },
-      }));
+      setFailure(
+        new ApiFailure({
+          code: "invalid_argument",
+          message_key: "error.invalid_argument",
+          retryable: false,
+          schema_version: "v1",
+          details: { field: "provider" },
+        }),
+      );
       return;
     }
     if (!code || !expected || expected !== state || expectedProvider !== provider) {
@@ -85,42 +87,34 @@ export function OAuthCallbackPage({
         replaceRoute(pending ? `invite?token=${encodeURIComponent(pending)}` : "topics");
       })
       .catch((error: unknown) => {
-        setFailure(
-          error instanceof ApiFailure
-            ? error
-            : new ApiFailure({
-                code: "unavailable",
-                message_key: "error.unavailable",
-                retryable: true,
-                schema_version: "v1",
-                details: {},
-              }),
-        );
+        setFailure(asAuthFailure(error, "unavailable"));
       });
   }, [baseUrl, code, provider, session, state]);
 
   if (failure || stateInvalid) {
     return (
-      <Centered>
-        <h1 className="m-0 text-heading font-bold text-ink">{t("login.oauthFailed")}</h1>
-        <div className="mt-4">
+      <AuthCenteredShell>
+        <div className="flex flex-col gap-5">
+          <AuthCardHeader title={t("login.oauthFailed")} expression="worried" />
           {stateInvalid ? (
             <InlineState kind="permission" title={t("login.oauthStateMismatch")} />
           ) : failure ? (
             <ErrorNotice failure={failure} />
           ) : null}
+          <Button className="h-11 w-full rounded-[10px]" onClick={() => navigate("login")}>
+            <ArrowLeft className="ic" aria-hidden="true" />
+            {t("login.backToLogin")}
+          </Button>
         </div>
-        <Button className="mt-4 w-full" onClick={() => navigate("login")}>
-          <ArrowLeft className="ic" aria-hidden="true" />
-          {t("login.backToLogin")}
-        </Button>
-      </Centered>
+      </AuthCenteredShell>
     );
   }
 
   return (
-    <Centered>
-      <GentLoader size={84} label={t("login.oauthRedirect", { provider: t(`login.provider.${provider}`) })} />
-    </Centered>
+    <AuthCenteredShell>
+      <div className="flex flex-col items-center py-4">
+        <GentLoader size={84} label={t("login.oauthRedirect", { provider: t(`login.provider.${provider}`) })} />
+      </div>
+    </AuthCenteredShell>
   );
 }
