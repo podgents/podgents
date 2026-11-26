@@ -84,6 +84,10 @@ web-build: ## Build the web bundle into web/dist
 web-dev: ## Start the web dev server
 	cd web && npm run dev
 
+.PHONY: site-deploy
+site-deploy: web-build ## Deploy the official website to Cloudflare (needs CLOUDFLARE_API_TOKEN)
+	cd deploy/cloudflare && npx wrangler@latest deploy
+
 .PHONY: desktop-install
 desktop-install: ## Install desktop dependencies (Node 22.12+)
 	cd desktop && npm ci --no-audit --no-fund
