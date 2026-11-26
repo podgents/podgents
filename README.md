@@ -55,20 +55,16 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 - **Zero-Friction Commit Builds**: Build container images pinned to exact Git commits or deploy existing image digests directly from the app workbench—no brittle CI glue required.
 - **Immutable Release Snapshots**: Every release locks the image digest and AES-256 envelope-encrypted environment variables into **one immutable snapshot**. Roll out across multiple Kubernetes clusters with live Pod status and streaming logs, and roll back image + config together with zero drift.
 
-### 3. 24/7 Auto-Ops & Agents Operate Everything (53 Native Actions)
+### 3. 24/7 Auto-Ops & Agents Operate Everything
 
 <div align="center">
-  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 24/7 Auto-Ops Workbench and 53-Action Agent Capability Matrix" width="100%" />
+  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 24/7 Auto-Ops Workbench and End-to-End Agent Platform Control" width="100%" />
 </div>
 
 <br />
 
 - **24/7 Auto-Ops Workbench**: Wire PromQL/Categraf alert rules straight to on-duty agents. When P99 latency spikes or Pods fail, an agent wakes automatically to inspect logs, isolate root causes, roll out recovery snapshots, and verify recovery.
-- **Full-Stack Agent Capabilities (53 Actions)**: Agents natively operate every layer of the platform under the same RBAC and audit boundary as Web:
-  - **Infrastructure (17)**: clusters, machines, environments, domains, TLS certificates, registries, and audited zero-port HTTPS SSH shells (`podgents ssh`).
-  - **Apps & Ops (11)**: app creation, builds, encrypted configs, multi-cluster rollouts, rollbacks, scaling, live logs, PromQL metrics, and alert rules.
-  - **Collab & Automations (12)**: topics, subtopics, work groups, visual multi-step automations, skills, and repositories.
-  - **Workspace Governance (13)**: agents, runtime pools, model endpoints, members, roles, and audit records.
+- **Agents Operate Everything**: One request drives end-to-end execution across your entire stack—provisioning clusters, domains, TLS certificates, and audited zero-port SSH shells; creating, building, deploying, scaling, and rolling back apps; wiring monitoring alerts and live logs; and orchestrating work groups, automations, and workspace governance under the same RBAC boundary as Web.
 
 ### 4. Work Group Auto-Routing & 26+ CLI Quota-Aware Failover
 

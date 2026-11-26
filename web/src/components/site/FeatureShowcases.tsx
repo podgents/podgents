@@ -1,17 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Check,
+  Boxes,
   CheckCircle2,
   GitBranch,
   Layers,
   Lock,
-  MessageSquare,
   Rocket,
   RotateCcw,
   ScrollText,
   Server,
-  Shield,
   ShieldAlert,
   SlidersHorizontal,
 } from "lucide-react";
@@ -29,16 +27,26 @@ import type { AgentTool, ToolQuota, WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { QuerySeries } from "@/lib/monitoring";
-import {
-  PERMISSION_TOTAL,
-  permissionsByCategory,
-  type PermissionCategoryKey,
-} from "@/lib/permissions";
 import { useReducedMotion } from "@/providers/preferences";
 
 type ReleaseVersion = "v15" | "v16";
 type AppWorkbenchTab = "deploy" | "config" | "logs";
-type CapabilityGroupId = "infra" | "apps" | "collab" | "workspace";
+type ControlScenarioId = "launch" | "scale" | "crew";
+
+interface ControlTile {
+  id: string;
+  domain: string;
+  action: string;
+  outcome: string;
+  icon: "infra" | "apps" | "ops" | "workspace" | "automations";
+}
+
+interface ControlScenario {
+  id: ControlScenarioId;
+  label: string;
+  prompt: string;
+  tiles: ControlTile[];
+}
 
 interface PoolSlotItem {
   id: string;
@@ -83,15 +91,15 @@ function makeLatencySeries(spiking: boolean, zh: boolean): QuerySeries[] {
 
 /**
  * Live product showcases built directly from real PodGents interface primitives:
- * App Delivery Workbench, Auto-Ops Workbench, live Agent Capability Matrix
- * sourced from the platform permission catalog, and full-width GroupFlow + Quota Pool.
+ * App Delivery Workbench, Auto-Ops Workbench, end-to-end Agent Platform Control,
+ * and full-width GroupFlow + Quota Pool.
  */
 export function FeatureShowcases({
   onCelebrate,
 }: {
   onCelebrate?: (x?: number, y?: number) => void;
 }) {
-  const { locale, t } = useI18n();
+  const { locale } = useI18n();
   const reduced = useReducedMotion();
   const zh = locale === "zh-CN";
   const reveal = useReveal();
@@ -104,9 +112,10 @@ export function FeatureShowcases({
   // Stage 2: Real Auto-Ops Workbench state (0=healthy, 1=alert fired, 2=investigating, 3=healed)
   const [opsPhase, setOpsPhase] = useState<0 | 1 | 2 | 3>(0);
 
-  // Stage 3: Live Agent Capability Matrix domain group selection
-  const [capGroup, setCapGroup] = useState<CapabilityGroupId>("infra");
-  const [capPaused, setCapPaused] = useState(false);
+  // Stage 3: End-to-end Agent Platform Control scenario & progressive execution step (0..4)
+  const [controlId, setControlId] = useState<ControlScenarioId>("launch");
+  const [controlStep, setControlStep] = useState<number>(reduced ? 4 : 3);
+  const [controlPaused, setControlPaused] = useState(false);
 
   // Stage 4: Quota-Aware Runtime Pool live failover state
   const [poolPhase, setPoolPhase] = useState<0 | 1 | 2>(0);
@@ -125,7 +134,7 @@ export function FeatureShowcases({
     return () => observer.disconnect();
   }, []);
 
-  // Autonomous cycling for Runtime Pool failover and Capability Matrix domains
+  // Autonomous cycling for Runtime Pool failover
   useEffect(() => {
     if (reduced || !inView) return;
     const poolTimer = window.setInterval(() => {
@@ -134,17 +143,15 @@ export function FeatureShowcases({
     return () => window.clearInterval(poolTimer);
   }, [inView, reduced]);
 
+  // Progressive step animation across the 4 platform modules in the Agent Control showcase
   useEffect(() => {
-    if (reduced || capPaused || !inView) return;
-    const keys: CapabilityGroupId[] = ["infra", "apps", "collab", "workspace"];
-    const timer = window.setInterval(() => {
-      setCapGroup((prev) => {
-        const idx = keys.indexOf(prev);
-        return keys[(idx + 1) % keys.length] ?? "infra";
-      });
-    }, 3600);
-    return () => window.clearInterval(timer);
-  }, [capPaused, inView, reduced]);
+    if (reduced || controlPaused || !inView) return;
+    const delay = controlStep >= 4 ? 3200 : 1200;
+    const timer = window.setTimeout(() => {
+      setControlStep((prev) => (prev >= 4 ? 0 : prev + 1));
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [controlPaused, controlStep, inView, reduced, controlId]);
 
   // Pod-by-pod rolling animation when user triggers Deploy / Rollback
   useEffect(() => {
@@ -182,27 +189,139 @@ export function FeatureShowcases({
     [opsPhase, zh],
   );
 
-  const capabilityGroups = useMemo<
-    {
-      id: CapabilityGroupId;
-      label: string;
-      icon: React.ReactNode;
-      categories: PermissionCategoryKey[];
-    }[]
-  >(
+  const controlScenarios = useMemo<ControlScenario[]>(
     () => [
-      { id: "infra", label: zh ? "基础设施" : "Infra", icon: <Server className="size-3.5 shrink-0" />, categories: ["infrastructure"] },
-      { id: "apps", label: zh ? "应用运维" : "Apps & Ops", icon: <Rocket className="size-3.5 shrink-0" />, categories: ["app_delivery", "app_ops"] },
-      { id: "collab", label: zh ? "协作编排" : "Collab", icon: <MessageSquare className="size-3.5 shrink-0" />, categories: ["collab"] },
-      { id: "workspace", label: zh ? "空间治理" : "Workspace", icon: <Shield className="size-3.5 shrink-0" />, categories: ["workspace_admin"] },
+      {
+        id: "launch",
+        label: zh ? "新服务上线" : "Ship",
+        prompt: zh
+          ? "新建 billing-api，配好 HTTPS 域名、发到双集群并挂上 P99 告警"
+          : "Launch billing-api with HTTPS, deploy to 2 clusters, and set P99 alerts.",
+        tiles: [
+          {
+            id: "infra",
+            domain: zh ? "基础设施" : "Infrastructure",
+            action: zh ? "配好域名与 TLS 证书" : "Domain & TLS certificate",
+            outcome: "billing.acme.com · HTTPS",
+            icon: "infra",
+          },
+          {
+            id: "apps",
+            domain: zh ? "应用发布" : "Build & Deploy",
+            action: zh ? "建应用并双集群滚动发版" : "Build & dual-cluster rollout",
+            outcome: "billing-api v1 · 4/4 Ready",
+            icon: "apps",
+          },
+          {
+            id: "ops",
+            domain: zh ? "监控运维" : "Monitoring & Ops",
+            action: zh ? "挂上 P99 告警与值守策略" : "PromQL alerts & on-duty patrol",
+            outcome: zh ? "P99 < 80ms · 值守就绪" : "P99 < 80ms · On Duty",
+            icon: "ops",
+          },
+          {
+            id: "workspace",
+            domain: zh ? "协作空间" : "Crew & Workspace",
+            action: zh ? "关联代码仓库与负责小队" : "Link repo & assign crew",
+            outcome: zh ? "核心研发群 · 已接管" : "Core Crew · Assigned",
+            icon: "workspace",
+          },
+        ],
+      },
+      {
+        id: "scale",
+        label: zh ? "高峰扩容" : "Scale",
+        prompt: zh
+          ? "把支付服务扩到 6 副本，调大连接池并盯住未来 10 分钟错误率"
+          : "Scale payment-api to 6 replicas, tune pool limits, and watch errors.",
+        tiles: [
+          {
+            id: "apps",
+            domain: zh ? "应用发布" : "Build & Deploy",
+            action: zh ? "保存加密配置并一键扩缩容" : "Encrypted config & scale",
+            outcome: "replicas 4 → 6 · Ready",
+            icon: "apps",
+          },
+          {
+            id: "ops",
+            domain: zh ? "监控运维" : "Monitoring & Ops",
+            action: zh ? "拉取容器日志与实时指标" : "Live container logs & metrics",
+            outcome: "0 errors · P99 19ms",
+            icon: "ops",
+          },
+          {
+            id: "infra",
+            domain: zh ? "基础设施" : "Infrastructure",
+            action: zh ? "巡检节点水位与集群健康" : "Cluster & node capacity check",
+            outcome: zh ? "CPU 42% · 负载健康" : "CPU 42% · Healthy",
+            icon: "infra",
+          },
+          {
+            id: "workspace",
+            domain: zh ? "协作空间" : "Crew & Workspace",
+            action: zh ? "向话题回传变更与验收结论" : "Report rollout in topic",
+            outcome: zh ? "变更记录 · 已闭环" : "Thread · Verified",
+            icon: "workspace",
+          },
+        ],
+      },
+      {
+        id: "crew",
+        label: zh ? "编排值守" : "Crew",
+        prompt: zh
+          ? "拉起发布值守群，把夜间巡检、日志排障和自动回滚串起来"
+          : "Spin up a release crew linking nightly patrol, triage, and rollback.",
+        tiles: [
+          {
+            id: "workspace",
+            domain: zh ? "协作空间" : "Crew & Workspace",
+            action: zh ? "组建工作群并配好交接路由" : "Work group & routing rules",
+            outcome: "Atlas → Forge → Beacon",
+            icon: "workspace",
+          },
+          {
+            id: "automations",
+            domain: zh ? "自动化编排" : "Automations",
+            action: zh ? "创建定时巡检与条件分支" : "Cron patrol & branch steps",
+            outcome: zh ? "0 3 * * * · 已启用" : "0 3 * * * · Active",
+            icon: "automations",
+          },
+          {
+            id: "ops",
+            domain: zh ? "监控运维" : "Monitoring & Ops",
+            action: zh ? "告警事件直连值守智能体" : "Route alerts to on-duty agent",
+            outcome: zh ? "Beacon · 7×24 待命" : "Beacon · 24/7 Ready",
+            icon: "ops",
+          },
+          {
+            id: "infra",
+            domain: zh ? "基础设施" : "Infrastructure",
+            action: zh ? "挂载多机运行时与集群权限" : "Bind hosts & cluster access",
+            outcome: zh ? "3 台机器 · 双集群就绪" : "3 hosts · 2 clusters",
+            icon: "infra",
+          },
+        ],
+      },
     ],
     [zh],
   );
 
-  const activeCapItems = useMemo(() => {
-    const group = capabilityGroups.find((g) => g.id === capGroup) ?? capabilityGroups[0]!;
-    return group.categories.flatMap((cat) => permissionsByCategory(cat));
-  }, [capabilityGroups, capGroup]);
+  const activeControl = controlScenarios.find((s) => s.id === controlId) ?? controlScenarios[0]!;
+
+  function renderControlIcon(kind: ControlTile["icon"]) {
+    switch (kind) {
+      case "infra":
+        return <Server className="size-4" aria-hidden="true" />;
+      case "apps":
+        return <Rocket className="size-4" aria-hidden="true" />;
+      case "ops":
+        return <Activity className="size-4" aria-hidden="true" />;
+      case "automations":
+        return <Layers className="size-4" aria-hidden="true" />;
+      default:
+        return <Boxes className="size-4" aria-hidden="true" />;
+    }
+  }
 
   const demoGroup = useMemo<WorkGroup>(
     () => ({
@@ -611,73 +730,110 @@ export function FeatureShowcases({
             />
           </div>
 
-          {/* Real Agent Capability Matrix — directly sourced from the platform permission catalog */}
+          {/* End-to-End Agent Platform Control Showcase */}
           <div
             className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-6"
-            onMouseEnter={() => setCapPaused(true)}
-            onMouseLeave={() => setCapPaused(false)}
+            onMouseEnter={() => setControlPaused(true)}
+            onMouseLeave={() => setControlPaused(false)}
           >
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
               <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[24px]">
-                {zh ? "Agent 操控一切：全栈平台能力" : "Agents operate everything."}
+                {zh ? "Agent 操控一切" : "Agents operate everything."}
               </h2>
-              <span className="shrink-0 rounded-pill bg-sage-100 px-2.5 py-0.5 font-mono text-micro font-semibold text-brand-soft">
-                {PERMISSION_TOTAL} {zh ? "项能力" : "actions"}
-              </span>
-            </div>
 
-            {/* 4 Balanced Single-Row Capability Domain Tabs */}
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={zh ? "智能体可操作域" : "Agent capability domains"}>
-              {capabilityGroups.map((group) => {
-                const count = group.categories.reduce((sum, cat) => sum + permissionsByCategory(cat).length, 0);
-                const active = capGroup === group.id;
-                return (
-                  <button
-                    key={group.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => {
-                      setCapGroup(group.id);
-                      setCapPaused(true);
-                    }}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-1.5 text-tiny font-medium transition-colors",
-                      active
-                        ? "border-brand-solid bg-brand-solid text-on-brand"
-                        : "border-line bg-surface text-ink-2 hover:border-brand-400 hover:text-ink",
-                    )}
-                  >
-                    {group.icon}
-                    <span>{group.label}</span>
-                    <span className={cn("font-mono text-[10px]", active ? "text-on-brand opacity-80" : "text-ink-4")}>{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Fixed-height Live Capability Grid mirroring PermissionMatrix items */}
-            <div className="h-[268px] overflow-y-auto rounded-2xl border border-line bg-surface p-3.5">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {activeCapItems.map((item) => (
-                  <div
-                    key={item.point}
-                    className="flex items-center gap-2 rounded-xl border border-line-soft bg-surface-2 px-2.5 py-2 transition-colors hover:border-brand-400"
-                  >
-                    <span className="grid size-4 shrink-0 place-items-center rounded-[5px] bg-brand-solid text-on-brand">
-                      <Check className="size-2.5 stroke-[3]" aria-hidden="true" />
-                    </span>
-                    <span className="truncate text-small font-medium text-ink" title={t(item.labelKey)}>
-                      {t(item.labelKey)}
-                    </span>
-                  </div>
-                ))}
+              <div className="flex items-center gap-1" role="tablist" aria-label={zh ? "场景切换" : "Scenarios"}>
+                {controlScenarios.map((scenario) => {
+                  const active = scenario.id === controlId;
+                  return (
+                    <button
+                      key={scenario.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setControlId(scenario.id);
+                        setControlStep(reduced ? 4 : 1);
+                      }}
+                      className={cn(
+                        "rounded-pill border px-2.5 py-1 text-micro font-medium transition-colors",
+                        active
+                          ? "border-brand-solid bg-brand-solid text-on-brand"
+                          : "border-line bg-surface text-ink-2 hover:border-brand-400 hover:text-ink",
+                      )}
+                    >
+                      {scenario.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Compact capability coverage footer */}
-            <div className="flex items-center justify-between text-micro text-ink-3">
-              <span>{zh ? "写代码、建应用、管集群、发版本、查监控、管成员全部原生打通" : "Code, apps, clusters, rollouts, monitoring, and workspace ops—all native."}</span>
+            {/* Single-line User Intent Prompt -> Agent Dispatches Across Stack */}
+            <div className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-3.5 py-2.5">
+              <AgentAvatar who="atlas" size={28} state={controlStep < 4 ? "working" : "done"} showRing={controlStep < 4} />
+              <div className="min-w-0 flex-1 truncate text-small font-medium text-ink" title={activeControl.prompt}>
+                {activeControl.prompt}
+              </div>
+            </div>
+
+            {/* 2x2 Spatial Platform Modules — live outcome cards across Infra, Apps, Ops, and Workspace */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {activeControl.tiles.map((tile, idx) => {
+                const isDone = controlStep > idx;
+                const isRunning = controlStep === idx;
+                return (
+                  <div
+                    key={`${activeControl.id}-${tile.id}`}
+                    className={cn(
+                      "flex h-[120px] flex-col justify-between rounded-2xl border p-3.5 transition-colors duration-300",
+                      isRunning
+                        ? "border-brand-400 bg-surface shadow-xs"
+                        : isDone
+                          ? "border-line bg-surface"
+                          : "border-line-soft bg-surface",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            "grid size-7 shrink-0 place-items-center rounded-lg transition-colors",
+                            isDone || isRunning
+                              ? "bg-sage-100 text-brand-soft"
+                              : "bg-surface-2 text-ink-3",
+                          )}
+                        >
+                          {renderControlIcon(tile.icon)}
+                        </span>
+                        <span className="text-small font-semibold text-ink">{tile.domain}</span>
+                      </div>
+
+                      {isDone ? (
+                        <CheckCircle2 className="size-4 shrink-0 text-ok" aria-hidden="true" />
+                      ) : isRunning ? (
+                        <StatusDot tone="run" />
+                      ) : (
+                        <StatusDot tone="off" />
+                      )}
+                    </div>
+
+                    <div className="truncate text-small text-ink-2">{tile.action}</div>
+
+                    <div
+                      className={cn(
+                        "truncate rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors",
+                        isDone
+                          ? "border-ok-line bg-ok-bg text-ok"
+                          : isRunning
+                            ? "border-brand-400 bg-surface-2 text-brand-soft"
+                            : "border-line-soft bg-surface-2 text-ink-4",
+                      )}
+                    >
+                      {tile.outcome}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
