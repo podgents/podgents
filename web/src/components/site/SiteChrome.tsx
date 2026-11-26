@@ -14,7 +14,7 @@ import { usePreferences } from "@/providers/preferences";
 
 export const SITE_DOMAIN = "podgents.com";
 export const SITE_URL = "https://podgents.com";
-export const SITE_EMAIL = "official@podgents.com";
+export const SITE_EMAIL = "info@podgents.com";
 export const GITHUB_REPO_URL = "https://github.com/podgents/podgents";
 export const DEFAULT_ICP_URL = "https://beian.miit.gov.cn/";
 

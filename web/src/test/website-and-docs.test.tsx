@@ -99,7 +99,7 @@ describe("HomePage and ICP footer", () => {
     const icpLink = screen.getByTestId("site-icp-link") as HTMLAnchorElement;
     expect(icpLink.textContent).toBe("浙ICP备2026000001号-1");
     expect(icpLink.href).toBe("https://beian.miit.gov.cn/");
-    expect(screen.getAllByText("official@podgents.com").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("info@podgents.com").length).toBeGreaterThan(0);
 
     unmount();
 
