@@ -49,3 +49,4 @@ gpg --armor --export <KEY_ID> | gh gpg-key add -
 - 工程架构、模块边界、状态机与测试命令见 [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)。
 - Pull Request 保持聚焦；提交信息用英文，不写任务编号；推送前运行相关的 `contracts`、`server`、
   `daemon`、`cli`、`web` 或 `desktop` 测试。
+- CI 只在 Pull Request 上运行，覆盖版本一致性、Go 格式与 vet、web 与 desktop 类型检查等快速静态检查，不跑测试套件，所以请保证本地测试通过。
