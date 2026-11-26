@@ -1,0 +1,381 @@
+name: Release
+
+# Manual release only: triggered on demand via workflow_dispatch when ready to publish.
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: Mark GitHub Release as a pre-release
+        type: boolean
+        default: false
+      draft:
+        description: Create GitHub Release as a draft
+        type: boolean
+        default: false
+      publish_docker_hub:
+        description: Push multi-arch container image to Docker Hub
+        type: boolean
+        default: true
+      publish_ghcr:
+        description: Push multi-arch container image to GitHub Container Registry (ghcr.io)
+        type: boolean
+        default: true
+      publish_desktop:
+        description: Build and attach desktop installers
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      product_version: ${{ steps.versions.outputs.product_version }}
+      controlplane_version: ${{ steps.versions.outputs.controlplane_version }}
+      web_version: ${{ steps.versions.outputs.web_version }}
+      daemon_version: ${{ steps.versions.outputs.daemon_version }}
+      desktop_version: ${{ steps.versions.outputs.desktop_version }}
+      tag: ${{ steps.versions.outputs.tag }}
+      commit: ${{ steps.versions.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Check version consistency and read release versions
+        id: versions
+        run: |
+          ./scripts/version.sh check
+          product_version=$(./scripts/version.sh get product)
+          controlplane_version=$(./scripts/version.sh get controlplane)
+          web_version=$(./scripts/version.sh get web)
+          daemon_version=$(./scripts/version.sh get daemon)
+          desktop_version=$(./scripts/version.sh get desktop)
+          tag="v${controlplane_version}"
+          commit=$(git rev-parse --short HEAD)
+
+          for ver in "$controlplane_version" "$web_version" "$daemon_version" "$desktop_version"; do
+            if ! grep -q "^## \[${ver}\]" CHANGELOG.md; then
+              echo "::error::CHANGELOG.md is missing an entry for ${ver}"
+              exit 1
+            fi
+          done
+
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            tag_commit=$(git rev-list -n 1 "refs/tags/${tag}")
+            if [ "$tag_commit" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag ${tag} already exists at ${tag_commit}, expected ${GITHUB_SHA}"
+              exit 1
+            fi
+          fi
+
+          {
+            echo "product_version=${product_version}"
+            echo "controlplane_version=${controlplane_version}"
+            echo "web_version=${web_version}"
+            echo "daemon_version=${daemon_version}"
+            echo "desktop_version=${desktop_version}"
+            echo "tag=${tag}"
+            echo "commit=${commit}"
+          } >> "$GITHUB_OUTPUT"
+
+  server-and-agent:
+    name: Build server and agent bundles
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: |
+            contracts/go/go.sum
+            server/go.sum
+            daemon/go.sum
+            cli/go.sum
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build release archives and manifest
+        run: |
+          ./scripts/release.sh --rebuild
+          cp_ver="${{ needs.prepare.outputs.controlplane_version }}"
+          jq -e '.version' "dist/${cp_ver}/manifest.json"
+          rm -f "dist/${cp_ver}/SHA256SUMS"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundles
+          path: dist/${{ needs.prepare.outputs.controlplane_version }}/*
+          if-no-files-found: error
+          retention-days: 5
+
+  desktop:
+    name: Build desktop (${{ matrix.platform }}/${{ matrix.arch }})
+    needs: prepare
+    if: ${{ inputs.publish_desktop }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: darwin
+            arch: arm64
+          - os: ubuntu-latest
+            platform: linux
+            arch: x64
+          - os: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+          - os: windows-latest
+            platform: win32
+            arch: x64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: |
+            contracts/go/go.sum
+            daemon/go.sum
+            cli/go.sum
+            desktop/launcher/go.sum
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: Package desktop installers
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          desktop_ver="${{ needs.prepare.outputs.desktop_version }}"
+          out_dir="dist/desktop/${desktop_ver}"
+          ./scripts/package-desktop.sh \
+            --platform "${{ matrix.platform }}" \
+            --arch "${{ matrix.arch }}" \
+            --out "$out_dir"
+          rm -f "${out_dir}/SHA256SUMS"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/desktop/${{ needs.prepare.outputs.desktop_version }}/*
+          if-no-files-found: error
+          retention-days: 5
+
+  container:
+    name: Build and push container images
+    needs: prepare
+    if: ${{ inputs.publish_ghcr || inputs.publish_docker_hub }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Validate Docker Hub credentials
+        if: ${{ inputs.publish_docker_hub }}
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets are required when publish_docker_hub is enabled."
+            exit 1
+          fi
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ inputs.publish_ghcr }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: ${{ inputs.publish_docker_hub }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Generate container metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: |
+            ghcr.io/${{ github.repository }},enable=${{ inputs.publish_ghcr }}
+            ${{ vars.DOCKERHUB_REPOSITORY || 'podgents/podgents' }},enable=${{ inputs.publish_docker_hub }}
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.controlplane_version }}
+            type=raw,value=${{ needs.prepare.outputs.product_version }},enable=${{ !inputs.prerelease }}
+            type=raw,value=latest,enable=${{ !inputs.prerelease }}
+          labels: |
+            org.opencontainers.image.title=PodGents
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Build and push multi-arch container image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            CONTROLPLANE_VERSION=${{ needs.prepare.outputs.controlplane_version }}
+            DAEMON_VERSION=${{ needs.prepare.outputs.daemon_version }}
+            COMMIT=${{ needs.prepare.outputs.commit }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [prepare, server-and-agent, desktop, container]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.server-and-agent.result == 'success' &&
+      (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') &&
+      (needs.container.result == 'success' || needs.container.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundles
+          path: release-assets
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ inputs.publish_desktop }}
+        with:
+          pattern: desktop-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS
+        run: |
+          cd release-assets
+          rm -f SHA256SUMS
+          LC_ALL=C sha256sum * > SHA256SUMS.tmp
+          mv SHA256SUMS.tmp SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -lh
+
+      - name: Build release notes
+        env:
+          CP_VER: ${{ needs.prepare.outputs.controlplane_version }}
+          WEB_VER: ${{ needs.prepare.outputs.web_version }}
+          DAEMON_VER: ${{ needs.prepare.outputs.daemon_version }}
+          DESKTOP_VER: ${{ needs.prepare.outputs.desktop_version }}
+          DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPOSITORY || 'podgents/podgents' }}
+          GHCR_REPO: ghcr.io/${{ github.repository }}
+          PUBLISH_DOCKER_HUB: ${{ inputs.publish_docker_hub }}
+          PUBLISH_GHCR: ${{ inputs.publish_ghcr }}
+        run: |
+          python3 - <<'PY' > release-notes.md
+          import os, pathlib, re
+
+          targets = {
+              os.environ["CP_VER"],
+              os.environ["WEB_VER"],
+              os.environ["DAEMON_VER"],
+              os.environ["DESKTOP_VER"],
+          }
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          sections = re.split(r"(?m)^(?=## \[)", changelog)
+          matched = []
+          for sec in sections:
+              m = re.match(r"^## \[([^\]]+)\]", sec)
+              if m and m.group(1) in targets:
+                  matched.append(sec.strip())
+
+          out = []
+          if matched:
+              out.append("\n\n".join(matched))
+
+          images = []
+          cp_ver = os.environ["CP_VER"]
+          if os.environ["PUBLISH_GHCR"] == "true":
+              ghcr = os.environ["GHCR_REPO"].lower()
+              images.append(f"- GitHub Container Registry: `{ghcr}:{cp_ver}`")
+          if os.environ["PUBLISH_DOCKER_HUB"] == "true":
+              hub = os.environ["DOCKERHUB_REPO"]
+              images.append(f"- Docker Hub: `{hub}:{cp_ver}`")
+
+          if images:
+              out.append("## Container Images\n\n" + "\n".join(images))
+
+          out.append("## Verification\n\nVerify downloaded assets against `SHA256SUMS`:\n\n```bash\nsha256sum -c SHA256SUMS\n```")
+          pathlib.Path("release-notes.md").write_text("\n\n".join(out) + "\n", encoding="utf-8")
+          PY
+          cat release-notes.md
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          flags=()
+          [ "$DRAFT" = "true" ] && flags+=(--draft)
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" \
+              --title "PodGents ${TAG}" \
+              --notes-file release-notes.md \
+              --draft="${DRAFT}" \
+              --prerelease="${PRERELEASE}"
+          else
+            gh release create "$TAG" release-assets/* \
+              --target "$GITHUB_SHA" \
+              --title "PodGents ${TAG}" \
+              --notes-file release-notes.md \
+              "${flags[@]}"
+          fi

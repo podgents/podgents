@@ -105,26 +105,28 @@ fs.rmSync(cache, { recursive: true, force: true });
 fs.mkdirSync(path.join(runtime, "bin"), { recursive: true });
 
 console.log("Installing pinned packages...");
-execFileSync(
-  "npm",
-  [
-    "install",
-    "--prefix",
-    cache,
-    "--no-save",
-    "--omit=dev",
-    "--ignore-scripts",
-    "--no-audit",
-    "--no-fund",
-    // A cross-target install fetches packages whose os/cpu do not match the host.
-    ...(crossTarget ? ["--force"] : []),
-    `@earendil-works/pi-coding-agent@${versions.pi}`,
-    `agent-browser@${versions.agentBrowser}`,
-    `${agentBrowserPackage}@${versions.agentBrowser}`,
-    `agent-desktop@${versions.agentDesktop}`,
-  ],
-  { stdio: "inherit" },
-);
+const npmArgs = [
+  "install",
+  "--prefix",
+  cache,
+  "--no-save",
+  "--omit=dev",
+  "--ignore-scripts",
+  "--no-audit",
+  "--no-fund",
+  // A cross-target install fetches packages whose os/cpu do not match the host.
+  ...(crossTarget ? ["--force"] : []),
+  `@earendil-works/pi-coding-agent@${versions.pi}`,
+  `agent-browser@${versions.agentBrowser}`,
+  `${agentBrowserPackage}@${versions.agentBrowser}`,
+  `agent-desktop@${versions.agentDesktop}`,
+];
+if (process.platform === "win32") {
+  // Windows invokes .cmd wrappers through cmd.exe to avoid Node's EINVAL on batch files.
+  execFileSync("cmd.exe", ["/c", "npm", ...npmArgs], { stdio: "inherit" });
+} else {
+  execFileSync("npm", npmArgs, { stdio: "inherit" });
+}
 
 const modules = path.join(cache, "node_modules");
 const copy = (from, to, mode) => {

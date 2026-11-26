@@ -54,6 +54,12 @@ const run = (command, args, opts = {}) => {
   }
 };
 
+// Windows .cmd shims (npm, electron-builder) cannot be executed directly via execFileSync.
+const runBatch = (command, args, opts = {}) =>
+  process.platform === "win32"
+    ? run("cmd.exe", ["/c", command, ...args], opts)
+    : run(command, args, opts);
+
 const parseArgs = () => {
   const options = new Map();
   for (let index = 2; index < process.argv.length; index += 1) {
@@ -147,7 +153,12 @@ const main = () => {
   if (requireSignature && dirOnly) fail("--require-signature requires a packaged archive; omit --dir");
   const commit = run("git", ["-C", root, "rev-parse", "--short", "HEAD"], { cwd: root }).trim();
 
-  const builder = path.join(desktop, "node_modules", ".bin", "electron-builder");
+  const builder = path.join(
+    desktop,
+    "node_modules",
+    ".bin",
+    process.platform === "win32" ? "electron-builder.cmd" : "electron-builder",
+  );
   if (!fs.existsSync(builder)) fail("desktop dependencies are missing; run npm ci in desktop/");
 
   const originalPackage = fs.readFileSync(packagePath, "utf8");
@@ -176,8 +187,8 @@ const main = () => {
     // describe this build.
     fs.rmSync(releaseDir, { recursive: true, force: true });
     console.log(`desktop package: PodGents ${version} (${commit}) for ${platform}-${arch}`);
-    run("npm", ["run", "build"], { cwd: desktop, stdio: "inherit" });
-    run(builder, flags, { cwd: desktop, env: builderEnv, stdio: "inherit" });
+    runBatch("npm", ["run", "build"], { cwd: desktop, stdio: "inherit" });
+    runBatch(builder, flags, { cwd: desktop, env: builderEnv, stdio: "inherit" });
   } finally {
     if (versionChanged) fs.writeFileSync(packagePath, originalPackage);
   }
