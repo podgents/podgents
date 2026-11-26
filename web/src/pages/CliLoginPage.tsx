@@ -120,7 +120,7 @@ export function CliLoginPage({ plane, route }: { plane: Plane; route: CliLoginRo
 
   return (
     <AuthCenteredShell maxWidthClass="max-w-[440px]" plainCard>
-      <Card className="w-full rounded-[20px] border-line/85 bg-surface/95 shadow-lg backdrop-blur-md">
+      <Card className="w-full rounded-[20px] border-line bg-surface shadow-lg">
         <CardHeader>
           <span className="grid size-9 place-items-center rounded-[11px] bg-sage-100 text-brand-500">
             <Terminal className="ic" aria-hidden="true" />
