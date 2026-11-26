@@ -84,8 +84,8 @@ export type AppUpdatePhase =
   | "unsupported"
   | "error";
 
-/** Phases an unsigned build reports while it rebuilds itself. */
-export type AppUpdateStep = "pull" | "deps" | "build" | "install" | "done";
+/** Phases an unsigned build reports while it downloads or rebuilds itself. */
+export type AppUpdateStep = "download" | "pull" | "deps" | "build" | "install" | "done";
 
 export interface AppUpdateState {
   phase: AppUpdatePhase;
@@ -103,9 +103,13 @@ export interface AppUpdateState {
   manual: boolean;
   message?: string;
   unsupportedReason?: "unpackaged" | "linux_non_appimage" | "unsigned_mac";
-  /** How the newer version installs: through the feed, or by rebuilding from the repository. */
+  /** How the newer version installs: through the feed, or by an unsigned macOS script flow. */
   install?: "in-app" | "script";
-  /** True when the checkout can rebuild the app in the background, without a terminal. */
+  /** Distinguishes release-feed installation from local checkout rebuilds. */
+  scriptKind?: "install" | "rebuild";
+  /** Copy-ready terminal command for manual installation when in-app script execution cannot run. */
+  updateCommand?: string;
+  /** True when the shell can run the scripted install or rebuild in the background. */
   canApply?: boolean;
   /** Phase of the background rebuild, reported while `install` is "script". */
   step?: AppUpdateStep;

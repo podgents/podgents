@@ -4,9 +4,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  canInstallFromFeed,
   canRebuildApp,
   clearLeftoverBundles,
   LocalBuildRunner,
+  LocalInstallRunner,
   updateScriptPath,
   type BuildResult,
 } from "../src/update-runner";
@@ -124,6 +126,51 @@ describe("LocalBuildRunner", () => {
     expect(result.code).toBe(3);
     expect(result.log).toContain("builder failed");
     expect(result.log).not.toContain("##step");
+  });
+});
+
+describe("LocalInstallRunner", () => {
+  it("runs install-desktop.sh with feed flags and tracks phase markers", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-install-runner-"));
+    dirs.push(dir);
+    const script = path.join(dir, "install-desktop.sh");
+    fs.writeFileSync(
+      script,
+      [
+        "#!/usr/bin/env bash",
+        "printf 'args:%s\\n' \"$*\"",
+        "printf 'markers:%s\\n' \"${PODGENTS_DESKTOP_STEP_MARKERS:-0}\"",
+        "printf '##step download\\n'",
+        "printf '##step install\\n'",
+        "printf '##step done\\n'",
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    expect(canInstallFromFeed(script)).toBe(true);
+    expect(canInstallFromFeed(path.join(dir, "missing.sh"))).toBe(false);
+
+    const steps: string[] = [];
+    const logPath = path.join(dir, "install.log");
+    const result = await new Promise<BuildResult>((resolve) => {
+      new LocalInstallRunner({
+        scriptPath: script,
+        version: "0.1.3-0",
+        feedUrl: "https://example.com/feed",
+        installDir: "/Applications",
+        logPath,
+        onStep: (step) => steps.push(step),
+        onExit: resolve,
+      }).start();
+    });
+
+    expect(result.code).toBe(0);
+    expect(steps).toEqual(["download", "install", "done"]);
+    const raw = fs.readFileSync(logPath, "utf8");
+    expect(raw).toContain("--version 0.1.3-0 --feed https://example.com/feed --install-dir /Applications --step-markers");
+    expect(raw).toContain("markers:1");
   });
 });
 

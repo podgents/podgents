@@ -261,22 +261,47 @@ describe("桌面端更新弹窗", () => {
     await waitFor(() => expect(window.location.hash).toBe("#/settings/desktop"));
   });
 
-  it("未签名 macOS 仓库不在本机时给出重新打包命令", async () => {
+  it("未签名 macOS 无内建更新器时给出安装脚本命令", async () => {
     render(wrap(<DesktopUpdateHost />));
     await waitFor(() => expect(appListeners.size).toBe(1));
 
     emitApp({
       phase: "available",
       install: "script",
+      scriptKind: "install",
       canApply: false,
       version: "0.1.3-0",
       requestId: 1,
       manual: true,
     });
     expect(await screen.findByText("发现新版本")).toBeInTheDocument();
-    expect(screen.getByText(/scripts\/update-desktop\.sh/)).toBeInTheDocument();
+    expect(screen.getByText(/install-desktop\.sh.*--version 0\.1\.3-0/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复制命令" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "下载更新" })).toBeNull();
+  });
+
+  it("未签名 macOS 发行包支持一键后台下载并替换安装", async () => {
+    render(wrap(<DesktopUpdateHost />));
+    await waitFor(() => expect(appListeners.size).toBe(1));
+
+    emitApp({
+      phase: "available",
+      install: "script",
+      scriptKind: "install",
+      canApply: true,
+      version: "0.1.3-0",
+      requestId: 1,
+      manual: true,
+    });
+    expect(await screen.findByText("发现新版本")).toBeInTheDocument();
+    expect(screen.getByText(/发布源下载并校验安装包/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "立即更新" }));
+    expect(bridge.updates.apply).toHaveBeenCalledTimes(1);
+
+    emitApp({ phase: "applying", step: "download" });
+    expect(await screen.findByText("正在安装更新")).toBeInTheDocument();
+    expect(screen.getByText("正在下载并校验安装包")).toBeInTheDocument();
   });
 
   it("未签名 macOS 仓库在本机时一键后台重建", async () => {
@@ -286,6 +311,7 @@ describe("桌面端更新弹窗", () => {
     emitApp({
       phase: "available",
       install: "script",
+      scriptKind: "rebuild",
       canApply: true,
       version: "0.1.3-0",
       requestId: 1,

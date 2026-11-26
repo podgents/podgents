@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-/** Phases the update script reports, in the order it runs them. */
-export type BuildStep = "pull" | "deps" | "build" | "install" | "done";
+/** Phases the update or install script reports, in the order it runs them. */
+export type BuildStep = "download" | "pull" | "deps" | "build" | "install" | "done";
 
 export interface BuildResult {
   /** Process exit code; null when the script was killed or never started. */
@@ -18,6 +18,21 @@ export interface BuildRunnerOptions {
   /** Instance address the rebuilt app keeps opening. */
   serverUrl: string | null;
   arch: string;
+  /** File that receives every line the script prints. */
+  logPath: string;
+  onStep: (step: BuildStep) => void;
+  onExit: (result: BuildResult) => void;
+}
+
+export interface InstallRunnerOptions {
+  /** Bundled install-desktop.sh path. */
+  scriptPath: string;
+  /** Target desktop version (e.g. 0.1.2-0). */
+  version: string;
+  /** Release feed URL carrying SHA256SUMS and the macOS archive. */
+  feedUrl: string;
+  /** Directory holding PodGents.app (e.g. /Applications). */
+  installDir: string;
   /** File that receives every line the script prints. */
   logPath: string;
   onStep: (step: BuildStep) => void;
@@ -54,6 +69,15 @@ export function updateScriptPath(repoDir: string): string {
 /** True when this checkout can rebuild the app without a terminal. */
 export function canRebuildApp(repoDir: string | null): boolean {
   return Boolean(repoDir && fs.existsSync(updateScriptPath(repoDir)));
+}
+
+export function installScriptPath(resourcesPath: string): string {
+  return path.join(resourcesPath, "install-desktop.sh");
+}
+
+/** True when the packaged macOS installer script is bundled alongside resources. */
+export function canInstallFromFeed(scriptPath: string | null): boolean {
+  return Boolean(scriptPath && fs.existsSync(scriptPath));
 }
 
 /** Release directory of the checkout, holding both the artifacts and the unpacked bundle. */
@@ -103,14 +127,10 @@ export function clearLeftoverBundles(repoDir: string | null, execPath: string = 
 }
 
 /**
- * Runs the repository update script in its own session with output in a log file, which is
- * polled for phase markers. The install phase quits and replaces this app, so the child must
- * outlive the process that started it.
- *
- * The script starts through the user's login shell: an app opened from Finder inherits the
- * launchd PATH, which has none of the homebrew/version-manager tools the build needs.
+ * Runs a detached update or install script with output in a log file, polling for phase markers.
+ * The install phase quits and replaces this app, so the child must outlive the parent process.
  */
-export class LocalBuildRunner {
+class DetachedScriptRunner {
   private child: ReturnType<typeof spawn> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private offset = 0;
@@ -119,18 +139,27 @@ export class LocalBuildRunner {
   private pending = "";
   private started = false;
 
-  constructor(private readonly opts: BuildRunnerOptions) {}
+  constructor(
+    private readonly config: {
+      command: string;
+      args: string[];
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      logPath: string;
+      onStep: (step: BuildStep) => void;
+      onExit: (result: BuildResult) => void;
+    },
+  ) {}
 
   start(): void {
     if (this.started) return;
     this.started = true;
-    fs.mkdirSync(path.dirname(this.opts.logPath), { recursive: true });
-    const log = fs.openSync(this.opts.logPath, "w");
-    const command = scriptCommand(this.opts.repoDir, this.opts.arch, this.opts.serverUrl);
-    const shell = resolveLoginShell();
+    fs.mkdirSync(path.dirname(this.config.logPath), { recursive: true });
+    const log = fs.openSync(this.config.logPath, "w");
     try {
-      this.child = spawn(shell, ["-lc", command], {
-        cwd: this.opts.repoDir,
+      this.child = spawn(this.config.command, this.config.args, {
+        cwd: this.config.cwd,
+        env: this.config.env,
         detached: true,
         stdio: ["ignore", log, log],
       });
@@ -158,10 +187,10 @@ export class LocalBuildRunner {
   private read(): void {
     let chunk: string;
     try {
-      const size = fs.statSync(this.opts.logPath).size;
+      const size = fs.statSync(this.config.logPath).size;
       if (size <= this.offset) return;
       const buffer = Buffer.alloc(size - this.offset);
-      const fd = fs.openSync(this.opts.logPath, "r");
+      const fd = fs.openSync(this.config.logPath, "r");
       try {
         fs.readSync(fd, buffer, 0, buffer.length, this.offset);
       } finally {
@@ -189,7 +218,7 @@ export class LocalBuildRunner {
     if (step) {
       if (step === this.step) return;
       this.step = step;
-      this.opts.onStep(step);
+      this.config.onStep(step);
       return;
     }
     this.lines.push(trimmed);
@@ -200,11 +229,54 @@ export class LocalBuildRunner {
     for (const line of this.pending.split("\n")) this.handleLine(line);
     this.pending = "";
     this.stopWatching();
-    this.opts.onExit({ code, log: this.lines.slice(-LOG_TAIL_LINES).join("\n") });
+    this.config.onExit({ code, log: this.lines.slice(-LOG_TAIL_LINES).join("\n") });
   }
 
   private stopWatching(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+}
+
+/**
+ * Runs the repository update script through the user's login shell so apps launched from Finder
+ * retain Homebrew and version-manager tools on PATH.
+ */
+export class LocalBuildRunner extends DetachedScriptRunner {
+  constructor(opts: BuildRunnerOptions) {
+    super({
+      command: resolveLoginShell(),
+      args: ["-lc", scriptCommand(opts.repoDir, opts.arch, opts.serverUrl)],
+      cwd: opts.repoDir,
+      logPath: opts.logPath,
+      onStep: opts.onStep,
+      onExit: opts.onExit,
+    });
+  }
+}
+
+/**
+ * Runs the bundled macOS installer script against the release feed so unsigned builds
+ * distributed without a repository checkout can upgrade in-place.
+ */
+export class LocalInstallRunner extends DetachedScriptRunner {
+  constructor(opts: InstallRunnerOptions) {
+    super({
+      command: "/bin/bash",
+      args: [
+        opts.scriptPath,
+        "--version",
+        opts.version,
+        "--feed",
+        opts.feedUrl,
+        "--install-dir",
+        opts.installDir,
+        "--step-markers",
+      ],
+      env: { ...process.env, PODGENTS_DESKTOP_STEP_MARKERS: "1" },
+      logPath: opts.logPath,
+      onStep: opts.onStep,
+      onExit: opts.onExit,
+    });
   }
 }

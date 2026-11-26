@@ -38,8 +38,11 @@ module.exports = {
     buildResources: "build",
   },
   files: ["dist/**/*", "setup/**/*", "build/icon.png", "package.json"],
-  // Daemon, Pi and the bundled tools live outside the asar so they stay directly executable.
-  extraResources: [{ from: "runtime", to: "runtime", filter: ["**/*"] }],
+  // Daemon, Pi, the bundled tools, and the macOS installer live outside the asar so they stay executable.
+  extraResources: [
+    { from: "runtime", to: "runtime", filter: ["**/*"] },
+    { from: "../scripts/install-desktop.sh", to: "install-desktop.sh" },
+  ],
   extraMetadata: {
     main: "dist/main.js",
     podgents: {

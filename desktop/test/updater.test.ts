@@ -285,9 +285,66 @@ describe("background rebuild", () => {
     });
     service.start();
     const available = await service.check(true);
-    expect(available).toMatchObject({ phase: "available", canApply: false });
+    expect(available).toMatchObject({
+      phase: "available",
+      canApply: false,
+      scriptKind: "install",
+      updateCommand:
+        "curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash -s -- --version 0.1.3-0",
+    });
 
     expect((await service.apply()).phase).toBe("available");
+    service.stop();
+  });
+
+  it("runs the bundled installer script for release builds without a checkout", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-installer-"));
+    const script = path.join(dir, "install-desktop.sh");
+    fs.writeFileSync(script, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+    tempDirs.push(dir);
+
+    const restarted = vi.fn();
+    let captured: import("../src/update-runner").InstallRunnerOptions | null = null;
+
+    const service = new UpdateService({
+      autoUpdate: () => true,
+      onState: (next) => states.push(next),
+      checkSupport: async () => ({ supported: false, reason: "unsigned_mac" }),
+      instanceDesktopVersion: async () => "0.1.3-0",
+      instanceDesktopDownloadUrl: async () => "https://github.com/podgents/podgents/releases",
+      repoDir: () => null,
+      installScriptPath: () => script,
+      installDir: () => "/Applications",
+      buildLogPath: () => path.join(dir, "update-build.log"),
+      restart: restarted,
+      installRunnerFactory: (options) => {
+        captured = options;
+        return { start: () => undefined, cancel: () => undefined };
+      },
+    });
+    service.start();
+    const available = await service.check(true);
+    expect(available).toMatchObject({
+      phase: "available",
+      install: "script",
+      scriptKind: "install",
+      canApply: true,
+    });
+
+    const applying = await service.apply();
+    expect(applying).toMatchObject({ phase: "applying", step: "download" });
+    expect(captured).toMatchObject({
+      scriptPath: script,
+      version: "0.1.3-0",
+      feedUrl: "https://github.com/podgents/podgents/releases/latest/download",
+      installDir: "/Applications",
+    });
+
+    captured!.onStep("install");
+    expect(service.state()).toMatchObject({ phase: "applying", step: "install" });
+    captured!.onExit({ code: 0, log: "" });
+    expect(service.state().phase).toBe("applied");
+    expect(restarted).toHaveBeenCalledTimes(1);
     service.stop();
   });
 });

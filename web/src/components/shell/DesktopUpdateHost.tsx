@@ -92,11 +92,13 @@ export function DesktopUpdateHost() {
 
   const version = state.version ?? state.currentVersion;
   const percent = Math.max(0, Math.min(100, Math.round(state.percent ?? 0)));
-  /** An unsigned macOS build installs a newer version by rebuilding it from the repository. */
+  /** An unsigned macOS build updates via a release-feed script or a local checkout rebuild. */
   const scriptInstall = state.install === "script";
-  /** The checkout is on this Mac, so the rebuild runs here instead of in a terminal. */
+  const isRebuild = isRebuildState(state);
+  /** True when the desktop shell can run the update script in the background. */
   const backgroundBuild = scriptInstall && state.canApply === true;
-  const localUpdateCommand = buildLocalUpdateCommand();
+  const localUpdateCommand =
+    state.updateCommand ?? (isRebuild ? buildLocalUpdateCommand() : buildReleaseInstallCommand(state.version));
   const close = () => {
     if (state.phase === "downloaded" && state.version) dismissedReady.current = state.version;
     setOpen(false);
@@ -184,10 +186,14 @@ export function DesktopUpdateHost() {
             v{state.currentVersion} <span aria-hidden="true">→</span> v{version}
           </div>
           {backgroundBuild ? (
-            <p className="m-0 text-small text-ink-2">{t("desktop.update.localAutoBody")}</p>
+            <p className="m-0 text-small text-ink-2">
+              {t(isRebuild ? "desktop.update.localAutoBody" : "desktop.update.scriptInstallAutoBody")}
+            </p>
           ) : scriptInstall ? (
             <div className="flex flex-col gap-3">
-              <p className="m-0 text-small text-ink-2">{t("desktop.update.localBody")}</p>
+              <p className="m-0 text-small text-ink-2">
+                {t(isRebuild ? "desktop.update.localBody" : "desktop.update.scriptInstallBody")}
+              </p>
               <pre className="m-0 overflow-x-auto rounded-[10px] border border-line-soft bg-surface-2 px-3.5 py-2.5 font-mono text-mini leading-relaxed text-ink">
                 <code>{localUpdateCommand}</code>
               </pre>
@@ -243,7 +249,7 @@ export function DesktopUpdateHost() {
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-2 text-small text-ink-2">
             <MosaicSpinner size={14} />
-            {t(`desktop.update.step.${state.step ?? "pull"}`)}
+            {t(`desktop.update.step.${state.step ?? (isRebuild ? "pull" : "download")}`)}
           </div>
           <span className="text-small text-ink-3">
             {t(state.step === "install" ? "desktop.update.installHint" : "desktop.update.applyingHint")}
@@ -316,12 +322,23 @@ function buildLocalUpdateCommand(): string {
   return `${prefix}./scripts/update-desktop.sh`;
 }
 
+function buildReleaseInstallCommand(version?: string): string {
+  const suffix = version?.trim() ? ` -s -- --version ${version.trim()}` : "";
+  return `curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash${suffix}`;
+}
+
+function isRebuildState(state: AppUpdateState): boolean {
+  if (state.scriptKind === "rebuild") return true;
+  if (state.scriptKind === "install") return false;
+  return state.step === "pull" || state.step === "deps" || state.step === "build";
+}
+
 function titleFor(state: AppUpdateState, t: (key: string) => string): string {
   switch (state.phase) {
     case "available":
       return t("desktop.update.available");
     case "applying":
-      return t("desktop.update.applying");
+      return t(isRebuildState(state) ? "desktop.update.applying" : "desktop.update.installing");
     case "applied":
       return t("desktop.update.applied");
     case "downloading":

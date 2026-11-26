@@ -28,8 +28,11 @@ FEED="${PODGENTS_DESKTOP_FEED_URL:-https://github.com/podgents/podgents/releases
 VERSION="${PODGENTS_DESKTOP_VERSION:-}"
 ZIP_URL="${PODGENTS_DESKTOP_ZIP_URL:-}"
 SHA256="${PODGENTS_DESKTOP_SHA256:-}"
-INSTALL_DIR="${PODGENTS_DESKTOP_INSTALL_DIR:-/Applications}"
+INSTALL_DIR="${PODGENTS_DESKTOP_INSTALL_DIR:-}"
+INSTALL_DIR_EXPLICIT=0
+[ -n "$INSTALL_DIR" ] && INSTALL_DIR_EXPLICIT=1
 NO_LAUNCH="${PODGENTS_DESKTOP_NO_LAUNCH:-}"
+STEP_MARKERS="${PODGENTS_DESKTOP_STEP_MARKERS:-0}"
 
 die() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 # Builds a file:// URL for a local path. curl does not percent-decode file URLs, so local
@@ -39,6 +42,7 @@ file_url() {
 }
 
 step() { printf '\033[36m==>\033[0m %s\n' "$*"; }
+step_marker() { [ "$STEP_MARKERS" = "1" ] && printf '##step %s\n' "$1" || true; }
 ok() { printf '\033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 
@@ -48,18 +52,31 @@ while [ $# -gt 0 ]; do
     --feed) FEED=${2:-}; shift 2 ;;
     --zip) ZIP_URL=${2:-}; shift 2 ;;
     --sha256) SHA256=${2:-}; shift 2 ;;
-    --install-dir) INSTALL_DIR=${2:-}; shift 2 ;;
+    --install-dir) INSTALL_DIR=${2:-}; INSTALL_DIR_EXPLICIT=1; shift 2 ;;
     --no-launch) NO_LAUNCH=1; shift ;;
+    --step-markers) STEP_MARKERS=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
+
+if [ "$INSTALL_DIR_EXPLICIT" -eq 0 ]; then
+  if [ ! -d "/Applications/PodGents.app" ] && [ -d "$HOME/Applications/PodGents.app" ]; then
+    INSTALL_DIR="$HOME/Applications"
+  else
+    INSTALL_DIR="/Applications"
+  fi
+fi
 
 case "$FEED" in
   http://* | https://* | file://*) ;;
   *) [ -d "$FEED" ] || die "feed directory not found: $FEED"; FEED=$(file_url "$FEED") ;;
 esac
 FEED="${FEED%/}"
+case "$FEED" in
+  https://github.com/*/releases) FEED="${FEED}/latest/download" ;;
+  https://github.com/*/releases/latest) FEED="${FEED}/download" ;;
+esac
 
 if [ -n "$ZIP_URL" ]; then
   case "$ZIP_URL" in
@@ -91,10 +108,16 @@ fetch() { # fetch <url> <output>
   esac
 }
 
-download() { # download <url> <output>, with the progress bar curl gives for remote feeds
+download() { # download <url> <output>, with the progress bar curl gives for interactive runs
   case "$1" in
     file://*) cp -f "${1#file://}" "$2" 2>/dev/null ;;
-    *) curl -fL --http1.1 --connect-timeout 15 --max-time 900 --progress-bar -o "$2" "$1" ;;
+    *)
+      if [ "$STEP_MARKERS" = "1" ]; then
+        curl -fsSL --http1.1 --connect-timeout 15 --max-time 900 -o "$2" "$1"
+      else
+        curl -fL --http1.1 --connect-timeout 15 --max-time 900 --progress-bar -o "$2" "$1"
+      fi
+      ;;
   esac
 }
 
@@ -158,6 +181,7 @@ resolve_latest_yml() {
   return 0
 }
 
+step_marker download
 if [ -n "$ZIP_URL" ]; then
   ZIP_NAME=$(basename "${ZIP_URL%%\?*}")
   if [ -z "$VERSION" ]; then
@@ -223,6 +247,7 @@ if [ -n "$EXPECTED_SIZE" ]; then
 fi
 ok "checksum verified"
 
+step_marker install
 step "Unpacking"
 ditto -xk "$ZIP" "$WORK/unpacked" || die "could not unpack $ZIP_NAME"
 NEW_APP="$WORK/unpacked/PodGents.app"
@@ -270,6 +295,7 @@ else
   warn "Unsigned build; quarantine removed. Re-run this script to update."
 fi
 
+step_marker done
 ok "Installed PodGents $VERSION"
 if [ -z "$NO_LAUNCH" ]; then
   open -a "$TARGET" || die "installed, but launch failed; open $TARGET manually"

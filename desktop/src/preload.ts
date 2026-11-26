@@ -38,8 +38,10 @@ interface AppUpdateState {
   message?: string;
   unsupportedReason?: "unpackaged" | "linux_non_appimage" | "unsigned_mac";
   install?: "in-app" | "script";
+  scriptKind?: "install" | "rebuild";
+  updateCommand?: string;
   canApply?: boolean;
-  step?: "pull" | "deps" | "build" | "install" | "done";
+  step?: "download" | "pull" | "deps" | "build" | "install" | "done";
   log?: string;
 }
 
