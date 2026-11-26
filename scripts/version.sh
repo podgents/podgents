@@ -126,6 +126,14 @@ check_lock_versions() {
   done
 }
 
+check_builtin_go_version() {
+  local sym=$1 expected=$2 file="$ROOT/daemon/internal/tools/builtin_runtime.go" actual
+  actual=$(sed -nE "s/^[[:space:]]*${sym}[[:space:]]*=[[:space:]]*\"([^\"]*)\"/\1/p" "$file" | head -1)
+  [ -n "$actual" ] || fail "daemon/internal/tools/builtin_runtime.go is missing $sym"
+  [ "$actual" = "$expected" ] ||
+    fail "daemon/internal/tools/builtin_runtime.go $sym is '$actual', expected '$expected' (must match versions.env)"
+}
+
 # add_missing_artifact_keys appends artifact keys the file does not carry yet.
 #
 # Rewriting an existing line cannot introduce a key that a later release added, so a config
@@ -248,6 +256,9 @@ check_all() {
     [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
       fail "${name} must be x.y.z, got '$current'"
   done
+
+  check_builtin_go_version DefaultAgentBrowserVersion "$(read_key AGENT_BROWSER_VERSION)"
+  check_builtin_go_version DefaultAgentDesktopVersion "$(read_key AGENT_DESKTOP_VERSION)"
 
   expected=$(component_version web)
   [ "$(package_version "$ROOT/web/package.json")" = "$expected" ] ||

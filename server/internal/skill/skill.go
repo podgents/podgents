@@ -66,11 +66,17 @@ type Skill struct {
 	// LastSyncedAt is the time of the last auto-update attempt (success or failure).
 	LastSyncedAt *time.Time `json:"last_synced_at,omitempty"`
 	// LastSyncStatus is ok or failed; empty means never synced.
-	LastSyncStatus string    `json:"last_sync_status,omitempty"`
-	LastSyncError  string    `json:"last_sync_error,omitempty"`
-	CreatedBy      string    `json:"created_by"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	LastSyncStatus string `json:"last_sync_status,omitempty"`
+	LastSyncError  string `json:"last_sync_error,omitempty"`
+	// LastCheckedAt is the time of the last version check against the upstream source.
+	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
+	UpdateAvailable bool       `json:"update_available"`
+	UpstreamVersion string     `json:"upstream_version,omitempty"`
+	UpstreamHash    string     `json:"upstream_hash,omitempty"`
+	LastCheckError  string     `json:"last_check_error,omitempty"`
+	CreatedBy       string     `json:"created_by"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // Write is the input for creating a skill.
@@ -128,7 +134,9 @@ func (s *Service) SetRuntimeSkillProbe(probe func(ctx context.Context, workspace
 // avoid column-order drift.
 const skillColumns = `s.id, s.name, s.description, s.version,
        coalesce(v.content, ''), s.source, s.is_builtin, s.builtin_key, s.origin, s.auto_update,
-       s.last_synced_at, s.last_sync_status, s.last_sync_error, coalesce(s.created_by::text, ''), s.created_at, s.updated_at`
+       s.last_synced_at, s.last_sync_status, s.last_sync_error,
+       s.last_checked_at, s.update_available, s.upstream_version, s.upstream_hash, s.last_check_error,
+       coalesce(s.created_by::text, ''), s.created_at, s.updated_at`
 
 // scanner is satisfied by both pgx.Row and pgx.Rows, so single- and multi-row reads
 // share one scan path.
@@ -142,6 +150,7 @@ func scanSkill(row scanner) (Skill, error) {
 	if err := row.Scan(&item.ID, &item.Name, &item.Description, &item.Version,
 		&item.Content, &item.Source, &item.IsBuiltin, &item.BuiltinKey, &originJSON, &item.AutoUpdate,
 		&item.LastSyncedAt, &item.LastSyncStatus, &item.LastSyncError,
+		&item.LastCheckedAt, &item.UpdateAvailable, &item.UpstreamVersion, &item.UpstreamHash, &item.LastCheckError,
 		&item.CreatedBy, &item.CreatedAt, &item.UpdatedAt); err != nil {
 		return Skill{}, err
 	}
@@ -151,6 +160,10 @@ func scanSkill(row scanner) (Skill, error) {
 	if item.LastSyncedAt != nil {
 		synced := item.LastSyncedAt.UTC()
 		item.LastSyncedAt = &synced
+	}
+	if item.LastCheckedAt != nil {
+		checked := item.LastCheckedAt.UTC()
+		item.LastCheckedAt = &checked
 	}
 	return item, nil
 }
@@ -346,11 +359,23 @@ func (s *Service) Update(ctx context.Context, workspaceID, actorID, skillID stri
 		VALUES ($1, $2, $3, $4, $5)`, workspaceID, skillID, newVersion, nextContent, actorID); err != nil {
 		return Skill{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE skills SET name = $2, description = $3, version = $4, updated_at = now()
-		WHERE id = $1`, skillID, nextName, nextDescription, newVersion); err != nil {
+	var updateErr error
+	if nextContent != strings.TrimSpace(content) {
+		_, updateErr = tx.Exec(ctx, `
+			UPDATE skills SET
+				name = $2, description = $3, version = $4,
+				update_available = false, upstream_version = '', upstream_hash = '',
+				last_checked_at = NULL, last_check_error = '',
+				updated_at = now()
+			WHERE id = $1`, skillID, nextName, nextDescription, newVersion)
+	} else {
+		_, updateErr = tx.Exec(ctx, `
+			UPDATE skills SET name = $2, description = $3, version = $4, updated_at = now()
+			WHERE id = $1`, skillID, nextName, nextDescription, newVersion)
+	}
+	if updateErr != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if errors.As(updateErr, &pgErr) && pgErr.Code == "23505" {
 			return Skill{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "skill_name_exists"})
 		}
 		return Skill{}, v1.NewAPIError(v1.ErrInternal, nil)

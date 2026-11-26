@@ -167,6 +167,101 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, result)
 }
 
+// handleCheckSkillUpdates checks all source-backed skills in the workspace for upstream updates.
+func (s *Server) handleCheckSkillUpdates(w http.ResponseWriter, r *http.Request) {
+	if s.Skills == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermSkillManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	items, err := s.Skills.CheckAllUpdates(r.Context(), pathParam(r, "workspace_id"))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+// handleCheckSkillUpdate checks one skill against its upstream source for updates.
+func (s *Server) handleCheckSkillUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.Skills == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermSkillManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	item, err := s.Skills.CheckUpdate(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "skill_id"))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+// handleApplySkillUpdate pulls the latest upstream content for a skill and creates a new version when changed.
+func (s *Server) handleApplySkillUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.Skills == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermSkillManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	ifMatch, err := ifMatchVersion(r)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Skills.ApplyUpdate(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
+		pathParam(r, "skill_id"), ifMatch, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+// handleLinkSkillSource sets or clears the upstream source URL linked to a skill.
+func (s *Server) handleLinkSkillSource(w http.ResponseWriter, r *http.Request) {
+	if s.Skills == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermSkillManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	ifMatch, err := ifMatchVersion(r)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body skill.LinkSourceInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Skills.LinkSource(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
+		pathParam(r, "skill_id"), body, ifMatch, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
 // handleListRuntimeMCPServers returns runtime MCP servers discovered on a machine (readable by members, non-secret info only).
 func (s *Server) handleListRuntimeMCPServers(w http.ResponseWriter, r *http.Request) {
 	if s.Machines == nil {

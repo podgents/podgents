@@ -681,3 +681,48 @@ func TestServerErrorMapsToExitCode(t *testing.T) {
 	}
 	_ = strconv.Itoa(0)
 }
+
+func TestAgentUpdatePreservesFollowLatestSkills(t *testing.T) {
+	rec := &recorder{handler: func(req recordedRequest) (int, http.Header, string) {
+		if req.Path == "/api/v1/auth/session" {
+			return http.StatusOK, nil, `{"user":{"id":"u1"},"workspaces":[{"id":"ws-1","name":"w","role":"member"}]}`
+		}
+		if req.Method == http.MethodGet {
+			return http.StatusOK, nil, `{
+				"id":"ag-1","name":"Worker","visibility":"public","machine_id":"m-1",
+				"tool":"codex","model":"gpt-5","thinking_level":"","fast_mode":false,
+				"launch_args":[],"role_prompt":"","work_dir":"",
+				"skills":[
+					{"id":"sk-1","name":"browser","follow_latest":true},
+					{"id":"sk-2","name":"lint","follow_latest":false},
+					{"id":"sk-3","name":"deploy","follow_latest":true}
+				],
+				"runtime_skills":[],"mcp_servers":[],"enabled":true,"avatar":"","variables":[]
+			}`
+		}
+		return http.StatusOK, nil, `{"id":"ag-1","name":"Worker Updated"}`
+	}}
+	server := rec.serve(t)
+	defer server.Close()
+	configPath := writeConfig(t, server.URL, "ts_sess_test")
+
+	if _, stderr, code := runCapture(t, []string{"agent", "update", "ag-1", "--name", "Worker Updated",
+		"--config", configPath, "--output", "json"}); code != cli.ExitOK {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	req := lastRequest(t, rec)
+	follow, _ := req.Body["follow_latest_skills"].([]any)
+	if len(follow) != 2 || follow[0] != "sk-1" || follow[1] != "sk-3" {
+		t.Fatalf("follow_latest_skills = %#v, want [sk-1 sk-3]", req.Body["follow_latest_skills"])
+	}
+
+	if _, stderr, code := runCapture(t, []string{"agent", "update", "ag-1", "--skills", "sk-2,sk-3",
+		"--config", configPath, "--output", "json"}); code != cli.ExitOK {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	req2 := lastRequest(t, rec)
+	follow2, _ := req2.Body["follow_latest_skills"].([]any)
+	if len(follow2) != 1 || follow2[0] != "sk-3" {
+		t.Fatalf("filtered follow_latest_skills = %#v, want [sk-3]", req2.Body["follow_latest_skills"])
+	}
+}

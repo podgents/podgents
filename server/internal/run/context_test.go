@@ -76,14 +76,14 @@ func TestPrefixIncludesLongCommandAndBrowserGuidance(t *testing.T) {
 		t.Fatalf("bundled pi without agent-browser bound must not recommend agent-browser:\n%s", bundledPiDisabled)
 	}
 
-	boundOnly := buildPrefix(&agent.Execution{
+	boundOnMachine := buildPrefix(&agent.Execution{
 		Name:       "Codex",
 		RolePrompt: "rule",
 		Tool:       "codex",
 		Skills:     []agent.ResolvedSkill{{Name: "agent-browser", Version: 1}},
 	}, 8000)
-	if strings.Contains(boundOnly, "优先使用平台自带的") || !strings.Contains(boundOnly, "targets[0]") {
-		t.Fatalf("workspace-bound skill alone without runtime binary must not recommend agent-browser:\n%s", boundOnly)
+	if !strings.Contains(boundOnMachine, "agent-browser") {
+		t.Fatalf("machine agent with workspace agent-browser skill bound must recommend agent-browser:\n%s", boundOnMachine)
 	}
 
 	runtimeSkill := buildPrefix(&agent.Execution{
