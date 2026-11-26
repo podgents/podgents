@@ -41,7 +41,7 @@ export const GETTING_STARTED_DOCS: DocPage[] = [
 
 - 官方网站：[https://podgents.com](https://podgents.com)
 - 源码仓库：[github.com/podgents/podgents](https://github.com/podgents/podgents)
-- 联系邮箱：[official@podgents.com](mailto:official@podgents.com)
+- 联系邮箱：[info@podgents.com](mailto:info@podgents.com)
 - 许可协议：Apache License 2.0 + PodGents 自有附加协议（个人与组织内部免费，商用需授权）`,
       en: `## What is PodGents?
 
@@ -70,7 +70,7 @@ The control plane ships as a single modular Go binary (\`podgents-controlplane\`
 
 - Website: [https://podgents.com](https://podgents.com)
 - Repository: [github.com/podgents/podgents](https://github.com/podgents/podgents)
-- Contact: [official@podgents.com](mailto:official@podgents.com)
+- Contact: [info@podgents.com](mailto:info@podgents.com)
 - License: Apache License 2.0 + PodGents Additional Conditions (Free for personal & internal use; commercial use requires authorization)`,
     },
   },
