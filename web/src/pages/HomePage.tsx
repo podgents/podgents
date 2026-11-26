@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowRight, BookOpen } from "lucide-react";
+import { ArrowRight, BookOpen, Gamepad2 } from "lucide-react";
 
 import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { ArchitectureShowcase } from "@/components/site/ArchitectureShowcase";
 import { FeatureShowcases } from "@/components/site/FeatureShowcases";
+import { GentArcade } from "@/components/site/GentArcade";
 import { HeroShowcase } from "@/components/site/HeroShowcase";
 import { LicenseSection } from "@/components/site/LicenseSection";
 import { RuntimeMarqueeStrip, RuntimeShowcase } from "@/components/site/RuntimeShowcase";
@@ -61,7 +62,7 @@ export function HomePage({ plane }: { plane: Plane }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Track scroll progress for header border reveal and subtle ambient atmosphere drift
+  // Track scroll progress for header border reveal and ambient drift
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
@@ -98,22 +99,22 @@ export function HomePage({ plane }: { plane: Plane }) {
       }}
       className="relative h-full overflow-y-auto scroll-smooth bg-bg text-ink"
     >
-      {/* Continuous botanical atmosphere with pointer-reactive dot matrix */}
+      {/* Pointer-reactive botanical atmosphere */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <div
-          className="absolute -top-36 left-1/2 h-[540px] w-[1040px] -translate-x-1/2 rounded-full opacity-70 blur-3xl transition-transform duration-700"
+          className="absolute -top-36 left-1/2 h-[540px] w-[1080px] -translate-x-1/2 rounded-full opacity-75 blur-3xl transition-transform duration-700"
           style={{
-            transform: `translate3d(${(-50 + (cursor.x - 50) * 0.08).toFixed(1)}%, ${(pageScrollRatio * 120).toFixed(0)}px, 0)`,
+            transform: `translate3d(${(-50 + (cursor.x - 50) * 0.08).toFixed(1)}%, ${(pageScrollRatio * 110).toFixed(0)}px, 0)`,
             background:
-              "radial-gradient(circle at 34% 42%, color-mix(in srgb, var(--jade) 20%, transparent), transparent 62%), radial-gradient(circle at 72% 38%, color-mix(in srgb, var(--terra) 15%, transparent), transparent 60%)",
+              "radial-gradient(circle at 32% 40%, color-mix(in srgb, var(--jade) 20%, transparent), transparent 62%), radial-gradient(circle at 74% 36%, color-mix(in srgb, var(--terra) 16%, transparent), transparent 60%)",
           }}
         />
         <div
           className="absolute inset-0 opacity-50"
           style={{
             backgroundImage: "radial-gradient(var(--line-2) 1px, transparent 1px)",
-            backgroundSize: "34px 34px",
-            maskImage: `radial-gradient(460px circle at ${cursor.x.toFixed(1)}% ${cursor.y.toFixed(1)}%, black 0%, rgba(0,0,0,0.22) 55%, transparent 100%)`,
+            backgroundSize: "32px 32px",
+            maskImage: `radial-gradient(480px circle at ${cursor.x.toFixed(1)}% ${cursor.y.toFixed(1)}%, black 0%, rgba(0,0,0,0.2) 55%, transparent 100%)`,
           }}
         />
       </div>
@@ -138,58 +139,45 @@ export function HomePage({ plane }: { plane: Plane }) {
       />
 
       <main className="relative z-10">
-        {/* Centered Editorial Hero with Signature Brush Underline and Floating Mosaic Shards */}
-        <section className="relative overflow-hidden pb-14 pt-10 desk:pb-20 desk:pt-14">
+        {/* Kinetic Hero + Live Authentic Workspace Stage */}
+        <section className="relative overflow-hidden pb-12 pt-9 desk:pb-16 desk:pt-12">
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
             <FloatingStone
-              className="left-[6%] top-16 hidden text-brand-400 opacity-25 desk:block"
+              className="left-[5%] top-12 hidden text-brand-400 opacity-25 desk:block"
               style={
                 {
                   "--dx": "8px",
                   "--dy": "-12px",
                   "--r": "-8deg",
-                  transform: `translate3d(${((50 - cursor.x) * 0.25).toFixed(1)}px, ${((30 - cursor.y) * 0.2).toFixed(1)}px, 0)`,
+                  transform: `translate3d(${((50 - cursor.x) * 0.24).toFixed(1)}px, ${((30 - cursor.y) * 0.18).toFixed(1)}px, 0)`,
                 } as CSSProperties
               }
-              size={44}
+              size={42}
             />
             <FloatingStone
-              className="right-[7%] top-20 hidden text-terra opacity-30 desk:block"
+              className="right-[6%] top-16 hidden text-terra opacity-30 desk:block"
               style={
                 {
                   "--dx": "-10px",
                   "--dy": "10px",
                   "--r": "14deg",
-                  animationDelay: "1.6s",
-                  transform: `translate3d(${((cursor.x - 50) * 0.22).toFixed(1)}px, ${((30 - cursor.y) * 0.18).toFixed(1)}px, 0)`,
+                  animationDelay: "1.4s",
+                  transform: `translate3d(${((cursor.x - 50) * 0.22).toFixed(1)}px, ${((30 - cursor.y) * 0.16).toFixed(1)}px, 0)`,
                 } as CSSProperties
               }
-              size={36}
-            />
-            <FloatingStone
-              className="right-[10%] top-[270px] hidden text-jade opacity-25 desk:block"
-              style={
-                {
-                  "--dx": "-8px",
-                  "--dy": "-10px",
-                  "--r": "-14deg",
-                  animationDelay: "0.9s",
-                  transform: `translate3d(${((50 - cursor.x) * 0.18).toFixed(1)}px, ${((cursor.y - 30) * 0.15).toFixed(1)}px, 0)`,
-                } as CSSProperties
-              }
-              size={28}
+              size={34}
             />
           </div>
 
           <div className="relative mx-auto max-w-[1200px] px-4 desk:px-6">
-            <div className="mx-auto flex max-w-[780px] flex-col items-center text-center">
-              <h1 className="m-0 text-[28px] font-bold leading-[1.15] tracking-[-0.03em] text-ink sm:text-[44px] desk:text-[58px]">
+            <div className="mx-auto flex max-w-[820px] flex-col items-center text-center">
+              <h1 className="m-0 text-[30px] font-bold leading-[1.13] tracking-[-0.03em] text-ink sm:text-[46px] desk:text-[60px]">
                 {zh ? (
                   <>
-                    把散落的 AI 助手，
+                    把散落的编程助手，
                     <br />
                     <span className="relative inline-block text-terra">
-                      变成一支一起交付的团队。
+                      组建成并肩交付的团队。
                       <HeroBrushUnderline />
                     </span>
                   </>
@@ -205,13 +193,13 @@ export function HomePage({ plane }: { plane: Plane }) {
                 )}
               </h1>
 
-              <p className="m-0 mt-5 max-w-[580px] text-[15.5px] leading-[1.7] text-ink-2 desk:text-[17.5px]">
+              <p className="m-0 mt-4 max-w-[560px] text-[15.5px] leading-[1.68] text-ink-2 desk:text-[17px]">
                 {zh
-                  ? "把 Claude Code、Codex、Gemini 等 26+ 编程 CLI 请进同一个可自部署工作空间，一起讨论、写代码、点一下上线。"
-                  : "Bring Claude Code, Codex, Gemini, and 26+ coding CLIs into one self-hosted workspace to plan, code, and ship together."}
+                  ? "Claude Code、Codex、Gemini 等 26+ 编程 CLI 共处一个可自部署空间——讨论、编排、发版与巡检实时贯通。"
+                  : "Claude Code, Codex, Gemini, and 26+ coding CLIs in one self-hosted workspace—threads, routing, K8s rollouts, and live ops in sync."}
               </p>
 
-              <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
                 <div
                   onMouseMove={primaryMagnetic.onMouseMove}
                   onMouseLeave={primaryMagnetic.onMouseLeave}
@@ -234,7 +222,7 @@ export function HomePage({ plane }: { plane: Plane }) {
                   onClick={() => navigate("docs")}
                 >
                   <BookOpen className="size-4" aria-hidden="true" />
-                  {zh ? "阅读文档" : "Read Docs"}
+                  {zh ? "文档" : "Docs"}
                 </Button>
                 <Button
                   variant="outline"
@@ -247,33 +235,44 @@ export function HomePage({ plane }: { plane: Plane }) {
                     GitHub
                   </a>
                 </Button>
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="h-11 rounded-pill px-4 text-ink-2 hover:bg-surface-3 hover:text-ink"
+                  onClick={() => jumpSection("play")}
+                >
+                  <Gamepad2 className="size-4 text-terra" aria-hidden="true" />
+                  {zh ? "小禾快跑" : "Crew Run"}
+                </Button>
               </div>
             </div>
 
-            {/* Interactive Real-Component Hero Stage */}
             <div className="mt-8 desk:mt-10">
-              <HeroShowcase onCelebrate={(x, y) => burst(x, y, 28)} />
+              <HeroShowcase />
             </div>
           </div>
         </section>
 
-        {/* Borderless Dual-Row 26+ CLI Marquee Strip */}
+        {/* Counter-scrolling 26+ CLI Ribbon */}
         <RuntimeMarqueeStrip />
 
-        {/* Original Varied-Rhythm Live Product Capabilities */}
-        <FeatureShowcases onCelebrate={(x, y) => burst(x, y, 32)} />
+        {/* Asymmetric Living Bento Capabilities */}
+        <FeatureShowcases />
 
-        {/* Asymmetric Runtime Ecosystem */}
+        {/* 26+ Native Runtimes & Execution Hosts */}
         <RuntimeShowcase />
 
-        {/* Full-Width Deep-Forest Self-Hosting Contrast Band */}
+        {/* Interactive 60fps Mini-Game */}
+        <GentArcade onCelebrate={(x, y) => burst(x, y, 42)} />
+
+        {/* Deep-Forest Self-Hosting Topology */}
         <ArchitectureShowcase downloadUrl={downloadUrl} />
 
-        {/* Licensing Overview & Open FAQ */}
+        {/* Licensing Overview & FAQ */}
         <LicenseSection />
 
-        {/* Clean Final CTA with Playful Eye-Tracking Gent Companion */}
-        <section className="pb-24 pt-12 desk:pb-32 desk:pt-16">
+        {/* Final CTA with Interactive Gent Crew */}
+        <section className="pb-24 pt-10 desk:pb-32 desk:pt-14">
           <div className="mx-auto max-w-[1200px] px-4 desk:px-6">
             <div
               ref={ctaReveal.ref}
@@ -291,16 +290,16 @@ export function HomePage({ plane }: { plane: Plane }) {
               />
 
               <div className="relative grid items-center gap-8 desk:grid-cols-[1fr_auto]">
-                <div className="max-w-[620px]">
+                <div className="max-w-[600px]">
                   <h2 className="m-0 text-[28px] font-bold leading-[1.2] tracking-[-0.025em] text-ink desk:text-[38px]">
-                    {zh ? "准备好了吗？组建你的 AI 研发团队。" : "Ready to assemble your AI crew?"}
+                    {zh ? "三分钟，在自己的机器上集结小队。" : "Assemble your AI crew in three minutes."}
                   </h2>
-                  <p className="m-0 mt-3 text-[15.5px] leading-[1.7] text-ink-2">
+                  <p className="m-0 mt-3 text-[15px] leading-[1.7] text-ink-2">
                     {zh
-                      ? `个人与组织内部免费使用；商业授权咨询请联系 ${SITE_EMAIL}。`
-                      : `Free for personal and internal use under the PodGents License. Contact ${SITE_EMAIL} for commercial licensing.`}
+                      ? `个人与组织内部免费自部署；商业授权请联系 ${SITE_EMAIL}。`
+                      : `Free for personal and internal self-hosting. Contact ${SITE_EMAIL} for commercial licensing.`}
                   </p>
-                  <div className="mt-7 flex flex-wrap items-center gap-3">
+                  <div className="mt-6 flex flex-wrap items-center gap-3">
                     <Button
                       variant="primary"
                       size="lg"
@@ -311,7 +310,7 @@ export function HomePage({ plane }: { plane: Plane }) {
                       <ArrowRight className="size-4" aria-hidden="true" />
                     </Button>
                     <Button variant="default" size="lg" className="rounded-pill px-5" onClick={() => navigate("docs/quickstart")}>
-                      {zh ? "3 分钟部署文档" : "Quick Start"}
+                      {zh ? "快速部署" : "Quick Start"}
                     </Button>
                     <Button variant="outline" size="lg" className="rounded-pill px-5" asChild>
                       <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
@@ -342,7 +341,7 @@ export function HomePage({ plane }: { plane: Plane }) {
                     </button>
                   </div>
                   <InteractiveGentCompanion
-                    width={188}
+                    width={184}
                     onCelebrate={(x, y) => burst(x, y, 36)}
                     onOpenPalette={() => setPlaygroundOpen(true)}
                   />

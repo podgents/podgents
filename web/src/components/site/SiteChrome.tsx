@@ -101,8 +101,9 @@ export function SiteHeader({
         <nav className="hidden items-center gap-1 desk:flex" aria-label={zh ? "主导航" : "Primary"}>
           <NavLink onClick={() => goSection("features")}>{zh ? "能力" : "Features"}</NavLink>
           <NavLink onClick={() => goSection("runtimes")}>{zh ? "运行时" : "Runtimes"}</NavLink>
+          <NavLink onClick={() => goSection("play")}>{zh ? "小游戏" : "Play"}</NavLink>
           <NavLink onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</NavLink>
-          <NavLink onClick={() => goSection("license")}>{zh ? "许可与 FAQ" : "License & FAQ"}</NavLink>
+          <NavLink onClick={() => goSection("license")}>{zh ? "许可" : "License"}</NavLink>
           <NavLink active={mode === "docs"} onClick={() => navigate("docs")}>
             {zh ? "文档" : "Docs"}
           </NavLink>
@@ -195,6 +196,7 @@ export function SiteHeader({
               <div className="mt-6 flex flex-col gap-1">
                 <MobileNavItem onClick={() => goSection("features")}>{zh ? "核心能力" : "Features"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("runtimes")}>{zh ? "26+ 运行时" : "26+ Runtimes"}</MobileNavItem>
+                <MobileNavItem onClick={() => goSection("play")}>{zh ? "小禾快跑" : "Crew Run"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("license")}>{zh ? "许可与 FAQ" : "License & FAQ"}</MobileNavItem>
                 <MobileNavItem

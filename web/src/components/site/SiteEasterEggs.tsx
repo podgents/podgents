@@ -158,14 +158,14 @@ export function InteractiveGentCompanion({
   const lines = zh
     ? [
         "26 个编程助手已就位，随时开干！",
-        "试试按 ⌘K 呼出隐藏终端 🤫",
-        "点一下批准，4 个 Pod 秒级滚动！",
+        "试试「小禾组队快跑」能集结几位队友？",
+        "按 ⌘K 呼出隐藏终端 🤫",
         "Zero Redis · Zero Kafka · 100% 可自部署",
       ]
     : [
         "26+ coding CLIs standing by!",
+        "Can you assemble all 5 Gents in Crew Run?",
         "Psst… press ⌘K for the secret playground 🤫",
-        "One approval click → 4/4 Pods rolling!",
         "Zero Redis · Zero Kafka · 100% self-hosted",
       ];
 
@@ -274,8 +274,18 @@ export function SitePlaygroundPalette({
 
   const actions = [
     {
+      id: "play",
+      icon: <Wand2 className="size-4 text-terra" />,
+      label: zh ? "开玩「小禾组队快跑」" : "Play Gent Crew Run",
+      cmd: "#play",
+      run: () => {
+        onClose();
+        onJumpSection("play");
+      },
+    },
+    {
       id: "party",
-      icon: <Sparkles className="size-4 text-terra" />,
+      icon: <Sparkles className="size-4 text-amber" />,
       label: zh ? "放一场马赛克礼花" : "Launch mosaic confetti",
       cmd: "podgents party",
       run: () => {
@@ -300,16 +310,6 @@ export function SitePlaygroundPalette({
       run: () => {
         setTheme(resolvedTheme === "dark" ? "light" : "dark");
         onClose();
-      },
-    },
-    {
-      id: "features",
-      icon: <Wand2 className="size-4 text-brand-500" />,
-      label: zh ? "前往沉浸式功能长卷" : "Jump to interactive feature story",
-      cmd: "#features",
-      run: () => {
-        onClose();
-        onJumpSection("features");
       },
     },
     {
