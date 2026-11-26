@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "podgents-site",
+  "main": "worker.js",
+  "compatibility_date": "2025-10-01",
+  "workers_dev": false,
+  "assets": {
+    "directory": "../../web/dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
+  "routes": [
+    { "pattern": "podgents.com", "custom_domain": true },
+    { "pattern": "www.podgents.com", "custom_domain": true }
+  ]
+}
