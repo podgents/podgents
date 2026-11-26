@@ -1,0 +1,22 @@
+# Cloudflare Pages/Workers static-asset caching (copied into dist/ by Vite).
+#
+# Hashed bundles and runtime logos never change under the same name; the HTML shell and
+# the theme bootstrap must always be revalidated so a deploy is visible immediately.
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/runtimes/*
+  Cache-Control: public, max-age=604800
+
+/avatars/*
+  Cache-Control: public, max-age=604800
+
+/theme-init.js
+  Cache-Control: public, max-age=0, must-revalidate
+
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
