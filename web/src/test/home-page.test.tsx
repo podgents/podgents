@@ -43,9 +43,10 @@ function renderHome() {
 }
 
 describe("Official website HomePage", () => {
-  it("renders the full workspace shell with Free Discussion, topic switching, sidebar views, and custom prompts", () => {
+  it("uses the unified login slogan and renders the full workspace shell", () => {
     renderHome();
 
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("把 AI 助手，变成并肩交付的团队。");
     expect(screen.getByTestId("hero-showcase")).toBeTruthy();
     expect(screen.getAllByText("自由讨论").length).toBeGreaterThanOrEqual(1);
 
@@ -58,20 +59,22 @@ describe("Official website HomePage", () => {
     expect(screen.getByText("帮我检查支付网关延迟")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "应用发布" }));
-    expect(screen.getByText("payment-api · v16")).toBeTruthy();
+    expect(screen.getAllByText("payment-api · v16").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("supports interactive delivery, Auto-Ops, CLI control, and crew scheduling panels", () => {
+  it("supports real App Delivery workbench, Auto-Ops drill, ElevationCard approval, and GroupFlow", () => {
     renderHome();
 
-    fireEvent.click(screen.getByRole("button", { name: /发布 v16/ }));
-    expect(screen.getAllByText("payment-api · v16").length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByRole("button", { name: /回滚 v15/ }));
+    expect(screen.getByText("payment-api · v15")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "日志与指标" }));
-    expect(screen.getByText("app.metrics.read")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "加密配置快照" }));
+    expect(screen.getByText("DATABASE_URL")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "工作群接力" }));
-    expect(screen.getByText("有序交接")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /同意本次/ }));
+    expect(screen.getByText(/snapshot v16 rolled out/)).toBeTruthy();
+
+    expect(screen.getAllByText("mac-studio-m4").length).toBeGreaterThanOrEqual(2);
   });
 
   it("renders the interactive Gent crew showcase", () => {

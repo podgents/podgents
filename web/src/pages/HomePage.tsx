@@ -18,7 +18,7 @@ import { useSession } from "@/lib/session";
 
 /** Official PodGents product website served at the web application root. */
 export function HomePage({ plane }: { plane: Plane }) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const session = useSession();
   const zh = locale === "zh-CN";
   const meta = plane.meta.meta;
@@ -34,10 +34,8 @@ export function HomePage({ plane }: { plane: Plane }) {
   const { burst, ConfettiCanvas } = useMosaicConfetti();
 
   useEffect(() => {
-    document.title = zh
-      ? "PodGents — 把 AI 编程助手，变成全流程自主交付的团队"
-      : "PodGents — Turn coding agents into an autonomous engineering team";
-  }, [zh]);
+    document.title = `PodGents — ${t("app.tagline")}`;
+  }, [t]);
 
   // Global Cmd+K / Ctrl+K shortcut for the command palette
   useEffect(() => {
@@ -144,25 +142,12 @@ export function HomePage({ plane }: { plane: Plane }) {
           <div className="relative mx-auto max-w-[1200px] px-4 desk:px-6">
             <div className="mx-auto flex max-w-[780px] flex-col items-center text-center">
               <h1 className="m-0 text-[28px] font-bold leading-[1.15] tracking-[-0.03em] text-ink sm:text-[46px] desk:text-[58px]">
-                {zh ? (
-                  <>
-                    把散落的编程助手，
-                    <br />
-                    <span className="relative inline-block text-terra">
-                      变成自主交付的团队。
-                      <HeroBrushUnderline />
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    Turn coding agents
-                    <br />
-                    <span className="relative inline-block text-terra">
-                      into a team that ships.
-                      <HeroBrushUnderline />
-                    </span>
-                  </>
-                )}
+                {t("login.headlineLead")}
+                <br />
+                <span className="relative inline-block text-terra">
+                  {t("login.headlineAccent")}
+                  <HeroBrushUnderline />
+                </span>
               </h1>
 
               <p className="m-0 mt-3.5 max-w-[560px] text-[15px] leading-[1.65] text-ink-2 desk:text-[16.5px]">

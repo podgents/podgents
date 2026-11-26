@@ -393,7 +393,7 @@ export function SiteFooter({
   meta?: Meta | null;
   onJumpContact?: () => void;
 }) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const zh = locale === "zh-CN";
   const icpNumber = meta?.icp_number?.trim() || "";
   const icpUrl = meta?.icp_url?.trim() || DEFAULT_ICP_URL;
@@ -429,7 +429,7 @@ export function SiteFooter({
               <span className="text-[17px] font-bold tracking-[-0.02em] text-ink">PodGents</span>
             </button>
             <p className="m-0 max-w-[290px] text-body text-ink-3">
-              {zh ? "把 AI 编程助手，变成全流程自主交付的团队。" : "Turn your coding agents into an autonomous engineering team."}
+              {t("app.tagline")}
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-small text-ink-2">
               <a

@@ -2,33 +2,38 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   CheckCircle2,
-  Flag,
+  GitBranch,
+  Layers,
   Lock,
-  MessageSquare,
-  RotateCcw,
   Rocket,
+  RotateCcw,
+  ScrollText,
+  Server,
   ShieldAlert,
-  ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
   Terminal,
 } from "lucide-react";
 
+import { Tool, ToolBlock, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
+import { AppMark } from "@/components/apps/shared";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
+import { GroupFlow } from "@/components/groups/GroupFlow";
 import { MetricChart } from "@/components/monitoring/MetricChart";
 import { QuotaCompactStrip } from "@/components/quota/QuotaSummary";
+import { ElevationCard } from "@/components/topics/ElevationCard";
 import { Button } from "@/components/ui/button";
-import { StatusDot } from "@/components/ui/pill";
+import { Pill, StatusDot } from "@/components/ui/pill";
 import { useReveal } from "@/hooks/useReveal";
-import type { AgentTool, ToolQuota } from "@/lib/catalog";
+import type { AgentTool, ToolQuota, WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import type { Operation, OperationState } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import type { QuerySeries } from "@/lib/monitoring";
 import { useReducedMotion } from "@/providers/preferences";
 
 type ReleaseVersion = "v15" | "v16";
-type CliCapabilityId = "deploy" | "scale" | "observe" | "shell" | "collab";
-type ScheduleTab = "pool" | "routing";
+type AppWorkbenchTab = "deploy" | "config" | "logs";
 
 interface PoolSlotItem {
   id: string;
@@ -72,9 +77,9 @@ function makeLatencySeries(spiking: boolean, zh: boolean): QuerySeries[] {
 }
 
 /**
- * Interactive capability showcase highlighting PodGents' core product strengths:
- * effortless multi-cluster delivery, 24/7 Auto-Ops, unified agent CLI control,
- * and zero-CLS runtime scheduling & failover.
+ * Live product showcases built directly from real PodGents interface primitives:
+ * App Delivery Workbench, Auto-Ops Workbench, Tool + ElevationCard governance,
+ * and full-width GroupFlow + Quota-Aware Runtime Pool.
  */
 export function FeatureShowcases({
   onCelebrate,
@@ -86,34 +91,27 @@ export function FeatureShowcases({
   const zh = locale === "zh-CN";
   const reveal = useReveal();
 
-  // Pillar 1: One-click deploy & atomic rollback
-  const [releaseVer, setReleaseVer] = useState<ReleaseVersion>("v15");
+  // Stage 1: Real AppDetailPage Workbench state
+  const [appTab, setAppTab] = useState<AppWorkbenchTab>("deploy");
+  const [releaseVer, setReleaseVer] = useState<ReleaseVersion>("v16");
   const [rollingCount, setRollingCount] = useState<number>(4);
 
-  // Pillar 2: Auto-Ops drill state (0 = healthy, 1 = alert fired, 2 = investigating, 3 = healed)
+  // Stage 2: Real Auto-Ops Workbench state (0=healthy, 1=alert fired, 2=investigating, 3=healed)
   const [opsPhase, setOpsPhase] = useState<0 | 1 | 2 | 3>(0);
 
-  // Pillar 3: Unified agent CLI capability selector
-  const [cliCap, setCliCap] = useState<CliCapabilityId>("deploy");
+  // Stage 3: Real ElevationCard interactive state
+  const [elevState, setElevState] = useState<OperationState>("requested");
 
-  // Pillar 4: Quota-aware runtime pool & work-group handoff
-  const [scheduleTab, setScheduleTab] = useState<ScheduleTab>("pool");
+  // Stage 4: Quota-Aware Runtime Pool live failover state
   const [poolPhase, setPoolPhase] = useState<0 | 1 | 2>(0);
-  const [routeStage, setRouteStage] = useState<0 | 1 | 2 | 3>(1);
 
-  // Autonomous subtle cycling for Pillar 4 only — strictly zero layout shift
+  // Autonomous subtle failover & Auto-Ops patrol preview without shifting layout
   useEffect(() => {
     if (reduced) return;
     const poolTimer = window.setInterval(() => {
       setPoolPhase((p) => ((p + 1) % 3) as 0 | 1 | 2);
     }, 3400);
-    const routeTimer = window.setInterval(() => {
-      setRouteStage((s) => ((s + 1) % 4) as 0 | 1 | 2 | 3);
-    }, 2200);
-    return () => {
-      window.clearInterval(poolTimer);
-      window.clearInterval(routeTimer);
-    };
+    return () => window.clearInterval(poolTimer);
   }, [reduced]);
 
   // Pod-by-pod rolling animation when user triggers Deploy / Rollback
@@ -121,7 +119,7 @@ export function FeatureShowcases({
     if (rollingCount >= 4) return;
     const timer = window.setTimeout(() => {
       setRollingCount((c) => Math.min(4, c + 1));
-    }, 360);
+    }, 340);
     return () => window.clearTimeout(timer);
   }, [rollingCount]);
 
@@ -135,6 +133,7 @@ export function FeatureShowcases({
   }, [opsPhase]);
 
   function triggerDeploy(nextVer: ReleaseVersion, event: React.MouseEvent<HTMLButtonElement>) {
+    setAppTab("deploy");
     setReleaseVer(nextVer);
     setRollingCount(reduced ? 4 : 0);
     if (nextVer === "v16") {
@@ -149,6 +148,66 @@ export function FeatureShowcases({
   const latencySeries = useMemo(
     () => makeLatencySeries(opsPhase === 1 || opsPhase === 2, zh),
     [opsPhase, zh],
+  );
+
+  const demoOperation = useMemo<Operation>(() => {
+    const now = new Date();
+    const expires = new Date(now.getTime() + 15 * 60_000).toISOString();
+    return {
+      id: "op-prod-release-v16",
+      topic_id: "topic-1",
+      run_id: "run-1",
+      agent_id: "beacon",
+      permission_point: "app.release.deploy",
+      target_resource: "payment-api · prod",
+      app_id: "cn-hangzhou, sg-prod",
+      params_digest: "9c4e7f2b81d04a6e3f12b7c9d4e5a6f8",
+      summary_key: "",
+      state: elevState,
+      created_at: now.toISOString(),
+      expires_at: expires,
+      decided_by: elevState === "approved" || elevState === "rejected" ? "chenpeman" : undefined,
+      decided_at: elevState === "approved" || elevState === "rejected" ? now.toISOString() : undefined,
+      can_decide: true,
+    };
+  }, [elevState]);
+
+  const demoGroup = useMemo<WorkGroup>(
+    () => ({
+      id: "grp-delivery",
+      name: zh ? "核心研发交付群" : "Core Delivery Crew",
+      description: "",
+      group_prompt: "",
+      first_handler_agent_id: "atlas",
+      members: [
+        { id: "atlas", name: "Atlas", enabled: true, available: true },
+        { id: "forge", name: "Forge", enabled: true, available: true },
+        { id: "beacon", name: "Beacon", enabled: true, available: true },
+      ],
+      routing_rules: [
+        {
+          id: "r-1",
+          when: { kind: "outcome", value: "patch_ready" },
+          then: { action: "handoff", agent_ids: ["forge"] },
+        },
+        {
+          id: "r-2",
+          when: { kind: "judge", condition: zh ? "验证通过需发布" : "verified for release" },
+          then: { action: "handoff", agent_ids: ["beacon"] },
+        },
+        {
+          id: "r-3",
+          when: { kind: "always" },
+          then: { action: "end", agent_ids: [] },
+        },
+      ],
+      avatar: "",
+      created_by: "u-1",
+      created_at: "2026-11-26T00:00:00Z",
+      updated_at: "2026-11-26T00:00:00Z",
+      version: 1,
+    }),
+    [zh],
   );
 
   const failoverActive = poolPhase === 2;
@@ -225,78 +284,12 @@ export function FeatureShowcases({
     ];
   }, [failoverActive, primaryUsed]);
 
-  const cliCapabilities: Record<
-    CliCapabilityId,
-    {
-      label: string;
-      permission: string;
-      approval: "granted" | "elevated";
-      command: string;
-      lines: string[];
-    }
-  > = {
-    deploy: {
-      label: zh ? "构建与发布" : "Build & Deploy",
-      permission: "app.release.deploy",
-      approval: "granted",
-      command: "podgents app deploy payment-api --env prod --commit a4d91c7",
-      lines: [
-        "✓ Built immutable image digest sha256:9c4e7f2b",
-        "✓ Sealed AES-256 env snapshot (release v16)",
-        "✓ Rolled out cn-hangzhou (2/2) · sg-prod (2/2)",
-      ],
-    },
-    scale: {
-      label: zh ? "扩容与重启" : "Scale & Restart",
-      permission: "app.instance.scale",
-      approval: "granted",
-      command: "podgents app scale payment-api --env prod --replicas 4",
-      lines: [
-        "✓ Target replicas updated 2 → 4 across 2 clusters",
-        "✓ Readiness probes healthy (avg boot 1.4s)",
-        "✓ Audit log recorded under agent/beacon",
-      ],
-    },
-    observe: {
-      label: zh ? "日志与指标" : "Logs & Metrics",
-      permission: "app.metrics.read",
-      approval: "granted",
-      command: "podgents app logs payment-api --env prod --since 10m --grep 502",
-      lines: [
-        "14:21:08 sg-prod  upstream pool wait=71ms (20/20 busy)",
-        "14:21:11 sg-prod  readinessProbe timeout after 3000ms",
-        "→ 2 anomalies grouped · root cause attached to topic",
-      ],
-    },
-    collab: {
-      label: zh ? "工作流与子话题" : "Topics & Flows",
-      permission: "collab.subtopic.create",
-      approval: "granted",
-      command: "podgents subtopic create --title '500 RPS replay' --assign forge",
-      lines: [
-        "✓ Isolated subtopic #42 created for @Forge",
-        "✓ Main thread stays clean while load test runs",
-        "✓ Summary auto-posted back to parent topic",
-      ],
-    },
-    shell: {
-      label: zh ? "零端口终端" : "Encrypted Shell",
-      permission: "infra.cluster.pod_exec",
-      approval: "elevated",
-      command: "podgents ssh pod/prod/payment-api-7d9b4 --container api",
-      lines: [
-        "✓ One-time human elevation approved (#op-8f2a)",
-        "✓ Tunneled over HTTPS :443 · Ed25519 key pinned",
-        "✓ Full terminal transcript audited in workspace",
-      ],
-    },
-  };
-
-  const activeCli = cliCapabilities[cliCap];
   const clusters = [
     { name: "cn-hangzhou", pods: ["payment-api-a1", "payment-api-b2"] },
     { name: "sg-prod", pods: ["payment-api-c3", "payment-api-d4"] },
   ];
+
+  const opsActive = opsPhase === 1 || opsPhase === 2;
 
   return (
     <section id="features" className="relative scroll-mt-16 py-16 desk:py-24">
@@ -307,439 +300,417 @@ export function FeatureShowcases({
           reveal.visible ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0",
         )}
       >
-        {/* Row 1: Effortless Delivery (7 cols) + 24/7 Auto-Ops (5 cols) */}
-        <div className="grid gap-6 desk:grid-cols-12">
-          {/* Pillar 1: Foolproof Multi-Cluster Build, Deploy & Atomic Rollback */}
-          <div className="flex flex-col justify-between gap-6 rounded-[24px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-7">
-            <div className="flex flex-col gap-3.5">
-              <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[24px]">
-                {zh ? "傻瓜式构建发布，一键多集群滚动与回滚" : "One-click multi-cluster deploy and atomic rollback."}
-              </h2>
+        {/* STAGE 1: Full-Width Real AppDetailPage Delivery Workbench */}
+        <div className="flex flex-col gap-5 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[26px]">
+              {zh ? "傻瓜式构建发布，一键多集群滚动与回滚" : "One-click multi-cluster deploy and atomic rollback."}
+            </h2>
+
+            <div className="flex items-center gap-2">
+              <Button
+                variant={releaseVer === "v16" ? "primary" : "accent"}
+                size="sm"
+                className="rounded-pill px-3.5"
+                onClick={(e) => triggerDeploy("v16", e)}
+              >
+                <Rocket className="size-3.5" aria-hidden="true" />
+                {zh ? "发布 v16" : "Deploy v16"}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-pill px-3"
+                disabled={releaseVer === "v15" && rollingCount === 4}
+                onClick={(e) => triggerDeploy("v15", e)}
+              >
+                <RotateCcw className="size-3" aria-hidden="true" />
+                {zh ? "回滚 v15" : "Rollback v15"}
+              </Button>
+            </div>
+          </div>
+
+          {/* Real AppDetailPage Workbench Frame */}
+          <div className="overflow-hidden rounded-2xl border border-line-2 bg-surface shadow-sm">
+            {/* Real App Header Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3.5 sm:px-5">
+              <div className="flex min-w-0 items-center gap-3">
+                <AppMark size={38} />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-title font-bold text-ink">payment-api</span>
+                    <span className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface-2 px-2.5 py-0.5 font-mono text-micro text-ink-2">
+                      <GitBranch className="size-3 text-ink-4" aria-hidden="true" />
+                      <span>podgents/payment-api</span>
+                      <span className="rounded-xs bg-surface-3 px-1 text-[10px] text-ink">main</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant={releaseVer === "v16" ? "primary" : "accent"}
-                  size="sm"
-                  className="rounded-pill px-3.5"
-                  onClick={(e) => triggerDeploy("v16", e)}
-                >
-                  <Rocket className="size-3.5" aria-hidden="true" />
-                  {zh ? "发布 v16" : "Deploy v16"}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="rounded-pill px-3"
-                  disabled={releaseVer === "v15" && rollingCount === 4}
-                  onClick={(e) => triggerDeploy("v15", e)}
-                >
-                  <RotateCcw className="size-3" aria-hidden="true" />
-                  {zh ? "回滚 v15" : "Rollback v15"}
-                </Button>
-              </div>
-            </div>
-
-            {/* Visual Snapshot Pipeline */}
-            <div className="flex flex-col gap-3 rounded-2xl border border-line bg-surface p-4 sm:p-5">
-              {/* Immutable Snapshot Header */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-soft bg-surface-2 px-3.5 py-2.5">
-                <div className="flex flex-wrap items-center gap-2 font-mono text-small">
-                  <span className="font-bold text-ink">payment-api · {releaseVer}</span>
-                  <span className="text-ink-4">/</span>
-                  <span className="text-ink-3">{releaseVer === "v16" ? "commit a4d91c7" : "commit 82e10f3"}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-pill bg-sage-100 px-2.5 py-0.5 font-mono text-[10.5px] font-medium text-brand-soft">
-                    <Lock className="size-3" aria-hidden="true" />
-                    {zh ? "镜像 + AES-256 配置快照" : "Image + AES-256 Config"}
-                  </span>
-                </div>
-              </div>
-
-              {/* Dual-Cluster Rolling Pod Grid */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                {clusters.map((cluster, cIdx) => (
-                  <div key={cluster.name} className="rounded-xl border border-line bg-surface-2/60 p-3.5">
-                    <div className="mb-2.5 flex items-center justify-between font-mono text-small">
-                      <span className="font-semibold text-ink">{cluster.name}</span>
-                      <span
-                        className={cn(
-                          "inline-flex w-[80px] items-center justify-end gap-1 text-[11px] font-medium",
-                          rollingCount >= (cIdx + 1) * 2 ? "text-ok" : "text-terra",
-                        )}
-                      >
-                        {rollingCount >= (cIdx + 1) * 2 ? (
-                          <>
-                            <CheckCircle2 className="size-3" aria-hidden="true" />
-                            2/2 Ready
-                          </>
-                        ) : (
-                          <span>{zh ? "滚动中…" : "Rolling…"}</span>
-                        )}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
-                      {cluster.pods.map((pod, pIdx) => {
-                        const globalIdx = cIdx * 2 + pIdx;
-                        const updated = globalIdx < rollingCount;
-                        const shownVer = updated ? releaseVer : releaseVer === "v16" ? "v15" : "v16";
-                        return (
-                          <div
-                            key={pod}
-                            className={cn(
-                              "flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[11.5px] transition-colors duration-300",
-                              updated
-                                ? "border-ok-line/80 bg-ok-bg/45 text-ink"
-                                : "border-terra-200 bg-terra-50/70 text-ink-2",
-                            )}
-                          >
-                            <span className="inline-flex items-center gap-2 truncate">
-                              <StatusDot tone={updated ? "ok" : "run"} />
-                              {pod}
-                            </span>
-                            <span className="shrink-0 font-semibold text-ink-2">{shownVer}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Pillar 2: 24/7 Autonomous Auto-Ops */}
-          <div className="flex flex-col justify-between gap-5 rounded-[24px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-5">
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[24px]">
-                  {zh ? "7×24 自动运维巡检" : "24/7 Auto-Ops patrol"}
-                </h2>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0 rounded-pill px-3"
-                  onClick={triggerOpsDrill}
-                >
-                  <Activity className="size-3.5 text-terra" aria-hidden="true" />
-                  {opsPhase === 1 || opsPhase === 2
-                    ? zh
-                      ? "演练中…"
-                      : "Running…"
-                    : zh
-                      ? "模拟告警"
-                      : "Trigger Drill"}
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-3">
-              <MetricChart
-                title={zh ? "双集群网关 P99 (ms)" : "Cluster Gateway P99 (ms)"}
-                series={latencySeries}
-                unit="number"
-                height={152}
-                className="border-line bg-surface"
-              />
-
-              {/* Fixed 3-step Auto-Ops status bar — zero vertical expansion */}
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  {
-                    step: 1,
-                    label: zh ? "告警触发" : "Alert Fired",
-                    sub: opsPhase >= 1 ? "P99 96ms" : "P99 21ms",
-                    hot: opsPhase === 1,
-                    done: opsPhase > 1,
-                  },
-                  {
-                    step: 2,
-                    label: zh ? "Beacon 排查" : "Beacon Check",
-                    sub: opsPhase >= 2 ? (zh ? "连接池满" : "Pool full") : zh ? "值守待命" : "Standing by",
-                    hot: opsPhase === 2,
-                    done: opsPhase > 2,
-                  },
-                  {
-                    step: 3,
-                    label: zh ? "自愈闭环" : "Auto-Healed",
-                    sub: opsPhase === 3 ? (zh ? "恢复 21ms" : "Back 21ms") : zh ? "0 未处理" : "0 open",
-                    hot: opsPhase === 3,
-                    done: opsPhase === 0 || opsPhase === 3,
-                  },
-                ].map((item) => (
-                  <div
-                    key={item.step}
-                    className={cn(
-                      "rounded-xl border px-2.5 py-2 transition-colors duration-300",
-                      item.hot
-                        ? "border-terra bg-terra-50"
-                        : item.done
-                          ? "border-ok-line/80 bg-surface"
-                          : "border-line bg-surface/70",
-                    )}
-                  >
-                    <div className="truncate text-micro font-semibold text-ink">{item.label}</div>
-                    <div
-                      className={cn(
-                        "mt-0.5 truncate font-mono text-[10.5px]",
-                        item.hot ? "text-terra-soft" : item.done ? "text-ok" : "text-ink-3",
-                      )}
-                    >
-                      {item.sub}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Agents Operate Everything (7 cols) + Zero-CLS Scheduling & Failover (5 cols) */}
-        <div className="grid gap-6 desk:grid-cols-12">
-          {/* Pillar 3: Agents Operate Everything via Unified CLI + Permissions */}
-          <div className="flex flex-col justify-between gap-5 rounded-[24px] border border-code-line bg-brand-950 p-6 text-on-brand sm:p-7 desk:col-span-7">
-            <div className="flex flex-col gap-3">
-              <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-on-brand desk:text-[24px]">
-                {zh ? "Agent 操控一切：与人共用同一套 CLI" : "Agents operate everything through one CLI."}
-              </h2>
-
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {(Object.keys(cliCapabilities) as CliCapabilityId[]).map((key) => {
-                  const active = cliCap === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setCliCap(key)}
-                      className={cn(
-                        "rounded-pill border px-3 py-1 text-tiny font-medium transition-colors",
-                        active
-                          ? "border-jade bg-brand-600 text-on-brand"
-                          : "border-code-line bg-code-head text-code-muted hover:border-brand-500 hover:text-on-brand",
-                      )}
-                    >
-                      {cliCapabilities[key].label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Fixed-height Command & Permission Surface */}
-            <div className="flex min-h-[196px] flex-col justify-between rounded-2xl border border-code-line bg-code-bg p-4 font-mono text-tiny">
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-code-line pb-2.5">
-                  <span className="inline-flex items-center gap-1.5 text-code-muted">
-                    <Terminal className="size-3.5 text-jade" aria-hidden="true" />
-                    <span>{activeCli.permission}</span>
-                  </span>
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-pill px-2.5 py-0.5 text-[10.5px] font-medium",
-                      activeCli.approval === "granted"
-                        ? "bg-brand-800 text-jade"
-                        : "bg-terra/20 text-terra-200",
-                    )}
-                  >
-                    <ShieldCheck className="size-3" aria-hidden="true" />
-                    {activeCli.approval === "granted"
-                      ? zh
-                        ? "实时鉴权通过"
-                        : "Policy granted"
-                      : zh
-                        ? "敏感操作需审批"
-                        : "Requires elevation"}
-                  </span>
-                </div>
-
-                <div className="mt-3 text-on-brand">
-                  <span className="text-jade">$</span> {activeCli.command}
-                </div>
-
-                <div className="mt-2.5 flex flex-col gap-1 leading-[1.65] text-code-muted">
-                  {activeCli.lines.map((line) => (
-                    <div key={line} className={line.startsWith("✓") ? "text-jade/90" : "text-code-fg/85"}>
-                      {line}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Pillar 4: Quota-Aware Runtime Pool & Work Group Routing — Strictly Zero-CLS */}
-          <div className="flex flex-col justify-between gap-5 rounded-[24px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-5">
-            {/* Heading sits on its own row so status pills NEVER push it from 1 line to 2 lines */}
-            <div className="flex flex-col gap-3">
-              <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[25px]">
-                {zh ? "智能体调度与配额容灾池" : "Crew routing & quota-aware failover."}
-              </h2>
-
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setScheduleTab("pool")}
-                    className={cn(
-                      "rounded-pill px-3 py-1 text-tiny font-medium transition-colors",
-                      scheduleTab === "pool" ? "bg-brand-solid text-on-brand" : "text-ink-2 hover:text-ink",
-                    )}
-                  >
-                    {zh ? "配额容灾" : "Quota Pool"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setScheduleTab("routing")}
-                    className={cn(
-                      "rounded-pill px-3 py-1 text-tiny font-medium transition-colors",
-                      scheduleTab === "routing" ? "bg-brand-solid text-on-brand" : "text-ink-2 hover:text-ink",
-                    )}
-                  >
-                    {zh ? "工作群接力" : "Work Group"}
-                  </button>
-                </div>
-
-                {/* Fixed-width status indicator prevents horizontal jitter */}
-                <span
-                  className={cn(
-                    "inline-flex w-[92px] shrink-0 items-center justify-center rounded-pill px-2 py-0.5 font-mono text-[10.5px] font-medium transition-colors",
-                    scheduleTab === "pool" && failoverActive
-                      ? "bg-terra-100 text-terra-soft"
-                      : "bg-ok-bg text-ok",
-                  )}
-                >
-                  {scheduleTab === "pool"
-                    ? failoverActive
-                      ? zh
-                        ? "备槽接管"
-                        : "Failover"
-                      : "quota_aware"
-                    : zh
-                      ? "有序交接"
-                      : "Auto-Route"}
+                <span className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface-2 px-2.5 py-1 text-micro font-medium text-ink-2">
+                  <AgentAvatar who="beacon" size={18} state={rollingCount < 4 ? "working" : "done"} />
+                  <span>{zh ? "值守: Beacon" : "Owner: Beacon"}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-2.5 py-1 text-small font-medium text-ink">
+                  <Layers className="size-3.5 text-ink-4" aria-hidden="true" />
+                  <StatusDot tone="ok" />
+                  <span>prod</span>
                 </span>
               </div>
             </div>
 
-            {/* Fixed-height body container so switching tabs or failover phases never shifts page Y */}
-            <div className="h-[222px]">
-              {scheduleTab === "pool" ? (
-                <div className="flex h-full flex-col justify-between gap-2.5">
-                  {poolSlots.map((slot, idx) => {
-                    const isCooling = failoverActive && idx === 0;
-                    const isServing = (!failoverActive && idx === 0) || (failoverActive && idx === 1);
-                    return (
-                      <div
-                        key={slot.id}
-                        className={cn(
-                          "flex h-[66px] items-center justify-between gap-2 rounded-xl border px-3.5 transition-colors duration-300",
-                          isServing
-                            ? "border-brand-400 bg-surface shadow-xs"
-                            : isCooling
-                              ? "border-err-line bg-err-bg/45"
-                              : "border-line bg-surface/75",
-                        )}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <StatusDot tone={isServing ? "ok" : isCooling ? "err" : "off"} />
-                          <RuntimeLogo tool={slot.tool} className="size-4 shrink-0" />
-                          <div className="min-w-0">
-                            <div className="truncate font-mono text-[11.5px] font-semibold text-ink">{slot.machine}</div>
-                            <div className="truncate font-mono text-[10px] text-ink-3">{slot.model}</div>
-                          </div>
-                        </div>
+            {/* Real App Module Tabs Bar */}
+            <div className="flex items-center gap-1 border-b border-line-soft bg-surface-2/60 px-4 py-2 sm:px-5">
+              {(
+                [
+                  { id: "deploy", label: zh ? "构建与发布" : "Deploy", icon: <Rocket className="size-3.5" /> },
+                  { id: "config", label: zh ? "加密配置快照" : "Encrypted Config", icon: <SlidersHorizontal className="size-3.5" /> },
+                  { id: "logs", label: zh ? "实时容器日志" : "Live Logs", icon: <ScrollText className="size-3.5" /> },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setAppTab(tab.id)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-small font-medium transition-colors",
+                    appTab === tab.id
+                      ? "bg-surface text-ink shadow-xs border border-line"
+                      : "border border-transparent text-ink-3 hover:text-ink",
+                  )}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+              ))}
+            </div>
 
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <QuotaCompactStrip quota={slot.quota} className="[&>span>span:last-child]:hidden sm:[&>span>span:last-child]:inline-flex" />
+            {/* Fixed-height App Workbench Content */}
+            <div className="min-h-[214px] p-4 sm:p-5">
+              {appTab === "deploy" ? (
+                <div className="flex flex-col gap-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-soft bg-surface-2 px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-small">
+                      <StatusDot tone={rollingCount === 4 ? "ok" : "run"} />
+                      <span className="font-bold text-ink">payment-api · {releaseVer}</span>
+                      <span className="text-ink-4">/</span>
+                      <span className="text-ink-3">{releaseVer === "v16" ? "commit a4d91c7" : "commit 82e10f3"}</span>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 rounded-pill bg-sage-100 px-2.5 py-0.5 font-mono text-[10.5px] font-medium text-brand-soft">
+                      <Lock className="size-3" aria-hidden="true" />
+                      {zh ? "镜像 Digest + AES-256 环境变量一体锁定" : "Image Digest + AES-256 Env Locked"}
+                    </span>
+                  </div>
+
+                  <div className="grid gap-3.5 desk:grid-cols-2">
+                    {clusters.map((cluster, cIdx) => (
+                      <div key={cluster.name} className="rounded-xl border border-line bg-surface-2/60 p-3.5">
+                        <div className="mb-2.5 flex items-center justify-between font-mono text-small">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                            <Server className="size-3.5 text-brand-500" aria-hidden="true" />
+                            {cluster.name}
+                          </span>
                           <span
                             className={cn(
-                              "inline-flex w-[52px] items-center justify-center gap-0.5 rounded-pill py-0.5 font-mono text-[10px] font-medium",
-                              isCooling
-                                ? "bg-warn-bg text-warn"
-                                : isServing
-                                  ? "bg-ok-bg text-ok"
-                                  : "bg-surface-3 text-ink-3",
+                              "inline-flex w-[84px] items-center justify-end gap-1 text-[11px] font-medium",
+                              rollingCount >= (cIdx + 1) * 2 ? "text-ok" : "text-terra",
                             )}
                           >
-                            {isCooling ? (
+                            {rollingCount >= (cIdx + 1) * 2 ? (
                               <>
-                                <ShieldAlert className="size-2.5" aria-hidden="true" />
-                                100%
+                                <CheckCircle2 className="size-3" aria-hidden="true" />
+                                2/2 Ready
                               </>
-                            ) : isServing ? (
-                              zh ? "执行中" : "Live"
                             ) : (
-                              zh ? "热备" : "Idle"
+                              <span>{zh ? "滚动中…" : "Rolling…"}</span>
                             )}
                           </span>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="flex h-full flex-col justify-between rounded-2xl border border-line bg-surface p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div
-                      className={cn(
-                        "flex items-center gap-2 rounded-xl border px-3 py-2 text-small font-semibold transition-colors duration-300",
-                        routeStage === 0 ? "border-brand-solid bg-brand-solid text-on-brand" : "border-line bg-surface-2 text-ink",
-                      )}
-                    >
-                      <MessageSquare className="size-3.5 shrink-0" aria-hidden="true" />
-                      <span>{zh ? "新任务" : "Topic"}</span>
-                    </div>
 
-                    <span className="h-[2px] flex-1 bg-line-2" />
-
-                    <div
-                      className={cn(
-                        "flex items-center gap-2 rounded-xl border px-3 py-1.5 transition-colors duration-300",
-                        routeStage === 1 ? "border-terra bg-terra-50" : "border-line bg-surface-2",
-                      )}
-                    >
-                      <AgentAvatar who="atlas" size={24} state={routeStage === 1 ? "working" : "done"} />
-                      <span className="text-small font-semibold text-ink">Atlas</span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {[
-                      { who: "forge" as const, name: "Forge", rule: "outcome: patch_ready", active: routeStage === 2 },
-                      { who: "beacon" as const, name: "Beacon", rule: zh ? "judge: 涉及发布" : "judge: deploy", active: routeStage === 2 },
-                    ].map((branch) => (
-                      <div
-                        key={branch.name}
-                        className={cn(
-                          "flex items-center gap-2 rounded-xl border px-3 py-2 transition-colors duration-300",
-                          branch.active ? "border-brand-400 bg-sage-50/70" : "border-line bg-surface-2/70",
-                        )}
-                      >
-                        <AgentAvatar who={branch.who} size={24} state={branch.active ? "working" : "done"} />
-                        <div className="min-w-0">
-                          <div className="text-small font-semibold text-ink">{branch.name}</div>
-                          <div className="truncate font-mono text-[10px] text-ink-3">{branch.rule}</div>
+                        <div className="grid gap-1.5 sm:grid-cols-2">
+                          {cluster.pods.map((pod, pIdx) => {
+                            const globalIdx = cIdx * 2 + pIdx;
+                            const updated = globalIdx < rollingCount;
+                            const shownVer = updated ? releaseVer : releaseVer === "v16" ? "v15" : "v16";
+                            return (
+                              <div
+                                key={pod}
+                                className={cn(
+                                  "flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[11.5px] transition-colors duration-300",
+                                  updated
+                                    ? "border-ok-line/80 bg-ok-bg/45 text-ink"
+                                    : "border-terra-200 bg-terra-50/70 text-ink-2",
+                                )}
+                              >
+                                <span className="inline-flex items-center gap-1.5 truncate">
+                                  <StatusDot tone={updated ? "ok" : "run"} />
+                                  {pod}
+                                </span>
+                                <span className="shrink-0 font-semibold text-ink-2">{shownVer}</span>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     ))}
                   </div>
+                </div>
+              ) : null}
 
-                  <div
-                    className={cn(
-                      "flex items-center justify-between rounded-xl border px-3.5 py-2 text-small transition-colors duration-300",
-                      routeStage === 3 ? "border-ok-line bg-ok-bg/65 text-ink" : "border-dashed border-line-2 bg-surface-2/60 text-ink-3",
-                    )}
-                  >
-                    <span className="inline-flex items-center gap-2 font-medium">
-                      <Flag className={cn("size-3.5", routeStage === 3 ? "text-ok" : "text-ink-3")} aria-hidden="true" />
-                      {zh ? "条件命中自动交接，完成即闭环" : "Rules match automatically until resolved"}
-                    </span>
-                    <Sparkles className={cn("size-3.5", routeStage === 3 ? "text-ok" : "text-ink-4")} aria-hidden="true" />
+              {appTab === "config" ? (
+                <div className="grid gap-2.5 font-mono text-small sm:grid-cols-2">
+                  {[
+                    { k: "DATABASE_URL", v: "•••••••••• (AES-256-GCM)", secret: true },
+                    { k: "STRIPE_WEBHOOK_SECRET", v: "•••••••••• (AES-256-GCM)", secret: true },
+                    { k: "DB_POOL_MAX_CONNS", v: releaseVer === "v16" ? "64" : "20", secret: false },
+                    { k: "READINESS_PROBE_PATH", v: "/readyz (async pool init)", secret: false },
+                  ].map((row) => (
+                    <div key={row.k} className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/60 px-3.5 py-3">
+                      <span className="font-semibold text-ink">{row.k}</span>
+                      <span className={row.secret ? "inline-flex items-center gap-1 text-brand-soft" : "text-ink-2"}>
+                        {row.secret ? <Lock className="size-3" aria-hidden="true" /> : null}
+                        {row.v}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              {appTab === "logs" ? (
+                <div className="rounded-xl border border-code-line bg-code-bg p-4 font-mono text-tiny leading-[1.75] text-code-fg">
+                  <div className="text-code-muted">14:24:01 [cn-hangzhou/payment-api-a1] starting release {releaseVer} (commit a4d91c7)</div>
+                  <div className="text-jade">14:24:02 [cn-hangzhou/payment-api-a1] db pool async warm-up ready (max_conns=64, 18ms)</div>
+                  <div className="text-jade">14:24:02 [sg-prod/payment-api-c3] readinessProbe /readyz 200 OK · traffic shifted 100%</div>
+                  <div className="text-code-muted">14:24:05 [gateway] 0 errors · p99=20.4ms across 4/4 pods</div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        {/* STAGE 2 & 3: Real Auto-Ops Workbench (6 cols) + Real Tool & ElevationCard Governance (6 cols) */}
+        <div className="grid gap-6 desk:grid-cols-12">
+          {/* Real AutoOpsView Workbench */}
+          <div className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-6">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[24px]">
+                {zh ? "7×24 自动运维工作台" : "24/7 Auto-Ops Workbench"}
+              </h2>
+              <Button variant="outline" size="sm" className="shrink-0 rounded-pill px-3" onClick={triggerOpsDrill}>
+                <Activity className="size-3.5 text-terra" aria-hidden="true" />
+                {opsActive ? (zh ? "演练中…" : "Running…") : zh ? "模拟告警" : "Trigger Drill"}
+              </Button>
+            </div>
+
+            {/* Real AutoOpsView 4-KPI Strip */}
+            <div className="grid grid-cols-4 gap-2">
+              {[
+                { label: zh ? "守护对象" : "Guarded", val: "12", tone: "text-ink" },
+                { label: zh ? "活跃事件" : "Active", val: opsActive ? "1" : "0", tone: opsActive ? "text-terra" : "text-ink" },
+                { label: zh ? "24h 闭环" : "Resolved", val: opsPhase === 3 ? "9" : "8", tone: "text-ok" },
+                { label: zh ? "自治动作" : "Actions", val: opsPhase === 3 ? "34" : "31", tone: "text-brand-soft" },
+              ].map((kpi) => (
+                <div key={kpi.label} className="rounded-xl border border-line bg-surface px-3 py-2.5">
+                  <div className="truncate text-[10.5px] text-ink-3">{kpi.label}</div>
+                  <div className={cn("mt-0.5 font-mono text-title-lg font-bold tabular-nums", kpi.tone)}>{kpi.val}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Real On-Duty Agent Strip with .ops-beacon-ring */}
+            <div
+              className={cn(
+                "flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition-colors duration-300",
+                opsActive ? "border-terra-200 bg-terra-50/50" : "border-line bg-surface",
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="ops-beacon-wrap">
+                  {opsActive ? <span className="ops-beacon-ring text-terra" aria-hidden="true" /> : null}
+                  <AgentAvatar
+                    who="beacon"
+                    size={30}
+                    state={opsPhase === 1 ? "thinking" : opsPhase === 2 ? "working" : "done"}
+                    showRing={opsActive}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-small font-semibold text-ink">Beacon</span>
+                    <Pill tone={opsActive ? "warn" : "ok"} size="sm">
+                      {opsPhase === 1
+                        ? zh
+                          ? "告警定位中"
+                          : "Investigating"
+                        : opsPhase === 2
+                          ? zh
+                            ? "自动处置中"
+                            : "Auto-Healing"
+                          : zh
+                            ? "正常值守"
+                            : "On Duty"}
+                    </Pill>
+                  </div>
+                  <div className="mt-0.5 truncate text-micro text-ink-3">
+                    {opsPhase === 1
+                      ? zh
+                        ? "sg-prod P99 飙升至 96ms · 正在抓取容器指标"
+                        : "sg-prod P99 spiked to 96ms · sampling pods"
+                      : opsPhase === 2
+                        ? zh
+                          ? "定位连接池打满 · 正在滚动应用 max_conns=64 快照"
+                          : "Pool saturated · rolling max_conns=64 snapshot"
+                        : zh
+                          ? "sg-prod 网关延迟稳定 21ms · 0 未闭环告警"
+                          : "sg-prod latency steady at 21ms · 0 open alerts"}
                   </div>
                 </div>
-              )}
+              </div>
             </div>
+
+            <MetricChart
+              title={zh ? "双集群网关 P99 (ms)" : "Cluster Gateway P99 (ms)"}
+              series={latencySeries}
+              unit="number"
+              height={152}
+              className="border-line bg-surface"
+            />
+          </div>
+
+          {/* Real Agent Control & Live Interactive ElevationCard */}
+          <div className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-6">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[24px]">
+                {zh ? "Agent 操控一切，敏感操作一键提权" : "Agents operate everything with live elevation."}
+              </h2>
+              {elevState !== "requested" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0 rounded-pill px-3"
+                  onClick={() => setElevState("requested")}
+                >
+                  <RotateCcw className="size-3" aria-hidden="true" />
+                  {zh ? "重置审批" : "Reset"}
+                </Button>
+              ) : null}
+            </div>
+
+            {/* Real Tool Call Primitive from Conversation */}
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <Tool state="completed" defaultOpen>
+                <ToolHeader
+                  icon={<Terminal />}
+                  name="podgents"
+                  summary="app logs & release deploy payment-api --env prod"
+                  durationMs={1840}
+                />
+                <ToolContent>
+                  <ToolBlock
+                    label="Output"
+                    value={
+                      elevState === "approved"
+                        ? "✓ operation approved · snapshot v16 rolled out across 2 clusters (4/4 Ready)"
+                        : elevState === "rejected"
+                          ? "× operation denied by owner · production release halted safely"
+                          : "elevation_required: app.release.deploy (op-prod-release-v16)"
+                    }
+                  />
+                </ToolContent>
+              </Tool>
+            </div>
+
+            {/* Real PodGents ElevationCard (.elev) — visitors can click Approve / Deny! */}
+            <ElevationCard
+              operation={demoOperation}
+              agentName="Beacon"
+              decidedByName="chenpeman"
+              onDecide={(decision) => {
+                setElevState(decision);
+                if (decision === "approved") {
+                  onCelebrate?.();
+                }
+              }}
+            />
+          </div>
+        </div>
+
+        {/* STAGE 4: Full-Width Real GroupFlow + 3-Slot Quota-Aware Failover Pool */}
+        <div className="flex flex-col gap-5 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[26px]">
+              {zh ? "工作群自动交接与配额容灾池" : "Work group auto-routing & quota-aware failover."}
+            </h2>
+
+            {/* Fixed-width status indicator — zero layout shift */}
+            <span
+              className={cn(
+                "inline-flex w-[104px] shrink-0 items-center justify-center rounded-pill px-2.5 py-1 font-mono text-micro font-medium transition-colors",
+                failoverActive ? "bg-terra-100 text-terra-soft" : "bg-ok-bg text-ok",
+              )}
+            >
+              {failoverActive ? (zh ? "备槽已接管" : "Failover") : "quota_aware"}
+            </span>
+          </div>
+
+          {/* Real GroupFlow component rendered at full width (>780px) so animated SVG bezier curves shine */}
+          <GroupFlow group={demoGroup} />
+
+          {/* 3-Column Live Quota-Aware Runtime Pool Strip */}
+          <div className="grid gap-3 desk:grid-cols-3">
+            {poolSlots.map((slot, idx) => {
+              const isCooling = failoverActive && idx === 0;
+              const isServing = (!failoverActive && idx === 0) || (failoverActive && idx === 1);
+              return (
+                <div
+                  key={slot.id}
+                  className={cn(
+                    "flex h-[68px] items-center justify-between gap-2 rounded-xl border px-3.5 transition-colors duration-300",
+                    isServing
+                      ? "border-brand-400 bg-surface shadow-xs"
+                      : isCooling
+                        ? "border-err-line bg-err-bg/45"
+                        : "border-line bg-surface/80",
+                  )}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <StatusDot tone={isServing ? "ok" : isCooling ? "err" : "off"} />
+                    <RuntimeLogo tool={slot.tool} className="size-4.5 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="truncate font-mono text-[11.5px] font-semibold text-ink">{slot.machine}</div>
+                      <div className="truncate font-mono text-[10px] text-ink-3">{slot.model}</div>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <QuotaCompactStrip quota={slot.quota} className="[&>span>span:last-child]:hidden" />
+                    <span
+                      className={cn(
+                        "inline-flex w-[52px] items-center justify-center gap-0.5 rounded-pill py-0.5 font-mono text-[10px] font-medium",
+                        isCooling
+                          ? "bg-warn-bg text-warn"
+                          : isServing
+                            ? "bg-ok-bg text-ok"
+                            : "bg-surface-3 text-ink-3",
+                      )}
+                    >
+                      {isCooling ? (
+                        <>
+                          <ShieldAlert className="size-2.5" aria-hidden="true" />
+                          100%
+                        </>
+                      ) : isServing ? (
+                        zh ? "执行中" : "Live"
+                      ) : (
+                        zh ? "热备" : "Idle"
+                      )}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
