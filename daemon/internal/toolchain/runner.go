@@ -183,6 +183,7 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 	}
 	command.Dir = req.Dir
 	command.Env = tools.PrependPath(tools.EnvWithBinaryPath(binary), req.CLIDir)
+	command.Env = tools.PrependPath(command.Env, req.ToolsDir)
 	command.Env = tools.PrependPath(command.Env, req.ShimDir)
 	switch tool {
 	case tools.CodeBuddy:

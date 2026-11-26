@@ -101,6 +101,8 @@ type Options struct {
 	// Empty resolves from PATH; if unresolved only credentials are injected, without pretending
 	// platform capabilities are available.
 	CLIPath string
+	// DataDir is the daemon data directory used for managed built-in tool binaries.
+	DataDir string
 	// ShimDir is the platform git shim directory; empty means git clone is not intercepted.
 	ShimDir string
 	// RealGit is the real git executable the shim uses for non-clone subcommands.
@@ -537,11 +539,17 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 		e.finishWithFailure(record, "skills", false, "skill_write_failed", "skill_write_failed", err)
 		return err
 	}
+	builtinEnv, err := e.ensureBuiltinSkillCLIs(ctx, lease)
+	if err != nil {
+		e.finishWithFailure(record, "skills", true, "retry_run", "builtin_cli_unavailable", err)
+		return err
+	}
 	// Materialize attachments, then put local paths in the prompt: images and text are read as local files.
 	materialized := e.materializeAttachments(ctx, lease.RunID, dir, lease.Attachments)
 	prompt := lease.PromptPrefix + "\n\n" + lease.DynamicContext + attachmentPromptSection(materialized)
 	env := append(environmentPairs(lease.Execution), e.runCredentialEnv(lease, record.WorkspaceID)...)
 	env = append(env, e.repositoryEnv(record.WorkspaceID)...)
+	env = append(env, builtinEnv.Env...)
 	model := lease.Model
 	officialEnv, officialModel, err := e.officialRuntimeEnv(lease, record.WorkspaceID)
 	if err != nil {
@@ -568,7 +576,7 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 		RuntimeSkills: runtimeSkills, SkillsDir: skillsRoot(dir, lease.Tool),
 		NoUserSkills: e.opts.NoUserSkills,
 		Mcp:          mcpServers, McpDir: e.mcpDir(logDir), ShimDir: e.opts.ShimDir,
-		CLIDir: e.cliDir(), Binary: e.bundledBinary(lease),
+		ToolsDir: builtinEnv.BinDir, CLIDir: e.cliDir(), Binary: e.bundledBinary(lease),
 	})
 	if err != nil {
 		reason, stage, continueKey, retryable := classifyStartFailure(err)
@@ -1295,6 +1303,26 @@ func (e *Executor) cliDir() string {
 		return ""
 	}
 	return filepath.Dir(e.opts.CLIPath)
+}
+
+// ensureBuiltinSkillCLIs provisions missing agent-browser and agent-desktop binaries when bound in skills.
+func (e *Executor) ensureBuiltinSkillCLIs(ctx context.Context, lease *v1.RunLease) (tools.BuiltinCLIEnv, error) {
+	if lease == nil || lease.Execution == nil || len(lease.Execution.Skills) == 0 {
+		return tools.BuiltinCLIEnv{}, nil
+	}
+	names := make([]string, 0, len(lease.Execution.Skills))
+	for _, skill := range lease.Execution.Skills {
+		names = append(names, skill.Name)
+	}
+	needed := tools.NeededBuiltinCLIs(names)
+	if len(needed) == 0 {
+		return tools.BuiltinCLIEnv{}, nil
+	}
+	dataDir := strings.TrimSpace(e.opts.DataDir)
+	if dataDir == "" && strings.TrimSpace(e.opts.LogDir) != "" {
+		dataDir = filepath.Dir(e.opts.LogDir)
+	}
+	return tools.EnsureBuiltinCLIs(ctx, tools.BuiltinCLIConfig{DataDir: dataDir}, needed)
 }
 
 // runCredentialEnv hands this run's platform credentials to the tool process.

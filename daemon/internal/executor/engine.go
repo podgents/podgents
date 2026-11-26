@@ -44,6 +44,8 @@ type StartRequest struct {
 	// CLIDir is the directory containing the podgents CLI; when non-empty it is prepended to the tool process PATH,
 	// so the agent operates the platform with the same command line as a human (credentials are in env vars).
 	CLIDir string
+	// ToolsDir is the directory containing managed built-in CLIs; when non-empty it is prepended to PATH.
+	ToolsDir string
 	// ShimDir is the directory containing the platform git shim; when non-empty it is prepended to the tool process PATH.
 	ShimDir string
 }
@@ -104,7 +106,7 @@ func (e *ToolEngine) Start(ctx context.Context, request StartRequest) (Session, 
 		SkillsDir:     request.SkillsDir,
 		NoUserSkills:  request.NoUserSkills,
 		Mcp:           request.Mcp, McpDir: request.McpDir,
-		ShimDir: request.ShimDir, CLIDir: request.CLIDir,
+		ShimDir: request.ShimDir, ToolsDir: request.ToolsDir, CLIDir: request.CLIDir,
 	}
 	var (
 		run *toolchain.Run

@@ -122,12 +122,14 @@ type RuntimeBlocker struct {
 	Detail string `json:"detail"`
 }
 
-// SkillRef is a skill bound to an agent with its fixed version.
+// SkillRef is a skill bound to an agent with its pinned version and optional follow-latest flag.
 type SkillRef struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Version   int    `json:"version"`
-	Available bool   `json:"available"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Version       int    `json:"version"`
+	LatestVersion int    `json:"latest_version,omitempty"`
+	FollowLatest  bool   `json:"follow_latest,omitempty"`
+	Available     bool   `json:"available"`
 }
 
 // RuntimeSkillToggle is an agent's switch for a tool's built-in skills (runtime skills).
@@ -178,22 +180,23 @@ type Write struct {
 	// RuntimeKind selects where the Agent executes: "machine" (a user-connected machine and its
 	// installed tool) or "official" (the platform-provided Pi host with the workspace model
 	// service). Empty means "machine".
-	RuntimeKind   string               `json:"runtime_kind"`
-	Visibility    string               `json:"visibility"`
-	MachineID     string               `json:"machine_id"`
-	Tool          string               `json:"tool"`
-	Model         string               `json:"model"`
-	ThinkingLevel string               `json:"thinking_level"`
-	FastMode      bool                 `json:"fast_mode"`
-	LaunchArgs    []string             `json:"launch_args"`
-	RuntimePool   *RuntimePool         `json:"runtime_pool,omitempty"`
-	RolePrompt    string               `json:"role_prompt"`
-	WorkDir       string               `json:"work_dir"`
-	Skills        []string             `json:"skills"`
-	RuntimeSkills []RuntimeSkillToggle `json:"runtime_skills"`
-	McpServers    []string             `json:"mcp_servers"`
-	Variables     []VariableWrite      `json:"variables"`
-	Enabled       *bool                `json:"enabled"`
+	RuntimeKind        string               `json:"runtime_kind"`
+	Visibility         string               `json:"visibility"`
+	MachineID          string               `json:"machine_id"`
+	Tool               string               `json:"tool"`
+	Model              string               `json:"model"`
+	ThinkingLevel      string               `json:"thinking_level"`
+	FastMode           bool                 `json:"fast_mode"`
+	LaunchArgs         []string             `json:"launch_args"`
+	RuntimePool        *RuntimePool         `json:"runtime_pool,omitempty"`
+	RolePrompt         string               `json:"role_prompt"`
+	WorkDir            string               `json:"work_dir"`
+	Skills             []string             `json:"skills"`
+	FollowLatestSkills []string             `json:"follow_latest_skills,omitempty"`
+	RuntimeSkills      []RuntimeSkillToggle `json:"runtime_skills"`
+	McpServers         []string             `json:"mcp_servers"`
+	Variables          []VariableWrite      `json:"variables"`
+	Enabled            *bool                `json:"enabled"`
 	// Avatar is the avatar value (see internal/avatar); empty means unset, and changing it does not bump the config version.
 	Avatar string `json:"avatar"`
 	// Description is a human-readable responsibility blurb (e.g. "owns the web client"); also not versioned.
@@ -312,8 +315,9 @@ type storedConfig struct {
 }
 
 type skillBinding struct {
-	ID      string `json:"id"`
-	Version int    `json:"version"`
+	ID           string `json:"id"`
+	Version      int    `json:"version"`
+	FollowLatest bool   `json:"follow_latest,omitempty"`
 }
 
 type mcpBinding struct {
@@ -1015,7 +1019,7 @@ func (s *Service) validateConfig(ctx context.Context, tx pgx.Tx, workspaceID, ac
 			skillIDs = defaults
 		}
 	}
-	skills, err := s.normalizeSkills(ctx, tx, workspaceID, skillIDs)
+	skills, err := s.normalizeSkills(ctx, tx, workspaceID, skillIDs, in.FollowLatestSkills)
 	if err != nil {
 		return storedConfig{}, err
 	}
@@ -1343,10 +1347,14 @@ func toolHasCapability(tool machine.Tool, capability string) bool {
 	return false
 }
 
-func (s *Service) normalizeSkills(ctx context.Context, tx pgx.Tx, workspaceID string, ids []string) ([]skillBinding, error) {
+func (s *Service) normalizeSkills(ctx context.Context, tx pgx.Tx, workspaceID string, ids, followLatestIDs []string) ([]skillBinding, error) {
 	unique := uniqueStrings(ids)
 	if len(unique) == 0 {
 		return []skillBinding{}, nil
+	}
+	followSet := make(map[string]bool, len(followLatestIDs))
+	for _, id := range followLatestIDs {
+		followSet[strings.TrimSpace(id)] = true
 	}
 	refs, err := s.skills.Refs(ctx, workspaceID, unique)
 	if err != nil {
@@ -1370,7 +1378,7 @@ func (s *Service) normalizeSkills(ctx context.Context, tx pgx.Tx, workspaceID st
 				"field": "skills", "reason": "skill_deleted", "skill_id": id,
 			})
 		}
-		out = append(out, skillBinding{ID: ref.ID, Version: ref.Version})
+		out = append(out, skillBinding{ID: ref.ID, Version: ref.Version, FollowLatest: followSet[ref.ID]})
 	}
 	return out, nil
 }
@@ -1841,10 +1849,14 @@ func (s *Service) render(row agentRow, cfg storedConfig, skillRefs map[string]sk
 	}
 	item.RuntimeSkills = append(item.RuntimeSkills, cfg.RuntimeSkills...)
 	for _, binding := range cfg.Skills {
-		ref := SkillRef{ID: binding.ID, Version: binding.Version}
+		ref := SkillRef{ID: binding.ID, Version: binding.Version, FollowLatest: binding.FollowLatest}
 		if resolved, ok := skillRefs[binding.ID]; ok {
 			ref.Name = resolved.Name
+			ref.LatestVersion = resolved.Version
 			ref.Available = !resolved.Deleted
+			if binding.FollowLatest && !resolved.Deleted {
+				ref.Version = resolved.Version
+			}
 		}
 		item.Skills = append(item.Skills, ref)
 	}

@@ -209,15 +209,36 @@ func (s *Service) PrepareExecutionForSlot(ctx context.Context, workspaceID, agen
 		execution.Capabilities = []machine.Capability{}
 	}
 
+	skillIDs := make([]string, 0, len(cfg.Skills))
+	for _, binding := range cfg.Skills {
+		if binding.FollowLatest {
+			skillIDs = append(skillIDs, binding.ID)
+		}
+	}
+	latestRefs, err := s.skills.Refs(ctx, workspaceID, skillIDs)
+	if err != nil {
+		return Execution{}, err
+	}
+
 	skillVersions := make([]string, 0, len(cfg.Skills))
 	for _, binding := range cfg.Skills {
-		content, missing, err := s.skills.ResolveContent(ctx, workspaceID, binding.ID, binding.Version)
+		targetVersion := binding.Version
+		if binding.FollowLatest {
+			ref, ok := latestRefs[binding.ID]
+			if !ok || ref.Deleted {
+				return Execution{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
+					"reason": "skill_unavailable", "skill_id": binding.ID, "version": binding.Version,
+				})
+			}
+			targetVersion = ref.Version
+		}
+		content, missing, err := s.skills.ResolveContent(ctx, workspaceID, binding.ID, targetVersion)
 		if err != nil {
 			return Execution{}, err
 		}
 		if missing {
 			return Execution{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
-				"reason": "skill_unavailable", "skill_id": binding.ID, "version": binding.Version,
+				"reason": "skill_unavailable", "skill_id": binding.ID, "version": targetVersion,
 			})
 		}
 		name, err := s.skillName(ctx, workspaceID, binding.ID)
@@ -225,9 +246,9 @@ func (s *Service) PrepareExecutionForSlot(ctx context.Context, workspaceID, agen
 			return Execution{}, err
 		}
 		execution.Skills = append(execution.Skills, ResolvedSkill{
-			ID: binding.ID, Name: name, Version: binding.Version, Content: content,
+			ID: binding.ID, Name: name, Version: targetVersion, Content: content,
 		})
-		skillVersions = append(skillVersions, binding.ID[:8]+"@"+strconv.Itoa(binding.Version))
+		skillVersions = append(skillVersions, binding.ID[:8]+"@"+strconv.Itoa(targetVersion))
 	}
 	sort.Strings(skillVersions)
 	execution.SkillSetVersion = strings.Join(skillVersions, ",")

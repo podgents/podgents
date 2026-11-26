@@ -755,6 +755,7 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 					IdleTimeout:    cfg.RunIdleTimeout,
 					LogDir:         filepath.Join(cfg.DataDir, "logs"),
 					McpDir:         filepath.Join(cfg.DataDir, "mcp"),
+					DataDir:        cfg.DataDir,
 					ShimDir:        shimDir,
 					RealGit:        realGit,
 					RuntimeHome:    filepath.Join(cfg.DataDir, "runtimes"),

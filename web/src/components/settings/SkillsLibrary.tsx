@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowUpCircle, Download, Link2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 
 import { activeMachines } from "@/components/agents/runtime";
 import { EmptyState } from "@/components/EmptyState";
@@ -19,9 +19,13 @@ import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
 import { useMachines, useRuntimeSkills, useSkills } from "@/hooks/useCatalog";
 import {
+  applySkillUpdate,
+  checkSkillUpdate,
+  checkSkillUpdates,
   deleteSkill,
   importRuntimeSkills,
   importSkill,
+  linkSkillSource,
   updateSkill,
   type ImportOnConflict,
   type Machine,
@@ -58,9 +62,13 @@ export function SkillsLibrary() {
   const machinesState = useMachines(session.config);
   const canManage = session.can("workspace.skill.manage");
   const [editing, setEditing] = useState<Skill | "new" | null>(null);
+  const [linking, setLinking] = useState<Skill | null>(null);
   const [importMode, setImportMode] = useState<"repo" | "runtime" | null>(null);
   const [deleting, setDeleting] = useState<Skill | null>(null);
   const [toggling, setToggling] = useState<string | null>(null);
+  const [checkingAll, setCheckingAll] = useState(false);
+  const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const skills = skillsState.data ?? [];
 
   // The switch only changes the sync policy for catalog-sourced content and creates no new version; on failure, keep the original state and surface the reason.
@@ -80,6 +88,68 @@ export function SkillsLibrary() {
     }
   };
 
+  const checkAllUpdates = async () => {
+    if (!session.config.workspaceId) return;
+    setCheckingAll(true);
+    try {
+      const updated = await checkSkillUpdates(session.config, session.config.workspaceId);
+      const count = updated.filter((item) => item.update_available).length;
+      skillsState.reload();
+      toast({
+        message: count > 0 ? t("settings.skills.checkedFound", { count }) : t("settings.skills.checkedNone"),
+      });
+    } catch (error) {
+      toast({
+        message: error instanceof ApiFailure ? t(error.messageKey) : t("error.unavailable"),
+        tone: "error",
+      });
+    } finally {
+      setCheckingAll(false);
+    }
+  };
+
+  const checkOneUpdate = async (skill: Skill) => {
+    if (!session.config.workspaceId) return;
+    setCheckingId(skill.id);
+    try {
+      const checked = await checkSkillUpdate(session.config, session.config.workspaceId, skill.id);
+      skillsState.reload();
+      if (checked.last_check_error) {
+        toast({ message: syncFailureLabel(t, checked.last_check_error), tone: "error" });
+      } else if (checked.update_available) {
+        toast({ message: t("settings.skills.checkedFound", { count: 1 }) });
+      } else {
+        toast({ message: t("settings.skills.upToDate", { name: skill.name }) });
+      }
+    } catch (error) {
+      toast({
+        message: error instanceof ApiFailure ? t(error.messageKey) : t("error.unavailable"),
+        tone: "error",
+      });
+    } finally {
+      setCheckingId(null);
+    }
+  };
+
+  const applyOneUpdate = async (skill: Skill) => {
+    if (!session.config.workspaceId) return;
+    setUpdatingId(skill.id);
+    try {
+      const updated = await applySkillUpdate(session.config, session.config.workspaceId, skill.id, skill.version);
+      skillsState.reload();
+      toast({
+        message: t("settings.skills.updatedToVersion", { name: updated.name, version: updated.version }),
+      });
+    } catch (error) {
+      toast({
+        message: error instanceof ApiFailure ? t(error.messageKey) : t("error.unavailable"),
+        tone: "error",
+      });
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <Card>
@@ -87,6 +157,12 @@ export function SkillsLibrary() {
           <CardTitle>{t("settings.skills.title")}</CardTitle>
           {canManage ? (
             <div className="ml-auto flex flex-wrap items-center gap-2">
+              {skills.length > 0 ? (
+                <Button size="sm" disabled={checkingAll} onClick={() => void checkAllUpdates()}>
+                  <RefreshCw className={cn("ic", checkingAll && "animate-spin")} aria-hidden="true" />
+                  {t("settings.skills.checkUpdates")}
+                </Button>
+              ) : null}
               <Button size="sm" onClick={() => setImportMode("repo")}>
                 <Download className="ic" aria-hidden="true" />
                 {t("settings.skills.importRepo")}
@@ -127,70 +203,122 @@ export function SkillsLibrary() {
           />
         ) : (
           <ul className="m-0 flex list-none flex-col p-0">
-            {skills.map((skill) => (
-              <li key={skill.id} className="border-t border-line-soft first:border-t-0">
-                <div className="flex items-center gap-3 px-4 py-3">
-                  <span className="min-w-0 flex-1">
-                    <b className="block truncate text-body font-semibold text-ink">{skill.name}</b>
-                    {skill.description ? (
-                      <span className="block truncate text-tiny text-ink-3">{skill.description}</span>
-                    ) : null}
-                  </span>
-                  {canManage && !skill.is_builtin && skill.source !== "manual" && skill.source !== "builtin" ? (
-                    <span
-                      className="flex shrink-0 items-center gap-2 text-tiny text-ink-3"
-                      title={
-                        skill.auto_update
-                          ? skill.last_synced_at
-                            ? t("settings.skills.lastSynced", { time: format.relative(skill.last_synced_at) })
-                            : t("settings.skills.awaitingSync")
-                          : undefined
-                      }
-                    >
-                      <Switch
-                        checked={skill.auto_update}
-                        disabled={toggling === skill.id}
-                        aria-label={t("settings.skills.autoUpdate")}
-                        onCheckedChange={(next) => void toggleAutoUpdate(skill, next)}
-                      />
-                      <span>{t("settings.skills.autoUpdate")}</span>
+            {skills.map((skill) => {
+              const hasSource = skill.is_builtin || skill.source !== "manual" || Boolean(skill.origin?.url);
+              const failReason = skill.last_sync_status === "failed" ? skill.last_sync_error : skill.last_check_error;
+              const failLabel =
+                skill.last_sync_status === "failed"
+                  ? t("settings.skills.syncFailed")
+                  : skill.last_check_error
+                    ? t("settings.skills.checkFailed")
+                    : null;
+              return (
+                <li key={skill.id} className="border-t border-line-soft first:border-t-0">
+                  <div className="flex items-center gap-3 px-4 py-3">
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-2">
+                        <b className="truncate text-body font-semibold text-ink">{skill.name}</b>
+                        <Tag className="font-mono">v{skill.version}</Tag>
+                        {skill.update_available ? (
+                          <Pill tone="info" size="sm" title={skill.upstream_version ? `v${skill.upstream_version}` : undefined}>
+                            {t("settings.skills.updateAvailable")}
+                          </Pill>
+                        ) : null}
+                      </span>
+                      {skill.description ? (
+                        <span className="block truncate text-tiny text-ink-3">{skill.description}</span>
+                      ) : null}
                     </span>
-                  ) : null}
-                  {skill.last_sync_status === "failed" ? (
-                    <Pill tone="warn" size="sm" title={syncFailureLabel(t, skill.last_sync_error)}>
-                      {t("settings.skills.syncFailed")}
-                    </Pill>
-                  ) : null}
-                  <Pill tone={SOURCE_TONE[skill.source] ?? "neutral"} size="sm">
-                    {t(`settings.skills.source.${skill.source}`)}
-                  </Pill>
-                  {canManage ? (
-                    <>
+                    {canManage && skill.update_available ? (
                       <Button
-                        size="icon"
-                        variant="ghost"
-                        aria-label={t("common.edit")}
-                        title={t("common.edit")}
-                        onClick={() => setEditing(skill)}
+                        size="sm"
+                        variant="primary"
+                        disabled={updatingId === skill.id}
+                        onClick={() => void applyOneUpdate(skill)}
                       >
-                        <Pencil className="ic" aria-hidden="true" />
+                        <ArrowUpCircle className="ic" aria-hidden="true" />
+                        {t("settings.skills.updateNow")}
                       </Button>
-                      {!skill.is_builtin ? (
+                    ) : null}
+                    {canManage && !skill.is_builtin && skill.source !== "manual" && skill.source !== "builtin" ? (
+                      <span
+                        className="flex shrink-0 items-center gap-2 text-tiny text-ink-3"
+                        title={
+                          skill.auto_update
+                            ? skill.last_synced_at
+                              ? t("settings.skills.lastSynced", { time: format.relative(skill.last_synced_at) })
+                              : t("settings.skills.awaitingSync")
+                            : undefined
+                        }
+                      >
+                        <Switch
+                          checked={skill.auto_update}
+                          disabled={toggling === skill.id}
+                          aria-label={t("settings.skills.autoUpdate")}
+                          onCheckedChange={(next) => void toggleAutoUpdate(skill, next)}
+                        />
+                        <span>{t("settings.skills.autoUpdate")}</span>
+                      </span>
+                    ) : null}
+                    {failLabel ? (
+                      <Pill tone="warn" size="sm" title={syncFailureLabel(t, failReason)}>
+                        {failLabel}
+                      </Pill>
+                    ) : null}
+                    <Pill tone={SOURCE_TONE[skill.source] ?? "neutral"} size="sm" title={skill.origin?.url}>
+                      {t(`settings.skills.source.${skill.source}`)}
+                    </Pill>
+                    {canManage ? (
+                      <>
+                        {hasSource ? (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={t("settings.skills.checkOne")}
+                            title={t("settings.skills.checkOne")}
+                            disabled={checkingId === skill.id}
+                            onClick={() => void checkOneUpdate(skill)}
+                          >
+                            <RefreshCw className={cn("ic", checkingId === skill.id && "animate-spin")} aria-hidden="true" />
+                          </Button>
+                        ) : null}
+                        {!skill.is_builtin ? (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={t("settings.skills.linkSource")}
+                            title={skill.origin?.url ?? t("settings.skills.linkSource")}
+                            onClick={() => setLinking(skill)}
+                          >
+                            <Link2 className="ic" aria-hidden="true" />
+                          </Button>
+                        ) : null}
                         <Button
                           size="icon"
                           variant="ghost"
-                          aria-label={t("common.delete")}
-                          title={t("common.delete")}
-                          onClick={() => setDeleting(skill)}
+                          aria-label={t("common.edit")}
+                          title={t("common.edit")}
+                          onClick={() => setEditing(skill)}
                         >
-                          <Trash2 className="ic" aria-hidden="true" />
+                          <Pencil className="ic" aria-hidden="true" />
                         </Button>
-                      ) : null}
-                    </>
-                  ) : null}
-                </div>
-              </li>
-            ))}
+                        {!skill.is_builtin ? (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={t("common.delete")}
+                            title={t("common.delete")}
+                            onClick={() => setDeleting(skill)}
+                          >
+                            <Trash2 className="ic" aria-hidden="true" />
+                          </Button>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </Card>
@@ -211,6 +339,18 @@ export function SkillsLibrary() {
           onDelete={(skill) => {
             setEditing(null);
             setDeleting(skill);
+          }}
+        />
+      ) : null}
+
+      {linking ? (
+        <LinkSourceDialog
+          skill={linking}
+          onClose={() => setLinking(null)}
+          onDone={() => {
+            setLinking(null);
+            skillsState.reload();
+            toast({ message: t("settings.skills.sourceSaved") });
           }}
         />
       ) : null}
@@ -317,6 +457,7 @@ function ImportRepoDialog({
   const session = useSession();
   const { t } = useI18n();
   const [url, setUrl] = useState("");
+  const [allowCustom, setAllowCustom] = useState(false);
   const [onConflict, setOnConflict] = useState<ImportOnConflict>("fail");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
@@ -333,6 +474,7 @@ function ImportRepoDialog({
       const result = await importSkill(session.config, session.config.workspaceId, {
         source: "repo",
         url: url.trim(),
+        allow_custom: allowCustom || undefined,
         on_conflict: onConflict,
       });
       if (result.status === "created" || result.status === "updated") {
@@ -361,7 +503,6 @@ function ImportRepoDialog({
       onClose={onClose}
       parent={t("nav.settings")}
       title={t("settings.skills.importRepoTitle")}
-      description={t("settings.skills.importRepoHint")}
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>
@@ -383,10 +524,92 @@ function ImportRepoDialog({
             onChange={(event) => setUrl(event.target.value)}
           />
         </FormField>
+        <label className="flex cursor-pointer items-center gap-2 text-small text-ink-2">
+          <Checkbox checked={allowCustom} onCheckedChange={(next) => setAllowCustom(Boolean(next))} />
+          <span>{t("settings.skills.allowCustomSource")}</span>
+        </label>
         <FormField label={t("settings.skills.onConflict")} htmlFor="skill-conflict">
           <ConflictSelect value={onConflict} onChange={setOnConflict} />
         </FormField>
         {notice ? <p className="m-0 text-small text-warn">{notice}</p> : null}
+        {failure ? <ErrorNotice failure={failure} /> : null}
+      </div>
+    </Modal>
+  );
+}
+
+function LinkSourceDialog({
+  skill,
+  onClose,
+  onDone,
+}: {
+  skill: Skill;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const session = useSession();
+  const { t } = useI18n();
+  const [url, setUrl] = useState(skill.origin?.url ?? "");
+  const [allowCustom, setAllowCustom] = useState(Boolean(skill.origin?.custom));
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<ApiFailure | null>(null);
+
+  const save = async (nextUrl: string) => {
+    if (!session.config.workspaceId) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      await linkSkillSource(
+        session.config,
+        session.config.workspaceId,
+        skill.id,
+        { url: nextUrl.trim(), allow_custom: allowCustom || undefined },
+        skill.version,
+      );
+      onDone();
+    } catch (error_) {
+      setFailure(error_ instanceof ApiFailure ? error_ : null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      parent={skill.name}
+      title={t("settings.skills.linkSourceTitle")}
+      footer={
+        <>
+          {skill.origin?.url ? (
+            <Button variant="danger" className="mr-auto" disabled={busy} onClick={() => void save("")}>
+              {t("settings.skills.clearSource")}
+            </Button>
+          ) : null}
+          <Button onClick={onClose} disabled={busy}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="primary" disabled={busy || !url.trim()} onClick={() => void save(url)}>
+            {t("common.save")}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3.5">
+        <FormField label={t("settings.skills.url")} htmlFor="skill-link-url">
+          <Input
+            id="skill-link-url"
+            value={url}
+            maxLength={1024}
+            placeholder={t("settings.skills.urlPlaceholder")}
+            onChange={(event) => setUrl(event.target.value)}
+          />
+        </FormField>
+        <label className="flex cursor-pointer items-center gap-2 text-small text-ink-2">
+          <Checkbox checked={allowCustom} onCheckedChange={(next) => setAllowCustom(Boolean(next))} />
+          <span>{t("settings.skills.allowCustomSource")}</span>
+        </label>
         {failure ? <ErrorNotice failure={failure} /> : null}
       </div>
     </Modal>

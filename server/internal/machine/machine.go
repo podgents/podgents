@@ -94,6 +94,7 @@ type RuntimeSkill struct {
 	Description string    `json:"description,omitempty"`
 	Path        string    `json:"path"`
 	Hash        string    `json:"hash"`
+	SourceURL   string    `json:"source_url,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at,omitempty"`
 	Content     string    `json:"content,omitempty"`
 }
@@ -1125,6 +1126,10 @@ func normalizeRuntimeSkills(items []RuntimeSkill) ([]RuntimeSkill, error) {
 		if len([]rune(item.Content)) > maxRuntimeSkillBytes {
 			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "runtime_skills.content"})
 		}
+		sourceURL := strings.TrimSpace(item.SourceURL)
+		if len([]rune(sourceURL)) > 1024 {
+			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "runtime_skills.source_url"})
+		}
 		key := tool + "\u0000" + skillPath
 		if seen[key] {
 			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "runtime_skills"})
@@ -1132,7 +1137,7 @@ func normalizeRuntimeSkills(items []RuntimeSkill) ([]RuntimeSkill, error) {
 		seen[key] = true
 		out = append(out, RuntimeSkill{
 			Tool: tool, Name: name, Description: description, Path: skillPath,
-			Hash: hash, Content: item.Content,
+			Hash: hash, SourceURL: sourceURL, Content: item.Content,
 		})
 	}
 	return out, nil
@@ -1162,7 +1167,8 @@ func mergeRuntimeSkills(previous []RuntimeSkill, incoming []RuntimeSkill, now ti
 		}
 		item.UpdatedAt = now.UTC()
 		if seen && old.Hash == item.Hash && old.Name == item.Name &&
-			old.Description == item.Description && old.Content == item.Content {
+			old.Description == item.Description && old.Content == item.Content &&
+			old.SourceURL == item.SourceURL {
 			item.UpdatedAt = old.UpdatedAt
 		}
 		out = append(out, item)

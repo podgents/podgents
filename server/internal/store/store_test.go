@@ -136,8 +136,18 @@ func TestMigrateUpAdoptsConsolidatedBaseline(t *testing.T) {
 	}
 	t.Cleanup(db.Close)
 
+	all, err := migrations.Load()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
 	if _, err := db.MigrateUp(ctx); err != nil {
 		t.Fatalf("migrate up: %v", err)
+	}
+	// Roll back post-baseline migrations so schema_migrations reflects a pure pre-consolidation state.
+	for i := 1; i < len(all); i++ {
+		if _, err := db.MigrateDown(ctx); err != nil {
+			t.Fatalf("rollback post-baseline migration: %v", err)
+		}
 	}
 	if _, err := db.pool.Exec(ctx, `UPDATE schema_migrations SET name = 'baseline', checksum = 'legacy' WHERE version = 1`); err != nil {
 		t.Fatalf("rewrite baseline record: %v", err)
@@ -152,25 +162,28 @@ func TestMigrateUpAdoptsConsolidatedBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate up over a legacy chain: %v", err)
 	}
-	if len(applied) != 0 {
-		t.Fatalf("adoption must not replay migrations, applied = %v", applied)
+	if len(applied) != len(all)-1 {
+		t.Fatalf("adoption must not replay baseline, applied = %v, want %d post-baseline migrations", applied, len(all)-1)
+	}
+	for _, v := range applied {
+		if v == all[0].Version {
+			t.Fatalf("adoption replayed baseline migration %d", v)
+		}
 	}
 
-	all, err := migrations.Load()
-	if err != nil {
-		t.Fatalf("load migrations: %v", err)
-	}
 	var name, checksum string
-	if err := db.pool.QueryRow(ctx, `SELECT name, checksum FROM schema_migrations`).Scan(&name, &checksum); err != nil {
+	if err := db.pool.QueryRow(ctx, `SELECT name, checksum FROM schema_migrations WHERE version = $1`, all[0].Version).Scan(&name, &checksum); err != nil {
 		t.Fatalf("read adopted record: %v", err)
 	}
 	if name != all[0].Name || checksum != all[0].Checksum {
 		t.Fatalf("adopted record = %s/%s, want %s/%s", name, checksum, all[0].Name, all[0].Checksum)
 	}
 
-	// The adopted record must describe the baseline schema, so rolling it back removes the tables.
-	if _, err := db.MigrateDown(ctx); err != nil {
-		t.Fatalf("migrate down after adoption: %v", err)
+	// The adopted record must describe the baseline schema, so rolling everything back removes all tables.
+	for range all {
+		if _, err := db.MigrateDown(ctx); err != nil {
+			t.Fatalf("migrate down after adoption: %v", err)
+		}
 	}
 	var remaining int
 	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> 'schema_migrations'`).Scan(&remaining); err != nil {
@@ -194,8 +207,17 @@ func TestMigrateUpRejectsPartialLegacyChain(t *testing.T) {
 	}
 	t.Cleanup(db.Close)
 
+	all, err := migrations.Load()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
 	if _, err := db.MigrateUp(ctx); err != nil {
 		t.Fatalf("migrate up: %v", err)
+	}
+	for i := 1; i < len(all); i++ {
+		if _, err := db.MigrateDown(ctx); err != nil {
+			t.Fatalf("rollback post-baseline migration: %v", err)
+		}
 	}
 	if _, err := db.pool.Exec(ctx, `UPDATE schema_migrations SET checksum = 'legacy' WHERE version = 1`); err != nil {
 		t.Fatalf("rewrite baseline record: %v", err)

@@ -2,10 +2,12 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { SkillsLibrary } from "@/components/settings/SkillsLibrary";
+import { SkillsPane } from "@/components/agents/SkillsPane";
+import { countChanges, draftFrom, toAgentWrite } from "@/components/agents/draft";
 import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
-import type { RuntimeSkill, Skill } from "@/lib/catalog";
+import type { Agent, RuntimeSkill, Skill } from "@/lib/catalog";
 
 /**
  * Auto update only changes the sync policy, not the version; manual skills have no toggle.
@@ -13,6 +15,9 @@ import type { RuntimeSkill, Skill } from "@/lib/catalog";
 
 const updateSkill = vi.fn();
 const importRuntimeSkills = vi.fn();
+const checkSkillUpdates = vi.fn();
+const applySkillUpdate = vi.fn();
+const linkSkillSource = vi.fn();
 const reload = vi.fn();
 
 const REPO_SKILL: Skill = {
@@ -80,6 +85,9 @@ vi.mock("@/lib/catalog", async (importOriginal) => {
     ...actual,
     updateSkill: (...args: unknown[]) => updateSkill(...args),
     importRuntimeSkills: (...args: unknown[]) => importRuntimeSkills(...args),
+    checkSkillUpdates: (...args: unknown[]) => checkSkillUpdates(...args),
+    applySkillUpdate: (...args: unknown[]) => applySkillUpdate(...args),
+    linkSkillSource: (...args: unknown[]) => linkSkillSource(...args),
   };
 });
 
@@ -159,6 +167,105 @@ describe("skill auto update", () => {
     render(wrap());
     const failed = screen.getByText("同步失败");
     expect(failed).toHaveAttribute("title", "仓库地址读取失败，下一轮会重试");
+  });
+
+  it("支持检查更新、一键更新可升级技能以及关联源头", async () => {
+    skills = [{ ...REPO_SKILL, update_available: true, upstream_version: "4.0.0" }, MANUAL_SKILL];
+    checkSkillUpdates.mockReset().mockResolvedValue(skills);
+    applySkillUpdate.mockReset().mockResolvedValue({ ...REPO_SKILL, version: 4, update_available: false });
+    linkSkillSource.mockReset().mockResolvedValue({ ...MANUAL_SKILL, source: "repo" });
+
+    render(wrap());
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+    await waitFor(() => expect(checkSkillUpdates).toHaveBeenCalledWith({ baseUrl: "", workspaceId: "w1", token: "t" }, "w1"));
+
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    await waitFor(() => expect(applySkillUpdate).toHaveBeenCalledWith({ baseUrl: "", workspaceId: "w1", token: "t" }, "w1", "s1", 3));
+
+    const linkButtons = screen.getAllByRole("button", { name: "关联源头" });
+    fireEvent.click(linkButtons[1]!);
+    fireEvent.change(screen.getByLabelText("来源地址"), {
+      target: { value: "https://custom.example.org/skills/local/SKILL.md" },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "允许自定义 HTTPS 地址" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(linkSkillSource).toHaveBeenCalledWith(
+        { baseUrl: "", workspaceId: "w1", token: "t" },
+        "w1",
+        "s2",
+        { url: "https://custom.example.org/skills/local/SKILL.md", allow_custom: true },
+        1,
+      ),
+    );
+  });
+
+  it("Agent 技能绑定支持固定版本展示与跟随最新开关", () => {
+    const agent = {
+      id: "a1",
+      name: "Coder",
+      visibility: "private",
+      public: false,
+      enabled: true,
+      config_version: 1,
+      machine_id: "m1",
+      tool: "codex",
+      model: "",
+      thinking_level: "",
+      fast_mode: false,
+      launch_args: [],
+      role_prompt: "",
+      work_dir: "",
+      my_permission_points: [],
+      grantable_permission_points: [],
+      can_use: true,
+      skills: [{ id: "s1", name: "release", version: 2, latest_version: 3, follow_latest: false, available: true }],
+      runtime_skills: [],
+      mcp_servers: [],
+      variables: [],
+      avatar: "",
+      created_by: "u1",
+      created_at: "",
+      updated_at: "",
+    } as Agent;
+    const baseDraft = draftFrom(agent);
+    expect(baseDraft.followLatestSkills).toEqual([]);
+    const toggled = { ...baseDraft, followLatestSkills: ["s1"] };
+    expect(countChanges(baseDraft, toggled)).toBe(1);
+    expect(toAgentWrite(toggled).follow_latest_skills).toEqual(["s1"]);
+
+    const onFollow = vi.fn();
+    render(
+      <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+        <PreferencesProvider>
+          <ToastProvider>
+            <SkillsPane
+              config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+              catalog={[REPO_SKILL]}
+              loading={false}
+              failure={null}
+              onReload={() => {}}
+              selected={["s1"]}
+              onChange={() => {}}
+              followLatest={[]}
+              onFollowLatestChange={onFollow}
+              canManage={false}
+              boundRefs={agent.skills}
+              tool="codex"
+              runtimeSkills={[]}
+              runtimeLoading={false}
+              runtimeFailure={null}
+              onRuntimeReload={() => {}}
+              runtimeSelected={[]}
+              onRuntimeChange={() => {}}
+            />
+          </ToastProvider>
+        </PreferencesProvider>
+      </I18nProvider>,
+    );
+    expect(screen.getByText("v2 → v3")).toBeTruthy();
+    fireEvent.click(screen.getByRole("switch", { name: "release 跟随最新" }));
+    expect(onFollow).toHaveBeenCalledWith(["s1"]);
   });
 });
 

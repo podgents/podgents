@@ -18,6 +18,8 @@ package tools
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,6 +33,7 @@ type RuntimeSkill struct {
 	Description string `json:"description,omitempty"`
 	Path        string `json:"path"`
 	Hash        string `json:"hash"`
+	SourceURL   string `json:"source_url,omitempty"`
 	Content     string `json:"content,omitempty"`
 }
 
@@ -150,16 +153,17 @@ func readRuntimeSkill(tool Tool, dir string) (RuntimeSkill, bool) {
 	if err != nil {
 		return RuntimeSkill{}, false
 	}
-	name, description, body := parseSkillFrontmatter(string(data), filepath.Base(dir))
+	name, description, sourceHint, body := parseSkillFrontmatter(string(data), filepath.Base(dir))
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return RuntimeSkill{}, false
 	}
 	sum := sha256.Sum256([]byte(body))
+	sourceURL := detectSkillSourceURL(dir, name, sourceHint)
 	skill := RuntimeSkill{
 		Tool: tool, Name: clampRunes(name, maxSkillNameRunes),
 		Description: clampRunes(description, maxSkillDescRunes),
-		Path:        dir, Hash: hex.EncodeToString(sum[:]),
+		Path:        dir, Hash: hex.EncodeToString(sum[:]), SourceURL: sourceURL,
 	}
 	// Discovery reports metadata only: a body over the import limit is omitted (import
 	// reports it as unavailable), but the skill stays in the list.
@@ -169,8 +173,8 @@ func readRuntimeSkill(tool Tool, dir string) (RuntimeSkill, bool) {
 	return skill, true
 }
 
-// parseSkillFrontmatter reads name/description; incomplete frontmatter is treated as absent.
-func parseSkillFrontmatter(text, fallbackName string) (name, description, body string) {
+// parseSkillFrontmatter reads name/description/source; incomplete frontmatter is treated as absent.
+func parseSkillFrontmatter(text, fallbackName string) (name, description, sourceURL, body string) {
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	trimmed := strings.TrimSpace(normalized)
 	body = trimmed
@@ -189,6 +193,10 @@ func parseSkillFrontmatter(text, fallbackName string) (name, description, body s
 					name = value
 				case "description":
 					description = value
+				case "source", "repository", "repo", "url", "homepage", "origin":
+					if sourceURL == "" && value != "" {
+						sourceURL = value
+					}
 				}
 			}
 			body = strings.TrimSpace(strings.TrimPrefix(trimmed[4+end+4:], "---"))
@@ -197,7 +205,167 @@ func parseSkillFrontmatter(text, fallbackName string) (name, description, body s
 	if strings.TrimSpace(name) == "" {
 		name = fallbackName
 	}
-	return strings.TrimSpace(name), strings.TrimSpace(description), body
+	return strings.TrimSpace(name), strings.TrimSpace(description), strings.TrimSpace(sourceURL), body
+}
+
+// detectSkillSourceURL discovers an upstream HTTPS source URL from skill metadata, lockfiles, package.json, or git config.
+func detectSkillSourceURL(dir, skillName, frontmatterHint string) string {
+	if normalized := normalizeDetectedSourceURL(frontmatterHint, ""); normalized != "" {
+		return normalized
+	}
+	if fromLock := detectSkillLockSource(dir, skillName); fromLock != "" {
+		return fromLock
+	}
+	if fromPkg := detectPackageJSONSource(dir); fromPkg != "" {
+		return fromPkg
+	}
+	return detectGitRemoteSource(dir)
+}
+
+func detectSkillLockSource(dir, skillName string) string {
+	candidates := []string{
+		filepath.Join(dir, ".skill-lock.json"),
+		filepath.Join(dir, "skills-lock.json"),
+	}
+	// Walk up at most three parent directories to cover shared ~/.agents/.skill-lock.json or skills-lock.json.
+	parent := filepath.Dir(dir)
+	for i := 0; i < 3 && parent != "" && parent != filepath.Dir(parent); i++ {
+		candidates = append(candidates,
+			filepath.Join(parent, ".skill-lock.json"),
+			filepath.Join(parent, "skills-lock.json"),
+		)
+		parent = filepath.Dir(parent)
+	}
+	dirBase := filepath.Base(dir)
+	for _, lockPath := range candidates {
+		raw, err := os.ReadFile(lockPath)
+		if err != nil || len(raw) > 512<<10 {
+			continue
+		}
+		var doc struct {
+			Skills map[string]struct {
+				Source     string `json:"source"`
+				SourceType string `json:"sourceType"`
+				SourceURL  string `json:"sourceUrl"`
+				URL        string `json:"url"`
+				SkillPath  string `json:"skillPath"`
+			} `json:"skills"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Skills) == 0 {
+			continue
+		}
+		for _, key := range []string{skillName, dirBase} {
+			if key == "" {
+				continue
+			}
+			entry, ok := doc.Skills[key]
+			if !ok {
+				continue
+			}
+			rawSource := firstNonEmptyStr(entry.SourceURL, entry.URL, entry.Source)
+			if entry.SourceType == "github" && strings.Count(entry.Source, "/") == 1 && !strings.Contains(entry.Source, "://") {
+				rawSource = "https://github.com/" + strings.Trim(entry.Source, "/")
+			}
+			if normalized := normalizeDetectedSourceURL(rawSource, entry.SkillPath); normalized != "" {
+				return normalized
+			}
+		}
+	}
+	return ""
+}
+
+func detectPackageJSONSource(dir string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	if err != nil || len(raw) > 256<<10 {
+		return ""
+	}
+	var pkg struct {
+		Homepage   string `json:"homepage"`
+		Repository any    `json:"repository"`
+	}
+	if err := json.Unmarshal(raw, &pkg); err != nil {
+		return ""
+	}
+	var repoRaw string
+	switch v := pkg.Repository.(type) {
+	case string:
+		repoRaw = v
+	case map[string]any:
+		if s, ok := v["url"].(string); ok {
+			repoRaw = s
+		}
+	}
+	if normalized := normalizeDetectedSourceURL(repoRaw, ""); normalized != "" {
+		return normalized
+	}
+	return normalizeDetectedSourceURL(pkg.Homepage, "")
+}
+
+func detectGitRemoteSource(dir string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
+	if err != nil || len(raw) > 128<<10 {
+		return ""
+	}
+	inOrigin := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") {
+			inOrigin = strings.EqualFold(trimmed, `[remote "origin"]`)
+			continue
+		}
+		if !inOrigin {
+			continue
+		}
+		key, val, ok := strings.Cut(trimmed, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "url") {
+			return normalizeDetectedSourceURL(strings.TrimSpace(val), "")
+		}
+	}
+	return ""
+}
+
+func normalizeDetectedSourceURL(raw, skillPath string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len([]rune(raw)) > 1024 {
+		return ""
+	}
+	raw = strings.TrimPrefix(raw, "git+")
+	if strings.HasPrefix(raw, "git@") {
+		rest := strings.TrimPrefix(raw, "git@")
+		if host, repoPath, ok := strings.Cut(rest, ":"); ok {
+			raw = "https://" + host + "/" + strings.TrimLeft(repoPath, "/")
+		}
+	} else if strings.HasPrefix(raw, "ssh://git@") {
+		raw = "https://" + strings.TrimPrefix(raw, "ssh://git@")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return ""
+	}
+	// Strip credentials if present in git remote URLs.
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	host := strings.ToLower(parsed.Host)
+	cleanPath := strings.TrimSuffix(strings.TrimRight(parsed.Path, "/"), ".git")
+	if skillPath != "" && (host == "github.com" || host == "www.github.com") {
+		segs := strings.Split(strings.Trim(cleanPath, "/"), "/")
+		if len(segs) == 2 {
+			rel := strings.TrimLeft(filepath.ToSlash(skillPath), "/")
+			return "https://github.com/" + segs[0] + "/" + segs[1] + "/blob/HEAD/" + rel
+		}
+	}
+	parsed.Path = cleanPath
+	return parsed.String()
+}
+
+func firstNonEmptyStr(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func clampRunes(value string, limit int) string {

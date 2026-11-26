@@ -319,6 +319,10 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/skills/{skill_id}", point(v1.PermSkillManage), s.handleUpdateSkill)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/skills/{skill_id}", point(v1.PermSkillManage), s.handleDeleteSkill)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/skills/import", point(v1.PermSkillManage), s.handleImportSkill)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/skills/check-updates", point(v1.PermSkillManage), s.handleCheckSkillUpdates)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/skills/{skill_id}/check-update", point(v1.PermSkillManage), s.handleCheckSkillUpdate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/skills/{skill_id}/update", point(v1.PermSkillManage), s.handleApplySkillUpdate)
+			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/skills/{skill_id}/source", point(v1.PermSkillManage), s.handleLinkSkillSource)
 
 			// Model endpoint for the official runtime: readable by members who configure Agents,
 			// writable by workspace settings permission.

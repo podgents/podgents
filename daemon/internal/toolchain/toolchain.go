@@ -143,6 +143,8 @@ type Request struct {
 	// CLIDir is the directory containing the podgents CLI; when non-empty it is placed first in the tool process PATH,
 	// so the agent uses the same command line as humans.
 	CLIDir string
+	// ToolsDir is the directory containing managed built-in CLIs such as agent-browser and agent-desktop.
+	ToolsDir string
 	// ShimDir is the directory containing the platform git shim; when non-empty it is placed first in the tool process PATH,
 	// so the agent's plain `git clone` goes through the workspace repository cache.
 	ShimDir string
