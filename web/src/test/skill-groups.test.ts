@@ -33,8 +33,26 @@ describe("技能分组", () => {
       source: "runtime",
       origin: { path: "/home/u/.agents/skills/feishu-cli/documents" },
     } as Skill;
-    const manual = { id: "s2", name: "review", content: "", version: 1, source: "manual" } as Skill;
+    const repoPackage = {
+      id: "s2",
+      name: "documents",
+      content: "",
+      version: 1,
+      source: "repo",
+      origin: { path: "feishu-cli/documents/SKILL.md" },
+    } as Skill;
+    const repoRoot = {
+      id: "s3",
+      name: "review",
+      content: "",
+      version: 1,
+      source: "repo",
+      origin: { path: "skills/review/SKILL.md" },
+    } as Skill;
+    const manual = { id: "s4", name: "review", content: "", version: 1, source: "manual" } as Skill;
     expect(catalogSkillGroup(imported)).toBe("feishu-cli");
+    expect(catalogSkillGroup(repoPackage)).toBe("feishu-cli");
+    expect(catalogSkillGroup(repoRoot)).toBe("");
     expect(catalogSkillGroup(manual)).toBe("");
   });
 
