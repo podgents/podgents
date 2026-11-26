@@ -148,9 +148,9 @@ type Artifacts struct {
 	Targets []string `yaml:"targets"`
 	// LocalDir is the local artifact directory (manifest.json + podgents-agent-*.tar.gz).
 	LocalDir string `yaml:"local_dir"`
-	// GitHubRepo is the repo hosting private releases (owner/name); server-side only.
+	// GitHubRepo is the repository hosting releases (owner/name); server-side only.
 	GitHubRepo string `yaml:"github_repo"`
-	// GitHubTokenEnv is the env var name holding a read-only PAT; the PAT never goes into config or the repo.
+	// GitHubTokenEnv is the env var name holding an optional read-only token; the token never goes into config or the repo.
 	GitHubTokenEnv string `yaml:"github_token_env"`
 }
 
@@ -354,6 +354,10 @@ func Default() Config {
 		},
 		Desktop: Desktop{
 			DownloadURL: "https://github.com/podgents/podgents/releases",
+		},
+		Artifacts: Artifacts{
+			// Releases are public: the daemon installer reads the pinned artifacts from GitHub without a token.
+			GitHubRepo: "podgents/podgents",
 		},
 		Database: Database{
 			URL:            "",

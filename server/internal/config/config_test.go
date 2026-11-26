@@ -266,6 +266,19 @@ func TestDesktopDownloadURL(t *testing.T) {
 	}
 }
 
+func TestReleaseDownloadDefaults(t *testing.T) {
+	cfg := config.Default()
+	if !strings.HasPrefix(cfg.Desktop.DownloadURL, "https://github.com/podgents/podgents/releases") {
+		t.Fatalf("desktop download default = %q, want the project GitHub releases", cfg.Desktop.DownloadURL)
+	}
+	if cfg.Artifacts.GitHubRepo != "podgents/podgents" {
+		t.Fatalf("artifact repository default = %q, want podgents/podgents", cfg.Artifacts.GitHubRepo)
+	}
+	if cfg.Artifacts.GitHubTokenEnv != "" {
+		t.Fatalf("public releases need no token by default, got env %q", cfg.Artifacts.GitHubTokenEnv)
+	}
+}
+
 func TestSiteICPConfig(t *testing.T) {
 	cfg := config.Default()
 	if cfg.Site.ICPNumber != "" || cfg.Site.ICPURL != "" {

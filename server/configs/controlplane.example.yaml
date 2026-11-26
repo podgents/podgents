@@ -90,14 +90,14 @@ machine:
 artifacts:
   # The connect-machine command reads pinned versions and artifacts here. Without a version or
   # artifact source, the endpoint fails closed (unavailable / artifact_source_unconfigured) instead
-  # of returning an unusable command. Artifacts stay private during testing.
+  # of returning an unusable command.
   version: ""               # pinned release version, e.g. "0.1.0"; latest is rejected
   min_daemon_version: ""    # optional minimum daemon version declared by the manifest
   targets: [darwin/arm64, linux/amd64, linux/arm64]   # install allowlist and single source of truth
-  # Choose one: a local directory (offline/self-hosted) or a private GitHub release (read-only PAT).
+  # Choose one: a local directory (offline/self-hosted) or the project's public GitHub releases.
   local_dir: ""             # data/artifacts: manifest.json + podgents-agent-<ver>-<os>-<arch>.tar.gz
-  github_repo: ""           # e.g. podgents/podgents
-  github_token_env: ""      # environment variable holding the read-only PAT, e.g. PODGENTS_ARTIFACT_GITHUB_TOKEN
+  github_repo: "podgents/podgents"   # default release repository; empty disables the GitHub source
+  github_token_env: ""      # optional read-only token env var, e.g. PODGENTS_ARTIFACT_GITHUB_TOKEN
 
 limits:
   # These values are exposed through /api/v1/meta (automation_work_expiry stays server-side)

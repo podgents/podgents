@@ -70,9 +70,9 @@ func (s *dirSource) Open(_ context.Context, target ManifestTarget) (io.ReadClose
 	return file, nil
 }
 
-// githubSource reads private Release assets through the GitHub API.
+// githubSource reads Release assets through the GitHub API.
 //
-// Read-only and limited to the configured repository; the PAT comes from an environment variable and is never written to logs, responses, or files.
+// Read-only and limited to the configured repository; an optional token comes from an environment variable and is never written to logs, responses, or files.
 // Release metadata is cached with a short TTL so each manifest/download does not hit the API again.
 type githubSource struct {
 	repo    string

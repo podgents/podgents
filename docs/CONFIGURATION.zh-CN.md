@@ -68,8 +68,8 @@
 | `artifacts.min_daemon_version` | 空 | 清单声明的最低 Daemon 版本 |
 | `artifacts.targets` | `[darwin/arm64, linux/amd64, linux/arm64]` | 安装 allowlist，唯一事实源 |
 | `artifacts.local_dir` | 空 | 本地制品目录：`manifest.json` + `podgents-agent-*` |
-| `artifacts.github_repo` | 空 | 私有 Release 仓库 `owner/name` |
-| `artifacts.github_token_env` | 空 | 读取只读 PAT 的环境变量名 |
+| `artifacts.github_repo` | `podgents/podgents` | GitHub Release 仓库 `owner/name` |
+| `artifacts.github_token_env` | 空 | 读取可选只读令牌的环境变量名 |
 | `limits.run_retry_max_attempts` | `5` | 单次运行最大尝试次数 |
 | `limits.run_heartbeat_timeout` | `45s` | 运行租约心跳超时 |
 | `limits.run_reconcile_timeout` | `60m` | 执行端失联后等待对账的上限 |

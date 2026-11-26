@@ -132,9 +132,9 @@ type Options struct {
 	Targets []string
 	// LocalDir is the local artifact directory (manifest.json + podgents-agent-*.tar.gz).
 	LocalDir string
-	// GitHubRepo is the repository holding private releases (owner/name).
+	// GitHubRepo is the repository holding releases (owner/name).
 	GitHubRepo string
-	// GitHubTokenEnv names the environment variable holding the read-only PAT.
+	// GitHubTokenEnv names the environment variable holding an optional read-only token.
 	GitHubTokenEnv string
 	// OfflineAfter is the same threshold as the machine module, turning last_seen_at into online/offline.
 	OfflineAfter time.Duration
