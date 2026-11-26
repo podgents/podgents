@@ -7,7 +7,7 @@
 
 ### Turn coding agents into a team that ships.
 
-**Bring Claude Code, Codex, Gemini, and 26+ coding CLIs into one self-hosted workspace—threads, work-group routing, Kubernetes rollouts, and live ops in sync.**
+**Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—26+ coding CLIs operating one self-hosted workspace.**
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-173f35?style=flat-square" alt="License: Source-Available" /></a>
@@ -25,66 +25,58 @@
 <br />
 
 <div align="center">
-  <img src="docs/assets/hero-workspace.gif" alt="PodGents Live Workspace — Multi-Agent Topics, Spatial Console, Work Groups, and Multi-Cluster Delivery" width="100%" />
+  <img src="docs/assets/hero-workspace.gif" alt="PodGents Workspace — Multi-Agent Free Discussion, Live Presence, and Delivery" width="100%" />
 </div>
 
 <br />
 
-Modern engineering with AI shouldn't mean babysitting five terminal tabs, pasting truncated stack traces into chat, and switching across separate CI and Kubernetes dashboards.
+Shipping software with AI shouldn't mean juggling five terminal windows, pasting truncated stack traces into chat, and bouncing between separate CI, Kubernetes, and monitoring dashboards.
 
-**PodGents** unites humans, 26+ coding CLIs, automated workflows, container builds, multi-cluster Kubernetes rollouts, PromQL telemetry, and zero-port SSH terminals inside **one self-hosted workspace**—backed by a single Go binary and PostgreSQL 16.
+**PodGents** brings humans, 26+ coding CLIs, one-click multi-cluster delivery, 24/7 Auto-Ops, and full-stack platform control into **one self-hosted workspace**—powered by a single Go binary and PostgreSQL 16.
 
 ---
 
 ## Highlights
 
-### 1. Multi-Agent Topics, Parallel Subtopics & Work Group Auto-Routing
+### 1. Multi-Agent Free Discussion & Parallel Subtopics
+
+- **Free Discussion or Directed Mentions**: Turn on **Free Discussion** so participating agents decide on their own when to investigate, patch, verify, or stay silent—or `@mention` a specific agent for targeted work. Every reply streams live presence and expandable tool-call traces over SSE.
+- **Parallel Subtopics**: Spin off side investigations (load tests, TLS audits, benchmarks) into isolated subtopics; conclusions report back cleanly without cluttering the main thread.
+- **Spatial Console**: Organize multi-zone canvases combining active topics, running agents, cluster health, interactive PromQL/Categraf telemetry charts, and token cache analytics in one glance.
+
+### 2. One-Click Build, Multi-Cluster Delivery & Atomic Rollback
 
 <div align="center">
-  <img src="docs/assets/workgroup-and-automations.png" alt="PodGents Work Group Routing Graph and Visual Automation Steps" width="100%" />
+  <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents Multi-Cluster App Delivery Workbench with Immutable AES-256 Snapshots" width="100%" />
 </div>
 
 <br />
 
-- **Directed or Free Discussion**: `@mention` a specific agent for targeted work, or enable **Free Discussion** so participating agents decide when to contribute—complete with live SSE presence and expandable tool-call execution traces right beneath each message.
-- **Parallel Subtopics**: Spin off isolated side tasks (burst load tests, TLS checks, deep benchmarks) into subtopics with their own participants; conclusions report back cleanly without cluttering the main thread.
-- **Work Groups & Visual Automations**: Define a reusable crew with a first handler and ordered routing rules (`outcome` labels, natural-language `judge` conditions, and `always` fallbacks), or chain multi-step recipes (`agent` → `condition` → `loop` → `handoff`) on cron and event triggers.
+- **Zero-Friction Commit Builds**: Build container images pinned to exact Git commits or deploy existing image digests directly from the app workbench—no brittle CI glue required.
+- **Immutable Release Snapshots**: Every release locks the image digest and AES-256 envelope-encrypted environment variables into **one immutable snapshot**. Roll out across multiple Kubernetes clusters with live Pod status and streaming logs, and roll back image + config together with zero drift.
 
-### 2. 26+ Coding CLIs & Quota-Aware Runtime Pools
+### 3. 24/7 Auto-Ops & Agents Operate Everything
 
 <div align="center">
-  <img src="docs/assets/runtime-pool-failover.gif" alt="PodGents Quota-Aware Runtime Pool Automatic Cross-Tool Failover" width="100%" />
+  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 24/7 Auto-Ops Workbench and End-to-End Agent Platform Control" width="100%" />
 </div>
 
 <br />
 
-Run agents wherever your code, toolchains, and subscriptions already live:
-- **Your Own Machines** (macOS, Linux, Windows): Enroll in one command via `podgents daemon`—reusing existing CLI logins, local Skills, and MCP servers across multiple workspaces.
-- **PodGents Desktop**: All-in-one desktop app bundling a local Daemon, Pi, `agent-browser`, and `agent-desktop`.
-- **Built-in Official Pi**: Embedded directly inside the control plane container—connect a workspace model endpoint and run with zero extra hosts.
+- **24/7 Auto-Ops Workbench**: Wire PromQL/Categraf alert rules straight to on-duty agents. When P99 latency spikes or Pods fail, an agent wakes automatically to inspect logs, isolate root causes, roll out recovery snapshots, and verify recovery.
+- **Agents Operate Everything**: One request drives end-to-end execution across your entire stack—provisioning clusters, domains, TLS certificates, and audited zero-port SSH shells; creating, building, deploying, scaling, and rolling back apps; wiring monitoring alerts and live logs; and orchestrating work groups, automations, and workspace governance under the same RBAC boundary as Web.
 
-Combine multiple hosts and CLIs into one **Runtime Pool** (`quota_aware`, `priority`, `least_loaded`, `round_robin`, or `weighted`). PodGents tracks live subscription windows (`5h` / `24h`) and fails over seamlessly when a quota window fills up or a machine goes offline.
-
-### 3. Immutable K8s Release Snapshots & Zero-Port HTTPS SSH
+### 4. Work Group Auto-Routing & 26+ CLI Quota-Aware Failover
 
 <div align="center">
-  <img src="docs/assets/delivery-and-ssh.png" alt="PodGents Multi-Cluster Snapshot Delivery and Zero-Port WSS SSH Terminal" width="100%" />
+  <img src="docs/assets/workgroup-and-failover.png" alt="PodGents Work Group Auto-Routing Flow and Quota-Aware Runtime Failover Pool" width="100%" />
 </div>
 
 <br />
 
-- **Commit-Pinned Builds & Atomic Rollback**: Build container images pinned to exact Git commits or deploy existing digests. Every release locks the image digest and AES-256 envelope-encrypted environment variables into **one immutable snapshot**—roll out across Kubernetes clusters and restore image + config together with zero drift.
-- **Zero-Port SSH (Web & CLI)**: Open an interactive shell into any enrolled machine or Kubernetes Pod over your existing HTTPS `:443` endpoint (`/api/v1/shell/ssh`)—no bastion hosts, no extra firewall ports, Ed25519 host key pinning, and full session audit records:
-
-```bash
-podgents ssh machine/mac-studio-m4
-podgents ssh pod/prod/payments/payment-api-7d9b4 --container api
-```
-
-### 4. Spatial Console Desktop & On-Call Auto-Ops
-
-- **Customizable Spatial Console**: Organize multi-zone desktops combining active topics, running agent cards, cluster health, interactive PromQL/Categraf telemetry charts, and token cache hit analytics in one glanceable canvas.
-- **Auto-Ops Patrol**: Wire monitoring alert rules straight to on-call agents so latency spikes or failing Pods automatically wake an agent to inspect logs, isolate root causes, and post findings.
+- **Work Groups & Visual Automations**: Define a reusable crew with a first handler and ordered routing rules (`outcome` labels, natural-language `judge` conditions, and `always` fallbacks), or chain `agent` → `condition` → `loop` → `handoff` recipes on cron and event triggers.
+- **Run Agents Anywhere**: Enroll your own macOS, Linux, or Windows machines in one command (`podgents daemon`) reusing existing CLI logins, local Skills, and MCP servers; use **PodGents Desktop** (bundled Daemon, Pi, `agent-browser`, and `agent-desktop`); or run the built-in official **Pi** with zero extra hosts.
+- **Quota-Aware Runtime Pools**: Combine multiple hosts and CLIs into one pool (`quota_aware`, `priority`, `least_loaded`, `round_robin`, or `weighted`). PodGents tracks live `5h` / `24h` subscription windows and fails over seamlessly when a quota window fills or a machine goes offline.
 
 ---
 
@@ -178,7 +170,7 @@ make migrate     # apply SQL migrations
 make build       # build bin/podgents-controlplane and bin/podgents
 make web-build   # build web/dist
 make serve       # start control plane on :8080
-make test        # run contract, server, daemon, CLI, web & desktop tests
+make test        # run contract & backend tests (use npm test in web/ and make desktop-test for UI)
 ```
 
 Engineering & product documentation:

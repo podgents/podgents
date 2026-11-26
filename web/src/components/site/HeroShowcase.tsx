@@ -1,85 +1,97 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  Bell,
+  Bot,
   Boxes,
   Check,
-  CornerDownRight,
-  Cpu,
+  CheckCircle2,
   FileCode2,
-  GitBranch,
   Globe,
-  HardDrive,
   LayoutDashboard,
   Lock,
   MessageSquare,
   Package,
+  Pause,
+  Play,
+  Plus,
+  Rocket,
+  RotateCcw,
+  Search,
   SendHorizontal,
   Server,
   Sparkles,
-  Terminal,
 } from "lucide-react";
 
 import { AgentAvatarStack, AgentMark, ToolBadge } from "@/components/agents/AgentMark";
-import { StepFlow } from "@/components/automations/StepFlow";
-import { Tool, ToolBlock, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { LogoMark } from "@/components/brand/Logo";
-import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
-import { GroupFlow } from "@/components/groups/GroupFlow";
 import { MetricChart } from "@/components/monitoring/MetricChart";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
-import { QuotaCompactStrip } from "@/components/quota/QuotaSummary";
 import { Badge } from "@/components/ui/badge";
-import { CodeBlock, CodeBlockContent, CodeBlockHeader, CodeBlockTitle } from "@/components/ui/code-block";
-import { Message, MessageAvatar, MessageCard, MessageContent, MessageHeader } from "@/components/ui/message";
-import { StatusDot, Tag } from "@/components/ui/pill";
-import {
-  TraceCollapsible,
-  TraceCollapsibleContent,
-  TraceCollapsibleTrigger,
-  TraceDescription,
-  TraceIcon,
-  TraceLine,
-  TraceTitle,
-} from "@/components/ui/trace";
-import type { Agent, ToolQuota, WorkGroup } from "@/lib/catalog";
+import { StatusDot } from "@/components/ui/pill";
+import type { AgentTool } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { QuerySeries } from "@/lib/monitoring";
-import type { WorkflowStep } from "@/lib/workflows";
 import { useReducedMotion } from "@/providers/preferences";
 
-export type WorkspaceView = "topics" | "console" | "groups" | "apps";
-type RangeKey = "15m" | "1h" | "24h";
-type ConsoleZoneKey = "overview" | "fleet";
-type ActiveTopicKey = "webhook" | "gateway";
+type WorkspaceView = "topics" | "console" | "apps" | "monitoring";
+type ScenarioKey = "outage" | "feature" | "patrol";
 
-const PATCH_DIFF = `func (s *Ledger) Claim(ctx context.Context, id string) (bool, error) {
-    q := \`INSERT INTO webhook_claims (event_id)
-          VALUES ($1) ON CONFLICT DO NOTHING\`
-    res, err := s.db.ExecContext(ctx, q, id)
-    return rowsAffected(res) == 1, err
-}`;
+interface CrewMember {
+  id: "atlas" | "forge" | "beacon";
+  name: string;
+  tool: AgentTool;
+  roleZh: string;
+  roleEn: string;
+}
 
-function buildConsoleSeries(range: RangeKey, zh: boolean): QuerySeries[] {
+interface TurnMessage {
+  id: string;
+  sender: "atlas" | "forge" | "beacon";
+  text: string;
+  resultChip: string;
+  appearAtStep: number;
+}
+
+interface ScenarioConfig {
+  id: ScenarioKey;
+  title: string;
+  tag: string;
+  humanPrompt: string;
+  resources: string[];
+  stepStates: Record<
+    number,
+    Record<CrewMember["id"], { status: "reading" | "working" | "speaking" | "silent" | "done"; label: string }>
+  >;
+  turns: TurnMessage[];
+}
+
+const CREW: CrewMember[] = [
+  { id: "beacon", name: "Beacon", tool: "gemini", roleZh: "运维与发布", roleEn: "Ops" },
+  { id: "atlas", name: "Atlas", tool: "claude-code", roleZh: "后端研发", roleEn: "Backend" },
+  { id: "forge", name: "Forge", tool: "codex", roleZh: "测试验证", roleEn: "QA" },
+];
+
+const MAX_STEP = 4;
+
+function buildOverviewSeries(zh: boolean): QuerySeries[] {
   const nowMs = Date.now();
-  const stepMs = range === "15m" ? 45_000 : range === "1h" ? 180_000 : 3_600_000;
-  const count = 20;
+  const count = 16;
   const presets = [
-    { id: "cl-hz", name: "cn-hangzhou", base: range === "24h" ? 41 : 33, amp: 7, drift: -4 },
-    { id: "cl-sg", name: "sg-prod", base: range === "24h" ? 29 : 23, amp: 5, drift: -3 },
+    { id: "cl-hz", name: "cn-hangzhou", base: 22, amp: 4 },
+    { id: "cl-sg", name: "sg-prod", base: 26, amp: 5 },
   ];
-
   return presets.map((item, idx) => {
     const points = Array.from({ length: count }, (_, i) => {
-      const ts = nowMs - (count - 1 - i) * stepMs;
-      const wave = Math.sin(i * 0.44 + idx * 1.3) * item.amp + Math.cos(i * 0.21) * (item.amp * 0.35);
-      const val = Math.max(8, Number((item.base + wave + (i / count) * item.drift).toFixed(1)));
+      const ts = nowMs - (count - 1 - i) * 180_000;
+      const val = Number((item.base + Math.sin(i * 0.5 + idx * 1.2) * item.amp).toFixed(1));
       return { ts, value: val };
     });
     return {
       series_id: idx + 1,
-      metric_name: zh ? "集群 P99 延迟 (ms)" : "Cluster P99 Latency (ms)",
+      metric_name: zh ? "集群 P99 (ms)" : "Cluster P99 (ms)",
       target_kind: "cluster",
       target_id: item.id,
       plugin: "kube",
@@ -90,643 +102,729 @@ function buildConsoleSeries(range: RangeKey, zh: boolean): QuerySeries[] {
   });
 }
 
-function makeQuota(tool: "claude-code" | "codex" | "gemini", used: number): ToolQuota {
+function buildScenarios(zh: boolean): Record<ScenarioKey, ScenarioConfig> {
   return {
-    tool,
-    kind: "subscription",
-    status: "ok",
-    windows: [
-      {
-        key: "5h",
-        used_percent: used,
-        remaining_percent: 100 - used,
-        resets_at: new Date(Date.now() + 140 * 60_000).toISOString(),
-        window_seconds: 18000,
+    outage: {
+      id: "outage",
+      title: zh ? "订单服务华东节点偶发 502" : "Intermittent 502s on cn-east",
+      tag: zh ? "自由讨论" : "Free",
+      humanPrompt: zh
+        ? "订单服务刚发完版，华东节点偶发 502，大家看看怎么回事？"
+        : "Seeing intermittent 502s on cn-east right after the release—anyone see why?",
+      resources: ["server/pool.go", "payment-api · v16"],
+      stepStates: {
+        0: {
+          beacon: { status: "reading", label: zh ? "阅读中" : "Reading" },
+          atlas: { status: "reading", label: zh ? "阅读中" : "Reading" },
+          forge: { status: "silent", label: zh ? "静默监听" : "Listening" },
+        },
+        1: {
+          beacon: { status: "working", label: zh ? "查集群日志" : "Reading logs" },
+          atlas: { status: "working", label: zh ? "查变更提交" : "Checking diff" },
+          forge: { status: "silent", label: zh ? "暂不插话" : "Staying quiet" },
+        },
+        2: {
+          beacon: { status: "speaking", label: zh ? "已定位现象" : "Spoke up" },
+          atlas: { status: "working", label: zh ? "提交修复" : "Patching" },
+          forge: { status: "reading", label: zh ? "准备压测" : "Standing by" },
+        },
+        3: {
+          beacon: { status: "done", label: zh ? "待发布" : "Ready" },
+          atlas: { status: "speaking", label: zh ? "补丁就绪" : "Patched" },
+          forge: { status: "working", label: zh ? "并发压测" : "Load testing" },
+        },
+        4: {
+          beacon: { status: "done", label: zh ? "已上线 v16" : "Shipped v16" },
+          atlas: { status: "done", label: zh ? "已完成" : "Done" },
+          forge: { status: "done", label: zh ? "压测通过" : "Verified" },
+        },
       },
-    ],
-    detected_at: new Date().toISOString(),
+      turns: [
+        {
+          id: "t1",
+          sender: "beacon",
+          text: zh
+            ? "v15 新 Pod 的 readinessProbe 连续超时，2 个实例反复摘流；v14 节点完全正常。"
+            : "v15 pods keep failing readinessProbe on startup and cycling out of rotation; v14 stays healthy.",
+          resultChip: "cn-east · 2/4 Ready",
+          appearAtStep: 2,
+        },
+        {
+          id: "t2",
+          sender: "atlas",
+          text: zh
+            ? "刚合的 PR 把连接池预热放进了同步启动路径，耗时涨到 4s。已改异步初始化并提分支。"
+            : "Latest PR moved pool warm-up into the sync boot path (+4s). Switched to async init and pushed.",
+          resultChip: "server/pool.go +6 -2",
+          appearAtStep: 3,
+        },
+        {
+          id: "t3",
+          sender: "forge",
+          text: zh
+            ? "500 RPS 并发回放 0 异常，已联动 Beacon 滚动发布 v16 至双集群，4/4 Pod 就绪。"
+            : "500 RPS replay passed with 0 errors. Triggered v16 rolling deploy—4/4 Pods Ready.",
+          resultChip: zh ? "v16 已上线 · 4/4 Ready" : "v16 Live · 4/4 Ready",
+          appearAtStep: 4,
+        },
+      ],
+    },
+    feature: {
+      id: "feature",
+      title: zh ? "账单导出异步签名链接" : "Async billing export links",
+      tag: zh ? "自由讨论" : "Free",
+      humanPrompt: zh
+        ? "大商户导出账单经常超时，改成异步任务加短期签名链接，谁有空一起拿下？"
+        : "Large billing exports keep timing out—let's make them async with short-lived signed URLs.",
+      resources: ["billing/export_job.go", "staging · v29"],
+      stepStates: {
+        0: {
+          beacon: { status: "silent", label: zh ? "静默监听" : "Listening" },
+          atlas: { status: "reading", label: zh ? "评估方案" : "Reviewing" },
+          forge: { status: "reading", label: zh ? "查看接口" : "Checking API" },
+        },
+        1: {
+          beacon: { status: "silent", label: zh ? "暂不插话" : "Staying quiet" },
+          atlas: { status: "working", label: zh ? "编写接口" : "Coding API" },
+          forge: { status: "working", label: zh ? "补全用例" : "Writing tests" },
+        },
+        2: {
+          beacon: { status: "silent", label: zh ? "等待合入" : "Watching" },
+          atlas: { status: "speaking", label: zh ? "完成实现" : "Implemented" },
+          forge: { status: "working", label: zh ? "安全校验" : "Auditing" },
+        },
+        3: {
+          beacon: { status: "working", label: zh ? "构建镜像" : "Building" },
+          atlas: { status: "done", label: zh ? "已完成" : "Done" },
+          forge: { status: "speaking", label: zh ? "评审通过" : "Approved" },
+        },
+        4: {
+          beacon: { status: "done", label: zh ? "已发预发" : "In Staging" },
+          atlas: { status: "done", label: zh ? "已完成" : "Done" },
+          forge: { status: "done", label: zh ? "已完成" : "Done" },
+        },
+      },
+      turns: [
+        {
+          id: "f1",
+          sender: "atlas",
+          text: zh
+            ? "我接了——新增了导出任务队列和 15 分钟 HMAC 签名下载地址，接口兼容老参数。"
+            : "On it—added the async export worker and 15m HMAC signed download links, backwards compatible.",
+          resultChip: "PR #184 ready",
+          appearAtStep: 2,
+        },
+        {
+          id: "f2",
+          sender: "forge",
+          text: zh
+            ? "已补齐过期令牌与越权访问单测，42 项回归全过，可发预发环境验收。"
+            : "Added expiry and cross-tenant boundary tests. All 42 checks green—ready for staging.",
+          resultChip: "42/42 tests ✓",
+          appearAtStep: 3,
+        },
+        {
+          id: "f3",
+          sender: "beacon",
+          text: zh
+            ? "已用固定 Commit 快照构建并部署到 staging，健康检查全绿。"
+            : "Built the immutable commit snapshot and deployed to staging—all health checks green.",
+          resultChip: "staging · v29 Ready",
+          appearAtStep: 4,
+        },
+      ],
+    },
+    patrol: {
+      id: "patrol",
+      title: zh ? "sg-prod 网关延迟自动巡检" : "sg-prod gateway P99 patrol",
+      tag: "Auto-Ops",
+      humanPrompt: zh
+        ? "告警触发：sg-prod 网关 P99 连续 3 分钟超过 85ms，值守小队自动介入。"
+        : "Alert fired: sg-prod gateway P99 exceeded 85ms for 3m. On-call crew auto-dispatched.",
+      resources: ["sg-prod · ingress", "config · max_conns=64"],
+      stepStates: {
+        0: {
+          beacon: { status: "working", label: zh ? "拉取指标" : "Pulling metrics" },
+          atlas: { status: "silent", label: zh ? "静默监听" : "Listening" },
+          forge: { status: "silent", label: zh ? "静默监听" : "Listening" },
+        },
+        1: {
+          beacon: { status: "working", label: zh ? "采样容器" : "Sampling pods" },
+          atlas: { status: "reading", label: zh ? "待命" : "Standby" },
+          forge: { status: "silent", label: zh ? "静默监听" : "Listening" },
+        },
+        2: {
+          beacon: { status: "speaking", label: zh ? "找到瓶颈" : "Diagnosed" },
+          atlas: { status: "working", label: zh ? "调优配置" : "Tuning pool" },
+          forge: { status: "silent", label: zh ? "静默监听" : "Listening" },
+        },
+        3: {
+          beacon: { status: "working", label: zh ? "滚动生效" : "Rolling out" },
+          atlas: { status: "speaking", label: zh ? "配置已更新" : "Config ready" },
+          forge: { status: "working", label: zh ? "回归观测" : "Observing" },
+        },
+        4: {
+          beacon: { status: "done", label: zh ? "已恢复 21ms" : "P99 21ms" },
+          atlas: { status: "done", label: zh ? "已归档" : "Archived" },
+          forge: { status: "done", label: zh ? "已验证" : "Verified" },
+        },
+      },
+      turns: [
+        {
+          id: "p1",
+          sender: "beacon",
+          text: zh
+            ? "抓取容器实时指标发现上游连接池打满（20/20），队列等待贡献了 70ms 延迟。"
+            : "Live pod telemetry shows upstream connection pool saturated at 20/20 (+70ms queue wait).",
+          resultChip: "pool_wait +70ms",
+          appearAtStep: 2,
+        },
+        {
+          id: "p2",
+          sender: "atlas",
+          text: zh
+            ? "已把上游连接池上限调到 64 并生成加密配置快照，无需重新构建镜像。"
+            : "Raised upstream max_conns to 64 in a new encrypted config snapshot—no rebuild needed.",
+          resultChip: "AES-256 snapshot",
+          appearAtStep: 3,
+        },
+        {
+          id: "p3",
+          sender: "forge",
+          text: zh
+            ? "滚动生效后观测 5 分钟：sg-prod P99 回落至 21ms，告警自动解除。"
+            : "Monitored 5m post-rollout: sg-prod P99 settled at 21ms and alert auto-resolved.",
+          resultChip: "P99 21ms · OK",
+          appearAtStep: 4,
+        },
+      ],
+    },
   };
 }
 
 /**
- * Interactive authentic PodGents workspace showcase rendered in the hero stage.
- * Uses real PodGents shell icons, TopicRail items, Trace/Tool primitives, GroupFlow, StepFlow, Console surfaces, and Pod tables.
+ * Full PodGents application shell preview in the hero section.
+ * Displays the authentic global sidebar rail, top breadcrumb bar, topic list rail,
+ * animated Free Discussion stream, and detail panel while maintaining zero layout shift.
  */
-export function HeroShowcase({ initialView = "topics" }: { initialView?: WorkspaceView }) {
+export function HeroShowcase({
+  onCelebrate,
+}: {
+  onCelebrate?: (x?: number, y?: number) => void;
+}) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
   const reduced = useReducedMotion();
 
-  const [view, setView] = useState<WorkspaceView>(initialView);
-  const [topicKey, setTopicKey] = useState<ActiveTopicKey>("webhook");
-  const [beat, setBeat] = useState(2);
+  const scenarios = useMemo(() => buildScenarios(zh), [zh]);
+  const chartSeries = useMemo(() => buildOverviewSeries(zh), [zh]);
+
+  const [view, setView] = useState<WorkspaceView>("topics");
+  const [scenarioKey, setScenarioKey] = useState<ScenarioKey>("outage");
+  const [customPrompt, setCustomPrompt] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [step, setStep] = useState<number>(reduced ? MAX_STEP : 2);
   const [paused, setPaused] = useState(false);
-  const [atlasTraceOpen, setAtlasTraceOpen] = useState(false);
-  const [beaconTraceOpen, setBeaconTraceOpen] = useState(false);
-  const [consoleZone, setConsoleZone] = useState<ConsoleZoneKey>("overview");
-  const [range, setRange] = useState<RangeKey>("1h");
+  const [inView, setInView] = useState(true);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
-  // Smooth autonomous progression of the live topic execution trace
+  const scenario = scenarios[scenarioKey];
+  const displayPrompt = customPrompt ?? scenario.humanPrompt;
+
+  // Pause auto-progression when the hero showcase scrolls out of view
   useEffect(() => {
-    if (reduced || paused || view !== "topics" || topicKey !== "webhook" || atlasTraceOpen || beaconTraceOpen) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setBeat((prev) => (prev + 1) % 4);
-    }, 2600);
-    return () => window.clearInterval(timer);
-  }, [atlasTraceOpen, beaconTraceOpen, paused, reduced, topicKey, view]);
+    const el = stageRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setInView(Boolean(entry?.isIntersecting)),
+      { threshold: 0.05 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
-  const navItems: { id: WorkspaceView; label: string; icon: React.ReactNode }[] = [
-    { id: "topics", label: zh ? "话题" : "Topics", icon: <MessageSquare className="size-4" aria-hidden="true" /> },
-    { id: "console", label: zh ? "控制台" : "Console", icon: <LayoutDashboard className="size-4" aria-hidden="true" /> },
-    { id: "groups", label: zh ? "工作群与编排" : "Work Groups", icon: <Boxes className="size-4" aria-hidden="true" /> },
-    { id: "apps", label: zh ? "应用与终端" : "Apps & SSH", icon: <Package className="size-4" aria-hidden="true" /> },
+  // Progress the Free Discussion timeline smoothly while visible on the Topics view
+  useEffect(() => {
+    if (reduced || paused || !inView || view !== "topics") return;
+    const delay = step === MAX_STEP ? 4800 : step === 0 ? 1100 : 1900;
+    const timer = window.setTimeout(() => {
+      setStep((prev) => (prev >= MAX_STEP ? 1 : prev + 1));
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [paused, reduced, inView, step, scenarioKey, customPrompt, view]);
+
+  function selectScenario(next: ScenarioKey) {
+    setView("topics");
+    setScenarioKey(next);
+    setCustomPrompt(null);
+    setStep(reduced ? MAX_STEP : 1);
+    setPaused(false);
+  }
+
+  function handleSendCustom(event: React.FormEvent) {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!text) return;
+    const lower = text.toLowerCase();
+    if (/发版|部署|上线|需求|feature|ship|deploy|release/.test(lower)) {
+      setScenarioKey("feature");
+    } else if (/告警|监控|巡检|慢|p99|alert|ops|latency|cpu/.test(lower)) {
+      setScenarioKey("patrol");
+    } else {
+      setScenarioKey("outage");
+    }
+    setView("topics");
+    setCustomPrompt(text);
+    setDraft("");
+    setStep(reduced ? MAX_STEP : 1);
+    setPaused(false);
+    if (stageRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      onCelebrate?.(rect.left + rect.width * 0.68, rect.top + rect.height * 0.28);
+    }
+  }
+
+  const sidebarItems: {
+    id: WorkspaceView | "agents" | "groups" | "automations" | "infra";
+    label: string;
+    icon: React.ReactNode;
+    interactive?: WorkspaceView;
+  }[] = [
+    { id: "console", label: zh ? "控制台" : "Console", icon: <LayoutDashboard className="size-4" />, interactive: "console" },
+    { id: "topics", label: zh ? "话题" : "Topics", icon: <MessageSquare className="size-4" />, interactive: "topics" },
+    { id: "agents", label: zh ? "智能体" : "Agents", icon: <Bot className="size-4" /> },
+    { id: "groups", label: zh ? "工作群" : "Groups", icon: <Boxes className="size-4" /> },
+    { id: "automations", label: zh ? "自动化" : "Automations", icon: <Sparkles className="size-4" /> },
+    { id: "apps", label: zh ? "应用发布" : "Apps", icon: <Package className="size-4" />, interactive: "apps" },
+    { id: "infra", label: zh ? "基础设施" : "Infra", icon: <Server className="size-4" /> },
+    { id: "monitoring", label: zh ? "自动运维" : "Monitoring", icon: <Activity className="size-4" />, interactive: "monitoring" },
   ];
 
-  const chartSeries = useMemo(() => buildConsoleSeries(range, zh), [range, zh]);
-
-  const demoAgents = useMemo<Agent[]>(
-    () =>
-      [
-        { id: "atlas", name: "Atlas", tool: "claude-code", enabled: true, can_use: true },
-        { id: "forge", name: "Forge", tool: "codex", enabled: true, can_use: true },
-        { id: "beacon", name: "Beacon", tool: "gemini", enabled: true, can_use: true },
-      ] as unknown as Agent[],
-    [],
-  );
-
-  const demoGroup = useMemo<WorkGroup>(
-    () => ({
-      id: "grp-core",
-      name: zh ? "核心研发交付群" : "Core Delivery Crew",
-      description: "",
-      group_prompt: "",
-      first_handler_agent_id: "atlas",
-      members: [
-        { id: "atlas", name: "Atlas", enabled: true, available: true },
-        { id: "forge", name: "Forge", enabled: true, available: true },
-        { id: "beacon", name: "Beacon", enabled: true, available: true },
-      ],
-      routing_rules: [
-        {
-          id: "r-1",
-          when: { kind: "outcome", value: "patch_ready" },
-          then: { action: "handoff", agent_ids: ["forge"] },
-        },
-        {
-          id: "r-2",
-          when: { kind: "judge", condition: zh ? "压测通过需上线" : "load test green" },
-          then: { action: "handoff", agent_ids: ["beacon"] },
-        },
-        {
-          id: "r-3",
-          when: { kind: "always" },
-          then: { action: "end", agent_ids: [] },
-        },
-      ],
-      avatar: "",
-      created_by: "u-1",
-      created_at: "2026-11-26T00:00:00Z",
-      updated_at: "2026-11-26T00:00:00Z",
-      version: 1,
-    }),
-    [zh],
-  );
-
-  const demoSteps = useMemo<WorkflowStep[]>(
-    () => [
-      {
-        id: "st-1",
-        kind: "agent",
-        agent_id: "atlas",
-        target: "fixed",
-        instruction: zh
-          ? "扫描最近 24h 异常栈与慢查询，定位根因并生成修复分支"
-          : "Scan 24h error traces & slow queries, isolate root cause, and prepare fix branch",
-      },
-      {
-        id: "st-2",
-        kind: "condition",
-        condition: zh ? "单测与并发竞态检查全部通过" : "Unit and -race checks pass",
-        true_steps: [
-          {
-            id: "st-3",
-            kind: "handoff",
-            agent_id: "beacon",
-            note: zh ? "构建不可变快照并滚动灰度至生产双集群" : "Build immutable snapshot & roll out across prod clusters",
-          },
-        ],
-        false_steps: [],
-      },
-    ],
-    [zh],
-  );
-
-  const crumbMap: Record<WorkspaceView, string> = {
-    topics:
-      topicKey === "webhook"
-        ? zh
-          ? "话题 / 修复支付回调并发重复入账"
-          : "Topics / Fix webhook retry idempotency"
-        : zh
-          ? "话题 / sg-prod 网关 P99 抖动巡检"
-          : "Topics / sg-prod gateway P99 patrol",
-    console: zh ? "控制台 / 研发与生产总览" : "Console / Production & Crew Overview",
-    groups: zh ? "工作群 / 核心研发交付群" : "Work Groups / Core Delivery Crew",
-    apps: "Apps / payment-api · prod",
+  const crumbSection: Record<WorkspaceView, string> = {
+    topics: zh ? `话题 / ${customPrompt ? "自由讨论" : scenario.title}` : `Topics / ${customPrompt ? "Free Discussion" : scenario.title}`,
+    console: zh ? "控制台 / 研发与生产总览" : "Console / Production Overview",
+    apps: zh ? "应用 / payment-api · 多集群发布" : "Apps / payment-api · Multi-Cluster",
+    monitoring: zh ? "监控与自动运维 / sg-prod" : "Monitoring & Auto-Ops / sg-prod",
   };
+
+  const presence = scenario.stepStates[step] ?? scenario.stepStates[MAX_STEP]!;
 
   return (
     <div
-      className="mx-auto w-full max-w-[1200px]"
+      ref={stageRef}
+      id="hero-stage"
       data-testid="hero-showcase"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
+      className="mx-auto w-full max-w-[1200px] scroll-mt-20"
     >
-      <div className="relative">
-        {/* Ambient botanical halo matched to active workspace surface */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -inset-x-6 -inset-y-5 -z-10 opacity-85 blur-3xl transition-all duration-700"
-          style={{
-            background:
-              view === "topics"
-                ? "radial-gradient(ellipse 64% 58% at 28% 45%, color-mix(in srgb, var(--jade) 18%, transparent), transparent 70%), radial-gradient(ellipse 52% 50% at 76% 56%, color-mix(in srgb, var(--terra) 14%, transparent), transparent 72%)"
-                : view === "console"
-                  ? "radial-gradient(ellipse 64% 58% at 65% 40%, color-mix(in srgb, var(--sky) 18%, transparent), transparent 70%), radial-gradient(ellipse 52% 50% at 25% 60%, color-mix(in srgb, var(--jade) 16%, transparent), transparent 72%)"
-                  : "radial-gradient(ellipse 64% 58% at 50% 45%, color-mix(in srgb, var(--terra) 16%, transparent), transparent 70%), radial-gradient(ellipse 52% 50% at 22% 55%, color-mix(in srgb, var(--plum) 14%, transparent), transparent 72%)",
-          }}
-        />
+      <div className="overflow-hidden rounded-[22px] border border-line-2 bg-surface shadow-[0_28px_80px_-28px_rgba(12,28,23,0.22)]">
+        {/* Authentic PodGents Workspace Shell: Left 56px Global Sidebar + Right AppFrame */}
+        <div className="grid desk:grid-cols-[56px_minmax(0,1fr)]">
+          {/* Authentic Global Icon Sidebar Rail */}
+          <aside
+            aria-label={zh ? "工作空间主导航" : "Workspace navigation"}
+            className="hidden flex-col items-center justify-between border-r border-line bg-surface-2 py-3 desk:flex"
+          >
+            <div className="flex flex-col items-center gap-1.5">
+              <div className="mb-2 grid size-9 place-items-center rounded-xl border border-line bg-surface shadow-xs">
+                <LogoMark className="size-5" />
+              </div>
 
-        {/* Authentic PodGents Workspace Frame */}
-        <div className="overflow-hidden rounded-[22px] border border-line-2 bg-surface shadow-[0_28px_80px_-28px_rgba(12,28,23,0.22)]">
-          {/* Top Workspace Bar: Breadcrumb + Segmented View Tabs */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line bg-surface px-3.5 py-2.5 sm:px-5">
-            <div className="flex min-w-0 items-center gap-2 text-small text-ink-3">
-              <LogoMark className="size-4.5 shrink-0 desk:hidden" />
-              <span className="hidden font-medium text-ink-2 sm:inline">acme-core</span>
-              <span className="hidden text-ink-4 sm:inline">/</span>
-              <span className="truncate font-medium text-ink">{crumbMap[view]}</span>
+              {sidebarItems.map((item) => {
+                const active = item.interactive === view;
+                const clickable = Boolean(item.interactive);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.label}
+                    aria-label={item.label}
+                    aria-pressed={clickable ? active : undefined}
+                    onClick={() => {
+                      if (item.interactive) setView(item.interactive);
+                    }}
+                    className={cn(
+                      "relative grid size-9 place-items-center rounded-xl transition-colors duration-150",
+                      active
+                        ? "bg-surface-3 text-terra shadow-xs"
+                        : clickable
+                          ? "text-ink-3 hover:bg-surface-3 hover:text-ink"
+                          : "cursor-default text-ink-4 opacity-70",
+                    )}
+                  >
+                    {item.icon}
+                    {item.id === "topics" ? (
+                      <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-jade ring-2 ring-surface-2" />
+                    ) : null}
+                  </button>
+                );
+              })}
             </div>
 
-            <div
-              role="tablist"
-              aria-label={zh ? "切换工作空间视图" : "Switch workspace view"}
-              className="console-scroll flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-pill border border-line bg-surface-2 p-0.5"
-            >
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === item.id}
-                  onClick={() => setView(item.id)}
-                  className={cn(
-                    "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill px-3 py-1 text-tiny font-medium transition-all duration-200",
-                    view === item.id ? "bg-brand-solid text-on-brand shadow-xs" : "text-ink-2 hover:text-ink",
-                  )}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              ))}
+            <div className="flex flex-col items-center gap-2">
+              <span className="size-2 rounded-full bg-ok" title="SSE Live" />
             </div>
-          </div>
+          </aside>
 
-          {/* Main Shell Body: Left Icon Rail + Active Workspace Surface */}
-          <div className="grid min-h-[470px] desk:grid-cols-[56px_minmax(0,1fr)]">
-            {/* Authentic 56px PodGents Sidebar Rail */}
-            <aside
-              aria-label={zh ? "工作空间导航栏" : "Workspace sidebar"}
-              className="hidden flex-col items-center justify-between border-r border-line bg-surface-2 py-3.5 desk:flex"
-            >
-              <div className="flex flex-col items-center gap-2">
-                <div className="mb-1 grid size-9 place-items-center rounded-xl border border-line bg-surface shadow-xs">
-                  <LogoMark className="size-5" />
+          {/* Right Main Application Frame (Top Breadcrumb Header + Active Workspace Surface) */}
+          <div className="flex min-w-0 flex-col">
+            {/* Authentic AppFrame Top Bar */}
+            <div className="flex h-12 items-center justify-between gap-3 border-b border-line bg-surface px-4">
+              <div className="flex min-w-0 items-center gap-2 text-small text-ink-3">
+                <LogoMark className="size-4.5 shrink-0 desk:hidden" />
+                <span className="hidden font-medium text-ink-2 sm:inline">acme-core</span>
+                <span className="hidden text-ink-4 sm:inline">/</span>
+                <span className="truncate font-semibold text-ink">{crumbSection[view]}</span>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {/* Mobile view switcher */}
+                <div className="flex items-center gap-1 rounded-pill border border-line bg-surface-2 p-0.5 desk:hidden">
+                  {(
+                    [
+                      { id: "topics", label: zh ? "话题" : "Topics" },
+                      { id: "console", label: zh ? "控制台" : "Console" },
+                      { id: "apps", label: zh ? "发布" : "Apps" },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setView(tab.id)}
+                      className={cn(
+                        "rounded-pill px-2.5 py-0.5 text-micro font-medium transition-colors",
+                        view === tab.id ? "bg-brand-solid text-on-brand" : "text-ink-3",
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
-                {navItems.map((item) => {
-                  const active = view === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      title={item.label}
-                      aria-label={item.label}
-                      onClick={() => setView(item.id)}
-                      className={cn(
-                        "relative grid size-9 place-items-center rounded-xl transition-colors duration-150",
-                        active ? "bg-surface-3 text-terra shadow-xs" : "text-ink-3 hover:bg-surface-3/70 hover:text-ink",
-                      )}
-                    >
-                      {item.icon}
-                      {item.id === "topics" ? (
-                        <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand-500 ring-2 ring-surface-2" />
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
 
-              <div className="flex flex-col items-center gap-2 text-ink-4">
-                <span className="grid size-8 place-items-center rounded-lg">
-                  <Activity className="size-4" aria-hidden="true" />
+                {/* Desktop authentic topbar search cue + bell + new topic pill */}
+                <div className="hidden h-7 w-[176px] items-center justify-between rounded-lg border border-line bg-surface-2 px-2.5 text-micro text-ink-4 desk:flex">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Search className="size-3" aria-hidden="true" />
+                    <span>{zh ? "搜索工作空间…" : "Search…"}</span>
+                  </span>
+                  <kbd className="border-line-2 text-[10px]">⌘K</kbd>
+                </div>
+                <span className="relative hidden size-7 place-items-center rounded-lg text-ink-3 desk:grid" aria-hidden="true">
+                  <Bell className="size-3.5" />
+                  <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-terra" />
                 </span>
-                <span className="size-2 rounded-full bg-ok" title="SSE Live" />
+                <span className="hidden h-7 items-center gap-1 rounded-lg bg-brand-solid px-2.5 text-micro font-medium text-on-brand desk:inline-flex" aria-hidden="true">
+                  <Plus className="size-3" />
+                  {zh ? "新话题" : "New"}
+                </span>
               </div>
-            </aside>
+            </div>
 
-            {/* VIEW 1: Real PodGents Topic Rail + Multi-Agent Stream + Detail Rail */}
-            {view === "topics" ? (
-              <div className="grid min-h-[470px] animate-fade desk:grid-cols-[232px_minmax(0,1fr)_216px]">
-                {/* Left TopicRail */}
-                <div className="hidden flex-col border-r border-line-soft bg-surface-2/80 p-3 desk:flex">
-                  <div className="mb-2 flex items-center justify-between px-1.5">
-                    <span className="text-small font-semibold text-ink">{zh ? "活跃话题" : "Active Topics"}</span>
-                    <span className="rounded-pill bg-surface-3 px-2 py-0.5 font-mono text-[10.5px] text-ink-3">2</span>
-                  </div>
+            {/* Active Workspace Surface — fixed desktop height, adaptive on mobile so nothing clips */}
+            <div className="min-h-[448px] bg-surface desk:h-[448px]">
+              {/* VIEW 1: Authentic 3-Column Topics Page with Animated Free Discussion */}
+              {view === "topics" ? (
+                <div className="grid h-full desk:grid-cols-[216px_minmax(0,1fr)_196px]">
+                  {/* Column 1: Authentic Left TopicRail */}
+                  <div className="hidden flex-col border-r border-line-soft bg-surface-2 p-3 desk:flex">
+                    <div className="mb-2.5 flex items-center justify-between px-1.5">
+                      <span className="text-small font-semibold text-ink">{zh ? "活跃话题" : "Active Topics"}</span>
+                      <span className="rounded-pill bg-surface-3 px-2 py-0.5 font-mono text-[10px] text-ink-3">3</span>
+                    </div>
 
-                  <div className="flex flex-col gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setTopicKey("webhook")}
-                      className={cn(
-                        "flex flex-col gap-1.5 rounded-xl border p-2.5 text-left transition-all duration-150",
-                        topicKey === "webhook"
-                          ? "border-line-2 bg-surface shadow-xs"
-                          : "border-transparent hover:bg-surface/70",
-                      )}
-                    >
-                      <div className="flex items-start gap-2">
-                        <span className="mt-0.5 shrink-0">
-                          <TopicStatusIcon status={beat === 3 ? "done" : "in_progress"} />
-                        </span>
-                        <span className="line-clamp-2 text-small font-semibold leading-snug text-ink">
-                          {zh ? "修复支付回调并发重复入账" : "Fix webhook retry idempotency"}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between pl-5">
-                        <AgentAvatarStack
-                          size={20}
-                          agents={[
-                            { id: "atlas", name: "Atlas", running: beat <= 1 },
-                            { id: "forge", name: "Forge" },
-                            { id: "beacon", name: "Beacon", running: beat === 2 },
-                          ]}
-                        />
-                        <span className="inline-flex items-center gap-1 rounded-pill bg-surface-3 px-1.5 py-px font-mono text-[10px] text-ink-3">
-                          <GitBranch className="size-2.5" aria-hidden="true" />
-                          2/2
-                        </span>
-                      </div>
-                    </button>
+                    <div className="flex flex-col gap-1.5">
+                      {(Object.keys(scenarios) as ScenarioKey[]).map((key) => {
+                        const item = scenarios[key];
+                        const active = scenarioKey === key && !customPrompt;
+                        const isDone = active ? step === MAX_STEP : key === "patrol";
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => selectScenario(key)}
+                            className={cn(
+                              "flex flex-col gap-1.5 rounded-xl border p-2.5 text-left transition-colors duration-150",
+                              active
+                                ? "border-line-2 bg-surface shadow-xs"
+                                : "border-transparent hover:bg-surface",
+                            )}
+                          >
+                            <div className="flex items-start gap-2">
+                              <span className="mt-0.5 shrink-0">
+                                <TopicStatusIcon status={isDone ? "done" : "in_progress"} />
+                              </span>
+                              <span className="line-clamp-2 text-small font-semibold leading-snug text-ink">
+                                {item.title}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between pl-5">
+                              <AgentAvatarStack
+                                size={18}
+                                agents={[
+                                  { id: "beacon", name: "Beacon", running: active && step === 1 },
+                                  { id: "atlas", name: "Atlas", running: active && step === 2 },
+                                  { id: "forge", name: "Forge", running: active && step === 3 },
+                                ]}
+                              />
+                              <span
+                                className={cn(
+                                  "rounded-pill px-1.5 py-px font-mono text-[10px]",
+                                  item.tag === "Auto-Ops" ? "bg-ok-bg text-ok" : "bg-sage-100 text-brand-soft",
+                                )}
+                              >
+                                {item.tag}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setTopicKey("gateway")}
-                      className={cn(
-                        "flex flex-col gap-1.5 rounded-xl border p-2.5 text-left transition-all duration-150",
-                        topicKey === "gateway"
-                          ? "border-line-2 bg-surface shadow-xs"
-                          : "border-transparent hover:bg-surface/70",
-                      )}
-                    >
-                      <div className="flex items-start gap-2">
-                        <span className="mt-0.5 shrink-0">
-                          <TopicStatusIcon status="done" />
-                        </span>
-                        <span className="line-clamp-2 text-small font-medium leading-snug text-ink-2">
-                          {zh ? "sg-prod 网关 P99 抖动巡检" : "sg-prod gateway P99 patrol"}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between pl-5">
-                        <AgentAvatarStack
-                          size={20}
-                          agents={[
-                            { id: "beacon", name: "Beacon" },
-                            { id: "atlas", name: "Atlas" },
-                          ]}
-                        />
-                        <span className="font-mono text-[10px] text-ok">Auto-Ops</span>
-                      </div>
-                    </button>
-                  </div>
-
-                  {/* Enrolled machine footer card inside rail */}
-                  <div className="mt-auto rounded-xl border border-line bg-surface p-2.5">
-                    <div className="flex items-center justify-between text-micro">
-                      <span className="inline-flex items-center gap-1.5 font-mono font-medium text-ink">
+                    <div className="mt-auto flex items-center justify-between rounded-xl border border-line bg-surface px-2.5 py-2 font-mono text-[11px] text-ink-2">
+                      <span className="inline-flex items-center gap-1.5">
                         <StatusDot tone="ok" />
                         mac-studio-m4
                       </span>
-                      <span className="text-ink-3">Daemon</span>
-                    </div>
-                    <div className="mt-2 flex items-center gap-1.5">
-                      {(["claude-code", "codex", "gemini", "pi", "cursor"] as const).map((tool) => (
-                        <RuntimeLogo key={tool} tool={tool} className="size-3.5" />
-                      ))}
-                      <span className="font-mono text-[10px] text-ink-3">+21</span>
+                      <span className="text-ink-4">26 CLIs</span>
                     </div>
                   </div>
-                </div>
 
-                {/* Center Conversation Stream */}
-                <div className="flex min-w-0 flex-col justify-between bg-surface">
-                  <div className="flex flex-col gap-1 px-4 py-3.5 sm:px-6">
-                    {topicKey === "webhook" ? (
-                      <>
-                        {/* Human Message */}
-                        <Message align="end" className="py-1.5 ps-8">
-                          <MessageContent>
-                            <MessageCard className="bg-surface-3 text-body text-ink">
-                              {zh
-                                ? "支付回调并发重试偶发重复入账，@Atlas 定位并修复，@Forge 压测验证，通过后直接由 @Beacon 灰度上线。"
-                                : "Webhook retries occasionally double-charge under burst load—@Atlas patch it, @Forge stress test, @Beacon roll out once green."}
-                            </MessageCard>
-                          </MessageContent>
-                        </Message>
+                  {/* Column 2: Clean, Breathable Animated Free Discussion Stream */}
+                  <div className="flex min-h-0 min-w-0 flex-col justify-between bg-surface">
+                    {/* Compact Free Discussion Live Presence Bar */}
+                    <div className="flex items-center justify-between gap-2 border-b border-line-soft bg-surface-2 px-4 py-2">
+                      <div className="flex min-w-0 items-center gap-2 overflow-x-auto strip-scroll">
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-pill bg-sage-100 px-2 py-0.5 text-micro font-semibold text-brand-soft">
+                          <span className="size-1.5 rounded-full bg-jade" />
+                          {zh ? "自由讨论" : "Free Discussion"}
+                        </span>
 
-                        {/* Atlas Reply + Real Expandable TraceCollapsible + Real CodeBlock */}
-                        <Message align="start" className="py-2">
-                          <MessageAvatar>
-                            <AgentMark agentId="atlas" name="Atlas" size={28} expression={beat === 0 ? "working" : "idle"} />
-                          </MessageAvatar>
-                          <MessageContent className="min-w-0 flex-1">
-                            <MessageHeader>
-                              <b className="text-body font-semibold text-ink">Atlas</b>
-                              <ToolBadge tool="claude-code" />
-                              <span className="font-mono text-micro text-ink-4">14:22</span>
-                            </MessageHeader>
-
-                            {/* Real TraceCollapsible + Tool Calls */}
-                            <TraceCollapsible
-                              open={atlasTraceOpen}
-                              onOpenChange={setAtlasTraceOpen}
-                              className="mt-1 w-full max-w-[560px] overflow-hidden rounded-lg border border-line-soft bg-surface-2/70 px-2.5 py-1.5 text-tiny"
+                        {CREW.map((member) => {
+                          const state = presence[member.id];
+                          const isWorking = state.status === "working";
+                          const isSpeaking = state.status === "speaking";
+                          const isDone = state.status === "done";
+                          return (
+                            <span
+                              key={member.id}
+                              className={cn(
+                                "inline-flex shrink-0 items-center gap-1 rounded-pill border px-2 py-0.5 text-[11px] transition-colors",
+                                isSpeaking
+                                  ? "border-terra-200 bg-terra-50 text-terra-soft"
+                                  : isWorking
+                                    ? "border-brand-400 bg-surface text-brand-soft"
+                                    : isDone
+                                      ? "border-ok-line bg-surface text-ok"
+                                      : "border-line-soft bg-surface text-ink-3",
+                              )}
                             >
-                              <TraceCollapsibleTrigger className="w-full justify-between">
-                                <TraceLine status={beat === 0 ? "running" : undefined}>
-                                  <TraceIcon className={beat === 0 ? "text-brand-500" : "text-ok"}>
-                                    {beat === 0 ? <MosaicSpinner size={12} /> : <Check />}
-                                  </TraceIcon>
-                                  <TraceTitle className="font-medium text-ink-2">
-                                    {beat === 0
-                                      ? "Bash · go test -race ./ledger/..."
-                                      : zh
-                                        ? "3 次工具调用 · 单测与竞态检查通过"
-                                        : "3 tool calls · unit & -race suite passed"}
-                                  </TraceTitle>
-                                  <TraceDescription>4.2s</TraceDescription>
-                                </TraceLine>
-                              </TraceCollapsibleTrigger>
-                              <TraceCollapsibleContent>
-                                <div className="flex flex-col gap-0.5 py-1">
-                                  <Tool state="completed">
-                                    <ToolHeader
-                                      icon={<FileCode2 />}
-                                      name="Edit"
-                                      summary="ledger/webhook_claim.go"
-                                      durationMs={840}
-                                      expandable={false}
-                                    />
-                                  </Tool>
-                                  <Tool state="completed" defaultOpen>
-                                    <ToolHeader
-                                      icon={<Terminal />}
-                                      name="Bash"
-                                      summary="go test -race -count=1 ./ledger/..."
-                                      durationMs={1920}
-                                    />
-                                    <ToolContent>
-                                      <ToolBlock label="Output" value="ok  acme/payment-api/ledger  1.884s (0 data races)" />
-                                    </ToolContent>
-                                  </Tool>
+                              {isWorking ? <MosaicSpinner size={9} /> : null}
+                              <span className="font-medium text-ink">{member.name}</span>
+                              <span>·</span>
+                              <span>{state.label}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setPaused((p) => !p)}
+                          aria-label={paused ? (zh ? "继续播放" : "Resume") : zh ? "暂停演示" : "Pause"}
+                          className="inline-flex size-6 items-center justify-center rounded-pill border border-line bg-surface text-ink-3 transition-colors hover:text-ink"
+                        >
+                          {paused ? <Play className="size-2.5 fill-current" /> : <Pause className="size-2.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStep(1);
+                            setPaused(false);
+                          }}
+                          aria-label={zh ? "重播" : "Replay"}
+                          className="inline-flex size-6 items-center justify-center rounded-pill border border-line bg-surface text-ink-3 transition-colors hover:text-ink"
+                        >
+                          <RotateCcw className="size-2.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Message Stream — fixed space, opacity/transform reveals keep layout rock solid */}
+                    <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3 sm:px-5">
+                      <div className="flex justify-end">
+                        <div className="max-w-[86%] rounded-2xl rounded-tr-sm bg-surface-3 px-3.5 py-2 text-small leading-[1.58] text-ink">
+                          {displayPrompt}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-2.5">
+                        {scenario.turns.map((turn) => {
+                          const member = CREW.find((c) => c.id === turn.sender)!;
+                          const visible = step >= turn.appearAtStep;
+                          return (
+                            <div
+                              key={`${scenario.id}-${turn.id}`}
+                              aria-hidden={!visible}
+                              className={cn(
+                                "flex items-start gap-2.5 transition-[opacity,transform] duration-500 ease-ease",
+                                visible ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-1.5 opacity-0",
+                              )}
+                            >
+                              <div className="mt-0.5 shrink-0">
+                                <AgentMark
+                                  agentId={member.id}
+                                  name={member.name}
+                                  size={26}
+                                  expression={visible && step === turn.appearAtStep ? "happy" : "idle"}
+                                  showTitle={false}
+                                />
+                              </div>
+
+                              <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-line bg-surface-2 px-3 py-2">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-small font-semibold text-ink">{member.name}</span>
+                                    <ToolBadge tool={member.tool} />
+                                  </div>
+                                  <span className="rounded-pill border border-line-soft bg-surface px-2 py-px font-mono text-[10px] text-ink-3">
+                                    {turn.resultChip}
+                                  </span>
                                 </div>
-                              </TraceCollapsibleContent>
-                            </TraceCollapsible>
-
-                            <p className="m-0 mt-2 text-body leading-[1.6] text-ink-2">
-                              {zh
-                                ? "根因是重试请求在同一事务提交前并发穿透校验。已改用 PostgreSQL 唯一键原子抢占，转交 @Forge 压测。"
-                                : "Concurrent retries slipped past the pre-commit check. Switched to an atomic PostgreSQL ON CONFLICT claim; handing off to @Forge."}
-                            </p>
-
-                            <CodeBlock size="sm" className="my-2">
-                              <CodeBlockHeader>
-                                <CodeBlockTitle>ledger/webhook_claim.go · a4d91c7</CodeBlockTitle>
-                              </CodeBlockHeader>
-                              <CodeBlockContent>{PATCH_DIFF}</CodeBlockContent>
-                            </CodeBlock>
-                          </MessageContent>
-                        </Message>
-
-                        {/* Subtopic Return Fact Line */}
-                        <div className="my-1 flex items-center gap-2 rounded-lg border border-line-soft bg-surface-2 px-3 py-2 text-small text-ink-2">
-                          <CornerDownRight className="size-3.5 shrink-0 text-brand-500" aria-hidden="true" />
-                          <AgentMark agentId="forge" name="Forge" size={20} showTitle={false} />
-                          <span className="min-w-0 flex-1 truncate">
-                            {zh
-                              ? "子话题「500 RPS 并发回放压测」已完成 · 0 重复入账，P99 19.4ms"
-                              : 'Subtopic "500 RPS burst replay" done · 0 duplicate charges, P99 19.4ms'}
-                          </span>
-                          <ToolBadge tool="codex" />
-                        </div>
-
-                        {/* Beacon Multi-Cluster Rollout */}
-                        <Message align="start" className="py-2">
-                          <MessageAvatar>
-                            <AgentMark agentId="beacon" name="Beacon" size={28} expression={beat === 2 ? "working" : "happy"} />
-                          </MessageAvatar>
-                          <MessageContent className="min-w-0 flex-1">
-                            <MessageHeader>
-                              <b className="text-body font-semibold text-ink">Beacon</b>
-                              <ToolBadge tool="gemini" />
-                              <span className="font-mono text-micro text-ink-4">14:24</span>
-                            </MessageHeader>
-
-                            <TraceCollapsible
-                              open={beaconTraceOpen}
-                              onOpenChange={setBeaconTraceOpen}
-                              className="mt-1 w-full max-w-[560px] overflow-hidden rounded-lg border border-line-soft bg-surface-2/70 px-2.5 py-1.5 text-tiny"
-                            >
-                              <TraceCollapsibleTrigger className="w-full justify-between">
-                                <TraceLine status={beat === 2 ? "running" : undefined}>
-                                  <TraceIcon className={beat === 2 ? "text-brand-500" : "text-ok"}>
-                                    {beat === 2 ? <MosaicSpinner size={12} /> : <Check />}
-                                  </TraceIcon>
-                                  <TraceTitle className="font-medium text-ink-2">
-                                    podgents release deploy payment-api --env prod
-                                  </TraceTitle>
-                                  <TraceDescription>6.8s</TraceDescription>
-                                </TraceLine>
-                              </TraceCollapsibleTrigger>
-                              <TraceCollapsibleContent>
-                                <Tool state="completed" defaultOpen>
-                                  <ToolHeader
-                                    icon={<Terminal />}
-                                    name="CLI"
-                                    summary="snapshot v15 → cn-hangzhou, sg-prod"
-                                    durationMs={6800}
-                                  />
-                                  <ToolContent>
-                                    <ToolBlock
-                                      label="Output"
-                                      value={"release v15 (sha256:9c4e7f2b) rolled out\ncn-hangzhou: 2/2 pods ready\nsg-prod:     2/2 pods ready"}
-                                    />
-                                  </ToolContent>
-                                </Tool>
-                              </TraceCollapsibleContent>
-                            </TraceCollapsible>
-
-                            <p className="m-0 mt-1.5 text-body leading-[1.6] text-ink-2">
-                              {zh
-                                ? "快照 v15 已滚动发布至 cn-hangzhou 与 sg-prod（4/4 Pod Ready，错误率 0.00%）。"
-                                : "Snapshot v15 is live across cn-hangzhou and sg-prod (4/4 Pods Ready, 0.00% error rate)."}
-                            </p>
-                          </MessageContent>
-                        </Message>
-                      </>
-                    ) : (
-                      /* Second selectable real topic: Auto-Ops patrol */
-                      <div className="flex flex-col gap-3 py-2 animate-fade">
-                        <div className="flex items-center gap-2 rounded-lg border border-warn-line/70 bg-warn-bg/50 px-3 py-2 text-small text-ink">
-                          <Sparkles className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
-                          <span>
-                            {zh
-                              ? "Auto-Ops 告警触发：sg-prod http_p99_ms > 85ms 持续 3 分钟"
-                              : "Auto-Ops alert trigger: sg-prod http_p99_ms > 85ms for 3m"}
-                          </span>
-                        </div>
-                        <Message align="start" className="py-1.5">
-                          <MessageAvatar>
-                            <AgentMark agentId="beacon" name="Beacon" size={28} />
-                          </MessageAvatar>
-                          <MessageContent>
-                            <MessageHeader>
-                              <b className="text-body font-semibold text-ink">Beacon</b>
-                              <ToolBadge tool="gemini" />
-                            </MessageHeader>
-                            <p className="m-0 mt-1 text-body leading-[1.65] text-ink-2">
-                              {zh
-                                ? "通过 WSS 终端采样容器指标发现上游连接池耗尽（max_conns=20），已交接 @Atlas 调整连接池参数并完成回归。"
-                                : "Inspected container sockets over WSS shell—upstream pool saturated at max_conns=20. Handed off to @Atlas; tuned config rolled out and P99 settled at 22ms."}
-                            </p>
-                          </MessageContent>
-                        </Message>
+                                <p className="m-0 mt-1 text-small leading-[1.55] text-ink-2">{turn.text}</p>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                    )}
+                    </div>
+
+                    {/* Authentic Bottom Composer Bar */}
+                    <div className="border-t border-line-soft bg-surface-2 px-4 py-2.5 sm:px-5">
+                      <form
+                        onSubmit={handleSendCustom}
+                        className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-1.5 focus-within:border-brand-400"
+                      >
+                        <input
+                          type="text"
+                          value={draft}
+                          onChange={(e) => setDraft(e.target.value)}
+                          placeholder={zh ? "试着发一句话给小队，回车触发自由讨论…" : "Message the room and press Enter…"}
+                          className="w-full bg-transparent text-small text-ink outline-none placeholder:text-ink-4"
+                        />
+                        <button
+                          type="submit"
+                          aria-label={zh ? "发送演示消息" : "Send demo message"}
+                          className="grid size-7 shrink-0 place-items-center rounded-full bg-brand-solid text-on-brand transition-transform hover:scale-105 active:scale-95"
+                        >
+                          <SendHorizontal className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </form>
+                    </div>
                   </div>
 
-                  {/* Authentic Bottom Composer Bar */}
-                  <div className="border-t border-line-soft bg-surface-2/60 px-4 py-2.5 sm:px-6">
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2">
-                      <div className="flex min-w-0 items-center gap-2 text-small text-ink-3">
-                        <span className="rounded-pill bg-sage-100 px-2 py-0.5 text-micro font-semibold text-brand-soft">
-                          {zh ? "自由发言" : "Free"}
-                        </span>
-                        <span className="truncate">
-                          {zh ? "输入消息，或用 @ 指定智能体协作…" : "Message the room or @mention an agent…"}
-                        </span>
-                      </div>
-                      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-brand-solid text-on-brand">
-                        <SendHorizontal className="size-3.5" aria-hidden="true" />
+                  {/* Column 3: Authentic Clean Right TopicDetail Rail */}
+                  <aside className="hidden flex-col gap-4 border-l border-line-soft bg-surface-2 p-3.5 desk:flex">
+                    <div className="flex items-center gap-1.5">
+                      <span className="inline-flex w-[84px] items-center justify-center gap-1.5 rounded-pill border border-line bg-surface py-1 text-micro font-medium text-ink">
+                        <TopicStatusIcon status={step === MAX_STEP ? "done" : "in_progress"} />
+                        {step === MAX_STEP ? (zh ? "已完成" : "Done") : zh ? "进行中" : "Live"}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface px-2 py-1 text-micro text-ink-2">
+                        <Globe className="size-3 text-ink-3" aria-hidden="true" />
+                        {zh ? "公开" : "Public"}
                       </span>
                     </div>
-                  </div>
+
+                    <div className="border-t border-line-soft pt-3">
+                      <div className="mb-2 text-micro font-medium text-ink-3">{zh ? "参与者" : "Participants"}</div>
+                      <div className="flex flex-col gap-2">
+                        {CREW.map((member) => {
+                          const st = presence[member.id];
+                          return (
+                            <div key={member.id} className="flex items-center justify-between gap-2 text-tiny">
+                              <span className="inline-flex items-center gap-2 text-ink">
+                                <AgentMark agentId={member.id} name={member.name} size={20} showTitle={false} />
+                                <span className="font-medium">{member.name}</span>
+                              </span>
+                              <span
+                                className={cn(
+                                  "truncate text-[10.5px]",
+                                  st.status === "working"
+                                    ? "text-brand-soft"
+                                    : st.status === "speaking"
+                                      ? "text-terra-soft"
+                                      : st.status === "done"
+                                        ? "text-ok"
+                                        : "text-ink-4",
+                                )}
+                              >
+                                {st.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-line-soft pt-3">
+                      <div className="mb-2 text-micro font-medium text-ink-3">{zh ? "关联产出" : "Outputs"}</div>
+                      <div className="flex flex-col gap-1.5 font-mono text-[11px] text-ink-2">
+                        {scenario.resources.map((res) => (
+                          <span
+                            key={res}
+                            className="inline-flex items-center gap-1.5 truncate rounded-lg border border-line-soft bg-surface px-2.5 py-1.5"
+                          >
+                            <FileCode2 className="size-3 shrink-0 text-brand-500" aria-hidden="true" />
+                            <span className="truncate">{res}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="mt-auto border-t border-line-soft pt-3">
+                      <button
+                        type="button"
+                        onClick={() => setView("apps")}
+                        className="flex w-full items-center justify-between rounded-lg border border-line bg-surface px-2.5 py-2 text-micro font-medium text-ink-2 transition-colors hover:border-brand-400 hover:text-ink"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Rocket className="size-3 text-terra" aria-hidden="true" />
+                          {zh ? "查看发布快照" : "View Release"}
+                        </span>
+                        <span>→</span>
+                      </button>
+                    </div>
+                  </aside>
                 </div>
+              ) : null}
 
-                {/* Right TopicDetail Rail */}
-                <aside className="hidden flex-col gap-4 border-l border-line-soft bg-surface-2/50 p-3.5 desk:flex">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-1 text-tiny font-medium text-ink">
-                      <TopicStatusIcon status={topicKey === "gateway" || beat === 3 ? "done" : "in_progress"} />
-                      {topicKey === "gateway" || beat === 3 ? (zh ? "已完成" : "Done") : zh ? "进行中" : "In progress"}
-                    </span>
-                    <span className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface px-2 py-1 text-tiny text-ink-2">
-                      <Globe className="size-3 text-ink-3" aria-hidden="true" />
-                      {zh ? "公开" : "Public"}
-                    </span>
-                  </div>
-
-                  <div className="border-t border-line-soft pt-3">
-                    <div className="flex items-center justify-between text-tiny text-ink-2">
-                      <span>{zh ? "子话题" : "Subtopics"}</span>
-                      <span className="font-mono text-ok">2 / 2</span>
-                    </div>
-                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-pill bg-surface-3">
-                      <div className="h-full w-full rounded-pill bg-ok transition-all duration-500" />
-                    </div>
-                  </div>
-
-                  <div className="border-t border-line-soft pt-3">
-                    <div className="flex items-center justify-between text-tiny text-ink-2">
-                      <span>Tokens</span>
-                      <span className="font-mono">41.2k · 68% cache</span>
-                    </div>
-                    <div className="mt-1.5 flex h-1.5 overflow-hidden rounded-pill bg-surface-3">
-                      <div className="h-full w-[68%] bg-jade" />
-                      <div className="h-full w-[20%] bg-sky" />
-                      <div className="h-full w-[12%] bg-terra" />
-                    </div>
-                  </div>
-
-                  <div className="border-t border-line-soft pt-3">
-                    <div className="flex flex-col gap-1.5 font-mono text-[11px] text-ink-2">
-                      <span className="truncate rounded-md bg-surface px-2 py-1.5">ledger/webhook_claim.go</span>
-                      <span className="truncate rounded-md bg-surface px-2 py-1.5">payment-api · v15</span>
-                    </div>
-                  </div>
-                </aside>
-              </div>
-            ) : null}
-
-            {/* VIEW 2: Real Spatial Console Desktop + Frosted Bottom Dock */}
-            {view === "console" ? (
-              <div className="console-desktop-canvas relative flex min-h-[470px] flex-col justify-between p-4 sm:p-6 animate-fade">
-                {consoleZone === "overview" ? (
+              {/* VIEW 2: Authentic Spatial Console Overview */}
+              {view === "console" ? (
+                <div className="console-desktop-canvas flex h-full flex-col justify-between p-4 sm:p-5">
                   <div className="console-zone-surface rounded-[18px] p-4 sm:p-5">
-                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                    <div className="mb-3.5 flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="size-2 rounded-full bg-brand-500" />
                         <span className="text-body-lg font-semibold text-ink">
                           {zh ? "研发与生产总览" : "Production & Crew Overview"}
                         </span>
                       </div>
-                      <div className="inline-flex items-center gap-1 rounded-pill border border-line bg-surface p-0.5">
-                        {(["15m", "1h", "24h"] as const).map((item) => (
-                          <button
-                            key={item}
-                            type="button"
-                            onClick={() => setRange(item)}
-                            className={cn(
-                              "rounded-pill px-2.5 py-0.5 font-mono text-[11px] font-medium transition-colors",
-                              range === item ? "bg-brand-solid text-on-brand" : "text-ink-3 hover:text-ink",
-                            )}
-                          >
-                            {item}
-                          </button>
-                        ))}
-                      </div>
+                      <Badge variant="ok" size="sm">
+                        {zh ? "全链路正常" : "All Systems Go"}
+                      </Badge>
                     </div>
 
-                    <div className="grid gap-3.5 desk:grid-cols-[0.92fr_1.08fr]">
+                    <div className="grid gap-3.5 desk:grid-cols-[0.9fr_1.1fr]">
                       <div className="flex flex-col gap-3">
                         <div className="console-widget-card rounded-xl p-3.5">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2.5">
-                              <AgentMark agentId="atlas" name="Atlas" size={32} expression="working" />
+                              <AgentMark agentId="atlas" name="Atlas" size={30} expression="working" />
                               <div>
-                                <div className="text-body font-semibold text-ink">Atlas</div>
-                                <div className="font-mono text-[11px] text-ink-3">claude-opus-4-6 · mac-studio-m4</div>
+                                <div className="text-body font-semibold text-ink">Atlas · Forge · Beacon</div>
+                                <div className="font-mono text-[11px] text-ink-3">3 agents active · 0 blocked</div>
                               </div>
                             </div>
-                            <ToolBadge tool="claude-code" />
-                          </div>
-                          <div className="mt-2.5 flex flex-wrap gap-1.5">
-                            <span className="inline-flex items-center gap-1.5 rounded-pill bg-terra-100 px-2.5 py-0.5 text-micro text-ink">
-                              <span className="size-1.5 rounded-full bg-run animate-pulse-dot" />
-                              {zh ? "修复支付回调并发重复入账" : "Fix webhook retry idempotency"}
-                            </span>
                           </div>
                         </div>
 
@@ -737,16 +835,16 @@ export function HeroShowcase({ initialView = "topics" }: { initialView?: Workspa
                               <StatusDot tone="ok" />
                             </div>
                             <div className="mt-2 font-mono text-heading-sm font-bold text-ink">4/4 Ready</div>
-                            <div className="mt-1 font-mono text-[11px] text-ink-3">cn-hz · sg-prod · v15</div>
+                            <div className="mt-0.5 font-mono text-[11px] text-ink-3">cn-hz · sg-prod · v16</div>
                           </div>
 
                           <div className="console-widget-card rounded-xl p-3.5">
                             <div className="flex items-center justify-between">
                               <span className="text-small font-semibold text-ink">Auto-Ops</span>
-                              <AgentMark agentId="beacon" name="Beacon" size={22} showTitle={false} />
+                              <StatusDot tone="ok" />
                             </div>
                             <div className="mt-2 font-mono text-heading-sm font-bold text-ok">0 Alerts</div>
-                            <div className="mt-1 font-mono text-[11px] text-ink-3">Beacon · 15s scrape</div>
+                            <div className="mt-0.5 font-mono text-[11px] text-ink-3">Beacon · 15s scrape</div>
                           </div>
                         </div>
                       </div>
@@ -755,214 +853,138 @@ export function HeroShowcase({ initialView = "topics" }: { initialView?: Workspa
                         title={zh ? "双集群网关 P99 延迟" : "Multi-Cluster Gateway P99"}
                         series={chartSeries}
                         unit="number"
-                        height={210}
+                        height={196}
                         className="console-widget-card border-line"
                       />
                     </div>
                   </div>
-                ) : (
-                  <div className="console-zone-surface rounded-[18px] p-4 sm:p-5 animate-fade">
-                    <div className="mb-4 flex items-center gap-2">
-                      <span className="size-2 rounded-full bg-jade" />
-                      <span className="text-body-lg font-semibold text-ink">
-                        {zh ? "在线机器与订阅配额窗口" : "Enrolled Machines & Quota Windows"}
+
+                  <div className="flex justify-center">
+                    <div className="console-dock-glass inline-flex items-center gap-1 rounded-pill px-2 py-1">
+                      <button
+                        type="button"
+                        onClick={() => setView("topics")}
+                        className="rounded-pill px-3 py-1 text-tiny font-medium text-ink-2 hover:bg-surface-3 hover:text-ink"
+                      >
+                        {zh ? "返回自由讨论" : "Back to Topics"}
+                      </button>
+                      <span className="rounded-pill bg-brand-solid px-3 py-1 text-tiny font-medium text-on-brand">
+                        {zh ? "研发与生产总览" : "Overview"}
                       </span>
                     </div>
-                    <div className="grid gap-3 desk:grid-cols-3">
+                  </div>
+                </div>
+              ) : null}
+
+              {/* VIEW 3: Authentic Multi-Cluster App Delivery */}
+              {view === "apps" ? (
+                <div className="flex h-full flex-col justify-between p-4 sm:p-5">
+                  <div className="flex flex-col gap-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-2 px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <StatusDot tone="ok" />
+                        <span className="font-mono text-body font-bold text-ink">payment-api · v16</span>
+                        <span className="inline-flex items-center gap-1 rounded-pill bg-sage-100 px-2.5 py-0.5 font-mono text-micro text-brand-soft">
+                          <Lock className="size-3" aria-hidden="true" />
+                          AES-256 Snapshot
+                        </span>
+                      </div>
+                      <Badge variant="ok" size="sm">
+                        4/4 Pods Ready
+                      </Badge>
+                    </div>
+
+                    <div className="grid gap-4 sm:grid-cols-2">
                       {[
-                        { host: "mac-studio-m4", os: "macOS arm64", tool: "claude-code" as const, used: 38 },
-                        { host: "build-linux-02", os: "Ubuntu 24.04", tool: "codex" as const, used: 22 },
-                        { host: "runner-sh-01", os: "Debian 12", tool: "gemini" as const, used: 16 },
-                      ].map((m) => (
-                        <div key={m.host} className="console-widget-card flex flex-col justify-between gap-3 rounded-xl p-4">
-                          <div className="flex items-center justify-between">
-                            <span className="inline-flex items-center gap-2 font-mono text-body font-semibold text-ink">
-                              <StatusDot tone="ok" />
-                              {m.host}
+                        { cluster: "cn-hangzhou", pods: ["payment-api-v16-x92k", "payment-api-v16-m41q"] },
+                        { cluster: "sg-prod", pods: ["payment-api-v16-p81z", "payment-api-v16-k27l"] },
+                      ].map((cl) => (
+                        <div key={cl.cluster} className="rounded-xl border border-line bg-surface-2 p-4">
+                          <div className="mb-3 flex items-center justify-between font-mono text-small">
+                            <span className="font-semibold text-ink">{cl.cluster}</span>
+                            <span className="inline-flex items-center gap-1 text-ok">
+                              <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                              2/2 Ready
                             </span>
-                            <span className="font-mono text-[11px] text-ink-3">{m.os}</span>
                           </div>
-                          <div className="console-inset-tile flex items-center justify-between rounded-lg px-3 py-2">
-                            <ToolBadge tool={m.tool} />
-                            <QuotaCompactStrip quota={makeQuota(m.tool, m.used)} />
+                          <div className="flex flex-col gap-2">
+                            {cl.pods.map((pod) => (
+                              <div
+                                key={pod}
+                                className="flex items-center justify-between rounded-lg border border-line-soft bg-surface px-3 py-2 font-mono text-tiny text-ink"
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <StatusDot tone="ok" />
+                                  {pod}
+                                </span>
+                                <span className="text-ink-3">140m · 368Mi</span>
+                              </div>
+                            ))}
                           </div>
                         </div>
                       ))}
                     </div>
                   </div>
-                )}
 
-                {/* Authentic Frosted ConsoleDesktopDock */}
-                <div className="mt-4 flex justify-center">
-                  <div className="console-dock-glass inline-flex items-center gap-1 rounded-pill px-2 py-1.5 backdrop-blur-md">
-                    {(
-                      [
-                        { id: "overview", label: zh ? "研发与生产总览" : "Overview", count: 4, dot: "var(--brand-500)" },
-                        { id: "fleet", label: zh ? "机器与配额" : "Machines & Quota", count: 3, dot: "var(--jade)" },
-                      ] as const
-                    ).map((z) => {
-                      const active = consoleZone === z.id;
-                      return (
-                        <button
-                          key={z.id}
-                          type="button"
-                          onClick={() => setConsoleZone(z.id)}
-                          className={cn(
-                            "inline-flex h-7 items-center gap-1.5 rounded-pill px-3 text-tiny font-medium transition-all",
-                            active ? "bg-brand-solid text-on-brand" : "text-ink-2 hover:bg-surface-3 hover:text-ink",
-                          )}
-                        >
-                          <span
-                            className="size-1.5 rounded-full"
-                            style={{ background: active ? "currentColor" : z.dot }}
-                          />
-                          <span>{z.label}</span>
-                          <span className="font-mono text-[10px] opacity-75">{z.count}</span>
-                        </button>
-                      );
-                    })}
+                  <div className="flex items-center justify-between border-t border-line-soft pt-3 text-small text-ink-3">
+                    <span>{zh ? "镜像摘要与加密配置锁定在同一不可变快照，支持秒级原子回滚。" : "Image digest & encrypted env locked in one immutable snapshot."}</span>
+                    <button
+                      type="button"
+                      onClick={() => setView("topics")}
+                      className="shrink-0 font-medium text-brand-soft hover:underline"
+                    >
+                      {zh ? "返回话题 →" : "Back to Topics →"}
+                    </button>
                   </div>
                 </div>
-              </div>
-            ) : null}
+              ) : null}
 
-            {/* VIEW 3: Real GroupFlow + Real StepFlow */}
-            {view === "groups" ? (
-              <div className="flex flex-col gap-4 bg-surface p-4 sm:p-6 animate-fade">
-                <GroupFlow group={demoGroup} />
-                <div className="rounded-xl border border-line bg-surface-2/60 p-4">
-                  <div className="mb-3 flex items-center justify-between">
-                    <span className="inline-flex items-center gap-2 text-body font-semibold text-ink">
-                      <Sparkles className="size-4 text-terra" aria-hidden="true" />
-                      {zh ? "绑定自动化：每日巡检与自动发版" : "Linked Automation: Nightly Audit & Rollout"}
-                    </span>
-                    <span className="rounded-pill bg-surface-3 px-2.5 py-0.5 font-mono text-[11px] text-ink-3">
-                      cron · 0 3 * * *
-                    </span>
-                  </div>
-                  <StepFlow
-                    steps={demoSteps}
-                    agents={demoAgents}
-                    groupName={demoGroup.name}
-                    groupScoped
-                    selectedId={null}
-                    onSelect={() => {}}
-                    onAppend={() => {}}
-                    onPatch={() => {}}
-                    onRemove={() => {}}
-                    onMove={() => {}}
-                    renderTuning={() => null}
-                    readOnly
-                  />
-                </div>
-              </div>
-            ) : null}
-
-            {/* VIEW 4: Real Multi-Cluster App Deployment + Zero-Port WSS SSH */}
-            {view === "apps" ? (
-              <div className="flex flex-col gap-4 bg-surface p-4 sm:p-6 animate-fade">
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface-2 px-4 py-3">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <StatusDot tone="ok" />
-                    <span className="text-body-lg font-semibold text-ink">4/4 Pods Ready</span>
-                    <Tag>2 Clusters</Tag>
-                    <Tag>v15 · a4d91c7</Tag>
-                    <span className="inline-flex items-center gap-1 rounded-pill bg-surface px-2.5 py-0.5 font-mono text-micro text-ink-2">
-                      <Lock className="size-3 text-brand-500" aria-hidden="true" />
-                      AES-256 Snapshot
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 font-mono text-micro text-ink-2">
-                    <span className="inline-flex items-center gap-1">
-                      <Cpu className="size-3.5 text-ink-4" aria-hidden="true" />
-                      568m
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <HardDrive className="size-3.5 text-ink-4" aria-hidden="true" />
-                      1.48 GiB
-                    </span>
-                  </div>
-                </div>
-
-                <div className="grid gap-4 desk:grid-cols-[1.05fr_0.95fr]">
-                  <div className="flex flex-col gap-3">
-                    {[
-                      {
-                        cluster: "cn-hangzhou",
-                        pods: [
-                          { name: "payment-api-7d9b4-x92kp", cpu: "142m", mem: "380Mi" },
-                          { name: "payment-api-7d9b4-m41qv", cpu: "138m", mem: "364Mi" },
-                        ],
-                      },
-                      {
-                        cluster: "sg-prod",
-                        pods: [
-                          { name: "payment-api-7d9b4-p81zt", cpu: "146m", mem: "372Mi" },
-                          { name: "payment-api-7d9b4-k27lw", cpu: "142m", mem: "368Mi" },
-                        ],
-                      },
-                    ].map((item) => (
-                      <div key={item.cluster} className="rounded-xl border border-line bg-surface-2/50 p-3.5">
-                        <div className="mb-2.5 flex items-center justify-between">
-                          <span className="inline-flex items-center gap-2 font-mono text-body font-semibold text-ink">
-                            <Server className="size-3.5 text-brand-500" aria-hidden="true" />
-                            {item.cluster}
-                          </span>
-                          <Badge variant="ok" size="sm">
-                            2/2 Ready
-                          </Badge>
+              {/* VIEW 4: Authentic Auto-Ops Monitoring */}
+              {view === "monitoring" ? (
+                <div className="flex h-full flex-col justify-between p-4 sm:p-5">
+                  <div className="grid gap-4 desk:grid-cols-[1.15fr_0.85fr]">
+                    <MetricChart
+                      title={zh ? "Auto-Ops 实时延迟监控 (ms)" : "Auto-Ops Live Latency (ms)"}
+                      series={chartSeries}
+                      unit="number"
+                      height={224}
+                      className="border-line bg-surface"
+                    />
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-surface-2 p-4">
+                      <div className="flex items-center justify-between">
+                        <span className="text-body font-semibold text-ink">{zh ? "最近值守记录" : "Recent Auto-Ops Runs"}</span>
+                        <Badge variant="ok" size="sm">
+                          Beacon
+                        </Badge>
+                      </div>
+                      {[
+                        { t: "14:24", msg: zh ? "sg-prod P99 恢复 21ms，告警解除" : "sg-prod P99 back to 21ms" },
+                        { t: "14:21", msg: zh ? "连接池调优快照自动滚动生效" : "Pool config snapshot rolled out" },
+                        { t: "14:19", msg: zh ? "告警自动唤醒 Beacon 抓取现场" : "Alert woke Beacon to inspect logs" },
+                      ].map((row) => (
+                        <div key={row.t} className="flex items-start gap-2.5 rounded-lg border border-line-soft bg-surface px-3 py-2.5 text-small">
+                          <Check className="mt-0.5 size-3.5 shrink-0 text-ok" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="text-ink">{row.msg}</div>
+                            <div className="font-mono text-[10.5px] text-ink-4">{row.t}</div>
+                          </div>
                         </div>
-                        <div className="flex flex-col gap-1.5">
-                          {item.pods.map((pod) => (
-                            <div
-                              key={pod.name}
-                              className="flex items-center justify-between rounded-lg border border-line-soft bg-surface px-3 py-1.5 font-mono text-[11.5px]"
-                            >
-                              <span className="inline-flex items-center gap-2 truncate text-ink">
-                                <StatusDot tone="ok" />
-                                {pod.name}
-                              </span>
-                              <span className="shrink-0 text-ink-3">
-                                {pod.cpu} · {pod.mem}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Authentic Zero-Port WSS SSH Terminal */}
-                  <div className="flex flex-col overflow-hidden rounded-xl border border-code-line bg-code-bg font-mono text-tiny text-code-fg">
-                    <div className="flex items-center justify-between border-b border-code-line bg-code-head px-3.5 py-2">
-                      <span className="inline-flex items-center gap-2 text-jade">
-                        <Terminal className="size-3.5" aria-hidden="true" />
-                        wss://podgents.com/api/v1/shell/ssh
-                      </span>
-                      <span className="text-[10.5px] text-code-muted">Ed25519 pinned</span>
-                    </div>
-                    <div className="flex flex-1 flex-col gap-2 p-4 leading-relaxed">
-                      <div>
-                        <span className="text-jade">$</span> podgents ssh pod/prod/payment-api-7d9b4 --container api
-                      </div>
-                      <div className="text-code-muted">
-                        Connected over HTTPS :443 (zero extra firewall ports) · session audited
-                      </div>
-                      <div>
-                        <span className="text-terra">api@payment-api-7d9b4:~$</span> curl -s localhost:8080/readyz
-                      </div>
-                      <div className="text-jade">
-                        {`{"status":"ok","release":"v15","commit":"a4d91c7","db_pool":"4/64"}`}
-                      </div>
-                      <div className="mt-auto flex items-center gap-1.5 text-code-muted">
-                        <span className="text-terra">api@payment-api-7d9b4:~$</span>
-                        <span className="inline-block h-3.5 w-1.5 bg-jade animate-caret-blink" />
-                      </div>
+                      ))}
                     </div>
                   </div>
+
+                  <div className="flex items-center justify-end border-t border-line-soft pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setView("topics")}
+                      className="text-small font-medium text-brand-soft hover:underline"
+                    >
+                      {zh ? "返回话题 →" : "Back to Topics →"}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
           </div>
         </div>
       </div>

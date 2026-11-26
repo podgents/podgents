@@ -80,12 +80,12 @@ curl -fsSL ${desktopInstallFeedUrl(downloadUrl)}/install-desktop.sh | bash
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -right-32 -top-32 size-[460px] rounded-full opacity-30 blur-3xl animate-orb-float"
+        className="pointer-events-none absolute -right-32 -top-32 size-[420px] rounded-full opacity-25 blur-3xl"
         style={{ background: "radial-gradient(circle, var(--jade), transparent 70%)" }}
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-32 left-10 size-[380px] rounded-full opacity-20 blur-3xl"
+        className="pointer-events-none absolute -bottom-32 left-10 size-[340px] rounded-full opacity-20 blur-3xl"
         style={{ background: "radial-gradient(circle, var(--terra), transparent 70%)" }}
       />
 
@@ -269,7 +269,7 @@ curl -fsSL ${desktopInstallFeedUrl(downloadUrl)}/install-desktop.sh | bash
             </div>
           </div>
 
-          <CodeBlock className="my-0 border-code-line shadow-lg">
+          <CodeBlock className="my-0 min-h-[212px] border-code-line shadow-lg">
             <CodeBlockHeader>
               <CodeBlockTitle>{deploySnippets[deployTab].title}</CodeBlockTitle>
               <CodeBlockActions>
