@@ -13,6 +13,19 @@ func metaString(meta map[string]any, key string) string {
 	return strings.TrimSpace(value)
 }
 
+func metaInt(meta map[string]any, key string) int {
+	switch value := meta[key].(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	default:
+		return 0
+	}
+}
+
 func fallbackName(value, zh, en, locale string) string {
 	if value != "" {
 		return value
@@ -238,7 +251,17 @@ func renderBody(locale, typeKey string, meta map[string]any) string {
 	case TypeOpsActionCompleted:
 		return metaString(meta, "object_name")
 	case TypeOpsIncidentCompleted, TypeOpsIncidentFailed:
-		return joinNonEmpty(" · ", metaString(meta, "incident_title"), metaString(meta, "summary"))
+		count := ""
+		if typeKey == TypeOpsIncidentCompleted && metaString(meta, "state") == "cancelled" {
+			if actions := metaInt(meta, "actions_count"); actions > 0 {
+				if zh {
+					count = fmt.Sprintf("已执行 %d 项操作", actions)
+				} else {
+					count = fmt.Sprintf("%d actions executed", actions)
+				}
+			}
+		}
+		return joinNonEmpty(" · ", metaString(meta, "incident_title"), metaString(meta, "summary"), count)
 	default:
 		return ""
 	}
