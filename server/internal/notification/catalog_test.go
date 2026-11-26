@@ -125,3 +125,19 @@ func TestCancelledIncidentOutcomeTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestCancelledIncidentOutcomeBodyReportsExecutedActions(t *testing.T) {
+	meta := map[string]any{"incident_title": "High CPU", "state": "cancelled", "actions_count": 3}
+	for locale, want := range map[string]string{"zh-CN": "已执行 3 项操作", "en": "3 actions executed"} {
+		body := renderBody(locale, TypeOpsIncidentCompleted, meta)
+		if !strings.Contains(body, "High CPU") || !strings.Contains(body, want) {
+			t.Fatalf("%s cancelled outcome body = %q", locale, body)
+		}
+	}
+	meta["actions_count"] = 0
+	for _, locale := range []string{"zh-CN", "en"} {
+		if body := renderBody(locale, TypeOpsIncidentCompleted, meta); strings.Contains(body, "0") {
+			t.Fatalf("%s cancelled outcome body reports zero actions: %q", locale, body)
+		}
+	}
+}

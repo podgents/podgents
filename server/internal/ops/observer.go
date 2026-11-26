@@ -257,6 +257,7 @@ func (s *Service) notifyIncidentOutcome(ctx context.Context, inc Incident, notif
 			"object_id":      inc.ObjectID,
 			"object_name":    inc.ObjectName,
 			"state":          state,
+			"actions_count":  inc.ActionsCount,
 			"summary":        truncateSummary(firstLine(summary), 180),
 		},
 	})
