@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { ArrowRight, BookOpen, ExternalLink, Mail, Menu, Moon, Search, Sun } from "lucide-react";
+import { ArrowRight, BookOpen, Check, Copy, ExternalLink, Mail, Menu, Moon, Search, Sun } from "lucide-react";
 
 import { LogoMark } from "@/components/brand/Logo";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { useToast } from "@/components/ui/toast";
 import { useLocalePreference } from "@/hooks/useProfilePreference";
 import type { Meta } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -26,6 +27,83 @@ export function GitHubIcon({ className }: { className?: string }) {
   );
 }
 
+/** Copies text to the clipboard with a fallback for restricted browser contexts. */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* Fall through to textarea copy fallback */
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Inline copy trigger for the official PodGents contact email. */
+export function CopyEmailButton({
+  email = SITE_EMAIL,
+  compact = false,
+  className,
+}: {
+  email?: string;
+  compact?: boolean;
+  className?: string;
+}) {
+  const { locale } = useI18n();
+  const { toast } = useToast();
+  const zh = locale === "zh-CN";
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(email);
+    if (!ok) {
+      toast({
+        message: zh ? "复制失败，请手动复制邮箱地址" : "Unable to copy automatically",
+        tone: "error",
+      });
+      return;
+    }
+    setCopied(true);
+    toast({
+      message: zh ? `已复制 ${email}` : `Copied ${email}`,
+      expression: "happy",
+    });
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      aria-label={zh ? `复制邮箱 ${email}` : `Copy ${email}`}
+      data-testid="copy-email-button"
+      className={cn(
+        "inline-flex items-center gap-1 rounded-pill border border-line bg-surface px-2 py-0.5 text-micro font-medium text-ink-2 transition-colors hover:border-brand-400 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring",
+        compact ? "h-6 px-2" : "h-7 px-2.5",
+        copied && "border-ok-line bg-ok-bg text-ok hover:border-ok-line hover:text-ok",
+        className,
+      )}
+    >
+      {copied ? <Check className="size-3 shrink-0" aria-hidden="true" /> : <Copy className="size-3 shrink-0" aria-hidden="true" />}
+      <span>{copied ? (zh ? "已复制" : "Copied") : zh ? "复制" : "Copy"}</span>
+    </button>
+  );
+}
+
 interface SiteHeaderProps {
   mode: "home" | "docs";
   scrolled?: boolean;
@@ -35,7 +113,7 @@ interface SiteHeaderProps {
   mobileDocsTrigger?: React.ReactNode;
 }
 
-/** Shared sticky borderless glass navigation bar for the official website and documentation. */
+/** Shared sticky navigation bar for the official website and documentation. */
 export function SiteHeader({
   mode,
   scrolled = false,
@@ -70,14 +148,9 @@ export function SiteHeader({
   return (
     <header
       className={cn(
-        "sticky top-0 z-30 border-b backdrop-blur-xl transition-colors duration-300",
-        showBorder ? "border-line/70" : "border-transparent",
+        "sticky top-0 z-30 border-b backdrop-blur-md transition-[border-color,background-color] duration-200",
+        showBorder ? "border-line bg-bg/92" : "border-transparent bg-bg/75",
       )}
-      style={{
-        backgroundColor: showBorder
-          ? "color-mix(in srgb, var(--bg) 82%, transparent)"
-          : "color-mix(in srgb, var(--bg) 45%, transparent)",
-      }}
     >
       <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-3 px-4 desk:px-6">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -98,12 +171,12 @@ export function SiteHeader({
           ) : null}
         </div>
 
-        <nav className="hidden items-center gap-1 desk:flex" aria-label={zh ? "主导航" : "Primary"}>
+        <nav className="hidden items-center gap-0.5 desk:flex" aria-label={zh ? "主导航" : "Primary"}>
           <NavLink onClick={() => goSection("features")}>{zh ? "能力" : "Features"}</NavLink>
           <NavLink onClick={() => goSection("runtimes")}>{zh ? "运行时" : "Runtimes"}</NavLink>
-          <NavLink onClick={() => goSection("play")}>{zh ? "小游戏" : "Play"}</NavLink>
           <NavLink onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</NavLink>
           <NavLink onClick={() => goSection("license")}>{zh ? "许可" : "License"}</NavLink>
+          <NavLink onClick={() => goSection("contact")}>{zh ? "联系" : "Contact"}</NavLink>
           <NavLink active={mode === "docs"} onClick={() => navigate("docs")}>
             {zh ? "文档" : "Docs"}
           </NavLink>
@@ -126,8 +199,8 @@ export function SiteHeader({
             <button
               type="button"
               onClick={onOpenPlayground}
-              aria-label={zh ? "打开快捷命令面板" : "Open command playground"}
-              className="hidden h-8 items-center gap-1 rounded-pill border border-line bg-surface px-2.5 font-mono text-[11px] font-medium text-ink-3 transition-all duration-200 hover:border-brand-400 hover:text-ink desk:inline-flex"
+              aria-label={zh ? "打开快捷命令面板" : "Open command palette"}
+              className="hidden h-8 items-center gap-1 rounded-pill border border-line bg-surface px-2.5 font-mono text-[11px] font-medium text-ink-3 transition-colors duration-200 hover:border-brand-400 hover:text-ink desk:inline-flex"
             >
               <span>⌘K</span>
             </button>
@@ -147,7 +220,15 @@ export function SiteHeader({
             variant="ghost"
             size="icon"
             className="rounded-pill"
-            aria-label={resolvedTheme === "dark" ? (zh ? "切换浅色模式" : "Switch to light mode") : (zh ? "切换深色模式" : "Switch to dark mode")}
+            aria-label={
+              resolvedTheme === "dark"
+                ? zh
+                  ? "切换浅色模式"
+                  : "Switch to light mode"
+                : zh
+                  ? "切换深色模式"
+                  : "Switch to dark mode"
+            }
             onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
           >
             {resolvedTheme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
@@ -196,9 +277,9 @@ export function SiteHeader({
               <div className="mt-6 flex flex-col gap-1">
                 <MobileNavItem onClick={() => goSection("features")}>{zh ? "核心能力" : "Features"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("runtimes")}>{zh ? "26+ 运行时" : "26+ Runtimes"}</MobileNavItem>
-                <MobileNavItem onClick={() => goSection("play")}>{zh ? "小禾快跑" : "Crew Run"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("license")}>{zh ? "许可与 FAQ" : "License & FAQ"}</MobileNavItem>
+                <MobileNavItem onClick={() => goSection("contact")}>{zh ? "合作与联系" : "Contact"}</MobileNavItem>
                 <MobileNavItem
                   onClick={() => {
                     setMenuOpen(false);
@@ -304,18 +385,40 @@ function MobileNavItem({ children, onClick }: { children: React.ReactNode; onCli
   );
 }
 
-/** Shared website footer featuring product links, official contact details, and optional ICP filing. */
-export function SiteFooter({ meta }: { meta?: Meta | null }) {
+/** Shared website footer featuring product links, copyable contact email, and optional ICP filing. */
+export function SiteFooter({
+  meta,
+  onJumpContact,
+}: {
+  meta?: Meta | null;
+  onJumpContact?: () => void;
+}) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
   const icpNumber = meta?.icp_number?.trim() || "";
   const icpUrl = meta?.icp_url?.trim() || DEFAULT_ICP_URL;
   const downloadUrl = meta?.desktop_download_url || `${GITHUB_REPO_URL}/releases`;
 
+  function handleContactClick() {
+    if (onJumpContact) {
+      onJumpContact();
+      return;
+    }
+    const el = document.getElementById("contact");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    navigate("");
+    window.setTimeout(() => {
+      document.getElementById("contact")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 100);
+  }
+
   return (
     <footer className="border-t border-line bg-surface-2/80">
       <div className="mx-auto max-w-[1200px] px-4 py-14 desk:px-6 desk:py-16">
-        <div className="grid gap-10 desk:grid-cols-[1.4fr_1fr_1fr_1fr]">
+        <div className="grid gap-10 desk:grid-cols-[1.45fr_1fr_1fr_1fr]">
           <div className="flex flex-col gap-3">
             <button
               type="button"
@@ -325,25 +428,18 @@ export function SiteFooter({ meta }: { meta?: Meta | null }) {
               <LogoMark className="size-7" />
               <span className="text-[17px] font-bold tracking-[-0.02em] text-ink">PodGents</span>
             </button>
-            <p className="m-0 max-w-[280px] text-body text-ink-3">
-              {zh ? "把 AI 编程助手，变成并肩交付的团队。" : "Turn your coding agents into a team that ships."}
+            <p className="m-0 max-w-[290px] text-body text-ink-3">
+              {zh ? "把 AI 编程助手，变成全流程自主交付的团队。" : "Turn your coding agents into an autonomous engineering team."}
             </p>
-            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-small text-ink-3">
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-small text-ink-2">
               <a
                 href={`mailto:${SITE_EMAIL}`}
-                className="inline-flex items-center gap-1.5 transition-colors hover:text-ink"
+                className="inline-flex items-center gap-1.5 font-mono text-tiny transition-colors hover:text-ink"
               >
                 <Mail className="size-3.5 text-brand-500" aria-hidden="true" />
                 {SITE_EMAIL}
               </a>
-              <a
-                href={SITE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-mono text-tiny transition-colors hover:text-ink"
-              >
-                {SITE_DOMAIN}
-              </a>
+              <CopyEmailButton compact />
             </div>
           </div>
 
@@ -362,12 +458,12 @@ export function SiteFooter({ meta }: { meta?: Meta | null }) {
             <FooterButton onClick={() => navigate("docs/configuration")}>{zh ? "配置参考" : "Configuration"}</FooterButton>
           </FooterCol>
 
-          <FooterCol title={zh ? "源码与社区" : "Source & Community"}>
+          <FooterCol title={zh ? "源码与联系" : "Source & Contact"}>
             <FooterExternal href={GITHUB_REPO_URL}>GitHub</FooterExternal>
             <FooterExternal href={`${GITHUB_REPO_URL}/issues`}>Issues</FooterExternal>
             <FooterExternal href={`${GITHUB_REPO_URL}/blob/main/LICENSE`}>PodGents License (Source-Available)</FooterExternal>
             <FooterButton onClick={() => navigate("docs/licensing")}>{zh ? "许可协议与 FAQ" : "Licensing & FAQ"}</FooterButton>
-            <FooterExternal href={`mailto:${SITE_EMAIL}`}>{zh ? "联系我们" : "Contact"}</FooterExternal>
+            <FooterButton onClick={handleContactClick}>{zh ? "合作与联系" : "Contact & Partnerships"}</FooterButton>
           </FooterCol>
         </div>
 

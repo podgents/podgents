@@ -15,8 +15,18 @@ export function useReveal<T extends HTMLElement = HTMLDivElement>(threshold = 0.
       return;
     }
 
+    const findScrollRoot = (el: HTMLElement): HTMLElement | null => {
+      let cur = el.parentElement;
+      while (cur) {
+        const overflowY = window.getComputedStyle(cur).overflowY;
+        if (overflowY === "auto" || overflowY === "scroll") return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+
     const rect = node.getBoundingClientRect();
-    if (rect.top < window.innerHeight + 120 && rect.bottom > -120) {
+    if (rect.top < window.innerHeight + 160 && rect.bottom > -160) {
       setVisible(true);
       return;
     }
@@ -28,7 +38,7 @@ export function useReveal<T extends HTMLElement = HTMLDivElement>(threshold = 0.
           observer.disconnect();
         }
       },
-      { threshold, rootMargin: "120px 0px 120px 0px" },
+      { root: findScrollRoot(node), threshold, rootMargin: "160px 0px 160px 0px" },
     );
 
     observer.observe(node);
