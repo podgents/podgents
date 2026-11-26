@@ -67,4 +67,18 @@ describe("运行日志时间轴", () => {
     expect(steps).toHaveLength(1);
     expect(steps[0]?.result).toBe("a.go\nb.go");
   });
+
+  it("长结果被切成多段时，续段接回同一条工具结果", () => {
+    const steps = buildRunSteps([
+      chunk(1, "tool", "→ Bash: git log"),
+      chunk(2, "tool", "← Bash（succeeded）\n  7b46315 first\n  227de0e merge"),
+      chunk(3, "tool", "  2026-11-09 17:51:06 +0800 main\n  2026-11-09 1…"),
+      chunk(4, "tool", "→ Bash: echo done"),
+    ]);
+
+    expect(steps).toHaveLength(2);
+    expect(steps[0]).toMatchObject({ kind: "tool", status: "succeeded" });
+    expect(steps[0]?.result).toBe("7b46315 first\n227de0e merge\n2026-11-09 17:51:06 +0800 main\n2026-11-09 1…");
+    expect(steps.some((step) => step.kind === "note")).toBe(false);
+  });
 });

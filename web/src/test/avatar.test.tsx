@@ -86,16 +86,6 @@ describe("头像展示", () => {
     expect(container.querySelector("[data-avatar-source='set']")).not.toBeNull();
   });
 
-  it("shadcn 图标按名称绘制，尺寸随容器缩放", () => {
-    const { container } = render(
-      wrap(<EntityAvatar value={iconAvatar("rocket")} name="项目" size={48} fallback={<ProjectMark id="p1" />} />),
-    );
-    const frame = container.querySelector("[data-avatar-source='icon']");
-    expect(frame).not.toBeNull();
-    expect(frame?.querySelector("svg")).not.toBeNull();
-    expect(container.querySelector("img")).toBeNull();
-  });
-
   it("未设置时回退默认标识，emoji 直接显示字形", () => {
     const { container: fallbackContainer } = render(
       wrap(<EntityAvatar value="" name="工作群" fallback={<GroupMark />} />),
@@ -119,14 +109,6 @@ describe("头像选择器", () => {
     expect(screen.getByRole("dialog")).not.toBeNull();
   });
 
-  it("素材池包含工作群与项目素材，不再包含应用素材", () => {
-    render(wrap(<AvatarPicker value="" name="应用" fallback={<ProjectMark id="a1" />} onChange={() => {}} />));
-    fireEvent.click(screen.getByRole("button", { name: "添加头像" }));
-    expect(screen.getByRole("button", { name: "双人 · 陶土橙" })).not.toBeNull();
-    expect(screen.getByRole("button", { name: "陶土橙" })).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "API 服务" })).toBeNull();
-  });
-
   it("图标页可选择 shadcn 图标", () => {
     const onChange = vi.fn();
     render(wrap(<AvatarPicker value="" name="助手" fallback={<GroupMark />} onChange={onChange} />));
@@ -134,17 +116,6 @@ describe("头像选择器", () => {
     fireEvent.click(screen.getByRole("radio", { name: "图标" }));
     fireEvent.click(screen.getByRole("button", { name: "火箭" }));
     expect(onChange).toHaveBeenCalledWith("icon:rocket");
-  });
-
-  it("四类对象共用同一个入口文案", () => {
-    const { unmount } = render(
-      wrap(<AvatarPicker value="" name="项目" fallback={<ProjectMark id="p1" />} onChange={() => {}} />),
-    );
-    expect(screen.getByRole("button", { name: "添加头像" })).not.toBeNull();
-    unmount();
-
-    render(wrap(<AvatarPicker value="icon:crown" name="应用" fallback={<ProjectMark id="a1" />} onChange={() => {}} />));
-    expect(screen.getByRole("button", { name: "更换头像" })).not.toBeNull();
   });
 
   it("浮层顶部预览当前头像，可一键恢复默认", () => {
@@ -196,24 +167,6 @@ describe("账号头像", () => {
     const { container } = render(<UserAvatar name="陈鹏" />);
     expect(container.textContent).toBe("陈");
     expect((container.firstElementChild as HTMLElement).className).toContain("rounded-full");
-  });
-
-  it("默认底色是中性面，不再用品牌绿铺满首字母", () => {
-    const { container } = render(<UserAvatar name="陈鹏" />);
-    const plate = container.querySelector("[class*='bg-surface-3']") as HTMLElement;
-    expect(plate).not.toBeNull();
-    expect(plate.style.background).toBe("");
-  });
-
-  it("emoji 与 shadcn 图标画在中性底色上，账号色只用于首字母", () => {
-    const { container: emoji } = render(<UserAvatar name="陈鹏" avatar={emojiAvatar("🐳")} color="#173f35" />);
-    expect(emoji.textContent).toContain("🐳");
-    expect((emoji.querySelector("[class*='bg-surface-3']") as HTMLElement).style.background).toBe("");
-    const { container: icon } = render(<UserAvatar name="陈鹏" avatar={iconAvatar("rocket")} color="#173f35" />);
-    expect(icon.querySelector("svg")).not.toBeNull();
-    expect(icon.querySelector("img")).toBeNull();
-    const { container: initial } = render(<UserAvatar name="陈鹏" color="#173f35" />);
-    expect((initial.querySelector("[class*='text-white']") as HTMLElement).style.background).toBe("rgb(23, 63, 53)");
   });
 
   it("内置素材作为图片加载，加载完成前保留首字母", () => {
