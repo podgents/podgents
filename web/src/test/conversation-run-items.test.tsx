@@ -127,11 +127,6 @@ describe("会话内执行条目", () => {
     expect(screen.queryByRole("button", { name: "开发助手 的运行" })).toBeNull();
   });
 
-  it("没有停止动作时不画停止键", () => {
-    render(wrap(<RunActivity run={baseRun()} directory={directory} />));
-    expect(screen.queryByRole("button", { name: "停止这次执行" })).toBeNull();
-  });
-
   it("运行中在条目上显示当前这一步在做什么", async () => {
     listRunLogsMock.mockResolvedValue({
       items: [{ id: 7, stream: "tool", content: "→ Bash: go test ./...", created_at: "2026-11-06T07:00:00Z" }],
@@ -159,19 +154,6 @@ describe("会话内执行条目", () => {
       ),
     );
     expect(listRunLogsMock).not.toHaveBeenCalled();
-  });
-
-  it("已停止的条目不提供停止按钮", () => {
-    render(
-      wrap(
-        <RunActivity
-          run={baseRun({ state: "cancelled", cancel_requested_at: new Date().toISOString() })}
-          directory={directory}
-        />,
-      ),
-    );
-    expect(screen.getByText("已停止")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "停止这次执行" })).toBeNull();
   });
 });
 

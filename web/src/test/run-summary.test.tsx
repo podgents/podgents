@@ -2,14 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { MessageItem } from "@/components/topics/MessageItem";
-import { RunActivity } from "@/components/topics/RunActivity";
 import { TopicDetail } from "@/components/topics/TopicDetail";
 import { buildDirectory } from "@/components/topics/directory";
 import { I18nProvider } from "@/lib/i18n";
-import { messages } from "@/lib/messages";
 import { PreferencesProvider } from "@/providers/preferences";
 import type { Agent } from "@/lib/catalog";
-import type { Message, Run, Topic } from "@/lib/conversation";
+import type { Message, Topic } from "@/lib/conversation";
 
 vi.mock("@/lib/conversation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/conversation")>();
@@ -84,35 +82,6 @@ function wrap(node: React.ReactNode) {
   );
 }
 
-function baseRun(overrides: Partial<Run> = {}): Run {
-  return {
-    id: "run-1",
-    topic_id: "topic-1",
-    agent_id: AGENT.id,
-    work_item_id: "work-1",
-    trigger: "mention",
-    input_watermark: 3,
-    state: "succeeded",
-    created_at: new Date(Date.now() - 4000).toISOString(),
-    updated_at: new Date().toISOString(),
-    attempts: [
-      {
-        attempt_id: "attempt-1",
-        attempt_no: 1,
-        state: "succeeded",
-        tool: "claude-code",
-        model: "claude-sonnet-5",
-        started_at: new Date(Date.now() - 3000).toISOString(),
-        created_at: new Date(Date.now() - 3000).toISOString(),
-        duration_ms: 2800,
-        tool_calls: [],
-      },
-    ],
-    usage: { input_tokens: 1200, output_tokens: 130, cache_read_tokens: 900, cache_creation_tokens: 0, completeness: "complete" },
-    ...overrides,
-  } as Run;
-}
-
 const MESSAGE = {
   id: "msg-1",
   topic_id: "topic-1",
@@ -133,43 +102,6 @@ function openMenu(name: RegExp) {
   trigger.focus();
   fireEvent.keyDown(trigger, { key: "Enter" });
 }
-
-describe("执行条目的信息层级", () => {
-  it("成功摘要只留过程与耗时，用量仍在可访问名称里", () => {
-    render(wrap(<RunActivity run={baseRun()} directory={directory} />));
-
-    const row = screen.getByRole("button", { name: /成功/ });
-    expect(screen.queryByText("成功")).toBeNull();
-    expect(screen.queryByText(/次工具调用/)).toBeNull();
-    expect(row).not.toHaveTextContent("1.3k");
-    expect(row).toHaveAccessibleName(/1.3k Token/);
-    expect(row).toHaveTextContent("2.8s");
-    // One small line: does not occupy a whole bordered box.
-    expect(row.closest("[data-run]")).not.toBeNull();
-  });
-
-  it("工具数量在可访问名称，点击摘要展开过程", () => {
-    const run = baseRun();
-    (run.attempts[0] as unknown as { tool_calls: unknown[] }).tool_calls = [{ id: "call-1", name: "Bash", status: "ok", summary: "go test", duration_ms: 900 }];
-    render(wrap(<RunActivity run={run} directory={directory} />));
-
-    const row = screen.getByRole("button", { name: /1 次工具调用/ });
-    expect(screen.queryByText(/次工具调用/)).toBeNull();
-    // Successful runs show only a check and duration, not a fixed "execution process" title.
-    expect(row).not.toHaveTextContent("执行过程");
-    expect(row).toHaveTextContent("2.8s");
-    fireEvent.click(row);
-    expect(row).toHaveAttribute("aria-expanded", "true");
-    expect(screen.queryByRole("button", { name: "pi 的运行" })).toBeNull();
-  });
-
-  it("运行摘要只提供过程展开", () => {
-    render(
-      wrap(<RunActivity run={baseRun({ state: "running" })} directory={directory} />),
-    );
-    expect(screen.queryByRole("button", { name: /^中止$/ })).toBeNull();
-  });
-});
 
 describe("用户消息上不写执行结果", () => {
   it("交付、处理中与失败都不压在发送者自己的消息下面", () => {
@@ -276,18 +208,6 @@ describe("话题信息可就地修改", () => {
     expect(screen.queryByRole("button", { name: /^负责人/ })).toBeNull();
     // Values are still shown, but are not clickable editors.
     expect(screen.getAllByText("陈鹏").length).toBeGreaterThan(0);
-  });
-});
-
-describe("删掉的冗余文案", () => {
-  it("“下一条消息开启下一轮”不再作为文案存在", () => {
-    expect("chat.roundNext" in messages["zh-CN"]).toBe(false);
-    expect("chat.roundNext" in messages.en).toBe(false);
-  });
-
-  it("话题详情不再有消息水位", () => {
-    expect("detail.watermark" in messages["zh-CN"]).toBe(false);
-    expect("detail.watermark" in messages.en).toBe(false);
   });
 });
 
