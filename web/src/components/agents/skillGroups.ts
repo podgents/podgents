@@ -6,18 +6,22 @@ export interface SkillGroup<T> {
   items: T[];
 }
 
-/**
- * The package directory of a skill path: the directory directly above the skill folder.
- *
- * Runtime and imported skills can be nested under a package (for example
- * `skills/feishu-cli/documents`); skills directly under the `skills` root have no package.
- */
-export function skillPackageOf(path: string): string {
-  const segments = path
+function pathSegments(path: string): string[] {
+  return path
     .replace(/\\/g, "/")
     .replace(/\/+$/, "")
     .split("/")
     .filter(Boolean);
+}
+
+/**
+ * The package directory of a skill path: the directory directly above the skill folder.
+ *
+ * Runtime skills can be nested under a package (for example
+ * `skills/feishu-cli/documents`); skills directly under the `skills` root have no package.
+ */
+export function skillPackageOf(path: string): string {
+  const segments = pathSegments(path);
   const root = segments.map((segment) => segment.toLowerCase()).lastIndexOf("skills");
   if (root < 0) return "";
   const children = segments.slice(root + 1);
@@ -25,9 +29,21 @@ export function skillPackageOf(path: string): string {
   return children.length > 1 ? (children[children.length - 2] ?? "") : "";
 }
 
-/** Catalog skills keep their import origin; a package is derived from the imported path. */
+/**
+ * Catalog skills keep their import origin; a package is derived from the imported path.
+ *
+ * A repo import can point anywhere, so its skill file falls back to the folder above the
+ * skill directory instead of requiring a path segment named `skills`.
+ */
 export function catalogSkillGroup(skill: Skill): string {
-  return skill.origin?.path ? skillPackageOf(skill.origin.path) : "";
+  const path = skill.origin?.path;
+  if (!path) return "";
+  if (skill.source === "runtime" || pathSegments(path).some((segment) => segment.toLowerCase() === "skills")) {
+    return skillPackageOf(path);
+  }
+  const segments = pathSegments(path);
+  if (/\.md$/i.test(segments[segments.length - 1] ?? "")) segments.pop();
+  return segments.length > 1 ? (segments[segments.length - 2] ?? "") : "";
 }
 
 /** Group items in first-seen order, with ungrouped items first and package names afterwards. */
