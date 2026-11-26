@@ -1,0 +1,286 @@
+package tools
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fakeToolDetector(tool Tool, binary, help, auth string) *Detector {
+	detector := New(nil, map[string]string{string(tool): "0.0.1"}, time.Second)
+	detector.LookPath = func(string) (string, error) { return "/opt/fake/" + binary, nil }
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch {
+		case len(args) == 1 && args[0] == "--version":
+			return binary + " 9.9.9\n", nil
+		case len(args) == 1 && args[0] == "--help":
+			return help, nil
+		case len(args) >= 2 && args[0] == "auth" && args[1] == "status":
+			return auth, nil
+		case len(args) >= 2 && args[0] == "login" && args[1] == "status":
+			return auth, nil
+		case len(args) == 1 && args[0] == "--list-models":
+			return "provider model\nmagpie group/test\n", nil
+		case len(args) >= 2 && args[0] == "auth" && args[1] == "check":
+			return `{"status":"ready","provider":"magpie"}`, nil
+		}
+		return "", nil
+	}
+	return detector
+}
+
+func capabilityStatus(detection Detection, name CapabilityName) CapabilityStatus {
+	for _, capability := range detection.Capabilities {
+		if capability.Name == name {
+			return capability.Status
+		}
+	}
+	return ""
+}
+
+func TestClaudeCapabilitiesFromRealFlags(t *testing.T) {
+	help := strings.Join([]string{
+		"--input-format <format> output input format (text, stream-json)",
+		"--output-format <format> (text, json, stream-json)",
+		"--resume <session-id>",
+		"--model <model>",
+		"--effort <level>",
+		"--mcp-config <configs...>",
+		"mcp   Manage MCP servers",
+		"--disable-slash-commands",
+	}, "\n")
+	detector := fakeToolDetector(ClaudeCode, "claude", help, `{"loggedIn":true,"authMethod":"oauth_token"}`)
+	detection := detector.Detect(context.Background(), ClaudeCode)
+	if detection.Authenticated == nil || !*detection.Authenticated {
+		t.Fatalf("claude auth status should be parsed: %+v", detection)
+	}
+	for _, name := range CapabilityNames {
+		if status := capabilityStatus(detection, name); status != StatusSupported {
+			t.Fatalf("claude capability %s = %q, want supported", name, status)
+		}
+	}
+	if !strings.Contains(detection.Capabilities[0].Note, "9.9.9") {
+		t.Fatalf("capability notes must cite verified version: %+v", detection.Capabilities[0])
+	}
+}
+
+func TestCodexCapabilitiesReportInherentGaps(t *testing.T) {
+	// Real 0.164.0 --help: app-server provides turn/steer and thread/resume.
+	help := strings.Join([]string{
+		"  app-server        [experimental] Run the app server or related tooling",
+		"  resume            Resume a previous interactive session",
+		"--json             Print events to stdout as JSONL",
+		"-m, --model <MODEL>",
+		"  mcp               Manage external MCP servers",
+		"  plugin            Manage Codex plugins",
+	}, "\n")
+	detector := fakeToolDetector(Codex, "codex", help, "API key configured - sk-***")
+	detection := detector.Detect(context.Background(), Codex)
+	if detection.Authenticated == nil || !*detection.Authenticated {
+		t.Fatalf("codex login status should be parsed: %+v", detection)
+	}
+	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusSupported {
+		t.Fatalf("codex append = %q, want supported via app-server turn/steer", status)
+	}
+	// Skills means native skill support; without skills/list in the protocol schema, do not claim support.
+	if status := capabilityStatus(detection, CapabilitySkills); status != StatusUnsupported {
+		t.Fatalf("codex skills without skills/list = %q, want unsupported", status)
+	}
+	for _, name := range []CapabilityName{CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityModelSelect, CapabilityMCP} {
+		if status := capabilityStatus(detection, name); status != StatusSupported {
+			t.Fatalf("codex capability %s = %q, want supported", name, status)
+		}
+	}
+}
+
+// TestCodexSkillsFollowAppServerSchema checks Codex native skills support:
+// it is supported only when the tool-generated app-server protocol schema includes skills/list.
+func TestCodexSkillsFollowAppServerSchema(t *testing.T) {
+	help := strings.Join([]string{
+		"  app-server        [experimental] Run the app server or related tooling",
+		"-m, --model <MODEL>",
+	}, "\n")
+	detector := fakeToolDetector(Codex, "codex", help, "API key configured - sk-***")
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch {
+		case len(args) == 1 && args[0] == "--version":
+			return "codex 0.164.0\n", nil
+		case len(args) == 1 && args[0] == "--help":
+			return help, nil
+		case len(args) >= 2 && args[0] == "login" && args[1] == "status":
+			return "API key configured", nil
+		case len(args) >= 4 && args[0] == "app-server" && args[1] == "generate-json-schema":
+			out := args[len(args)-1]
+			payload := `{"oneOf":[{"properties":{"method":{"enum":["skills/list","skills/config/write"]}}}]}`
+			if err := os.WriteFile(filepath.Join(out, "ClientRequest.json"), []byte(payload), 0o644); err != nil {
+				return "", err
+			}
+			return "", nil
+		}
+		return "", nil
+	}
+	detection := detector.Detect(context.Background(), Codex)
+	if status := capabilityStatus(detection, CapabilitySkills); status != StatusSupported {
+		t.Fatalf("codex skills = %q, want supported when the schema exposes skills/list", status)
+	}
+	note := ""
+	for _, capability := range detection.Capabilities {
+		if capability.Name == CapabilitySkills {
+			note = capability.Note
+		}
+	}
+	if !strings.Contains(note, ".codex/skills") {
+		t.Fatalf("skills note must name the delivery directory, got %q", note)
+	}
+}
+
+func TestCodexAppendFallsBackWithoutAppServer(t *testing.T) {
+	help := strings.Join([]string{
+		"  resume            Resume a previous interactive session",
+		"--json             Print events to stdout as JSONL",
+		"-m, --model <MODEL>",
+	}, "\n")
+	detector := fakeToolDetector(Codex, "codex", help, "API key configured - sk-***")
+	detection := detector.Detect(context.Background(), Codex)
+	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
+		t.Fatalf("codex append without app-server = %q, want unsupported", status)
+	}
+}
+
+func TestPiCapabilitiesRequireRPCForAppend(t *testing.T) {
+	help := strings.Join([]string{
+		"--mode <mode> Output mode: text, json, or rpc",
+		"--resume",
+		"--session <path|id>",
+		"--model <pattern>",
+		"--thinking <level>",
+		"--skill <path>",
+		"  mcp <command>",
+	}, "\n")
+	detector := fakeToolDetector(Pi, "pi", help, "")
+	detection := detector.Detect(context.Background(), Pi)
+	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusSupported {
+		t.Fatalf("pi append = %q, want supported via rpc", status)
+	}
+	if status := capabilityStatus(detection, CapabilitySkills); status != StatusSupported {
+		t.Fatalf("pi skills = %q, want supported", status)
+	}
+	if detection.Authenticated == nil || !*detection.Authenticated {
+		t.Fatalf("pi auth check should report ready: %+v", detection)
+	}
+}
+
+func TestUnreadableHelpStaysUnverified(t *testing.T) {
+	detector := fakeToolDetector(ClaudeCode, "claude", "", `{"loggedIn":false}`)
+	detection := detector.Detect(context.Background(), ClaudeCode)
+	for _, capability := range detection.Capabilities {
+		if capability.Status != StatusUnverified {
+			t.Fatalf("unreadable help must keep %s unverified, got %q", capability.Name, capability.Status)
+		}
+	}
+	if detection.Authenticated == nil || *detection.Authenticated {
+		t.Fatalf("loggedIn=false must be reported: %+v", detection)
+	}
+}
+
+// TestGeminiCapabilitiesFollowACP verifies Gemini is probed as an ACP tool: no in-turn append,
+// resume/model/MCP/usage through the protocol, and skills from its own skill directories.
+func TestGeminiCapabilitiesFollowACP(t *testing.T) {
+	help := strings.Join([]string{
+		"--acp  Starts the agent in ACP mode",
+		"--approval-mode  Set the approval mode",
+		"--model <model>",
+		"--list-models  List available Gemini models and exit",
+	}, "\n")
+	detection := fakeToolDetector(Gemini, "gemini", help, "").Detect(context.Background(), Gemini)
+	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
+		t.Fatalf("gemini append = %q, want unsupported without a steer entry point", status)
+	}
+	if status := capabilityStatus(detection, CapabilityResumeSession); status != StatusSupported {
+		t.Fatalf("gemini resume = %q, want supported via session/load", status)
+	}
+	if status := capabilityStatus(detection, CapabilityModelSelect); status != StatusSupported {
+		t.Fatalf("gemini model select = %q, want supported via session/set_model", status)
+	}
+	if status := capabilityStatus(detection, CapabilitySkills); status != StatusSupported {
+		t.Fatalf("gemini skills = %q, want supported via .gemini/skills", status)
+	}
+	if detection.Authenticated != nil {
+		t.Fatalf("gemini has no login-status command, auth must stay unverified: %+v", detection.Authenticated)
+	}
+}
+
+func TestAntigravityDetectionAuthModelsAndCapabilities(t *testing.T) {
+	help := strings.Join([]string{
+		"Usage of agy:",
+		"  --conversation                  Resume a previous conversation by ID",
+		"  --dangerously-skip-permissions  Auto-approve all tool permission requests",
+		"  --disable-slash-commands        Disable slash command and skill expansion",
+		"  --effort                        Reasoning effort (low|medium|high|xhigh|max)",
+		"  --model                         Model for the current CLI session",
+		"  --output-format                 Output format (text, json, stream-json)",
+		"  mcp                             Manage MCP servers",
+		"  models                          List available models",
+	}, "\n")
+	detector := New(nil, map[string]string{string(Antigravity): "1.5.12"}, time.Second)
+	detector.LookPath = func(string) (string, error) { return "/Users/test/.local/bin/agy", nil }
+	modelsCalls := 0
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch {
+		case len(args) == 1 && args[0] == "--version":
+			return "1.5.12\n", nil
+		case len(args) == 1 && args[0] == "--help":
+			return help, nil
+		case len(args) == 1 && args[0] == "models":
+			modelsCalls++
+			return "\r⠋ Fetching available models...\rgemini-4-neon-high              Gemini 4 Neon (High)\nclaude-opus-5-5-high            Claude Opus 5.5 (High)\n", nil
+		}
+		return "", nil
+	}
+
+	detection := detector.Detect(context.Background(), Antigravity)
+	if modelsCalls != 1 {
+		t.Fatalf("agy models should be called once per Detect, got %d", modelsCalls)
+	}
+	if detection.Version != "1.5.12" || detection.VersionSupported == nil || !*detection.VersionSupported {
+		t.Fatalf("version must be supported: %+v", detection)
+	}
+	if detection.Authenticated == nil || !*detection.Authenticated {
+		t.Fatalf("agy models success must mark authenticated=true: %+v", detection)
+	}
+	if len(detection.Models) != 2 || detection.Models[0].ID != "gemini-4-neon-high" {
+		t.Fatalf("models = %+v", detection.Models)
+	}
+	for _, capName := range []CapabilityName{
+		CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityModelSelect, CapabilitySkills,
+	} {
+		if status := capabilityStatus(detection, capName); status != StatusSupported {
+			t.Fatalf("antigravity capability %s = %q, want supported", capName, status)
+		}
+	}
+	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
+		t.Fatalf("antigravity append = %q, want unsupported", status)
+	}
+}
+
+func TestQwenAndQoderCNCapabilitiesArePopulated(t *testing.T) {
+	help := strings.Join([]string{
+		"--output-format <format>",
+		"--input-format <format>",
+		"--resume <id>",
+		"--model <model>",
+		"--mcp-config <file>",
+	}, "\n")
+	for _, tool := range []Tool{Qwen, QoderCN} {
+		detection := fakeToolDetector(tool, DefaultBinary(tool), help, "").Detect(context.Background(), tool)
+		if len(detection.Capabilities) != len(CapabilityNames) {
+			t.Fatalf("%s capabilities len = %d, want %d", tool, len(detection.Capabilities), len(CapabilityNames))
+		}
+		if status := capabilityStatus(detection, CapabilityModelSelect); status != StatusSupported {
+			t.Fatalf("%s model_select = %q, want supported", tool, status)
+		}
+	}
+}

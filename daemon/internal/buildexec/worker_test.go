@@ -1,0 +1,465 @@
+package buildexec
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/podgents/podgents/daemon/internal/controlplane"
+)
+
+const testDigest = "sha256:8f3a2c1d4e5f60718f3a2c1d4e5f60718f3a2c1d4e5f60718f3a2c1d4e5f6071"
+const testCommit = "8f3a2c1d4e5f60718f3a2c1d4e5f60718f3a2c1d"
+
+type fakeRunner struct {
+	mu      sync.Mutex
+	results map[string]CommandResult
+	fail    map[string]error
+	calls   []string
+	lines   map[string][]string
+}
+
+func newFakeRunner() *fakeRunner {
+	return &fakeRunner{
+		results: map[string]CommandResult{},
+		fail:    map[string]error{},
+		lines:   map[string][]string{},
+	}
+}
+
+func (r *fakeRunner) key(name string, args []string) string {
+	if len(args) == 0 {
+		return name
+	}
+	return name + " " + strings.Join(args, " ")
+}
+
+func (r *fakeRunner) set(name string, args []string, result CommandResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.results[r.key(name, args)] = result
+}
+
+func (r *fakeRunner) setFailure(name string, args []string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fail[r.key(name, args)] = err
+}
+
+func (r *fakeRunner) Run(_ context.Context, command Command, onLine LineHandler) (CommandResult, error) {
+	key := r.key(command.Name, command.Args)
+	r.mu.Lock()
+	r.calls = append(r.calls, key)
+	result := r.results[key]
+	failure := r.fail[key]
+	lines := r.lines[key]
+	r.mu.Unlock()
+	for _, line := range lines {
+		if onLine != nil {
+			onLine(line)
+		}
+	}
+	if failure != nil {
+		return result, failure
+	}
+	return result, nil
+}
+
+func (r *fakeRunner) called(name string, args ...string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := r.key(name, args)
+	for _, call := range r.calls {
+		if call == key {
+			return true
+		}
+	}
+	return false
+}
+
+type fakeFS struct {
+	files map[string]bool
+	dirs  map[string]bool
+	// persist marks test files created by git after checkout; cleanup keeps them.
+	persist map[string]bool
+}
+
+func newFakeFS() *fakeFS {
+	return &fakeFS{files: map[string]bool{}, dirs: map[string]bool{}, persist: map[string]bool{}}
+}
+
+func (f *fakeFS) WriteFile(path string, _ []byte, _ os.FileMode) error {
+	f.files[path] = true
+	return nil
+}
+
+func (f *fakeFS) MkdirAll(path string, _ os.FileMode) error {
+	f.dirs[path] = true
+	return nil
+}
+
+func (f *fakeFS) RemoveAll(path string) error {
+	for file := range f.files {
+		if strings.HasPrefix(file, path) && !f.persist[file] {
+			delete(f.files, file)
+		}
+	}
+	for dir := range f.dirs {
+		if strings.HasPrefix(dir, path) && !f.persist[dir] {
+			delete(f.dirs, dir)
+		}
+	}
+	return nil
+}
+
+func (f *fakeFS) Exists(path string) bool { return f.files[path] || f.dirs[path] }
+
+type fakeClient struct {
+	mu       sync.Mutex
+	progress []controlplane.AppBuildProgress
+	results  []controlplane.AppBuildResult
+	failWith error
+}
+
+func (c *fakeClient) ClaimAppBuild(context.Context) (*controlplane.AppBuildTask, error) {
+	return nil, nil
+}
+
+func (c *fakeClient) ReportAppBuildProgress(_ context.Context, _ string, in controlplane.AppBuildProgress) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.progress = append(c.progress, in)
+	return nil
+}
+
+func (c *fakeClient) ReportAppBuildResult(_ context.Context, _ string, in controlplane.AppBuildResult) (json.RawMessage, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.results = append(c.results, in)
+	return nil, c.failWith
+}
+
+func (c *fakeClient) pinnedCommit() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, item := range c.progress {
+		if value, ok := item.Attributes["commit_sha"].(string); ok && value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func newTestBuilder(t *testing.T, runner Runner, fs HostFS) *builder {
+	t.Helper()
+	return &builder{
+		runner: runner,
+		fs:     fs,
+		opts: Options{
+			DataDir:        t.TempDir(),
+			CommandTimeout: time.Minute,
+			BuildTimeout:   time.Minute,
+			Logger:         testLogger(),
+			Runner:         runner,
+			FS:             fs,
+			Now:            func() time.Time { return time.Now().UTC() },
+		},
+	}
+}
+
+func gitTask() *controlplane.AppBuildTask {
+	return &controlplane.AppBuildTask{
+		BuildID: "build-1", AppID: "app-1", WorkspaceID: "ws-1", Kind: "build",
+		Params: controlplane.AppBuildTaskParams{
+			Kind: "build",
+			Git: &controlplane.AppBuildGit{
+				Repository:      "https://git.example.dev/pay/checkout.git",
+				Branch:          "main",
+				DockerfilePath:  "deploy/Dockerfile",
+				ContextDir:      ".",
+				ImageRepository: "registry.example.dev/pay/checkout",
+				ImageTag:        "sha-8f3a2c1d",
+			},
+		},
+	}
+}
+
+func imageTask() *controlplane.AppBuildTask {
+	return &controlplane.AppBuildTask{
+		BuildID: "build-2", AppID: "app-1", WorkspaceID: "ws-1", Kind: "image",
+		Params: controlplane.AppBuildTaskParams{
+			Kind:  "image",
+			Image: &controlplane.AppBuildImageRef{Reference: "registry.example.dev/pay/payment-gw:latest", Platform: "linux/amd64"},
+		},
+	}
+}
+
+func prepareGitFS(t *testing.T, fs *fakeFS, workDir string) {
+	t.Helper()
+	fs.dirs[workDir] = true
+	fs.persist[workDir] = true
+	dockerfile := filepath.Join(workDir, "deploy", "Dockerfile")
+	fs.files[dockerfile] = true
+	fs.persist[dockerfile] = true
+}
+
+func TestBuildFromSourcePinsCommitAndProducesDigest(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+
+	runner.set("git", []string{"--version"}, CommandResult{Stdout: "git version 2.43.0"})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"}, CommandResult{})
+	runner.set("git", []string{"rev-parse", "HEAD"}, CommandResult{Stdout: testCommit})
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{Stdout: "27.0.0"})
+	runner.set("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)}, CommandResult{})
+	runner.set("docker", []string{"push", "registry.example.dev/pay/checkout:sha-8f3a2c1d"},
+		CommandResult{Stdout: "latest: digest: " + testDigest + " size: 1234"})
+	runner.set("docker", []string{"image", "inspect", "--format", "{{.Architecture}}|{{.Os}}",
+		"registry.example.dev/pay/checkout:sha-8f3a2c1d"}, CommandResult{Stdout: "amd64|linux"})
+
+	client := &fakeClient{}
+	report := &reporter{client: client, buildID: task.BuildID, stage: "preparing"}
+	outcome, failure := builder.execute(context.Background(), task, report)
+	if failure != nil {
+		t.Fatalf("unexpected failure: %v", failure)
+	}
+	if outcome.CommitSHA != testCommit {
+		t.Fatalf("commit = %q", outcome.CommitSHA)
+	}
+	if outcome.ImageDigest != testDigest {
+		t.Fatalf("digest = %q", outcome.ImageDigest)
+	}
+	if outcome.Architecture != "amd64" || outcome.OS != "linux" {
+		t.Fatalf("platform = %s/%s", outcome.Architecture, outcome.OS)
+	}
+	if client.pinnedCommit() != testCommit {
+		t.Fatalf("commit must be reported for pinning, got %q", client.pinnedCommit())
+	}
+	if !runner.called("git", "checkout", "--quiet", "--detach", "FETCH_HEAD") {
+		t.Fatalf("branch build must check out the resolved commit, calls = %v", runner.calls)
+	}
+	if runner.called("docker", "login", "registry.example.dev") {
+		t.Fatal("public registry must not require login")
+	}
+}
+
+func TestBuildFromSourceExplicitCommitChecksOutThatCommit(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	task.CommitSHA = testCommit
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+
+	runner.set("git", []string{"--version"}, CommandResult{})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", testCommit}, CommandResult{})
+	runner.set("git", []string{"rev-parse", "HEAD"}, CommandResult{Stdout: testCommit})
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{})
+	runner.set("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)}, CommandResult{})
+	runner.set("docker", []string{"push", "registry.example.dev/pay/checkout:sha-8f3a2c1d"},
+		CommandResult{Stdout: "digest: " + testDigest})
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing"}
+	outcome, failure := builder.execute(context.Background(), task, report)
+	if failure != nil {
+		t.Fatalf("unexpected failure: %v", failure)
+	}
+	if !runner.called("git", "checkout", "--quiet", "--detach", testCommit) {
+		t.Fatalf("must check out the pinned commit, calls = %v", runner.calls)
+	}
+	if outcome.CommitSHA != testCommit {
+		t.Fatalf("commit = %q", outcome.CommitSHA)
+	}
+}
+
+func TestBuildFailureKeepsStageAndProducesNoOutcome(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+
+	runner.set("git", []string{"--version"}, CommandResult{})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"}, CommandResult{})
+	runner.set("git", []string{"rev-parse", "HEAD"}, CommandResult{Stdout: testCommit})
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{})
+	runner.setFailure("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)},
+		errors.New("exit status 1"))
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing"}
+	_, failure := builder.execute(context.Background(), task, report)
+	if failure == nil {
+		t.Fatal("build failure must be reported")
+	}
+	if failure.Stage != "building" || failure.Code != "build_failed" {
+		t.Fatalf("failure = %+v", failure)
+	}
+	if runner.called("docker", "push", "registry.example.dev/pay/checkout:sha-8f3a2c1d") {
+		t.Fatal("failed build must not push")
+	}
+}
+
+func TestBuildPushFailureDoesNotSucceed(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+	runner.set("git", []string{"--version"}, CommandResult{})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"}, CommandResult{})
+	runner.set("git", []string{"rev-parse", "HEAD"}, CommandResult{Stdout: testCommit})
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{})
+	runner.set("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)}, CommandResult{})
+	runner.setFailure("docker", []string{"push", "registry.example.dev/pay/checkout:sha-8f3a2c1d"},
+		errors.New("unauthorized"))
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing"}
+	_, failure := builder.execute(context.Background(), task, report)
+	if failure == nil || failure.Stage != "pushing" || failure.Code != "push_failed" {
+		t.Fatalf("failure = %+v", failure)
+	}
+}
+
+func TestBuildWithoutDigestFails(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+	runner.set("git", []string{"--version"}, CommandResult{})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"}, CommandResult{})
+	runner.set("git", []string{"rev-parse", "HEAD"}, CommandResult{Stdout: testCommit})
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{})
+	runner.set("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)}, CommandResult{})
+	runner.set("docker", []string{"push", "registry.example.dev/pay/checkout:sha-8f3a2c1d"},
+		CommandResult{Stdout: "pushed"})
+	runner.setFailure("docker", []string{"image", "inspect", "--format", "{{index .RepoDigests 0}}",
+		"registry.example.dev/pay/checkout:sha-8f3a2c1d"}, errors.New("no repo digests"))
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing"}
+	_, failure := builder.execute(context.Background(), task, report)
+	if failure == nil || failure.Code != "digest_unavailable" {
+		t.Fatalf("failure = %+v", failure)
+	}
+}
+
+func TestImageResolveUsesPulledDigest(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := imageTask()
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{})
+	runner.set("docker", []string{"pull", "--platform", "linux/amd64", "registry.example.dev/pay/payment-gw:latest"}, CommandResult{})
+	runner.set("docker", []string{"image", "inspect", "--format", "{{index .RepoDigests 0}}",
+		"registry.example.dev/pay/payment-gw:latest"},
+		CommandResult{Stdout: "registry.example.dev/pay/payment-gw@" + testDigest})
+	runner.set("docker", []string{"image", "inspect", "--format", "{{.Architecture}}|{{.Os}}",
+		"registry.example.dev/pay/payment-gw:latest"}, CommandResult{Stdout: "arm64|linux"})
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing"}
+	outcome, failure := builder.execute(context.Background(), task, report)
+	if failure != nil {
+		t.Fatalf("unexpected failure: %v", failure)
+	}
+	if outcome.ImageDigest != testDigest || outcome.Architecture != "arm64" {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	if outcome.CommitSHA != "" {
+		t.Fatal("image resolve must not report a commit")
+	}
+	if runner.called("git", "--version") {
+		t.Fatal("image resolve must not run git")
+	}
+}
+
+func TestImageResolveRejectsPullFailure(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := imageTask()
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{})
+	runner.setFailure("docker", []string{"pull", "--platform", "linux/amd64", "registry.example.dev/pay/payment-gw:latest"},
+		errors.New("manifest unknown"))
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing"}
+	_, failure := builder.execute(context.Background(), task, report)
+	if failure == nil || failure.Stage != "inspecting" || failure.Code != "image_pull_failed" {
+		t.Fatalf("failure = %+v", failure)
+	}
+}
+
+func TestBuildRejectsEscapingPaths(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	task.Params.Git.ContextDir = "../../.."
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+	runner.set("git", []string{"--version"}, CommandResult{})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"}, CommandResult{})
+	runner.set("git", []string{"rev-parse", "HEAD"}, CommandResult{Stdout: testCommit})
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing"}
+	_, failure := builder.execute(context.Background(), task, report)
+	if failure == nil || failure.Code != "path_invalid" {
+		t.Fatalf("failure = %+v", failure)
+	}
+}
+
+func TestBuildCredentialsAreNotLogged(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	task.GitAuth = &controlplane.AppBuildAuth{Host: "git.example.dev", Username: "oauth2", Password: "s3cret-token"}
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+	runner.set("git", []string{"--version"}, CommandResult{})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"},
+		CommandResult{Stdout: "remote: authenticated with s3cret-token"})
+	runner.set("git", []string{"rev-parse", "HEAD"}, CommandResult{Stdout: testCommit})
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{})
+	runner.set("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)}, CommandResult{})
+	runner.set("docker", []string{"push", "registry.example.dev/pay/checkout:sha-8f3a2c1d"},
+		CommandResult{Stdout: "digest: " + testDigest})
+	runner.set("docker", []string{"image", "inspect", "--format", "{{.Architecture}}|{{.Os}}",
+		"registry.example.dev/pay/checkout:sha-8f3a2c1d"}, CommandResult{Stdout: "amd64|linux"})
+
+	client := &fakeClient{}
+	report := &reporter{client: client, buildID: task.BuildID, stage: "preparing", password: task.GitAuth.Password}
+	if _, failure := builder.execute(context.Background(), task, report); failure != nil {
+		t.Fatalf("unexpected failure: %v", failure)
+	}
+	for _, item := range client.progress {
+		if strings.Contains(item.Message, "s3cret-token") {
+			t.Fatalf("progress leaked the credential: %+v", item)
+		}
+	}
+	// The askpass script only references environment variables and contains no plaintext token.
+	for path := range fs.files {
+		if strings.HasSuffix(path, ".git-askpass.sh") {
+			t.Fatalf("askpass script must be removed after checkout: %s", path)
+		}
+	}
+}
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+

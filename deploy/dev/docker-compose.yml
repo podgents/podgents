@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: podgents-postgres-dev
+    environment:
+      POSTGRES_USER: podgents
+      POSTGRES_PASSWORD: podgents
+      POSTGRES_DB: podgents
+    ports:
+      - "5433:5432"
+    volumes:
+      - podgents-postgres-dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U podgents -d podgents"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    # Production never uses this compose file; it only serves local development and contract tests.
+
+volumes:
+  podgents-postgres-dev:

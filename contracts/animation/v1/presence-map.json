@@ -1,0 +1,149 @@
+{
+  "presence_states": [
+    "idle",
+    "thinking",
+    "working",
+    "done",
+    "silent",
+    "waiting",
+    "error"
+  ],
+  "priority": [
+    "idle",
+    "waiting",
+    "thinking",
+    "working",
+    "silent",
+    "done",
+    "error"
+  ],
+  "round_silence": {
+    "event": "round.silent",
+    "derived_by": "RoundSilence(watermark, processedWatermarks, activeRuns, queuedRuns)",
+    "display_animation": "gent.silent",
+    "independent_of_presence": true,
+    "note": "静默只表示没有新内容在流转，不代表话题完成，也不改变任何 Agent 的在场状态。"
+  },
+  "rules": [
+    {
+      "state": "idle",
+      "label_key": "agent.presence.idle",
+      "icon_key": "eye",
+      "animation_id": "gent.idle",
+      "enter_on": [
+        {
+          "event": "run.cancelled"
+        }
+      ],
+      "exit_on": "该 Agent 出现 queued/running 执行或本轮结果事件",
+      "reduced_motion": "静态表情与文字标签，保留角标图标"
+    },
+    {
+      "state": "waiting",
+      "label_key": "agent.presence.waiting",
+      "icon_key": "clock",
+      "animation_id": "gent.waiting",
+      "enter_on": [
+        {
+          "event": "run.queued"
+        },
+        {
+          "event": "run.leased"
+        },
+        {
+          "event": "run.waiting"
+        }
+      ],
+      "exit_on": "进入 running（收到 run.started）或执行终态",
+      "reduced_motion": "停止摇摆，保留等待角标与原因文案（排队/机器离线/工具未登录）"
+    },
+    {
+      "state": "thinking",
+      "label_key": "agent.presence.thinking",
+      "icon_key": "spark",
+      "animation_id": "gent.thinking",
+      "enter_on": [
+        {
+          "event": "run.started"
+        },
+        {
+          "event": "run.progress",
+          "phase": "thinking"
+        }
+      ],
+      "exit_on": "出现 tool_call/tool_result 阶段、执行终态或本轮结束",
+      "reduced_motion": "停止天线脉冲与眼神漂移，保留思考角标与文字"
+    },
+    {
+      "state": "working",
+      "label_key": "agent.presence.working",
+      "icon_key": "tool",
+      "animation_id": "gent.working",
+      "enter_on": [
+        {
+          "event": "run.progress",
+          "phase": "tool_call"
+        },
+        {
+          "event": "run.progress",
+          "phase": "tool_result"
+        }
+      ],
+      "exit_on": "执行终态（succeeded/failed/unknown）",
+      "reduced_motion": "停止四块石片波动，保留处理角标与工具名"
+    },
+    {
+      "state": "silent",
+      "label_key": "agent.presence.silent",
+      "icon_key": "mute",
+      "animation_id": "gent.silent",
+      "enter_on": [
+        {
+          "event": "run.no_reply"
+        },
+        {
+          "event": "message.processed",
+          "reply": false
+        }
+      ],
+      "exit_on": "该 Agent 在后续轮次产生新执行或新消息",
+      "reduced_motion": "静态表情与\"暂无补充\"文案",
+      "note": "run.no_reply 与 run.succeeded 互斥：判断不发言的尝试只发 run.no_reply。"
+    },
+    {
+      "state": "done",
+      "label_key": "agent.presence.done",
+      "icon_key": "check",
+      "animation_id": "gent.done",
+      "enter_on": [
+        {
+          "event": "run.succeeded",
+          "outcome": "replied"
+        },
+        {
+          "event": "message.processed",
+          "reply": true
+        }
+      ],
+      "exit_on": "该 Agent 在后续轮次产生新执行，或用户切换话题",
+      "reduced_motion": "停止跳跃，保留完成角标与文字",
+      "note": "run.succeeded 只在产出可见回复时发出；无可见回复用 run.no_reply。"
+    },
+    {
+      "state": "error",
+      "label_key": "agent.presence.error",
+      "icon_key": "alert",
+      "animation_id": "gent.error",
+      "enter_on": [
+        {
+          "event": "run.failed"
+        },
+        {
+          "event": "run.result_unknown"
+        }
+      ],
+      "exit_on": "出现新的执行事件（重试或新轮）",
+      "reduced_motion": "停止抖动，保留异常角标与可操作原因"
+    }
+  ]
+}

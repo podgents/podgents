@@ -1,0 +1,245 @@
+{
+  "animations": [
+    {
+      "id": "gent.idle",
+      "purpose": "待命，只有眨眼与悬停时石片微分离",
+      "keyframes": "blink",
+      "duration_ms": 5200,
+      "easing": "ease",
+      "iteration": "infinite",
+      "trigger": "无执行事件",
+      "exit_on": "出现该 Agent 的执行或结果事件",
+      "reduced_motion": "关闭眨眼，保留静态表情与\"待命\"文字"
+    },
+    {
+      "id": "gent.thinking",
+      "purpose": "思考中：天线脉冲 + 眼神漂移",
+      "keyframes": "tip-pulse + look",
+      "duration_ms": 1200,
+      "delays_ms": [
+        0
+      ],
+      "easing": "ease-in-out",
+      "iteration": "infinite",
+      "sequence": "look 3s 与 tip-pulse 1.2s 并行，不串行等待",
+      "trigger": "run.started（尚无可见工具调用）",
+      "enter_on": [
+        "run.started"
+      ],
+      "exit_on": "出现 tool_call/tool_result 或执行终态",
+      "reduced_motion": "关闭脉冲与漂移，保留思考角标 + 文字"
+    },
+    {
+      "id": "gent.working",
+      "purpose": "处理中：四块石片依次波动",
+      "keyframes": "wave0..wave3",
+      "duration_ms": 1100,
+      "delays_ms": [
+        0,
+        140,
+        280,
+        420
+      ],
+      "easing": "ease-in-out",
+      "iteration": "infinite",
+      "trigger": "run.progress phase=tool_call/tool_result",
+      "enter_on": [
+        "run.progress"
+      ],
+      "exit_on": "执行终态",
+      "reduced_motion": "关闭波动，保留处理角标 + 工具名"
+    },
+    {
+      "id": "gent.done",
+      "purpose": "说完了：跳跃 + 回弹",
+      "keyframes": "hop",
+      "duration_ms": 2600,
+      "easing": "var(--spring)",
+      "iteration": "infinite",
+      "sequence": "关键帧 70/78/86/92% 形成单次跳跃节奏，非匀速循环",
+      "trigger": "run.succeeded 且产出了可见回复",
+      "enter_on": [
+        "run.succeeded"
+      ],
+      "exit_on": "该 Agent 后续新执行或切换话题",
+      "reduced_motion": "关闭跳跃，保留完成角标 + 文字"
+    },
+    {
+      "id": "gent.silent",
+      "purpose": "暂无补充：静态表情，不制造动作",
+      "duration_ms": 0,
+      "easing": "ease-in-out",
+      "iteration": "none",
+      "trigger": "run.no_reply（单个 Agent 暂无补充）",
+      "enter_on": [
+        "run.no_reply"
+      ],
+      "exit_on": "后续轮次产生新执行或新消息",
+      "reduced_motion": "本来就是静态，保留\"暂无补充\"文字",
+      "also_used_by": [
+        "round_silence"
+      ]
+    },
+    {
+      "id": "gent.waiting",
+      "purpose": "等待中：轻微摇摆",
+      "keyframes": "sway",
+      "duration_ms": 3400,
+      "easing": "ease-in-out",
+      "iteration": "infinite",
+      "trigger": "run.queued / run.waiting / run.leased",
+      "enter_on": [
+        "run.queued",
+        "run.waiting",
+        "run.leased"
+      ],
+      "exit_on": "进入 running 或执行终态",
+      "reduced_motion": "关闭摇摆，保留等待角标 + 原因文案（排队/离线/未登录）"
+    },
+    {
+      "id": "gent.error",
+      "purpose": "异常：抖动 + 汗滴；一块石片错位",
+      "keyframes": "shake + sweat",
+      "duration_ms": 2800,
+      "easing": "ease-in-out",
+      "iteration": "infinite",
+      "trigger": "run.failed / run.result_unknown",
+      "enter_on": [
+        "run.failed",
+        "run.result_unknown"
+      ],
+      "exit_on": "出现重试或新轮执行事件",
+      "reduced_motion": "关闭抖动与汗滴，保留异常角标 + 可操作原因"
+    },
+    {
+      "id": "loader.assemble",
+      "purpose": "拼合加载：四片依次归位，中央表情与天线最后亮起",
+      "keyframes": "asm0..asm3 + face-pop + ant-pop",
+      "duration_ms": 2200,
+      "delays_ms": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "easing": "var(--ease)",
+      "iteration": "infinite",
+      "sequence": "石片按关键帧 0/6/12/18% 依次入场，表情在 34%→46% 弹出，天线在 40%→50% 出现；全部在 78%→100% 退出，形成完整循环",
+      "trigger": "等待真实结果的加载占位（提交、构建、发布阶段、接入等待）",
+      "exit_on": "真实结果事件到达即移除；不得设为固定最小时长",
+      "reduced_motion": "改为静态石片 + 行内文字进度，不循环"
+    },
+    {
+      "id": "spinner.mosaic",
+      "purpose": "行内拼片转圈（按钮/行内加载）",
+      "keyframes": "ms",
+      "duration_ms": 1000,
+      "delays_ms": [
+        0,
+        250,
+        500,
+        750
+      ],
+      "easing": "ease-in-out",
+      "iteration": "infinite",
+      "trigger": "行内请求进行中",
+      "exit_on": "请求完成或失败",
+      "reduced_motion": "改为静态三点 + 文字"
+    },
+    {
+      "id": "message.append",
+      "purpose": "消息追加：上浮淡入，逐条 50ms 交错",
+      "keyframes": "rise",
+      "duration_ms": 300,
+      "delays_ms": [
+        0,
+        50,
+        100,
+        150,
+        200,
+        250
+      ],
+      "easing": "var(--ease)",
+      "iteration": "once",
+      "trigger": "message.created 事件落地，或重连补历史后新增",
+      "enter_on": [
+        "message.created"
+      ],
+      "exit_on": "动画结束即静止；重渲染和重连不得重播",
+      "reduced_motion": "仅淡入或直接显示"
+    },
+    {
+      "id": "overlay.modal",
+      "purpose": "弹窗：遮罩淡入 + 面板回弹",
+      "keyframes": "fade + pop",
+      "duration_ms": 300,
+      "easing": "var(--spring)",
+      "iteration": "once",
+      "trigger": "用户打开弹窗",
+      "exit_on": "关闭即移除，不做退出动画阻塞操作",
+      "reduced_motion": "直接显示/隐藏"
+    },
+    {
+      "id": "drawer.sheet",
+      "purpose": "窄屏详情抽屉：遮罩淡入 + 底部上浮",
+      "keyframes": "fade + rise",
+      "duration_ms": 350,
+      "delays_ms": [
+        0,
+        0
+      ],
+      "easing": "var(--ease)",
+      "iteration": "once",
+      "trigger": "窄屏打开会话详情",
+      "exit_on": "关闭即移除",
+      "reduced_motion": "直接显示/隐藏"
+    },
+    {
+      "id": "toast.enter",
+      "purpose": "操作反馈提示条",
+      "keyframes": "pop",
+      "duration_ms": 350,
+      "easing": "var(--spring)",
+      "iteration": "once",
+      "trigger": "真实操作结果（成功/失败/入队）",
+      "exit_on": "自动消失或用户关闭；失败提示保留输入",
+      "reduced_motion": "直接显示"
+    },
+    {
+      "id": "progress.grow",
+      "purpose": "进度条按真实阶段生长",
+      "keyframes": "grow-w",
+      "duration_ms": 900,
+      "easing": "var(--ease)",
+      "iteration": "once",
+      "trigger": "release.stage_changed / release.target_changed 等真实进度事件",
+      "enter_on": [
+        "release.stage_changed",
+        "release.target_changed"
+      ],
+      "exit_on": "到达真实阶段值即停止；进度值不得由计时器推进",
+      "reduced_motion": "直接跳到当前真实进度"
+    }
+  ],
+  "easing_tokens": {
+    "ease": "var(--ease)",
+    "spring": "var(--spring)"
+  },
+  "reduced_motion": {
+    "sources": [
+      "系统 prefers-reduced-motion: reduce",
+      "产品设置\"减少动态效果\"（对应原型 .reduce-motion）"
+    ],
+    "stops": [
+      "所有循环动效（思考脉冲、处理波动、跳跃、摇摆、抖动、拼合加载、行内转圈）",
+      "过渡动画（transition）"
+    ],
+    "keeps": [
+      "Agent 状态文字标签（思考中/处理中/说完了/暂无补充/等待中/异常/待命）",
+      "状态角标图标与语义色",
+      "真实进度数值、阶段名称与失败原因",
+      "静态表情，不允许用动态表示\"正在思考\"而不给文字"
+    ],
+    "note": "减少动态效果只改变呈现方式，不改变状态机、事件顺序或真实进度；重连与快速连续事件下不得闪回旧状态。"
+  }
+}

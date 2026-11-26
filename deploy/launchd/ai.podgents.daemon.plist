@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  参考样例：`podgents daemon service install` 会写入当前用户真实路径并加载。
+  这里使用 /Users/USERNAME 占位，不要在仓库里写死个人路径。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.podgents.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/podgents</string>
+    <string>daemon</string>
+    <string>run</string>
+    <string>--data-dir</string>
+    <string>/Users/USERNAME/.local/share/podgents</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>/Users/USERNAME/.local/share/podgents/daemon.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/USERNAME/.local/share/podgents/daemon.err.log</string>
+</dict>
+</plist>

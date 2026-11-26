@@ -1,0 +1,335 @@
+package httpapi
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/auth"
+	"github.com/podgents/podgents/server/internal/config"
+)
+
+// This file verifies agent credentials use declared route rules, not command-specific endpoint lists.
+
+// publicRoutes lists endpoints that bypass requireAuth (login, install bootstrap, daemon protocol, probes).
+var publicRoutes = []string{
+	"/healthz",
+	"/readyz",
+	"/install.sh",
+	"/api/v1/meta",
+	"/api/v1/shell/gateway",
+	"/api/v1/shell/ssh",
+	"/api/v1/shell/web",
+	"/api/v1/auth/login",
+	"/api/v1/auth/login/providers",
+	"/api/v1/auth/register",
+	"/api/v1/auth/email",
+	"/api/v1/auth/password",
+	"/api/v1/auth/invitations/preview",
+	"/api/v1/auth/cli/sessions/exchange",
+	"/api/v1/install/manifest",
+	"/api/v1/install/artifacts",
+	"/api/v1/install/progress",
+	"/api/v1/machines",
+}
+
+func isPublicRoute(route string) bool {
+	for _, prefix := range publicRoutes {
+		if route == prefix || strings.HasPrefix(route, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAgentRulesCoverEveryProtectedRoute verifies every protected route declares a rule; bypassing s.route fails here and fails closed at runtime.
+func TestAgentRulesCoverEveryProtectedRoute(t *testing.T) {
+	server := New(config.Config{}, nil, nil, nil, nil)
+	mux, ok := server.Routes().(*chi.Mux)
+	if !ok {
+		t.Fatalf("Routes() must return *chi.Mux, got %T", server.Routes())
+	}
+	protected, declared := 0, 0
+	if err := chi.Walk(mux, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if isPublicRoute(route) {
+			return nil
+		}
+		protected++
+		if _, ok := server.agentRuleFor(method, route); ok {
+			declared++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk routes: %v", err)
+	}
+	if protected < 150 {
+		t.Fatalf("protected routes = %d, want >= 150 (路由枚举失效会漏检)", protected)
+	}
+	if declared != protected {
+		t.Fatalf("declared = %d, protected = %d：有受保护路由没在登记处声明（Agent 会拿到 agent_route_undeclared）", declared, protected)
+	}
+}
+
+// TestAgentRulesUseKnownPermissionPoints verifies declared points exist; otherwise matching commands can never pass.
+func TestAgentRulesUseKnownPermissionPoints(t *testing.T) {
+	known := map[v1.PermissionPoint]bool{}
+	for _, p := range v1.PermissionPoints() {
+		known[p] = true
+	}
+	server := New(config.Config{}, nil, nil, nil, nil)
+	server.Routes()
+	if len(server.agentRules) == 0 {
+		t.Fatal("路由装配后必须留下声明")
+	}
+	for key, rule := range server.agentRules {
+		if rule.human {
+			continue
+		}
+		if rule.point == "" {
+			t.Fatalf("%s 既不是人类专属也没有权限点", key)
+		}
+		if !known[rule.point] {
+			t.Fatalf("%s 声明了不存在的权限点 %q", key, rule.point)
+		}
+	}
+}
+
+// TestAgentRulesKeepSelfEscalationHumanOnly verifies permission changes, self-escalation, credentials, and account lifecycle are human-only.
+func TestAgentRulesKeepSelfEscalationHumanOnly(t *testing.T) {
+	server := New(config.Config{}, nil, nil, nil, nil)
+	server.Routes()
+	cases := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/workspaces/ws-1/agents/agent-1/permissions"},
+		{http.MethodPut, "/api/v1/workspaces/ws-1/agents/agent-1/permissions"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/versions/3/restore"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/transfer-superadmin"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/operations/op-1/decision"},
+		{http.MethodPost, "/api/v1/automation-tokens"},
+		{http.MethodGet, "/api/v1/auth/session"},
+		{http.MethodPatch, "/api/v1/me"},
+	}
+	for _, tc := range cases {
+		rule, ok := server.agentRuleFor(tc.method, tc.path)
+		if !ok {
+			t.Fatalf("%s %s 未声明", tc.method, tc.path)
+		}
+		if !rule.human {
+			t.Fatalf("%s %s 必须只接受交互式会话，实际点位 %s", tc.method, tc.path, rule.point)
+		}
+	}
+}
+
+// TestAgentRulesOpenEverydayCommands verifies one credential works across operations, self-edits, and collaboration; the permission point decides access.
+func TestAgentRulesOpenEverydayCommands(t *testing.T) {
+	server := New(config.Config{}, nil, nil, nil, nil)
+	server.Routes()
+	cases := []struct {
+		method, path string
+		want         v1.PermissionPoint
+	}{
+		{http.MethodGet, "/api/v1/workspaces/ws-1", v1.PermWorkspaceSettings},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/topics", v1.PermTopicMessage},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/topics", v1.PermTopicCreate},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/agents", v1.PermAgentManageAny},
+		{http.MethodPut, "/api/v1/workspaces/ws-1/agents/agent-1", v1.PermAgentManageAny},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/apps/app-1/environments/env-1/restart", v1.PermAppRestart},
+		{http.MethodPut, "/api/v1/workspaces/ws-1/apps/app-1/environments/env-1/replicas", v1.PermAppScale},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/apps/app-1/releases", v1.PermAppRelease},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/machines/connect-tokens", v1.PermMachineConnect},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/runs/run-1/logs", v1.PermTopicMessage},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/runs/run-1/cancel", v1.PermTopicMessage},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/topics/topic-1/attachments", v1.PermTopicMessage},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/topics/topic-1/resources", v1.PermTopicMessage},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/repos", v1.PermRepoRead},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/stats/overview", v1.PermStatsRead},
+	}
+	for _, tc := range cases {
+		rule, ok := server.agentRuleFor(tc.method, tc.path)
+		if !ok {
+			t.Errorf("%s %s 未声明", tc.method, tc.path)
+			continue
+		}
+		if rule.human {
+			t.Errorf("%s %s 是对 Agent 关闭的，与\"同一凭据不区分命令\"不符", tc.method, tc.path)
+			continue
+		}
+		if rule.point != tc.want {
+			t.Errorf("%s %s point = %s, want %s", tc.method, tc.path, rule.point, tc.want)
+		}
+	}
+}
+
+// TestAgentRuleForMatchesTemplates verifies template matching, including the /api/v1 prefix.
+func TestAgentRuleForMatchesTemplates(t *testing.T) {
+	server := New(config.Config{}, nil, nil, nil, nil)
+	server.Routes()
+	rule, ok := server.agentRuleFor(http.MethodPost,
+		"/api/v1/workspaces/ws-1/apps/app-1/environments/env-1/restart")
+	if !ok || rule.point != v1.PermAppRestart {
+		t.Fatalf("rule = %+v, ok = %v", rule, ok)
+	}
+	if _, ok := server.agentRuleFor(http.MethodPost, "/api/v1/workspaces/ws-1/nope"); ok {
+		t.Fatal("不存在的路径不应命中声明")
+	}
+}
+
+// TestAgentRouteGuardRejectsHumanOnlyActions verifies run credentials get 403 for human-only actions before handlers run; no escalation request is created.
+func TestAgentRouteGuardRejectsHumanOnlyActions(t *testing.T) {
+	server := New(config.Config{}, nil, nil, nil, nil)
+	server.Routes()
+	handler := server.authorizeAgentRoutesForTest(t, http.MethodPost,
+		"/api/v1/workspaces/ws-1/operations/op-1/decision")
+	request := httptest.NewRequest(http.MethodPost,
+		"/api/v1/workspaces/ws-1/operations/op-1/decision", nil)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 (body %s)", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "agent_human_only") {
+		t.Fatalf("body = %s, want agent_human_only", recorder.Body.String())
+	}
+}
+
+// TestAgentRouteGuardRejectsUndeclaredRoutes verifies routes bypassing s.route fail closed for run credentials.
+func TestAgentRouteGuardRejectsUndeclaredRoutes(t *testing.T) {
+	server := New(config.Config{}, nil, nil, nil, nil)
+	server.Routes()
+	router := chi.NewRouter()
+	router.Use(withRunPrincipal(auth.RunActor{
+		RunID: "run-1", AttemptID: "att-1", AgentID: "agent-1", WorkspaceID: "ws-1", OriginUserID: "u-1",
+	}))
+	router.Use(server.agentRouteGuard)
+	router.Post("/api/v1/workspaces/{workspace_id}/undeclared", func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("undeclared route must not reach the handler")
+	})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-1/undeclared", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), "agent_route_undeclared") {
+		t.Fatalf("body = %s, want agent_route_undeclared", recorder.Body.String())
+	}
+}
+
+// TestAgentRouteGuardSkipsUserSessions verifies interactive sessions are unaffected by run-credential rules.
+func TestAgentRouteGuardSkipsUserSessions(t *testing.T) {
+	server := &Server{}
+	router := chi.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := contextWithPrincipal(r, auth.Principal{UserID: "u-1"})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	})
+	router.Use(server.agentRouteGuard)
+	router.Get("/api/v1/workspaces/{workspace_id}/members", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-1/members", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+}
+
+// TestAgentRouteGuardResolvesDeclaredRoute verifies declared routes are not rejected as undeclared; missing services return 503, not 403.
+func TestAgentRouteGuardResolvesDeclaredRoute(t *testing.T) {
+	server := New(config.Config{}, nil, nil, nil, nil)
+	server.Routes()
+	handler := server.authorizeAgentRoutesForTest(t, http.MethodPost,
+		"/api/v1/workspaces/ws-1/apps/app-1/environments/env-1/restart")
+	request := httptest.NewRequest(http.MethodPost,
+		"/api/v1/workspaces/ws-1/apps/app-1/environments/env-1/restart", nil)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code == http.StatusForbidden {
+		t.Fatalf("declared route must not be rejected as forbidden: %s", recorder.Body.String())
+	}
+}
+
+// TestAgentReleaseIntentPoint verifies the create-release route swaps to the rollback point by intent; both directions stay restricted and the body remains readable for digesting and handlers.
+func TestAgentReleaseIntentPoint(t *testing.T) {
+	request := func(body string) *http.Request {
+		return httptest.NewRequest(http.MethodPost,
+			"/api/v1/workspaces/ws-1/apps/app-1/releases", strings.NewReader(body))
+	}
+	rollback := request(`{"intent":"rollback","release_id":"release-1"}`)
+	if point, ok := agentReleaseIntentPoint(rollback, v1.PermAppRelease); !ok || point != v1.PermAppRollback {
+		t.Fatalf("rollback point = %v, ok = %v", point, ok)
+	}
+	replayed, err := io.ReadAll(rollback.Body)
+	if err != nil || !strings.Contains(string(replayed), "release-1") {
+		t.Fatalf("body must stay readable: %q, %v", replayed, err)
+	}
+	release := request(`{"intent":"release"}`)
+	if _, ok := agentReleaseIntentPoint(release, v1.PermAppRelease); ok {
+		t.Fatal("release intent must keep the release point")
+	}
+	if _, ok := agentReleaseIntentPoint(request(`{"intent":"rollback"}`), v1.PermAppRestart); ok {
+		t.Fatal("only the release route swaps point")
+	}
+}
+
+// TestAgentRequestParamsBindCall verifies escalation digests bind to the specific request.
+func TestAgentRequestParamsBindCall(t *testing.T) {
+	first := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-1/apps/app-1/releases?x=1",
+		strings.NewReader(`{"intent":"release"}`))
+	params, err := agentRequestParams(first)
+	if err != nil {
+		t.Fatalf("params: %v", err)
+	}
+	if params["query"] != "x=1" || params["body_sha256"] == nil {
+		t.Fatalf("params = %+v", params)
+	}
+	replayed, err := io.ReadAll(first.Body)
+	if err != nil || string(replayed) != `{"intent":"release"}` {
+		t.Fatalf("body must be restored: %q, %v", replayed, err)
+	}
+	second, err := agentRequestParams(httptest.NewRequest(http.MethodPost,
+		"/api/v1/workspaces/ws-1/apps/app-1/releases?x=1", strings.NewReader(`{"intent":"rollback"}`)))
+	if err != nil {
+		t.Fatalf("params: %v", err)
+	}
+	if second["body_sha256"] == params["body_sha256"] {
+		t.Fatal("different bodies must not share a digest")
+	}
+}
+
+// withRunPrincipal simulates the post-requireAuth context where the request uses run credentials.
+func withRunPrincipal(run auth.RunActor) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := contextWithPrincipal(r, auth.Principal{UserID: run.OriginUserID, Run: &run})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// authorizeAgentRoutesForTest builds a guard-only router with real route declarations and run-credential context.
+func (s *Server) authorizeAgentRoutesForTest(t *testing.T, method, pattern string) http.Handler {
+	t.Helper()
+	router := chi.NewRouter()
+	router.Use(withRunPrincipal(auth.RunActor{
+		RunID: "run-1", AttemptID: "att-1", AgentID: "agent-1", WorkspaceID: "ws-1", OriginUserID: "u-1",
+	}))
+	router.Use(s.agentRouteGuard)
+	router.Method(method, pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	return router
+}
+
+// contextWithPrincipal stores the principal in the request context to simulate post-requireAuth state.
+func contextWithPrincipal(r *http.Request, principal auth.Principal) context.Context {
+	return context.WithValue(r.Context(), contextKeyPrincipal, principal)
+}

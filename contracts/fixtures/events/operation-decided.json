@@ -1,0 +1,30 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000020",
+  "type": "operation.decided",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 20,
+  "occurred_at": "2026-11-03T05:30:20Z",
+  "source": {
+    "kind": "agent",
+    "id": "agent-forge"
+  },
+  "subject": {
+    "operation_id": "11a2b3c4-0000-4000-8000-000000000007"
+  },
+  "causality": {
+    "trace_id": "trace-0001",
+    "correlation_id": "corr-1",
+    "input_watermark": 42
+  },
+  "versions": {
+    "agent_config_version": 3,
+    "tool": "claude-code",
+    "tool_version": "1.9.0"
+  },
+  "payload": {
+    "decision": "approved",
+    "decided_by": "user-ning",
+    "approver_role": "admin"
+  }
+}

@@ -1,0 +1,354 @@
+package httpapi
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/podgents/podgents/server/internal/topic"
+)
+
+func queryLimit(value string) int {
+	if value == "" {
+		return 0
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0
+	}
+	return parsed
+}
+
+// handleListTopics returns topics visible to the caller; lists root topics by default, use parent_topic_id to list subtopics.
+func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	query := r.URL.Query()
+	result, err := s.Topics.List(r.Context(), pathParam(r, "workspace_id"), principal.UserID, topic.ListOptions{
+		Query:         strings.TrimSpace(query.Get("q")),
+		Status:        strings.TrimSpace(query.Get("status")),
+		ProjectID:     strings.TrimSpace(query.Get("project_id")),
+		ParticipantID: strings.TrimSpace(query.Get("participant_id")),
+		Running:       query.Get("running") == "true" || query.Get("running") == "1",
+		ParentTopicID: strings.TrimSpace(query.Get("parent_topic_id")),
+		Limit:         queryLimit(query.Get("limit")),
+		Cursor:        strings.TrimSpace(query.Get("cursor")),
+	})
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	// Which agents are executing is per-row state for the rail; a failed lookup drops the
+	// indicator rather than hiding the list.
+	if s.Runs != nil && len(result.Items) > 0 {
+		ids := make([]string, 0, len(result.Items))
+		for _, item := range result.Items {
+			ids = append(ids, item.ID)
+		}
+		if running, runErr := s.Runs.RunningAgentsByTopic(r.Context(), pathParam(r, "workspace_id"), ids); runErr == nil {
+			for index := range result.Items {
+				result.Items[index].RunningAgents = running[result.Items[index].ID]
+			}
+		}
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, result)
+}
+
+// handleCreateTopic creates a topic; the first message is persisted in the same transaction and trigger evaluation runs.
+func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body topic.CreateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.CreateWithActor(r.Context(), pathParam(r, "workspace_id"),
+		topic.UserActor(principal.UserID), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+// handleGetTopic returns topic details; private topics are treated as missing for non-participants.
+func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.Get(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "topic_id"), principal.UserID)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+// handleStartTopic activates a dormant subtopic and enqueues its first agent work.
+func (s *Server) handleStartTopic(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.Start(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "topic_id"),
+		topic.UserActor(principal.UserID), requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+// handleUpdateTopic updates status, people, mode, visibility and extension fields.
+func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	ifMatch, err := ifMatchVersion(r)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body topic.UpdateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	body.IfMatch = ifMatch
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.Update(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "topic_id"),
+		topic.UserActor(principal.UserID), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+// handleListMessages reads messages by sequence within a topic.
+func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	query := r.URL.Query()
+	after, _ := strconv.ParseInt(strings.TrimSpace(query.Get("after_sequence")), 10, 64)
+	principal, _ := principalFrom(r.Context())
+	result, err := s.Topics.ListMessages(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), principal.UserID, after, queryLimit(query.Get("limit")))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, result)
+}
+
+// handlePostMessage posts a message and runs trigger evaluation; 200 means persisted.
+func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body topic.MessageInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	actor := topic.UserActor(principal.UserID)
+	if principal.Run != nil {
+		// Run credentials speak for an agent: author is the agent, originator remains the run initiator.
+		// The message is stamped with the run so the run's result can refer to it.
+		actor = topic.AgentRunActor(principal.Run.AgentID, principal.UserID, principal.Run.RunID)
+	}
+	item, err := s.Topics.PostMessage(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), actor, body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+// handleListTopicAttachments returns all message attachments in the topic for the detail pane.
+func (s *Server) handleListTopicAttachments(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	items, err := s.Topics.ListAttachments(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), principal.UserID)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+// handleListTopicResources returns the files and links of the topic for the detail pane.
+func (s *Server) handleListTopicResources(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	items, err := s.Topics.ListResources(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), principal.UserID)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+// handleEndRound ends the current auto-reply round; topic state and in-flight runs are unchanged.
+func (s *Server) handleEndRound(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.EndRound(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), pathParam(r, "round_id"),
+		topic.UserActor(principal.UserID), requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusAccepted, item)
+}
+
+// handleCreateSubtopic creates a subtopic: visibility follows the parent; assignee and participants must be explicit.
+func (s *Server) handleCreateSubtopic(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body topic.SubtopicInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.CreateSubtopic(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), topic.UserActor(principal.UserID), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+type conclusionBody struct {
+	Body string `json:"body"`
+}
+
+// handlePostConclusion posts a subtopic's conclusion and current state to its parent topic.
+func (s *Server) handlePostConclusion(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body conclusionBody
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.PostConclusion(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), topic.UserActor(principal.UserID),
+		topic.ConclusionInput{TopicID: pathParam(r, "topic_id"), Body: body.Body}, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+// handleListWorkItems returns the topic's trigger work items for pending/delivered display and reconciliation.
+func (s *Server) handleListWorkItems(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	items, err := s.Topics.ListWork(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), principal.UserID)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	start, end, ok := s.pageSlice(w, r, len(items))
+	if !ok {
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items[start:end])
+}
+
+// handleHandoff evaluates the topic's group routing rules and creates the next work item.
+// A run credential may omit from_agent_id and source_run_id; both come from the lease.
+func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body struct {
+		FromAgentID string `json:"from_agent_id"`
+		ToAgentID   string `json:"to_agent_id"`
+		Outcome     string `json:"outcome"`
+		Note        string `json:"note"`
+		SourceRunID string `json:"source_run_id"`
+		DedupeKey   string `json:"dedupe_key"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	actor := topic.UserActor(principal.UserID)
+	if principal.Run != nil {
+		actor = topic.AgentRunActor(principal.Run.AgentID, principal.UserID, principal.Run.RunID)
+		if body.FromAgentID == "" {
+			body.FromAgentID = principal.Run.AgentID
+		}
+		if body.SourceRunID == "" {
+			body.SourceRunID = principal.Run.RunID
+		}
+	}
+	result, err := s.Topics.Handoff(r.Context(), pathParam(r, "workspace_id"), actor, topic.HandoffInput{
+		TopicID: pathParam(r, "topic_id"), FromAgentID: body.FromAgentID, ToAgentID: body.ToAgentID,
+		Outcome: body.Outcome, SourceRunID: body.SourceRunID, Note: body.Note,
+		DedupeKey: body.DedupeKey, RequestedBy: principal.UserID,
+	}, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, result)
+}

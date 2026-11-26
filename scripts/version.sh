@@ -1,0 +1,375 @@
+#!/usr/bin/env bash
+# Reads, validates, and bumps the per-artifact release versions.
+#
+# versions.env holds the shared product version, one revision per artifact, and the pinned
+# versions of the runtimes shipped with the artifacts, so an artifact that did not change keeps
+# its version instead of being rebuilt and republished. Package manifests mirror the component
+# versions because npm and electron-builder read them directly.
+#
+# Component versions are <PRODUCT_VERSION>.<REV> for the control plane, web and daemon, and
+# <PRODUCT_VERSION>-<REV> for the desktop app, which must stay valid semver.
+#
+# Usage:
+#   scripts/version.sh                       print every version
+#   scripts/version.sh get [component]       print the product or component version
+#   scripts/version.sh pi                    print the bundled Pi version
+#   scripts/version.sh agent-browser         print the bundled agent-browser version
+#   scripts/version.sh agent-desktop         print the bundled agent-desktop version
+#   scripts/version.sh check                 fail when versions.env or a mirrored manifest is out of sync
+#   scripts/version.sh sync                  rewrite mirrored manifests from versions.env
+#   scripts/version.sh bump <component>      increase one artifact revision
+#   scripts/version.sh bump product <part>   raise the product line (patch|minor|major) and reset revisions
+#   scripts/version.sh set product <x.y.z>   pin the product line and reset revisions
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+VERSIONS_FILE="$ROOT/versions.env"
+COMPONENTS=(controlplane web daemon desktop)
+PACKAGE_FILES=("$ROOT/web/package.json" "$ROOT/desktop/package.json")
+LOCK_FILES=("$ROOT/web/package-lock.json" "$ROOT/desktop/package-lock.json")
+DEPLOY_FILES=("$ROOT/deploy/self-hosted/docker-compose.yml" "$ROOT/deploy/self-hosted/env.example")
+DEPLOY_CONFIG="$ROOT/deploy/self-hosted/controlplane.yaml"
+ARTIFACT_KEYS=(version controlplane_version web_version desktop_version)
+
+usage() {
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+
+fail() {
+  printf 'version: %s\n' "$*" >&2
+  exit 1
+}
+
+read_key() {
+  local key=$1 value
+  value=$(awk -F= -v key="$key" '$1 == key { print $2; exit }' "$VERSIONS_FILE")
+  [ -n "$value" ] || fail "versions.env is missing $key"
+  printf '%s' "$value"
+}
+
+product_version() { read_key PRODUCT_VERSION; }
+
+component_rev() {
+  case "$1" in
+    controlplane) read_key CONTROLPLANE_REV ;;
+    web) read_key WEB_REV ;;
+    daemon) read_key DAEMON_REV ;;
+    desktop) read_key DESKTOP_REV ;;
+    *) fail "unknown component '$1' (expected one of: ${COMPONENTS[*]})" ;;
+  esac
+}
+
+component_version() {
+  local product rev
+  product=$(product_version)
+  rev=$(component_rev "$1")
+  if [ "$1" = "desktop" ]; then
+    printf '%s-%s' "$product" "$rev"
+  else
+    printf '%s.%s' "$product" "$rev"
+  fi
+}
+
+valid_product() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+
+valid_rev() { [[ "$1" =~ ^[0-9]+$ ]]; }
+
+# Server-side artifacts gain a fourth numeric segment; the desktop app keeps a semver
+# prerelease segment because electron-builder and npm reject four-part versions.
+valid_component_version() {
+  case "$1" in
+    desktop) [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] ;;
+    *) [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
+  esac
+}
+
+package_version() {
+  awk -F'"' '/"version"[[:space:]]*:/ { print $4; exit }' "$1"
+}
+
+replace_package_version() {
+  local file=$1 version=$2 current tmp
+  current=$(package_version "$file")
+  [ "$current" = "$version" ] && return 0
+  tmp=$(mktemp "${TMPDIR:-/tmp}/podgents-version.XXXXXX")
+  awk -v v="$version" 'BEGIN { done = 0 }
+    !done && /"version"[[:space:]]*:/ {
+      sub(/"version"[[:space:]]*:[[:space:]]*"[^"]*"/, "\"version\": \"" v "\"")
+      done = 1
+    }
+    { print }' "$file" >"$tmp"
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
+}
+
+replace_lock_versions() {
+  local file=$1 version=$2 current tmp
+  current=$(awk -F'"' '/"version"[[:space:]]*:/ { print $4; count++; if (count == 2) exit }' "$file")
+  [ "$current" = "$version" ] && return 0
+  tmp=$(mktemp "${TMPDIR:-/tmp}/podgents-version.XXXXXX")
+  awk -v v="$version" 'BEGIN { seen = 0 }
+    /"version"[[:space:]]*:/ && seen < 2 {
+      sub(/"version"[[:space:]]*:[[:space:]]*"[^"]*"/, "\"version\": \"" v "\"")
+      seen++
+    }
+    { print }' "$file" >"$tmp"
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
+}
+
+check_lock_versions() {
+  local file=$1 version=$2 current
+  current=$(awk -F'"' '/"version"[[:space:]]*:/ { print $4; count++; if (count == 2) exit }' "$file")
+  for value in $current; do
+    [ "$value" = "$version" ] && continue
+    fail "${file#"$ROOT"/} has lock version '$value', expected '$version' (run scripts/version.sh sync)"
+  done
+}
+
+# add_missing_artifact_keys appends artifact keys the file does not carry yet.
+#
+# Rewriting an existing line cannot introduce a key that a later release added, so a config
+# that predates the key would stay without it forever and nothing would point that out: a
+# missing artifact version is legal (the artifact is simply not advertised), which means the
+# sample config silently drifts away from the versions this release publishes.
+add_missing_artifact_keys() {
+  local file=$1 version=$2 cp=$3 web=$4 desktop=$5 tmp
+  tmp=$(mktemp "${TMPDIR:-/tmp}/podgents-version.XXXXXX")
+  awk -v keys="version controlplane_version web_version desktop_version" \
+    -v values="${version} ${cp} ${web} ${desktop}" '
+    BEGIN { count = split(keys, KEY, " "); split(values, VALUE, " "); blanks = 0 }
+    function emit_missing(   i) {
+      for (i = 1; i <= count; i++)
+        if (!(KEY[i] in seen)) printf "  %s: \"%s\"\n", KEY[i], VALUE[i]
+    }
+    # Blank lines inside the block are held back so new keys land right under the ones above.
+    function flush_blanks() {
+      while (blanks > 0) { printf "\n"; blanks-- }
+    }
+    # Only a bare "artifacts:" opens the block; an inline mapping is left untouched.
+    /^artifacts:[[:space:]]*$/ { in_block = 1; print; next }
+    !in_block { print; next }
+    {
+      if ($0 ~ /^[[:space:]]*$/) { blanks++; next }
+      if ($0 ~ /^[[:space:]]*#/) { flush_blanks(); print; next }
+      # Keys of this block are indented; the first unindented line ends it.
+      if ($0 ~ /^[[:space:]]+[A-Za-z_][A-Za-z0-9_]*:/) {
+        flush_blanks()
+        name = $1
+        sub(/:$/, "", name)
+        seen[name] = 1
+        print
+        next
+      }
+      emit_missing()
+      flush_blanks()
+      print
+      in_block = 0
+    }
+    END { if (in_block) { emit_missing(); flush_blanks() } }
+  ' "$file" >"$tmp"
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
+}
+
+sync_deploy_versions() {
+  local image=$1 daemon=$2 cp=$3 web=$4 desktop=$5 file tmp
+  for file in "${DEPLOY_FILES[@]}"; do
+    [ -f "$file" ] || fail "missing $file"
+    tmp=$(mktemp "${TMPDIR:-/tmp}/podgents-version.XXXXXX")
+    sed -E "s#podgents/podgents:[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?#podgents/podgents:${image}#g" "$file" >"$tmp"
+    cat "$tmp" >"$file"
+    rm -f "$tmp"
+  done
+  tmp=$(mktemp "${TMPDIR:-/tmp}/podgents-version.XXXXXX")
+  sed -E \
+    -e "s#^([[:space:]]*)version: \".*\"#\1version: \"${daemon}\"#" \
+    -e "s#^([[:space:]]*)controlplane_version: \".*\"#\1controlplane_version: \"${cp}\"#" \
+    -e "s#^([[:space:]]*)web_version: \".*\"#\1web_version: \"${web}\"#" \
+    -e "s#^([[:space:]]*)desktop_version: \".*\"#\1desktop_version: \"${desktop}\"#" \
+    "$DEPLOY_CONFIG" >"$tmp"
+  cat "$tmp" >"$DEPLOY_CONFIG"
+  rm -f "$tmp"
+  add_missing_artifact_keys "$DEPLOY_CONFIG" "$daemon" "$cp" "$web" "$desktop"
+}
+
+sync_manifests() {
+  local daemon cp web desktop
+  daemon=$(component_version daemon)
+  cp=$(component_version controlplane)
+  web=$(component_version web)
+  desktop=$(component_version desktop)
+  replace_package_version "$ROOT/web/package.json" "$web"
+  replace_lock_versions "$ROOT/web/package-lock.json" "$web"
+  replace_package_version "$ROOT/desktop/package.json" "$desktop"
+  replace_lock_versions "$ROOT/desktop/package-lock.json" "$desktop"
+  sync_deploy_versions "$cp" "$daemon" "$cp" "$web" "$desktop"
+}
+
+write_versions() {
+  local product=$1 still=$2 pi browser agent
+  pi=$(read_key PI_VERSION)
+  browser=$(read_key AGENT_BROWSER_VERSION)
+  agent=$(read_key AGENT_DESKTOP_VERSION)
+  cat >"$VERSIONS_FILE" <<EOF
+# Release versions. PRODUCT_VERSION is the shared line every artifact starts with; each artifact
+# carries its own revision that only increases when that artifact changed.
+#
+# Component version shapes:
+#   controlplane / web / daemon: <PRODUCT_VERSION>.<REV>   e.g. 0.1.2.3
+#   desktop:                     <PRODUCT_VERSION>-<REV>   e.g. 0.1.2-3 (must stay semver)
+PRODUCT_VERSION=${product}
+CONTROLPLANE_REV=${still}
+WEB_REV=${still}
+DAEMON_REV=${still}
+DESKTOP_REV=${still}
+
+# Bundled runtime versions. Pi ships in both the server image and the desktop app; the desktop
+# app also ships agent-browser and agent-desktop together with their skills.
+
+# Upstream npm packages; keep the exact versions.
+PI_VERSION=${pi}
+AGENT_BROWSER_VERSION=${browser}
+AGENT_DESKTOP_VERSION=${agent}
+EOF
+}
+
+check_all() {
+  local product component version file current expected name
+  product=$(product_version)
+  valid_product "$product" || fail "PRODUCT_VERSION must be x.y.z, got '$product'"
+  for component in "${COMPONENTS[@]}"; do
+    version=$(component_version "$component")
+    valid_component_version "$component" "$version" ||
+      fail "${component} version '$version' has the wrong shape"
+  done
+  for name in PI_VERSION AGENT_BROWSER_VERSION AGENT_DESKTOP_VERSION; do
+    current=$(read_key "$name")
+    [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
+      fail "${name} must be x.y.z, got '$current'"
+  done
+
+  expected=$(component_version web)
+  [ "$(package_version "$ROOT/web/package.json")" = "$expected" ] ||
+    fail "web/package.json has version '$(package_version "$ROOT/web/package.json")', expected '$expected' (run scripts/version.sh sync)"
+  check_lock_versions "$ROOT/web/package-lock.json" "$expected"
+
+  expected=$(component_version desktop)
+  [ "$(package_version "$ROOT/desktop/package.json")" = "$expected" ] ||
+    fail "desktop/package.json has version '$(package_version "$ROOT/desktop/package.json")', expected '$expected' (run scripts/version.sh sync)"
+  check_lock_versions "$ROOT/desktop/package-lock.json" "$expected"
+
+  expected="podgents/podgents:$(component_version controlplane)"
+  for file in "${DEPLOY_FILES[@]}"; do
+    current=$(grep -oE 'podgents/podgents:[0-9]+(\.[0-9]+)*' "$file" | head -1)
+    [ "$current" = "$expected" ] ||
+      fail "${file#"$ROOT"/} has image '$current', expected '$expected' (run scripts/version.sh sync)"
+  done
+
+  for name in "${ARTIFACT_KEYS[@]}"; do
+    case "$name" in
+      version) expected=$(component_version daemon) ;;
+      controlplane_version) expected=$(component_version controlplane) ;;
+      web_version) expected=$(component_version web) ;;
+      desktop_version) expected=$(component_version desktop) ;;
+    esac
+    # A release that adds an artifact key must see it appear in the sample, so report a
+    # missing key as missing instead of as an empty value that nobody can act on.
+    line=$(grep -E "^[[:space:]]*${name}:" "$DEPLOY_CONFIG" | head -1 || true)
+    [ -n "$line" ] ||
+      fail "deploy/self-hosted/controlplane.yaml artifacts.${name} is missing, expected '$expected' (run scripts/version.sh sync)"
+    current=$(printf '%s' "$line" | sed -E 's/^[^:]*:[[:space:]]*//; s/^"(.*)"$/\1/')
+    [ "$current" = "$expected" ] ||
+      fail "deploy/self-hosted/controlplane.yaml artifacts.${name} is '$current', expected '$expected' (run scripts/version.sh sync)"
+  done
+}
+
+show() {
+  local commit
+  commit=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  printf 'product       %s\ncontrolplane  %s\nweb           %s\ndaemon        %s\ndesktop       %s\npi            %s\nagent-browser %s\nagent-desktop %s\ncommit        %s\nsource        versions.env\n' \
+    "$(product_version)" "$(component_version controlplane)" "$(component_version web)" \
+    "$(component_version daemon)" "$(component_version desktop)" \
+    "$(read_key PI_VERSION)" "$(read_key AGENT_BROWSER_VERSION)" "$(read_key AGENT_DESKTOP_VERSION)" \
+    "$commit"
+}
+
+bump_component() {
+  local component=$1 current next file tmp
+  current=$(component_rev "$component")
+  valid_rev "$current" || fail "revision for $component must be a number, got '$current'"
+  next=$((current + 1))
+  file="$VERSIONS_FILE"
+  tmp=$(mktemp "${TMPDIR:-/tmp}/podgents-version.XXXXXX")
+  case "$component" in
+    controlplane) sed -E "s/^CONTROLPLANE_REV=.*/CONTROLPLANE_REV=${next}/" "$file" >"$tmp" ;;
+    web) sed -E "s/^WEB_REV=.*/WEB_REV=${next}/" "$file" >"$tmp" ;;
+    daemon) sed -E "s/^DAEMON_REV=.*/DAEMON_REV=${next}/" "$file" >"$tmp" ;;
+    desktop) sed -E "s/^DESKTOP_REV=.*/DESKTOP_REV=${next}/" "$file" >"$tmp" ;;
+  esac
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
+  sync_manifests
+  component_version "$component"
+}
+
+bump_product() {
+  local part=${1:-patch} product major minor patch
+  case "$part" in patch | minor | major) ;; *) usage; exit 2 ;; esac
+  product=$(product_version)
+  valid_product "$product" || fail "PRODUCT_VERSION must be x.y.z, got '$product'"
+  IFS=. read -r major minor patch <<<"$product"
+  case "$part" in
+    major) major=$((major + 1)); minor=0; patch=0 ;;
+    minor) minor=$((minor + 1)); patch=0 ;;
+    patch) patch=$((patch + 1)) ;;
+  esac
+  write_versions "$major.$minor.$patch" 0
+  sync_manifests
+  product_version
+}
+
+set_product() {
+  local version=$1
+  valid_product "$version" || fail "product version must be x.y.z, got '$version'"
+  write_versions "$version" 0
+  sync_manifests
+  product_version
+}
+
+[ -f "$VERSIONS_FILE" ] || fail "missing versions.env"
+
+case "${1:-show}" in
+  get)
+    if [ $# -ge 2 ] && [ "$2" != "product" ]; then
+      component_version "$2"
+    else
+      product_version
+    fi
+    ;;
+  pi) read_key PI_VERSION ;;
+  agent-browser) read_key AGENT_BROWSER_VERSION ;;
+  agent-desktop) read_key AGENT_DESKTOP_VERSION ;;
+  show) show ;;
+  check)
+    check_all
+    show
+    ;;
+  sync)
+    sync_manifests
+    show
+    ;;
+  bump)
+    [ $# -ge 2 ] || { usage; exit 2; }
+    case "$2" in
+      product) bump_product "${3:-patch}" ;;
+      *) bump_component "$2" ;;
+    esac
+    ;;
+  set)
+    [ $# -eq 3 ] && [ "$2" = "product" ] || { usage; exit 2; }
+    set_product "$3"
+    ;;
+  help | -h | --help) usage ;;
+  *) usage; exit 2 ;;
+esac

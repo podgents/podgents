@@ -1,0 +1,157 @@
+{
+  "$defs": {
+    "MetaLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "event_replay_max": {
+          "type": "integer"
+        },
+        "event_stream_heartbeat_seconds": {
+          "type": "integer"
+        },
+        "log_retention_days": {
+          "type": "integer"
+        },
+        "max_upload_bytes": {
+          "type": "integer"
+        },
+        "metrics_sample_interval_seconds": {
+          "type": "integer"
+        },
+        "result_submit_window_hours": {
+          "type": "integer"
+        },
+        "run_context_budget_tokens": {
+          "type": "integer"
+        },
+        "run_heartbeat_timeout_seconds": {
+          "type": "integer"
+        },
+        "run_retry_max_attempts": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_retry_max_attempts",
+        "run_heartbeat_timeout_seconds",
+        "result_submit_window_hours",
+        "log_retention_days",
+        "metrics_sample_interval_seconds",
+        "event_replay_max",
+        "max_upload_bytes",
+        "event_stream_heartbeat_seconds",
+        "run_context_budget_tokens"
+      ],
+      "type": "object"
+    },
+    "MetaSupport": {
+      "additionalProperties": false,
+      "properties": {
+        "min_daemon_version": {
+          "type": "string"
+        },
+        "min_kubernetes_version": {
+          "type": "string"
+        },
+        "min_web_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "min_daemon_version",
+        "min_web_version",
+        "min_kubernetes_version"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://podgents.dev/contracts/schema/v1/meta",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "api_version": {
+      "enum": [
+        "v1"
+      ],
+      "type": "string"
+    },
+    "default_locale": {
+      "enum": [
+        "zh-CN",
+        "en"
+      ],
+      "type": "string"
+    },
+    "desktop_download_url": {
+      "type": "string"
+    },
+    "desktop_version": {
+      "type": "string"
+    },
+    "features": {
+      "patternProperties": {
+        ".*": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "icp_number": {
+      "type": "string"
+    },
+    "icp_url": {
+      "type": "string"
+    },
+    "instance_mode": {
+      "enum": [
+        "hosted",
+        "self_hosted"
+      ],
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/MetaLimits"
+    },
+    "locales": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "product": {
+      "enum": [
+        "podgents"
+      ],
+      "type": "string"
+    },
+    "public_url": {
+      "type": "string"
+    },
+    "schema_version": {
+      "enum": [
+        "v1"
+      ],
+      "type": "string"
+    },
+    "support": {
+      "$ref": "#/$defs/MetaSupport"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "product",
+    "api_version",
+    "schema_version",
+    "instance_mode",
+    "locales",
+    "default_locale",
+    "features",
+    "support",
+    "limits"
+  ],
+  "title": "InstanceMeta",
+  "type": "object"
+}

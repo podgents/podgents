@@ -1,0 +1,430 @@
+import { useState } from "react";
+import { ArrowRight, BookOpen, ExternalLink, Mail, Menu, Moon, Search, Sun } from "lucide-react";
+
+import { LogoMark } from "@/components/brand/Logo";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { useLocalePreference } from "@/hooks/useProfilePreference";
+import type { Meta } from "@/lib/api";
+import { cn } from "@/lib/cn";
+import { useI18n } from "@/lib/i18n";
+import { navigate } from "@/lib/router";
+import { useSession } from "@/lib/session";
+import { usePreferences } from "@/providers/preferences";
+
+export const SITE_DOMAIN = "podgents.com";
+export const SITE_URL = "https://podgents.com";
+export const SITE_EMAIL = "official@podgents.com";
+export const GITHUB_REPO_URL = "https://github.com/podgents/podgents";
+export const DEFAULT_ICP_URL = "https://beian.miit.gov.cn/";
+
+export function GitHubIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={cn("size-4 fill-current", className)} aria-hidden="true">
+      <path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.3-3.4-1.3-.4-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5a3.9 3.9 0 0 1 1-2.7 3.6 3.6 0 0 1 .1-2.7s.8-.3 2.8 1a9.6 9.6 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7a3.9 3.9 0 0 1 1 2.7c0 3.9-2.3 4.7-4.6 5 .4.3.7.9.7 1.9V21c0 .3.2.6.7.5A10 10 0 0 0 12 2z" />
+    </svg>
+  );
+}
+
+interface SiteHeaderProps {
+  mode: "home" | "docs";
+  scrolled?: boolean;
+  onJumpSection?: (id: string) => void;
+  onOpenSearch?: () => void;
+  onOpenPlayground?: () => void;
+  mobileDocsTrigger?: React.ReactNode;
+}
+
+/** Shared sticky borderless glass navigation bar for the official website and documentation. */
+export function SiteHeader({
+  mode,
+  scrolled = false,
+  onJumpSection,
+  onOpenSearch,
+  onOpenPlayground,
+  mobileDocsTrigger,
+}: SiteHeaderProps) {
+  const { locale } = useI18n();
+  const { available, setLocale } = useLocalePreference();
+  const { resolvedTheme, setTheme } = usePreferences();
+  const session = useSession();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const zh = locale === "zh-CN";
+  const isSignedIn = session.status === "authenticated";
+  const nextLocale = available.find((item) => item !== locale) ?? (zh ? "en" : "zh-CN");
+  const showBorder = mode === "docs" || scrolled;
+
+  function goSection(id: string) {
+    setMenuOpen(false);
+    if (mode === "home" && onJumpSection) {
+      onJumpSection(id);
+      return;
+    }
+    navigate("");
+    window.setTimeout(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
+  }
+
+  return (
+    <header
+      className={cn(
+        "sticky top-0 z-30 border-b backdrop-blur-xl transition-colors duration-300",
+        showBorder ? "border-line/70" : "border-transparent",
+      )}
+      style={{
+        backgroundColor: showBorder
+          ? "color-mix(in srgb, var(--bg) 82%, transparent)"
+          : "color-mix(in srgb, var(--bg) 45%, transparent)",
+      }}
+    >
+      <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-3 px-4 desk:px-6">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {mobileDocsTrigger}
+          <button
+            type="button"
+            onClick={() => navigate("")}
+            className="group flex items-center gap-2.5 rounded-sm focus-visible:outline-none focus-visible:shadow-ring"
+          >
+            <LogoMark className="size-7 transition-transform duration-200 ease-spring group-hover:scale-105" />
+            <span className="text-[17px] font-bold tracking-[-0.02em] text-ink">PodGents</span>
+          </button>
+          {mode === "docs" ? (
+            <span className="hidden items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-0.5 text-tiny font-medium text-ink-3 desk:inline-flex">
+              <BookOpen className="size-3 text-brand-500" aria-hidden="true" />
+              {zh ? "文档" : "Docs"}
+            </span>
+          ) : null}
+        </div>
+
+        <nav className="hidden items-center gap-1 desk:flex" aria-label={zh ? "主导航" : "Primary"}>
+          <NavLink onClick={() => goSection("features")}>{zh ? "能力" : "Features"}</NavLink>
+          <NavLink onClick={() => goSection("runtimes")}>{zh ? "运行时" : "Runtimes"}</NavLink>
+          <NavLink onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</NavLink>
+          <NavLink onClick={() => goSection("license")}>{zh ? "许可与 FAQ" : "License & FAQ"}</NavLink>
+          <NavLink active={mode === "docs"} onClick={() => navigate("docs")}>
+            {zh ? "文档" : "Docs"}
+          </NavLink>
+        </nav>
+
+        <div className="flex items-center gap-1.5 desk:gap-2">
+          {mode === "docs" && onOpenSearch ? (
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              className="flex h-8 items-center gap-2 rounded-pill border border-line-2 bg-surface px-3 text-small text-ink-3 transition-colors hover:border-ink-4 hover:text-ink"
+            >
+              <Search className="size-3.5" aria-hidden="true" />
+              <span className="hidden desk:inline">{zh ? "搜索文档" : "Search docs"}</span>
+              <kbd className="hidden text-[10px] desk:inline">⌘K</kbd>
+            </button>
+          ) : null}
+
+          {mode === "home" && onOpenPlayground ? (
+            <button
+              type="button"
+              onClick={onOpenPlayground}
+              aria-label={zh ? "打开快捷命令面板" : "Open command playground"}
+              className="hidden h-8 items-center gap-1 rounded-pill border border-line bg-surface px-2.5 font-mono text-[11px] font-medium text-ink-3 transition-all duration-200 hover:border-brand-400 hover:text-ink desk:inline-flex"
+            >
+              <span>⌘K</span>
+            </button>
+          ) : null}
+
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="GitHub"
+            className="hidden size-8 items-center justify-center rounded-pill text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink desk:inline-flex"
+          >
+            <GitHubIcon />
+          </a>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            className="rounded-pill"
+            aria-label={resolvedTheme === "dark" ? (zh ? "切换浅色模式" : "Switch to light mode") : (zh ? "切换深色模式" : "Switch to dark mode")}
+            onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
+          >
+            {resolvedTheme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+          </Button>
+
+          {available.length > 1 ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="rounded-pill px-2.5 font-mono text-tiny text-ink-2"
+              onClick={() => void setLocale(nextLocale)}
+            >
+              {zh ? "EN" : "中文"}
+            </Button>
+          ) : null}
+
+          {isSignedIn ? (
+            <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 desk:inline-flex" onClick={() => navigate("topics")}>
+              {zh ? "进入工作空间" : "Workspace"}
+              <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" size="sm" className="hidden rounded-pill px-3 desk:inline-flex" onClick={() => navigate("login")}>
+                {zh ? "登录" : "Sign in"}
+              </Button>
+              <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 desk:inline-flex" onClick={() => navigate("login")}>
+                {zh ? "开始使用" : "Get Started"}
+              </Button>
+            </>
+          )}
+
+          <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
+            <SheetTrigger asChild>
+              <Button variant="ghost" size="icon" className="desk:hidden" aria-label={zh ? "打开菜单" : "Open menu"}>
+                <Menu className="size-4" />
+              </Button>
+            </SheetTrigger>
+            <SheetContent side="right" className="w-[280px] bg-surface p-5">
+              <SheetHeader className="text-left">
+                <SheetTitle className="flex items-center gap-2 text-base font-bold text-ink">
+                  <LogoMark className="size-5" />
+                  PodGents
+                </SheetTitle>
+              </SheetHeader>
+              <div className="mt-6 flex flex-col gap-1">
+                <MobileNavItem onClick={() => goSection("features")}>{zh ? "核心能力" : "Features"}</MobileNavItem>
+                <MobileNavItem onClick={() => goSection("runtimes")}>{zh ? "26+ 运行时" : "26+ Runtimes"}</MobileNavItem>
+                <MobileNavItem onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</MobileNavItem>
+                <MobileNavItem onClick={() => goSection("license")}>{zh ? "许可与 FAQ" : "License & FAQ"}</MobileNavItem>
+                <MobileNavItem
+                  onClick={() => {
+                    setMenuOpen(false);
+                    navigate("docs");
+                  }}
+                >
+                  {zh ? "产品文档" : "Documentation"}
+                </MobileNavItem>
+                <a
+                  href={GITHUB_REPO_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between rounded-sm px-3 py-2.5 text-body font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
+                >
+                  <span className="flex items-center gap-2">
+                    <GitHubIcon />
+                    GitHub
+                  </span>
+                  <ExternalLink className="size-3.5 text-ink-4" aria-hidden="true" />
+                </a>
+              </div>
+              <div className="mt-6 flex flex-col gap-2 border-t border-line pt-5">
+                {isSignedIn ? (
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    className="w-full rounded-pill"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      navigate("topics");
+                    }}
+                  >
+                    {zh ? "进入工作空间" : "Open Workspace"}
+                    <ArrowRight className="size-4" aria-hidden="true" />
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      className="w-full rounded-pill"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        navigate("login");
+                      }}
+                    >
+                      {zh ? "开始使用" : "Get Started"}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="lg"
+                      className="w-full rounded-pill"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        navigate("docs/quickstart");
+                      }}
+                    >
+                      {zh ? "快速部署" : "Quick Start"}
+                    </Button>
+                  </>
+                )}
+              </div>
+            </SheetContent>
+          </Sheet>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function NavLink({
+  children,
+  active,
+  onClick,
+}: {
+  children: React.ReactNode;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "rounded-pill px-3.5 py-1.5 text-body font-medium transition-colors",
+        active ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3/70 hover:text-ink",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+function MobileNavItem({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center rounded-sm px-3 py-2.5 text-left text-body font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Shared website footer featuring product links, official contact details, and optional ICP filing. */
+export function SiteFooter({ meta }: { meta?: Meta | null }) {
+  const { locale } = useI18n();
+  const zh = locale === "zh-CN";
+  const icpNumber = meta?.icp_number?.trim() || "";
+  const icpUrl = meta?.icp_url?.trim() || DEFAULT_ICP_URL;
+  const downloadUrl = meta?.desktop_download_url || `${GITHUB_REPO_URL}/releases`;
+
+  return (
+    <footer className="border-t border-line bg-surface-2/80">
+      <div className="mx-auto max-w-[1200px] px-4 py-14 desk:px-6 desk:py-16">
+        <div className="grid gap-10 desk:grid-cols-[1.4fr_1fr_1fr_1fr]">
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={() => navigate("")}
+              className="flex w-fit items-center gap-2.5 text-left"
+            >
+              <LogoMark className="size-7" />
+              <span className="text-[17px] font-bold tracking-[-0.02em] text-ink">PodGents</span>
+            </button>
+            <p className="m-0 max-w-[280px] text-body text-ink-3">
+              {zh ? "把 AI 编程助手，变成并肩交付的团队。" : "Turn your coding agents into a team that ships."}
+            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-small text-ink-3">
+              <a
+                href={`mailto:${SITE_EMAIL}`}
+                className="inline-flex items-center gap-1.5 transition-colors hover:text-ink"
+              >
+                <Mail className="size-3.5 text-brand-500" aria-hidden="true" />
+                {SITE_EMAIL}
+              </a>
+              <a
+                href={SITE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono text-tiny transition-colors hover:text-ink"
+              >
+                {SITE_DOMAIN}
+              </a>
+            </div>
+          </div>
+
+          <FooterCol title={zh ? "产品" : "Product"}>
+            <FooterButton onClick={() => navigate("login")}>{zh ? "进入工作空间" : "Workspace"}</FooterButton>
+            <FooterExternal href={downloadUrl}>{zh ? "桌面客户端" : "Desktop App"}</FooterExternal>
+            <FooterExternal href={`${GITHUB_REPO_URL}/releases`}>{zh ? "版本发布" : "Releases"}</FooterExternal>
+            <FooterButton onClick={() => navigate("docs/self-hosting")}>{zh ? "自部署指南" : "Self-Hosting"}</FooterButton>
+          </FooterCol>
+
+          <FooterCol title={zh ? "文档" : "Documentation"}>
+            <FooterButton onClick={() => navigate("docs/quickstart")}>{zh ? "快速开始" : "Quick Start"}</FooterButton>
+            <FooterButton onClick={() => navigate("docs/topics")}>{zh ? "多 Agent 协作" : "Multi-Agent Topics"}</FooterButton>
+            <FooterButton onClick={() => navigate("docs/runtimes")}>{zh ? "Agent 运行时" : "Agent Runtimes"}</FooterButton>
+            <FooterButton onClick={() => navigate("docs/delivery")}>{zh ? "构建与多集群发布" : "Kubernetes Delivery"}</FooterButton>
+            <FooterButton onClick={() => navigate("docs/configuration")}>{zh ? "配置参考" : "Configuration"}</FooterButton>
+          </FooterCol>
+
+          <FooterCol title={zh ? "源码与社区" : "Source & Community"}>
+            <FooterExternal href={GITHUB_REPO_URL}>GitHub</FooterExternal>
+            <FooterExternal href={`${GITHUB_REPO_URL}/issues`}>Issues</FooterExternal>
+            <FooterExternal href={`${GITHUB_REPO_URL}/blob/main/LICENSE`}>PodGents License (Source-Available)</FooterExternal>
+            <FooterButton onClick={() => navigate("docs/licensing")}>{zh ? "许可协议与 FAQ" : "Licensing & FAQ"}</FooterButton>
+            <FooterExternal href={`mailto:${SITE_EMAIL}`}>{zh ? "联系我们" : "Contact"}</FooterExternal>
+          </FooterCol>
+        </div>
+
+        <div className="mt-10 flex flex-col items-start justify-between gap-3 border-t border-line pt-6 text-tiny text-ink-3 desk:flex-row desk:items-center">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>© {new Date().getFullYear()} PodGents</span>
+            <span aria-hidden="true" className="text-ink-4">·</span>
+            <span>PodGents License (Apache-2.0 + Additional Conditions)</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {icpNumber ? (
+              <a
+                href={icpUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="site-icp-link"
+                className="transition-colors hover:text-ink hover:underline"
+              >
+                {icpNumber}
+              </a>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+}
+
+function FooterCol({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-2.5">
+      <h3 className="m-0 text-small font-semibold text-ink">{title}</h3>
+      <div className="flex flex-col items-start gap-2">{children}</div>
+    </div>
+  );
+}
+
+function FooterButton({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="text-body text-ink-3 transition-colors hover:text-ink"
+    >
+      {children}
+    </button>
+  );
+}
+
+function FooterExternal({ children, href }: { children: React.ReactNode; href: string }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-body text-ink-3 transition-colors hover:text-ink"
+    >
+      {children}
+    </a>
+  );
+}

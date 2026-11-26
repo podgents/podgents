@@ -1,0 +1,1237 @@
+{
+  "$defs": {
+    "AppBuildFinishedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "app_version_id": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled",
+            "unknown"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "AppBuildFinishedPayload",
+      "type": "object"
+    },
+    "AppBuildStageChangedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "build",
+            "image"
+          ],
+          "type": "string"
+        },
+        "retry_of": {
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "queued",
+            "preparing",
+            "resolving",
+            "building",
+            "pushing",
+            "inspecting",
+            "succeeded",
+            "failed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage"
+      ],
+      "title": "AppBuildStageChangedPayload",
+      "type": "object"
+    },
+    "AppConfigSavedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "app_version_id": {
+          "type": "string"
+        },
+        "config_version": {
+          "type": "integer"
+        },
+        "deploy_intent": {
+          "type": "boolean"
+        },
+        "environment_id": {
+          "type": "string"
+        },
+        "pending": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "environment_id",
+        "config_version",
+        "app_version_id",
+        "deploy_intent",
+        "pending"
+      ],
+      "title": "AppConfigSavedPayload",
+      "type": "object"
+    },
+    "AppVersionCreatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "architecture": {
+          "type": "string"
+        },
+        "build_id": {
+          "type": "string"
+        },
+        "commit_sha": {
+          "type": "string"
+        },
+        "image_digest": {
+          "type": "string"
+        },
+        "image_ref": {
+          "type": "string"
+        },
+        "os": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "git",
+            "image"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "image_digest",
+        "image_ref"
+      ],
+      "title": "AppVersionCreatedPayload",
+      "type": "object"
+    },
+    "MessageCreatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "agent_run_id": {
+          "type": "string"
+        },
+        "author_id": {
+          "type": "string"
+        },
+        "body_format": {
+          "enum": [
+            "markdown",
+            "code",
+            "attachment_only"
+          ],
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ],
+          "type": "string"
+        },
+        "visible_to": {
+          "enum": [
+            "participants",
+            "workspace"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "author_id",
+        "body_format",
+        "visible_to"
+      ],
+      "title": "MessageCreatedPayload",
+      "type": "object"
+    },
+    "MessageDeliveredPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "appended_to_run_id": {
+          "type": "string"
+        },
+        "queued_for_run_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "MessageDeliveredPayload",
+      "type": "object"
+    },
+    "MessageFailedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "retryable"
+      ],
+      "title": "MessageFailedPayload",
+      "type": "object"
+    },
+    "MessageProcessedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "reply": {
+          "type": "boolean"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "watermark": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "watermark",
+        "reply"
+      ],
+      "title": "MessageProcessedPayload",
+      "type": "object"
+    },
+    "OperationDecidedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "approver_role": {
+          "enum": [
+            "superadmin",
+            "admin",
+            "member"
+          ],
+          "type": "string"
+        },
+        "decided_by": {
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "approved",
+            "rejected"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "decided_by",
+        "approver_role"
+      ],
+      "title": "OperationDecidedPayload",
+      "type": "object"
+    },
+    "OperationExpiredPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "ttl",
+            "run_finished",
+            "params_changed",
+            "permission_revoked"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "OperationExpiredPayload",
+      "type": "object"
+    },
+    "OperationRequestedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "expires_at": {
+          "type": "string"
+        },
+        "params_digest": {
+          "type": "string"
+        },
+        "permission_point": {
+          "type": "string"
+        },
+        "summary_key": {
+          "type": "string"
+        },
+        "target_resource": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "permission_point",
+        "target_resource",
+        "params_digest",
+        "expires_at",
+        "summary_key"
+      ],
+      "title": "OperationRequestedPayload",
+      "type": "object"
+    },
+    "OperationResultPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "external_evidence": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "OperationResultPayload",
+      "type": "object"
+    },
+    "OperationVoidedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "run_finished",
+            "params_changed",
+            "permission_revoked"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "OperationVoidedPayload",
+      "type": "object"
+    },
+    "ReleaseCreatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "app_config_version": {
+          "type": "integer"
+        },
+        "app_id": {
+          "type": "string"
+        },
+        "app_version_id": {
+          "type": "string"
+        },
+        "environment_id": {
+          "type": "string"
+        },
+        "intent": {
+          "enum": [
+            "deploy",
+            "rollback",
+            "retry_failed"
+          ],
+          "type": "string"
+        },
+        "snapshot_digest": {
+          "type": "string"
+        },
+        "target_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "app_id",
+        "environment_id",
+        "app_version_id",
+        "app_config_version",
+        "target_ids",
+        "intent",
+        "snapshot_digest"
+      ],
+      "title": "ReleaseCreatedPayload",
+      "type": "object"
+    },
+    "ReleaseFinishedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "exited_target_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "ReleaseFinishedPayload",
+      "type": "object"
+    },
+    "ReleasePrecheckDonePayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "ReleasePrecheckDonePayload",
+      "type": "object"
+    },
+    "ReleaseStageChangedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "stage": {
+          "enum": [
+            "preparing",
+            "deploying",
+            "verifying_health",
+            "verifying_ingress",
+            "finished"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage"
+      ],
+      "title": "ReleaseStageChangedPayload",
+      "type": "object"
+    },
+    "ReleaseTargetChangedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "effective_config_version": {
+          "type": "integer"
+        },
+        "health": {
+          "enum": [
+            "unknown",
+            "ready",
+            "not_ready"
+          ],
+          "type": "string"
+        },
+        "ingress": {
+          "enum": [
+            "unknown",
+            "ready",
+            "not_ready",
+            "not_configured"
+          ],
+          "type": "string"
+        },
+        "retry_of_target": {
+          "type": "boolean"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "health",
+        "ingress"
+      ],
+      "title": "ReleaseTargetChangedPayload",
+      "type": "object"
+    },
+    "RoundEndedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cancelled_free_replies": {
+          "type": "integer"
+        },
+        "ended_by": {
+          "type": "string"
+        },
+        "in_flight": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ended_by",
+        "in_flight",
+        "cancelled_free_replies"
+      ],
+      "title": "RoundEndedPayload",
+      "type": "object"
+    },
+    "RoundOpenedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "directed",
+            "free"
+          ],
+          "type": "string"
+        },
+        "trigger_message_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "trigger_message_id",
+        "mode"
+      ],
+      "title": "RoundOpenedPayload",
+      "type": "object"
+    },
+    "RoundSilentPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "watermark": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "watermark"
+      ],
+      "title": "RoundSilentPayload",
+      "type": "object"
+    },
+    "RunCancelledPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "type": "string"
+        },
+        "cancelled_by": {
+          "type": "string"
+        },
+        "in_flight": {
+          "type": "boolean"
+        }
+      },
+      "title": "RunCancelledPayload",
+      "type": "object"
+    },
+    "RunFailedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "continue_key": {
+          "type": "string"
+        },
+        "failure_stage": {
+          "enum": [
+            "lease",
+            "spawn",
+            "tool",
+            "auth",
+            "context",
+            "quota",
+            "report",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "attempt_id",
+        "code",
+        "failure_stage",
+        "retryable"
+      ],
+      "title": "RunFailedPayload",
+      "type": "object"
+    },
+    "RunInputAppendedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "appended",
+            "queued"
+          ],
+          "type": "string"
+        },
+        "watermark": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message_id",
+        "mode",
+        "watermark"
+      ],
+      "title": "RunInputAppendedPayload",
+      "type": "object"
+    },
+    "RunLeasedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "daemon_instance": {
+          "type": "string"
+        },
+        "lease_expires_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "lease_expires_at",
+        "daemon_instance"
+      ],
+      "title": "RunLeasedPayload",
+      "type": "object"
+    },
+    "RunNoReplyPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        },
+        "watermark": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "watermark"
+      ],
+      "title": "RunNoReplyPayload",
+      "type": "object"
+    },
+    "RunProgressPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "elapsed_ms": {
+          "type": "integer"
+        },
+        "phase": {
+          "enum": [
+            "thinking",
+            "tool_call",
+            "tool_result"
+          ],
+          "type": "string"
+        },
+        "summary_key": {
+          "type": "string"
+        },
+        "tool_call_id": {
+          "type": "string"
+        },
+        "tool_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase"
+      ],
+      "title": "RunProgressPayload",
+      "type": "object"
+    },
+    "RunQueuedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "correlation_id": {
+          "type": "string"
+        },
+        "queue_position": {
+          "type": "integer"
+        },
+        "reason": {
+          "enum": [
+            "capacity",
+            "serial_topic_agent",
+            "round_ended_pending",
+            "retried",
+            "failover"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "correlation_id",
+        "queue_position",
+        "reason"
+      ],
+      "title": "RunQueuedPayload",
+      "type": "object"
+    },
+    "RunResultUnknownPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "type": "string"
+        },
+        "external_operation_id": {
+          "type": "string"
+        },
+        "verify_key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt_id",
+        "verify_key"
+      ],
+      "title": "RunResultUnknownPayload",
+      "type": "object"
+    },
+    "RunStartedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "context_gap": {
+          "type": "string"
+        },
+        "dir_reuse": {
+          "enum": [
+            "resumed",
+            "recreated",
+            "new"
+          ],
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "session_reuse": {
+          "enum": [
+            "resumed",
+            "rebuilt",
+            "new"
+          ],
+          "type": "string"
+        },
+        "tool": {
+          "enum": [
+            "claude-code"
+          ],
+          "type": "string"
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "tool_version",
+        "model",
+        "session_reuse",
+        "dir_reuse"
+      ],
+      "title": "RunStartedPayload",
+      "type": "object"
+    },
+    "RunSucceededPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "attempt_id": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "type": "integer"
+        },
+        "result_message_id": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "attempt_id",
+        "duration_ms"
+      ],
+      "title": "RunSucceededPayload",
+      "type": "object"
+    },
+    "RunWaitingPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "detail_key": {
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "machine_offline",
+            "tool_not_installed",
+            "tool_not_authenticated",
+            "tool_version_unsupported",
+            "reconciling",
+            "capacity"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "RunWaitingPayload",
+      "type": "object"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "properties": {
+        "cache_creation_tokens": {
+          "type": "integer"
+        },
+        "cache_read_tokens": {
+          "type": "integer"
+        },
+        "completeness": {
+          "enum": [
+            "complete",
+            "partial",
+            "missing"
+          ],
+          "type": "string"
+        },
+        "input_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "completeness"
+      ],
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "$id": "https://podgents.dev/contracts/schema/v1/event-payloads.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "event_types": {
+    "app.build.finished": {
+      "payload": "#/$defs/AppBuildFinishedPayload",
+      "required_subject": [
+        "app_id",
+        "build_id"
+      ]
+    },
+    "app.build.stage_changed": {
+      "payload": "#/$defs/AppBuildStageChangedPayload",
+      "required_subject": [
+        "app_id",
+        "build_id"
+      ]
+    },
+    "app.config.saved": {
+      "payload": "#/$defs/AppConfigSavedPayload",
+      "required_subject": [
+        "app_id"
+      ]
+    },
+    "app.version.created": {
+      "payload": "#/$defs/AppVersionCreatedPayload",
+      "required_subject": [
+        "app_id",
+        "app_version_id"
+      ]
+    },
+    "message.created": {
+      "payload": "#/$defs/MessageCreatedPayload",
+      "required_subject": [
+        "topic_id",
+        "message_id"
+      ]
+    },
+    "message.delivered": {
+      "payload": "#/$defs/MessageDeliveredPayload",
+      "required_subject": [
+        "topic_id",
+        "message_id",
+        "agent_id"
+      ]
+    },
+    "message.failed": {
+      "payload": "#/$defs/MessageFailedPayload",
+      "required_subject": [
+        "topic_id",
+        "message_id"
+      ]
+    },
+    "message.processed": {
+      "payload": "#/$defs/MessageProcessedPayload",
+      "required_subject": [
+        "topic_id",
+        "message_id",
+        "agent_id"
+      ]
+    },
+    "operation.decided": {
+      "payload": "#/$defs/OperationDecidedPayload",
+      "required_subject": [
+        "operation_id"
+      ]
+    },
+    "operation.expired": {
+      "payload": "#/$defs/OperationExpiredPayload",
+      "required_subject": [
+        "operation_id"
+      ]
+    },
+    "operation.requested": {
+      "payload": "#/$defs/OperationRequestedPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "operation_id"
+      ]
+    },
+    "operation.result": {
+      "payload": "#/$defs/OperationResultPayload",
+      "required_subject": [
+        "operation_id"
+      ]
+    },
+    "operation.voided": {
+      "payload": "#/$defs/OperationVoidedPayload",
+      "required_subject": [
+        "operation_id"
+      ]
+    },
+    "release.created": {
+      "payload": "#/$defs/ReleaseCreatedPayload",
+      "required_subject": [
+        "release_id"
+      ]
+    },
+    "release.finished": {
+      "payload": "#/$defs/ReleaseFinishedPayload",
+      "required_subject": [
+        "release_id"
+      ]
+    },
+    "release.precheck_done": {
+      "payload": "#/$defs/ReleasePrecheckDonePayload",
+      "required_subject": [
+        "release_id"
+      ]
+    },
+    "release.stage_changed": {
+      "payload": "#/$defs/ReleaseStageChangedPayload",
+      "required_subject": [
+        "release_id"
+      ]
+    },
+    "release.target_changed": {
+      "payload": "#/$defs/ReleaseTargetChangedPayload",
+      "required_subject": [
+        "release_id",
+        "target_id"
+      ]
+    },
+    "round.ended": {
+      "payload": "#/$defs/RoundEndedPayload",
+      "required_subject": [
+        "topic_id",
+        "round_id"
+      ]
+    },
+    "round.opened": {
+      "payload": "#/$defs/RoundOpenedPayload",
+      "required_subject": [
+        "topic_id",
+        "round_id"
+      ]
+    },
+    "round.silent": {
+      "payload": "#/$defs/RoundSilentPayload",
+      "required_subject": [
+        "topic_id",
+        "round_id"
+      ]
+    },
+    "run.cancelled": {
+      "payload": "#/$defs/RunCancelledPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id"
+      ]
+    },
+    "run.failed": {
+      "payload": "#/$defs/RunFailedPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id",
+        "attempt_id"
+      ]
+    },
+    "run.input_appended": {
+      "payload": "#/$defs/RunInputAppendedPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id",
+        "message_id"
+      ]
+    },
+    "run.leased": {
+      "payload": "#/$defs/RunLeasedPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id",
+        "attempt_id",
+        "machine_id"
+      ]
+    },
+    "run.no_reply": {
+      "payload": "#/$defs/RunNoReplyPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id"
+      ]
+    },
+    "run.progress": {
+      "payload": "#/$defs/RunProgressPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id",
+        "attempt_id"
+      ]
+    },
+    "run.queued": {
+      "payload": "#/$defs/RunQueuedPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id"
+      ]
+    },
+    "run.result_unknown": {
+      "payload": "#/$defs/RunResultUnknownPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id",
+        "attempt_id"
+      ]
+    },
+    "run.started": {
+      "payload": "#/$defs/RunStartedPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id",
+        "attempt_id",
+        "machine_id"
+      ]
+    },
+    "run.succeeded": {
+      "payload": "#/$defs/RunSucceededPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id",
+        "attempt_id"
+      ]
+    },
+    "run.waiting": {
+      "payload": "#/$defs/RunWaitingPayload",
+      "required_subject": [
+        "topic_id",
+        "run_id",
+        "agent_id"
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/AppBuildFinishedPayload"
+    },
+    {
+      "$ref": "#/$defs/AppBuildStageChangedPayload"
+    },
+    {
+      "$ref": "#/$defs/AppConfigSavedPayload"
+    },
+    {
+      "$ref": "#/$defs/AppVersionCreatedPayload"
+    },
+    {
+      "$ref": "#/$defs/MessageCreatedPayload"
+    },
+    {
+      "$ref": "#/$defs/MessageDeliveredPayload"
+    },
+    {
+      "$ref": "#/$defs/MessageFailedPayload"
+    },
+    {
+      "$ref": "#/$defs/MessageProcessedPayload"
+    },
+    {
+      "$ref": "#/$defs/OperationDecidedPayload"
+    },
+    {
+      "$ref": "#/$defs/OperationExpiredPayload"
+    },
+    {
+      "$ref": "#/$defs/OperationRequestedPayload"
+    },
+    {
+      "$ref": "#/$defs/OperationResultPayload"
+    },
+    {
+      "$ref": "#/$defs/OperationVoidedPayload"
+    },
+    {
+      "$ref": "#/$defs/ReleaseCreatedPayload"
+    },
+    {
+      "$ref": "#/$defs/ReleaseFinishedPayload"
+    },
+    {
+      "$ref": "#/$defs/ReleasePrecheckDonePayload"
+    },
+    {
+      "$ref": "#/$defs/ReleaseStageChangedPayload"
+    },
+    {
+      "$ref": "#/$defs/ReleaseTargetChangedPayload"
+    },
+    {
+      "$ref": "#/$defs/RoundEndedPayload"
+    },
+    {
+      "$ref": "#/$defs/RoundOpenedPayload"
+    },
+    {
+      "$ref": "#/$defs/RoundSilentPayload"
+    },
+    {
+      "$ref": "#/$defs/RunCancelledPayload"
+    },
+    {
+      "$ref": "#/$defs/RunFailedPayload"
+    },
+    {
+      "$ref": "#/$defs/RunInputAppendedPayload"
+    },
+    {
+      "$ref": "#/$defs/RunLeasedPayload"
+    },
+    {
+      "$ref": "#/$defs/RunNoReplyPayload"
+    },
+    {
+      "$ref": "#/$defs/RunProgressPayload"
+    },
+    {
+      "$ref": "#/$defs/RunQueuedPayload"
+    },
+    {
+      "$ref": "#/$defs/RunResultUnknownPayload"
+    },
+    {
+      "$ref": "#/$defs/RunStartedPayload"
+    },
+    {
+      "$ref": "#/$defs/RunSucceededPayload"
+    },
+    {
+      "$ref": "#/$defs/RunWaitingPayload"
+    }
+  ],
+  "title": "EventPayloads"
+}

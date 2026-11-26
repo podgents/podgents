@@ -1,0 +1,162 @@
+{
+  "$defs": {
+    "Causality": {
+      "additionalProperties": false,
+      "properties": {
+        "caused_by_event_id": {
+          "type": "string"
+        },
+        "correlation_id": {
+          "type": "string"
+        },
+        "input_watermark": {
+          "type": "integer"
+        },
+        "trace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "trace_id"
+      ],
+      "type": "object"
+    },
+    "EventSource": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    },
+    "Subject": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "app_id": {
+          "type": "string"
+        },
+        "app_version_id": {
+          "type": "string"
+        },
+        "attempt_id": {
+          "type": "string"
+        },
+        "build_id": {
+          "type": "string"
+        },
+        "machine_id": {
+          "type": "string"
+        },
+        "message_id": {
+          "type": "string"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "release_id": {
+          "type": "string"
+        },
+        "round_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "target_id": {
+          "type": "string"
+        },
+        "topic_id": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Versions": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_config_version": {
+          "type": "integer"
+        },
+        "app_config_version": {
+          "type": "integer"
+        },
+        "secret_ref_version": {
+          "type": "string"
+        },
+        "skill_set_version": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://podgents.dev/contracts/schema/v1/event-envelope",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "causality": {
+      "$ref": "#/$defs/Causality"
+    },
+    "event_id": {
+      "type": "string"
+    },
+    "occurred_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "payload": true,
+    "schema_version": {
+      "type": "string"
+    },
+    "sequence": {
+      "type": "integer"
+    },
+    "source": {
+      "$ref": "#/$defs/EventSource"
+    },
+    "subject": {
+      "$ref": "#/$defs/Subject"
+    },
+    "type": {
+      "type": "string"
+    },
+    "versions": {
+      "$ref": "#/$defs/Versions"
+    },
+    "workspace_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "event_id",
+    "type",
+    "schema_version",
+    "workspace_id",
+    "sequence",
+    "occurred_at",
+    "source",
+    "subject",
+    "causality",
+    "versions",
+    "payload"
+  ],
+  "title": "EventEnvelope",
+  "type": "object"
+}

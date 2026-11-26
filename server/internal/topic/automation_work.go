@@ -1,0 +1,81 @@
+package topic
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+)
+
+// Cancelling automation work that nobody wants anymore.
+//
+// An automation message creates a pending work item like any other trigger, and the dispatcher
+// claims it whenever the machine has capacity. Nothing in that path knows whether the recipe that
+// produced the message is still relevant, so a request queued while the machine was busy would
+// start hours later — after the recipe was archived, deleted, or its run cancelled. The two
+// methods here close that gap: the run package calls the first while reaping (before it claims),
+// and the workflow package calls the second when a recipe stops.
+//
+// Both read the same link: an automation trigger's message carries meta.automation_run_id, the same
+// value automationRunForSource follows when it refuses recursion. Only `pending` items are touched.
+// A claimed item belongs to an attempt that is already running, and stopping that is a human
+// decision made per run, not a side effect of stopping a schedule.
+
+// CancelOrphanAutomationWorkTx cancels pending automation work that cannot run as intended any
+// more: its workflow run was cancelled or failed, or it waited past olderThan (zero disables the
+// expiry check). It returns how many items were cancelled.
+//
+// Expiry belongs here rather than in a separate sweeper: the claim transaction reaps before it
+// claims, so a machine that comes back after a long absence drops its stale backlog instead of
+// executing it all at once.
+func (s *Service) CancelOrphanAutomationWorkTx(ctx context.Context, tx pgx.Tx, workspaceID string, olderThan time.Time) (int, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE topic_work_items w
+		SET state = 'cancelled', completed_at = $2
+		WHERE w.workspace_id = $1 AND w.state = 'pending'
+		  AND w.triggers && ARRAY['automation']::text[]
+		  AND EXISTS (
+		      SELECT 1 FROM topic_messages m
+		      JOIN workflow_runs wr ON wr.workspace_id = m.workspace_id
+		                           AND wr.id::text = m.meta->>'automation_run_id'
+		      WHERE m.workspace_id = w.workspace_id AND m.id = w.trigger_message_id
+		        AND (wr.status IN ('cancelled', 'failed')
+		             OR ($3::timestamptz IS NOT NULL AND w.created_at < $3)))`,
+		workspaceID, s.now(), expiryCutoff(olderThan))
+	if err != nil {
+		return 0, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// CancelWorkflowWorkTx cancels the pending automation work one recipe already created, so
+// archiving or deleting it stops what it queued instead of only stopping the next schedule tick.
+func (s *Service) CancelWorkflowWorkTx(ctx context.Context, tx pgx.Tx, workspaceID, workflowID string) (int, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE topic_work_items w
+		SET state = 'cancelled', completed_at = $2
+		WHERE w.workspace_id = $1 AND w.state = 'pending'
+		  AND w.triggers && ARRAY['automation']::text[]
+		  AND EXISTS (
+		      SELECT 1 FROM topic_messages m
+		      JOIN workflow_runs wr ON wr.workspace_id = m.workspace_id
+		                           AND wr.id::text = m.meta->>'automation_run_id'
+		      WHERE m.workspace_id = w.workspace_id AND m.id = w.trigger_message_id
+		        AND wr.workflow_id = $3::uuid)`,
+		workspaceID, s.now(), workflowID)
+	if err != nil {
+		return 0, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// expiryCutoff turns "no expiry configured" into a NULL cutoff so the SQL comparison stays a single
+// statement instead of branching on configuration.
+func expiryCutoff(olderThan time.Time) any {
+	if olderThan.IsZero() {
+		return nil
+	}
+	return olderThan
+}

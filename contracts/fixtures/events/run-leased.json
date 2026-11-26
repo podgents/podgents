@@ -1,0 +1,33 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000010",
+  "type": "run.leased",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 10,
+  "occurred_at": "2026-11-03T05:30:10Z",
+  "source": {
+    "kind": "daemon",
+    "id": "daemon-1"
+  },
+  "subject": {
+    "topic_id": "5b0f2f4e-9f3a-4c2b-8d6a-1c2b3d4e5f60",
+    "run_id": "f1a2b3c4-0000-4000-8000-000000000005",
+    "attempt_id": "01a2b3c4-0000-4000-8000-000000000006",
+    "machine_id": "e1f2a3b4-0000-4000-8000-000000000004",
+    "agent_id": "d1e2f3a4-0000-4000-8000-000000000003"
+  },
+  "causality": {
+    "trace_id": "trace-0001",
+    "correlation_id": "corr-1",
+    "input_watermark": 42
+  },
+  "versions": {
+    "agent_config_version": 3,
+    "tool": "claude-code",
+    "tool_version": "1.9.0"
+  },
+  "payload": {
+    "lease_expires_at": "2026-11-03T13:00:00Z",
+    "daemon_instance": "daemon-1"
+  }
+}

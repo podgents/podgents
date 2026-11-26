@@ -1,0 +1,548 @@
+{
+  "note": "权限判定夹具：控制端、CLI 与工具代理必须对同一输入得出相同结论。用于 docs/ARCHITECTURE.md 授权章节的可执行校验；Agent 执行按运行发起人的个人授权与其本人权限集/应用授权判定。",
+  "now": "2026-11-03T05:30:00Z",
+  "workspace": "ws-jia",
+  "decide": [
+    {
+      "name": "成员持应用授权直接发布",
+      "actor": {
+        "kind": "user",
+        "id": "user-chen",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [
+          "app-orders"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "成员无应用授权直接发布被拒",
+      "actor": {
+        "kind": "user",
+        "id": "user-xu",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [
+          "app-users"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "app_not_authorized"
+      }
+    },
+    {
+      "name": "管理员按角色放行应用操作，不依赖逐应用授权",
+      "actor": {
+        "kind": "user",
+        "id": "user-ning",
+        "workspace_id": "ws-jia",
+        "role": "admin",
+        "app_ids": []
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "成员直接操作基础设施被拒",
+      "actor": {
+        "kind": "user",
+        "id": "user-chen",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [
+          "app-orders"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "infra.machine.connect"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "role_required"
+      }
+    },
+    {
+      "name": "管理员纳管集群",
+      "actor": {
+        "kind": "user",
+        "id": "user-ning",
+        "workspace_id": "ws-jia",
+        "role": "admin"
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "infra.cluster.adopt"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "管理员不能删除空间",
+      "actor": {
+        "kind": "user",
+        "id": "user-ning",
+        "workspace_id": "ws-jia",
+        "role": "admin"
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "workspace.delete"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "role_required"
+      }
+    },
+    {
+      "name": "超管删除空间",
+      "actor": {
+        "kind": "user",
+        "id": "user-lin",
+        "workspace_id": "ws-jia",
+        "role": "superadmin"
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "workspace.delete"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "跨空间操作一律拒绝",
+      "actor": {
+        "kind": "user",
+        "id": "user-yi",
+        "workspace_id": "ws-yi",
+        "role": "superadmin"
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.read",
+        "app_id": "app-orders"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "workspace_scope_mismatch"
+      }
+    },
+    {
+      "name": "本人授权内且本人有应用授权：按本人权限执行",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [
+          "app-orders"
+        ],
+        "capabilities": [
+          "app.release.deploy"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "未授权的点返回单次提权，不直接拒绝",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [
+          "app-orders"
+        ],
+        "capabilities": []
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders",
+        "target": "app-orders/env-prod/c1",
+        "params_digest": "sha256:abc123"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "elevation_required",
+        "elevation_required": true
+      }
+    },
+    {
+      "name": "创建者的授权不随公开共享：另一位使用者未授权时只能申请提权",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [
+          "app-orders"
+        ],
+        "capabilities": [
+          "collab.topic.create"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders",
+        "target": "app-orders/env-prod/c1",
+        "params_digest": "sha256:abc123"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "elevation_required",
+        "elevation_required": true
+      }
+    },
+    {
+      "name": "授权内的只读点仍按本人应用授权判定",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [
+          "app-users"
+        ],
+        "capabilities": [
+          "app.logs.read"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.logs.read",
+        "app_id": "app-orders"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "app_not_authorized"
+      }
+    },
+    {
+      "name": "已授权但本人应用授权不足直接拒绝，不生成提权",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [],
+        "capabilities": [
+          "app.release.deploy"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders",
+        "target": "app-orders/env-prod/c1",
+        "params_digest": "sha256:abc123"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "app_not_authorized"
+      }
+    },
+    {
+      "name": "已授权但本人角色不足直接拒绝，不生成提权",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [],
+        "capabilities": [
+          "infra.cluster.adopt"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "infra.cluster.adopt"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "role_required"
+      }
+    },
+    {
+      "name": "未授权且本人应用授权不足时仍可申请提权，由有资格的批准人校验",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [],
+        "capabilities": []
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders",
+        "target": "app-orders/env-prod/c1",
+        "params_digest": "sha256:abc123"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "elevation_required",
+        "elevation_required": true
+      }
+    },
+    {
+      "name": "持有效提权执行未授权的本次操作",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [],
+        "capabilities": []
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders",
+        "target": "app-orders/env-prod/c1",
+        "params_digest": "sha256:abc123",
+        "grant": {
+          "operation_id": "op-1",
+          "workspace_id": "ws-jia",
+          "point": "app.release.deploy",
+          "target": "app-orders/env-prod/c1",
+          "params_digest": "sha256:abc123",
+          "state": "approved",
+          "expires_at": "2026-11-03T05:40:00Z"
+        }
+      },
+      "expect": {
+        "allowed": true,
+        "elevated": true
+      }
+    },
+    {
+      "name": "提权凭据绑定不同目标时不放行",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [],
+        "capabilities": []
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-users",
+        "target": "app-users/env-prod/c1",
+        "params_digest": "sha256:zzz999",
+        "grant": {
+          "operation_id": "op-1",
+          "workspace_id": "ws-jia",
+          "point": "app.release.deploy",
+          "target": "app-orders/env-prod/c1",
+          "params_digest": "sha256:abc123",
+          "state": "approved",
+          "expires_at": "2026-11-03T05:40:00Z"
+        }
+      },
+      "expect": {
+        "allowed": false,
+        "code": "elevation_expired"
+      }
+    },
+    {
+      "name": "过期提权不复活",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [],
+        "capabilities": []
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders",
+        "target": "app-orders/env-prod/c1",
+        "params_digest": "sha256:abc123",
+        "grant": {
+          "operation_id": "op-1",
+          "workspace_id": "ws-jia",
+          "point": "app.release.deploy",
+          "target": "app-orders/env-prod/c1",
+          "params_digest": "sha256:abc123",
+          "state": "approved",
+          "expires_at": "2026-11-03T05:00:00Z"
+        }
+      },
+      "expect": {
+        "allowed": false,
+        "code": "elevation_expired"
+      }
+    },
+    {
+      "name": "不可提权的点缺少授权直接拒绝，不生成提权",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [],
+        "capabilities": []
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "collab.topic.message",
+        "app_id": "app-orders"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "forbidden"
+      }
+    },
+    {
+      "name": "管理员授权后按本人角色放行，不依赖逐应用授权",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "admin",
+        "app_ids": [],
+        "capabilities": [
+          "app.release.deploy",
+          "workspace.agent.manage_any"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.release.deploy",
+        "app_id": "app-orders"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "未知权限点拒绝而不是当作全权",
+      "actor": {
+        "kind": "agent",
+        "id": "agent-dev",
+        "workspace_id": "ws-jia",
+        "role": "member",
+        "app_ids": [
+          "app-orders"
+        ],
+        "capabilities": [
+          "app.release.deploy"
+        ]
+      },
+      "request": {
+        "workspace_id": "ws-jia",
+        "point": "app.unknown.point"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "invalid_argument"
+      }
+    }
+  ],
+  "usage": [
+    {
+      "name": "公开 Agent 同空间用户可使用",
+      "input": {
+        "agent_workspace_id": "ws-jia",
+        "agent_public": true,
+        "agent_owner_id": "user-ning",
+        "request_user_id": "user-chen",
+        "request_workspace_id": "ws-jia"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "私有 Agent 非创建者触发被拒",
+      "input": {
+        "agent_workspace_id": "ws-jia",
+        "agent_public": false,
+        "agent_owner_id": "user-lin",
+        "request_user_id": "user-chen",
+        "request_workspace_id": "ws-jia"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "agent_usage_denied"
+      }
+    },
+    {
+      "name": "私有 Agent 创建者可使用",
+      "input": {
+        "agent_workspace_id": "ws-jia",
+        "agent_public": false,
+        "agent_owner_id": "user-lin",
+        "request_user_id": "user-lin",
+        "request_workspace_id": "ws-jia"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "私有 Agent 创建者已安排的工作可由他人消息推进",
+      "input": {
+        "agent_workspace_id": "ws-jia",
+        "agent_public": false,
+        "agent_owner_id": "user-lin",
+        "arranged_by_owner": true,
+        "request_user_id": "user-chen",
+        "request_workspace_id": "ws-jia"
+      },
+      "expect": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "跨空间 Agent 不可使用",
+      "input": {
+        "agent_workspace_id": "ws-yi",
+        "agent_public": true,
+        "agent_owner_id": "user-yi",
+        "request_user_id": "user-chen",
+        "request_workspace_id": "ws-jia"
+      },
+      "expect": {
+        "allowed": false,
+        "code": "workspace_scope_mismatch"
+      }
+    }
+  ]
+}

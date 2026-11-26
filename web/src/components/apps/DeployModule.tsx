@@ -1,0 +1,631 @@
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  Container,
+  GitBranch,
+  GitMerge,
+  MoreHorizontal,
+  RefreshCw,
+  Rocket,
+  RotateCcw,
+  SlidersHorizontal,
+  Terminal,
+  X,
+} from "lucide-react";
+
+import { ErrorNotice } from "@/components/ErrorNotice";
+import { DeployDialog } from "@/components/apps/DeployDialog";
+import { deployToneOf, imageTagOf, releaseToneOf, trunkBranchOf } from "@/components/apps/shared";
+import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { FormField } from "@/components/ui/form-field";
+import { Input } from "@/components/ui/input";
+import { Pill, StatusDot, Tag } from "@/components/ui/pill";
+import { StatePanel } from "@/components/ui/state-panel";
+import { useToast } from "@/components/ui/toast";
+import {
+  useAppBuild,
+  useAppDeploys,
+  useAppInstances,
+  useRelease,
+} from "@/hooks/useDelivery";
+import {
+  cancelAppDeploy,
+  createRelease,
+  restartAppInstances,
+  retryAppDeploy,
+  scaleAppReplicas,
+  type App,
+  type AppDeploy,
+  type ReleaseSummary,
+} from "@/lib/delivery";
+import { ApiFailure } from "@/lib/errors";
+import { useI18n } from "@/lib/i18n";
+import type { Environment } from "@/lib/infra";
+import { useSession } from "@/lib/session";
+import { useFormat } from "@/lib/useFormat";
+import { cn } from "@/lib/cn";
+
+/** Unified deploy module: current running state + one-step deploy + conflict entry + timeline. */
+export function DeployModule({
+  app,
+  environment,
+  releases,
+  actorNames,
+  clusterNames,
+  onReloadReleases,
+  onOpenConflict,
+}: {
+  app: App;
+  environment: Environment | null;
+  releases: ReleaseSummary[];
+  actorNames: Map<string, string>;
+  clusterNames: Map<string, string>;
+  onReloadReleases: () => void;
+  onOpenConflict: (deployId: string) => void;
+}) {
+  const { t } = useI18n();
+  const format = useFormat();
+  const session = useSession();
+  const { toast } = useToast();
+  const environmentId = environment?.id ?? null;
+
+  const deploysState = useAppDeploys(session.config, app.id, environmentId);
+  const instancesState = useAppInstances(session.config, app.id, environmentId, {});
+
+  const [deployOpen, setDeployOpen] = useState(false);
+  const [scaleOpen, setScaleOpen] = useState(false);
+  const [scaleReplicas, setScaleReplicas] = useState("1");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [actionFailure, setActionFailure] = useState<ApiFailure | null>(null);
+
+  const deploys = deploysState.data ?? [];
+  const envReleases = useMemo(
+    () => releases.filter((r) => r.environment_id === environmentId),
+    [releases, environmentId],
+  );
+
+  const activeConflict = deploys.find((d) => d.state === "conflict") ?? null;
+  const latestSucceededDeploy = deploys.find((d) => d.state === "succeeded") ?? null;
+  const latestRelease = envReleases[0] ?? null;
+
+  // Ready pod counts across all clusters in this environment.
+  const podStats = useMemo(() => {
+    const clusters = instancesState.data?.clusters ?? [];
+    let total = 0;
+    let ready = 0;
+    for (const c of clusters) {
+      for (const pod of c.pods) {
+        total += 1;
+        if (pod.ready) ready += 1;
+      }
+    }
+    return { total, ready };
+  }, [instancesState.data]);
+
+  const canDeploy = session.can("app.release.deploy");
+  const canRollback = session.can("app.release.rollback");
+  const canRestart = session.can("app.instance.restart");
+  const canScale = session.can("app.instance.scale");
+
+  const handleRestart = async () => {
+    if (!environmentId || busyAction) return;
+    setBusyAction("restart");
+    setActionFailure(null);
+    try {
+      await restartAppInstances(session.config, session.config.workspaceId ?? "", app.id, environmentId, {});
+      toast({ message: t("apps.ops.restartDone") });
+      instancesState.reload();
+    } catch (error) {
+      setActionFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleScale = async () => {
+    if (!environmentId || busyAction) return;
+    setBusyAction("scale");
+    setActionFailure(null);
+    try {
+      await scaleAppReplicas(session.config, session.config.workspaceId ?? "", app.id, environmentId, {
+        replicas: Math.max(0, Number(scaleReplicas) || 0),
+      });
+      toast({ message: t("apps.ops.scaleDone") });
+      setScaleOpen(false);
+      instancesState.reload();
+    } catch (error) {
+      setActionFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRetry = async (deployId: string) => {
+    if (busyAction) return;
+    setBusyAction(`retry:${deployId}`);
+    setActionFailure(null);
+    try {
+      await retryAppDeploy(session.config, session.config.workspaceId ?? "", app.id, deployId);
+      toast({ message: t("apps.deploy.started") });
+      deploysState.reload();
+    } catch (error) {
+      setActionFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCancel = async (deployId: string) => {
+    if (busyAction) return;
+    setBusyAction(`cancel:${deployId}`);
+    setActionFailure(null);
+    try {
+      await cancelAppDeploy(session.config, session.config.workspaceId ?? "", app.id, deployId);
+      deploysState.reload();
+    } catch (error) {
+      setActionFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRollback = async (releaseId: string) => {
+    if (!environmentId || busyAction) return;
+    setBusyAction(`rollback:${releaseId}`);
+    setActionFailure(null);
+    try {
+      await createRelease(session.config, session.config.workspaceId ?? "", app.id, {
+        environment_id: environmentId,
+        intent: "rollback",
+        rollback_of_release_id: releaseId,
+      });
+      toast({ message: t("apps.deploy.started") });
+      onReloadReleases();
+      deploysState.reload();
+    } catch (error) {
+      setActionFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  if (!environment) {
+    return (
+      <Card>
+        <StatePanel kind="empty" prop="wrench" size="sm" title={t("apps.env.empty.title")} />
+      </Card>
+    );
+  }
+
+  const runningTone = latestRelease
+    ? releaseToneOf(latestRelease.state)
+    : latestSucceededDeploy
+      ? deployToneOf(latestSucceededDeploy.state)
+      : "off";
+
+  const runningHeadline = latestSucceededDeploy
+    ? deployHeadline(latestSucceededDeploy, app)
+    : latestRelease
+      ? app.source === "git"
+        ? trunkBranchOf(app)
+        : imageTagOf(app.image?.reference)
+      : t("apps.deploy.notDeployed");
+
+  const runningAuthor = latestSucceededDeploy?.commit_author ||
+    (latestSucceededDeploy?.actor_id ? actorNames.get(latestSucceededDeploy.actor_id) : undefined) ||
+    (latestRelease?.actor.id ? actorNames.get(latestRelease.actor.id) : undefined);
+  const runningAt = latestSucceededDeploy?.finished_at ?? latestSucceededDeploy?.created_at ?? latestRelease?.finished_at ?? latestRelease?.created_at;
+
+  return (
+    <div className="flex flex-col gap-4 animate-rise">
+      {activeConflict && activeConflict.conflict ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn-line bg-warn-bg/60 px-4 py-3 animate-rise">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 flex-none text-warn" aria-hidden="true" />
+            <span className="text-body font-medium text-ink">
+              {t("apps.deploy.conflictBanner", {
+                branch: activeConflict.conflict.branch,
+                count: activeConflict.conflict.files.length,
+              })}
+            </span>
+          </div>
+          <Button size="sm" variant="primary" onClick={() => onOpenConflict(activeConflict.id)}>
+            <GitMerge className="ic h-3.5 w-3.5" aria-hidden="true" />
+            {t("apps.deploy.resolveConflict")}
+          </Button>
+        </div>
+      ) : null}
+
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-4 py-4">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <span className="mt-1.5 flex-none">
+              <StatusDot tone={runningTone === "off" ? "off" : runningTone} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="truncate text-body-lg font-semibold text-ink">{runningHeadline}</span>
+                {latestSucceededDeploy ? (
+                  <DeployModeTag deploy={latestSucceededDeploy} />
+                ) : null}
+                {podStats.total > 0 ? (
+                  <Pill tone={podStats.ready === podStats.total ? "ok" : "warn"} size="sm">
+                    {podStats.ready}/{podStats.total}
+                  </Pill>
+                ) : null}
+              </div>
+              {runningAuthor || runningAt ? (
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-micro text-ink-3">
+                  {runningAuthor ? <span>{runningAuthor}</span> : null}
+                  {runningAuthor && runningAt ? <span>·</span> : null}
+                  {runningAt ? <span>{format.relative(runningAt)}</span> : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex flex-none items-center gap-2">
+            {(canRestart || canScale) && (latestRelease || latestSucceededDeploy) ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="icon-sm" variant="outline" aria-label={t("common.more")}>
+                    <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuGroup>
+                    {canRestart ? (
+                      <DropdownMenuItem disabled={busyAction !== null} onSelect={() => void handleRestart()}>
+                        <RefreshCw className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                        {t("apps.ops.restart")}
+                      </DropdownMenuItem>
+                    ) : null}
+                    {canScale ? (
+                      <DropdownMenuItem
+                        disabled={busyAction !== null}
+                        onSelect={() => {
+                          setScaleReplicas(String(Math.max(1, podStats.total || 1)));
+                          setScaleOpen(true);
+                        }}
+                      >
+                        <SlidersHorizontal className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                        {t("apps.ops.scale")}
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+
+            {canDeploy ? (
+              <Button size="sm" variant="primary" onClick={() => setDeployOpen(true)}>
+                <Rocket className="ic h-3.5 w-3.5" aria-hidden="true" />
+                {t("apps.deploy.action")}
+              </Button>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      {actionFailure ? <ErrorNotice failure={actionFailure} /> : null}
+
+      <Card>
+        <CardHeader className="flex-row items-center justify-between gap-2">
+          <CardTitle>{t("apps.deploy.timeline")}</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {deploysState.loading && deploys.length === 0 ? (
+            <div className="p-6">
+              <StatePanel kind="loading" title={t("common.loading")} />
+            </div>
+          ) : deploys.length === 0 && envReleases.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+              <span className="text-small text-ink-3">{t("apps.deploy.notDeployed")}</span>
+              {canDeploy ? (
+                <Button size="sm" variant="primary" onClick={() => setDeployOpen(true)}>
+                  <Rocket className="ic h-3.5 w-3.5" aria-hidden="true" />
+                  {t("apps.deploy.action")}
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="divide-y divide-line-soft">
+              {deploys.map((deploy) => {
+                const expanded = expandedId === deploy.id;
+                const tone = deployToneOf(deploy.state);
+                const who = deploy.commit_author || actorNames.get(deploy.actor_id) || "—";
+                const isLatestSucceeded = latestSucceededDeploy?.id === deploy.id;
+                return (
+                  <div key={deploy.id} className="transition-colors">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setExpandedId(expanded ? null : deploy.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setExpandedId(expanded ? null : deploy.id);
+                        }
+                      }}
+                      className="flex cursor-pointer flex-wrap items-center gap-3 px-[18px] py-3.5 hover:bg-surface-2/40"
+                    >
+                      <StatusDot tone={tone === "off" ? "off" : tone} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-body font-medium text-ink">
+                            {deployHeadline(deploy, app)}
+                          </span>
+                          <DeployModeTag deploy={deploy} />
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-micro text-ink-3">
+                          <span>{who}</span>
+                          <span>·</span>
+                          <span>{format.relative(deploy.commit_at || deploy.created_at)}</span>
+                          {deploy.merge_branches && deploy.merge_branches.length > 0 ? (
+                            <>
+                              <span>·</span>
+                              <span className="font-mono text-ink-4">{deploy.merge_branches.join(" + ")}</span>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-none items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                        <Pill
+                          size="sm"
+                          tone={
+                            tone === "ok"
+                              ? "ok"
+                              : tone === "run"
+                                ? "run"
+                                : tone === "warn"
+                                  ? "warn"
+                                  : tone === "err"
+                                    ? "err"
+                                    : "neutral"
+                          }
+                        >
+                          {t(`apps.deploy.state.${deploy.state}`)}
+                        </Pill>
+
+                        {deploy.state === "conflict" ? (
+                          <Button size="sm" variant="primary" className="h-7 px-2.5 text-micro" onClick={() => onOpenConflict(deploy.id)}>
+                            {t("apps.deploy.resolveConflict")}
+                          </Button>
+                        ) : null}
+
+                        {(deploy.state === "failed" || deploy.state === "cancelled" || deploy.state === "partial") && canDeploy ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-micro"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleRetry(deploy.id)}
+                          >
+                            <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
+                            {t("apps.deploy.retry")}
+                          </Button>
+                        ) : null}
+
+                        {deploy.state === "building" && canDeploy ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-micro text-ink-3"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleCancel(deploy.id)}
+                          >
+                            <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        ) : null}
+
+                        {deploy.state === "succeeded" && deploy.release_id && !isLatestSucceeded && canRollback ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2.5 text-micro"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleRollback(deploy.release_id!)}
+                          >
+                            <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
+                            {t("apps.deploy.rollbackTo")}
+                          </Button>
+                        ) : null}
+
+                        <ChevronDown
+                          className={cn(
+                            "h-4 w-4 text-ink-4 transition-transform duration-200",
+                            expanded && "rotate-180",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </div>
+
+                    {expanded ? (
+                      <DeployExpandedDetail
+                        appId={app.id}
+                        deploy={deploy}
+                        clusterNames={clusterNames}
+                      />
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <DeployDialog
+        open={deployOpen}
+        app={app}
+        environment={environment}
+        clusterNames={clusterNames}
+        onClose={() => setDeployOpen(false)}
+        onCreated={() => {
+          deploysState.reload();
+          onReloadReleases();
+        }}
+      />
+
+      <Dialog open={scaleOpen} onOpenChange={setScaleOpen}>
+        <DialogContent className="max-w-[360px]">
+          <DialogHeader>
+            <DialogTitle>{t("apps.ops.scale")}</DialogTitle>
+          </DialogHeader>
+          <div className="py-2">
+            <FormField label={t("apps.config.replicas")} htmlFor="quick-scale-replicas">
+              <Input
+                id="quick-scale-replicas"
+                type="number"
+                min={0}
+                max={10000}
+                value={scaleReplicas}
+                onChange={(e) => setScaleReplicas(e.target.value)}
+              />
+            </FormField>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setScaleOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="primary" disabled={busyAction !== null} onClick={() => void handleScale()}>
+              {busyAction === "scale" ? <MosaicSpinner size={14} /> : null}
+              {t("common.confirm")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function DeployExpandedDetail({
+  appId,
+  deploy,
+  clusterNames,
+}: {
+  appId: string;
+  deploy: AppDeploy;
+  clusterNames: Map<string, string>;
+}) {
+  const { t } = useI18n();
+  const session = useSession();
+  const buildState = useAppBuild(session.config, appId, deploy.build_id ?? null, 120);
+  const releaseState = useRelease(session.config, appId, deploy.release_id ?? null);
+
+  const logs = buildState.data?.logs ?? [];
+  const targets = releaseState.data?.targets ?? [];
+
+  return (
+    <div className="flex flex-col gap-3 border-t border-line-soft bg-surface-2/30 px-[18px] py-3.5 animate-rise">
+      {deploy.error?.message ? (
+        <div className="rounded-lg border border-err-line bg-err-bg px-3 py-2 text-mini text-err">
+          {deploy.error.message}
+        </div>
+      ) : null}
+
+      {targets.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {targets.map((target) => {
+            const ok = target.state === "succeeded";
+            const err = target.state === "failed";
+            return (
+              <span
+                key={target.target_id}
+                className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-1 text-micro"
+              >
+                <StatusDot tone={ok ? "ok" : err ? "err" : "run"} />
+                <span className="font-medium text-ink">
+                  {target.cluster_name || clusterNames.get(target.cluster_id) || target.namespace}
+                </span>
+                {target.detail ? <span className="text-ink-3">· {target.detail}</span> : null}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {deploy.build_id ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-1.5 text-micro font-medium text-ink-3">
+            <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("apps.deploy.buildLogs")}</span>
+          </div>
+          <div className="max-h-[220px] overflow-auto rounded-lg border border-line bg-surface p-3 font-mono text-micro leading-relaxed text-ink-2">
+            {buildState.loading && logs.length === 0 ? (
+              <span className="text-ink-4">{t("common.loading")}</span>
+            ) : logs.length === 0 ? (
+              <span className="text-ink-4">—</span>
+            ) : (
+              logs.map((line) => (
+                <div
+                  key={line.seq}
+                  className={cn(
+                    "whitespace-pre-wrap break-all",
+                    line.level === "error" && "text-err",
+                    line.level === "warn" && "text-warn",
+                  )}
+                >
+                  {line.message}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DeployModeTag({ deploy }: { deploy: AppDeploy }) {
+  const { t } = useI18n();
+  const icon =
+    deploy.mode === "integration" ? (
+      <GitMerge className="h-3 w-3" aria-hidden="true" />
+    ) : deploy.mode === "image" ? (
+      <Container className="h-3 w-3" aria-hidden="true" />
+    ) : (
+      <GitBranch className="h-3 w-3" aria-hidden="true" />
+    );
+  const label =
+    deploy.mode === "ref" && deploy.ref
+      ? deploy.ref
+      : deploy.mode === "trunk" && deploy.trunk_branch
+        ? deploy.trunk_branch
+        : t(`apps.deploy.mode.${deploy.mode}`);
+  return (
+    <Tag className="inline-flex items-center gap-1 font-mono">
+      {icon}
+      {label}
+    </Tag>
+  );
+}
+
+function deployHeadline(deploy: AppDeploy, app: App): string {
+  if (deploy.commit_message) return deploy.commit_message;
+  if (deploy.mode === "image") return imageTagOf(deploy.image_ref || app.image?.reference);
+  if (deploy.mode === "integration" && deploy.merge_branches?.length) {
+    return `${deploy.trunk_branch || trunkBranchOf(app)} ← ${deploy.merge_branches.join(", ")}`;
+  }
+  return deploy.ref || deploy.trunk_branch || trunkBranchOf(app) || app.name;
+}

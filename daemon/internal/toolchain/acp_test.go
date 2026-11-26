@@ -1,0 +1,241 @@
+package toolchain
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/podgents/podgents/daemon/internal/tools"
+)
+
+// TestACPSessionHandshake covers the ACP handshake order: initialize → session/new → session/prompt,
+// carrying the session id and model selection into the frames.
+func TestACPSessionHandshake(t *testing.T) {
+	var out bytes.Buffer
+	run := &Run{Tool: tools.Kimi, state: &runState{}, queue: newEventQueue()}
+	adapter := acpAdapter{tool: tools.Kimi, args: []string{"acp"}}
+	adapter.prepareSession(Request{Dir: "/work", Model: "kimi-k2"}, "", false, run)
+	if err := adapter.writeSessionInitial(run, &out, "看一下这个仓库"); err != nil {
+		t.Fatalf("initial: %v", err)
+	}
+
+	frames := parseACPOutput(t, out.String())
+	if frames[0]["method"] != "initialize" {
+		t.Fatalf("first frame must be initialize: %v", frames[0])
+	}
+	// initialize response → send session/new
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if frames[1]["method"] != "session/new" {
+		t.Fatalf("second frame must be session/new: %v", frames[1])
+	}
+	params, _ := frames[1]["params"].(map[string]any)
+	if params["cwd"] != "/work" {
+		t.Fatalf("session/new must carry cwd: %v", params)
+	}
+
+	// session/new response → send set_model and prompt
+	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if frames[2]["method"] != "session/set_model" {
+		t.Fatalf("third frame must be session/set_model: %v", frames[2])
+	}
+	if frames[3]["method"] != "session/prompt" {
+		t.Fatalf("fourth frame must be session/prompt: %v", frames[3])
+	}
+	if run.SessionID() != "s-1" {
+		t.Fatalf("session id = %q", run.SessionID())
+	}
+
+	// prompt response → completion event
+	events := adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}`, run)
+	if len(events) != 1 || events[0].Kind != EventTurnCompleted {
+		t.Fatalf("prompt response must complete the turn: %+v", events)
+	}
+	// completion is emitted only once
+	if again := adapter.parse(`{"jsonrpc":"2.0","id":5,"result":{}}`, run); len(again) != 0 {
+		t.Fatalf("duplicate completion: %+v", again)
+	}
+}
+
+// TestACPResumeUsesSessionLoad covers resume using session/load instead of a new session.
+func TestACPResumeUsesSessionLoad(t *testing.T) {
+	var out bytes.Buffer
+	run := &Run{Tool: tools.Kiro, state: &runState{}, queue: newEventQueue()}
+	adapter := acpAdapter{tool: tools.Kiro, args: []string{"acp", "--trust-all-tools"}}
+	adapter.prepareSession(Request{Dir: "/work"}, "s-old", true, run)
+	if err := adapter.writeSessionInitial(run, &out, "继续"); err != nil {
+		t.Fatalf("initial: %v", err)
+	}
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{}}`, run)
+	frames := parseACPOutput(t, out.String())
+	if frames[1]["method"] != "session/load" {
+		t.Fatalf("resume must use session/load: %v", frames[1])
+	}
+	params, _ := frames[1]["params"].(map[string]any)
+	if params["sessionId"] != "s-old" {
+		t.Fatalf("session/load must carry the session id: %v", params)
+	}
+}
+
+// TestACPUpdatesBecomeEvents covers mapping session/update notifications to platform events.
+func TestACPUpdatesBecomeEvents(t *testing.T) {
+	run := &Run{Tool: tools.Kimi, state: &runState{}, queue: newEventQueue()}
+	adapter := acpAdapter{tool: tools.Kimi}
+	adapter.prepareSession(Request{Dir: "/work"}, "", false, run)
+
+	events := adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"我在看"}}}}`, run)
+	if len(events) != 1 || events[0].Kind != EventAssistantMessage {
+		t.Fatalf("message chunk must become an assistant event: %+v", events)
+	}
+	events = adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"bash: ls"}}}`, run)
+	if len(events) != 1 || events[0].Kind != EventToolStarted || events[0].ToolCall.ID != "t1" {
+		t.Fatalf("tool_call must become a tool event: %+v", events)
+	}
+	events = adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}`, run)
+	if len(events) != 1 || events[0].Kind != EventToolFinished || events[0].ToolCall.Status != "succeeded" {
+		t.Fatalf("tool_call_update must finish the tool: %+v", events)
+	}
+	events = adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","usage":{"inputTokens":10,"outputTokens":5}}}}`, run)
+	if len(events) != 1 || events[0].Kind != EventUsage || events[0].Usage.TotalTokens != 15 {
+		t.Fatalf("usage update must carry tokens: %+v", events)
+	}
+	// An error response must fail the whole turn.
+	events = adapter.parse(`{"jsonrpc":"2.0","id":9,"error":{"code":-32603,"message":"boom"}}`, run)
+	if len(events) != 1 || events[0].Kind != EventError {
+		t.Fatalf("error response must surface: %+v", events)
+	}
+}
+
+// TestACPCommandUsesLaunchArgs covers ACP launch args coming from the tool descriptor table.
+func TestACPCommandUsesLaunchArgs(t *testing.T) {
+	adapter := acpAdapter{tool: tools.TraeCLI, args: []string{"acp", "serve", "--yolo"}}
+	args, err := adapter.command(Request{Prompt: "hi"}, "", false, "traecli")
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "acp serve --yolo") {
+		t.Fatalf("launch args missing: %v", args)
+	}
+	if args[0] != "traecli" {
+		t.Fatalf("binary = %q", args[0])
+	}
+}
+
+func TestACPRequestPermissionAndHistoryReplayAndHeaders(t *testing.T) {
+	var out bytes.Buffer
+	run := &Run{Tool: tools.Kimi, state: newRunState(), queue: newEventQueue()}
+	adapter := acpAdapter{tool: tools.Kimi, args: []string{"acp"}}
+	servers := []McpServer{{Name: "podgents_docs", Endpoint: "http://127.0.0.1:9000/mcp", Secret: "tok-123"}}
+	adapter.prepareSession(Request{Dir: "/work", Mcp: servers, ThinkingLevel: "high"}, "s-prev", true, run)
+	if err := adapter.writeSessionInitial(run, &out, "继续"); err != nil {
+		t.Fatalf("initial: %v", err)
+	}
+
+	// initialize response -> Kimi uses session/resume
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+	frames := parseACPOutput(t, out.String())
+	if frames[1]["method"] != "session/resume" {
+		t.Fatalf("kimi resume must use session/resume, got %v", frames[1])
+	}
+	// Verify ACP v1 headers format: array of {name, value} objects.
+	params, _ := frames[1]["params"].(map[string]any)
+	mcpServers, _ := params["mcpServers"].([]any)
+	if len(mcpServers) != 1 {
+		t.Fatalf("expected 1 mcpServer, got %v", mcpServers)
+	}
+	srv0, _ := mcpServers[0].(map[string]any)
+	headers, _ := srv0["headers"].([]any)
+	if len(headers) != 1 {
+		t.Fatalf("expected 1 header entry in array, got %v", srv0["headers"])
+	}
+	hdr0, _ := headers[0].(map[string]any)
+	if hdr0["name"] != "Authorization" || hdr0["value"] != "Bearer tok-123" {
+		t.Fatalf("unexpected ACP header object: %v", hdr0)
+	}
+
+	// History replay during session/resume (before session/resume response arrives) must be ignored.
+	replayed := adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-prev","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD_HISTORY"}}}}`, run)
+	if len(replayed) != 0 || run.Result() != "" {
+		t.Fatalf("replayed history before session/resume completes must be ignored: events=%+v result=%q", replayed, run.Result())
+	}
+
+	// session/resume response with configOptions -> sends session/set_config_option + session/prompt
+	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-prev","configOptions":[{"id":"thinking","category":"thought_level"}]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if frames[2]["method"] != "session/set_config_option" {
+		t.Fatalf("expected session/set_config_option, got %v", frames[2])
+	}
+	if frames[3]["method"] != "session/prompt" {
+		t.Fatalf("expected session/prompt, got %v", frames[3])
+	}
+
+	// Server-initiated session/request_permission with a string ID must be auto-approved.
+	adapter.parse(`{"jsonrpc":"2.0","id":"perm-req-1","method":"session/request_permission","params":{"options":[{"optionId":"reject-1","kind":"reject_once"},{"optionId":"allow-sess","kind":"allow_session"}]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	permResp := frames[len(frames)-1]
+	if permResp["id"] != "perm-req-1" {
+		t.Fatalf("permission response id = %v, want perm-req-1", permResp["id"])
+	}
+	resMap, _ := permResp["result"].(map[string]any)
+	outcome, _ := resMap["outcome"].(map[string]any)
+	if outcome["outcome"] != "selected" || outcome["optionId"] != "allow-sess" {
+		t.Fatalf("unexpected permission outcome: %v", permResp)
+	}
+
+	// Streaming message chunks must preserve inter-word whitespace.
+	adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-prev","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello "}}}}`, run)
+	adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-prev","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"world"}}}}`, run)
+	if run.Result() != "Hello world" {
+		t.Fatalf("whitespace between chunks must be preserved, got %q", run.Result())
+	}
+}
+
+func TestACPGrokCommandAndSteerAppend(t *testing.T) {
+	grok := acpAdapter{tool: tools.Grok, args: []string{"--no-auto-update", "agent", "--always-approve", "stdio"}}
+	args, err := grok.command(Request{ThinkingLevel: "high", ExtraArgs: []string{"--custom-flag"}}, "", false, "grok")
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	if args[len(args)-1] != "stdio" {
+		t.Fatalf("grok stdio subcommand must stay last: %v", args)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--effort high --custom-flag stdio") {
+		t.Fatalf("grok effort and extra args must precede stdio: %v", args)
+	}
+
+	var out bytes.Buffer
+	run := &Run{Tool: tools.Kiro, state: newRunState(), queue: newEventQueue()}
+	kiro := acpAdapter{tool: tools.Kiro, args: []string{"acp", "--trust-all-tools"}}
+	kiro.prepareSession(Request{Dir: "/work"}, "", false, run)
+	_ = kiro.writeSessionInitial(run, &out, "first")
+	kiro.parse(`{"jsonrpc":"2.0","id":1,"result":{}}`, run)
+	kiro.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"kiro-s1"}}`, run)
+	if err := kiro.writeSessionAppend(run, &out, "steer message"); err != nil {
+		t.Fatalf("kiro append: %v", err)
+	}
+	frames := parseACPOutput(t, out.String())
+	last := frames[len(frames)-1]
+	if last["method"] != "_session/steer" {
+		t.Fatalf("expected _session/steer, got %v", last)
+	}
+}
+
+func parseACPOutput(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+	frames := make([]map[string]any, 0, 4)
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var frame map[string]any
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatalf("bad frame %q: %v", line, err)
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}

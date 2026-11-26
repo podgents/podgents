@@ -1,0 +1,130 @@
+import type { CSSProperties, ReactNode } from "react";
+
+import { useI18n } from "@/lib/i18n";
+import { useReducedMotion } from "@/providers/preferences";
+import { PRESENCE_RULES, type PresenceState } from "@/lib/presence";
+import { cn } from "@/lib/cn";
+import { AGENT_TINT, FAMILY, type GentWho } from "./geometry";
+import { Gent } from "./Gent";
+
+const BADGE_PATH: Record<Exclude<PresenceState, "idle">, ReactNode> = {
+  thinking: <path d="M6 12h.01M12 12h.01M18 12h.01" />,
+  working: <path d="M13 3 5 14h7l-1 7 8-11h-7z" fill="currentColor" stroke="none" />,
+  done: <path d="M20 6 9 17l-5-5" />,
+  silent: <path d="M6 12h12" />,
+  waiting: <path d="M12 6v6l4 2" />,
+  error: <path d="M12 6v7M12 18h.01" />,
+};
+
+export interface AgentAvatarProps {
+  who: GentWho;
+  size?: number;
+  /** Presence state; omitted when there is no run info (avatar only). */
+  state?: PresenceState;
+  /** Real agent name; falls back to the family name when absent (display only). */
+  name?: string;
+  /** Disable looping animation (e.g. static display). */
+  still?: boolean;
+  showRing?: boolean;
+  className?: string;
+}
+
+/**
+ * Agent avatar: rounded-square Gent + status badge + outer ring while thinking/working.
+ * Shape alone distinguishes agents from humans (humans use circular avatars).
+ */
+export function AgentAvatar({ who, size = 32, state = "idle", still = false, showRing = true, className, name }: AgentAvatarProps) {
+  const { t } = useI18n();
+  // Reduced motion comes from system preference or product setting; either disables loops.
+  // State is still conveyed by the badge icon and title text.
+  const reduced = useReducedMotion();
+  const motionOff = still || reduced;
+  const family = FAMILY[who];
+  const rule = PRESENCE_RULES[state];
+  const showBadge = state !== "idle";
+  const ring = showRing && (state === "working" || state === "thinking");
+
+  return (
+    <span
+      className={cn("ava ava-agent", className)}
+      style={{ "--s": `${size}px`, "--tint": AGENT_TINT[who] } as CSSProperties}
+      title={`${name ?? family.name} · ${t(rule.labelKey)}`}
+    >
+      {ring && !motionOff ? <span className={cn("ava-ring", state)} /> : null}
+      <Gent who={who} expression={rule.expression} animation={motionOff ? "" : rule.animations} small={size <= 22} />
+      {showBadge ? (
+        <i className={cn("ava-badge", state)} title={t(rule.labelKey)}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            {BADGE_PATH[state as Exclude<PresenceState, "idle">]}
+          </svg>
+        </i>
+      ) : null}
+    </span>
+  );
+}
+
+export interface AgentPresenceProps {
+  who: GentWho;
+  state: PresenceState;
+  /** Override the avatar name (e.g. show a short id when the event has only agent_id). */
+  name?: string;
+  /** Override the default status text (e.g. "awaiting approval"); badge and semantic color remain. */
+  detail?: string;
+  /** Turns the chip into a button, e.g. to open the agent's run detail. */
+  onActivate?: () => void;
+  /** Accessible name for the action; only used with `onActivate`. */
+  activateLabel?: string;
+  className?: string;
+}
+
+/**
+ * Presence chip (`.pres`).
+ * Text comes from the presence-map label_key; thinking also shows typing dots.
+ */
+export function AgentPresence({ who, state, name, detail, onActivate, activateLabel, className }: AgentPresenceProps) {
+  const { t } = useI18n();
+  const rule = PRESENCE_RULES[state];
+  const content = (
+    <>
+      <AgentAvatar who={who} size={28} state={state} name={name} />
+      <span>
+        <b>{name ?? FAMILY[who].name}</b>
+        <small>
+          {detail ?? t(rule.labelKey)}
+          {state === "thinking" ? (
+            <span className="typing" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          ) : null}
+        </small>
+      </span>
+    </>
+  );
+
+  if (onActivate) {
+    // Keep the agent's name in the accessible name: the visible chip may be collapsed to just its avatar.
+    const label = [name ?? FAMILY[who].name, activateLabel].filter(Boolean).join(" · ");
+    return (
+      <button
+        type="button"
+        className={cn("pres is-link", state, className)}
+        data-agent={who}
+        data-state={state}
+        title={activateLabel}
+        aria-label={label}
+        onClick={onActivate}
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return (
+    <span className={cn("pres", state, className)} data-agent={who} data-state={state}>
+      {content}
+    </span>
+  );
+}
+

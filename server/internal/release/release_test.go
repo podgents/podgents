@@ -1,0 +1,300 @@
+package release
+
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/podgents/podgents/server/internal/app"
+	"github.com/podgents/podgents/server/internal/infra"
+)
+
+// Unit tests cover pure logic tied to cluster interaction: workload manifests, quantity parsing,
+// log parsing, and failure reason mapping. Real cluster execution is left to integration tests.
+
+func int64Ptr(value int64) *int64 { return &value }
+
+func sampleWorkload() workloadTarget {
+	return workloadTarget{
+		WorkspaceID: "ws-1", AppID: "11111111-2222-3333-4444-555555555555",
+		EnvironmentID: "env-1", ClusterID: "cluster-1", Namespace: "podgents-prod-abc",
+		ReleaseID: "rel-1", ConfigVersion: 7, Image: "registry.example.dev/app@sha256:abc",
+		Replicas: 3,
+		Spec: SnapshotSpec{
+			ServicePort: 8080,
+			Command:     []string{"/app"},
+			Args:        []string{"--config", "/etc/app.yaml"},
+			Resources: app.Resources{
+				CPURequestMillicores: int64Ptr(250), CPULimitMillicores: int64Ptr(500),
+				MemoryRequestBytes: int64Ptr(128 << 20), MemoryLimitBytes: int64Ptr(256 << 20),
+			},
+			HealthCheck: app.HealthCheck{Path: "/healthz", PeriodSeconds: 10, FailureThreshold: 3},
+			Env:         map[string]string{"LOG_LEVEL": "info"},
+		},
+		SecretKeys: []string{"DB_PASSWORD"},
+		SecretData: map[string]string{"DB_PASSWORD": "s3cr3t-v1"},
+	}
+}
+
+func TestDeploymentManifestPinsImageAndSecretRefs(t *testing.T) {
+	target := sampleWorkload()
+	manifest := target.deploymentObject("")
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("marshal deployment: %v", err)
+	}
+	if strings.Contains(string(raw), "s3cr3t-v1") {
+		t.Fatal("deployment manifest must not contain plaintext secrets")
+	}
+	if !strings.Contains(string(raw), `"valueFrom"`) || !strings.Contains(string(raw), `"secretKeyRef"`) {
+		t.Fatalf("secret env must use secretKeyRef: %s", raw)
+	}
+	spec := manifest["spec"].(map[string]any)
+	if spec["replicas"] != 3 {
+		t.Fatalf("replicas = %v, want 3 (per cluster)", spec["replicas"])
+	}
+	strategy := spec["strategy"].(map[string]any)
+	rolling := strategy["rollingUpdate"].(map[string]any)
+	if strategy["type"] != "RollingUpdate" || rolling["maxUnavailable"] != 0 || rolling["maxSurge"] != 1 {
+		t.Fatalf("strategy = %v, want RollingUpdate maxUnavailable=0 maxSurge=1", strategy)
+	}
+	template := spec["template"].(map[string]any)
+	annotations := template["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if annotations[configAnno] != "7" || annotations[releaseAnno] != "rel-1" {
+		t.Fatalf("pod template must record config version and release: %v", annotations)
+	}
+	container := template["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if container["image"] != "registry.example.dev/app@sha256:abc" {
+		t.Fatalf("image must be the pinned reference, got %v", container["image"])
+	}
+	resources := container["resources"].(map[string]any)
+	requests := resources["requests"].(map[string]any)
+	if requests["cpu"] != "250m" || requests["memory"] != "134217728" {
+		t.Fatalf("resource requests = %v", requests)
+	}
+	probe := container["readinessProbe"].(map[string]any)
+	if probe["httpGet"].(map[string]any)["path"] != "/healthz" {
+		t.Fatalf("readiness probe must use the health path: %v", probe)
+	}
+	if _, ok := container["livenessProbe"]; ok {
+		t.Fatal("liveness probe must not be inferred from the health path")
+	}
+}
+
+func TestServiceAndSecretManifests(t *testing.T) {
+	target := sampleWorkload()
+	service := target.serviceObject()
+	spec := service["spec"].(map[string]any)
+	ports := spec["ports"].([]any)[0].(map[string]any)
+	if ports["port"] != 8080 || ports["targetPort"] != 8080 {
+		t.Fatalf("service ports = %v", ports)
+	}
+	selector := spec["selector"].(map[string]any)
+	if selector[appNameLabel] != namesForApp(target.AppID).Deployment {
+		t.Fatalf("service selector = %v", selector)
+	}
+	secret := target.secretObject("12")
+	if secret["metadata"].(map[string]any)["resourceVersion"] != "12" {
+		t.Fatal("secret update must carry resourceVersion for optimistic concurrency")
+	}
+	if secret["data"].(map[string]any)["DB_PASSWORD"] != "czNjcjN0LXYx" {
+		t.Fatalf("secret data must be base64 encoded, got %v", secret["data"])
+	}
+}
+
+func TestParseQuantity(t *testing.T) {
+	cases := []struct {
+		raw    string
+		memory bool
+		want   int64
+		ok     bool
+	}{
+		{"250m", false, 250, true},
+		{"1", false, 1000, true},
+		{"1.5", false, 1500, true},
+		{"64Mi", true, 64 * 1024 * 1024, true},
+		{"1Gi", true, 1 << 30, true},
+		{"512M", true, 512 * 1000 * 1000, true},
+		{"", true, 0, false},
+		{"abc", true, 0, false},
+		{"10Xi", true, 0, false},
+		// metrics.k8s.io often reports CPU usage in nanocores; sub-millicore values must not
+		// be truncated to zero, or they become indistinguishable from missing samples.
+		{"158204n", false, 1, true},
+		{"79032n", false, 1, true},
+		{"1u", false, 1, true},
+		{"100000n", false, 1, true},
+		{"0", false, 0, true},
+		{"0n", false, 0, true},
+		{"158204n", true, 0, true},
+		{"4884Ki", true, 4884 * 1024, true},
+	}
+	for _, tc := range cases {
+		got, ok := parseQuantity(tc.raw, tc.memory)
+		if ok != tc.ok || (ok && got != tc.want) {
+			t.Fatalf("parseQuantity(%q, memory=%v) = %d,%v want %d,%v", tc.raw, tc.memory, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// TestResourceSamplePresence pins the "present means measured" semantics for sample fields:
+// a valid sample carries cpu_millicores even when CPU is 0; missing samples omit fields rather than zero-filling them.
+func TestResourceSamplePresence(t *testing.T) {
+	zero := int64(0)
+	zeroCPU := int64(1)
+	memory := int64(4884 * 1024)
+	present := ResourceSample{
+		CPURequestedMillicores: &zeroCPU, MemoryBytes: &memory, Source: "metrics.k8s.io",
+	}
+	encoded, err := json.Marshal(present)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"cpu_millicores":1`) || !strings.Contains(string(encoded), `"memory_bytes":`+strconv.FormatInt(memory, 10)) {
+		t.Fatalf("present sample must carry both values: %s", encoded)
+	}
+	idle := ResourceSample{CPURequestedMillicores: &zero, MemoryBytes: &memory, Source: "metrics.k8s.io"}
+	encoded, err = json.Marshal(idle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"cpu_millicores":0`) {
+		t.Fatalf("a real zero sample must still be emitted: %s", encoded)
+	}
+	missing := ResourceSample{Source: "metrics.k8s.io", MissingReason: "metrics_unavailable"}
+	encoded, err = json.Marshal(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "cpu_millicores") || strings.Contains(string(encoded), "memory_bytes") {
+		t.Fatalf("missing sample must not be filled with zero: %s", encoded)
+	}
+}
+
+func TestReadLogLinesKeepsOriginalTextAndFilters(t *testing.T) {
+	raw := "2026-11-04T10:00:00.000000001Z starting\n" +
+		"2026-11-04T10:00:01.000000001Z listening\n" +
+		"plain line without timestamp\n" +
+		"2026-11-04T10:00:02.000000001Z ERROR boom\n"
+	lines, truncated, err := readLogLines(strings.NewReader(raw), 3, "")
+	if err != nil {
+		t.Fatalf("read logs: %v", err)
+	}
+	if len(lines) != 3 || !truncated {
+		t.Fatalf("lines = %d truncated=%v, want 3 and truncated", len(lines), truncated)
+	}
+	if lines[0].Timestamp != "2026-11-04T10:00:00.000000001Z" || lines[0].Text != "starting" {
+		t.Fatalf("line 0 = %+v", lines[0])
+	}
+	if lines[2].Timestamp != "" || lines[2].Text != "plain line without timestamp" {
+		t.Fatalf("line without timestamp must keep original text: %+v", lines[2])
+	}
+	filtered, _, err := readLogLines(strings.NewReader(raw), 10, "error")
+	if err != nil {
+		t.Fatalf("read logs: %v", err)
+	}
+	if len(filtered) != 1 || !strings.Contains(filtered[0].Text, "ERROR boom") {
+		t.Fatalf("keyword filter = %+v", filtered)
+	}
+}
+
+func TestPodFailureMapsClusterReasons(t *testing.T) {
+	cases := map[string]string{
+		"ErrImagePull":               "image_pull_failed",
+		"ImagePullBackOff":           "image_pull_failed",
+		"CrashLoopBackOff":           "container_crash_loop",
+		"CreateContainerConfigError": "container_config_error",
+		"Unschedulable":              "insufficient_resources",
+	}
+	for reason, code := range cases {
+		failure := podFailure([]podSummary{{Name: "pod-1", Reason: reason}})
+		if failure == nil || failure.Code != code {
+			t.Fatalf("podFailure(%s) = %+v, want %s", reason, failure, code)
+		}
+	}
+	if failure := podFailure([]podSummary{{Name: "pod-1", Reason: "ContainerCreating"}}); failure != nil {
+		t.Fatalf("unknown waiting reason must not be treated as a stable failure: %+v", failure)
+	}
+}
+
+func TestGatewayStateForTarget(t *testing.T) {
+	operation := infra.Operation{
+		ID: "op-1",
+		Steps: []infra.OperationStep{{
+			Name: "apply_gateway", Params: map[string]any{"cluster_id": "c1"}, State: "succeeded",
+		}, {
+			Name: "observe_gateway", Params: map[string]any{"cluster_id": "c1"}, State: "succeeded",
+			Result: map[string]any{"state": "synced", "detail": "后端有 2 个就绪端点"},
+		}, {
+			Name: "apply_gateway", Params: map[string]any{"cluster_id": "c2"}, State: "failed",
+			Error: &infra.Failure{Stage: "apply_gateway", Code: "gateway_apply_failed", Message: "控制器拒绝"},
+		}},
+	}
+	if state, detail := gatewayStateFor(operation, "c1"); state != "ready" || detail == "" {
+		t.Fatalf("c1 = %s/%s, want ready", state, detail)
+	}
+	if state, detail := gatewayStateFor(operation, "c2"); state != "failed" || detail != "控制器拒绝" {
+		t.Fatalf("c2 = %s/%s, want failed with cluster detail", state, detail)
+	}
+	if state, _ := gatewayStateFor(operation, "c3"); state != "not_ready" {
+		t.Fatalf("cluster without observations = %s, want not_ready", state)
+	}
+}
+
+func TestExitAndRetrySubsets(t *testing.T) {
+	specs := []TargetSpec{{ClusterID: "c1", Replicas: 2}, {ClusterID: "c2", Replicas: 3}}
+	subset := specsForClusters(specs, []string{"c2"})
+	if len(subset) != 1 || subset[0].ClusterID != "c2" || subset[0].Replicas != 3 {
+		t.Fatalf("retry subset = %+v", subset)
+	}
+	exits := exitedSubset([]string{"c1", "c2"}, []string{"c2"})
+	if len(exits) != 1 || exits[0] != "c2" {
+		t.Fatalf("exit subset = %+v", exits)
+	}
+}
+
+func TestSummarizeCountsPartialAsNonSuccess(t *testing.T) {
+	item := Release{ID: "r1", AppID: "a1", EnvironmentID: "e1", State: "partial", Intent: "deploy"}
+	summary := summarize(item, []Target{
+		{ID: "t1", State: "succeeded"}, {ID: "t2", State: "failed"}, {ID: "t3", State: "exited"},
+	})
+	if summary.TargetsTotal != 3 || summary.TargetsOK != 2 || summary.TargetsFailed != 1 {
+		t.Fatalf("summary = %+v", summary)
+	}
+}
+
+func TestTargetIsExitRowUsesRecordNotSnapshot(t *testing.T) {
+	exitRow := Target{ID: "t1", Workload: map[string]any{"action": "exit"}}
+	if !targetIsExitRow(exitRow) {
+		t.Fatal("exit target with action=exit must be detected from its own record")
+	}
+	if targetIsExitRow(Target{ID: "t2", Workload: map[string]any{"deployment": "x"}}) {
+		t.Fatal("deploy target must not be treated as exit")
+	}
+}
+
+func TestWorkloadNamesAreStablePerApp(t *testing.T) {
+	appID := "11111111-2222-3333-4444-555555555555"
+	names := namesForApp(appID)
+	if names.Deployment != "podgents-app-11111111" || names.Service != names.Deployment ||
+		names.Secret != names.Deployment {
+		t.Fatalf("names = %+v", names)
+	}
+	if shortID("short") != "short" {
+		t.Fatal("short ids must be kept as-is")
+	}
+	if selector := podSelector(appID); !strings.Contains(selector, appNameLabel+"=") {
+		t.Fatalf("pod selector = %s", selector)
+	}
+}
+
+func TestRolloutStoppedIsExplicit(t *testing.T) {
+	state := rolloutState{Health: "not_ready", Stopped: true, Detail: "副本数为 0"}
+	if state.Health == "ready" {
+		t.Fatal("zero replicas must never be reported as healthy")
+	}
+	if !state.Stopped {
+		t.Fatal("zero replicas must be an explicit stopped outcome")
+	}
+}

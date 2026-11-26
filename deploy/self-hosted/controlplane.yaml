@@ -1,0 +1,147 @@
+# PodGents self-hosted configuration (image defaults, overridable by a mounted file or PODGENTS_* variables).
+#
+# Secrets are never written here; inject them through environment variables:
+#   PODGENTS_DATABASE_URL            e.g. postgres://podgents:***@postgres:5432/podgents?sslmode=disable
+#   PODGENTS_SECRET_ENCRYPTION_KEY   base64(32 bytes) envelope encryption key; generate with
+#                                   `openssl rand -base64 32` and never reuse the development value in production
+#   PODGENTS_PUBLIC_URL              public base URL, e.g. https://podgents.example.com
+#
+# Hosted and self-hosted builds share the same fields: instance_mode only changes
+# presentation and default feature switches, never the API, event or error contracts.
+# Self-hosted instances never connect to a hosted service.
+
+environment: production
+instance_mode: self_hosted
+
+http:
+  addr: ":8080"
+  public_url: "http://localhost:8080"
+  # Web bundle directory: /app/web in the image, web in the release bundle; empty serves the API only.
+  web_dir: "/app/web"
+  read_timeout: 30s
+  write_timeout: 0s        # SSE streams are bounded by heartbeats and client disconnects
+  idle_timeout: 120s
+  shutdown_timeout: 15s
+  # The control plane gzips JSON API responses when the client supports it. Enabled by default
+  # because self-hosted links are often slow and most proxies omit application/json from gzip_types.
+  # Disable it when the proxy already compresses the same responses; never compress twice.
+  # SSE, artifact downloads and responses under 1 KiB (including errors) are never compressed.
+  compress: true
+
+site:
+  # ICP filing number shown in the site footer (empty hides it). Also via PODGENTS_SITE_ICP_NUMBER.
+  icp_number: ""
+  # Optional filing lookup URL; defaults to https://beian.miit.gov.cn/ when empty.
+  icp_url: ""
+
+desktop:
+  # Desktop download page (or installer URL). This only selects where the download entry points.
+  # The published desktop version is artifacts.desktop_version, returned by /api/v1/meta so
+  # builds that cannot update in place (for example unsigned macOS packages) can compare versions.
+  # Point it at the project releases or at a self-hosted build download.
+  download_url: "https://github.com/podgents/podgents/releases"
+
+ssh:
+  # The SSH terminal runs over WebSocket on the existing HTTPS port; no extra port is needed.
+  session_ttl: 8h
+
+database:
+  # Injected only through PODGENTS_DATABASE_URL. Releases run migrate explicitly; startup never migrates.
+  url: ""
+  max_conns: 10
+  connect_timeout: 5s
+  auto_migrate: false
+
+auth:
+  # email signs in and registers by email code (requires a mail channel); GitHub/GitLab/Google need OAuth credentials.
+  providers: [password]
+  forgot_password: true
+  session_ttl: 720h
+  allow_registration: true # when disabled, join only through a workspace invitation
+  invitation_ttl: 168h
+  reset_ttl: 2h
+  password_min_length: 8
+  mail:
+    # none: no mail is sent; password reset and email codes return unsupported(email_not_configured).
+    # Enable SMTP through PODGENTS_SMTP_HOST / PODGENTS_SMTP_FROM and related variables.
+    mode: none
+
+secrets:
+  # Must be injected through PODGENTS_SECRET_ENCRYPTION_KEY; empty rejects the image default.
+  encryption_key: ""
+  key_version: 1
+
+storage:
+  # File directory on the persistent volume; back it up together with the database.
+  files_dir: "/data/files"
+
+i18n:
+  locales: [zh-CN, en]
+  default_locale: en
+
+machine:
+  connect_token_ttl: 30m
+  heartbeat_interval: 30s
+  offline_after: 90s
+  credential_ttl: 0s
+
+artifacts:
+  # Pinned versions and artifact sources for one-command machine onboarding. Without them,
+  # generating a connect command fails closed. Every entry can be overridden by the matching
+  # PODGENTS_ARTIFACTS_<KEY> variable (for example PODGENTS_ARTIFACTS_DESKTOP_VERSION); the variable wins.
+  version: "0.1.0.0"
+  # Daemon, control plane, web and desktop versions are independent and must match manifest.json.
+  # Empty means the instance does not advertise that artifact: the contract omits empty fields,
+  # so dependent features degrade silently (desktop cannot learn its target version). Fill these in when publishing.
+  controlplane_version: "0.1.0.0"
+  web_version: "0.1.0.0"
+  desktop_version: "0.1.0-0"
+  min_daemon_version: ""
+  targets: [darwin/arm64, linux/amd64, linux/arm64]
+  local_dir: ""
+  github_repo: ""
+  github_token_env: ""
+
+agent:
+  elevation_ttl: 15m
+
+# Official runtime: the Pi executor bundled in the image, so Agents can run without a connected
+# machine. Disabled by default; set enabled to true (or PODGENTS_OFFICIAL_RUNTIME_ENABLED=true).
+# Model endpoints and keys are configured per workspace under Settings -> Model service, not here.
+official_runtime:
+  enabled: false
+  # Concurrent runs per workspace (the host starts one executor per registered workspace).
+  capacity: 1
+  # Data directory defaults next to files_dir (/data/runtime in the image); back it up with the database.
+  data_dir: ""
+  # Callback URL defaults to 127.0.0.1 on the listen address; set it explicitly behind proxies or multiple NICs.
+  control_plane_url: ""
+
+deploy:
+  rollout_timeout: 120s
+  poll_interval: 2s
+  max_log_lines: 1000
+  log_follow_heartbeat: 15s
+
+limits:
+  run_retry_max_attempts: 5
+  run_heartbeat_timeout: 45s
+  result_submit_window: 24h
+  automation_work_expiry: 12h
+  log_retention: 336h
+  metrics_sample_interval: 15s
+  event_replay_max: 2000
+  event_stream_heartbeat: 20s
+  max_upload_bytes: 67108864
+  run_context_budget_tokens: 12000
+  # Sync interval for auto-updating skills (repository/runtime imports); <= 0 falls back to 15m.
+  skill_auto_update_interval: 15m
+
+support:
+  min_daemon_version: "0.1.0"
+  min_web_version: "0.1.0"
+  min_kubernetes_version: "1.27"
+
+log:
+  level: info
+  format: json

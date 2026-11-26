@@ -1,0 +1,31 @@
+{
+  "name": "podgents-desktop",
+  "version": "0.1.0-0",
+  "private": true,
+  "description": "PodGents desktop shell (Electron)",
+  "author": "PodGents",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "main": "dist/main.js",
+  "scripts": {
+    "dev": "npm run build && electron .",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "runtime:prepare": "node scripts/prepare-runtime.mjs",
+    "pack": "node scripts/package.mjs --dir",
+    "dist": "node scripts/package.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "electron": "^45.3.3",
+    "electron-builder": "^26.18.0",
+    "typescript": "~5.6.3",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

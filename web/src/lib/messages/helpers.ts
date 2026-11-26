@@ -1,0 +1,108 @@
+import type { MessageKey } from "./catalog";
+
+/** Known `details.reason` values map to registered text; unknown ones show only the error code. */
+const ERROR_REASON_KEYS: Record<string, MessageKey> = {
+  "invitation_invalid.email_mismatch": "error.reason.invitation_invalid.email_mismatch",
+  "invitation_invalid.invitation_expired": "error.reason.invitation_invalid.invitation_expired",
+  "invitation_invalid.reset_token_invalid": "error.reason.invitation_invalid.reset_token_invalid",
+  "invitation_invalid.reset_token_expired": "error.reason.invitation_invalid.reset_token_expired",
+  "elevation_denied.approver_not_qualified": "error.reason.elevation_denied.approver_not_qualified",
+  "forbidden.not_participant": "error.reason.forbidden.not_participant",
+  "forbidden.parent_topic_not_visible": "error.reason.forbidden.parent_topic_not_visible",
+  "conflict.email_exists": "error.reason.conflict.email_exists",
+  "forbidden.registration_disabled": "error.reason.forbidden.registration_disabled",
+  "invalid_credentials.email_code_invalid": "error.reason.invalid_credentials.email_code_invalid",
+  "conflict.already_member": "error.reason.conflict.already_member",
+  "conflict.invitation_exists": "error.reason.conflict.invitation_exists",
+  "conflict.superadmin_requires_transfer": "error.reason.conflict.superadmin_requires_transfer",
+  "conflict.self_role_change": "error.reason.conflict.self_role_change",
+  "forbidden.self_grant_change": "error.reason.forbidden.self_grant_change",
+  "conflict.app_name_exists": "error.reason.conflict.app_name_exists",
+  "conflict.project_name_exists": "error.reason.conflict.project_name_exists",
+  "conflict.work_group_name_exists": "error.reason.conflict.work_group_name_exists",
+  "conflict.workflow_name_exists": "error.reason.conflict.workflow_name_exists",
+  "conflict.skill_name_exists": "error.reason.conflict.skill_name_exists",
+  "conflict.builtin_skill_cannot_delete": "error.reason.conflict.builtin_skill_cannot_delete",
+  "conflict.builtin_skill_cannot_overwrite": "error.reason.conflict.builtin_skill_cannot_overwrite",
+  "invalid_argument.builtin_skill_name_immutable": "error.reason.invalid_argument.builtin_skill_name_immutable",
+  "conflict.connection_name_exists": "error.reason.conflict.connection_name_exists",
+  "conflict.role_name_taken": "error.reason.conflict.role_name_taken",
+  "conflict.role_in_use": "error.reason.conflict.role_in_use",
+  "role_required.superadmin_required": "error.reason.role_required.superadmin_required",
+  "role_required.permission_not_in_role": "error.reason.role_required.permission_not_in_role",
+  "role_required.role_not_within_actor": "error.reason.role_required.role_not_within_actor",
+  "invalid_argument.owner_only_permission": "error.reason.invalid_argument.owner_only_permission",
+  "invitation_invalid.role_deleted": "error.reason.invitation_invalid.role_deleted",
+  "invalid_argument.masked_value": "error.reason.invalid_argument.masked_value",
+  "invalid_argument.unknown_preset": "error.reason.invalid_argument.unknown_preset",
+  "invalid_argument.invalid_emoji": "error.reason.invalid_argument.invalid_emoji",
+  "invalid_argument.invalid_format": "error.reason.invalid_argument.invalid_format",
+  "invalid_argument.invalid_file_id": "error.reason.invalid_argument.invalid_file_id",
+  "invalid_argument.upload_not_found": "error.reason.invalid_argument.upload_not_found",
+  "invalid_argument.upload_not_image": "error.reason.invalid_argument.upload_not_image",
+  "invalid_argument.upload_too_large": "error.reason.invalid_argument.upload_too_large",
+  "invalid_argument.login_provider_not_enabled": "error.reason.invalid_argument.login_provider_not_enabled",
+  "unsupported.email_not_configured": "error.reason.unsupported.email_not_configured",
+  "unsupported.provider_not_configured": "error.reason.unsupported.provider_not_configured",
+};
+
+export function errorReasonKey(code: string, reason: unknown): MessageKey | null {
+  if (typeof reason !== "string") return null;
+  return ERROR_REASON_KEYS[`${code}.${reason}`] ?? null;
+}
+
+/**
+ * Failure stages and continue actions accept only values registered in the contract; anything else falls back,
+ * so raw enum text never reaches the user.
+ */
+const FAILURE_STAGE_KEYS: Record<string, MessageKey> = {
+  lease: "run.failureStage.lease",
+  spawn: "run.failureStage.spawn",
+  tool: "run.failureStage.tool",
+  auth: "run.failureStage.auth",
+  context: "run.failureStage.context",
+  quota: "run.failureStage.quota",
+  report: "run.failureStage.report",
+  reconcile: "run.failureStage.reconcile",
+  unknown: "run.failureStage.unknown",
+};
+
+const FAILURE_REASON_KEYS: Record<string, MessageKey> = {
+  workdir_too_long: "run.failureReason.workdir_too_long",
+  tool_exited: "run.failureReason.tool_exited",
+  tool_timeout: "run.failureReason.tool_timeout",
+  tool_idle_timeout: "run.failureReason.tool_idle_timeout",
+  reconcile_timeout: "run.failureReason.reconcile_timeout",
+  machine_offline: "run.failureReason.machine_offline",
+  tool_start_failed: "run.failureReason.tool_start_failed",
+  tool_not_available: "run.failureReason.tool_not_available",
+  model_quota_exceeded: "run.failureReason.model_quota_exceeded",
+};
+
+const CONTINUE_ACTION_KEYS: Record<string, MessageKey> = {
+  retry_run: "run.continue.retry_run",
+  lease_lost: "run.continue.lease_lost",
+  run_process_exited: "run.continue.run_process_exited",
+  agent_disabled: "run.continue.agent_disabled",
+  workspace_deleted: "run.continue.workspace_deleted",
+  tool_start_failed: "run.continue.tool_start_failed",
+  workspace_dir_unusable: "run.continue.workspace_dir_unusable",
+  start_rejected: "run.continue.start_rejected",
+  daemon_stopped: "run.continue.daemon_stopped",
+  "run.continue.login_tool": "run.continue.login_tool",
+
+
+
+};
+
+export function failureStageKey(stage: string | undefined): MessageKey {
+  return (stage && FAILURE_STAGE_KEYS[stage]) || "run.failureStage.unknown";
+}
+
+export function continueActionKey(key: string | undefined): MessageKey {
+  return (key && CONTINUE_ACTION_KEYS[key]) || "run.continue.unknown";
+}
+/** Failure reasons come from stable server ids; unregistered ones fall back to a generic note. */
+export function failureReasonKey(reason: string | undefined): MessageKey {
+  return (reason && FAILURE_REASON_KEYS[reason]) || "run.failureReason.unknown";
+}

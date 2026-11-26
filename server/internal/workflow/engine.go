@@ -1,0 +1,913 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/topic"
+)
+
+var errBreak = errors.New("workflow: break")
+
+// errDetached ends the execution of a run whose budget ran out while an agent was still
+// working. The run stays open: the agent's own outcome is what settles it.
+var errDetached = errors.New("workflow: run detached")
+
+// execution carries one recipe run's in-memory state. The topic is created lazily on the first
+// agent step so a recipe made only of conditions does not leave an empty chat behind.
+type execution struct {
+	service   *Service
+	ctx       context.Context
+	workflow  Workflow
+	run       Run
+	actorID   string
+	topicID   string
+	lastAgent string
+	stepSeq   int
+	last      string
+	outputs   []string
+}
+
+// execute is the background entry point. It is deliberately detached from the HTTP request:
+// a manual run returns its run id immediately and keeps executing after the response.
+func (s *Service) execute(runID, workflowID, workspaceID string) {
+	s.slots <- struct{}{}
+	defer func() { <-s.slots }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), s.opts.RunTimeout)
+	defer cancel()
+
+	run, err := s.loadRun(ctx, workspaceID, runID)
+	if err != nil {
+		s.logger().Error("workflow_run_load_failed", "run_id", runID, "error", err)
+		return
+	}
+	if run.Status != StatusQueued {
+		return
+	}
+	workflow, err := s.workflowForRun(ctx, workspaceID, workflowID, run)
+	if err != nil {
+		s.finishRun(ctx, runID, StatusFailed, "", "workflow_not_found", time.Time{})
+		return
+	}
+	actorID := run.CreatedBy
+	if actorID == "" {
+		actorID = workflow.CreatedBy
+	}
+	ex := &execution{service: s, ctx: ctx, workflow: workflow, run: run, actorID: actorID, topicID: run.TopicID}
+	if _, err := s.pool.Exec(ctx, `UPDATE workflow_runs
+		SET status = 'running', started_at = now() WHERE id = $1 AND status = 'queued'`, runID); err != nil {
+		return
+	}
+	err = ex.executeSteps(workflow.Steps, "", 0)
+	if errors.Is(err, errDetached) {
+		s.markDetached(runID)
+		s.logger().Info("workflow_run_detached", "run_id", runID, "workflow_id", workflowID)
+		return
+	}
+	if err != nil {
+		message := errorText(err)
+		s.finishRun(ctx, runID, StatusFailed, ex.last, message, time.Time{})
+		s.logger().Info("workflow_run_failed", "run_id", runID, "workflow_id", workflowID, "reason", message)
+		return
+	}
+	s.finishRun(ctx, runID, StatusSucceeded, ex.last, "", time.Time{})
+}
+
+// markDetached records that the execution let go of the run while an agent kept working,
+// so the sweep can tell a spent budget from a lost process.
+func (s *Service) markDetached(runID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs SET detached_at = now() WHERE id = $1 AND status = 'running'`, runID); err != nil {
+		s.logger().Error("workflow_run_detach_failed", "run_id", runID, "error", err)
+	}
+}
+
+// runDefinition is the snapshot pinned when a run is queued. Editing the
+// workflow afterwards must not change what this run executes.
+type runDefinition struct {
+	Name        string `json:"name"`
+	WorkGroupID string `json:"work_group_id"`
+	HideTopic   bool   `json:"hide_topic"`
+	Steps       []Step `json:"steps"`
+}
+
+func (s *Service) workflowForRun(ctx context.Context, workspaceID, workflowID string, run Run) (Workflow, error) {
+	if len(run.Definition) > 2 {
+		var pinned runDefinition
+		if err := json.Unmarshal(run.Definition, &pinned); err == nil && pinned.Steps != nil {
+			return Workflow{
+				ID: workflowID, WorkspaceID: workspaceID, Name: pinned.Name,
+				WorkGroupID: pinned.WorkGroupID, HideTopic: pinned.HideTopic,
+				Steps: pinned.Steps, CreatedBy: run.CreatedBy,
+			}, nil
+		}
+	}
+	return s.loadWorkflow(ctx, workspaceID, workflowID)
+}
+
+func (s *Service) loadRun(ctx context.Context, workspaceID, runID string) (Run, error) {
+	if _, err := uuid.Parse(runID); err != nil {
+		return Run{}, notFound()
+	}
+	run, err := scanRun(s.pool.QueryRow(ctx, `
+		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
+		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
+		       definition_version, definition, created_at, started_at, finished_at
+		FROM workflow_runs WHERE workspace_id = $1 AND id = $2`, workspaceID, runID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Run{}, notFound()
+	}
+	return run, err
+}
+
+func (s *Service) loadWorkflow(ctx context.Context, workspaceID, workflowID string) (Workflow, error) {
+	item, err := scanWorkflow(s.pool.QueryRow(ctx, `
+		SELECT `+workflowColumns+`
+		FROM workflows w
+		LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
+		WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL`, workspaceID, workflowID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workflow{}, notFound()
+	}
+	return item, err
+}
+
+// finishRun records the terminal status. It always writes on its own short-lived context: the
+// execution context can be spent by a long step or cancelled on shutdown, and the run would
+// otherwise stay "running" forever. A zero end time means "now".
+func (s *Service) finishRun(ctx context.Context, runID, status, output, message string, endedAt time.Time) {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := s.pool.Exec(writeCtx, `UPDATE workflow_runs
+		SET status = $2, output = $3, error = $4, finished_at = coalesce($5::timestamptz, now())
+		WHERE id = $1 AND status IN ('queued', 'running')`,
+		runID, status, truncateRunes(output, 20000), message, stamp(endedAt)); err != nil {
+		s.logger().Error("workflow_run_finish_failed", "run_id", runID, "error", err)
+	}
+}
+
+// stamp passes a zero end time as NULL so the statement writes its own now(); pgx would
+// otherwise encode it as year 1.
+func stamp(at time.Time) any {
+	if at.IsZero() {
+		return nil
+	}
+	return at
+}
+
+// executeSteps walks one level of the tree. errBreak is the only control-flow error and is
+// consumed by the nearest loop.
+func (ex *execution) executeSteps(steps []Step, parentID string, iteration int) error {
+	for _, step := range steps {
+		if err := ex.executeStep(step, parentID, iteration); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (ex *execution) executeStep(step Step, parentID string, iteration int) error {
+	switch step.Kind {
+	case StepAgent:
+		recordID, err := ex.startStep(step, parentID, iteration, step.Instruction)
+		if err != nil {
+			return err
+		}
+		output, err := ex.runAgentStep(step, recordID)
+		if err != nil {
+			ex.failStep(recordID, output, err)
+			return err
+		}
+		ex.finishStep(recordID, StatusSucceeded, output, "")
+		return nil
+	case StepHandoff:
+		recordID, err := ex.startStep(step, parentID, iteration, step.Note)
+		if err != nil {
+			return err
+		}
+		output, err := ex.handoffStep(step, ex.renderInstruction(step.Note), recordID)
+		if err != nil {
+			ex.failStep(recordID, output, err)
+			return err
+		}
+		ex.finishStep(recordID, StatusSucceeded, output, "")
+		return nil
+	case StepCondition:
+		recordID, err := ex.startStep(step, parentID, iteration, step.Condition)
+		if err != nil {
+			return err
+		}
+		matched, err := ex.evaluate(step.Condition)
+		if err != nil {
+			ex.finishStep(recordID, StatusFailed, "", errorText(err))
+			return err
+		}
+		branch := step.FalseSteps
+		label := "false"
+		if matched {
+			branch = step.TrueSteps
+			label = "true"
+		}
+		err = ex.executeSteps(branch, step.ID, iteration)
+		if errors.Is(err, errBreak) {
+			ex.finishStep(recordID, StatusSucceeded, label+" / break", "")
+			return err
+		}
+		if err != nil {
+			ex.failStep(recordID, label, err)
+			return err
+		}
+		ex.finishStep(recordID, StatusSucceeded, label, "")
+		return nil
+	case StepLoop:
+		return ex.runLoop(step, parentID, iteration)
+	case StepBreak:
+		recordID, err := ex.startStep(step, parentID, iteration, "")
+		if err != nil {
+			return err
+		}
+		ex.finishStep(recordID, StatusSucceeded, "break", "")
+		return errBreak
+	default:
+		return fmt.Errorf("workflow: unknown step kind %q", step.Kind)
+	}
+}
+
+func (ex *execution) runLoop(step Step, parentID string, iteration int) error {
+	recordID, err := ex.startStep(step, parentID, iteration, step.Condition)
+	if err != nil {
+		return err
+	}
+	completed := 0
+	broke := false
+	maxIterations := step.MaxIterations
+	if maxIterations <= 0 {
+		maxIterations = defaultLoopRepeats
+	}
+	for round := 1; round <= maxIterations; round++ {
+		if strings.TrimSpace(step.Condition) != "" {
+			keep, err := ex.evaluate(step.Condition)
+			if err != nil {
+				ex.finishStep(recordID, StatusFailed, fmt.Sprintf("round %d", completed), errorText(err))
+				return err
+			}
+			if !keep {
+				break
+			}
+		}
+		err := ex.executeSteps(step.Body, step.ID, round)
+		if errors.Is(err, errBreak) {
+			broke = true
+			break
+		}
+		if err != nil {
+			ex.failStep(recordID, fmt.Sprintf("round %d", completed), err)
+			return err
+		}
+		completed++
+	}
+	summary := fmt.Sprintf("rounds=%d", completed)
+	if broke {
+		summary += " break"
+	}
+	ex.finishStep(recordID, StatusSucceeded, summary, "")
+	return nil
+}
+
+func (ex *execution) startStep(step Step, parentID string, iteration int, input string) (string, error) {
+	ex.stepSeq++
+	var id string
+	err := ex.service.pool.QueryRow(ex.ctx, `
+		INSERT INTO workflow_run_steps (
+			workspace_id, run_id, step_id, parent_step_id, kind, status, iteration, input, started_at
+		) VALUES ($1, $2, $3, $4, $5, 'running', $6, $7, now())
+		RETURNING id::text`,
+		ex.run.WorkspaceID, ex.run.ID, step.ID, parentID, step.Kind, iteration,
+		truncateRunes(input, 4000)).Scan(&id)
+	if err != nil {
+		return "", unavailable()
+	}
+	return id, nil
+}
+
+func (ex *execution) setStepDecision(stepID, decisionID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = ex.service.pool.Exec(ctx, `UPDATE workflow_run_steps SET decision_id = $2 WHERE id = $1`, stepID, decisionID)
+}
+
+func (ex *execution) finishStep(id, status, output, message string) {
+	ex.service.finishStep(id, status, output, message, time.Time{})
+}
+
+// failStep closes a step on its way out, except when the execution is only letting go of
+// a run whose agent is still working: that step stays running so the sweep can read the
+// agent's own outcome instead of calling it a failure.
+func (ex *execution) failStep(recordID, output string, err error) {
+	if errors.Is(err, errDetached) {
+		return
+	}
+	ex.finishStep(recordID, StatusFailed, output, errorText(err))
+}
+
+// finishStep closes a step record. It keeps its own short context so the trace is
+// written even when the recipe's context is already spent.
+func (s *Service) finishStep(id, status, output, message string, endedAt time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = s.pool.Exec(ctx, `UPDATE workflow_run_steps
+		SET status = $2, output = $3, error = $4, finished_at = coalesce($5::timestamptz, now())
+		WHERE id = $1 AND status = 'running'`,
+		id, status, truncateRunes(output, 12000), message, stamp(endedAt))
+}
+
+// linkStep records the work item a step is waiting on, so a run whose process
+// disappears can still be concluded from the agent's own outcome.
+func (ex *execution) linkStep(recordID, workItemID string) {
+	if recordID == "" || workItemID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = ex.service.pool.Exec(ctx,
+		`UPDATE workflow_run_steps SET work_item_id = $2 WHERE id = $1`, recordID, workItemID)
+}
+
+// runAgentStep posts a message into the recipe's private topic and waits for the
+// existing run scheduler to execute it. Group steps may target the first handler,
+// a fixed member, or the group's routing rules; the last option is evaluated by
+// the topic service so a recipe and a live handoff use the same decision path.
+func (ex *execution) runAgentStep(step Step, recordID string) (string, error) {
+	created, err := ex.ensureTopic(step)
+	if err != nil {
+		return "", err
+	}
+	if created.ID != "" {
+		output, err := ex.waitForMessage(created, ex.lastAgent, recordID)
+		if err != nil {
+			return "", err
+		}
+		return ex.keep(output), nil
+	}
+
+	prompt := ex.renderInstruction(step.Instruction)
+	mode := step.Target
+	if ex.workflow.WorkGroupID == "" {
+		mode = TargetFixed
+	}
+	if ex.workflow.WorkGroupID != "" && mode == "" {
+		// Existing group recipes without an explicit target keep the first-handler
+		// behavior; new steps choose first, fixed or rule in the editor.
+		mode = TargetFirst
+	}
+	switch mode {
+	case TargetRule:
+		output, err := ex.handoffStep(step, prompt, recordID)
+		if err != nil {
+			return "", err
+		}
+		return ex.keep(output), nil
+	case TargetFirst:
+		target, err := ex.firstTarget()
+		if err != nil {
+			return "", err
+		}
+		return ex.postAndWait(prompt, target, recordID)
+	case TargetFixed:
+		if step.AgentID == "" {
+			return "", fmt.Errorf("workflow: agent step has no agent")
+		}
+		return ex.postAndWait(prompt, step.AgentID, recordID)
+	default:
+		return "", fmt.Errorf("workflow: unknown agent target %q", mode)
+	}
+}
+
+// postAndWait posts a directed message and waits for its work item.
+func (ex *execution) postAndWait(prompt, target, recordID string) (string, error) {
+	message, err := ex.post(prompt, target)
+	if err != nil {
+		return "", err
+	}
+	output, err := ex.waitForMessage(message, target, recordID)
+	if err != nil {
+		return "", err
+	}
+	ex.lastAgent = target
+	return ex.keep(output), nil
+}
+
+func (ex *execution) keep(output string) string {
+	if output != "" {
+		ex.last = output
+		ex.outputs = append(ex.outputs, output)
+	}
+	return output
+}
+
+func (ex *execution) ensureTopic(step Step) (topic.Message, error) {
+	if ex.topicID != "" {
+		return topic.Message{}, nil
+	}
+	owner := ex.actorID
+	if owner == "" {
+		return topic.Message{}, fmt.Errorf("workflow: creator missing")
+	}
+	if ex.workflow.WorkGroupID != "" && step.Target == TargetRule {
+		return topic.Message{}, fmt.Errorf("workflow: rule target needs a previous agent")
+	}
+	target := step.AgentID
+	if ex.workflow.WorkGroupID != "" {
+		first, roster, err := ex.loadGroupRoster()
+		if err != nil {
+			return topic.Message{}, err
+		}
+		if len(roster) == 0 {
+			return topic.Message{}, fmt.Errorf("workflow: work group has no agents")
+		}
+		target = first
+		if target == "" {
+			target = roster[0]
+		}
+		if step.Target == TargetFixed && step.AgentID != "" {
+			target = step.AgentID
+		}
+	}
+	if target == "" {
+		return topic.Message{}, fmt.Errorf("workflow: agent step has no agent")
+	}
+	input := topic.CreateInput{
+		Title:                  truncateRunes("自动化 · "+ex.workflow.Name, 80),
+		Visibility:             "private",
+		Mode:                   "directed",
+		Owner:                  &topic.ParticipantInput{Kind: "user", ID: owner},
+		SuppressWorkflowEvents: true,
+		Hidden:                 ex.workflow.HideTopic,
+	}
+	if ex.workflow.WorkGroupID != "" {
+		input.GroupID = ex.workflow.WorkGroupID
+		input.FirstMessage = topic.MessageInput{
+			BodyFormat: "markdown", Body: ex.renderInstruction(step.Instruction),
+			Mentions: []string{target},
+			Meta:     map[string]any{"automation_run_id": ex.run.ID},
+		}
+	} else {
+		// Every agent used by the recipe joins the run topic once, so later steps can mention
+		// a different agent without a second topic or a participant update mid-run.
+		for _, agentID := range recipeAgentIDs(ex.workflow.Steps) {
+			input.Participants = append(input.Participants, topic.ParticipantInput{Kind: "agent", ID: agentID})
+		}
+		input.FirstMessage = topic.MessageInput{
+			BodyFormat: "markdown", Body: ex.renderInstruction(step.Instruction),
+			Mentions: []string{target},
+			Meta:     map[string]any{"automation_run_id": ex.run.ID},
+		}
+	}
+	created, err := ex.service.topics.CreateWithActor(ex.ctx, ex.workflow.WorkspaceID,
+		topic.UserActor(owner), input, topic.RequestMeta{})
+	if err != nil {
+		return topic.Message{}, err
+	}
+	ex.topicID = created.ID
+	ex.lastAgent = target
+	if _, err := ex.service.pool.Exec(ex.ctx,
+		`UPDATE workflow_runs SET topic_id = $2 WHERE workspace_id = $1 AND id = $3`,
+		ex.workflow.WorkspaceID, ex.topicID, ex.run.ID); err != nil {
+		return topic.Message{}, unavailable()
+	}
+	var message topic.Message
+	if err := ex.service.pool.QueryRow(ex.ctx, `
+		SELECT id::text, topic_id::text, sequence, author_kind, author_id, body_format, body,
+		       coalesce(mentions::text[], '{}'::text[]), state, created_at
+		FROM topic_messages
+		WHERE workspace_id = $1 AND topic_id = $2
+		ORDER BY sequence LIMIT 1`,
+		ex.workflow.WorkspaceID, ex.topicID).Scan(&message.ID, &message.TopicID, &message.Sequence,
+		&message.AuthorKind, &message.AuthorID, &message.BodyFormat, &message.Body,
+		&message.Mentions, &message.State, &message.CreatedAt); err != nil {
+		return topic.Message{}, unavailable()
+	}
+	message.CreatedAt = message.CreatedAt.UTC()
+	return message, nil
+}
+
+func recipeAgentIDs(steps []Step) []string {
+	seen := map[string]bool{}
+	order := make([]string, 0)
+	var walk func([]Step)
+	walk = func(items []Step) {
+		for _, step := range items {
+			if step.Kind == StepAgent && step.AgentID != "" && !seen[step.AgentID] {
+				seen[step.AgentID] = true
+				order = append(order, step.AgentID)
+			}
+			walk(step.TrueSteps)
+			walk(step.FalseSteps)
+			walk(step.Body)
+		}
+	}
+	walk(steps)
+	return order
+}
+
+func (ex *execution) loadGroupRoster() (string, []string, error) {
+	var first string
+	var roster []string
+	err := ex.service.pool.QueryRow(ex.ctx, `
+		SELECT coalesce(g.first_handler_agent_id::text, ''),
+		       coalesce(array_agg(gm.agent_id::text ORDER BY gm.added_at)
+		                FILTER (WHERE gm.agent_id IS NOT NULL), '{}')
+		FROM work_groups g
+		LEFT JOIN work_group_members gm
+		  ON gm.workspace_id = g.workspace_id AND gm.group_id = g.id
+		WHERE g.workspace_id = $1 AND g.id = $2 AND g.deleted_at IS NULL
+		GROUP BY g.id, g.first_handler_agent_id`,
+		ex.workflow.WorkspaceID, ex.workflow.WorkGroupID).Scan(&first, &roster)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, fmt.Errorf("workflow: work group not found")
+	}
+	if err != nil {
+		return "", nil, unavailable()
+	}
+	known := map[string]bool{}
+	for _, id := range roster {
+		known[id] = true
+	}
+	if !known[first] {
+		first = ""
+	}
+	return first, roster, nil
+}
+
+func (ex *execution) post(body, mention string) (topic.Message, error) {
+	owner := ex.actorID
+	if ex.topicID == "" {
+		return topic.Message{}, fmt.Errorf("workflow: topic missing")
+	}
+	return ex.service.topics.PostMessage(ex.ctx, ex.workflow.WorkspaceID, ex.topicID,
+		topic.UserActor(owner), topic.MessageInput{
+			BodyFormat: "markdown", Body: body, Mentions: []string{mention},
+			ClientMessageID: uuid.NewString(),
+			Meta:            map[string]any{"automation_run_id": ex.run.ID},
+		}, topic.RequestMeta{})
+}
+
+// handoffStep evaluates the group's routing rules and waits for the resulting
+// work item, including any further handoffs in the same chain.
+func (ex *execution) handoffStep(step Step, note, recordID string) (string, error) {
+	if ex.workflow.WorkGroupID == "" {
+		return "", fmt.Errorf("workflow: handoff requires a work group")
+	}
+	if ex.topicID == "" {
+		return "", fmt.Errorf("workflow: handoff needs a previous agent")
+	}
+	if ex.lastAgent == "" {
+		return "", fmt.Errorf("workflow: no previous agent to hand off from")
+	}
+	sourceRun, _ := ex.lastRunForAgent()
+	result, err := ex.service.topics.Handoff(ex.ctx, ex.workflow.WorkspaceID,
+		topic.UserActor(ex.actorID), topic.HandoffInput{
+			TopicID: ex.topicID, FromAgentID: ex.lastAgent, ToAgentID: step.AgentID,
+			Outcome: step.Outcome, Note: note, SourceRunID: sourceRun,
+			AutomationRunID: ex.run.ID,
+			DedupeKey:       fmt.Sprintf("workflow:%s:%d", ex.run.ID, ex.stepSeq),
+		}, topic.RequestMeta{})
+	if err != nil {
+		return "", err
+	}
+	if recordID != "" {
+		ex.setStepDecision(recordID, result.Decision.ID)
+	}
+	if result.WorkItem == nil {
+		return "", nil
+	}
+	target := ""
+	if len(result.Decision.TargetAgentIDs) == 1 {
+		target = result.Decision.TargetAgentIDs[0]
+	}
+	output, err := ex.waitForWorkItem(result.WorkItem.ID, recordID)
+	if err != nil {
+		return "", err
+	}
+	if target != "" {
+		ex.lastAgent = target
+	}
+	return output, nil
+}
+
+// lastRunForAgent links a workflow handoff to the run that produced the work,
+// so a downstream handoff stays part of the same wait chain.
+func (ex *execution) lastRunForAgent() (string, error) {
+	var runID string
+	err := ex.service.pool.QueryRow(ex.ctx, `
+		SELECT id::text FROM runs
+		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3
+		ORDER BY created_at DESC LIMIT 1`,
+		ex.workflow.WorkspaceID, ex.topicID, ex.lastAgent).Scan(&runID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", unavailable()
+	}
+	return runID, nil
+}
+
+func (ex *execution) firstTarget() (string, error) {
+	first, roster, err := ex.loadGroupRoster()
+	if err != nil {
+		return "", err
+	}
+	if first != "" {
+		return first, nil
+	}
+	if len(roster) == 0 {
+		return "", fmt.Errorf("workflow: work group has no agents")
+	}
+	return roster[0], nil
+}
+
+// waitForMessage resolves the work item created by one message and waits for
+// that work item's causal chain, not unrelated work in the topic.
+func (ex *execution) waitForMessage(message topic.Message, target, recordID string) (string, error) {
+	var workID string
+	if err := ex.service.pool.QueryRow(ex.ctx, `
+		SELECT id::text FROM topic_work_items
+		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND source_event_key = $4`,
+		ex.workflow.WorkspaceID, ex.topicID, target, "message:"+message.ID).Scan(&workID); err != nil {
+		return "", fmt.Errorf("workflow: no agent was triggered")
+	}
+	return ex.waitForWorkItem(workID, recordID)
+}
+
+// waitForWorkItem waits for one work item and every handoff it caused to settle.
+// Runs are collected from the same chain, so concurrent human messages in a live
+// topic cannot extend a step. The recipe's own budget is the only clock: an agent
+// that is still working is not a failure, so the step waits for its real outcome.
+func (ex *execution) waitForWorkItem(workID, recordID string) (string, error) {
+	ex.linkStep(recordID, workID)
+	for {
+		pending, active, runs, err := ex.service.chainState(ex.ctx, ex.workflow.WorkspaceID, workID)
+		if err != nil {
+			if ex.ctx.Err() != nil {
+				return "", errDetached
+			}
+			return "", err
+		}
+		if pending == 0 && active == 0 {
+			if runs == 0 {
+				return "", fmt.Errorf("workflow: no agent was triggered")
+			}
+			return ex.service.collectRuns(ex.ctx, ex.workflow.WorkspaceID, workID)
+		}
+		select {
+		case <-ex.ctx.Done():
+			return "", errDetached
+		case <-time.After(ex.service.opts.PollInterval):
+		}
+	}
+}
+
+// chainState counts the work items and runs a step is still waiting on. The chain
+// follows handoffs, so a group step settles only after every handoff it caused.
+func (s *Service) chainState(ctx context.Context, workspaceID, workID string) (int, int, int, error) {
+	var pending, active, runs int
+	err := s.pool.QueryRow(ctx, `
+		WITH RECURSIVE chain AS (
+			SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
+			UNION
+			SELECT w.id
+			FROM topic_work_items w
+			JOIN topic_handoffs h ON h.id = w.trigger_handoff_id AND h.workspace_id = w.workspace_id
+			JOIN runs r ON r.id = h.source_run_id AND r.workspace_id = h.workspace_id
+			JOIN chain c ON r.work_item_id = c.id
+		)
+		SELECT
+			(SELECT count(*) FROM topic_work_items
+			  WHERE id IN (SELECT id FROM chain) AND state IN ('pending', 'claimed')),
+			(SELECT count(*) FROM runs
+			  WHERE work_item_id IN (SELECT id FROM chain)
+			    AND state IN ('queued', 'leased', 'running', 'waiting')),
+			(SELECT count(*) FROM runs WHERE work_item_id IN (SELECT id FROM chain))`,
+		workspaceID, workID).Scan(&pending, &active, &runs)
+	if err != nil {
+		return 0, 0, 0, unavailable()
+	}
+	return pending, active, runs, nil
+}
+
+// collectRuns renders the outcome of a settled chain as the step's output.
+func (s *Service) collectRuns(ctx context.Context, workspaceID, workID string) (string, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH RECURSIVE chain AS (
+			SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
+			UNION
+			SELECT w.id
+			FROM topic_work_items w
+			JOIN topic_handoffs h ON h.id = w.trigger_handoff_id AND h.workspace_id = w.workspace_id
+			JOIN runs r ON r.id = h.source_run_id AND r.workspace_id = h.workspace_id
+			JOIN chain c ON r.work_item_id = c.id
+		)
+		SELECT r.state, coalesce(r.failure_reason, ''), coalesce(r.failure_detail, ''),
+		       coalesce(r.result_outcome, ''), coalesce(a.name, ''),
+		       coalesce(m.body, '')
+		FROM runs r
+		JOIN chain c ON c.id = r.work_item_id
+		LEFT JOIN agents a ON a.id = r.agent_id AND a.workspace_id = r.workspace_id
+		LEFT JOIN topic_messages m ON m.id = r.result_message_id
+		  AND m.workspace_id = r.workspace_id AND m.topic_id = r.topic_id
+		ORDER BY r.created_at`, workspaceID, workID)
+	if err != nil {
+		return "", unavailable()
+	}
+	defer rows.Close()
+	type result struct {
+		state, reason, detail, outcome, agent, body string
+	}
+	results := make([]result, 0)
+	for rows.Next() {
+		var item result
+		if err := rows.Scan(&item.state, &item.reason, &item.detail, &item.outcome, &item.agent, &item.body); err != nil {
+			return "", unavailable()
+		}
+		results = append(results, item)
+	}
+	if rows.Err() != nil {
+		return "", unavailable()
+	}
+	sort.SliceStable(results, func(i, j int) bool { return results[i].agent < results[j].agent })
+	parts := make([]string, 0, len(results))
+	multiple := len(results) > 1
+	for _, item := range results {
+		switch item.state {
+		case "failed":
+			reason := item.reason
+			if reason == "" {
+				reason = "agent_run_failed"
+			}
+			return "", fmt.Errorf("workflow: %s", reason)
+		case "unknown":
+			return "", fmt.Errorf("workflow: agent_run_unknown")
+		case "cancelled":
+			return "", fmt.Errorf("workflow: agent_run_cancelled")
+		case "succeeded":
+			body := strings.TrimSpace(item.body)
+			if body == "" || item.outcome == "no_reply" {
+				continue
+			}
+			if multiple && item.agent != "" {
+				body = item.agent + ":\n" + body
+			}
+			parts = append(parts, body)
+		}
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
+func (ex *execution) renderInstruction(instruction string) string {
+	previous := ex.last
+	rendered := strings.ReplaceAll(instruction, "{{previous}}", previous)
+	rendered = strings.ReplaceAll(rendered, "{{workflow}}", ex.workflow.Name)
+	if previous != "" && !strings.Contains(instruction, "{{previous}}") {
+		rendered += "\n\n上一步的结果：\n" + truncateRunes(previous, 6000)
+	}
+	return rendered
+}
+
+func (ex *execution) contextText() string {
+	if len(ex.outputs) == 0 {
+		return ""
+	}
+	return truncateRunes(strings.Join(ex.outputs, "\n\n---\n\n"), 12000)
+}
+
+// evaluate asks the helper model for a yes/no decision. When the helper model is disabled or
+// fails, a small local rule set handles quoted substring, empty and success phrases; anything
+// else is reported as unavailable instead of silently choosing a branch.
+func (ex *execution) evaluate(condition string) (bool, error) {
+	contextText := ex.contextText()
+	if ex.service.llm != nil && ex.service.llm.Enabled() {
+		answer, err := ex.service.llm.GenerateText(ex.ctx,
+			"You decide a natural-language condition for an automation engine. Answer with exactly one word: YES or NO. Use only the supplied context.",
+			"Condition:\n"+condition+"\n\nContext:\n"+truncateRunes(contextText, 12000))
+		if err == nil {
+			if value, ok := parseDecision(answer); ok {
+				return value, nil
+			}
+		} else {
+			ex.service.logger().Warn("workflow_condition_model_failed", "error", err)
+		}
+	}
+	if value, ok := localDecision(condition, contextText); ok {
+		return value, nil
+	}
+	return false, fmt.Errorf("workflow: condition needs a helper model")
+}
+
+func parseDecision(answer string) (bool, bool) {
+	value := strings.ToLower(strings.TrimSpace(answer))
+	value = strings.Trim(value, "。.!！\"'`")
+	switch {
+	case value == "yes" || value == "true" || value == "是" || strings.HasPrefix(value, "yes,") ||
+		strings.HasPrefix(value, "yes.") || strings.HasPrefix(value, "是的"):
+		return true, true
+	case value == "no" || value == "false" || value == "否" || value == "不是" ||
+		strings.HasPrefix(value, "no,") || strings.HasPrefix(value, "no.") || strings.HasPrefix(value, "不是"):
+		return false, true
+	}
+	return false, false
+}
+
+func localDecision(condition, contextText string) (bool, bool) {
+	text := strings.ToLower(condition)
+	quoted := quotedFragments(condition)
+	negative := containsAny(text, "不包含", "不含", "没有包含", "没有提到", "does not contain", "not contain", "doesn't contain", "not include", "without")
+	positive := containsAny(text, "包含", "含有", "提到", "出现", "contains", "includes", "mentions")
+	if len(quoted) > 0 && (positive || negative) {
+		matched := false
+		lowerContext := strings.ToLower(contextText)
+		for _, fragment := range quoted {
+			if strings.Contains(lowerContext, strings.ToLower(fragment)) {
+				matched = true
+				break
+			}
+		}
+		if negative {
+			return !matched, true
+		}
+		return matched, true
+	}
+	if containsAny(text, "不为空", "有内容", "not empty", "non-empty") {
+		return strings.TrimSpace(contextText) != "", true
+	}
+	if containsAny(text, "为空", "没有内容", "empty", "blank") {
+		return strings.TrimSpace(contextText) == "", true
+	}
+	if containsAny(text, "成功", "succeeded", "successful") {
+		return strings.TrimSpace(contextText) != "" && !containsAny(strings.ToLower(contextText), "失败", "failed", "error"), true
+	}
+	if containsAny(text, "失败", "failed", "error") {
+		return containsAny(strings.ToLower(contextText), "失败", "failed", "error"), true
+	}
+	return false, false
+}
+
+func quotedFragments(value string) []string {
+	pairs := [][2]string{{"「", "」"}, {"“", "”"}, {"\"", "\""}, {"'", "'"}, {"`", "`"}}
+	out := make([]string, 0)
+	for _, pair := range pairs {
+		rest := value
+		for {
+			start := strings.Index(rest, pair[0])
+			if start < 0 {
+				break
+			}
+			rest = rest[start+len(pair[0]):]
+			end := strings.Index(rest, pair[1])
+			if end < 0 {
+				break
+			}
+			fragment := strings.TrimSpace(rest[:end])
+			if fragment != "" {
+				out = append(out, fragment)
+			}
+			rest = rest[end+len(pair[1]):]
+		}
+	}
+	return out
+}
+
+func containsAny(value string, needles ...string) bool {
+	for _, needle := range needles {
+		if strings.Contains(value, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	var apiErr v1.APIError
+	if errors.As(err, &apiErr) {
+		if reason, ok := apiErr.Details["reason"].(string); ok && reason != "" {
+			return string(apiErr.Code) + ":" + reason
+		}
+		return string(apiErr.Code)
+	}
+	return err.Error()
+}

@@ -1,0 +1,145 @@
+package app
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestValidateImageReference(t *testing.T) {
+	valid := []string{
+		"registry.example.dev/pay/checkout:latest",
+		"registry.example.dev:5000/pay/checkout:1.2.3",
+		"nginx:1.27",
+		"localhost/app",
+		"ghcr.io/owner/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}
+	for _, reference := range valid {
+		if !validImageReference(reference) {
+			t.Errorf("%q must be accepted", reference)
+		}
+	}
+	invalid := []string{
+		"", "registry.example.dev/pay/checkout:", "registry example/app", "app:bad tag",
+		"registry.example.dev/app@sha256:short", "/leading/slash",
+	}
+	for _, reference := range invalid {
+		if validImageReference(reference) {
+			t.Errorf("%q must be rejected", reference)
+		}
+	}
+}
+
+func TestCleanRelativePath(t *testing.T) {
+	cases := []struct {
+		value    string
+		fallback string
+		want     string
+		ok       bool
+	}{
+		{"", "Dockerfile", "Dockerfile", true},
+		{"./deploy/Dockerfile", "Dockerfile", "deploy/Dockerfile", true},
+		{".", ".", ".", true},
+		{"../etc/passwd", "Dockerfile", "", false},
+		{"deploy/../../etc", ".", "", false},
+		{"/etc/passwd", "Dockerfile", "", false},
+	}
+	for _, item := range cases {
+		got, err := cleanRelativePath("path", item.value, item.fallback)
+		if item.ok && err != nil {
+			t.Errorf("%q: unexpected error %v", item.value, err)
+		}
+		if !item.ok && err == nil {
+			t.Errorf("%q: must be rejected", item.value)
+		}
+		if item.ok && got != item.want {
+			t.Errorf("%q: got %q, want %q", item.value, got, item.want)
+		}
+	}
+}
+
+func TestValidateResourcesRejectsInvalid(t *testing.T) {
+	negative := int64(-1)
+	tooLarge := int64(maxCPU + 1)
+	request := int64(1000)
+	limit := int64(500)
+	if err := validateResources(Resources{CPURequestMillicores: &negative}); err == nil {
+		t.Fatal("negative CPU must be rejected")
+	}
+	if err := validateResources(Resources{CPULimitMillicores: &tooLarge}); err == nil {
+		t.Fatal("CPU above the cap must be rejected")
+	}
+	if err := validateResources(Resources{CPURequestMillicores: &request, CPULimitMillicores: &limit}); err == nil {
+		t.Fatal("request above limit must be rejected")
+	}
+	if err := validateResources(Resources{CPURequestMillicores: &limit, CPULimitMillicores: &request}); err != nil {
+		t.Fatalf("valid resources rejected: %v", err)
+	}
+}
+
+func TestValidateHealthCheckPath(t *testing.T) {
+	if err := validateHealthCheck(HealthCheck{Path: "healthz"}); err == nil {
+		t.Fatal("health path without leading slash must be rejected")
+	}
+	if err := validateHealthCheck(HealthCheck{Path: "/healthz", PeriodSeconds: 10}); err != nil {
+		t.Fatalf("valid health check rejected: %v", err)
+	}
+}
+
+func TestSnapshotDigestIsStableAndOrderInsensitive(t *testing.T) {
+	refs := []SecretRef{
+		{Key: "DB_PASSWORD", SecretID: "s1", SecretVersion: 2},
+		{Key: "API_TOKEN", SecretID: "s2", SecretVersion: 1},
+	}
+	first := SnapshotDigest("app-1", "env-1", "version-1", 3, "sha256:abc",
+		refs, []string{"cluster-b", "cluster-a"})
+	second := SnapshotDigest("app-1", "env-1", "version-1", 3, "sha256:abc",
+		[]SecretRef{refs[1], refs[0]}, []string{"cluster-a", "cluster-b"})
+	if first != second {
+		t.Fatalf("snapshot digest must not depend on input order: %s vs %s", first, second)
+	}
+	third := SnapshotDigest("app-1", "env-1", "version-1", 4, "sha256:abc",
+		refs, []string{"cluster-a", "cluster-b"})
+	if first == third {
+		t.Fatal("different config version must produce a different digest")
+	}
+	if !strings.HasPrefix(first, "sha256:") || len(first) != len("sha256:")+64 {
+		t.Fatalf("unexpected digest format: %s", first)
+	}
+}
+
+func TestIsPendingRequiresEveryClusterInScope(t *testing.T) {
+	effective := []EffectiveConfig{
+		{ClusterID: "c1", ConfigVersion: 3},
+	}
+	if !isPending(3, []string{"c1", "c2"}, effective) {
+		t.Fatal("missing target in scope must stay pending")
+	}
+	if isPending(3, []string{"c1"}, effective) {
+		t.Fatal("single cluster with current version must not be pending")
+	}
+	if !isPending(4, []string{"c1"}, effective) {
+		t.Fatal("older effective version must stay pending")
+	}
+	if !isPending(1, []string{"c1"}, nil) {
+		t.Fatal("no effective target must be pending")
+	}
+}
+
+func TestValidateGitSourceDefaults(t *testing.T) {
+	source := &GitSource{
+		Repository:      "https://git.example.dev/pay/checkout.git",
+		Branch:          "main",
+		ImageRepository: "registry.example.dev/pay/checkout",
+	}
+	if err := validateGitSource(source); err != nil {
+		t.Fatalf("valid source rejected: %v", err)
+	}
+	if source.DockerfilePath != "Dockerfile" || source.ContextDir != "." {
+		t.Fatalf("defaults = %q/%q", source.DockerfilePath, source.ContextDir)
+	}
+	missingRef := &GitSource{Repository: "https://git.example.dev/x.git",
+		ImageRepository: "registry.example.dev/x"}
+	if err := validateGitSource(missingRef); err == nil {
+		t.Fatal("branch and commit are both missing; must be rejected")
+	}
+}

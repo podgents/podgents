@@ -1,0 +1,225 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Mobile safe areas: zero in a browser tab, keeps fixed layers clear of notches and gesture bars. */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    margin: 0;
+    height: 100%;
+  }
+
+  /* The page itself never scrolls or bounces; scrolling happens inside the app content area. */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+
+  body {
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--ink);
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    /* Prevent automatic text resizing on orientation change. */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    /* No grey tap highlight on touch; pressed feedback comes from component styles. */
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  /* Touches apply immediately, without the double-tap zoom delay. */
+  button,
+  a,
+  [role="button"],
+  input[type="checkbox"],
+  input[type="radio"],
+  label {
+    touch-action: manipulation;
+  }
+
+  code,
+  .mono {
+    font-family: var(--mono);
+    font-size: 0.92em;
+  }
+
+  ::selection {
+    background: var(--terra-200);
+  }
+
+  kbd {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid currentColor;
+    opacity: 0.6;
+  }
+
+  /* Unified icon size and stroke */
+  svg.ic {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  :focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--line-2);
+    border-radius: 99px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@layer base {
+  /*
+   * shadcn overlays (Radix) reuse the shared motion instead of the library defaults:
+   * scrim fade .2s; centred dialog pop .3s var(--spring); bottom sheet rise .35s var(--ease);
+   * menus and selects pop .25s var(--spring); toasts fade .15s.
+   * Exit has no reverse animation; reduced motion turns all of this off in gent.css.
+   */
+  [data-slot="dialog-overlay"][data-state="open"],
+  [data-slot="sheet-overlay"][data-state="open"] {
+    animation: fade 0.2s both;
+  }
+
+  [data-slot="dialog-content"][data-state="open"] {
+    animation: pop 0.3s var(--spring) both;
+  }
+
+  [data-slot="sheet-content"][data-side="bottom"][data-state="open"] {
+    animation: rise 0.35s var(--ease) both;
+  }
+
+  [data-slot="sheet-content"][data-side="left"][data-state="open"] {
+    animation: slide-in-left 0.35s var(--ease) both;
+  }
+
+  [data-slot="sheet-content"][data-side="right"][data-state="open"] {
+    animation: slide-in-right 0.35s var(--ease) both;
+  }
+
+  /*
+   * Radix positions menus with transform, so animation may only touch opacity and the scale property,
+   * or the final frame's transform overrides the position and the menu jumps to the top left.
+   */
+  [data-slot="dropdown-menu-content"][data-state="open"],
+  [data-slot="dropdown-menu-sub-content"][data-state="open"],
+  [data-slot="select-content"][data-state="open"],
+  [data-slot="popover-content"][data-state="open"],
+  [data-slot="command-dialog-content"][data-state="open"],
+  [data-slot="dialog-content"][data-command="true"][data-state="open"] {
+    animation: pop-scale 0.25s var(--spring) both;
+  }
+
+  [data-slot="tooltip-content"][data-state="delayed-open"],
+  [data-slot="tooltip-content"][data-state="instant-open"] {
+    animation: fade 0.15s both;
+  }
+
+  /* Keep the main container from shifting sideways when the body scrollbar disappears */
+  body[data-scroll-locked] {
+    --removed-body-scroll-bar-size: 0px !important;
+  }
+}
+
+@layer components {
+  /*
+   * Narrow-screen horizontal scrollers: one-row content (filters, tabs, tables) scrolls instead of wrapping,
+   * with the scrollbar hidden so the edges and swiping signal that more exists.
+   */
+  .strip-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .strip-scroll::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Scale only, never transform, for Radix popper overlays. */
+@keyframes pop-scale {
+  from {
+    opacity: 0;
+    scale: 0.94;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes slide-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+}
+
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}

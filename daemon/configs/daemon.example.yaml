@@ -1,0 +1,60 @@
+# Daemon configuration example. Default path: $XDG_CONFIG_HOME/podgents/daemon.yaml
+# The installer writes real values; this file documents the fields and carries no credentials.
+#
+# System account boundary:
+#   - Install with a dedicated system account (podgents by default); the working and data
+#     directories belong to that account with mode 0700.
+#   - One managed daemon per machine; repeated installs by different users get a clear
+#     diagnostic instead of competing for work.
+#   - workspace_id alone does not isolate arbitrary programs on the same host; use containers
+#     or separate accounts when a stronger boundary is required.
+
+data_dir: "/var/lib/podgents"           # Linux system service default; ~/.local/share/podgents for a user install
+log_file: "/var/lib/podgents/daemon.log"   # inside the data directory so the service account can write
+log_level: info
+capacity: 2                            # concurrent executions allowed on this machine
+heartbeat: 15s
+tool_timeout: 30s
+workspace_root: "/var/lib/podgents/workspaces"
+
+# Optional host metrics override. Connected daemons automatically report Categraf metrics
+# to the control plane by default; configure below only to use local Categraf files or an external Remote Write sink.
+# metrics:
+#   write_url: "https://metrics.example.com/api/v1/write"
+#   token_file: "/etc/podgents/metrics.token"
+#   categraf_dir: "/etc/podgents/categraf"
+#   managed_workspace: "<workspace-id>"
+
+# Update policy, three modes:
+#   auto    after the control plane publishes a target version, download, activate and verify while idle;
+#   notify  prepare only, then wait for an admin to click Update (default; recommended for self-hosting);
+#   off     never download or activate, only report being behind. Below the control-plane minimum the
+#           daemon still stops taking work: this switch only decides when it upgrades, not whether it must.
+# The policy lives on this machine; the control plane only mirrors it read-only. Forced pushes require
+# an explicit admin opt-in and are audited. PODGENTS_DAEMON_UPDATE_MODE / PODGENTS_DAEMON_UPDATE_WINDOW win.
+# Change it with `podgents daemon update policy --mode auto` (atomic rewrite of this file).
+update:
+  mode: notify
+  window: ""            # e.g. "02:00-05:00"; empty means any idle time
+  max_defer: 24h        # longest busy deferral; after that only show a hint, never auto-run
+  keep_versions: 3      # retained versions, including the previous one
+
+# Tool executable overrides; empty resolves through PATH (claude / codex / pi).
+tools:
+  claude_code: ""
+  codex: ""
+  pi: ""
+
+# Minimum supported tool versions: pinned after verification against real tools.
+# Empty means the daemon reports the actual version and shows the support state as unknown
+# instead of claiming compatibility.
+min_versions:
+  claude-code: "2.1.270"
+  codex: "0.164.0"
+  pi: "1.4.0"
+  antigravity: "1.5.12"
+
+# Workspace registrations are not stored here: run
+# `podgents-daemon enroll --server <url> --token <connect-token>` to write
+# data_dir/registrations.json (0600). One daemon may register several workspaces;
+# unbinding one does not affect the others, and credentials never appear in logs or status output.

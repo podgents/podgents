@@ -1,0 +1,130 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+
+import { I18nProvider } from "@/lib/i18n";
+import { PreferencesProvider } from "@/providers/preferences";
+import type { WorkflowRun } from "@/lib/workflows";
+
+/**
+ * Run records report what the agent did. The panel shows the engine's raw reason once and puts
+ * a sentence in the reader's language above it, so a long run that finished reads as finished
+ * and an interrupted one explains itself.
+ */
+
+const NOW = Date.now();
+const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+
+const FAILED: WorkflowRun = {
+  id: "run-failed",
+  workspace_id: "w1",
+  workflow_id: "wf1",
+  status: "failed",
+  trigger: "manual",
+  input: "",
+  output: "",
+  error: "workflow: run timed out",
+  created_at: at(120),
+  started_at: at(120),
+  finished_at: at(75),
+  steps: [
+    {
+      id: "s1",
+      step_id: "release",
+      kind: "agent",
+      status: "failed",
+      input: "执行一次发版",
+      error: "workflow: run timed out",
+      created_at: at(120),
+      started_at: at(120),
+      finished_at: at(75),
+    },
+  ],
+};
+
+const SUCCEEDED: WorkflowRun = {
+  id: "run-succeeded",
+  workspace_id: "w1",
+  workflow_id: "wf1",
+  status: "succeeded",
+  trigger: "schedule",
+  input: "",
+  output: "发版完成，0.1.2.7 已上线。",
+  error: "",
+  created_at: at(600),
+  started_at: at(600),
+  finished_at: at(597),
+  steps: [
+    {
+      id: "s2",
+      step_id: "release",
+      kind: "agent",
+      status: "succeeded",
+      input: "执行一次发版",
+      output: "发版完成，0.1.2.7 已上线。",
+      created_at: at(600),
+      started_at: at(600),
+      finished_at: at(597),
+    },
+  ],
+};
+
+vi.mock("@/lib/workflows", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/workflows")>();
+  return {
+    ...actual,
+    listWorkflowRuns: vi.fn(async () => [FAILED, SUCCEEDED]),
+    getWorkflowRun: vi.fn(async (_config, _workspaceId, _workflowId, runId: string) =>
+      runId === SUCCEEDED.id ? SUCCEEDED : FAILED,
+    ),
+  };
+});
+
+const { RunPanel } = await import("@/components/automations/RunPanel");
+
+function wrap(node: React.ReactNode) {
+  return render(
+    <PreferencesProvider>
+      <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+        {node}
+      </I18nProvider>
+    </PreferencesProvider>,
+  );
+}
+
+describe("运行记录", () => {
+  it("把引擎给出的原因翻译成一句话，同时保留原始原因", async () => {
+    wrap(
+      <RunPanel
+        open
+        onClose={() => undefined}
+        config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+        workflowId="wf1"
+        workflowName="自动发版"
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("运行超过时间上限，已被中止")).toBeTruthy());
+    expect(screen.getAllByText("workflow: run timed out").length).toBeGreaterThan(0);
+    // The step trace carries the same reason, and the run's own duration is readable.
+    expect(screen.getAllByText("失败").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("45m 00s").length).toBeGreaterThan(0);
+  });
+
+  it("成功的运行展示 agent 给出的结果", async () => {
+    wrap(
+      <RunPanel
+        open
+        onClose={() => undefined}
+        config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+        workflowId="wf1"
+        workflowName="自动发版"
+      />,
+    );
+
+    const rows = await screen.findAllByRole("button", { name: /已完成|失败/ });
+    rows.at(-1)?.click();
+    await waitFor(() => expect(screen.getByText("结果")).toBeTruthy());
+    expect(screen.getAllByText("发版完成，0.1.2.7 已上线。").length).toBeGreaterThan(0);
+    expect(screen.getByText("定时")).toBeTruthy();
+  });
+});

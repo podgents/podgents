@@ -1,0 +1,32 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000027",
+  "type": "release.target_changed",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 27,
+  "occurred_at": "2026-11-03T05:30:27Z",
+  "source": {
+    "kind": "daemon",
+    "id": "daemon-1"
+  },
+  "subject": {
+    "release_id": "21a2b3c4-0000-4000-8000-000000000008",
+    "target_id": "31a2b3c4-0000-4000-8000-000000000009"
+  },
+  "causality": {
+    "trace_id": "trace-0001",
+    "correlation_id": "corr-1",
+    "input_watermark": 42
+  },
+  "versions": {
+    "agent_config_version": 3,
+    "tool": "claude-code",
+    "tool_version": "1.9.0"
+  },
+  "payload": {
+    "state": "succeeded",
+    "effective_config_version": 7,
+    "health": "ready",
+    "ingress": "ready"
+  }
+}

@@ -1,0 +1,236 @@
+package metrics
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/golang/snappy"
+	"github.com/prometheus/prometheus/prompb"
+)
+
+const maxSeriesPerGather = 10000
+const maxWriteBytes = 4 << 20
+
+// labelSeries tags samples with collector source and host identity while rejecting duplicate labels.
+func labelSeries(series []prompb.TimeSeries, source, hostID string) error {
+	for i := range series {
+		ts := &series[i]
+		if len(ts.Histograms) != 0 || len(ts.Exemplars) != 0 {
+			return errors.New("unsupported histogram or exemplar in metrics batch")
+		}
+		hasLabel := func(name string) bool {
+			for _, l := range ts.Labels {
+				if l.Name == name {
+					return true
+				}
+			}
+			return false
+		}
+		if !hasLabel("podgents_collector") {
+			ts.Labels = append(ts.Labels, prompb.Label{Name: "podgents_collector", Value: source})
+		}
+		if hostID != "" && !hasLabel("podgents_host_id") {
+			ts.Labels = append(ts.Labels, prompb.Label{Name: "podgents_host_id", Value: hostID})
+		}
+		sort.Slice(ts.Labels, func(a, b int) bool { return ts.Labels[a].Name < ts.Labels[b].Name })
+		for n := 1; n < len(ts.Labels); n++ {
+			if ts.Labels[n-1].Name == ts.Labels[n].Name {
+				return fmt.Errorf("duplicate label %q", ts.Labels[n].Name)
+			}
+		}
+	}
+	return nil
+}
+
+type writer struct {
+	url       string
+	tokenFile string
+	client    *http.Client
+}
+
+func newWriter(address, tokenFile string) (*writer, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || u.Path == "" || u.Path == "/" {
+		return nil, errors.New("metrics write URL must include an endpoint path and no credentials, query or fragment")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback())) {
+		return nil, errors.New("metrics write URL requires HTTPS outside loopback")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &writer{url: u.String(), tokenFile: tokenFile, client: client}, nil
+}
+
+func (w *writer) write(ctx context.Context, series []prompb.TimeSeries) error {
+	if len(series) > maxSeriesPerGather {
+		return errors.New("metrics input exceeded the series limit")
+	}
+	batch := &prompb.WriteRequest{Timeseries: series}
+	if batch.Size() > maxWriteBytes {
+		return errors.New("metrics input exceeded the write size limit")
+	}
+	data, err := batch.Marshal()
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(snappy.Encode(nil, data)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-protobuf")
+	req.Header.Set("Content-Encoding", "snappy")
+	req.Header.Set("X-Prometheus-Remote-Write-Version", "0.1.0")
+	req.Header.Set("User-Agent", "podgents-daemon")
+	if w.tokenFile != "" {
+		token, err := readLocal(w.tokenFile)
+		value := strings.TrimSpace(string(token))
+		if err != nil || value == "" || len(value) > 8192 || strings.ContainsAny(value, " \r\n\t") {
+			return errors.New("could not read a valid metrics bearer token")
+		}
+		req.Header.Set("Authorization", "Bearer "+value)
+	}
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return errors.New("metrics write request failed")
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("metrics endpoint returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+type controlPlaneSample struct {
+	MetricName string            `json:"metric_name"`
+	TargetKind string            `json:"target_kind,omitempty"`
+	TargetID   string            `json:"target_id,omitempty"`
+	Plugin     string            `json:"plugin,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	Timestamp  time.Time         `json:"ts"`
+	Value      float64           `json:"value"`
+}
+
+// controlPlaneWriter posts Categraf samples directly to the PodGents control plane ingest API.
+type controlPlaneWriter struct {
+	endpoint  string
+	token     string
+	machineID string
+	client    *http.Client
+}
+
+func newControlPlaneWriter(baseURL, machineToken, machineID string) *controlPlaneWriter {
+	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/api/v1/machines/metrics/write"
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	client := &http.Client{
+		Transport:     transport,
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return &controlPlaneWriter{
+		endpoint:  endpoint,
+		token:     strings.TrimSpace(machineToken),
+		machineID: strings.TrimSpace(machineID),
+		client:    client,
+	}
+}
+
+func (w *controlPlaneWriter) write(ctx context.Context, series []prompb.TimeSeries) error {
+	if len(series) == 0 {
+		return nil
+	}
+	samples := make([]controlPlaneSample, 0, len(series))
+	now := time.Now().UTC()
+	for _, ts := range series {
+		var metricName, targetKind, targetID, plugin string
+		labels := make(map[string]string, len(ts.Labels))
+		for _, l := range ts.Labels {
+			switch l.Name {
+			case "__name__":
+				metricName = l.Value
+			case "podgents_target_kind":
+				targetKind = l.Value
+			case "podgents_target_id":
+				targetID = l.Value
+			case "podgents_plugin":
+				plugin = l.Value
+			default:
+				labels[l.Name] = l.Value
+			}
+		}
+		if metricName == "" {
+			continue
+		}
+		if targetKind == "" {
+			targetKind = "machine"
+		}
+		if targetID == "" {
+			targetID = w.machineID
+		}
+		if plugin == "" {
+			plugin = strings.TrimPrefix(labels["podgents_collector"], "categraf.")
+		}
+		for _, pt := range ts.Samples {
+			sampleTS := now
+			if pt.Timestamp > 0 {
+				sampleTS = time.UnixMilli(pt.Timestamp).UTC()
+			}
+			samples = append(samples, controlPlaneSample{
+				MetricName: metricName,
+				TargetKind: targetKind,
+				TargetID:   targetID,
+				Plugin:     plugin,
+				Labels:     labels,
+				Timestamp:  sampleTS,
+				Value:      pt.Value,
+			})
+		}
+	}
+	if len(samples) == 0 {
+		return nil
+	}
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if err := json.NewEncoder(gz).Encode(map[string]any{"samples": samples}); err != nil {
+		_ = gz.Close()
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.endpoint, &buf)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set("User-Agent", "podgents-daemon")
+	if w.token != "" {
+		req.Header.Set("Authorization", "Bearer "+w.token)
+	}
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return errors.New("control-plane metrics write failed")
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("control-plane metrics write returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}

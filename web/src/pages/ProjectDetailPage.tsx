@@ -1,0 +1,400 @@
+import { useMemo, useState } from "react";
+import { Archive, ArchiveRestore, ArrowUpRight, Link2, Pencil } from "lucide-react";
+
+import { EntityAvatar } from "@/components/avatars/EntityAvatar";
+import { ProjectMark } from "@/components/avatars/EntityMarks";
+import { UserAvatar } from "@/components/avatars/UserAvatar";
+import { EmptyState } from "@/components/EmptyState";
+import { ErrorNotice } from "@/components/ErrorNotice";
+import { ProjectAppMonogram } from "@/components/projects/ProjectAppMonogram";
+import { ProjectEditorSheet } from "@/components/projects/ProjectEditorSheet";
+import { linkHost, linkPath } from "@/components/projects/projectLinks";
+import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
+import { memberName } from "@/components/settings/shared";
+import { BackLink, DetailHeader, DetailSplit, SectionCard } from "@/components/shell/ModulePage";
+import { ResponsibleAgentControl } from "@/components/ops/ResponsibleAgentControl";
+import { PagePad, PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
+import { NewTopicButton } from "@/components/shell/NewTopicButton";
+import { Button } from "@/components/ui/button";
+import { EmptyHint } from "@/components/ui/empty";
+import { Pill } from "@/components/ui/pill";
+import { Segmented } from "@/components/ui/segmented";
+import { StatePanel } from "@/components/ui/state-panel";
+import { useToast } from "@/components/ui/toast";
+import { useApps } from "@/hooks/useDelivery";
+import { useMembers } from "@/hooks/useMembers";
+import { useProjectDetails } from "@/hooks/useProjectDetails";
+import { useFormat } from "@/lib/useFormat";
+import { useI18n } from "@/lib/i18n";
+import { navigate } from "@/lib/router";
+import { useSession } from "@/lib/session";
+import { setProjectArchived, type TopicStatus } from "@/lib/catalog";
+import { ApiFailure } from "@/lib/errors";
+
+type TopicFilter = "all" | "open" | "closed";
+
+const isOpenTopic = (status: TopicStatus) => status !== "done" && status !== "cancelled";
+
+/**
+ * Project detail.
+ *
+ * One page shows what the project gathers: its topics, the apps it references and its public
+ * links. Every change (identity, links, app references, delete) happens in the editor sheet,
+ * so the page itself stays read-only; links to apps are references and never copy app config.
+ */
+export function ProjectDetailPage({ projectId }: { projectId: string }) {
+  const { t } = useI18n();
+  const session = useSession();
+  const format = useFormat();
+  const { project, allProjects, loading, failure, reload } = useProjectDetails(session.config, projectId);
+  const { members } = useMembers(session.config);
+  const appsState = useApps(session.config);
+  const [editing, setEditing] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const { toast } = useToast();
+  // The status filter belongs to the project it was picked in; switching projects starts from all topics.
+  const [topicFilterFor, setTopicFilterFor] = useState<{ projectId: string; value: TopicFilter } | null>(null);
+
+  usePageCrumb(project ? [project.name] : null);
+
+  const creator = members.find((member) => member.user_id === project?.created_by);
+  const creatorLabel = creator ? memberName(creator) : project?.created_by.slice(0, 8) ?? "";
+  const canManage = Boolean(project && (project.created_by === session.user?.id || session.can("collab.project.manage")));
+
+  const appNames = useMemo(
+    () => new Map((appsState.data ?? []).map((app) => [app.id, app.name])),
+    [appsState.data],
+  );
+
+  const appOwners = useMemo(() => {
+    const owners = new Map<string, string[]>();
+    for (const item of allProjects) {
+      for (const appId of item.apps) {
+        owners.set(appId, [...(owners.get(appId) ?? []), item.name]);
+      }
+    }
+    return owners;
+  }, [allProjects]);
+
+  const back = () => navigate("projects");
+
+  /** Archive keeps the linked apps and topics; a restore brings the same project back. */
+  const toggleArchived = async () => {
+    if (!project || !canManage || archiving) return;
+    setArchiving(true);
+    try {
+      const saved = await setProjectArchived(
+        session.config,
+        session.config.workspaceId ?? "",
+        project.id,
+        !project.archived_at,
+      );
+      toast({
+        message: t(saved.archived_at ? "projects.archive.done" : "projects.restore.done", { name: saved.name }),
+      });
+      reload();
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      toast({ message: failure ? t(failure.messageKey) : t("error.internal_error"), tone: "error" });
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  if (loading && !project) {
+    return (
+      <PagePad wide>
+        <StatePanel kind="loading" title={t("common.loading")} />
+      </PagePad>
+    );
+  }
+
+  if (failure && !project) {
+    return (
+      <PagePad wide>
+        {failure.code === "not_found" ? (
+          <StatePanel
+            kind="notFound"
+            title={t("projects.notFound.title")}
+            body={t("projects.notFound.body")}
+            action={
+              <Button size="sm" variant="primary" onClick={back}>
+                {t("projects.back")}
+              </Button>
+            }
+          />
+        ) : (
+          <ErrorNotice failure={failure} onRetry={reload} />
+        )}
+      </PagePad>
+    );
+  }
+
+  if (!project) return null;
+
+  const topics = [...(project.topics ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  const links = project.links ?? [];
+  const openTopics = topics.filter((topic) => isOpenTopic(topic.status));
+  const topicFilter = topicFilterFor?.projectId === project.id ? topicFilterFor.value : "all";
+  const filteredTopics =
+    topicFilter === "all" ? topics : topics.filter((topic) => isOpenTopic(topic.status) === (topicFilter === "open"));
+
+  return (
+    <>
+      <PageScaffold
+        wide
+        fill
+        header={
+          <>
+            <div className="mb-3">
+              <BackLink label={t("projects.back")} onClick={back} />
+            </div>
+            <DetailHeader
+              wash
+              media={
+                <EntityAvatar
+                  value={project.avatar}
+                  name={project.name}
+                  size={60}
+                  fallback={<ProjectMark id={project.id} size={60} />}
+                />
+              }
+              title={project.name}
+              badges={
+                project.archived_at ? (
+                  <Pill tone="neutral" size="sm">
+                    {t("projects.status.archived")}
+                  </Pill>
+                ) : undefined
+              }
+              subtitle={project.description || undefined}
+              meta={
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <UserAvatar name={creatorLabel} avatar={creator?.avatar} color={creator?.avatar_color} size={20} />
+                    {t("projects.createdBy", { name: creatorLabel })}
+                  </span>
+                  <span>{t("projects.updated", { time: format.relative(project.updated_at) })}</span>
+                </>
+              }
+              actions={
+                <>
+                  {project.archived_at ? null : (
+                    <>
+                      <ResponsibleAgentControl
+                        objectKind="project"
+                        objectId={project.id}
+                        objectName={project.name}
+                        canManage={canManage}
+                      />
+                      <NewTopicButton projectId={project.id} />
+                    </>
+                  )}
+                  {canManage ? (
+                    project.archived_at ? (
+                      <Button onClick={() => void toggleArchived()} disabled={archiving}>
+                        <ArchiveRestore className="ic" aria-hidden="true" />
+                        {t("common.restore")}
+                      </Button>
+                    ) : (
+                      <>
+                        <Button onClick={() => setEditing(true)}>
+                          <Pencil className="ic" aria-hidden="true" />
+                          {t("common.edit")}
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          aria-label={t("common.archive")}
+                          title={t("common.archive")}
+                          onClick={() => void toggleArchived()}
+                          disabled={archiving}
+                        >
+                          <Archive className="ic" aria-hidden="true" />
+                        </Button>
+                      </>
+                    )
+                  ) : null}
+                </>
+              }
+            />
+          </>
+        }
+      >
+        {failure ? <ErrorNotice failure={failure} onRetry={reload} className="mt-3" /> : null}
+
+        <DetailSplit
+          columns="desk:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
+          main={
+            <SectionCard
+              title={t("projects.topics")}
+              count={topics.length}
+              action={
+                topics.length >= 5 ? (
+                  <Segmented<TopicFilter>
+                    size="sm"
+                    value={topicFilter}
+                    onValueChange={(value) => setTopicFilterFor({ projectId: project.id, value })}
+                    label={t("projects.topicFilter.label")}
+                    options={[
+                      {
+                        value: "all",
+                        label: (
+                          <span className="inline-flex items-center gap-1">
+                            {t("projects.topicFilter.all")}
+                            <span className="tabular-nums text-ink-4">{topics.length}</span>
+                          </span>
+                        ),
+                      },
+                      {
+                        value: "open",
+                        label: (
+                          <span className="inline-flex items-center gap-1">
+                            {t("projects.topicFilter.open")}
+                            <span className="tabular-nums text-ink-4">{openTopics.length}</span>
+                          </span>
+                        ),
+                      },
+                      {
+                        value: "closed",
+                        label: (
+                          <span className="inline-flex items-center gap-1">
+                            {t("projects.topicFilter.closed")}
+                            <span className="tabular-nums text-ink-4">{topics.length - openTopics.length}</span>
+                          </span>
+                        ),
+                      },
+                    ]}
+                  />
+                ) : null
+              }
+            >
+              {topics.length === 0 ? (
+                <EmptyState
+                  title={t("projects.noTopics")}
+                  prop="box"
+                  expression="idle"
+                  size="sm"
+                  action={<NewTopicButton projectId={project.id} className="h-7 px-2.5 text-mini" />}
+                />
+              ) : filteredTopics.length === 0 ? (
+                <EmptyHint className="py-10" title={t("projects.topicFilter.empty")} />
+              ) : (
+                <div className="relative px-2 pb-2">
+                  <span aria-hidden="true" className="absolute bottom-6 left-[25px] top-5 w-px bg-line-soft" />
+                  <ul className="m-0 flex list-none flex-col p-0">
+                    {filteredTopics.map((topic) => (
+                      <li key={topic.id}>
+                        <a
+                          href={`#/topics/${topic.id}`}
+                          aria-label={t("projects.openTopic", { title: topic.title })}
+                          className="group relative flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
+                        >
+                          <span className="relative z-10 grid h-6 w-6 flex-none place-items-center rounded-full bg-surface ring-1 ring-line-soft transition-colors duration-150 group-hover:ring-sage-300">
+                            <TopicStatusIcon status={topic.status} />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-body font-medium text-ink">{topic.title}</span>
+                            <span className="mt-0.5 block text-micro text-ink-4">{t(`topic.status.${topic.status}`)}</span>
+                          </span>
+                          <span className="flex-none text-micro tabular-nums text-ink-4">
+                            {format.relative(topic.created_at)}
+                          </span>
+                          <ArrowUpRight
+                            className="ic h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                            aria-hidden="true"
+                          />
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </SectionCard>
+          }
+          rail={
+            <>
+              <SectionCard title={t("projects.apps")} count={project.apps.length} bodyClassName="px-3 pb-3 pt-1">
+                {project.apps.length === 0 ? (
+                  <p className="m-0 px-1 py-3 text-small text-ink-4">{t("projects.noApps")}</p>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    {project.apps.map((appId) => {
+                      const others = (appOwners.get(appId) ?? []).filter((name) => name !== project.name);
+                      const name = appNames.get(appId) ?? appId.slice(0, 8);
+                      return (
+                        <div
+                          key={appId}
+                          className="group flex items-center gap-2.5 rounded-lg border border-line-soft bg-surface-2 p-2 transition-colors duration-150 hover:border-sage-300 hover:bg-surface"
+                        >
+                          <ProjectAppMonogram id={appId} name={name} size={30} />
+                          <a
+                            href={`#/apps/${appId}`}
+                            className="min-w-0 flex-1 rounded-xs focus-visible:outline-none focus-visible:shadow-ring"
+                          >
+                            <span className="block truncate text-mini font-medium text-ink">{name}</span>
+                            {others.length > 0 ? (
+                              <span className="block truncate text-[10.5px] text-ink-4">
+                                {t("projects.alsoIn", { name: others[0] ?? "" })}
+                                {others.length > 1 ? ` +${others.length - 1}` : ""}
+                              </span>
+                            ) : null}
+                          </a>
+                          <ArrowUpRight
+                            className="ic h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </SectionCard>
+
+              {links.length > 0 ? (
+                <SectionCard title={t("projects.linksSection")} count={links.length}>
+                  <div className="flex flex-col gap-0.5 px-2 pb-2 pt-1">
+                    {links.map((link) => (
+                      <a
+                        key={link}
+                        href={link}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        title={link}
+                        className="group flex min-w-0 items-center gap-2.5 rounded-md px-3 py-2 transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
+                      >
+                        <Link2 className="ic h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-2">
+                          {linkHost(link)}
+                          {linkPath(link)}
+                        </span>
+                        <ArrowUpRight
+                          className="ic h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                          aria-hidden="true"
+                        />
+                      </a>
+                    ))}
+                  </div>
+                </SectionCard>
+              ) : null}
+            </>
+          }
+        />
+      </PageScaffold>
+
+      <ProjectEditorSheet
+        open={editing}
+        project={project}
+        onClose={() => setEditing(false)}
+        onSaved={() => {
+          setEditing(false);
+          reload();
+        }}
+        onDeleted={() => {
+          setEditing(false);
+          navigate("projects");
+        }}
+      />
+    </>
+  );
+}

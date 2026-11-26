@@ -1,0 +1,158 @@
+# Control-plane configuration example. Copy to controlplane.local.yaml (gitignored) and edit.
+#
+# Secrets (database password, OAuth client secrets) come only from environment variables:
+#   PODGENTS_DATABASE_URL=postgres://podgents:podgents@localhost:5433/podgents?sslmode=disable
+#
+# Hosted and self-hosted builds share the same fields: instance_mode changes only
+# presentation and default feature switches, never business rules or API/event/error contracts.
+
+environment: dev          # dev | staging | production
+instance_mode: self_hosted # hosted | self_hosted
+
+http:
+  addr: ":8080"
+  public_url: "http://localhost:8080"
+  read_timeout: 30s
+  write_timeout: 0s        # SSE streams rely on heartbeats and client disconnects, no total write timeout
+  idle_timeout: 120s
+  shutdown_timeout: 15s
+
+site:
+  # ICP filing number shown in the site footer; empty hides it (override with PODGENTS_SITE_ICP_NUMBER).
+  icp_number: ""
+  # Optional filing lookup URL; defaults to https://beian.miit.gov.cn/ (override with PODGENTS_SITE_ICP_URL).
+  icp_url: ""
+
+desktop:
+  # Desktop download page (or installer URL). The control plane only serves this link; it does not
+  # publish versions or run update checks. The desktop app checks and installs updates itself.
+  # Use the project releases for repository builds, or a self-hosted URL for server builds.
+  download_url: "https://github.com/podgents/podgents/releases"
+
+database:
+  # Injected through PODGENTS_DATABASE_URL so credentials never enter the repository.
+  url: ""
+  max_conns: 10
+  connect_timeout: 5s
+  auto_migrate: false      # only local development may set true; releases run migrations explicitly
+
+auth:
+  # Sign-in methods are enabled per instance. Disabled methods disappear from the sign-in page
+  # without affecting other entries. email uses an email code and needs the SMTP channel below.
+  # GitHub/GitLab/Google need client_id/client_secret from environment variables; unconfigured ones are hidden.
+  providers: [password]
+  forgot_password: true
+  session_ttl: 720h        # 30 days
+  allow_registration: true # when disabled, join only through a workspace invitation
+  invitation_ttl: 168h     # invitation link lifetime
+  reset_ttl: 2h            # password reset token lifetime
+  password_min_length: 8
+  # github:
+  #   client_id: ""        # PODGENTS_GITHUB_CLIENT_ID
+  #   client_secret: ""    # PODGENTS_GITHUB_CLIENT_SECRET
+  #   scopes: [read:user, user:email]
+  # gitlab:
+  #   client_id: ""        # PODGENTS_GITLAB_CLIENT_ID
+  #   client_secret: ""    # PODGENTS_GITLAB_CLIENT_SECRET
+  #   scopes: [read_user]
+  # google:
+  #   client_id: ""        # PODGENTS_GOOGLE_CLIENT_ID
+  #   client_secret: ""    # PODGENTS_GOOGLE_CLIENT_SECRET
+  #   scopes: [openid, email, profile]
+  mail:
+    # none: no mail is delivered; password reset and email codes return unsupported(email_not_configured).
+    # Invitations still work: the create response returns the invitation token once for the inviter to share.
+    mode: none             # none | smtp
+    # smtp mode also needs host/from; credentials come from environment variables:
+    #   PODGENTS_SMTP_HOST / PODGENTS_SMTP_PORT / PODGENTS_SMTP_USERNAME
+    #   PODGENTS_SMTP_PASSWORD / PODGENTS_SMTP_FROM
+
+secrets:
+  # Envelope encryption key for the secret store (base64, 32 bytes). Production must inject its own
+  # key through the environment; config validation rejects the development value in staging/production.
+  encryption_key: "cG9kZ2VudHMtZGV2LW9ubHktc2VjcmV0LWtleS0zMmI="
+  key_version: 1
+
+storage:
+  files_dir: data/files      # workspace file directory; relative paths resolve from the process working directory
+
+i18n:
+  # Language is a personal preference; default_locale is the fallback when the browser language does not match.
+  locales: [zh-CN, en]
+  default_locale: en
+
+machine:
+  connect_token_ttl: 30m     # one-time connect command lifetime
+  heartbeat_interval: 30s    # sent to the daemon; a missed heartbeat alone does not mark it offline
+  offline_after: 90s         # display offline after this silence; wait for recovery
+  credential_ttl: 0s         # machine credential expiry; 0s never expires and only unbind/workspace deletion revokes
+
+artifacts:
+  # The connect-machine command reads pinned versions and artifacts here. Without a version or
+  # artifact source, the endpoint fails closed (unavailable / artifact_source_unconfigured) instead
+  # of returning an unusable command. Artifacts stay private during testing.
+  version: ""               # pinned release version, e.g. "0.1.0"; latest is rejected
+  min_daemon_version: ""    # optional minimum daemon version declared by the manifest
+  targets: [darwin/arm64, linux/amd64, linux/arm64]   # install allowlist and single source of truth
+  # Choose one: a local directory (offline/self-hosted) or a private GitHub release (read-only PAT).
+  local_dir: ""             # data/artifacts: manifest.json + podgents-agent-<ver>-<os>-<arch>.tar.gz
+  github_repo: ""           # e.g. podgents/podgents
+  github_token_env: ""      # environment variable holding the read-only PAT, e.g. PODGENTS_ARTIFACT_GITHUB_TOKEN
+
+limits:
+  # These values are exposed through /api/v1/meta (automation_work_expiry stays server-side)
+  # and acceptance records must quote the effective values.
+  run_retry_max_attempts: 5
+  run_heartbeat_timeout: 45s
+  result_submit_window: 24h
+  # Expiry for queued automation work: unclaimed requests older than this are dropped.
+  # A machine returning after a long outage does not replay the whole backlog; 0 disables expiry.
+  automation_work_expiry: 12h
+  # Total runtime cap for one automation run, including every step. Steps wait for the Agent run,
+  # so this is the recipe clock: leave enough time for releases and other long tasks.
+  automation_run_timeout: 45m
+  log_retention: 336h      # 14 days
+  metrics_sample_interval: 15s
+  event_replay_max: 2000
+  # SSE heartbeat interval; <= 0 falls back to 20s. The effective value is published through
+  # limits.event_stream_heartbeat_seconds in GET /api/v1/meta for client watchdogs.
+  event_stream_heartbeat: 20s
+  max_upload_bytes: 67108864
+  # Message budget for one run context (estimated tokens). Excess history is trimmed and the run
+  # context discloses how many messages were omitted and their sequence range; pending inputs always stay.
+  run_context_budget_tokens: 12000
+  # Sync interval for auto-updating skills (repository/runtime imports); <= 0 falls back to 15m.
+  skill_auto_update_interval: 15m
+
+llm:
+  # Optional: generate a topic title from the first message with an OpenAI-compatible model.
+  # Empty disables it and the title uses the first line (up to 30 characters). When enabled,
+  # the first message is sent to this endpoint, so never put sensitive content there.
+  # The API key comes only from PODGENTS_LLM_API_KEY and is never written here.
+  base_url: ""              # e.g. https://api.openai.com/v1; defaults to OpenAI when only a key is set
+  default_model: ""         # e.g. gpt-4.1-mini; empty uses the built-in lightweight default
+  timeout: 6s               # title generation cap; timeout/failure falls back to a deterministic title
+
+agent:
+  # Lifetime of one elevation request; an expired request stays invalid even after approval.
+  elevation_ttl: 15m
+
+support:
+  # Supported minimum versions: daemon and web versions are declared here so clients can prompt upgrades.
+  # The Kubernetes minimum is pinned after verification against a real cluster matrix.
+  min_daemon_version: "0.1.0"
+  min_web_version: "0.1.0"
+  min_kubernetes_version: "1.27"
+
+log:
+  level: info
+  format: json
+
+# Development only: map fixed tokens to principals, allowed only when environment: dev.
+# A production config containing dev_tokens refuses to start.
+# dev_tokens:
+#   - token: "dev-token-please-change"
+#     user_id: "00000000-0000-4000-8000-000000000001"
+#     workspace_id: "00000000-0000-4000-8000-000000000002"
+#     role: superadmin
+#     app_ids: []

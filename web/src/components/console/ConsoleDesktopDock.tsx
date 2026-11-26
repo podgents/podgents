@@ -1,0 +1,226 @@
+import { Check, Layers, LayoutGrid, MoreHorizontal, Plus, RefreshCw, RotateCcw } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { Menu, MenuItem } from "@/components/ui/menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/cn";
+import type { DesktopZone, PresetZoneId, ZoneAccent } from "@/lib/console";
+import { useI18n } from "@/lib/i18n";
+
+export const ZONE_ACCENT_COLOR: Record<ZoneAccent, string> = {
+  brand: "var(--brand-500)",
+  terra: "var(--terra)",
+  sky: "var(--sky)",
+  amber: "var(--amber)",
+  plum: "var(--plum)",
+  jade: "var(--jade)",
+};
+
+/**
+ * Floating frosted-glass bottom dock for the console desktop.
+ * Provides instant zone jumping, preset visibility toggles, new-zone creation,
+ * widget gallery access, arrange-mode toggling and live refresh.
+ */
+export function ConsoleDesktopDock({
+  zones,
+  presetZones,
+  activeZoneId,
+  editing,
+  refreshing,
+  hasEditableZones,
+  onSelectZone,
+  onAddZone,
+  onTogglePresetZone,
+  onOpenGallery,
+  onToggleEdit,
+  onRefresh,
+  onReset,
+}: {
+  zones: DesktopZone[];
+  presetZones: DesktopZone[];
+  activeZoneId: string;
+  editing: boolean;
+  refreshing: boolean;
+  hasEditableZones: boolean;
+  onSelectZone: (zoneId: string) => void;
+  onAddZone: () => void;
+  onTogglePresetZone: (presetId: PresetZoneId, hidden: boolean) => void;
+  onOpenGallery: () => void;
+  onToggleEdit: () => void;
+  onRefresh: () => void;
+  onReset: () => void;
+}) {
+  const { t } = useI18n();
+  const hasHiddenPresets = presetZones.some((zone) => zone.hidden);
+
+  return (
+    <nav
+      aria-label={t("console.desktop.pan")}
+      className="console-dock-glass pointer-events-auto flex max-w-[calc(100vw-24px)] animate-fade items-center gap-1.5 rounded-pill px-2 py-1.5 backdrop-blur-md transition-[box-shadow,transform] duration-200 hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0"
+    >
+      {/* Zone switcher pills */}
+      <div className="console-scroll flex max-w-[34vw] items-center gap-1 overflow-x-auto px-0.5 sm:max-w-[44vw]">
+        {zones.map((zone) => {
+          const active = zone.id === activeZoneId;
+          return (
+            <button
+              key={zone.id}
+              type="button"
+              aria-current={active ? "true" : undefined}
+              onClick={() => onSelectZone(zone.id)}
+              className={cn(
+                "inline-flex h-7 flex-none items-center gap-1.5 rounded-pill px-2.5 text-tiny font-medium transition-all duration-150 focus-visible:outline-none focus-visible:shadow-ring",
+                active
+                  ? "bg-brand-solid text-on-brand shadow-xs"
+                  : "text-ink-2 hover:bg-surface-3 hover:text-ink",
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className="size-1.5 flex-none rounded-full"
+                style={{ background: active ? "currentColor" : ZONE_ACCENT_COLOR[zone.accent] }}
+              />
+              <span className="max-w-[96px] truncate">{zone.name}</span>
+              <span className={cn("font-mono text-[10px] tabular-nums", active ? "opacity-80" : "text-ink-4")}>
+                {zone.widgets.length}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={t("console.zone.new")}
+        title={t("console.zone.new")}
+        onClick={onAddZone}
+        className="flex-none rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+      >
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+      </Button>
+
+      {presetZones.length > 0 ? (
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t("console.zone.presets")}
+              title={t("console.zone.presets")}
+              className="relative flex-none rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+            >
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              {hasHiddenPresets ? (
+                <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-brand-500" />
+              ) : null}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="center" side="top" className="w-[224px] p-2.5">
+            <div className="mb-1.5 px-1 text-tiny font-semibold text-ink-2">{t("console.zone.presets")}</div>
+            <div className="flex flex-col gap-1">
+              {presetZones.map((zone) => {
+                const visible = !zone.hidden;
+                return (
+                  <div
+                    key={zone.id}
+                    className="flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 transition-colors duration-150 hover:bg-surface-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className="size-2 flex-none rounded-full"
+                        style={{ background: ZONE_ACCENT_COLOR[zone.accent] }}
+                      />
+                      <span className="truncate text-small font-medium text-ink">{zone.name}</span>
+                    </div>
+                    <Switch
+                      checked={visible}
+                      aria-label={zone.name}
+                      onCheckedChange={(checked) => {
+                        if (zone.presetId) onTogglePresetZone(zone.presetId, !checked);
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </PopoverContent>
+        </Popover>
+      ) : null}
+
+      <span aria-hidden="true" className="h-4 w-px flex-none bg-line-soft" />
+
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={onOpenGallery}
+        className="console-action-pill h-7 gap-1 rounded-pill px-2.5 text-tiny font-medium"
+      >
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+        <span className="hidden desk:inline">{t("console.widget.add")}</span>
+      </Button>
+
+      {hasEditableZones ? (
+        <Button
+          size="sm"
+          variant={editing ? "primary" : "ghost"}
+          onClick={onToggleEdit}
+          aria-pressed={editing}
+          className="h-7 gap-1 rounded-pill px-2.5 text-tiny font-medium"
+        >
+          {editing ? (
+            <>
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("console.desktop.done")}</span>
+            </>
+          ) : (
+            <>
+              <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden desk:inline">{t("console.customize")}</span>
+            </>
+          )}
+        </Button>
+      ) : null}
+
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={t("console.refresh")}
+        title={t("console.refresh")}
+        onClick={onRefresh}
+        className="rounded-full"
+      >
+        <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
+      </Button>
+
+      <Menu
+        align="end"
+        trigger={() => (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={t("console.desktop.more")}
+            title={t("console.desktop.more")}
+            className="rounded-full text-ink-3"
+          >
+            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        )}
+      >
+        {({ close }) => (
+          <MenuItem
+            icon={<RotateCcw className="h-3.5 w-3.5" />}
+            onSelect={() => {
+              close();
+              onReset();
+            }}
+          >
+            {t("console.desktop.reset")}
+          </MenuItem>
+        )}
+      </Menu>
+    </nav>
+  );
+}

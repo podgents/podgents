@@ -1,0 +1,39 @@
+{
+  "$id": "https://podgents.dev/contracts/schema/v1/api-error",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "details": {
+      "type": "object"
+    },
+    "message": {
+      "type": "string"
+    },
+    "message_key": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "retryable": {
+      "type": "boolean"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "trace_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "message_key",
+    "schema_version",
+    "retryable"
+  ],
+  "title": "APIError",
+  "type": "object"
+}

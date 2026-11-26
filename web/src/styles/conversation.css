@@ -1,0 +1,2147 @@
+/*
+ * Topic chat and run detail styles.
+ * Messages, bubbles, attachments, run traces and the composer are built from shadcn chat primitives;
+ * styling goes through PodGents tokens, animation through shared keyframes (rise / pop / grow-w),
+ * and reduced motion turns them off globally.
+ */
+
+/* ============ Topic page layout ============ */
+.chat-layout {
+  display: grid;
+  /* The rail width is set by dragging the handle between the list and the conversation; 42vw keeps it
+     from swallowing the conversation on narrow desktops. */
+  grid-template-columns: min(var(--rail-w, 288px), 42vw) minmax(0, 1fr) 304px;
+  /* Single full-height row: with one column the conversation fills the height, leaving no bottom band. */
+  grid-auto-rows: minmax(0, 1fr);
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+  transition: grid-template-columns 0.35s var(--ease);
+}
+
+/* While the handle is held the column follows the pointer, so the easing would only add lag. */
+.chat-layout[data-resizing] {
+  transition: none;
+}
+
+/* Drag handle over the rail's right border: an 11px hit area straddling the divider, marked by a
+   3px bar that stays quiet until hovered, focused or held. */
+.chat-split {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: min(var(--rail-w, 288px), 42vw);
+  width: 11px;
+  transform: translateX(-5px);
+  display: grid;
+  place-items: center;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.chat-split > span {
+  width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background: transparent;
+  transition: background 0.16s var(--ease);
+}
+
+.chat-split:hover > span,
+.chat-split:focus-visible > span {
+  background: var(--line-2);
+}
+
+.chat-split.is-dragging > span {
+  background: var(--terra);
+}
+
+body.col-resizing,
+body.col-resizing * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+/* Grid items must shrink or long detail content pushes the conversation out of view. */
+.chat-layout > * {
+  min-height: 0;
+}
+
+.chat-layout.no-detail {
+  grid-template-columns: min(var(--rail-w, 288px), 42vw) minmax(0, 1fr) 0px;
+}
+
+.topic-list {
+  border-right: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  /* The rail is resizable: width-based rules below keep the header from overflowing. */
+  container-type: inline-size;
+}
+
+/* Narrow screens: the same rail fills the side sheet, keeps its own scroller and leaves
+   the header clear of the sheet's close button. */
+.topic-drawer .topic-list {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  border-right: 0;
+  background: transparent;
+}
+
+.tl-head {
+  padding: 14px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topic-drawer .tl-head {
+  padding-right: 46px;
+}
+
+.tl-head .row {
+  gap: 4px;
+}
+
+.tl-head .row h2 {
+  margin: 0;
+  padding-left: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+/* A narrow rail keeps the primary action to its plus, so the title row stays on one line in every language. */
+@container (max-width: 279px) {
+  .tl-new-label {
+    display: none;
+  }
+}
+
+/* Quick filters stay on one row: a narrow rail scrolls horizontally instead of wrapping.
+   direction buttons sit at each end and appear only when that side can scroll; the wheel scrolls horizontally. */
+.tl-filters-row {
+  display: flex;
+  align-items: center;
+}
+
+.tl-filters {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  /* 2px of vertical padding keeps the chip focus ring out of the scroll clip. */
+  padding: 2px 0;
+}
+
+/* The clipped side fades into the rail so no hard edge appears at a row end.
+   each appears only while content still overflows that side, aligned to the chip start so the first one is never dimmed. */
+.tl-filters[data-fade="start"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 16px);
+  mask-image: linear-gradient(to right, transparent, #000 16px);
+}
+
+.tl-filters[data-fade="end"] {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 16px);
+  mask-image: linear-gradient(to left, transparent, #000 16px);
+}
+
+.tl-filters[data-fade="both"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 16px,
+    #000 calc(100% - 16px),
+    transparent
+  );
+  mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+}
+
+/* One scroll button per side, icon only, never covering the chips.
+   Each slides in from 0 to 20px only while that side can scroll, and takes no space otherwise,
+   so a fresh row never starts with a needless gap. */
+.tl-filters-nav {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-3);
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  /* No width transition: the component compensates scrollLeft on appear, so animating wastes a scroll. */
+  transition: opacity 0.15s var(--ease), color 0.15s var(--ease), background 0.15s var(--ease);
+}
+
+.tl-filters-nav[data-visible="true"] {
+  width: 20px;
+  opacity: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* Of the 20px revealed, 4px separate it from the chip row; row ends hug the rail edge. */
+.tl-filters-nav[data-dir="start"][data-visible="true"] {
+  padding-inline-end: 4px;
+}
+
+.tl-filters-nav[data-dir="end"][data-visible="true"] {
+  padding-inline-start: 4px;
+}
+
+.tl-filters-nav[data-visible="true"]:hover {
+  color: var(--ink);
+  background: var(--surface-3);
+}
+
+.tl-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.tl-filters .chip {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* The filter entry is a funnel button beside the title (see TopicFilterMenu); active conditions show as one summary line,
+   so a filtered list never looks like topics are missing. */
+.tl-filter-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.tl-filter-summary button {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 11.5px;
+  color: var(--brand-600);
+  cursor: pointer;
+}
+
+.tl-filter-summary button:hover {
+  text-decoration: underline;
+}
+
+/* Filter panel chips are one step shorter so they fit the 272px panel and still wrap. */
+.tl-filter-pop .chip {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.tl-items {
+  overflow: auto;
+  padding: 2px 8px 18px;
+  flex: 1;
+}
+
+.tl-group {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-4);
+  padding: 12px 10px 5px;
+  letter-spacing: 0.03em;
+  overflow-wrap: anywhere;
+}
+
+.tl-item {
+  border-radius: 10px;
+  position: relative;
+  transition:
+    background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease);
+  border: 1px solid transparent;
+  margin-bottom: 2px;
+}
+
+/* A row holds an open-topic button plus hover actions; the two must never nest. */
+.tl-main {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* Archive, pin, and drag handle appear cleanly at top right on hover or focus without blurring. */
+.tl-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s var(--ease);
+}
+
+.tl-item.on .tl-actions {
+  background: var(--surface);
+}
+
+.tl-item:hover .tl-actions,
+.tl-item:has(:focus-visible) .tl-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.tl-item .tl-actions .icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.tl-item .tl-actions .icon-btn:hover {
+  background: var(--surface-3);
+}
+
+.tl-item .t .time,
+.tl-item .t .vis-ic {
+  transition: opacity 0.12s var(--ease);
+}
+
+/* On hover the top right swaps to pin/archive; timestamp and private lock step aside so icons never overlap. */
+.tl-item:hover .t .time,
+.tl-item:has(:focus-visible) .t .time,
+.tl-item:hover .t .vis-ic,
+.tl-item:has(:focus-visible) .t .vis-ic {
+  opacity: 0;
+}
+
+/* An agent that is executing: a subtle pulsing ring around the compact avatar. */
+.ava-agent.is-running::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 36%;
+  box-shadow: 0 0 0 1.5px var(--terra);
+  opacity: 0.45;
+  animation: agent-running 2.4s var(--ease) infinite;
+  pointer-events: none;
+}
+
+@keyframes agent-running {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.tl-item[data-pinned="true"] .t .ellipsis {
+  color: var(--ink);
+}
+
+.tl-item:hover {
+  background: color-mix(in srgb, var(--surface-3) 72%, transparent);
+}
+
+.tl-item.on {
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+.tl-item[data-running="true"]:not(.on) {
+  background: color-mix(in srgb, var(--terra-50) 40%, transparent);
+}
+
+.tl-item .t {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tl-item.on .t {
+  font-weight: 600;
+}
+
+.tl-item .t .ellipsis {
+  flex: 1;
+}
+
+.tl-item .time {
+  font-size: 11px;
+  color: var(--ink-4);
+  font-weight: 400;
+  font-family: var(--mono);
+}
+
+/* Newest reply as one line: the author is the quietest part, the message itself reads first. */
+.tl-item .p {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--ink-3);
+  margin: 4px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-item .p .p-who {
+  color: var(--ink-4);
+  font-weight: 500;
+}
+
+/* Reordering: the held row fades where it came from, the target shows a line where it would land. */
+.tl-item[data-dragging="true"] {
+  opacity: 0.4;
+}
+
+.tl-item[data-drop]::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--terra);
+}
+
+.tl-item[data-drop="before"]::after {
+  top: -2px;
+}
+
+.tl-item[data-drop="after"]::after {
+  bottom: -2px;
+}
+
+.tl-item .tl-grip {
+  cursor: grab;
+  color: var(--ink-4);
+}
+
+.tl-item .tl-grip:active {
+  cursor: grabbing;
+}
+
+/* Tag icons match the 11.5px label; the 16px `svg.ic` would fill the 20px block. */
+.tag svg.ic {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+
+/* Breathing room between the meta row and the title: a 20px avatar against a 13.5px title looks cramped. */
+.tl-item .m {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.status-ic {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.chip {
+  flex: none;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition:
+    background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease),
+    color 0.15s var(--ease);
+}
+
+.chip:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.chip.on {
+  background: var(--brand-solid);
+  color: var(--on-brand);
+  border-color: var(--brand-solid);
+}
+
+[data-theme="dark"] .chip.on {
+  background: var(--brand-solid);
+  border-color: var(--brand-solid);
+  color: var(--on-brand);
+}
+
+.chip .n {
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+/* ============ Conversation ============ */
+.chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+  position: relative;
+}
+
+.chat-head {
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  /* Above the floating composer, which can grow upward on short viewports. */
+  z-index: 6;
+  /* The header's own width drives the presence rules: the rail and detail column resize it. */
+  container-type: inline-size;
+  container-name: chat;
+}
+
+.chat-head-minimal {
+  border-bottom-color: transparent;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+@media (min-width: 761px) {
+  .chat-head-minimal {
+    display: none;
+  }
+}
+
+/* Centered new-topic mode switcher with consistent contrast in both light and dark themes. */
+.mode-switch {
+  background: var(--sunken);
+  border: 1px solid var(--line-soft);
+}
+
+.mode-switch-thumb {
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+[data-theme="dark"] .mode-switch {
+  background: var(--sunken);
+  border-color: var(--line-soft);
+}
+
+[data-theme="dark"] .mode-switch-thumb {
+  background: var(--surface-3);
+  border-color: var(--line-2);
+}
+
+.chat-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px 10px;
+  min-height: 36px;
+  min-width: 0;
+}
+
+.chat-title h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.chat-title > .presence {
+  order: 2;
+  margin-left: auto;
+  /* The strip keeps its size and clips its own overflow: a crowded header never covers the actions. */
+  flex: 0 0 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  /* Room for the ring around an avatar, without growing the row. */
+  padding-block: 3px;
+  margin-block: -3px;
+}
+
+/* Stopping every run stays reachable while the presence strip gives way. */
+.chat-title > .pres-stop {
+  order: 2;
+  margin-left: 2px;
+  flex: none;
+}
+
+.chat-title .right {
+  order: 3;
+  margin-left: 6px;
+  flex: none;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* The caption goes first, then the people, so the header keeps one line in a narrow conversation.
+   Agent state stays readable through the avatar badge, ring and tooltip. */
+@media (min-width: 761px) {
+  @container chat (max-width: 760px) {
+    /* Caption off: the chip shrinks back to its avatar. */
+    .chat-title > .presence .pres:not(.is-tight):is(.working, .thinking, .waiting, .error) {
+      gap: 0;
+      padding: 3px;
+    }
+
+    .chat-title > .presence .pres:not(.is-tight):hover,
+    .chat-title > .presence .pres:not(.is-tight):focus-within {
+      gap: 7px;
+      padding: 3px 11px 3px 4px;
+    }
+
+    .chat-title > .presence .pres:not(.is-tight):is(.working, .thinking, .waiting, .error) > span:not(.ava) {
+      max-width: 0;
+      opacity: 0;
+    }
+
+    .chat-title > .presence .pres:not(.is-tight):hover > span:not(.ava),
+    .chat-title > .presence .pres:not(.is-tight):focus-within > span:not(.ava) {
+      max-width: 210px;
+      opacity: 1;
+    }
+
+    .chat-title > .chat-status {
+      display: none;
+    }
+  }
+
+  @container chat (max-width: 560px) {
+    .chat-title > .presence > .pres-user,
+    .chat-title > .presence > .pres-sep {
+      display: none;
+    }
+  }
+}
+
+/* The title stays a title; the rename entry only appears on hover or focus. */
+.chat-title-name {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 72px;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-title-name:hover .chat-title-edit,
+.chat-title-edit:focus-visible {
+  opacity: 1;
+}
+
+.chat-title-edit {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-4);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.15s var(--ease), background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.chat-title-edit:hover {
+  background: var(--surface-3);
+  color: var(--ink-2);
+}
+
+.chat-title-input {
+  height: 30px;
+  min-width: 0;
+  flex: 0 1 420px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  outline: none;
+}
+
+.chat-title .right .seg {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-soft);
+}
+
+/* ============ Live Markdown editor ============ */
+/* The document is the Markdown source; syntax marks are hidden unless the caret is on them. */
+.composer-editor {
+  display: flex;
+  flex-direction: column;
+}
+
+.composer-editor > .live-md {
+  flex: 1;
+  min-height: 0;
+}
+
+.live-md {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.live-md .cm-editor {
+  flex: 1;
+  min-height: 0;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+}
+
+.live-md .cm-editor.cm-focused {
+  outline: none;
+}
+
+/* Focus belongs to the outer input card; the document itself must not draw a second ring. */
+.live-md .cm-content:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.live-md .cm-scroller {
+  flex: 1;
+  /* Stretch the content to the whole card: clicking the empty area under the last line must focus it. */
+  align-items: stretch !important;
+  font-family: inherit;
+  line-height: inherit;
+  overscroll-behavior: contain;
+}
+
+.live-md .cm-content {
+  min-height: 100%;
+  padding: 0;
+  caret-color: var(--ink);
+  font-family: inherit;
+}
+
+.live-md .cm-line {
+  padding: 0;
+}
+
+.live-md .cm-placeholder {
+  color: var(--ink-4);
+  font-style: normal;
+}
+
+/* The caret needs a real glyph to sit on when the line is otherwise empty. */
+.live-md .cm-line br {
+  display: inline;
+}
+
+.live-md-h1 {
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.live-md-h2 {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.live-md-h3 {
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.live-md-h4,
+.live-md-h5,
+.live-md-h6 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.live-md-strong {
+  font-weight: 650;
+}
+
+.live-md-em {
+  font-style: italic;
+}
+
+.live-md-strike {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.live-md-code {
+  border-radius: 5px;
+  background: var(--surface-3);
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-size: 0.92em;
+  color: var(--brand-soft-ink);
+}
+
+.live-md-link,
+.live-md-url {
+  color: var(--brand-500);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--brand-500) 35%, transparent);
+}
+
+.live-md-bullet {
+  color: var(--ink-4);
+  padding: 0 1px;
+}
+
+.live-md-listnum {
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.live-md-quote {
+  border-left: 3px solid var(--line-2);
+  padding-left: 10px;
+  color: var(--ink-2);
+}
+
+.live-md-code-line {
+  background: var(--surface-3);
+  padding: 0 8px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+
+.live-md-code-first {
+  border-radius: 7px 7px 0 0;
+  padding-top: 5px;
+}
+
+.live-md-code-last {
+  border-radius: 0 0 7px 7px;
+  padding-bottom: 5px;
+}
+
+.live-md-rule {
+  display: block;
+  box-sizing: content-box;
+  height: 1px;
+  padding: 7px 0;
+  background: var(--line);
+  background-clip: content-box;
+}
+
+.live-md-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  margin-right: 2px;
+  border: 1.5px solid var(--line-2);
+  border-radius: 3px;
+  vertical-align: -1px;
+  cursor: pointer;
+}
+
+.live-md-check-on {
+  border-color: var(--brand-500);
+  background: var(--brand-500);
+}
+
+.live-md-check-on::after {
+  content: "";
+  width: 3px;
+  height: 6px;
+  border: solid var(--on-brand);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+/* ============ Markdown (react-markdown + remark-gfm) ============ */
+/* Headings inside messages only express hierarchy, never document-scale sizes. */
+.md > *:first-child {
+  margin-top: 0;
+}
+
+.md > *:last-child {
+  margin-bottom: 0;
+}
+
+/* Tailwind preflight clears list-style, margin and padding on lists.
+   Markdown must restore markers and indentation together, or `::marker` draws outside the content box
+   and the bullet lands on the card edge once the message sits in a card. */
+.md ul {
+  list-style: disc;
+}
+
+.md ol {
+  list-style: decimal;
+}
+
+.md ul,
+.md ol {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+}
+
+/* Nested lists keep a small gap without spreading the whole block. */
+.md li > ul,
+.md li > ol {
+  margin: 3px 0 5px;
+}
+
+.md ul ul {
+  list-style: circle;
+}
+
+.md ol ol {
+  list-style: lower-alpha;
+}
+
+.md li {
+  margin: 3px 0;
+}
+
+.md li > p {
+  margin: 0 0 4px;
+}
+
+/* Paragraphs in editorial message prose need clear breathing room. */
+.md p {
+  margin: 0 0 10px;
+}
+
+.md blockquote {
+  margin: 8px 0 10px;
+  padding: 2px 0 2px 12px;
+  border-left: 2.5px solid var(--line-2);
+  color: var(--ink-2);
+}
+
+.md-doc hr {
+  height: 0;
+  margin: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.md-doc a {
+  color: var(--brand-500);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--brand-500) 35%, transparent);
+}
+
+.md-doc a:hover {
+  text-decoration-color: currentColor;
+}
+
+.md-doc del {
+  color: var(--ink-3);
+}
+
+/* GFM tables scroll horizontally instead of widening the conversation. */
+.md-table {
+  max-width: 100%;
+  margin: 6px 0 8px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.md-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.md-table th,
+.md-table td {
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.md-table th {
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.md-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.md li > input[type="checkbox"] {
+  margin: 0 6px 0 0;
+  accent-color: var(--brand-500);
+  vertical-align: -1px;
+}
+
+.md li:has(> input[type="checkbox"]) {
+  list-style: none;
+  margin-left: -14px;
+}
+
+/* Markdown attachment preview reads as a document, one step looser than message text. */
+.md-doc {
+  padding: 18px 20px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--ink);
+}
+
+.md-doc h1 {
+  margin: 18px 0 8px;
+  font-size: 19px;
+}
+
+.md-doc h2 {
+  margin: 16px 0 6px;
+  font-size: 17px;
+}
+
+.md-doc h3 {
+  margin: 14px 0 6px;
+  font-size: 15px;
+}
+
+.md-doc h4,
+.md-doc h5,
+.md-doc h6 {
+  margin: 12px 0 4px;
+  font-size: 13.5px;
+}
+
+.md-doc p {
+  margin: 0 0 10px;
+}
+
+.md-doc ul,
+.md-doc ol {
+  margin: 6px 0 10px;
+  padding-left: 22px;
+}
+
+.md-doc li {
+  margin: 3px 0;
+}
+
+.md-doc code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  font-size: 12.5px;
+  color: var(--brand-600);
+}
+
+.mention {
+  color: var(--terra-600);
+  background: var(--terra-50);
+  padding: 0 4px;
+  border-radius: 5px;
+  font-weight: 500;
+}
+
+[data-theme="dark"] .mention {
+  color: #f09a7b;
+}
+
+/* Text attachment preview; images and PDFs render their own viewer surfaces. */
+.attach-preview {
+  display: grid;
+  place-items: center;
+  min-height: 160px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.attach-preview[data-kind="text"] {
+  place-items: stretch;
+  padding: 0;
+  overflow: hidden;
+}
+
+.attach-preview[data-kind="pdf"] {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+}
+
+/* Image viewer: dark backdrop and quiet controls, with tokens so both themes share one look. */
+.attachment-lightbox {
+  --yarl__color_backdrop: rgba(11, 32, 27, 0.94);
+  --yarl__color_button: rgba(245, 246, 242, 0.78);
+  --yarl__color_button_active: #f5f6f2;
+  --yarl__color_button_disabled: rgba(245, 246, 242, 0.32);
+  --yarl__icon_size: 24px;
+  --yarl__toolbar_padding: 12px;
+  --yarl__counter_color: rgba(245, 246, 242, 0.72);
+  --yarl__counter_margin: 12px;
+  --yarl__counter_padding: 8px;
+  --yarl__counter_line_height: 24px;
+}
+
+.attach-markdown {
+  width: 100%;
+  max-height: min(64vh, 620px);
+  overflow: auto;
+  background: var(--surface);
+}
+
+.attach-text {
+  margin: 0;
+  max-height: min(64vh, 620px);
+  overflow: auto;
+  padding: 14px 16px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ============ Message cards, run traces & floating composer ============ */
+.msg-card[data-variant="mine"] {
+  background: var(--sage-50);
+  border-color: var(--line-soft);
+}
+
+.msg-card[data-variant="user"] {
+  background: var(--surface-2);
+  border-color: var(--line-soft);
+}
+
+.run-trace-card[data-active="true"] {
+  border-color: var(--line-2);
+  background: var(--surface-2);
+}
+
+/* Conversation stage: the stream runs edge to edge and the composer floats over it, so messages
+   travel under a fade before the card instead of stopping at a fixed gap. */
+.chat-stage {
+  --composer-h: 0px;
+  --composer-fade: 44px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  /* The column's own width drives the history rail's compact spacing. */
+  container: chat-stage / inline-size;
+}
+
+/* A narrow conversation (for example with the detail column open) gets a smaller history rail:
+   shorter ticks and a tighter inset keep the strip equally clear of the messages and the panel edge. */
+@container chat-stage (max-width: 900px) {
+  [data-slot="history-rail-frame"] {
+    inset-inline-end: 12px;
+  }
+
+  [data-slot="history-rail"] [data-slot="history-tick"] {
+    width: 5px;
+  }
+
+  [data-slot="history-rail"] [data-slot="history-tick"][data-kind="user"] {
+    width: 8px;
+  }
+
+  [data-slot="history-rail"] [data-slot="history-tick"][data-current="true"],
+  [data-slot="history-rail"] [data-slot="history-tick"][data-previewing="true"] {
+    width: 10px;
+  }
+}
+
+/* Messages dissolve into the canvas before they reach the floating composer, instead of passing
+   under a tinted wash. The canvas behind and the composer share one color, so only content fades. */
+.chat-stage [data-slot="message-scroller-viewport"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--composer-h) - var(--composer-fade)),
+    transparent calc(100% - var(--composer-h))
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--composer-h) - var(--composer-fade)),
+    transparent calc(100% - var(--composer-h))
+  );
+}
+
+.chat-stage [data-slot="message-scroller-content"] {
+  /* Room for the floating composer and its fade, so the newest message is never hidden. */
+  padding-bottom: calc(var(--composer-h) + var(--composer-fade) + 12px);
+}
+
+.chat-stage [data-slot="message-scroller-button"][data-direction="end"] {
+  bottom: calc(var(--composer-h) + var(--composer-fade) + 8px);
+}
+
+.chat-composer {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 5;
+}
+
+.composer-shell {
+  background: var(--surface);
+}
+
+.composer-shell [data-slot="input-group"] {
+  border-radius: 22px;
+  box-shadow: none;
+  transition:
+    border-color 0.18s var(--ease),
+    background-color 0.18s var(--ease);
+}
+
+.composer-shell [data-slot="input-group"]:focus-within {
+  transform: none;
+  box-shadow: none;
+}
+
+/* ============ Elevation card ============ */
+.elev {
+  margin-top: 10px;
+  max-width: 600px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  background: var(--surface-2);
+  overflow: hidden;
+  animation: rise 0.24s var(--ease) both;
+}
+
+.elev-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+.elev-h .ic-wrap {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.elev-h b {
+  font-size: 14px;
+}
+
+.elev-h .right {
+  margin-left: auto;
+}
+
+.elev-b {
+  padding: 0 16px 12px;
+}
+
+.elev-grid {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 7px 12px;
+  font-size: 13px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  margin: 0;
+}
+
+.elev-grid dt {
+  color: var(--ink-3);
+}
+
+.elev-grid dd {
+  margin: 0;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.elev-f {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.elev-f .right {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.elev.approved {
+  border-left-color: var(--ok);
+}
+
+.elev.approved .ic-wrap {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.elev.denied {
+  border-left-color: var(--ink-4);
+  background: var(--surface-2);
+}
+
+.elev.denied .ic-wrap {
+  background: var(--surface-3);
+  color: var(--ink-3);
+}
+
+/* ============ Detail column ============ */
+.detail {
+  /* The panel keeps its settled width while the grid column animates: opening and closing moves
+     one surface in from the edge instead of squeezing every card and reflowing its rows. */
+  width: 304px;
+  border-left: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  overflow: auto;
+  min-width: 0;
+  height: 100%;
+  padding: 4px 0 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 0.24s var(--ease),
+    transform 0.28s var(--ease),
+    border-color 0.2s var(--ease);
+}
+
+.detail.is-collapsed,
+.chat-layout.no-detail > .detail {
+  opacity: 0;
+  transform: translateX(10px);
+  pointer-events: none;
+  overflow: hidden;
+  border-left-color: transparent;
+}
+
+/* Narrow screens put the same panel in a sheet that already scrolls; there it follows the sheet width. */
+.detail.is-inline {
+  width: 100%;
+}
+
+/* Hairline-divided inspector sections keep the panel flat and calm without nested card boxes. */
+.detail-sec {
+  padding: 14px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+}
+
+.detail-sec:last-child {
+  border-bottom: 0;
+}
+
+/* The topic header section stacks identity, context, and subtopic action with one steady rhythm. */
+.detail-who {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+}
+
+.detail-sec h4 {
+  margin: 0 0 10px;
+  font-size: 11px;
+  color: var(--ink-4);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.detail-sec h4 .right {
+  margin-left: auto;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.detail-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color 0.16s var(--ease),
+    background-color 0.16s var(--ease);
+}
+
+.detail-link:hover {
+  color: var(--brand-600);
+  background: var(--surface-3);
+}
+
+/* Identity row: status and owner are the only bordered pills in the panel. */
+.detail-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.detail-chip {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 9999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  transition:
+    border-color 0.16s var(--ease),
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+button.detail-chip {
+  cursor: pointer;
+}
+
+button.detail-chip:hover {
+  border-color: var(--line-2);
+  background: var(--surface-2);
+}
+
+.detail-chip .chev {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--ink-4);
+  opacity: 0;
+  transition: opacity 0.16s var(--ease);
+}
+
+.detail-chip:hover .chev,
+.detail-chip:focus-visible .chev,
+.detail-chip[aria-expanded="true"] .chev {
+  opacity: 1;
+}
+
+.detail-chip:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Context line: project, visibility and mode stay flat until the pointer arrives. */
+.detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+}
+
+/* The meta row starts on the chips' glyph axis (1px border + 8px padding), so project,
+   visibility and mode line up under status and owner instead of hanging left of them. */
+.detail-meta-item {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  transition:
+    color 0.16s var(--ease),
+    background-color 0.16s var(--ease);
+}
+
+button.detail-meta-item {
+  cursor: pointer;
+}
+
+button.detail-meta-item:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.detail-meta-item.is-static {
+  cursor: default;
+}
+
+.detail-meta-item .meta-ic {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--ink-4);
+  transition: color 0.16s var(--ease);
+}
+
+button.detail-meta-item:hover .meta-ic {
+  color: var(--ink-3);
+}
+
+/* Project names are the only values that can be long: they give way first. */
+.detail-meta-item > span:not(.sr-only) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The subtopic action closes the card behind a hairline, not behind a second label. */
+.detail-conclude {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* Custom fields keep label/value pairs: they are user-defined, so no icon can stand in for the label. */
+.kv {
+  display: grid;
+  grid-template-columns: 82px 1fr;
+  gap: 8px 12px;
+  font-size: 12.5px;
+  align-items: center;
+  margin: 0;
+}
+
+.kv dt {
+  color: var(--ink-3);
+}
+
+.kv dd {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Run history rows: two lines per run, an outcome icon beside the agent name. */
+.run-history {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -4px;
+}
+
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+
+.run-row .ava {
+  --s: 20px;
+}
+
+/* Participants: one row of avatars. The owner carries a terra ring, names sit in the tooltip. */
+.ppl-stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ppl-chip {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9999px;
+  background: transparent;
+  transition: transform 0.2s var(--spring);
+}
+
+/* The name surfaces beside the avatar on hover, floating above its neighbours instead of
+   pushing them into a new line. */
+.ppl-chip .ppl-name {
+  position: absolute;
+  left: 34px;
+  top: 50%;
+  z-index: 2;
+  max-width: 170px;
+  overflow: hidden;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-4px, -50%);
+  transition:
+    opacity 0.15s var(--ease),
+    transform 0.2s var(--ease);
+}
+
+.ppl-chip:hover,
+.ppl-chip:focus-within {
+  z-index: 3;
+  transform: translateY(-1px);
+}
+
+.ppl-chip:hover .ppl-name,
+.ppl-chip:focus-within .ppl-name {
+  opacity: 1;
+  transform: translate(0, -50%);
+}
+
+.ppl-chip:hover .ava,
+.ppl-chip:focus-within .ava {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--line-2);
+}
+
+.ppl-chip[data-owner="true"] .ava {
+  box-shadow: 0 0 0 1.5px var(--terra);
+}
+
+.ppl-chip[data-owner="true"]:hover .ava {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--terra);
+}
+
+.sub-it {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  background: transparent;
+  border: 0;
+  margin-bottom: 2px;
+  transition: background-color 0.15s var(--ease);
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+}
+
+.sub-it:hover {
+  background: color-mix(in srgb, var(--surface-3) 75%, transparent);
+}
+
+.sub-it .ava {
+  --s: 20px;
+}
+
+.progress {
+  height: 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--surface-3) 85%, transparent);
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+}
+
+.progress i {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--brand-500);
+  animation: grow-w 0.9s var(--ease) both;
+}
+
+.res-it {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  font-size: 13px;
+}
+
+.res-it .ri {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  flex: none;
+}
+
+.res-it small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.token-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 9999px;
+  overflow: hidden;
+  gap: 2px;
+  margin: 10px 0 8px;
+}
+
+.token-bar i {
+  display: block;
+  height: 100%;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+/* ============ Narrow screens ============ */
+/* Narrow screens keep only the conversation; topic list and detail column move into drawers. */
+@media (max-width: 760px) {
+  .chat-layout,
+  .chat-layout.no-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The rail lives in a drawer here, so there is no split to drag. */
+  .chat-split {
+    display: none;
+  }
+
+  /* Only the page-level list and detail column are hidden; the drawer copy lives outside .chat-layout. */
+  .chat-layout .topic-list,
+  .chat-layout .detail {
+    display: none;
+  }
+
+  .chat-head {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .chat-title {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .chat-title-name {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .chat-title h1 {
+    font-size: 15.5px;
+  }
+
+  .chat-title .right {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .chat-title > .presence {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .pres {
+    flex: none;
+  }
+
+  .pres-sep {
+    display: none;
+  }
+
+  .elev-grid {
+    grid-template-columns: 64px 1fr;
+  }
+
+  .elev-f {
+    flex-wrap: wrap;
+  }
+
+  .elev-f .right {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .run-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .run-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .run-meta > div:nth-child(2n) {
+    border-right: none;
+  }
+}
+
+@media (min-width: 760px) {
+  .mobile-only {
+    display: none;
+  }
+}
+
+/* ============ Base pieces used on this page (.card / .pill / .tag / .sdot) ============ */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+
+.card-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.card-h h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.card-h .sub {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.card-h .right {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.card-b {
+  padding: 16px 18px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.pill .d {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pill.outline {
+  background: transparent;
+  border-color: var(--line-2);
+  color: var(--ink-2);
+}
+
+.pill svg.ic {
+  width: 13px;
+  height: 13px;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.tag.mono {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.sdot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+  background: var(--ink-4);
+}
+
+.sdot.ok {
+  background: var(--ok);
+}
+
+.sdot.warn {
+  background: var(--amber);
+}
+
+.sdot.err {
+  background: var(--err);
+}
+
+.sdot.run {
+  background: var(--terra);
+  animation: pulse 1.6s infinite;
+}
+
+.sdot.off {
+  background: transparent;
+  border: 1.5px solid var(--ink-4);
+}
+
+/* ============ Further base pieces (icon buttons, search box, typography helpers) ============ */
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  transition:
+    transform 0.18s var(--spring),
+    background-color 0.15s var(--ease),
+    color 0.15s var(--ease);
+  position: relative;
+}
+
+.icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.icon-btn.is-on,
+.icon-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--brand-500) 14%, var(--surface-3));
+  color: var(--brand-600);
+}
+
+[data-theme="dark"] .icon-btn.is-on,
+[data-theme="dark"] .icon-btn[aria-pressed="true"] {
+  color: var(--brand-soft-ink);
+}
+
+.icon-btn[disabled] {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-3) 72%, transparent);
+  border: 1px solid transparent;
+  color: var(--ink-3);
+  font-size: 13px;
+  min-width: 240px;
+  transition:
+    background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease);
+}
+
+.search-box:hover {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.search-box:focus-within {
+  border-color: var(--line-2);
+  background: var(--surface);
+}
+
+.search-box input {
+  border: none;
+  outline: none;
+  /* As above: .search-box:focus-within already outlines the pill in the brand colour,
+     the inner input drawing --ring again produces the ugly inner border. */
+  box-shadow: none;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.search-box kbd {
+  color: var(--ink-4);
+}
+
+.muted {
+  color: var(--ink-3);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.divider {
+  height: 1px;
+  background: var(--line-soft);
+  margin: 14px 0;
+}

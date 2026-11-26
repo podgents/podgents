@@ -1,0 +1,31 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000032",
+  "type": "app.config.saved",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 32,
+  "occurred_at": "2026-11-04T02:12:40Z",
+  "source": {
+    "kind": "user",
+    "id": "3f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90"
+  },
+  "subject": {
+    "app_id": "41a2b3c4-0000-4000-8000-000000000010"
+  },
+  "causality": {
+    "trace_id": "trace-config-1",
+    "correlation_id": "71a2b3c4-0000-4000-8000-000000000013"
+  },
+  "versions": {
+    "app_config_version": 2,
+    "tool": "claude-code",
+    "tool_version": "2.1.270"
+  },
+  "payload": {
+    "environment_id": "81a2b3c4-0000-4000-8000-000000000014",
+    "config_version": 3,
+    "app_version_id": "51a2b3c4-0000-4000-8000-000000000011",
+    "deploy_intent": true,
+    "pending": true
+  }
+}

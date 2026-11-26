@@ -1,0 +1,92 @@
+package ops
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestIsValidObjectKind(t *testing.T) {
+	for _, kind := range []string{ObjectMachine, ObjectCluster, ObjectEnvironment, ObjectApp, ObjectProject} {
+		if !IsValidObjectKind(kind) {
+			t.Fatalf("expected %q to be valid object kind", kind)
+		}
+	}
+	for _, bad := range []string{"", "system", "node", "topic"} {
+		if IsValidObjectKind(bad) {
+			t.Fatalf("expected %q to be invalid object kind", bad)
+		}
+	}
+}
+
+func TestRelevantPermissionsForKind(t *testing.T) {
+	for _, kind := range []string{ObjectMachine, ObjectCluster, ObjectEnvironment, ObjectApp, ObjectProject} {
+		pts := RelevantPermissionsForKind(kind)
+		if len(pts) == 0 {
+			t.Fatalf("expected non-empty relevant permissions for %q", kind)
+		}
+	}
+	appPts := RelevantPermissionsForKind(ObjectApp)
+	if !slices.Contains(appPts, "app.instance.restart") || !slices.Contains(appPts, "app.release.rollback") {
+		t.Fatalf("expected app permissions to include restart and rollback, got %v", appPts)
+	}
+}
+
+func TestNormalizeSeverities(t *testing.T) {
+	got := normalizeSeverities(nil)
+	if len(got) != 2 || got[0] != "critical" || got[1] != "warning" {
+		t.Fatalf("default severities = %v", got)
+	}
+	got = normalizeSeverities([]string{"INFO", "critical", "invalid", "critical"})
+	if len(got) != 2 || got[0] != "info" || got[1] != "critical" {
+		t.Fatalf("deduped severities = %v", got)
+	}
+}
+
+func TestBuildIncidentPromptRespectsAutonomyMode(t *testing.T) {
+	autoPrompt := buildIncidentPrompt(dispatchParams{
+		ObjectKind:  ObjectApp,
+		ObjectID:    "app-1",
+		ObjectName:  "checkout-api",
+		TriggerKind: TriggerAlert,
+		Assignment:  Assignment{AutonomyMode: AutonomyAuto, Note: "Keep replicas >= 2"},
+		Alert: &AlertSnapshot{
+			EventID:      "ev-1",
+			RuleName:     "Pods Unavailable",
+			Severity:     "critical",
+			MetricName:   "app_pods_ready",
+			TriggerValue: 0,
+			Operator:     "==",
+			Threshold:    0,
+		},
+	}, []string{"app.read", "app.instance.restart"})
+	if !strings.Contains(autoPrompt, "checkout-api") || !strings.Contains(autoPrompt, "app.instance.restart") || !strings.Contains(autoPrompt, "Keep replicas >= 2") {
+		t.Fatalf("unexpected auto prompt: %s", autoPrompt)
+	}
+
+	observePrompt := buildIncidentPrompt(dispatchParams{
+		ObjectKind:  ObjectMachine,
+		ObjectID:    "m-1",
+		ObjectName:  "edge-01",
+		TriggerKind: TriggerManualCheck,
+		Assignment:  Assignment{AutonomyMode: AutonomyObserve},
+	}, nil)
+	if !strings.Contains(observePrompt, "read-only mode") {
+		t.Fatalf("expected observe mode instruction, got: %s", observePrompt)
+	}
+}
+
+func TestHumanizeActionLabel(t *testing.T) {
+	if got := HumanizeActionLabel("app.instance.restart", "POST", "/apps/1/restart"); got != "Restart instances" {
+		t.Fatalf("got %q", got)
+	}
+	if got := HumanizeActionLabel("infra.read", "POST", "/alerting/events/1/ack"); got != "Update alert event" {
+		t.Fatalf("got %q", got)
+	}
+	for _, point := range []string{"infra.machine.shell", "infra.cluster.create", "workspace.member.invite"} {
+		got := HumanizeActionLabel(point, "POST", "/x")
+		if got == "" || strings.Contains(got, point) {
+			t.Fatalf("expected friendly label for %s, got %q", point, got)
+		}
+	}
+}

@@ -1,0 +1,200 @@
+/* Living autonomous ops motion, guardian chips, mission rails, and replay timelines. */
+
+@keyframes ops-guardian-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--jade) 26%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--jade) 0%, transparent);
+  }
+}
+
+@keyframes ops-beacon-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.24);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.24);
+    opacity: 0;
+  }
+}
+
+@keyframes ops-mission-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.ops-guardian-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 3px 12px 3px 4px;
+  border-radius: 9999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  transition:
+    transform 0.22s var(--spring),
+    border-color 0.2s var(--ease),
+    background-color 0.2s var(--ease),
+    box-shadow 0.24s var(--ease);
+}
+
+.ops-guardian-chip:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--brand) 38%, var(--line));
+  box-shadow: 0 4px 12px -4px rgba(17, 46, 39, 0.14);
+}
+
+.ops-guardian-chip:active {
+  transform: translateY(0) scale(0.985);
+}
+
+.ops-guardian-chip.is-guarding {
+  border-color: color-mix(in srgb, var(--jade) 34%, var(--line));
+  background: color-mix(in srgb, var(--ok-bg) 42%, var(--surface));
+}
+
+.ops-guardian-chip.is-guarding .ops-live-dot {
+  background: var(--jade);
+  animation: ops-guardian-breathe 3.2s ease-in-out infinite;
+}
+
+.ops-guardian-chip.is-investigating {
+  border-color: var(--info-line);
+  background: color-mix(in srgb, var(--info-bg) 62%, var(--surface));
+}
+
+.ops-guardian-chip.is-acting {
+  border-color: var(--terra-200);
+  background: color-mix(in srgb, var(--terra-50) 68%, var(--surface));
+}
+
+.ops-guardian-chip.is-waiting {
+  border-color: var(--warn-line);
+  background: color-mix(in srgb, var(--warn-bg) 66%, var(--surface));
+}
+
+.ops-guardian-chip.is-empty {
+  border-style: dashed;
+  padding: 3px 11px;
+  color: var(--ink-3);
+  background: transparent;
+}
+
+.ops-guardian-chip.is-empty:hover {
+  color: var(--brand);
+  border-style: solid;
+  background: color-mix(in srgb, var(--brand) 6%, var(--surface));
+}
+
+.ops-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex: none;
+}
+
+.ops-beacon-wrap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+}
+
+.ops-beacon-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 34%;
+  border: 1.5px solid currentColor;
+  pointer-events: none;
+  animation: ops-beacon-ripple 2.4s cubic-bezier(0.2, 0.7, 0.2, 1) infinite;
+}
+
+.ops-mission-track {
+  position: relative;
+  height: 3px;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--line) 85%, transparent);
+}
+
+.ops-mission-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 0.45s var(--spring);
+  overflow: hidden;
+}
+
+.ops-mission-fill.is-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  animation: ops-mission-sweep 1.6s ease-in-out infinite;
+}
+
+.ops-card-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 148px;
+  height: 24px;
+  padding: 2px 8px 2px 3px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--jade) 28%, var(--line));
+  background: color-mix(in srgb, var(--ok-bg) 34%, var(--surface));
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition:
+    transform 0.2s var(--spring),
+    border-color 0.18s var(--ease),
+    background-color 0.18s var(--ease);
+}
+
+.ops-card-pill:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--line));
+  color: var(--ink);
+}
+
+.ops-card-pill.is-live {
+  border-color: var(--terra-200);
+  background: color-mix(in srgb, var(--terra-50) 70%, var(--surface));
+  color: var(--terra-600);
+}
+
+[data-motion="reduced"] .ops-guardian-chip,
+[data-motion="reduced"] .ops-card-pill,
+[data-motion="reduced"] .ops-live-dot,
+[data-motion="reduced"] .ops-beacon-ring,
+[data-motion="reduced"] .ops-mission-fill::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ops-guardian-chip,
+  .ops-card-pill,
+  .ops-live-dot,
+  .ops-beacon-ring,
+  .ops-mission-fill::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
