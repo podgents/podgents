@@ -107,6 +107,45 @@ describe("Agent 配置按上报值选择", () => {
     expect(screen.getByLabelText("快速模式")).toBeTruthy();
   });
 
+  it("创建表单也能选择模型上报的思考等级", () => {
+    render(
+      wrap(
+        <AgentBasicFields
+          layout="create"
+          draft={{
+            ...base,
+            tool: "codex",
+            model: "gpt-5.6-sol",
+            thinking_level: "medium",
+            runtime_kind: "machine",
+          }}
+          machines={[machine(codexTool)]}
+          errors={{}}
+          onChange={() => {}}
+        />,
+      ),
+    );
+    expect(screen.getByText("思考等级")).toBeTruthy();
+    expect((screen.getByLabelText("思考等级") as HTMLElement).textContent).toContain("medium");
+  });
+
+  it("创建官方运行时智能体也能选择思考等级", () => {
+    render(
+      wrap(
+        <AgentBasicFields
+          layout="create"
+          draft={{ ...base, runtime_kind: "official", machine_id: "", model: "reasoner" }}
+          machines={[]}
+          models={[{ id: "reasoner", name: "Reasoner", reasoning: true, thinking_levels: ["low", "high"] }]}
+          modelServiceConfigured
+          errors={{}}
+          onChange={() => {}}
+        />,
+      ),
+    );
+    expect(screen.getByText("思考等级")).toBeTruthy();
+  });
+
   it("没有快速档位的模型不出现快速模式开关", () => {
     render(
       wrap(
