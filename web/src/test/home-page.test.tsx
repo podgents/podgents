@@ -71,8 +71,8 @@ describe("Official website HomePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "加密配置快照" }));
     expect(screen.getByText("DATABASE_URL")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("tab", { name: /基础设施/ }));
-    expect(screen.getByText("创建集群")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "高峰扩容" }));
+    expect(screen.getByText("replicas 4 → 6 · Ready")).toBeTruthy();
 
     expect(screen.getAllByText("mac-studio-m4").length).toBeGreaterThanOrEqual(2);
   });
