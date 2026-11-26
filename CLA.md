@@ -63,4 +63,4 @@ I have read the CLA Document and I hereby sign the CLA
 
 You electronically execute this Agreement and consent to Your GitHub username and signature timestamp being recorded in `.github/cla/signatures.json`.
 
-For corporate CLA inquiries or licensing questions, contact [official@podgents.com](mailto:official@podgents.com).
+For corporate CLA inquiries or licensing questions, contact [info@podgents.com](mailto:info@podgents.com).
