@@ -43,26 +43,29 @@ function renderHome() {
 }
 
 describe("Official website HomePage", () => {
-  it("renders the Free Discussion hero stage and supports scenario switching and custom prompts", () => {
+  it("renders the full workspace shell with Free Discussion, topic switching, sidebar views, and custom prompts", () => {
     renderHome();
 
     expect(screen.getByTestId("hero-showcase")).toBeTruthy();
-    expect(screen.getByText("自由讨论")).toBeTruthy();
+    expect(screen.getAllByText("自由讨论").length).toBeGreaterThanOrEqual(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "新需求接力上线" }));
+    fireEvent.click(screen.getByRole("button", { name: /账单导出异步签名链接/ }));
     expect(screen.getByText(/大商户导出账单经常超时/)).toBeTruthy();
 
-    const input = screen.getByPlaceholderText(/试着给小队抛个问题/);
+    const input = screen.getByPlaceholderText(/试着发一句话给小队/);
     fireEvent.change(input, { target: { value: "帮我检查支付网关延迟" } });
     fireEvent.submit(input.closest("form")!);
     expect(screen.getByText("帮我检查支付网关延迟")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "应用发布" }));
+    expect(screen.getByText("payment-api · v16")).toBeTruthy();
   });
 
   it("supports interactive delivery, Auto-Ops, CLI control, and crew scheduling panels", () => {
     renderHome();
 
     fireEvent.click(screen.getByRole("button", { name: /发布 v16/ }));
-    expect(screen.getByText("payment-api · v16")).toBeTruthy();
+    expect(screen.getAllByText("payment-api · v16").length).toBeGreaterThanOrEqual(2);
 
     fireEvent.click(screen.getByRole("button", { name: "日志与指标" }));
     expect(screen.getByText("app.metrics.read")).toBeTruthy();
