@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -87,6 +88,40 @@ func TestHumanizeActionLabel(t *testing.T) {
 		got := HumanizeActionLabel(point, "POST", "/x")
 		if got == "" || strings.Contains(got, point) {
 			t.Fatalf("expected friendly label for %s, got %q", point, got)
+		}
+	}
+}
+
+func TestShouldNotifyActionOnlyForStandalonePregrantedMutations(t *testing.T) {
+	service := &Service{}
+	base := RecordActionInput{
+		Outcome: OutcomeSucceeded, AuthMode: AuthPregranted,
+		HTTPMethod: "POST", PermissionPoint: "app.instance.restart",
+	}
+	ctx := context.Background()
+	if !service.shouldNotifyAction(ctx, base, "") {
+		t.Fatal("standalone autonomous mutation should notify")
+	}
+	for _, state := range []string{IncidentQueued, IncidentInvestigating, IncidentActing, IncidentAwaitingApproval} {
+		if service.shouldNotifyAction(ctx, base, state) {
+			t.Fatalf("an action in an active %s incident should not emit a second receipt", state)
+		}
+	}
+	for _, state := range []string{IncidentResolved, IncidentFailed, IncidentCancelled} {
+		if !service.shouldNotifyAction(ctx, base, state) {
+			t.Fatalf("an action after an incident became %s should keep its receipt", state)
+		}
+	}
+	for name, mutate := range map[string]func(*RecordActionInput){
+		"elevated": func(in *RecordActionInput) { in.AuthMode = AuthElevated },
+		"failed":   func(in *RecordActionInput) { in.Outcome = OutcomeFailed },
+		"read":     func(in *RecordActionInput) { in.HTTPMethod = "GET" },
+		"chat":     func(in *RecordActionInput) { in.PermissionPoint = "collab.topic.message" },
+	} {
+		in := base
+		mutate(&in)
+		if service.shouldNotifyAction(ctx, in, "") {
+			t.Fatalf("%s action should not notify", name)
 		}
 	}
 }

@@ -15,6 +15,11 @@ func TestCatalogTypesBelongToKnownCategories(t *testing.T) {
 		}
 		categories[category.Key] = true
 	}
+	// Success receipts are opt-in; the conversation or incident summary already carries the outcome.
+	optIn := map[string]bool{
+		TypeRunSucceeded:       true,
+		TypeOpsActionCompleted: true,
+	}
 	seen := map[string]bool{}
 	for _, item := range Types {
 		if seen[item.Key] {
@@ -27,8 +32,8 @@ func TestCatalogTypesBelongToKnownCategories(t *testing.T) {
 		if item.Severity != "info" && item.Severity != "success" && item.Severity != "warning" && item.Severity != "error" {
 			t.Fatalf("type %q has invalid severity %q", item.Key, item.Severity)
 		}
-		if !item.DefaultEnabled {
-			t.Fatalf("type %q should default to enabled", item.Key)
+		if want := !optIn[item.Key]; item.DefaultEnabled != want {
+			t.Fatalf("type %q default enabled = %v, want %v", item.Key, item.DefaultEnabled, want)
 		}
 	}
 }
@@ -107,6 +112,32 @@ func TestLocalizedPermissionLabelCoversEveryContractSpec(t *testing.T) {
 			if strings.Contains(title, point) {
 				t.Fatalf("locale=%s title leaked raw permission point %s: %q", locale, point, title)
 			}
+		}
+	}
+}
+
+func TestCancelledIncidentOutcomeTitle(t *testing.T) {
+	meta := map[string]any{"agent_name": "Sentinel", "object_name": "edge-01", "state": "cancelled"}
+	for _, locale := range []string{"zh-CN", "en"} {
+		title := renderTitle(locale, TypeOpsIncidentCompleted, meta)
+		if !strings.Contains(title, "取消") && !strings.Contains(title, "cancel") {
+			t.Fatalf("%s cancelled outcome title = %q", locale, title)
+		}
+	}
+}
+
+func TestCancelledIncidentOutcomeBodyReportsExecutedActions(t *testing.T) {
+	meta := map[string]any{"incident_title": "High CPU", "state": "cancelled", "actions_count": 3}
+	for locale, want := range map[string]string{"zh-CN": "已执行 3 项操作", "en": "3 actions executed"} {
+		body := renderBody(locale, TypeOpsIncidentCompleted, meta)
+		if !strings.Contains(body, "High CPU") || !strings.Contains(body, want) {
+			t.Fatalf("%s cancelled outcome body = %q", locale, body)
+		}
+	}
+	meta["actions_count"] = 0
+	for _, locale := range []string{"zh-CN", "en"} {
+		if body := renderBody(locale, TypeOpsIncidentCompleted, meta); strings.Contains(body, "0") {
+			t.Fatalf("%s cancelled outcome body reports zero actions: %q", locale, body)
 		}
 	}
 }
