@@ -129,48 +129,40 @@ func (s *Service) autoUpdateTargets(ctx context.Context, staleAfter time.Duratio
 
 // syncOne syncs a single skill and reports whether a new version was produced.
 func (s *Service) syncOne(ctx context.Context, target autoUpdateTarget) (bool, error) {
-	content, description, err := s.latestContent(ctx, target)
+	fetched, err := s.latestContent(ctx, target)
 	if err != nil {
 		s.recordSync(ctx, target, SyncFailed, syncFailureReason(err))
 		return false, nil
 	}
-	content = strings.TrimSpace(content)
-	description = strings.TrimSpace(description)
+	content := strings.TrimSpace(fetched.write.Content)
+	description := strings.TrimSpace(fetched.write.Description)
 	if content == strings.TrimSpace(target.Content) {
 		// Content unchanged: record the sync time only, no empty version.
-		s.recordSync(ctx, target, SyncOK, "")
+		s.recordSyncSuccess(ctx, target, contentHash(content), fetched.upstreamVersion)
 		return false, nil
 	}
 	if content == "" {
 		s.recordSync(ctx, target, SyncFailed, "skill_content_empty")
 		return false, nil
 	}
-	return s.bumpFromSource(ctx, target, content, description)
+	return s.bumpFromSource(ctx, target, content, description, fetched.upstreamVersion)
 }
 
-// latestContent fetches the latest content by source: re-fetch the repo, or read the latest machine-reported snapshot at runtime.
-func (s *Service) latestContent(ctx context.Context, target autoUpdateTarget) (string, string, error) {
+// latestContent fetches the latest content by source: linked upstream URL first, then machine runtime snapshot.
+func (s *Service) latestContent(ctx context.Context, target autoUpdateTarget) (importContent, error) {
+	if rawURL, _ := target.Origin["url"].(string); strings.TrimSpace(rawURL) != "" {
+		allowCustom, _ := target.Origin["custom"].(bool)
+		return s.importFromSource(ctx, rawURL, allowCustom)
+	}
 	switch target.Source {
 	case SourceRepo:
-		url, _ := target.Origin["url"].(string)
-		if strings.TrimSpace(url) == "" {
-			return "", "", v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "origin_missing"})
-		}
-		fetched, err := s.importFromRepo(ctx, url)
-		if err != nil {
-			return "", "", err
-		}
-		return fetched.write.Content, fetched.write.Description, nil
+		return importContent{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "origin_missing"})
 	case SourceRuntime:
 		machineID, _ := target.Origin["machine_id"].(string)
 		skillPath, _ := target.Origin["path"].(string)
-		fetched, err := s.importFromRuntime(ctx, target.WorkspaceID, machineID, skillPath)
-		if err != nil {
-			return "", "", err
-		}
-		return fetched.write.Content, fetched.write.Description, nil
+		return s.importFromRuntime(ctx, target.WorkspaceID, machineID, skillPath)
 	default:
-		return "", "", v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+		return importContent{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
 			"reason": "auto_update_unsupported_source",
 		})
 	}
@@ -179,7 +171,7 @@ func (s *Service) latestContent(ctx context.Context, target autoUpdateTarget) (s
 // bumpFromSource writes a new version from the latest content; the name stays unchanged to avoid binding and display drift.
 // If the version was modified concurrently, skip this round and re-evaluate next round.
 func (s *Service) bumpFromSource(ctx context.Context, target autoUpdateTarget,
-	content, description string) (bool, error) {
+	content, description, upstreamVersion string) (bool, error) {
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -216,8 +208,14 @@ func (s *Service) bumpFromSource(ctx context.Context, target autoUpdateTarget,
 			last_synced_at = now(),
 			last_sync_status = 'ok',
 			last_sync_error = '',
+			last_checked_at = now(),
+			update_available = false,
+			upstream_version = $5,
+			upstream_hash = $6,
+			last_check_error = '',
 			updated_at = now()
-		WHERE workspace_id = $1 AND id = $2`, target.WorkspaceID, target.SkillID, next, description); err != nil {
+		WHERE workspace_id = $1 AND id = $2`,
+		target.WorkspaceID, target.SkillID, next, description, upstreamVersion, contentHash(content)); err != nil {
 		return false, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if err := audit.Write(ctx, tx, audit.Entry{
@@ -239,6 +237,20 @@ func (s *Service) recordSync(ctx context.Context, target autoUpdateTarget, statu
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE skills SET last_synced_at = now(), last_sync_status = $3, last_sync_error = $4
 		WHERE workspace_id = $1 AND id = $2`, target.WorkspaceID, target.SkillID, status, reason)
+}
+
+func (s *Service) recordSyncSuccess(ctx context.Context, target autoUpdateTarget, hash, upstreamVersion string) {
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE skills SET
+			last_synced_at = now(),
+			last_sync_status = 'ok',
+			last_sync_error = '',
+			last_checked_at = now(),
+			update_available = false,
+			upstream_version = $3,
+			upstream_hash = $4,
+			last_check_error = ''
+		WHERE workspace_id = $1 AND id = $2`, target.WorkspaceID, target.SkillID, upstreamVersion, hash)
 }
 
 // syncFailureReason returns a displayable failure reason code (never the raw upstream error).

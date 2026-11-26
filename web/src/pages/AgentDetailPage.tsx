@@ -615,6 +615,8 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
             readOnly={!canManage}
             selected={draft.skills}
             onChange={(next) => update({ skills: next })}
+            followLatest={draft.followLatestSkills}
+            onFollowLatestChange={(next) => update({ followLatestSkills: next })}
             disabled={skillsDisabled}
             disabledReason={skillsCapability?.note}
             canManage={session.can("workspace.agent.manage_any")}

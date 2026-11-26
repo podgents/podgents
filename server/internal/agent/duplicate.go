@@ -58,6 +58,9 @@ func (s *Service) Duplicate(ctx context.Context, workspaceID, actorID, agentID s
 	}
 	for _, binding := range cfg.Skills {
 		in.Skills = append(in.Skills, binding.ID)
+		if binding.FollowLatest {
+			in.FollowLatestSkills = append(in.FollowLatestSkills, binding.ID)
+		}
 	}
 	for _, binding := range cfg.McpServers {
 		in.McpServers = append(in.McpServers, binding.ConnectionID)

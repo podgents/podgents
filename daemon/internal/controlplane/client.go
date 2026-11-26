@@ -108,6 +108,7 @@ type RuntimeSkill struct {
 	Description string `json:"description,omitempty"`
 	Path        string `json:"path"`
 	Hash        string `json:"hash"`
+	SourceURL   string `json:"source_url,omitempty"`
 	Content     string `json:"content,omitempty"`
 }
 

@@ -148,17 +148,15 @@ func buildPrefix(execution *agent.Execution, budget int) string {
 	return builder.String()
 }
 
-// hasAgentBrowserSkill reports whether the bundled runtime has the agent-browser skill enabled
-// or a user-connected machine has agent-browser enabled in its runtime skills.
+// hasAgentBrowserSkill reports whether the execution binds the agent-browser skill
+// or enables it in the machine's runtime skills.
 func hasAgentBrowserSkill(execution *agent.Execution) bool {
 	if execution == nil {
 		return false
 	}
-	if execution.ModelService != nil {
-		for _, skill := range execution.Skills {
-			if strings.EqualFold(strings.TrimSpace(skill.Name), "agent-browser") {
-				return true
-			}
+	for _, skill := range execution.Skills {
+		if strings.EqualFold(strings.TrimSpace(skill.Name), "agent-browser") {
+			return true
 		}
 	}
 	for _, skill := range execution.RuntimeSkills {

@@ -35,6 +35,8 @@ export interface SkillsPaneProps {
   onReload: () => void;
   selected: string[];
   onChange: (ids: string[]) => void;
+  followLatest?: string[];
+  onFollowLatestChange?: (ids: string[]) => void;
   disabled?: boolean;
   disabledReason?: string;
   canManage: boolean;
@@ -66,6 +68,8 @@ export function SkillsPane({
   onReload,
   selected,
   onChange,
+  followLatest = [],
+  onFollowLatestChange,
   disabled,
   disabledReason,
   canManage,
@@ -84,6 +88,8 @@ export function SkillsPane({
   const [editing, setEditing] = useState<Skill | "new" | null>(null);
   const [deleting, setDeleting] = useState<Skill | null>(null);
   const selectedSet = new Set(selected);
+  const followLatestSet = new Set(followLatest);
+  const boundById = new Map(boundRefs.map((ref) => [ref.id, ref]));
   const catalogIds = catalog.map((skill) => skill.id);
   const catalogIdSet = new Set(catalogIds);
   const missing = boundRefs.filter((ref) => !catalogIdSet.has(ref.id));
@@ -95,6 +101,14 @@ export function SkillsPane({
     if (next.has(id)) next.delete(id);
     else next.add(id);
     onChange([...next]);
+  };
+
+  const toggleFollowLatest = (id: string, nextFollow: boolean) => {
+    if (!onFollowLatestChange) return;
+    const next = new Set(followLatestSet);
+    if (nextFollow) next.add(id);
+    else next.delete(id);
+    onFollowLatestChange([...next]);
   };
 
   const setSkillsEnabled = (ids: string[], enabled: boolean) => {
@@ -176,6 +190,9 @@ export function SkillsPane({
                       ) : null}
                       {group.items.map((skill) => {
                         const checked = selectedSet.has(skill.id);
+                        const boundRef = boundById.get(skill.id);
+                        const isFollowing = followLatestSet.has(skill.id);
+                        const behind = Boolean(checked && !isFollowing && boundRef && boundRef.version < skill.version);
                         return (
                           <li key={skill.id} className="border-b border-line-soft last:border-b-0">
                             <div className="flex items-center gap-3 px-4 py-3">
@@ -194,6 +211,9 @@ export function SkillsPane({
                                 <span className="min-w-0 flex-1">
                                   <span className="flex items-center gap-2">
                                     <b className="truncate text-body font-semibold text-ink">{skill.name}</b>
+                                    <Tag className="font-mono">
+                                      {behind && boundRef ? `v${boundRef.version} → v${skill.version}` : `v${skill.version}`}
+                                    </Tag>
                                     {skill.is_builtin ? <Tag>{t("settings.skills.source.builtin")}</Tag> : null}
                                   </span>
                                   {skill.description ? (
@@ -201,6 +221,17 @@ export function SkillsPane({
                                   ) : null}
                                 </span>
                               </label>
+                              {checked && onFollowLatestChange ? (
+                                <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-tiny text-ink-3">
+                                  <Switch
+                                    checked={isFollowing}
+                                    disabled={disabled || readOnly}
+                                    aria-label={`${skill.name} ${t("agent.skills.followLatest")}`}
+                                    onCheckedChange={(next) => toggleFollowLatest(skill.id, Boolean(next))}
+                                  />
+                                  <span>{t("agent.skills.followLatest")}</span>
+                                </label>
+                              ) : null}
                               {canManage ? (
                                 <Button
                                   size="icon"

@@ -168,6 +168,9 @@ func (s *Service) RestoreVersion(ctx context.Context, workspaceID, actorID, agen
 	}
 	for _, binding := range target.Skills {
 		write.Skills = append(write.Skills, binding.ID)
+		if binding.FollowLatest {
+			write.FollowLatestSkills = append(write.FollowLatestSkills, binding.ID)
+		}
 	}
 	for _, binding := range target.McpServers {
 		write.McpServers = append(write.McpServers, binding.ConnectionID)
@@ -313,7 +316,11 @@ func configChanges(prev, next storedConfig) []string {
 func skillIDs(cfg storedConfig) []string {
 	out := make([]string, 0, len(cfg.Skills))
 	for _, binding := range cfg.Skills {
-		out = append(out, binding.ID)
+		suffix := ":pinned"
+		if binding.FollowLatest {
+			suffix = ":latest"
+		}
+		out = append(out, binding.ID+suffix)
 	}
 	return out
 }

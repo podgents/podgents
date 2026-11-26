@@ -69,6 +69,7 @@ export interface AgentDraft {
   runtime_pool: RuntimePoolDraft;
   enabled: boolean;
   skills: string[];
+  followLatestSkills: string[];
   /** Runtime skill toggles; an empty array keeps the tool default (all enabled). */
   runtimeSkills: RuntimeSkillToggle[];
   mcp: string[];
@@ -131,6 +132,7 @@ export function emptyDraft(): AgentDraft {
     runtime_pool: defaultRuntimePoolDraft(),
     enabled: true,
     skills: [],
+    followLatestSkills: [],
     runtimeSkills: [],
     mcp: [],
     variables: [],
@@ -192,6 +194,7 @@ export function draftFrom(agent: Agent): AgentDraft {
     runtime_pool: poolFromAgent(agent),
     enabled: agent.enabled,
     skills: agent.skills.map((skill) => skill.id),
+    followLatestSkills: agent.skills.filter((skill) => skill.follow_latest).map((skill) => skill.id),
     runtimeSkills: agent.runtime_skills ?? [],
     mcp: agent.mcp_servers.map((server) => server.connection_id),
     avatar: agent.avatar ?? "",
@@ -347,6 +350,7 @@ export function countChanges(base: AgentDraft, draft: AgentDraft): number {
   if (base.enabled !== draft.enabled) count += 1;
   if (base.avatar !== draft.avatar) count += 1;
   count += symmetricDifference(base.skills, draft.skills);
+  count += symmetricDifference(base.followLatestSkills, draft.followLatestSkills);
   count += runtimeSkillChanges(base.runtimeSkills, draft.runtimeSkills);
   count += symmetricDifference(base.mcp, draft.mcp);
   count += variablesChanged(base.variables, draft.variables);
@@ -479,6 +483,7 @@ export function toAgentWrite(draft: AgentDraft): AgentWrite {
     launch_args: parseLaunchArgs(draft.launchArgs).args,
     runtime_pool: toRuntimePoolWrite(draft),
     skills: [...draft.skills],
+    follow_latest_skills: draft.followLatestSkills.filter((id) => draft.skills.includes(id)),
     runtime_skills: draft.runtimeSkills.map((item) => ({ ...item })),
     mcp_servers: [...draft.mcp],
     variables: draft.variables.map((variable) => {
