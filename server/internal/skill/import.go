@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -65,8 +64,10 @@ const (
 // ImportRequest is the input for importing a skill. source selects which source field applies.
 type ImportRequest struct {
 	Source string `json:"source"`
-	// URL is the repo source: a GitHub file/directory URL or a raw URL.
+	// URL is the repo or registry source URL.
 	URL string `json:"url,omitempty"`
+	// AllowCustom accepts arbitrary public HTTPS SKILL.md URLs outside the built-in host allowlist.
+	AllowCustom bool `json:"allow_custom,omitempty"`
 	// MachineID + Path identify a runtime source: a skill reported by a machine in this workspace.
 	MachineID string `json:"machine_id,omitempty"`
 	Path      string `json:"path,omitempty"`
@@ -108,7 +109,7 @@ func (s *Service) Import(ctx context.Context, workspaceID, actorID string, in Im
 	)
 	switch strings.TrimSpace(in.Source) {
 	case SourceRepo:
-		fetched, err := s.importFromRepo(ctx, in.URL)
+		fetched, err := s.importFromSource(ctx, in.URL, in.AllowCustom)
 		if err != nil {
 			return ImportResult{}, err
 		}
@@ -298,8 +299,11 @@ func (s *Service) applyImport(ctx context.Context, workspaceID, actorID string, 
 			return ImportResult{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		if _, err := tx.Exec(ctx, `
-			UPDATE skills SET description = $2, version = $3, source = $4, origin = $5, updated_at = now()
-			WHERE id = $1`, existingID, write.Description, next, source, originJSON); err != nil {
+			UPDATE skills SET
+				description = $2, version = $3, source = $4, origin = $5,
+				update_available = false, upstream_hash = $6, last_checked_at = now(), last_check_error = '',
+				updated_at = now()
+			WHERE id = $1`, existingID, write.Description, next, source, originJSON, contentHash(write.Content)); err != nil {
 			return ImportResult{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		if err := audit.Write(ctx, tx, audit.Entry{
@@ -327,9 +331,9 @@ func (s *Service) applyImport(ctx context.Context, workspaceID, actorID string, 
 
 	var id string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO skills (workspace_id, name, description, version, source, origin, created_by)
-		VALUES ($1, $2, $3, 1, $4, $5, $6) RETURNING id`,
-		workspaceID, name, write.Description, source, originJSON, actorID).Scan(&id)
+		INSERT INTO skills (workspace_id, name, description, version, source, origin, upstream_hash, last_checked_at, created_by)
+		VALUES ($1, $2, $3, 1, $4, $5, $6, now(), $7) RETURNING id`,
+		workspaceID, name, write.Description, source, originJSON, contentHash(write.Content), actorID).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -392,28 +396,14 @@ func truncateRunes(value string, limit int) string {
 }
 
 type importContent struct {
-	write  Write
-	origin map[string]any
+	write           Write
+	origin          map[string]any
+	upstreamVersion string
 }
 
-// importFromRepo reads SKILL.md from a repo. Supports GitHub file, directory and raw URLs.
+// importFromRepo reads SKILL.md from a repo. Supports GitHub, GitLab, Gitee, skills.sh, ClawHub, and npm URLs.
 func (s *Service) importFromRepo(ctx context.Context, rawURL string) (importContent, error) {
-	target, origin, err := repoFetchTarget(rawURL)
-	if err != nil {
-		return importContent{}, err
-	}
-	body, err := s.fetch(ctx, target)
-	if err != nil {
-		return importContent{}, err
-	}
-	name, description, content := parseSkillFile(body, originNameHint(rawURL))
-	if content == "" {
-		return importContent{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "skill_content_empty"})
-	}
-	return importContent{
-		write:  Write{Name: name, Description: description, Content: content},
-		origin: origin,
-	}, nil
+	return s.importFromSource(ctx, rawURL, false)
 }
 
 // importFromRuntime reads runtime skill content from a machine.
@@ -475,11 +465,28 @@ func (s *Service) readRuntimeSkill(ctx context.Context, workspaceID, machineID, 
 				"reason": "runtime_skill_content_unavailable",
 			})
 		}
+		origin := map[string]any{
+			"kind": SourceRuntime, "machine_id": machineID, "tool": record.Tool, "path": record.Path,
+		}
+		if srcURL := strings.TrimSpace(record.SourceURL); srcURL != "" {
+			if spec, err := resolveSourceTarget(srcURL, true); err == nil {
+				origin["url"] = spec.origin["url"]
+				origin["provider"] = spec.provider
+				origin["detected_from"] = SourceRuntime
+				if spec.custom {
+					origin["custom"] = true
+				}
+				if ref, ok := spec.origin["ref"]; ok {
+					origin["ref"] = ref
+				}
+				if pkg, ok := spec.origin["package"]; ok {
+					origin["package"] = pkg
+				}
+			}
+		}
 		return importContent{
-			write: Write{Name: record.Name, Description: record.Description, Content: record.Content},
-			origin: map[string]any{
-				"kind": SourceRuntime, "machine_id": machineID, "tool": record.Tool, "path": record.Path,
-			},
+			write:  Write{Name: record.Name, Description: record.Description, Content: record.Content},
+			origin: origin,
 		}, nil
 	}
 	return importContent{}, v1.NewAPIError(v1.ErrNotFound, map[string]any{"reason": "runtime_skill_not_found"})
@@ -492,66 +499,24 @@ type runtimeSkillRecord struct {
 	Description string    `json:"description"`
 	Path        string    `json:"path"`
 	Hash        string    `json:"hash"`
+	SourceURL   string    `json:"source_url,omitempty"`
 	Content     string    `json:"content"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // repoFetchTarget normalizes an allowed repo URL into a directly fetchable raw URL and builds origin info.
-//
-// Only github.com / raw.githubusercontent.com are accepted: no general web fetching, so content
-// from arbitrary sites cannot become a skill; a bare repo URL maps to the root SKILL.md on the default branch.
 func repoFetchTarget(raw string) (fetchURL string, origin map[string]any, err error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || len([]rune(raw)) > maxImportURLRunes {
-		return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "url"})
+	spec, err := resolveSourceTarget(raw, false)
+	if err != nil {
+		return "", nil, err
 	}
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-		return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "url_unsupported"})
+	if len(spec.candidates) > 0 {
+		return spec.candidates[0], spec.origin, nil
 	}
-	host := strings.ToLower(parsed.Host)
-	segments := splitPath(parsed.Path)
-	if len(segments) == 0 || hasDotDot(segments) {
-		return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "url_unsupported"})
+	if spec.npmPkg != "" {
+		return "https://registry.npmjs.org/" + spec.npmPkg + "/latest", spec.origin, nil
 	}
-
-	switch host {
-	case "github.com", "www.github.com":
-		if len(segments) < 2 {
-			return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "url_unsupported"})
-		}
-		owner, repo := segments[0], strings.TrimSuffix(segments[1], ".git")
-		rest := segments[2:]
-		ref, filePath := "HEAD", "SKILL.md"
-		switch {
-		case len(rest) == 0:
-		case (rest[0] == "blob" || rest[0] == "tree" || rest[0] == "raw") && len(rest) >= 3:
-			ref = rest[1]
-			filePath = strings.Join(rest[2:], "/")
-			if rest[0] == "tree" {
-				filePath = path.Join(filePath, "SKILL.md")
-			}
-		default:
-			return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "url_unsupported"})
-		}
-		if !strings.HasSuffix(strings.ToLower(filePath), ".md") {
-			return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "url_unsupported"})
-		}
-		fetchURL = "https://raw.githubusercontent.com/" + owner + "/" + repo + "/" + ref + "/" + filePath
-		origin = map[string]any{"kind": SourceRepo, "url": raw, "ref": ref, "path": filePath}
-		return fetchURL, origin, nil
-	case "raw.githubusercontent.com":
-		if len(segments) < 3 || !strings.HasSuffix(strings.ToLower(segments[len(segments)-1]), ".md") {
-			return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "url_unsupported"})
-		}
-		origin = map[string]any{
-			"kind": SourceRepo, "url": raw, "ref": segments[2],
-			"path": strings.Join(segments[3:], "/"),
-		}
-		return raw, origin, nil
-	default:
-		return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "url_host_unsupported"})
-	}
+	return "", nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "url_unsupported"})
 }
 
 func splitPath(p string) []string {
@@ -598,36 +563,7 @@ func originNameHint(raw string) string {
 
 // parseSkillFile reads SKILL.md: frontmatter supplies name and description, the body becomes the content.
 func parseSkillFile(body []byte, nameHint string) (name, description, content string) {
-	text := strings.ReplaceAll(string(body), "\r\n", "\n")
-	trimmed := strings.TrimSpace(text)
-	front := map[string]string{}
-	if strings.HasPrefix(trimmed, "---\n") {
-		if end := strings.Index(trimmed[4:], "\n---"); end >= 0 {
-			block := trimmed[4 : 4+end]
-			for _, line := range strings.Split(block, "\n") {
-				key, value, ok := strings.Cut(line, ":")
-				if !ok {
-					continue
-				}
-				key = strings.ToLower(strings.TrimSpace(key))
-				value = strings.Trim(strings.TrimSpace(value), `"'`)
-				if key == "name" || key == "description" {
-					front[key] = value
-				}
-			}
-			rest := trimmed[4+end+4:]
-			trimmed = strings.TrimSpace(strings.TrimPrefix(rest, "---"))
-		}
-	}
-	name = strings.TrimSpace(front["name"])
-	if name == "" {
-		name = strings.TrimSpace(nameHint)
-	}
-	if name == "" {
-		name = "imported-skill"
-	}
-	description = strings.TrimSpace(front["description"])
-	content = strings.TrimSpace(trimmed)
+	name, description, _, content = parseSkillFileDetailed(body, nameHint)
 	return name, description, content
 }
 
@@ -655,17 +591,7 @@ func (s *Service) SetFetcher(fetcher Fetcher) { s.fetcher = fetcher }
 
 var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
-// isAllowedRepoHost reports whether host matches the GitHub allowlist without port or credentials.
-func isAllowedRepoHost(host string) bool {
-	switch strings.ToLower(host) {
-	case "raw.githubusercontent.com", "github.com", "www.github.com":
-		return true
-	default:
-		return false
-	}
-}
-
-// validateFetchURL enforces HTTPS and the GitHub host allowlist on every request hop.
+// validateFetchURL enforces HTTPS and the host allowlist on every request hop.
 func validateFetchURL(rawURL string) (*url.URL, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {

@@ -1570,6 +1570,84 @@ paths:
       responses:
         "204": { description: 已删除（历史版本保留） }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/skills/check-updates:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+    post:
+      tags: [agent]
+      operationId: checkSkillUpdates
+      summary: 检查工作空间内可更新技能（`workspace.skill.manage`）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 检查后的技能目录
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Skill" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/skills/{skill_id}/check-update:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/SkillID" }
+    post:
+      tags: [agent]
+      operationId: checkSkillUpdate
+      summary: 检查单个技能是否有可用更新（`workspace.skill.manage`）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 检查结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Skill" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/skills/{skill_id}/update:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/SkillID" }
+    post:
+      tags: [agent]
+      operationId: applySkillUpdate
+      summary: 从关联源头拉取并应用更新（`workspace.skill.manage`）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      responses:
+        "200":
+          description: 更新后的技能
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Skill" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/skills/{skill_id}/source:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/SkillID" }
+    put:
+      tags: [agent]
+      operationId: linkSkillSource
+      summary: 关联或清除技能的上游源头（`workspace.skill.manage`）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string }
+                allow_custom: { type: boolean }
+      responses:
+        "200":
+          description: 已更新源头关联的技能
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Skill" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/model-service:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -7131,6 +7209,8 @@ components:
         id: { type: string }
         name: { type: string }
         version: { type: integer }
+        latest_version: { type: integer }
+        follow_latest: { type: boolean }
         available: { type: boolean }
     McpRef:
       type: object
@@ -7197,9 +7277,13 @@ components:
           description: 来源信息；手动创建时为空
           properties:
             kind: { type: string, enum: [repo, runtime] }
-            url: { type: string, description: 仓库地址 }
+            provider: { type: string }
+            url: { type: string, description: 来源地址 }
             ref: { type: string }
             path: { type: string }
+            package: { type: string }
+            custom: { type: boolean }
+            detected_from: { type: string }
             machine_id: { type: string }
             tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw] }
         auto_update:
@@ -7216,6 +7300,22 @@ components:
         last_sync_error:
           type: string
           description: 同步失败原因码（如 repo_fetch_failed），不含上游原文
+        last_checked_at:
+          type: string
+          format: date-time
+          description: 最近一次版本检测时间
+        update_available:
+          type: boolean
+          description: 上游是否有新内容可更新
+        upstream_version:
+          type: string
+          description: 上游声明的版本号（如有）
+        upstream_hash:
+          type: string
+          description: 最近一次检测到的上游内容摘要
+        last_check_error:
+          type: string
+          description: 最近一次检测失败原因码
         created_by: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -7224,7 +7324,8 @@ components:
       required: [source]
       properties:
         source: { type: string, enum: [repo, runtime] }
-        url: { type: string, description: 仓库来源：GitHub 文件、目录或 raw 地址 }
+        url: { type: string, description: 来源地址（支持 GitHub、GitLab、Gitee、skills.sh、ClawHub、npm 与自定义 HTTPS 地址） }
+        allow_custom: { type: boolean, description: 是否允许内置白名单之外的公开 HTTPS 地址 }
         machine_id: { type: string, description: 运行时来源：本空间机器标识 }
         path: { type: string, description: 运行时来源：单条导入的技能路径 }
         paths:
@@ -7268,6 +7369,7 @@ components:
         description: { type: string }
         path: { type: string, description: 技能所在的本机目录（工具自有目录或共享 Agent Skills 目录） }
         hash: { type: string, description: 内容摘要；探测回报时用于判断内容是否变化 }
+        source_url: { type: string, description: 自动识别到的上游来源地址（如 lockfile、frontmatter 或 git remote） }
         updated_at: { type: string, format: date-time }
     RuntimeMcpServer:
       type: object
@@ -7335,6 +7437,10 @@ components:
         role_prompt: { type: string, maxLength: 20000 }
         work_dir: { type: string, maxLength: 512 }
         skills: { type: array, items: { type: string }, description: 技能标识；保存时固定到当前版本 }
+        follow_latest_skills:
+          type: array
+          items: { type: string }
+          description: 在运行期自动跟随目录最新版本的技能标识集合
         runtime_skills:
           type: array
           items: { $ref: "#/components/schemas/RuntimeSkillToggle" }

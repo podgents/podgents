@@ -167,9 +167,10 @@ export function AgentBasicFields({
   const displayName = draft.name.trim();
   const creating = layout === "create";
   const desktopPi = isDesktopPiTarget(draft.runtime_kind, draft.tool, machine);
+  const canSkills = bundledRuntime || desktopPi || capabilities.length === 0 || capabilityAllows(capabilities, "skills");
 
   const builtinSkillsField =
-    creating && desktopPi && builtinSkills.length > 0 ? (
+    creating && canSkills && builtinSkills.length > 0 ? (
       <FormField label={t("agent.skills.title")}>
         <div className="sheet-pair grid gap-2.5">
           {builtinSkills.map((skill) => {

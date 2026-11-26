@@ -85,6 +85,8 @@ export interface AgentSkillRef {
   id: string;
   name: string;
   version: number;
+  latest_version?: number;
+  follow_latest?: boolean;
   available: boolean;
 }
 
@@ -430,6 +432,7 @@ export interface AgentWrite {
   role_prompt?: string;
   work_dir?: string;
   skills?: string[];
+  follow_latest_skills?: string[];
   runtime_skills?: RuntimeSkillToggle[];
   mcp_servers?: string[];
   variables?: VariableWrite[];
@@ -441,9 +444,13 @@ export type SkillSource = "manual" | "repo" | "runtime" | "builtin";
 
 export interface SkillOrigin {
   kind?: SkillSource;
+  provider?: string;
   url?: string;
   ref?: string;
   path?: string;
+  package?: string;
+  custom?: boolean;
+  detected_from?: string;
   machine_id?: string;
   tool?: AgentTool;
 }
@@ -465,6 +472,11 @@ export interface Skill {
   last_sync_status?: "ok" | "failed";
   /** Sync failure reason code; display only, never contains upstream text. */
   last_sync_error?: string;
+  last_checked_at?: string;
+  update_available?: boolean;
+  upstream_version?: string;
+  upstream_hash?: string;
+  last_check_error?: string;
   created_by?: string;
   created_at: string;
   updated_at: string;
@@ -810,6 +822,7 @@ export type ImportOnConflict = "fail" | "overwrite" | "rename" | "skip";
 interface SkillImportRequest {
   source: "repo" | "runtime";
   url?: string;
+  allow_custom?: boolean;
   machine_id?: string;
   path?: string;
   /** Runtime-source batch import: submit multiple paths at once; the server fetches content from the machine in batches. */
@@ -849,6 +862,42 @@ export function importRuntimeSkills(config: ClientConfig, workspaceId: string, b
   return request<SkillImportBatchResult>(config, workspacePath(workspaceId, "/skills/import"), {
     method: "POST",
     body,
+  });
+}
+
+export function checkSkillUpdates(config: ClientConfig, workspaceId: string) {
+  return request<Skill[]>(config, workspacePath(workspaceId, "/skills/check-updates"), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function checkSkillUpdate(config: ClientConfig, workspaceId: string, skillId: string) {
+  return request<Skill>(config, workspacePath(workspaceId, `/skills/${encodeURIComponent(skillId)}/check-update`), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function applySkillUpdate(config: ClientConfig, workspaceId: string, skillId: string, ifMatch: number) {
+  return request<Skill>(config, workspacePath(workspaceId, `/skills/${encodeURIComponent(skillId)}/update`), {
+    method: "POST",
+    body: {},
+    ifMatch,
+  });
+}
+
+export function linkSkillSource(
+  config: ClientConfig,
+  workspaceId: string,
+  skillId: string,
+  body: { url: string; allow_custom?: boolean },
+  ifMatch: number,
+) {
+  return request<Skill>(config, workspacePath(workspaceId, `/skills/${encodeURIComponent(skillId)}/source`), {
+    method: "PUT",
+    body,
+    ifMatch,
   });
 }
 

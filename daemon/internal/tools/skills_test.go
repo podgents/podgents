@@ -120,3 +120,36 @@ func TestDiscoverSkillsSharedLibraryPerInstalledTool(t *testing.T) {
 		t.Fatalf("uninstalled tools must not list shared skills: %#v", byKey)
 	}
 }
+
+func TestDiscoverSkillsDetectsUpstreamSource(t *testing.T) {
+	home := t.TempDir()
+	sharedDir := filepath.Join(home, ".agents", "skills")
+	writeSkill(t, sharedDir, "from-frontmatter", "---\nname: from-frontmatter\nsource: https://github.com/acme/skills/tree/main/review\n---\nbody")
+	writeSkill(t, sharedDir, "from-lock", "---\nname: from-lock\n---\nbody")
+	lockBody := `{"skills":{"from-lock":{"source":"acme/repo","sourceType":"github","skillPath":"skills/from-lock/SKILL.md"}}}`
+	if err := os.WriteFile(filepath.Join(home, ".agents", ".skill-lock.json"), []byte(lockBody), 0o600); err != nil {
+		t.Fatalf("write lockfile: %v", err)
+	}
+	gitSkill := writeSkill(t, sharedDir, "from-git", "---\nname: from-git\n---\nbody")
+	if err := os.MkdirAll(filepath.Join(gitSkill, ".git"), 0o700); err != nil {
+		t.Fatalf("mkdir git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(gitSkill, ".git", "config"), []byte("[remote \"origin\"]\n\turl = git@github.com:org/my-skill.git\n"), 0o600); err != nil {
+		t.Fatalf("write git config: %v", err)
+	}
+
+	items := DiscoverSkills(SkillRoots(home, map[Tool]bool{Pi: true}))
+	byName := map[string]RuntimeSkill{}
+	for _, item := range items {
+		byName[item.Name] = item
+	}
+	if got := byName["from-frontmatter"].SourceURL; got != "https://github.com/acme/skills/tree/main/review" {
+		t.Fatalf("frontmatter SourceURL = %q", got)
+	}
+	if got := byName["from-lock"].SourceURL; got != "https://github.com/acme/repo/blob/HEAD/skills/from-lock/SKILL.md" {
+		t.Fatalf("lockfile SourceURL = %q", got)
+	}
+	if got := byName["from-git"].SourceURL; got != "https://github.com/org/my-skill" {
+		t.Fatalf("git SourceURL = %q", got)
+	}
+}

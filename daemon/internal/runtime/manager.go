@@ -364,7 +364,7 @@ func probeReport(skills []tools.RuntimeSkill, contentPaths []string) []controlpl
 	for _, skill := range skills {
 		entry := controlplane.RuntimeSkill{
 			Tool: string(skill.Tool), Name: skill.Name, Description: skill.Description,
-			Path: skill.Path, Hash: skill.Hash,
+			Path: skill.Path, Hash: skill.Hash, SourceURL: skill.SourceURL,
 		}
 		if wanted[skill.Path] {
 			entry.Content = skill.Content
