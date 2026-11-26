@@ -137,6 +137,14 @@ podgents daemon service install --managed   # systemd (Linux) / launchd (macOS)
 podgents daemon tools --output=json         # inspect detected CLIs & capabilities
 ```
 
+### Option C: Install PodGents Desktop
+
+Download Windows or Linux installers from [GitHub Releases](https://github.com/podgents/podgents/releases). On Apple Silicon macOS, install or upgrade with the signed-checksum installer (verifies `SHA256SUMS` and clears Gatekeeper quarantine):
+
+```bash
+curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash
+```
+
 ---
 
 ## Architecture

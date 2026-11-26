@@ -313,8 +313,12 @@ jobs:
           DESKTOP_VER: ${{ needs.prepare.outputs.desktop_version }}
           DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPOSITORY || 'podgents/podgents' }}
           GHCR_REPO: ghcr.io/${{ github.repository }}
+          GITHUB_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
           PUBLISH_DOCKER_HUB: ${{ inputs.publish_docker_hub }}
           PUBLISH_GHCR: ${{ inputs.publish_ghcr }}
+          PUBLISH_DESKTOP: ${{ inputs.publish_desktop }}
         run: |
           python3 - <<'PY' > release-notes.md
           import os, pathlib, re
@@ -336,6 +340,22 @@ jobs:
           out = []
           if matched:
               out.append("\n\n".join(matched))
+
+          if os.environ["PUBLISH_DESKTOP"] == "true":
+              repo = os.environ["GITHUB_REPO"]
+              tag = os.environ["TAG"]
+              if os.environ["PRERELEASE"] == "true":
+                  cmd = (
+                      f"curl -fsSL https://github.com/{repo}/releases/download/{tag}/install-desktop.sh"
+                      f" | bash -s -- --feed https://github.com/{repo}/releases/download/{tag}"
+                  )
+              else:
+                  cmd = f"curl -fsSL https://github.com/{repo}/releases/latest/download/install-desktop.sh | bash"
+              out.append(
+                  "## macOS Desktop\n\n"
+                  "Install or upgrade on Apple Silicon macOS (verifies `SHA256SUMS` and clears Gatekeeper quarantine):\n\n"
+                  f"```bash\n{cmd}\n```"
+              )
 
           images = []
           cp_ver = os.environ["CP_VER"]

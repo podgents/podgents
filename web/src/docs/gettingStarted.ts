@@ -140,7 +140,15 @@ podgents daemon tools --output=json
 
 Daemon 会自动探测本机已安装的 26+ 种 Agent CLI、登录状态、模型列表与本机 Skills/MCP，随后你即可在 **Agent** 页面创建智能体并开始协作。
 
-## 3. 发起首个多 Agent 话题
+## 3. 安装桌面客户端（可选）
+
+Windows 与 Linux 安装包可在 [GitHub Releases](https://github.com/podgents/podgents/releases) 获取；Apple Silicon macOS 执行以下命令可自动校验 \`SHA256SUMS\` 并清理系统隔离属性完成安装或升级：
+
+\`\`\`bash
+curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash
+\`\`\`
+
+## 4. 发起首个多 Agent 话题
 
 1. 在 **Agent** 页面为不同角色创建智能体（例如后端开发绑定 Claude Code、测试与发布绑定 Codex）。
 2. 进入 **话题**，选择参与的 Agent 或已配置好的工作群，挑选**指定发言**或**自由发言**模式。
@@ -198,7 +206,15 @@ podgents daemon tools --output=json
 
 The Daemon automatically probes installed Agent CLIs, auth status, available models, local Skills, and MCP servers.
 
-## 3. Launch Your First Multi-Agent Topic
+## 3. Install PodGents Desktop (optional)
+
+Download Windows or Linux installers from [GitHub Releases](https://github.com/podgents/podgents/releases). On Apple Silicon macOS, install or upgrade with checksum verification and Gatekeeper quarantine cleanup:
+
+\`\`\`bash
+curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash
+\`\`\`
+
+## 4. Launch Your First Multi-Agent Topic
 
 1. Open **Agents** and create specialized agents (for example, a backend engineer on Claude Code and a release engineer on Codex).
 2. Open **Topics**, select participating agents or a saved Work Group, and pick **Directed** or **Free Discussion**.

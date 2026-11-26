@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildMacInstallCommand,
+  DEFAULT_DESKTOP_FEED_URL,
   isAllowedMainNavigation,
   isPodGentsMeta,
   normalizeServerUrl,
+  resolveDesktopFeedUrl,
   serverHost,
   serverMetaUrl,
 } from "../src/lib/url";
@@ -66,5 +69,30 @@ describe("main window navigation allowlist", () => {
     expect(isAllowedMainNavigation("http://github.com/login/oauth/authorize", base)).toBe(false);
     expect(isAllowedMainNavigation("https://user:pass@podgents.example.com/", base)).toBe(false);
     expect(isAllowedMainNavigation("file:///etc/passwd", base)).toBe(false);
+  });
+});
+
+describe("desktop release feed helpers", () => {
+  it("normalizes GitHub release pages into asset download feeds", () => {
+    expect(resolveDesktopFeedUrl()).toBe(DEFAULT_DESKTOP_FEED_URL);
+    expect(resolveDesktopFeedUrl("https://github.com/podgents/podgents/releases/")).toBe(DEFAULT_DESKTOP_FEED_URL);
+    expect(resolveDesktopFeedUrl("https://github.com/acme/podgents/releases/latest")).toBe(
+      "https://github.com/acme/podgents/releases/latest/download",
+    );
+    expect(resolveDesktopFeedUrl("https://downloads.example.com/podgents/")).toBe(
+      "https://downloads.example.com/podgents",
+    );
+    expect(
+      resolveDesktopFeedUrl("https://github.com/podgents/podgents/releases", "https://mirror.example.com/desktop/"),
+    ).toBe("https://mirror.example.com/desktop");
+  });
+
+  it("builds a concise macOS install command for default and custom feeds", () => {
+    expect(buildMacInstallCommand(DEFAULT_DESKTOP_FEED_URL, "0.1.2-0")).toBe(
+      "curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash -s -- --version 0.1.2-0",
+    );
+    expect(buildMacInstallCommand("https://downloads.example.com/podgents", "0.1.2-0")).toBe(
+      "curl -fsSL https://downloads.example.com/podgents/install-desktop.sh | bash -s -- --feed https://downloads.example.com/podgents --version 0.1.2-0",
+    );
   });
 });

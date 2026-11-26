@@ -137,6 +137,14 @@ podgents daemon service install --managed   # Linux systemd / macOS launchd 托�
 podgents daemon tools --output=json         # 探测本机已安装的 CLI 与能力矩阵
 ```
 
+### 方式三：安装 PodGents Desktop 桌面端
+
+Windows 与 Linux 安装包可在 [GitHub Releases](https://github.com/podgents/podgents/releases) 下载；Apple Silicon macOS 可直接用校验脚本一键安装或升级（自动校验 `SHA256SUMS` 并清理 Gatekeeper 隔离属性）：
+
+```bash
+curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash
+```
+
 ---
 
 ## 系统架构

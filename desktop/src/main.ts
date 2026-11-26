@@ -215,8 +215,9 @@ function boot(): void {
     onState: (next) => sendToWindow("podgents:update:state", next),
     // Unsigned macOS builds read the newest desktop version from the instance they show.
     instanceBase: currentInstanceBase,
-    // The checkout this build came from runs its update script for a background rebuild.
+    // The checkout this build came from runs its update script; packaged releases use the bundled installer.
     repoDir: bakedRepoPath,
+    installDir: currentInstallDir,
     buildLogPath: () => path.join(app.getPath("userData"), "update-build.log"),
     restart: () => {
       app.relaunch();
@@ -277,6 +278,16 @@ function openPlatformSettings(): void {
   window.focus();
   if (window.webContents.isLoadingMainFrame()) openSettingsOnLoad = true;
   else window.webContents.send("podgents:open-settings");
+}
+
+/** Returns the parent directory of the running PodGents.app bundle so upgrades replace it in place. */
+function currentInstallDir(): string {
+  const resourcesPath = typeof process.resourcesPath === "string" ? process.resourcesPath : "";
+  if (resourcesPath) {
+    const appBundle = path.resolve(resourcesPath, "..", "..");
+    if (appBundle.endsWith(".app")) return path.dirname(appBundle);
+  }
+  return "/Applications";
 }
 
 /** Instance the window currently shows: the remembered address first, then the loaded page. */

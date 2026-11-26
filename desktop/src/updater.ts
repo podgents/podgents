@@ -4,13 +4,21 @@ import path from "node:path";
 import { app, net } from "electron";
 import { autoUpdater, type UpdateInfo } from "electron-updater";
 
-import { serverMetaUrl } from "./lib/url";
 import {
+  buildMacInstallCommand,
+  resolveDesktopFeedUrl,
+  serverMetaUrl,
+} from "./lib/url";
+import {
+  canInstallFromFeed,
   canRebuildApp,
+  installScriptPath,
   LocalBuildRunner,
+  LocalInstallRunner,
   type BuildResult,
   type BuildRunnerOptions,
   type BuildStep,
+  type InstallRunnerOptions,
 } from "./update-runner";
 
 /** Minimal surface the update state machine needs from a rebuild runner. */
@@ -29,8 +37,11 @@ export type UpdateSupport =
   | { supported: true }
   | { supported: false; reason: UnsupportedUpdateReason };
 
-/** How a newer version gets installed: the packaged feed, or a local rebuild for unsigned builds. */
+/** How a newer version gets installed: the packaged feed, or a script flow for unsigned builds. */
 export type UpdateInstallMode = "in-app" | "script";
+
+/** Whether an unsigned macOS update installs from a release feed or rebuilds a local checkout. */
+export type ScriptUpdateKind = "install" | "rebuild";
 
 export type AppUpdatePhase =
   | "idle"
@@ -59,9 +70,13 @@ export interface AppUpdateState {
   manual: boolean;
   message?: string;
   unsupportedReason?: UnsupportedUpdateReason;
-  /** Set for the newest version found so the renderer knows whether to download or rebuild. */
+  /** Set for the newest version found so the renderer knows whether to download or run a script. */
   install?: UpdateInstallMode;
-  /** True when the checkout can rebuild the app in the background, without a terminal. */
+  /** Distinguishes release-feed script installation from local checkout rebuilds. */
+  scriptKind?: ScriptUpdateKind;
+  /** Copy-ready terminal command for manual installation when in-app script execution cannot run. */
+  updateCommand?: string;
+  /** True when the shell can run the scripted install or rebuild in the background. */
   canApply?: boolean;
   /** Phase of the background rebuild, reported while `install` is "script". */
   step?: BuildStep;
@@ -79,14 +94,22 @@ export interface UpdateServiceOptions {
   instanceBase?: () => string | null;
   /** Overrides the instance version lookup in tests. */
   instanceDesktopVersion?: () => Promise<string | undefined>;
+  /** Overrides the instance download feed lookup in tests. */
+  instanceDesktopDownloadUrl?: () => Promise<string | undefined>;
   /** Checkout this build came from; the background rebuild runs its update script. */
   repoDir?: () => string | null;
-  /** File that collects the rebuild output. */
+  /** Bundled macOS installer script path for release builds without a checkout. */
+  installScriptPath?: () => string | null;
+  /** Target directory containing PodGents.app when replacing via install-desktop.sh. */
+  installDir?: () => string;
+  /** File that collects the rebuild or install output. */
   buildLogPath?: () => string;
   /** Restarts the app once a background rebuild installed the new version. */
   restart?: () => void;
   /** Overrides the rebuild runner in tests. */
   runnerFactory?: (options: BuildRunnerOptions) => BuildRunner;
+  /** Overrides the feed install runner in tests. */
+  installRunnerFactory?: (options: InstallRunnerOptions) => BuildRunner;
 }
 
 /**
@@ -118,6 +141,9 @@ export class UpdateService {
   private bytesPerSecond: number | undefined;
   private message: string | undefined;
   private installMode: UpdateInstallMode | undefined;
+  private scriptKind: ScriptUpdateKind | undefined;
+  private feedUrl: string | undefined;
+  private updateCommand: string | undefined;
   private step: BuildStep | undefined;
   private buildLog: string | undefined;
   private runner: BuildRunner | null = null;
@@ -212,7 +238,9 @@ export class UpdateService {
       message: this.message,
       unsupportedReason: this.unsupportedReason,
       install: this.installMode,
-      canApply: this.installMode === "script" ? canRebuildApp(this.repoDir()) : undefined,
+      scriptKind: this.scriptKind,
+      updateCommand: this.updateCommand,
+      canApply: this.installMode === "script" ? this.canApplyScript() : undefined,
       step: this.step,
       log: this.buildLog,
     };
@@ -279,8 +307,9 @@ export class UpdateService {
   }
 
   /**
-   * Unsigned macOS builds cannot install a package in place, so the check compares the running
-   * version with the desktop version the instance ships and points at the local build script.
+   * Unsigned macOS builds cannot use Squirrel.Mac in-place updates, so checks read the desktop
+   * version from the instance meta endpoint and update either from a local checkout or via
+   * install-desktop.sh against the release feed.
    */
   private async checkBuildVersion(manual: boolean): Promise<AppUpdateState> {
     this.checking = true;
@@ -288,12 +317,18 @@ export class UpdateService {
     this.phase = "checking";
     this.unsupportedReason = "unsigned_mac";
     this.installMode = "script";
+    this.scriptKind = canRebuildApp(this.repoDir()) ? "rebuild" : "install";
     this.resetProgress();
     this.emit();
     try {
-      const latest = await this.latestBuildVersion();
-      this.version = latest;
-      this.phase = compareVersions(latest, app.getVersion()) > 0 ? "available" : "not-available";
+      const meta = await this.latestBuildMeta();
+      this.version = meta.version;
+      this.feedUrl = resolveDesktopFeedUrl(meta.downloadUrl, process.env.PODGENTS_DESKTOP_UPDATE_URL);
+      this.updateCommand =
+        this.scriptKind === "rebuild"
+          ? buildRebuildCommand(this.opts.instanceBase?.() ?? null)
+          : buildMacInstallCommand(this.feedUrl, meta.version);
+      this.phase = compareVersions(meta.version, app.getVersion()) > 0 ? "available" : "not-available";
     } catch (error) {
       console.error("desktop: build version check failed", error);
       this.phase = "error";
@@ -305,60 +340,89 @@ export class UpdateService {
     return this.state();
   }
 
-  private async latestBuildVersion(): Promise<string> {
-    const lookup = this.opts.instanceDesktopVersion;
-    const version = (lookup ? await lookup() : await fetchInstanceDesktopVersion(this.opts.instanceBase?.() ?? null))?.trim();
-    if (!version) throw new Error("the instance does not publish a desktop version");
-    return version;
+  private async latestBuildMeta(): Promise<{ version: string; downloadUrl?: string }> {
+    if (this.opts.instanceDesktopVersion) {
+      const version = (await this.opts.instanceDesktopVersion())?.trim();
+      if (!version) throw new Error("the instance does not publish a desktop version");
+      const downloadUrl = (await this.opts.instanceDesktopDownloadUrl?.())?.trim() || undefined;
+      return { version, downloadUrl };
+    }
+    const meta = await fetchInstanceMeta(this.opts.instanceBase?.() ?? null);
+    if (!meta.desktopVersion) throw new Error("the instance does not publish a desktop version");
+    return { version: meta.desktopVersion, downloadUrl: meta.desktopDownloadUrl };
   }
 
   /**
-   * Rebuilds the app from its own checkout in the background: the script pulls, packages and
-   * installs, then restarts the app. Nothing is copied into a terminal.
+   * Runs the unsigned macOS update in the background: rebuilds from a local checkout when present,
+   * or runs the bundled install-desktop.sh against the release feed.
    */
   async apply(): Promise<AppUpdateState> {
-    const repoDir = this.repoDir();
     const retryable = this.phase === "available" || this.phase === "error";
-    if (this.installMode !== "script" || !retryable || !repoDir || !canRebuildApp(repoDir)) {
+    if (this.installMode !== "script" || !retryable || !this.canApplyScript()) {
       return this.state();
     }
     const logPath = this.opts.buildLogPath?.();
     if (!logPath) return this.state();
 
+    const kind: ScriptUpdateKind = this.scriptKind ?? (canRebuildApp(this.repoDir()) ? "rebuild" : "install");
+    this.scriptKind = kind;
     this.runner?.cancel();
     this.phase = "applying";
-    this.step = "pull";
+    this.step = kind === "rebuild" ? "pull" : "download";
     this.buildLog = undefined;
     this.message = undefined;
     this.emit();
-    const createRunner = this.opts.runnerFactory ?? ((options: BuildRunnerOptions) => new LocalBuildRunner(options));
-    const runner = createRunner({
-      repoDir,
-      serverUrl: this.opts.instanceBase?.() ?? null,
-      arch: process.arch === "x64" ? "x64" : "arm64",
-      logPath,
-      onStep: (step) => {
-        this.step = step;
-        if (this.phase === "applying") this.emit();
-      },
-      onExit: ({ code, log }: BuildResult) => {
-        // A cancelled run still reports its exit; only the run that owns the state may finish it.
-        if (this.runner !== runner) return;
-        this.runner = null;
-        if (code === 0) {
-          this.phase = "applied";
-          this.step = undefined;
-          this.emit();
-          this.opts.restart?.();
-          return;
-        }
-        this.phase = "error";
+
+    const onStep = (step: BuildStep) => {
+      this.step = step;
+      if (this.phase === "applying") this.emit();
+    };
+    let runner: BuildRunner;
+    const onExit = ({ code, log }: BuildResult) => {
+      // A cancelled run still reports its exit; only the run that owns the state may finish it.
+      if (this.runner !== runner) return;
+      this.runner = null;
+      if (code === 0) {
+        this.phase = "applied";
         this.step = undefined;
-        this.buildLog = log;
-        this.message = "the rebuild did not finish";
         this.emit();
-      },
-    });
+        this.opts.restart?.();
+        return;
+      }
+      this.phase = "error";
+      this.step = undefined;
+      this.buildLog = log;
+      this.message = kind === "rebuild" ? "the rebuild did not finish" : "the installer did not finish";
+      this.emit();
+    };
+
+    if (kind === "rebuild") {
+      const repoDir = this.repoDir()!;
+      const createRunner = this.opts.runnerFactory ?? ((options: BuildRunnerOptions) => new LocalBuildRunner(options));
+      runner = createRunner({
+        repoDir,
+        serverUrl: this.opts.instanceBase?.() ?? null,
+        arch: process.arch === "x64" ? "x64" : "arm64",
+        logPath,
+        onStep,
+        onExit,
+      });
+    } else {
+      const scriptPath = this.installScript()!;
+      const targetVersion = this.version;
+      if (!targetVersion) return this.state();
+      const createRunner =
+        this.opts.installRunnerFactory ?? ((options: InstallRunnerOptions) => new LocalInstallRunner(options));
+      runner = createRunner({
+        scriptPath,
+        version: targetVersion,
+        feedUrl: this.feedUrl ?? resolveDesktopFeedUrl(undefined, process.env.PODGENTS_DESKTOP_UPDATE_URL),
+        installDir: this.opts.installDir?.() ?? "/Applications",
+        logPath,
+        onStep,
+        onExit,
+      });
+    }
     this.runner = runner;
     runner.start();
     return this.state();
@@ -451,6 +515,18 @@ export class UpdateService {
     return this.opts.repoDir?.() ?? null;
   }
 
+  private installScript(): string | null {
+    if (this.opts.installScriptPath) return this.opts.installScriptPath();
+    const resourcesPath = typeof process.resourcesPath === "string" ? process.resourcesPath : "";
+    return resourcesPath ? installScriptPath(resourcesPath) : null;
+  }
+
+  private canApplyScript(): boolean {
+    if (this.scriptKind === "rebuild") return canRebuildApp(this.repoDir());
+    if (this.scriptKind === "install") return Boolean(this.version && canInstallFromFeed(this.installScript()));
+    return canRebuildApp(this.repoDir()) || Boolean(this.version && canInstallFromFeed(this.installScript()));
+  }
+
   private emit(): void {
     this.opts.onState(this.state());
   }
@@ -508,11 +584,13 @@ function hasDeveloperIdSignature(appBundle: string): Promise<boolean> {
 }
 
 /**
- * Reads the desktop version the instance pins for its release, which comes from the repository
- * versions. An unreachable or older instance yields no version and the check reports a failure.
+ * Reads the desktop version and download URL published by the instance meta endpoint.
+ * An unreachable or older instance yields no version and the check reports a failure.
  */
-async function fetchInstanceDesktopVersion(base: string | null): Promise<string | undefined> {
-  if (!base) return undefined;
+async function fetchInstanceMeta(
+  base: string | null,
+): Promise<{ desktopVersion?: string; desktopDownloadUrl?: string }> {
+  if (!base) return {};
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), META_TIMEOUT_MS);
   try {
@@ -520,14 +598,26 @@ async function fetchInstanceDesktopVersion(base: string | null): Promise<string 
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
-    if (!response.ok) return undefined;
-    const meta = (await response.json()) as { desktop_version?: unknown };
-    return typeof meta.desktop_version === "string" ? meta.desktop_version : undefined;
+    if (!response.ok) return {};
+    const meta = (await response.json()) as {
+      desktop_version?: unknown;
+      desktop_download_url?: unknown;
+    };
+    return {
+      desktopVersion: typeof meta.desktop_version === "string" ? meta.desktop_version.trim() || undefined : undefined,
+      desktopDownloadUrl:
+        typeof meta.desktop_download_url === "string" ? meta.desktop_download_url.trim() || undefined : undefined,
+    };
   } catch {
-    return undefined;
+    return {};
   } finally {
     clearTimeout(timer);
   }
+}
+
+function buildRebuildCommand(base: string | null): string {
+  const prefix = base ? `PODGENTS_DESKTOP_SERVER_URL=${base} ` : "";
+  return `${prefix}./scripts/update-desktop.sh`;
 }
 
 /**
