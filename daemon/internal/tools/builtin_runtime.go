@@ -29,12 +29,14 @@ import (
 	"time"
 )
 
-const (
+var (
 	// DefaultAgentBrowserVersion matches versions.env AGENT_BROWSER_VERSION.
 	DefaultAgentBrowserVersion = "0.43.0"
 	// DefaultAgentDesktopVersion matches versions.env AGENT_DESKTOP_VERSION.
 	DefaultAgentDesktopVersion = "1.3.1"
+)
 
+const (
 	defaultNPMRegistry = "https://registry.npmjs.org"
 	maxTarballBytes    = 128 << 20
 	maxExtractedBytes  = 128 << 20
@@ -540,8 +542,9 @@ func verifyTarballDigest(meta npmDistMeta, sha1Sum, sha512Sum []byte) error {
 		if !strings.EqualFold(hex.EncodeToString(sha1Sum), strings.TrimSpace(meta.Shasum)) {
 			return errors.New("tarball shasum mismatch")
 		}
+		return nil
 	}
-	return nil
+	return errors.New("tarball digest missing sha512 integrity or shasum")
 }
 
 func hmacEqual(a, b []byte) bool {

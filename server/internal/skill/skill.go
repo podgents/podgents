@@ -359,11 +359,23 @@ func (s *Service) Update(ctx context.Context, workspaceID, actorID, skillID stri
 		VALUES ($1, $2, $3, $4, $5)`, workspaceID, skillID, newVersion, nextContent, actorID); err != nil {
 		return Skill{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE skills SET name = $2, description = $3, version = $4, updated_at = now()
-		WHERE id = $1`, skillID, nextName, nextDescription, newVersion); err != nil {
+	var updateErr error
+	if in.Content != nil {
+		_, updateErr = tx.Exec(ctx, `
+			UPDATE skills SET
+				name = $2, description = $3, version = $4,
+				update_available = false, upstream_version = '', upstream_hash = '',
+				last_checked_at = NULL, last_check_error = '',
+				updated_at = now()
+			WHERE id = $1`, skillID, nextName, nextDescription, newVersion)
+	} else {
+		_, updateErr = tx.Exec(ctx, `
+			UPDATE skills SET name = $2, description = $3, version = $4, updated_at = now()
+			WHERE id = $1`, skillID, nextName, nextDescription, newVersion)
+	}
+	if updateErr != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if errors.As(updateErr, &pgErr) && pgErr.Code == "23505" {
 			return Skill{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "skill_name_exists"})
 		}
 		return Skill{}, v1.NewAPIError(v1.ErrInternal, nil)
