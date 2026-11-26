@@ -1,3 +1,4 @@
+import type React from "react";
 import { useState, type ReactNode } from "react";
 import { BookOpen, CircleCheck, Eye, EyeOff, MessagesSquare, Moon, Rocket, Sun } from "lucide-react";
 
@@ -37,6 +38,7 @@ const GENT_CYCLE: readonly GentExpression[] = ["happy", "wink", "working", "thin
 
 /** Ambient botanical radial glow, subtle dot matrix, and drifting mosaic shards. */
 export function AuthBackdrop() {
+  const reduced = useReducedMotion();
   return (
     <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
       <div
@@ -60,7 +62,45 @@ export function AuthBackdrop() {
           maskImage: "radial-gradient(ellipse 75% 75% at 50% 45%, black 25%, transparent 100%)",
         }}
       />
+      <FloatingShard
+        size={34}
+        className={cn("left-[7%] top-28 hidden text-brand-400 opacity-20 desk:block", !reduced && "animate-tile-drift")}
+        style={{ "--dx": "7px", "--dy": "-10px", "--r": "-10deg" } as React.CSSProperties}
+      />
+      <FloatingShard
+        size={26}
+        className={cn("bottom-20 left-[42%] hidden text-terra opacity-25 desk:block", !reduced && "animate-tile-drift")}
+        style={{ "--dx": "-8px", "--dy": "8px", "--r": "14deg", animationDelay: "1.5s" } as React.CSSProperties}
+      />
+      <FloatingShard
+        size={28}
+        className={cn("right-[6%] top-32 hidden text-jade opacity-20 desk:block", !reduced && "animate-tile-drift")}
+        style={{ "--dx": "-6px", "--dy": "-9px", "--r": "-14deg", animationDelay: "0.8s" } as React.CSSProperties}
+      />
     </div>
+  );
+}
+
+function FloatingShard({
+  size,
+  className,
+  style,
+}: {
+  size: number;
+  className?: string;
+  style?: React.CSSProperties;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 48 48"
+      fill="none"
+      className={cn("absolute", className)}
+      style={style}
+    >
+      <path d="M6 16A10 10 0 0 1 16 6H42V22A20 20 0 0 0 22 42H6Z" fill="currentColor" />
+    </svg>
   );
 }
 
@@ -115,7 +155,7 @@ function AuthTopBar({ showBrand = true }: { showBrand?: boolean }) {
         <Button
           variant="ghost"
           size="icon"
-          className="rounded-pill border border-line/70 bg-surface/75 backdrop-blur-sm"
+          className="rounded-pill border border-line-soft bg-surface-2"
           aria-label={
             resolvedTheme === "dark"
               ? zh
@@ -197,13 +237,13 @@ function AuthSquadStage({ mode }: { mode: "login" | "register" }) {
             <div
               key={member.who}
               className={cn(
-                "absolute z-10 rounded-xl border border-line/70 bg-surface/85 p-1.5 shadow-sm backdrop-blur-sm transition-transform duration-200 ease-spring hover:-translate-y-1 hover:scale-110",
+                "absolute z-10 transition-transform duration-200 ease-spring hover:-translate-y-1.5 hover:scale-110",
                 !reduced && "animate-float-slow",
                 member.positionClass,
               )}
               style={reduced ? undefined : { animationDelay: member.delay }}
             >
-              <AgentAvatar who={member.who} size={member.size} state={member.state} still={reduced} />
+              <AgentAvatar who={member.who} size={member.size} state={member.state} still={reduced} className="shadow-sm" />
             </div>
           ))}
         </div>
@@ -229,7 +269,7 @@ function AuthSquadStage({ mode }: { mode: "login" | "register" }) {
 
 function CapabilityChip({ icon, label }: { icon: ReactNode; label: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface/80 px-3 py-1.5 text-small font-medium text-ink-2 backdrop-blur-sm">
+    <span className="inline-flex items-center gap-1.5 rounded-pill border border-line-soft bg-surface-2 px-3 py-1.5 text-small font-medium text-ink-2">
       {icon}
       {label}
     </span>
@@ -243,7 +283,7 @@ function BrushAccent() {
       viewBox="0 0 280 14"
       fill="none"
       preserveAspectRatio="none"
-      className="pointer-events-none absolute -bottom-1.5 left-0 h-2.5 w-full text-terra/55"
+      className="pointer-events-none absolute -bottom-1.5 left-0 h-2.5 w-full text-terra opacity-60"
     >
       <path
         d="M3 10.5C72 3.5 198 2.5 277 8.5"
@@ -273,7 +313,7 @@ export function AuthSplitShell({
         <div className="grid w-full min-w-0 grid-cols-1 items-center gap-10 desk:grid-cols-[1.05fr_432px] desk:gap-14">
           <AuthSquadStage mode={mode} />
           <div className="mx-auto flex w-full min-w-0 max-w-[432px] flex-col items-center gap-4">
-            <div className="w-full min-w-0 animate-rise rounded-[20px] border border-line/85 bg-surface/95 p-5 shadow-lg backdrop-blur-md sm:p-8">
+            <div className="w-full min-w-0 animate-rise rounded-[20px] border border-line bg-surface p-5 shadow-lg sm:p-8">
               {children}
             </div>
             {footer}
@@ -306,7 +346,7 @@ export function AuthCenteredShell({
           {plainCard ? (
             <div className="w-full min-w-0 animate-rise">{children}</div>
           ) : (
-            <div className="w-full min-w-0 animate-rise rounded-[20px] border border-line/85 bg-surface/95 p-5 shadow-lg backdrop-blur-md sm:p-8">
+            <div className="w-full min-w-0 animate-rise rounded-[20px] border border-line bg-surface p-5 shadow-lg sm:p-8">
               {children}
             </div>
           )}
@@ -332,7 +372,7 @@ export function AuthCardHeader({
   const Heading = as;
   return (
     <div className="flex items-center gap-3.5 text-left">
-      <div className="grid size-12 flex-none place-items-center rounded-xl border border-line bg-surface-2 p-1.5">
+      <div className="grid size-12 flex-none place-items-center rounded-xl border border-line-soft bg-surface-2 p-1.5">
         <Gent expression={expression} className="size-9" />
       </div>
       <div className="min-w-0 flex-1">

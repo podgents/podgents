@@ -218,7 +218,7 @@ export function LoginPage({
     : window.location.host;
 
   const hostFooter = (
-    <div className="flex flex-wrap items-center justify-center gap-2 rounded-pill border border-line/70 bg-surface/75 px-3.5 py-1.5 text-tiny text-ink-3 backdrop-blur-sm">
+    <div className="flex flex-wrap items-center justify-center gap-2 rounded-pill border border-line-soft bg-surface-2 px-3.5 py-1.5 text-tiny text-ink-3">
       <Plug className="ic size-3.5 text-brand-500" aria-hidden="true" />
       <span className="max-w-[200px] truncate" title={baseUrl || t("login.connectedTo", { host: window.location.host })}>
         {hostText}
@@ -277,7 +277,7 @@ export function LoginPage({
           ) : null}
 
           {oauthProviders.length > 0 && (passwordEnabledOrUnknown || emailCodeEnabled) ? (
-            <div className="flex items-center gap-3 text-small text-ink-4">
+            <div className="flex items-center gap-3 text-small text-ink-3">
               <span className="h-px flex-1 bg-line" />
               <span>{t("login.or")}</span>
               <span className="h-px flex-1 bg-line" />

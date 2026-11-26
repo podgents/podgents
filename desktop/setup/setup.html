@@ -56,7 +56,7 @@
           --err-bg: #34191a;
           --err-line: #55282a;
           --focus: rgba(76, 138, 117, 0.28);
-          --sh-lg: 0 18px 44px -14px rgba(0, 0, 0, 0.55);
+          --sh-lg: 0 18px 44px -14px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
         }
       }
 
@@ -124,6 +124,25 @@
         background-size: 28px 28px;
         -webkit-mask-image: radial-gradient(ellipse 80% 80% at 50% 48%, black 25%, transparent 100%);
         mask-image: radial-gradient(ellipse 80% 80% at 50% 48%, black 25%, transparent 100%);
+      }
+
+      .shard {
+        position: absolute;
+        opacity: 0.22;
+        animation: shard-drift 9s ease-in-out infinite;
+      }
+
+      .shard-a {
+        top: 54px;
+        left: 34px;
+        color: var(--brand-400);
+      }
+
+      .shard-b {
+        right: 36px;
+        bottom: 60px;
+        color: var(--terra);
+        animation-delay: -3.5s;
       }
 
       .drag {
@@ -489,6 +508,16 @@
         }
       }
 
+      @keyframes shard-drift {
+        0%,
+        100% {
+          transform: translate3d(0, 0, 0) rotate(-8deg);
+        }
+        50% {
+          transform: translate3d(6px, -8px, 0) rotate(0deg);
+        }
+      }
+
       @keyframes gent-bob {
         0%,
         100% {
@@ -549,6 +578,12 @@
       <div class="orb orb-jade"></div>
       <div class="orb orb-terra"></div>
       <div class="grid-dots"></div>
+      <svg class="shard shard-a" width="28" height="28" viewBox="0 0 48 48" fill="none">
+        <path d="M6 16A10 10 0 0 1 16 6H42V22A20 20 0 0 0 22 42H6Z" fill="currentColor" />
+      </svg>
+      <svg class="shard shard-b" width="22" height="22" viewBox="0 0 48 48" fill="none">
+        <path d="M6 16A10 10 0 0 1 16 6H42V22A20 20 0 0 0 22 42H6Z" fill="currentColor" />
+      </svg>
     </div>
     <div class="drag" id="drag"></div>
 
