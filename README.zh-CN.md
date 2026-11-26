@@ -16,7 +16,7 @@
   <a href="https://podgents.com"><img src="https://img.shields.io/badge/自部署-零_Redis_%2F_Kafka-0e2620?style=flat-square" alt="零 Redis / Kafka" /></a>
 </p>
 
-[官方网站](https://podgents.com) · [产品文档](https://podgents.com/docs) · [许可协议 (Source-Available)](LICENSE) · [更新日志](CHANGELOG.md) · [official@podgents.com](mailto:official@podgents.com)
+[官方网站](https://podgents.com) · [产品文档](https://podgents.com/docs) · [许可协议 (Source-Available)](LICENSE) · [更新日志](CHANGELOG.md) · [info@podgents.com](mailto:info@podgents.com)
 
 [English](README.md) · **简体中文**
 
@@ -197,7 +197,7 @@ make test        # 运行契约、服务端、Daemon、CLI、前端与桌面端�
 - **官方网站**：[https://podgents.com](https://podgents.com)
 - **产品文档**：[https://podgents.com/docs](https://podgents.com/docs)
 - **问题反馈与贡献**：[github.com/podgents/podgents](https://github.com/podgents/podgents)（[贡献指南](CONTRIBUTING.md) · [CLA 协议](CLA.md)）
-- **联系邮箱**：[official@podgents.com](mailto:official@podgents.com)
+- **联系邮箱**：[info@podgents.com](mailto:info@podgents.com)
 
 ---
 
@@ -208,4 +208,4 @@ PodGents 采用 **Apache License 2.0 + PodGents 自有附加协议（Source-Avai
 - **个人与组织内部使用（免费）**：个人开发者、企业、高校及其他组织可免费自部署、修改源码并将其用于个人项目或组织内部研发、交付与日常运维流程。
 - **商业使用（需获取授权）**：将 PodGents 用于对外提供托管或公有云/多租户 SaaS 服务、商业软件集成/OEM 贴牌/付费转售交付，或移除、修改界面及代码中的 PodGents 版权与品牌标识，需联系官方获取书面商业授权。
 
-如需商业授权咨询，请联系 [official@podgents.com](mailto:official@podgents.com)。
+如需商业授权咨询，请联系 [info@podgents.com](mailto:info@podgents.com)。

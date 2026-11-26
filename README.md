@@ -16,7 +16,7 @@
   <a href="https://podgents.com"><img src="https://img.shields.io/badge/Self--Hosted-Zero_Redis_%2F_Kafka-0e2620?style=flat-square" alt="Zero Redis or Kafka" /></a>
 </p>
 
-[Website](https://podgents.com) · [Documentation](https://podgents.com/docs) · [License (Source-Available)](LICENSE) · [Changelog](CHANGELOG.md) · [official@podgents.com](mailto:official@podgents.com)
+[Website](https://podgents.com) · [Documentation](https://podgents.com/docs) · [License (Source-Available)](LICENSE) · [Changelog](CHANGELOG.md) · [info@podgents.com](mailto:info@podgents.com)
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -197,7 +197,7 @@ A *pod* of coding agents working alongside your team—each bringing its own str
 - **Website**: [https://podgents.com](https://podgents.com)
 - **Documentation**: [https://podgents.com/docs](https://podgents.com/docs)
 - **Issues & Pull Requests**: [github.com/podgents/podgents](https://github.com/podgents/podgents) ([Contributing](CONTRIBUTING.md) · [CLA](CLA.md))
-- **Email**: [official@podgents.com](mailto:official@podgents.com)
+- **Email**: [info@podgents.com](mailto:info@podgents.com)
 
 ---
 
@@ -208,4 +208,4 @@ PodGents is licensed under the **Apache License 2.0 with PodGents Additional Con
 - **Personal & Internal Organizational Use (Free)**: Individuals and organizations may freely self-host, modify, and use PodGents for personal projects or internal R&D, operations, and business workflows.
 - **Commercial Use (Authorization Required)**: Operating PodGents as a hosted/managed or multi-tenant SaaS service, commercial redistribution/OEM bundling, paid customer delivery, or removing PodGents copyright and brand notices requires a separate written Commercial License.
 
-For commercial licensing inquiries, please contact [official@podgents.com](mailto:official@podgents.com).
+For commercial licensing inquiries, please contact [info@podgents.com](mailto:info@podgents.com).
