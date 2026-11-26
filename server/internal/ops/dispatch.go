@@ -438,7 +438,8 @@ func (s *Service) RecordAgentAction(ctx context.Context, in RecordActionInput) {
 		opUUID = in.OperationID
 	}
 
-	shouldNotify := s.shouldNotifyAction(ctx, in)
+	// An incident reports its outcome once; per-action receipts would duplicate that summary.
+	shouldNotify := s.shouldNotifyAction(ctx, in, incidentID)
 	now := s.now()
 	var recordID string
 	err := s.pool.QueryRow(ctx, `
@@ -530,7 +531,10 @@ func (s *Service) RecordAgentAction(ctx context.Context, in RecordActionInput) {
 	}
 }
 
-func (s *Service) shouldNotifyAction(ctx context.Context, in RecordActionInput) bool {
+func (s *Service) shouldNotifyAction(ctx context.Context, in RecordActionInput, incidentID string) bool {
+	if incidentID != "" {
+		return false
+	}
 	if in.Outcome != OutcomeSucceeded || in.AuthMode != AuthPregranted {
 		return false
 	}
