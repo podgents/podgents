@@ -381,18 +381,18 @@ func (s *Service) RecordAgentAction(ctx context.Context, in RecordActionInput) {
 	defer cancel()
 
 	// Resolve incident linked to this run or topic, if any.
-	var incidentID string
+	var incidentID, incidentState string
 	if in.RunID != "" {
 		_ = s.pool.QueryRow(ctx, `
-			SELECT id::text FROM agent_ops_incidents
+			SELECT id::text, state FROM agent_ops_incidents
 			WHERE workspace_id = $1 AND run_id = $2
-			ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.RunID).Scan(&incidentID)
+			ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.RunID).Scan(&incidentID, &incidentState)
 	}
 	if incidentID == "" && in.TopicID != "" {
 		_ = s.pool.QueryRow(ctx, `
-			SELECT id::text FROM agent_ops_incidents
+			SELECT id::text, state FROM agent_ops_incidents
 			WHERE workspace_id = $1 AND topic_id = $2
-			ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.TopicID).Scan(&incidentID)
+			ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.TopicID).Scan(&incidentID, &incidentState)
 	}
 
 	objectName := ""
@@ -438,7 +438,8 @@ func (s *Service) RecordAgentAction(ctx context.Context, in RecordActionInput) {
 		opUUID = in.OperationID
 	}
 
-	shouldNotify := s.shouldNotifyAction(ctx, in)
+	// An active incident reports its outcome once; per-action receipts would duplicate that summary.
+	shouldNotify := s.shouldNotifyAction(ctx, in, incidentState)
 	now := s.now()
 	var recordID string
 	err := s.pool.QueryRow(ctx, `
@@ -530,7 +531,10 @@ func (s *Service) RecordAgentAction(ctx context.Context, in RecordActionInput) {
 	}
 }
 
-func (s *Service) shouldNotifyAction(ctx context.Context, in RecordActionInput) bool {
+func (s *Service) shouldNotifyAction(ctx context.Context, in RecordActionInput, incidentState string) bool {
+	if isActiveIncidentState(incidentState) {
+		return false
+	}
 	if in.Outcome != OutcomeSucceeded || in.AuthMode != AuthPregranted {
 		return false
 	}
