@@ -360,7 +360,7 @@ func (s *Service) Update(ctx context.Context, workspaceID, actorID, skillID stri
 		return Skill{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	var updateErr error
-	if in.Content != nil {
+	if nextContent != strings.TrimSpace(content) {
 		_, updateErr = tx.Exec(ctx, `
 			UPDATE skills SET
 				name = $2, description = $3, version = $4,
