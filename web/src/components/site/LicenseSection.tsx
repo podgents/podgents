@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Building2, Check, ChevronDown, ExternalLink, FileText, Mail, ShieldCheck, User } from "lucide-react";
 
-import { GITHUB_REPO_URL, SITE_EMAIL } from "@/components/site/SiteChrome";
+import { CopyEmailButton, GITHUB_REPO_URL, SITE_EMAIL } from "@/components/site/SiteChrome";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -32,7 +32,7 @@ interface FaqItem {
 }
 
 /** Dedicated licensing overview and interactive FAQ section on the official PodGents website. */
-export function LicenseSection() {
+export function LicenseSection({ onRequestLicense }: { onRequestLicense?: () => void }) {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
   const [openFaq, setOpenFaq] = useState<string | null>("free-scope");
@@ -261,12 +261,24 @@ export function LicenseSection() {
               </div>
 
               {tier.href ? (
-                <Button variant={tier.actionVariant} size="default" className="w-full rounded-pill" asChild>
-                  <a href={tier.href}>
+                onRequestLicense ? (
+                  <Button
+                    variant={tier.actionVariant}
+                    size="default"
+                    className="w-full rounded-pill"
+                    onClick={onRequestLicense}
+                  >
                     <Mail className="size-3.5" aria-hidden="true" />
                     {tier.actionLabel}
-                  </a>
-                </Button>
+                  </Button>
+                ) : (
+                  <Button variant={tier.actionVariant} size="default" className="w-full rounded-pill" asChild>
+                    <a href={tier.href}>
+                      <Mail className="size-3.5" aria-hidden="true" />
+                      {tier.actionLabel}
+                    </a>
+                  </Button>
+                )
               ) : (
                 <Button
                   variant={tier.actionVariant}
@@ -293,13 +305,14 @@ export function LicenseSection() {
                   ? "围绕个人自用、组织内网部署及商业授权的常见疑问解答。"
                   : "Answers on personal use, internal corporate hosting, and commercial authorization."}
               </p>
-              <div className="pt-2">
+              <div className="flex flex-wrap items-center gap-2 pt-2">
                 <Button variant="outline" size="sm" className="rounded-pill px-3.5" asChild>
                   <a href={`mailto:${SITE_EMAIL}`}>
                     <Mail className="size-3.5" aria-hidden="true" />
                     {SITE_EMAIL}
                   </a>
                 </Button>
+                <CopyEmailButton />
               </div>
             </div>
 

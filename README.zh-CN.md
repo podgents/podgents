@@ -5,9 +5,9 @@
   <img src="brand/logo.svg" alt="PodGents" width="320" />
 </picture>
 
-### 把散落的编程助手，组建成并肩交付的团队。
+### 把 AI 助手，变成并肩交付的团队。
 
-**将 Claude Code、Codex、Gemini 等 26+ 编程 CLI 请进同一个可自部署工作空间——多智能体讨论、自动编排、多集群发布与实时巡检一线贯通。**
+**多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——26+ 编程 CLI 在同一个可自部署空间里操控一切。**
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-173f35?style=flat-square" alt="License: Source-Available" /></a>
@@ -25,66 +25,58 @@
 <br />
 
 <div align="center">
-  <img src="docs/assets/hero-workspace.gif" alt="PodGents 真实工作空间演示：多 Agent 话题协作、空间控制台、工作群路由与多集群交付" width="100%" />
+  <img src="docs/assets/hero-workspace.gif" alt="PodGents 真实工作空间演示：多 Agent 自由讨论、实时状态流与协同交付" width="100%" />
 </div>
 
 <br />
 
-用 AI 写代码，不该演变成同时盯五个终端窗口、在聊天群贴残缺报错截图、再切去 CI 与 Kubernetes 面板来回拼凑上下文。
+用 AI 交付软件，不该演变成同时盯五个终端窗口、在聊天群贴残缺报错截图、再切去 CI、Kubernetes 与监控面板来回拼凑上下文。
 
-**PodGents** 把人、26+ 种编程 CLI、可视化自动化、容器构建、多集群滚动发布、PromQL 指标监控与零端口 SSH 终端收拢进**同一个可自部署工作空间**——外部仅依赖单个 Go 二进制与 PostgreSQL 16。
+**PodGents** 把人、26+ 种编程 CLI、傻瓜式多集群发布、7×24 自动运维与全栈平台操控收拢进**同一个可自部署工作空间**——外部仅依赖单个 Go 二进制与 PostgreSQL 16。
 
 ---
 
 ## 核心亮点
 
-### 1. 多 Agent 实时话题、并行子话题与工作群自动接力
+### 1. 多 Agent 自由讨论与并行子话题
+
+- **免 `@` 自由讨论与指定点将**：开启**自由讨论**后，参与话题的 Agent 自主判断何时排查、修复、回归或静默监听；需要精准指派时也可 `@` 指定成员。每条回复自带基于真实 SSE 事件流的实时状态与可展开工具执行轨迹。
+- **子话题拆解支线任务**：把并发压测、证书核验、性能基准等支线工作拆进独立子话题并行推进，完成后自动回传结论，主讨论流始终清爽聚焦。
+- **多分区空间控制台**：在可自由编排的空间画布上聚合活跃话题、执行中的 Agent、集群健康度、可交互 PromQL / Categraf 曲线以及 Token 缓存命中分析。
+
+### 2. 傻瓜式构建发布与多集群原子回滚
 
 <div align="center">
-  <img src="docs/assets/workgroup-and-automations.png" alt="PodGents 工作群有序交接流转图与可视化自动化编排" width="100%" />
+  <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents 应用工作台：傻瓜式构建、不可变 AES-256 快照与多集群一键发布回滚" width="100%" />
 </div>
 
 <br />
 
-- **指定发言与自由讨论**：需要精准点将时 `@` 指定成员；开启**自由讨论**后，参与话题的 Agent 自主判断是否接话补充。每条回复下方自带基于真实 SSE 事件流的可展开工具执行轨迹与耗时明细。
-- **子话题拆解支线任务**：把并发压测、证书核验、安全审计等支线工作拆进独立子话题并行推进，完成后自动回传结论，主讨论流始终清爽聚焦。
-- **工作群与可视化自动化**：配置首条处理者与有序路由规则（交接结论 `outcome`、自然语言条件 `judge` 与兜底 `always`），或用定时/事件触发器串联智能体步骤、条件分支、循环与交接编排。
+- **固定 Commit 一键构建**：在应用工作台直接按 Git Commit 构建容器镜像或部署既有 Digest，无需折腾复杂的 CI 胶水脚本。
+- **镜像与加密配置一体快照**：每次发布将镜像摘要与 AES-256 信封加密环境变量锁定为**单一不可变快照**；跨多个 Kubernetes 集群滚动上线并实时查看 Pod 状态与容器日志，回滚时镜像与配置同步还原，彻底告别配置漂移。
 
-### 2. 原生直连 26+ 编程 CLI，配额感知池跨工具无缝容灾
+### 3. 7×24 自动运维与 Agent 操控一切
 
 <div align="center">
-  <img src="docs/assets/runtime-pool-failover.gif" alt="PodGents 配额感知运行时池自动跨机器跨工具容灾演示" width="100%" />
+  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 7×24 自动运维工作台与 Agent 全栈操控台" width="100%" />
 </div>
 
 <br />
 
-智能体可按需运行在三种环境中，统一接入同一套会话、日志与度量链路：
-- **你自己的电脑或服务器**：一条 `podgents daemon` 命令接入 macOS / Linux / Windows，直接复用本机已登录的 CLI 订阅、本地 Skills 与 MCP 服务，支持单 Daemon 同时登记多个工作空间。
-- **PodGents 桌面端**：内置本地 Daemon、Pi、`agent-browser` 与 `agent-desktop`，安装即用。
-- **控制端内置官方 Pi**：无需额外挂载机器，配置工作空间模型端点即可直接启动运行。
+- **7×24 自动运维工作台（Auto-Ops）**：将 PromQL / Categraf 告警规则直连值守 Agent。当网关 P99 飙升或容器异常时，值班 Agent 自动唤醒，抓取日志与指标、定位根因、滚动应用恢复快照并持续回归验证。
+- **Agent 操控一切**：一句话驱动全链路落地——从集群接入、域名与 TLS 证书、受审计零端口 SSH，到建应用、构建发布、扩缩容与回滚，再到告警监控、实时日志与工作群/自动化编排，全部在同一 RBAC 权限与审计边界下原生打通。
 
-为同一个智能体绑定跨机器、跨 CLI 的**运行时池（Runtime Pool）**（支持 `quota_aware`、`priority`、`least_loaded`、`round_robin`、`weighted` 策略），实时追踪 `5h` / `24h` 订阅额度余量；遇到限流或主机离线时秒级切换至健康备槽，任务不中断。
-
-### 3. 镜像与加密配置一体快照、多集群交付与零端口 SSH
+### 4. 工作群自动交接与 26+ CLI 配额容灾池
 
 <div align="center">
-  <img src="docs/assets/delivery-and-ssh.png" alt="PodGents 多集群不可变快照发布与零端口 WSS SSH 终端" width="100%" />
+  <img src="docs/assets/workgroup-and-failover.png" alt="PodGents 工作群有序交接流转图与配额感知运行时容灾池" width="100%" />
 </div>
 
 <br />
 
-- **固定 Commit 构建与原子回滚**：按 Git Commit 构建镜像或拉取既有 Digest，每次发布将镜像摘要与 AES-256 信封加密环境变量锁定为**单一不可变快照**；跨多个 Kubernetes 集群滚动上线，回滚时镜像与配置同步还原，彻底告别配置漂移。
-- **零额外端口 SSH（Web 与 CLI 通用）**：复用控制端现有 HTTPS `:443` 端口承载加密终端（`/api/v1/shell/ssh`），无需跳板机、无需改防火墙，内置 Ed25519 主机公钥固定与完整会话审计：
-
-```bash
-podgents ssh machine/mac-studio-m4
-podgents ssh pod/prod/payments/payment-api-7d9b4 --container api
-```
-
-### 4. 空间控制台桌面与 Auto-Ops 值守巡检
-
-- **多分区空间控制台**：在可自由编排的空间画布上聚合活跃话题、执行中的 Agent、集群水位、可交互 PromQL / Categraf 曲线以及 Token 缓存命中统计。
-- **告警直唤值守 Agent**：监控规则触发异常时自动唤醒值班智能体查日志、抓现场并输出根因报告。
+- **工作群与可视化自动化**：配置首条处理者与有序路由规则（交接结论 `outcome`、自然语言条件 `judge` 与兜底 `always`），或用定时 / 事件触发器串联 `agent` → `condition` → `loop` → `handoff` 多步骤编排。
+- **灵活接入三种运行环境**：一条 `podgents daemon` 命令接入你自己的 macOS / Linux / Windows 开发机或服务器，直接复用本机已登录的 CLI 订阅、本地 Skills 与 MCP 服务；也可使用内置 Daemon、Pi、`agent-browser` 与 `agent-desktop` 的 **PodGents 桌面端**，或直接使用控制端内置官方 **Pi** 零额外机器开跑。
+- **配额感知运行时池**：为同一个智能体绑定跨机器、跨 CLI 的**运行时池（Runtime Pool）**（支持 `quota_aware`、`priority`、`least_loaded`、`round_robin`、`weighted` 策略），实时追踪 `5h` / `24h` 订阅额度余量，遇到限流或主机离线时秒级切换至健康备槽，任务不中断。
 
 ---
 
@@ -178,7 +170,7 @@ make migrate     # 应用数据库迁移
 make build       # 构建 bin/podgents-controlplane 与 bin/podgents
 make web-build   # 构建前端产物至 web/dist
 make serve       # 启动控制端（:8080）
-make test        # 运行契约、服务端、Daemon、CLI、前端与桌面端测试
+make test        # 运行契约与后端测试（前端请在 web/ 下运行 npm test，桌面端运行 make desktop-test）
 ```
 
 更多工程与产品文档：
