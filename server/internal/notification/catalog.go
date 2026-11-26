@@ -95,7 +95,7 @@ var Types = []TypeDefinition{
 		DescriptionZH: "提权申请到期仍未处理", DescriptionEN: "An approval request expired before a decision",
 	},
 	{
-		Key: TypeRunSucceeded, Category: "run", Severity: "success", DefaultEnabled: true,
+		Key: TypeRunSucceeded, Category: "run", Severity: "success", DefaultEnabled: false,
 		LabelZH: "运行完成", LabelEN: "Run completed",
 	},
 	{
@@ -140,7 +140,7 @@ var Types = []TypeDefinition{
 		DescriptionZH: "已触发的监控告警恢复正常", DescriptionEN: "A firing monitoring alert recovered",
 	},
 	{
-		Key: TypeOpsActionCompleted, Category: "ops", Severity: "info", DefaultEnabled: true,
+		Key: TypeOpsActionCompleted, Category: "ops", Severity: "info", DefaultEnabled: false,
 		LabelZH: "智能体自动操作完成", LabelEN: "Autonomous action completed",
 		DescriptionZH: "智能体按已授权限直接完成对象运维操作后的通知", DescriptionEN: "Receipt sent after an agent completes an authorized operation autonomously",
 	},

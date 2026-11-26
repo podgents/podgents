@@ -54,6 +54,20 @@ func TestNotificationsPersistFilterAndSync(t *testing.T) {
 	subscription := service.Subscribe(workspaceID, firstUser)
 	defer service.Unsubscribe(subscription)
 
+	// Successful runs are opt-in: the reply itself is the completion signal.
+	if err := service.Publish(ctx, Input{
+		WorkspaceID: workspaceID, Type: TypeRunSucceeded, EventID: uuid.NewString(),
+		Recipients: []string{firstUser}, Link: "topics/topic-0",
+		Metadata: map[string]any{"agent_name": "Forge", "topic_title": "Ship"},
+	}); err != nil {
+		t.Fatalf("publish default-off run: %v", err)
+	}
+	if page, err := service.List(ctx, workspaceID, firstUser, ListFilter{}); err != nil {
+		t.Fatalf("list before opt-in: %v", err)
+	} else if len(page.Items) != 0 {
+		t.Fatalf("run completion should be opt-in, got %+v", page.Items)
+	}
+
 	eventID := uuid.NewString()
 	input := Input{
 		WorkspaceID: workspaceID, Type: TypeRunFailed, EventID: eventID,
@@ -143,6 +157,12 @@ drain:
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("mark-all read event not delivered")
+	}
+	// Enable the opt-in completion receipts this test exercises.
+	if err := service.SavePreferences(ctx, workspaceID, firstUser, []PreferenceUpdate{
+		{Type: TypeRunSucceeded, Enabled: true},
+	}); err != nil {
+		t.Fatalf("enable run receipts: %v", err)
 	}
 	// Reading a topic clears its run notifications without touching other destinations or
 	// notifications that still need an approval.

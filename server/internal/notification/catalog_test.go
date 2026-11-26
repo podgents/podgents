@@ -15,6 +15,11 @@ func TestCatalogTypesBelongToKnownCategories(t *testing.T) {
 		}
 		categories[category.Key] = true
 	}
+	// Success receipts are opt-in; the conversation or incident summary already carries the outcome.
+	optIn := map[string]bool{
+		TypeRunSucceeded:       true,
+		TypeOpsActionCompleted: true,
+	}
 	seen := map[string]bool{}
 	for _, item := range Types {
 		if seen[item.Key] {
@@ -27,8 +32,8 @@ func TestCatalogTypesBelongToKnownCategories(t *testing.T) {
 		if item.Severity != "info" && item.Severity != "success" && item.Severity != "warning" && item.Severity != "error" {
 			t.Fatalf("type %q has invalid severity %q", item.Key, item.Severity)
 		}
-		if !item.DefaultEnabled {
-			t.Fatalf("type %q should default to enabled", item.Key)
+		if want := !optIn[item.Key]; item.DefaultEnabled != want {
+			t.Fatalf("type %q default enabled = %v, want %v", item.Key, item.DefaultEnabled, want)
 		}
 	}
 }
