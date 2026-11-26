@@ -102,8 +102,15 @@ func TestShouldNotifyActionOnlyForStandalonePregrantedMutations(t *testing.T) {
 	if !service.shouldNotifyAction(ctx, base, "") {
 		t.Fatal("standalone autonomous mutation should notify")
 	}
-	if service.shouldNotifyAction(ctx, base, "incident-1") {
-		t.Fatal("an incident action should not emit a second receipt")
+	for _, state := range []string{IncidentQueued, IncidentInvestigating, IncidentActing, IncidentAwaitingApproval} {
+		if service.shouldNotifyAction(ctx, base, state) {
+			t.Fatalf("an action in an active %s incident should not emit a second receipt", state)
+		}
+	}
+	for _, state := range []string{IncidentResolved, IncidentFailed, IncidentCancelled} {
+		if !service.shouldNotifyAction(ctx, base, state) {
+			t.Fatalf("an action after an incident became %s should keep its receipt", state)
+		}
 	}
 	for name, mutate := range map[string]func(*RecordActionInput){
 		"elevated": func(in *RecordActionInput) { in.AuthMode = AuthElevated },

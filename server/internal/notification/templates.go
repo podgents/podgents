@@ -161,6 +161,12 @@ func renderTitle(locale, typeKey string, meta map[string]any) string {
 		return fmt.Sprintf("%s executed %s", agent, action)
 	case TypeOpsIncidentCompleted:
 		target := fallbackName(metaString(meta, "object_name"), "对象", "resource", locale)
+		if metaString(meta, "state") == "cancelled" {
+			if zh {
+				return fmt.Sprintf("%s 已取消对 %s 的处置", agent, target)
+			}
+			return fmt.Sprintf("%s cancelled ops handling for %s", agent, target)
+		}
 		if zh {
 			return fmt.Sprintf("%s 已完成 %s 运维处置", agent, target)
 		}

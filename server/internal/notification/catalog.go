@@ -146,8 +146,8 @@ var Types = []TypeDefinition{
 	},
 	{
 		Key: TypeOpsIncidentCompleted, Category: "ops", Severity: "success", DefaultEnabled: true,
-		LabelZH: "智能体处置完成", LabelEN: "Incident handled by agent",
-		DescriptionZH: "负责智能体完成告警处置或对象巡检后的结果通知", DescriptionEN: "Summary sent when a responsible agent finishes handling an alert or patrol",
+		LabelZH: "处置结果", LabelEN: "Incident outcome",
+		DescriptionZH: "负责智能体完成或取消处置后的结果通知", DescriptionEN: "Summary when a responsible agent finishes or cancels handling",
 	},
 	{
 		Key: TypeOpsIncidentFailed, Category: "ops", Severity: "error", DefaultEnabled: true,

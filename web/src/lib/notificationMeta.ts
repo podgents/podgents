@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  Ban,
   Bell,
   BellRing,
   Bot,
@@ -59,6 +60,9 @@ export function notificationIcon(
 ): LucideIcon {
   if (item.type === "agent.operation_decided" && item.metadata?.decision === "rejected") {
     return ShieldX;
+  }
+  if (item.type === "ops.incident_completed" && item.metadata?.state === "cancelled") {
+    return Ban;
   }
   return NOTIFICATION_TYPE_ICON[item.type] ?? NOTIFICATION_CATEGORY_ICON[item.category] ?? Bell;
 }

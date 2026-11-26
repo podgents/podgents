@@ -107,7 +107,7 @@ func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 				envelope.WorkspaceID, inc.AlertEventID, inc.AgentID, inc.AgentName,
 				truncateSummary(summary, 320), metaJSON, now)
 		}
-		s.notifyIncidentOutcome(ctx, inc, notification.TypeOpsIncidentCompleted, "success", summary, envelope.EventID)
+		s.notifyIncidentOutcome(ctx, inc, notification.TypeOpsIncidentCompleted, "success", summary, IncidentResolved, envelope.EventID)
 
 	case v1.EventRunFailed, v1.EventRunResultUnknown:
 		// Ignore intermediate retryable attempts when the run has returned to queued.
@@ -126,7 +126,7 @@ func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 			    updated_at = $4
 			WHERE workspace_id = $1 AND id = $2`,
 			envelope.WorkspaceID, inc.ID, envelope.Subject.RunID, now)
-		s.notifyIncidentOutcome(ctx, inc, notification.TypeOpsIncidentFailed, "error", "", envelope.EventID)
+		s.notifyIncidentOutcome(ctx, inc, notification.TypeOpsIncidentFailed, "error", "", IncidentFailed, envelope.EventID)
 
 	case v1.EventRunCancelled:
 		_, _ = s.pool.Exec(ctx, `
@@ -137,6 +137,10 @@ func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 			    updated_at = $4
 			WHERE workspace_id = $1 AND id = $2`,
 			envelope.WorkspaceID, inc.ID, envelope.Subject.RunID, now)
+		// Actions already executed before the cancel have no other receipt; report them once.
+		if inc.ActionsCount > 0 {
+			s.notifyIncidentOutcome(ctx, inc, notification.TypeOpsIncidentCompleted, "warning", "", IncidentCancelled, envelope.EventID)
+		}
 	}
 }
 
@@ -232,7 +236,7 @@ func (s *Service) extractRunReplySummary(ctx context.Context, workspaceID, topic
 	return truncateSummary(body, 1200)
 }
 
-func (s *Service) notifyIncidentOutcome(ctx context.Context, inc Incident, notifType, severity, summary, eventID string) {
+func (s *Service) notifyIncidentOutcome(ctx context.Context, inc Incident, notifType, severity, summary, state, eventID string) {
 	if s.notifier == nil || inc.DelegatedBy == "" {
 		return
 	}
@@ -252,6 +256,7 @@ func (s *Service) notifyIncidentOutcome(ctx context.Context, inc Incident, notif
 			"object_kind":    inc.ObjectKind,
 			"object_id":      inc.ObjectID,
 			"object_name":    inc.ObjectName,
+			"state":          state,
 			"summary":        truncateSummary(firstLine(summary), 180),
 		},
 	})
