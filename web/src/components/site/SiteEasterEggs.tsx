@@ -266,7 +266,8 @@ export function SitePlaygroundPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-brand-950/45 px-4 pt-[14vh] backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[14vh] backdrop-blur-sm"
+      style={{ backgroundColor: "color-mix(in srgb, var(--brand-950) 45%, transparent)" }}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
