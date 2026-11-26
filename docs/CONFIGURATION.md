@@ -71,8 +71,8 @@ Config path: `-config <path>` > `PODGENTS_CONFIG`; without either, only built-in
 | `artifacts.min_daemon_version` | empty | minimum daemon version declared in the manifest |
 | `artifacts.targets` | `[darwin/arm64, linux/amd64, linux/arm64]` | install allowlist, single source of truth |
 | `artifacts.local_dir` | empty | local artifact directory: `manifest.json` + `podgents-agent-*` |
-| `artifacts.github_repo` | empty | private release repository `owner/name` |
-| `artifacts.github_token_env` | empty | environment variable holding a read-only token |
+| `artifacts.github_repo` | `podgents/podgents` | GitHub release repository `owner/name` |
+| `artifacts.github_token_env` | empty | environment variable holding an optional read-only token |
 | `limits.run_retry_max_attempts` | `5` | maximum attempts per run |
 | `limits.run_heartbeat_timeout` | `45s` | run lease heartbeat timeout |
 | `limits.run_reconcile_timeout` | `60m` | reconciliation window after an executor disappears |
