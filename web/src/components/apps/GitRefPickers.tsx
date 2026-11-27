@@ -1,0 +1,267 @@
+import { useMemo, useState, type ReactNode } from "react";
+import { Check, ChevronDown } from "lucide-react";
+
+import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/cn";
+import type { GitBranchInfo, GitCommitInfo } from "@/lib/delivery";
+import { ApiFailure } from "@/lib/errors";
+import { useI18n } from "@/lib/i18n";
+import { useFormat } from "@/lib/useFormat";
+
+/**
+ * Branch and commit pickers for the deploy dialog.
+ *
+ * A repository can expose hundreds of branches and dozens of commits, so both are chosen from a
+ * filtered list: a reference is never typed in by hand, and search matches a substring of any
+ * field shown in the row (name, SHA, author).
+ */
+
+/** Shared trigger shape, matching the Select control so the dialog keeps one input rhythm. */
+const TRIGGER = cn(
+  "flex h-9 w-full items-center justify-between gap-2 rounded-[10px] border border-line-2 bg-surface px-3",
+  "text-left text-base text-ink outline-none transition-[border-color,box-shadow] duration-150",
+  "focus-visible:border-brand-400 focus-visible:shadow-ring",
+);
+
+/** Placeholder for the "deploy the branch head" choice; commit values are real SHAs. */
+const BRANCH_HEAD = "__branch_head__";
+
+function matches(query: string, ...fields: Array<string | undefined>): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return fields.some((field) => field?.toLowerCase().includes(needle));
+}
+
+/** Empty, loading and failure rows share one line so the list never jumps while loading. */
+function Notice({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-2 px-2.5 py-3 text-mini text-ink-3">
+      <span>{children}</span>
+      {action}
+    </div>
+  );
+}
+
+function SearchRow({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  placeholder: string;
+}) {
+  return (
+    <CommandInput
+      autoFocus
+      value={value}
+      onValueChange={onChange}
+      placeholder={placeholder}
+      className="text-mini"
+      spellCheck={false}
+    />
+  );
+}
+
+/** Remote branch of the repository, searched by name. */
+export function BranchPicker({
+  id,
+  value,
+  branches,
+  loading,
+  failure,
+  onRetry,
+  onChange,
+}: {
+  id?: string;
+  value: string;
+  branches: GitBranchInfo[];
+  loading: boolean;
+  failure: ApiFailure | null;
+  onRetry: () => void;
+  onChange: (branch: string) => void;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(
+    () => branches.filter((branch) => matches(query, branch.name, branch.commit_sha)),
+    [branches, query],
+  );
+
+  const choose = (branch: string) => {
+    onChange(branch);
+    setOpen(false);
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery("");
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          id={id}
+          type="button"
+          role="combobox"
+          aria-expanded={open}
+          aria-label={t("apps.deploy.selectBranch")}
+          className={TRIGGER}
+        >
+          <span className={cn("truncate", value ? "font-mono" : "text-ink-4")}>
+            {value || t("apps.deploy.selectBranch")}
+          </span>
+          <ChevronDown className="ic flex-none text-ink-3" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" sideOffset={6} className="w-[var(--radix-popover-trigger-width)] min-w-[280px] p-0">
+        <Command shouldFilter={false} loop>
+          <SearchRow value={query} onChange={setQuery} placeholder={t("apps.deploy.searchBranch")} />
+          <CommandList className="max-h-[260px] overflow-y-auto overscroll-contain p-1.5">
+            {branches.length === 0 && loading ? (
+              <Notice>{t("common.loading")}</Notice>
+            ) : branches.length === 0 && failure ? (
+              <Notice
+                action={
+                  <button type="button" onClick={onRetry} className="font-medium text-brand-500 hover:text-brand-600">
+                    {t("apps.deploy.retry")}
+                  </button>
+                }
+              >
+                {t("apps.deploy.branchesUnavailable")}
+              </Notice>
+            ) : filtered.length === 0 ? (
+              <Notice>{t("apps.deploy.noMatchingBranch")}</Notice>
+            ) : (
+              <CommandGroup>
+                {filtered.map((branch) => (
+                  <CommandItem
+                    key={branch.name}
+                    value={branch.name}
+                    onSelect={() => choose(branch.name)}
+                    className="justify-between font-mono text-mini"
+                  >
+                    <span className="truncate">{branch.name}</span>
+                    {branch.name === value ? (
+                      <Check className="ic h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" />
+                    ) : null}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Recent commits of one branch, searched by title, SHA and author. */
+export function CommitPicker({
+  id,
+  value,
+  commits,
+  onChange,
+}: {
+  id?: string;
+  value: string;
+  commits: GitCommitInfo[];
+  onChange: (commit: string) => void;
+}) {
+  const { t } = useI18n();
+  const format = useFormat();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const head = commits[0];
+  const selected = commits.find((commit) => commit.sha === value);
+  const filtered = useMemo(
+    () => commits.filter((commit) => matches(query, commit.title, commit.short_sha, commit.sha, commit.author)),
+    [commits, query],
+  );
+
+  const choose = (next: string) => {
+    onChange(next);
+    setOpen(false);
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery("");
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          id={id}
+          type="button"
+          role="combobox"
+          aria-expanded={open}
+          aria-label={t("apps.deploy.selectCommit")}
+          className={TRIGGER}
+        >
+          <span className="min-w-0 flex-1 truncate">
+            {selected ? selected.title : t("apps.deploy.latestOnBranch")}
+          </span>
+          <span className="flex-none font-mono text-micro text-ink-3">
+            {selected?.short_sha ?? head?.short_sha ?? ""}
+          </span>
+          <ChevronDown className="ic flex-none text-ink-3" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" sideOffset={6} className="w-[var(--radix-popover-trigger-width)] min-w-[340px] p-0">
+        <Command shouldFilter={false} loop>
+          <SearchRow value={query} onChange={setQuery} placeholder={t("apps.deploy.searchCommit")} />
+          <CommandList className="max-h-[280px] overflow-y-auto overscroll-contain p-1.5">
+            {filtered.length === 0 ? (
+              <Notice>{t("apps.deploy.noMatchingCommit")}</Notice>
+            ) : (
+              <CommandGroup>
+                {matches(query, t("apps.deploy.latestOnBranch")) ? (
+                  <CommandItem value={BRANCH_HEAD} onSelect={() => choose("")} className="justify-between text-mini">
+                    <span className="truncate">{t("apps.deploy.latestOnBranch")}</span>
+                    {value === "" ? <Check className="ic h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" /> : null}
+                  </CommandItem>
+                ) : null}
+                {filtered.map((commit) => {
+                  const active = commit.sha === value;
+                  return (
+                    <CommandItem
+                      key={commit.sha}
+                      value={commit.sha}
+                      onSelect={() => choose(commit.sha)}
+                      className="items-start justify-between gap-2 text-mini"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-ink">{commit.title}</span>
+                        <span className="mt-0.5 flex items-center gap-1.5 text-micro text-ink-3">
+                          <span className="font-mono">{commit.short_sha}</span>
+                          <span>·</span>
+                          <span className="truncate">{commit.author}</span>
+                          {commit.authored_at ? (
+                            <>
+                              <span>·</span>
+                              <span className="flex-none">{format.relative(commit.authored_at)}</span>
+                            </>
+                          ) : null}
+                        </span>
+                      </span>
+                      {active ? <Check className="mt-0.5 h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" /> : null}
+                    </CommandItem>
+                  );
+                })}
+              </CommandGroup>
+            )}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
