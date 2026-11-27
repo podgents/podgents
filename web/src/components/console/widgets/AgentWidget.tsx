@@ -110,7 +110,6 @@ export function AgentCard({
   const runtimeLabel = agentRuntimeLabel(agent, machineName, t);
   const inFlight = (week?.in_flight ?? 0) || runningTopics.length;
   const running = inFlight > 0;
-  const showCreatorFooter = Boolean(agent.description && creator);
   const showRunning = running && !archived;
   const hasBlockers = (agent.runtime?.blockers?.length ?? 0) > 0;
   const statusTone = running
@@ -192,18 +191,11 @@ export function AgentCard({
         </>
       }
       footer={
-        showCreatorFooter || showRunning ? (
-          <>
-            {showCreatorFooter ? (
-              <span className="truncate text-ink-4">{t("agents.card.creator", { name: creator ?? "" })}</span>
-            ) : null}
-            {showRunning ? (
-              <span className="inline-flex flex-none items-center gap-1.5 rounded-pill bg-terra-100 px-2 py-0.5 text-micro font-medium tabular-nums text-terra-600">
-                <span className="size-1.5 rounded-full bg-run animate-pulse-dot" />
-                {t("agents.card.running", { count: inFlight })}
-              </span>
-            ) : null}
-          </>
+        showRunning ? (
+          <span className="inline-flex flex-none items-center gap-1.5 rounded-pill bg-terra-100 px-2 py-0.5 text-micro font-medium tabular-nums text-terra-600">
+            <span className="size-1.5 rounded-full bg-run animate-pulse-dot" />
+            {t("agents.card.running", { count: inFlight })}
+          </span>
         ) : undefined
       }
       footerActions={
