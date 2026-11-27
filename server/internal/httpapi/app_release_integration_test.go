@@ -1173,3 +1173,54 @@ func TestReleaseAppVersionRequiredAndPreDeployJob(t *testing.T) {
 		t.Fatalf("RecoverInFlight must complete interrupted verifying release: %s", recovered.raw)
 	}
 }
+
+// A repeat release resolves the same Secret name. The API server rejects a create that carries a
+// resourceVersion, so the second release must update the existing Secret instead of re-creating it.
+func TestReleaseUpdatesExistingAppSecret(t *testing.T) {
+	env := newT14Env(t)
+	token, workspaceID, _ := env.bootstrap("release-secret-update")
+	fake := newFakeKube(t)
+	fake.allowAllRequired()
+	clusterID := env.adoptCluster(token, workspaceID, "c-secret", fake)
+	environmentID := env.createEnvironment(token, workspaceID, "prod", clusterID)
+	appID := env.createImageApp(token, workspaceID, "svc")
+	version1 := env.seedVersion(workspaceID, appID, t14Digest1)
+
+	expectStatus(t, env.saveConfig(token, workspaceID, appID, environmentID, map[string]any{
+		"origin":         map[string]any{"config_version": 0},
+		"app_version_id": version1,
+		"secrets":        []any{map[string]any{"key": "DB_PASSWORD", "operation": "set", "value": "s3cr3t-v1"}},
+	}), http.StatusOK, "save config with a secret")
+	first := env.publish(token, workspaceID, appID, map[string]any{
+		"environment_id": environmentID, "app_version_id": version1,
+	})
+	expectStatus(t, first, http.StatusCreated, "first publish")
+	if str(first.body, "state") != "succeeded" {
+		t.Fatalf("first publish must succeed: %s", first.raw)
+	}
+	fake.mu.Lock()
+	created := fake.secretWrites
+	fake.mu.Unlock()
+	if created != 0 {
+		t.Fatalf("first release must create the Secret, not update it: %d updates", created)
+	}
+
+	expectStatus(t, env.saveConfig(token, workspaceID, appID, environmentID, map[string]any{
+		"origin":         map[string]any{"config_version": 1},
+		"app_version_id": version1,
+		"secrets":        []any{map[string]any{"key": "DB_PASSWORD", "operation": "keep"}},
+	}), http.StatusOK, "save config keeping the secret")
+	second := env.publish(token, workspaceID, appID, map[string]any{
+		"environment_id": environmentID, "app_version_id": version1,
+	})
+	expectStatus(t, second, http.StatusCreated, "second publish")
+	if str(second.body, "state") != "succeeded" {
+		t.Fatalf("repeat publish must update the existing Secret: %s", second.raw)
+	}
+	fake.mu.Lock()
+	updated := fake.secretWrites
+	fake.mu.Unlock()
+	if updated == 0 {
+		t.Fatal("repeat release must update the existing Secret")
+	}
+}
