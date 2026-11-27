@@ -116,7 +116,11 @@ export function PlazaPeekSheet({
     return () => controller.abort();
   }, [topicId, config.baseUrl, config.workspaceId, config.token]);
 
-  const activeTopic = detail && detail.id === topic?.id ? { ...detail, status: topic.status } : topic;
+  // Live board fields (status, version, participants, running agents) win over the cached detail snapshot.
+  const activeTopic =
+    detail && topic && detail.id === topic.id
+      ? { ...detail, ...topic, subtopics: detail.subtopics }
+      : topic;
   const joined = activeTopic ? isUserParticipant(activeTopic, currentUserId) : false;
   const runningSet = new Set(topic?.running_agents ?? []);
   const mentionNames = useMemo(
