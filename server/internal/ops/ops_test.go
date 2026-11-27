@@ -26,6 +26,14 @@ func TestRelevantPermissionsForKind(t *testing.T) {
 		if len(pts) == 0 {
 			t.Fatalf("expected non-empty relevant permissions for %q", kind)
 		}
+		// Agents may triage alert events on their assigned objects, but never edit rules, silences,
+		// or channels without a single-use escalation.
+		if !slices.Contains(pts, "infra.alert.respond") {
+			t.Fatalf("expected %q to allow alert triage, got %v", kind, pts)
+		}
+		if slices.Contains(pts, "infra.alert.manage") {
+			t.Fatalf("expected %q not to pre-authorize alert rule management, got %v", kind, pts)
+		}
 	}
 	appPts := RelevantPermissionsForKind(ObjectApp)
 	if !slices.Contains(appPts, "app.instance.restart") || !slices.Contains(appPts, "app.release.rollback") {

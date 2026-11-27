@@ -307,7 +307,6 @@ func RelevantPermissionsForKind(kind string) []string {
 		return []string{
 			"infra.read",
 			"infra.alert.respond",
-			"infra.alert.manage",
 			"infra.machine.collector.configure",
 			"infra.machine.update",
 			"infra.machine.shell",
@@ -317,7 +316,6 @@ func RelevantPermissionsForKind(kind string) []string {
 		return []string{
 			"infra.read",
 			"infra.alert.respond",
-			"infra.alert.manage",
 			"infra.node.manage",
 			"infra.cluster.pod_exec",
 			"infra.cluster.adopt",
@@ -327,7 +325,6 @@ func RelevantPermissionsForKind(kind string) []string {
 		return []string{
 			"infra.read",
 			"infra.alert.respond",
-			"infra.alert.manage",
 			"infra.environment.manage",
 			"infra.ingress.manage",
 			"infra.cert.manage",

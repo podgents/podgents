@@ -1727,7 +1727,7 @@ func runAppEnvironments(inv *invocation) int {
 	}
 	return inv.runList(listSpec{
 		path:    "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/apps/" + url.PathEscape(appID) + "/environments",
-		columns: []string{"environment_id", "environment_name", "config_version", "released_version"},
+		columns: []string{"environment_id", "name", "config_version", "last_release_state"},
 	}, nil)
 }
 
