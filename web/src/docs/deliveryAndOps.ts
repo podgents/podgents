@@ -519,7 +519,7 @@ PodGents 采用 **Apache License 2.0 + PodGents 自有附加协议**（Source-Av
 可以。你可以针对内部研发流程修改代码或编写插件，但必须保留原有的版权声明与界面品牌标识。
 
 ### 如何申请商业授权？
-请将贵司名称、业务场景与预计规模发送至 [info@podgents.com](mailto:info@podgents.com)，我们将在 1–2 个工作日内与您联系。`,
+请将贵司名称、业务场景与预计规模发送至 [info@podgents.com](mailto:info@podgents.com)，我们将在 7 个工作日内与您联系。`,
       en: `## Overview
 
 PodGents is licensed under the **Apache License 2.0 with PodGents Additional Conditions** (see \`LICENSE\` in the repository root):
@@ -546,7 +546,7 @@ Yes. As long as access is restricted to your organization's internal staff and i
 Yes. Internal customization and extension are permitted, provided all PodGents copyright notices, trademarks, and UI branding remain intact.
 
 ### How do we obtain a Commercial License?
-Email [info@podgents.com](mailto:info@podgents.com) with your organization name, intended commercial use case, and scale. We respond within 1–2 business days.`,
+Email [info@podgents.com](mailto:info@podgents.com) with your organization name, intended commercial use case, and scale. We respond within 7 business days.`,
     },
   },
 ];

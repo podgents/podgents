@@ -145,7 +145,7 @@ export function LicenseSection({ onRequestLicense }: { onRequestLicense?: () => 
         {
           id: "how-to-license",
           question: "如何申请商业授权或咨询企业版支持方案？",
-          answer: `请发送邮件至 ${SITE_EMAIL}，简要说明贵司名称、使用场景（SaaS 运营 / 商业交付 / 白标定制）与预计规模，我们会在 1–2 个工作日内与您对接授权方案。`,
+          answer: `请发送邮件至 ${SITE_EMAIL}，简要说明贵司名称、使用场景（SaaS 运营 / 商业交付 / 白标定制）与预计规模，我们会在 7 个工作日内与您对接授权方案。`,
         },
       ]
     : [
@@ -182,7 +182,7 @@ export function LicenseSection({ onRequestLicense }: { onRequestLicense?: () => 
         {
           id: "how-to-license",
           question: "How do we request a commercial license or enterprise support?",
-          answer: `Send an email to ${SITE_EMAIL} with your organization name, intended commercial use case (SaaS, OEM/resale, or white-labeling), and deployment scale. Our team will respond within 1–2 business days.`,
+          answer: `Send an email to ${SITE_EMAIL} with your organization name, intended commercial use case (SaaS, OEM/resale, or white-labeling), and deployment scale. Our team will respond within 7 business days.`,
         },
       ];
 
