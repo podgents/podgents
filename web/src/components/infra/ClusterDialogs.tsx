@@ -284,9 +284,7 @@ export function CreateClusterDialog({
     [distribution, distributions],
   );
   const ingressClass =
-    ingressMode === "external" && customIngressClass.trim()
-      ? customIngressClass.trim()
-      : selectedDistro.default_ingress_class;
+    ingressMode === "external" ? customIngressClass.trim() : selectedDistro.default_ingress_class;
   const controlPlaneCount = useMemo(
     () => targets.filter((item) => item.role === "control_plane").length,
     [targets],
@@ -497,7 +495,7 @@ export function CreateClusterDialog({
     ingressMode === "shared"
       ? `${t("infra.precheck.ingressMode.shared")} (${ingressHttpPort.trim() || "30080"}/${ingressHttpsPort.trim() || "30443"})`
       : ingressMode === "external"
-        ? `${t("infra.precheck.ingressMode.external")} (${ingressClass})`
+        ? `${t("infra.precheck.ingressMode.external")} (${ingressClass || t("infra.precheck.ingressClassDefault")})`
         : ingressClass,
     mirror === "cn" ? t("infra.precheck.mirrorCnShort") : null,
   ]
@@ -803,7 +801,8 @@ export function CreateClusterDialog({
               <FormField label={t("infra.precheck.ingressClass")} htmlFor="precheck-ingress">
                 <Input
                   id="precheck-ingress"
-                  value={ingressMode === "external" ? customIngressClass || selectedDistro.default_ingress_class : ingressClass}
+                  value={ingressMode === "external" ? customIngressClass : ingressClass}
+                  placeholder={ingressMode === "external" ? t("infra.precheck.ingressClassDefault") : undefined}
                   readOnly={ingressMode !== "external"}
                   disabled={ingressMode !== "external"}
                   onChange={(event) => {

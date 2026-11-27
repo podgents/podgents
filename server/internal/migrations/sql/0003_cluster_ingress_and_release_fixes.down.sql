@@ -1,3 +1,7 @@
+-- Revert cluster ingress modes, credential expiry and pre-deploy tasks.
+-- Releases created without a pinned app version cannot satisfy NOT NULL again, so their rows are
+-- deleted together with their targets; the rollback loses those release records permanently.
+
 DELETE FROM releases WHERE app_version_id IS NULL;
 
 ALTER TABLE releases

@@ -179,7 +179,7 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 		WorkspaceID: workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
 		ClusterID: target.ClusterID, Namespace: target.Namespace, ReleaseID: run.ReleaseID,
 		ConfigVersion: snapshot.ConfigVersion, Spec: snapshot.Config, Image: snapshot.ImageRef,
-		Replicas: desired, SecretKeys: keys, SecretData: secretValues,
+		Replicas: desired, SecretKeys: keys, SecretData: secretValues, Attempt: target.Attempt,
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
@@ -850,7 +850,7 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 					WorkspaceID: item.workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
 					ClusterID: target.ClusterID, Namespace: target.Namespace, ReleaseID: run.ReleaseID,
 					ConfigVersion: snapshot.ConfigVersion, Spec: snapshot.Config, Image: snapshot.ImageRef,
-					Replicas: desired,
+					Replicas: desired, Attempt: target.Attempt,
 				}
 				res := s.verifyAndFinishTarget(ctx, item.workspaceID, client, run, target, snapshot, workload, desired)
 				if res.State != "succeeded" {
