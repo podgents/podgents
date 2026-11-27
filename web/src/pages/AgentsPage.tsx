@@ -28,8 +28,8 @@ const byUpdated = (left: Agent, right: Agent) => Date.parse(right.updated_at) - 
 /**
  * Agent list.
  *
- * Each record is a portrait of one agent: identity, what it is doing now, and how often it
- * worked this week. Only facts from the catalog and the stats contract are shown.
+ * Each record is a portrait of one agent: identity and what it is doing now.
+ * Only facts from the catalog and the stats contract are shown.
  */
 export function AgentsPage() {
   const { t, locale } = useI18n();
