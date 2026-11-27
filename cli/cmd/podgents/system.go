@@ -293,6 +293,71 @@ func runMachineUpdateCancel(inv *invocation) int {
 	return inv.outputRecord(raw)
 }
 
+func runMachineRestore(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	machineID, err := inv.arg(0, "machine-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/machines/"+url.PathEscape(machineID)+"/restore",
+		nil, nil)
+}
+
+func runMachineUpdateTarget(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/machines/update-target", nil, nil)
+}
+
+func runMachineRuntimeSkills(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	machineID, err := inv.arg(0, "machine-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/machines/"+url.PathEscape(machineID)+"/runtime-skills",
+		nil, nil)
+}
+
+func runMachineRuntimeMCP(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	machineID, err := inv.arg(0, "machine-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/machines/"+url.PathEscape(machineID)+"/runtime-mcp-servers",
+		nil, nil)
+}
+
+func runMachineToolProbe(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	machineID, err := inv.arg(0, "machine-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/machines/"+url.PathEscape(machineID)+"/tool-probe",
+		nil, nil)
+}
+
 // maskToken keeps only identifying fragments and never outputs the full token.
 func maskToken(token string) string {
 	if token == "" {

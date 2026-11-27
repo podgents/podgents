@@ -99,9 +99,10 @@ export function AlertsView({
 }) {
   const { t, locale } = useI18n();
   const format = useFormat();
-  const { config } = useSession();
+  const { config, can } = useSession();
   const { toast } = useToast();
   const ws = config.workspaceId ?? "";
+  const canRespond = can("infra.alert.respond");
 
   const [subView, setSubView] = useState<SubView>("events");
   const [summary, setSummary] = useState<AlertSummary | null>(null);
@@ -569,7 +570,7 @@ export function AlertsView({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex items-center justify-end gap-1">
-                            {ev.state === "firing" ? (
+                            {canRespond && ev.state === "firing" ? (
                               <Button
                                 size="icon-sm"
                                 variant="ghost"
@@ -596,15 +597,17 @@ export function AlertsView({
                                     <BellOff className="ic" aria-hidden="true" />
                                   </Button>
                                 ) : null}
-                                <Button
-                                  size="icon-sm"
-                                  variant="ghost"
-                                  aria-label={t("alerting.action.resolve")}
-                                  title={t("alerting.action.resolve")}
-                                  onClick={() => void quickResolve(ev)}
-                                >
-                                  <CheckCircle2 className="ic" aria-hidden="true" />
-                                </Button>
+                                {canRespond ? (
+                                  <Button
+                                    size="icon-sm"
+                                    variant="ghost"
+                                    aria-label={t("alerting.action.resolve")}
+                                    title={t("alerting.action.resolve")}
+                                    onClick={() => void quickResolve(ev)}
+                                  >
+                                    <CheckCircle2 className="ic" aria-hidden="true" />
+                                  </Button>
+                                ) : null}
                               </>
                             ) : null}
                           </div>

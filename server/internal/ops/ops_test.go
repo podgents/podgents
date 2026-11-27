@@ -81,7 +81,10 @@ func TestHumanizeActionLabel(t *testing.T) {
 	if got := HumanizeActionLabel("app.instance.restart", "POST", "/apps/1/restart"); got != "Restart instances" {
 		t.Fatalf("got %q", got)
 	}
-	if got := HumanizeActionLabel("infra.read", "POST", "/alerting/events/1/ack"); got != "Update alert event" {
+	if got := HumanizeActionLabel("infra.alert.respond", "POST", "/alerting/events/1/ack"); got != "Respond to alert events" {
+		t.Fatalf("got %q", got)
+	}
+	if got := HumanizeActionLabel("infra.alert.manage", "POST", "/alerting/rules"); got != "Manage alert rules" {
 		t.Fatalf("got %q", got)
 	}
 	for _, point := range []string{"infra.machine.shell", "infra.cluster.create", "workspace.member.invite"} {

@@ -48,9 +48,10 @@ export function AlertDetailSheet({
 }) {
   const { t } = useI18n();
   const format = useFormat();
-  const { config } = useSession();
+  const { config, can } = useSession();
   const { toast } = useToast();
   const ws = config.workspaceId ?? "";
+  const canRespond = can("infra.alert.respond");
 
   const [detail, setDetail] = useState<AlertEventDetail | null>(null);
   const [drilldown, setDrilldown] = useState<AlertDrilldownMetrics | null>(null);
@@ -207,13 +208,13 @@ export function AlertDetailSheet({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {ev.state === "firing" ? (
+                  {canRespond && ev.state === "firing" ? (
                     <Button size="sm" variant="primary" disabled={acting} onClick={() => void runAction("ack")}>
                       <Check className="ic" aria-hidden="true" />
                       {t("alerting.action.ack")}
                     </Button>
                   ) : null}
-                  {ev.state === "acknowledged" ? (
+                  {canRespond && ev.state === "acknowledged" ? (
                     <Button size="sm" variant="ghost" disabled={acting} onClick={() => void runAction("unack")}>
                       <RotateCcw className="ic" aria-hidden="true" />
                       {t("alerting.action.unack")}
@@ -227,13 +228,15 @@ export function AlertDetailSheet({
                           {t("alerting.action.silence")}
                         </Button>
                       ) : null}
-                      <Button size="sm" variant="ghost" disabled={acting} onClick={() => void runAction("resolve")}>
-                        <CheckCircle2 className="ic" aria-hidden="true" />
-                        {t("alerting.action.resolve")}
-                      </Button>
+                      {canRespond ? (
+                        <Button size="sm" variant="ghost" disabled={acting} onClick={() => void runAction("resolve")}>
+                          <CheckCircle2 className="ic" aria-hidden="true" />
+                          {t("alerting.action.resolve")}
+                        </Button>
+                      ) : null}
                     </>
                   ) : null}
-                  {ev.state === "resolved" ? (
+                  {canRespond && ev.state === "resolved" ? (
                     <Button size="sm" variant="ghost" disabled={acting} onClick={() => void runAction("close")}>
                       <Archive className="ic" aria-hidden="true" />
                       {t("alerting.action.close")}
@@ -370,18 +373,20 @@ export function AlertDetailSheet({
                   ))}
                 </div>
 
-                <form onSubmit={handleComment} className="flex items-center gap-2 pt-1">
-                  <Input
-                    value={comment}
-                    disabled={acting}
-                    placeholder={t("alerting.detail.commentPlaceholder")}
-                    onChange={(e) => setComment(e.target.value)}
-                  />
-                  <Button type="submit" size="sm" variant="ghost" disabled={acting || !comment.trim()}>
-                    <Send className="ic" aria-hidden="true" />
-                    {t("alerting.detail.send")}
-                  </Button>
-                </form>
+                {canRespond ? (
+                  <form onSubmit={handleComment} className="flex items-center gap-2 pt-1">
+                    <Input
+                      value={comment}
+                      disabled={acting}
+                      placeholder={t("alerting.detail.commentPlaceholder")}
+                      onChange={(e) => setComment(e.target.value)}
+                    />
+                    <Button type="submit" size="sm" variant="ghost" disabled={acting || !comment.trim()}>
+                      <Send className="ic" aria-hidden="true" />
+                      {t("alerting.detail.send")}
+                    </Button>
+                  </form>
+                ) : null}
               </div>
             </>
           ) : null}

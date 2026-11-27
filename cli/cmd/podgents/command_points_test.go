@@ -60,6 +60,33 @@ func TestCatalogEntriesCarryPermissionPoint(t *testing.T) {
 	if found["stats overview"] != string(v1.PermStatsRead) {
 		t.Fatalf("stats overview point = %q", found["stats overview"])
 	}
+	if found["build-target set"] != string(v1.PermMachineConnect) {
+		t.Fatalf("build-target set point = %q", found["build-target set"])
+	}
+	if found["alert rule list"] != string(v1.PermInfraRead) {
+		t.Fatalf("alert rule list point = %q", found["alert rule list"])
+	}
+	if found["alert rule create"] != string(v1.PermAlertManage) {
+		t.Fatalf("alert rule create point = %q", found["alert rule create"])
+	}
+	if found["alert event ack"] != string(v1.PermAlertRespond) {
+		t.Fatalf("alert event ack point = %q", found["alert event ack"])
+	}
+	if found["alert silence create"] != string(v1.PermAlertManage) {
+		t.Fatalf("alert silence create point = %q", found["alert silence create"])
+	}
+	if found["alert channel update"] != string(v1.PermAlertManage) {
+		t.Fatalf("alert channel update point = %q", found["alert channel update"])
+	}
+	if found["ops incident list"] != string(v1.PermInfraRead) {
+		t.Fatalf("ops incident list point = %q", found["ops incident list"])
+	}
+	if found["cluster k8s apply"] != string(v1.PermNodeManage) {
+		t.Fatalf("cluster k8s apply point = %q", found["cluster k8s apply"])
+	}
+	if found["skill check-updates"] != string(v1.PermSkillManage) {
+		t.Fatalf("skill check-updates point = %q", found["skill check-updates"])
+	}
 	if found["login"] != "" {
 		t.Fatalf("login must not claim a permission point, got %q", found["login"])
 	}

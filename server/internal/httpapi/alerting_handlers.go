@@ -91,7 +91,7 @@ func (s *Server) handleAlertingRuleCreate(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineCollector, ""); err != nil {
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
@@ -116,7 +116,7 @@ func (s *Server) handleAlertingRuleUpdate(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineCollector, ""); err != nil {
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
@@ -141,7 +141,7 @@ func (s *Server) handleAlertingRuleToggle(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineCollector, ""); err != nil {
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
@@ -168,7 +168,7 @@ func (s *Server) handleAlertingRuleReset(w http.ResponseWriter, r *http.Request)
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineCollector, ""); err != nil {
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
@@ -188,7 +188,7 @@ func (s *Server) handleAlertingRuleDelete(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineCollector, ""); err != nil {
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
@@ -292,7 +292,7 @@ func (s *Server) handleAlertingEventAction(action string) http.HandlerFunc {
 			s.failErr(w, r, s.serviceUnavailable())
 			return
 		}
-		if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		if err := s.authorize(r, v1.PermAlertRespond, ""); err != nil {
 			s.failErr(w, r, err)
 			return
 		}
@@ -338,7 +338,7 @@ func (s *Server) handleAlertingSilenceCreate(w http.ResponseWriter, r *http.Requ
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineCollector, ""); err != nil {
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
@@ -363,7 +363,7 @@ func (s *Server) handleAlertingSilenceDelete(w http.ResponseWriter, r *http.Requ
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineCollector, ""); err != nil {
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
@@ -488,7 +488,7 @@ func (s *Server) handleAlertingChannelUpdate(w http.ResponseWriter, r *http.Requ
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineCollector, ""); err != nil {
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
 		s.failErr(w, r, err)
 		return
 	}

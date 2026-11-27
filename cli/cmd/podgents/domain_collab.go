@@ -74,6 +74,19 @@ func runTopicGet(inv *invocation) int {
 	return inv.outputRecord(raw)
 }
 
+func runTopicResources(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	topicID, err := inv.arg(0, "topic-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/topics/"+url.PathEscape(topicID)+"/resources", nil, nil)
+}
+
 // firstMessage assembles the first message (the CLI reads --body-file as the body instead of passing it via argv).
 func (inv *invocation) firstMessage(bodyFlag string) (map[string]any, error) {
 	body, err := inv.readInput(bodyFlag, "body")

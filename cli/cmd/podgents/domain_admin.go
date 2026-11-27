@@ -1360,6 +1360,60 @@ func runSkillDelete(inv *invocation) int {
 	return inv.outputRecord(nil)
 }
 
+func runSkillCheckUpdates(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/skills/check-updates", nil, nil)
+}
+
+func runSkillCheckUpdate(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	skillID, err := inv.arg(0, "skill-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/skills/"+url.PathEscape(skillID)+"/check-update", nil, nil)
+}
+
+func runSkillApplyUpdate(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	skillID, err := inv.arg(0, "skill-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/skills/"+url.PathEscape(skillID)+"/update", nil, nil)
+}
+
+func runSkillLinkSource(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	skillID, err := inv.arg(0, "skill-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body := map[string]any{
+		"url": strings.TrimSpace(inv.flags.String("url")),
+	}
+	if inv.flags.Bool("allow-custom") {
+		body["allow_custom"] = true
+	}
+	return inv.record(http.MethodPut,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/skills/"+url.PathEscape(skillID)+"/source", nil, body)
+}
+
 // ---------- Agent ----------
 
 func runAgentList(inv *invocation) int {
@@ -2073,6 +2127,91 @@ func runWorkspaceLinks(inv *invocation) int {
 		path:    "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/links",
 		columns: []string{"url", "created_at"},
 	}, nil)
+}
+
+func runAgentDuplicate(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/agents/"+url.PathEscape(agentID)+"/duplicate", nil, nil)
+}
+
+func runWorkGroupDuplicate(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	groupID, err := inv.arg(0, "group-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/work-groups/"+url.PathEscape(groupID)+"/duplicate", nil, nil)
+}
+
+func runModelServiceGet(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/model-service", nil, nil)
+}
+
+func runModelServiceSet(inv *invocation) int {
+	return runModelServiceWrite(inv, http.MethodPut, "/model-service")
+}
+
+func runModelServiceTest(inv *invocation) int {
+	return runModelServiceWrite(inv, http.MethodPost, "/model-service/test")
+}
+
+func runModelServiceWrite(inv *invocation, method, suffix string) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body, err := readJSONObjectFlag(inv, "file", "model service JSON")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	apiKey, err := inv.optionalSecret("api-key")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if apiKey != "" {
+		body["api_key"] = apiKey
+	}
+	return inv.record(method,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+suffix, nil, body)
+}
+
+func runModelQuotaGet(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/model-usage", nil, nil)
+}
+
+func runModelQuotaSet(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body, err := readJSONObjectFlag(inv, "file", "model quota JSON")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPut,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/model-quota", nil, body)
 }
 
 // readLocalFile reads a local input file (request body template, skill content, role prompt, etc.) with a size cap.
