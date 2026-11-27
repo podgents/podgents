@@ -283,8 +283,6 @@ export function AgentsPage() {
               machineName={machine?.name}
               machineState={machine?.daemon_state}
               week={weekByAgent.get(agent.id)}
-              weekFailure={Boolean(weekState.failure)}
-              locale={locale}
               restoring={restoring === agent.id}
               duplicating={duplicating === agent.id}
               // Same rule as the console: the creator, or a role that manages every agent.

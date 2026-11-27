@@ -590,7 +590,9 @@ export function InfraCollectionWidget({
       href: `#/infra/clusters/${cluster.id}`,
       name: cluster.name,
       detail: [
-        nodeCountsCurrent(cluster) ? `${cluster.ready_node_count ?? 0}/${cluster.node_count ?? 0}` : "—",
+        nodeCountsCurrent(cluster)
+          ? t("console.infra.nodesReady", { ready: cluster.ready_node_count ?? 0, total: cluster.node_count ?? 0 })
+          : "—",
         cluster.kubernetes_version,
       ]
         .filter(Boolean)

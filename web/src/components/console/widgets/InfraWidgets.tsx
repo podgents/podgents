@@ -313,9 +313,9 @@ export function MachineCard({
         <>
           <StatusDot tone={tone === "ok" ? "ok" : tone === "warn" ? "warn" : tone === "err" ? "err" : "off"} />
           {machineNodes.length > 0 ? (
-            <span className="inline-flex items-center gap-1 rounded-pill bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-3">
+            <span className="inline-flex items-center gap-1 rounded-pill bg-surface-3 px-2 py-0.5 text-[10px] tabular-nums text-ink-3">
               <Boxes className="h-2.5 w-2.5" aria-hidden="true" />
-              {machineNodes.length}
+              {t("infra.cluster.nodeCount", { count: machineNodes.length })}
             </span>
           ) : null}
         </>
@@ -602,9 +602,9 @@ export function EnvironmentCard({
           <span className="text-micro text-ink-4">+{environment.cluster_ids.length - 3}</span>
         ) : null}
         {scopeCount > 0 ? (
-          <span className="ml-auto inline-flex items-center gap-1 font-mono text-micro tabular-nums text-ink-3">
+          <span className="ml-auto inline-flex items-center gap-1 text-micro tabular-nums text-ink-3">
             <Boxes className="h-3 w-3 text-ink-4" aria-hidden="true" />
-            {scopeCount}
+            {t("console.infra.appCount", { count: scopeCount })}
           </span>
         ) : null}
       </div>
