@@ -105,7 +105,7 @@ export function CopyEmailButton({
 }
 
 interface SiteHeaderProps {
-  mode: "home" | "docs";
+  mode: "home" | "docs" | "contact";
   scrolled?: boolean;
   onJumpSection?: (id: string) => void;
   onOpenSearch?: () => void;
@@ -131,7 +131,7 @@ export function SiteHeader({
   const zh = locale === "zh-CN";
   const isSignedIn = session.status === "authenticated";
   const nextLocale = available.find((item) => item !== locale) ?? (zh ? "en" : "zh-CN");
-  const showBorder = mode === "docs" || scrolled;
+  const showBorder = mode === "docs" || mode === "contact" || scrolled;
 
   function goSection(id: string) {
     setMenuOpen(false);
@@ -247,7 +247,17 @@ export function SiteHeader({
             </Button>
           ) : null}
 
-          {isSignedIn ? (
+          {mode === "contact" ? (
+            <>
+              <Button variant="ghost" size="sm" className="hidden rounded-pill px-3 desk:inline-flex" onClick={() => navigate("")}>
+                {zh ? "返回官网" : "Home"}
+              </Button>
+              <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 desk:inline-flex" onClick={() => navigate("docs/quickstart")}>
+                {zh ? "快速部署" : "Quick Start"}
+                <ArrowRight className="size-3.5" aria-hidden="true" />
+              </Button>
+            </>
+          ) : isSignedIn ? (
             <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 desk:inline-flex" onClick={() => navigate("topics")}>
               {zh ? "进入工作空间" : "Workspace"}
               <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -304,7 +314,32 @@ export function SiteHeader({
                 </a>
               </div>
               <div className="mt-6 flex flex-col gap-2 border-t border-line pt-5">
-                {isSignedIn ? (
+                {mode === "contact" ? (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      className="w-full rounded-pill"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        navigate("docs/quickstart");
+                      }}
+                    >
+                      {zh ? "快速部署" : "Quick Start"}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="lg"
+                      className="w-full rounded-pill"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        navigate("");
+                      }}
+                    >
+                      {zh ? "返回官网" : "Home"}
+                    </Button>
+                  </>
+                ) : isSignedIn ? (
                   <Button
                     variant="primary"
                     size="lg"

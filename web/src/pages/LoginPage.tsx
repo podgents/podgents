@@ -253,7 +253,7 @@ export function LoginPage({
             expression={submittingVisible ? "thinking" : failure || notice ? "worried" : "wink"}
           />
 
-          {meta === null ? (
+          {meta === null && plane.meta.failure !== null && !plane.meta.loading ? (
             <InlineState kind="offline" title={t("login.instanceUnavailable")} body={t("error.unavailable")} />
           ) : null}
 

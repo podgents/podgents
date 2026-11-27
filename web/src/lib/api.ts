@@ -42,6 +42,26 @@ export interface ClientConfig {
   workspaceId?: string;
   token?: string;
 }
+const UNAVAILABLE_HTTP_STATUSES = new Set([404, 502, 503, 504]);
+
+function unavailableFailure(reason: string, status?: number): ApiFailure {
+  return new ApiFailure({
+    code: "unavailable",
+    message_key: "error.unavailable",
+    retryable: true,
+    schema_version: "v1",
+    details: { reason, ...(status !== undefined ? { status } : {}) },
+  });
+}
+
+function parseJsonBody<T>(text: string, status: number): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw unavailableFailure("server_unavailable", status);
+  }
+}
+
 async function readFailure(response: Response): Promise<ApiFailure> {
   let body: unknown = null;
   try {
@@ -51,6 +71,9 @@ async function readFailure(response: Response): Promise<ApiFailure> {
   }
   const failure = parseApiFailure(body);
   if (failure) return failure;
+  if (UNAVAILABLE_HTTP_STATUSES.has(response.status)) {
+    return unavailableFailure("server_unavailable", response.status);
+  }
   return new ApiFailure({
     code: "internal_error",
     message_key: "error.internal_error",
@@ -70,7 +93,12 @@ export async function fetchMeta(config: ClientConfig, signal?: AbortSignal): Pro
     signal: signal ?? null,
   });
   if (!response.ok) throw await readFailure(response);
-  return (await response.json()) as Meta;
+  const text = await response.text();
+  const data = parseJsonBody<unknown>(text, response.status);
+  if (!data || typeof data !== "object" || Array.isArray(data) || !("api_version" in data)) {
+    throw unavailableFailure("server_unavailable", response.status);
+  }
+  return data as Meta;
 }
 
 /** Idempotency key: the contract requires every side-effecting request to carry `Idempotency-Key`. */
@@ -120,7 +148,7 @@ export async function request<T>(config: ClientConfig, path: string, options: Re
   if (response.status === 204) return undefined as T;
   const text = await response.text();
   if (!text) return undefined as T;
-  return JSON.parse(text) as T;
+  return parseJsonBody<T>(text, response.status);
 }
 
 /** Generic read-only request (kept for existing callers). */
@@ -186,7 +214,7 @@ export async function requestPage<T>(
   };
   if (response.status === 204) return { data: undefined as T, page };
   const text = await response.text();
-  const data = text ? (JSON.parse(text) as T) : (undefined as T);
+  const data = text ? parseJsonBody<T>(text, response.status) : (undefined as T);
   return { data, page };
 }
 
