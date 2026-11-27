@@ -54,20 +54,18 @@ var kubeResourceSpecs = map[string]kubeResourceSpec{
 }
 
 var kubeApplySpecs = map[string]kubeResourceSpec{
-	"v1/Namespace":                           kubeResourceSpecs["namespaces"],
-	"v1/Pod":                                 kubeResourceSpecs["pods"],
-	"apps/v1/Deployment":                     kubeResourceSpecs["deployments"],
-	"apps/v1/StatefulSet":                    kubeResourceSpecs["statefulsets"],
-	"apps/v1/DaemonSet":                      kubeResourceSpecs["daemonsets"],
-	"batch/v1/Job":                           kubeResourceSpecs["jobs"],
-	"batch/v1/CronJob":                       kubeResourceSpecs["cronjobs"],
-	"v1/Service":                             kubeResourceSpecs["services"],
-	"networking.k8s.io/v1/Ingress":           kubeResourceSpecs["ingresses"],
-	"v1/ConfigMap":                           kubeResourceSpecs["configmaps"],
-	"v1/Secret":                              kubeResourceSpecs["secrets"],
-	"v1/PersistentVolumeClaim":               kubeResourceSpecs["pvcs"],
-	"v1/ServiceAccount":                      {Key: "serviceaccounts", APIVersion: "v1", Kind: "ServiceAccount", BasePath: "/api/v1", Plural: "serviceaccounts", Namespaced: true},
-	"autoscaling/v2/HorizontalPodAutoscaler": {Key: "horizontalpodautoscalers", APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler", BasePath: "/apis/autoscaling/v2", Plural: "horizontalpodautoscalers", Namespaced: true},
+	"v1/Namespace":                 kubeResourceSpecs["namespaces"],
+	"v1/Pod":                       kubeResourceSpecs["pods"],
+	"apps/v1/Deployment":           kubeResourceSpecs["deployments"],
+	"apps/v1/StatefulSet":          kubeResourceSpecs["statefulsets"],
+	"apps/v1/DaemonSet":            kubeResourceSpecs["daemonsets"],
+	"batch/v1/Job":                 kubeResourceSpecs["jobs"],
+	"batch/v1/CronJob":             kubeResourceSpecs["cronjobs"],
+	"v1/Service":                   kubeResourceSpecs["services"],
+	"networking.k8s.io/v1/Ingress": kubeResourceSpecs["ingresses"],
+	"v1/ConfigMap":                 kubeResourceSpecs["configmaps"],
+	"v1/Secret":                    kubeResourceSpecs["secrets"],
+	"v1/PersistentVolumeClaim":     kubeResourceSpecs["pvcs"],
 }
 
 var protectedNamespaces = map[string]bool{
@@ -643,7 +641,8 @@ func (s *Service) listKubeResourcesWithClient(ctx context.Context, client *Clust
 }
 
 // GetKubeResource returns a single Kubernetes resource's clean YAML, structured object, and related events.
-func (s *Service) GetKubeResource(ctx context.Context, workspaceID, clusterID, kind, namespace, name string, revealSecrets bool) (KubeResourceDetail, error) {
+// Plaintext Secret reads record an audit entry.
+func (s *Service) GetKubeResource(ctx context.Context, workspaceID, clusterID, actorID, kind, namespace, name string, revealSecrets bool, meta RequestMeta) (KubeResourceDetail, error) {
 	spec, ok := kubeResourceSpecs[strings.ToLower(strings.TrimSpace(kind))]
 	if !ok {
 		return KubeResourceDetail{}, errInvalid("kind", "unsupported_resource_kind")
@@ -662,7 +661,16 @@ func (s *Service) GetKubeResource(ctx context.Context, workspaceID, clusterID, k
 	}
 	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
 	defer cancel()
-	return s.getKubeResourceWithClient(callCtx, client, spec, ns, name, revealSecrets)
+	detail, err := s.getKubeResourceWithClient(callCtx, client, spec, ns, name, revealSecrets)
+	if err != nil {
+		return KubeResourceDetail{}, err
+	}
+	if spec.Key == "secrets" && revealSecrets {
+		s.recordKubeAudit(ctx, workspaceID, actorID, "infra.k8s.secret_read", clusterID, map[string]any{
+			"namespace": ns, "name": name,
+		}, meta)
+	}
+	return detail, nil
 }
 
 func (s *Service) getKubeResourceWithClient(ctx context.Context, client *ClusterClient, spec kubeResourceSpec, namespace, name string, revealSecrets bool) (KubeResourceDetail, error) {
@@ -817,6 +825,24 @@ func (s *Service) ApplyKubeYAML(ctx context.Context, workspaceID, clusterID, act
 	return results, nil
 }
 
+// YAMLContainsSecret reports whether any document in rawYAML declares a Kubernetes Secret.
+func YAMLContainsSecret(rawYAML string) (bool, error) {
+	trimmed := strings.TrimSpace(rawYAML)
+	if trimmed == "" {
+		return false, nil
+	}
+	docs, err := parseMultiYAMLObjects([]byte(trimmed))
+	if err != nil {
+		return false, errInvalid("yaml", err.Error())
+	}
+	for _, doc := range docs {
+		if strings.EqualFold(strings.TrimSpace(stringFrom(doc["kind"])), "Secret") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Service) applyKubeDocsWithClient(ctx context.Context, client *ClusterClient, docs []map[string]any, defaultNS string) []KubeApplyItemResult {
 	results := make([]KubeApplyItemResult, 0, len(docs))
 	for _, doc := range docs {
@@ -856,7 +882,8 @@ func (s *Service) applyKubeDocsWithClient(ctx context.Context, client *ClusterCl
 			res.Namespace = ""
 		}
 
-		// Check whether the object already exists to choose create vs update.
+		// Probe existence to distinguish created vs updated, then use Server-Side Apply
+		// so omitted fields on existing objects are preserved instead of replaced.
 		getStatus, getPayload, getErr := client.DoRaw(ctx, http.MethodGet, spec.itemPath(namespace, name), nil, "", 2<<20)
 		if getErr != nil {
 			res.Action = "error"
@@ -864,58 +891,40 @@ func (s *Service) applyKubeDocsWithClient(ctx context.Context, client *ClusterCl
 			results = append(results, res)
 			continue
 		}
-		switch {
-		case getStatus == http.StatusNotFound:
-			payload, _ := json.Marshal(doc)
-			postStatus, postBody, postErr := client.DoRaw(ctx, http.MethodPost, spec.listPath(namespace), payload, "application/json", 2<<20)
-			if postErr != nil {
-				res.Action = "error"
-				res.Error = postErr.Error()
-			} else if postStatus < 200 || postStatus >= 300 {
-				res.Action = "error"
-				msg := kubeStatusMessage(postBody)
-				if msg == "" {
-					msg = fmt.Sprintf("HTTP %d", postStatus)
-				}
-				res.Error = msg
-			} else {
-				res.Action = "created"
-			}
-		case getStatus >= 200 && getStatus < 300:
-			var existing struct {
-				Metadata struct {
-					ResourceVersion string `json:"resourceVersion"`
-				} `json:"metadata"`
-			}
-			if json.Unmarshal(getPayload, &existing) == nil && existing.Metadata.ResourceVersion != "" {
-				if metadata, ok := doc["metadata"].(map[string]any); ok {
-					if _, hasRV := metadata["resourceVersion"]; !hasRV {
-						metadata["resourceVersion"] = existing.Metadata.ResourceVersion
-					}
-				}
-			}
-			payload, _ := json.Marshal(doc)
-			putStatus, putBody, putErr := client.DoRaw(ctx, http.MethodPut, spec.itemPath(namespace, name), payload, "application/json", 2<<20)
-			if putErr != nil {
-				res.Action = "error"
-				res.Error = putErr.Error()
-			} else if putStatus < 200 || putStatus >= 300 {
-				res.Action = "error"
-				msg := kubeStatusMessage(putBody)
-				if msg == "" {
-					msg = fmt.Sprintf("HTTP %d", putStatus)
-				}
-				res.Error = msg
-			} else {
-				res.Action = "updated"
-			}
-		default:
+		if getStatus != http.StatusNotFound && (getStatus < 200 || getStatus >= 300) {
 			res.Action = "error"
 			msg := kubeStatusMessage(getPayload)
 			if msg == "" {
 				msg = fmt.Sprintf("HTTP %d", getStatus)
 			}
 			res.Error = msg
+			results = append(results, res)
+			continue
+		}
+		existed := getStatus != http.StatusNotFound
+		yamlBody, marshalErr := marshalCleanYAML(doc)
+		if marshalErr != nil {
+			res.Action = "error"
+			res.Error = marshalErr.Error()
+			results = append(results, res)
+			continue
+		}
+		ssaPath := spec.itemPath(namespace, name) + "?fieldManager=podgents-workbench&force=true"
+		patchStatus, patchBody, patchErr := client.DoRaw(ctx, http.MethodPatch, ssaPath, yamlBody, "application/apply-patch+yaml", 2<<20)
+		if patchErr != nil {
+			res.Action = "error"
+			res.Error = patchErr.Error()
+		} else if patchStatus < 200 || patchStatus >= 300 {
+			res.Action = "error"
+			msg := kubeStatusMessage(patchBody)
+			if msg == "" {
+				msg = fmt.Sprintf("HTTP %d", patchStatus)
+			}
+			res.Error = msg
+		} else if existed {
+			res.Action = "updated"
+		} else {
+			res.Action = "created"
 		}
 		results = append(results, res)
 	}
@@ -1848,6 +1857,17 @@ func redactSecretObject(obj map[string]any) bool {
 				m[k] = "<redacted>"
 			}
 			redacted = true
+		}
+	}
+	// Strip last-applied-configuration and similar snapshot annotations that may embed plaintext Secret values.
+	if meta, ok := obj["metadata"].(map[string]any); ok {
+		if annotations, ok := meta["annotations"].(map[string]any); ok {
+			for k := range annotations {
+				if strings.Contains(strings.ToLower(k), "last-applied-configuration") {
+					annotations[k] = "<redacted>"
+					redacted = true
+				}
+			}
 		}
 	}
 	return redacted

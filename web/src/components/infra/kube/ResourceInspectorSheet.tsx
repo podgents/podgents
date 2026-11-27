@@ -61,6 +61,7 @@ export function ResourceInspectorSheet({
   clusterId,
   target,
   canManage,
+  canReadLogs,
   canPodExec,
   onClose,
   onChanged,
@@ -72,6 +73,7 @@ export function ResourceInspectorSheet({
   clusterId: string;
   target: InspectorTarget | null;
   canManage: boolean;
+  canReadLogs: boolean;
   canPodExec: boolean;
   onClose: () => void;
   onChanged: () => void;
@@ -129,7 +131,7 @@ export function ResourceInspectorSheet({
       setEditing(false);
       return;
     }
-    setTab(target.initialTab ?? "summary");
+    setTab(target.initialTab === "logs" && !canReadLogs ? "summary" : (target.initialTab ?? "summary"));
     setEditing(false);
     setSaveFailure(null);
     const controller = new AbortController();
@@ -282,7 +284,7 @@ export function ResourceInspectorSheet({
             <TabsList className="border-b-0">
               <TabsTrigger value="summary">{t("infra.k8s.inspector.summary")}</TabsTrigger>
               <TabsTrigger value="yaml">{t("infra.k8s.inspector.yaml")}</TabsTrigger>
-              {isPod ? (
+              {isPod && canReadLogs ? (
                 <TabsTrigger value="logs">
                   <ScrollText className="h-3.5 w-3.5" aria-hidden="true" />
                   {t("infra.k8s.inspector.logs")}
@@ -373,6 +375,7 @@ export function ResourceInspectorSheet({
           ) : detail ? (
             <ResourceSummaryPane
               detail={detail}
+              canReadLogs={canReadLogs}
               canPodExec={canPodExec}
               onOpenTerminal={onOpenTerminal}
               onOpenLogs={() => setTab("logs")}
@@ -388,12 +391,14 @@ export function ResourceInspectorSheet({
 /** Structured, kind-aware summary pane inside the inspector drawer. */
 function ResourceSummaryPane({
   detail,
+  canReadLogs,
   canPodExec,
   onOpenTerminal,
   onOpenLogs,
   formatRelative,
 }: {
   detail: KubeResourceDetail;
+  canReadLogs: boolean;
   canPodExec: boolean;
   onOpenTerminal: (namespace: string, pod: string, container?: string) => void;
   onOpenLogs: () => void;
@@ -445,6 +450,7 @@ function ResourceSummaryPane({
           podName={detail.name}
           spec={spec}
           status={status}
+          canReadLogs={canReadLogs}
           canPodExec={canPodExec}
           onOpenTerminal={onOpenTerminal}
           onOpenLogs={onOpenLogs}
@@ -555,6 +561,7 @@ function PodContainersBlock({
   podName,
   spec,
   status,
+  canReadLogs,
   canPodExec,
   onOpenTerminal,
   onOpenLogs,
@@ -563,6 +570,7 @@ function PodContainersBlock({
   podName: string;
   spec: Record<string, unknown>;
   status: Record<string, unknown>;
+  canReadLogs: boolean;
   canPodExec: boolean;
   onOpenTerminal: (namespace: string, pod: string, container?: string) => void;
   onOpenLogs: () => void;
@@ -604,10 +612,12 @@ function PodContainersBlock({
                 </div>
               </div>
               <div className="flex flex-none items-center gap-1">
-                <Button size="sm" variant="ghost" onClick={onOpenLogs}>
-                  <ScrollText className="ic h-3.5 w-3.5" aria-hidden="true" />
-                  {t("infra.k8s.action.logs")}
-                </Button>
+                {canReadLogs ? (
+                  <Button size="sm" variant="ghost" onClick={onOpenLogs}>
+                    <ScrollText className="ic h-3.5 w-3.5" aria-hidden="true" />
+                    {t("infra.k8s.action.logs")}
+                  </Button>
+                ) : null}
                 {canPodExec ? (
                   <Button size="sm" variant="ghost" onClick={() => onOpenTerminal(namespace, podName, cname)}>
                     <TerminalSquare className="ic h-3.5 w-3.5" aria-hidden="true" />

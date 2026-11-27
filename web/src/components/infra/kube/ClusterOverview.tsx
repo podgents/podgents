@@ -668,15 +668,19 @@ function MiniBar({ icon, label, percent }: { icon: React.ReactNode; label: strin
   return (
     <div className="flex items-center gap-1.5">
       {icon}
-      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
-        <div
-          className={cn(
-            "h-full rounded-full transition-all",
-            percent == null ? "bg-sage-300/60" : percent >= 85 ? "bg-err" : percent >= 70 ? "bg-warn" : "bg-brand-400",
-          )}
-          style={{ width: `${percent ?? 100}%` }}
-        />
-      </div>
+      {percent != null ? (
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
+          <div
+            className={cn(
+              "h-full rounded-full transition-all",
+              percent >= 85 ? "bg-err" : percent >= 70 ? "bg-warn" : "bg-brand-400",
+            )}
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+      ) : (
+        <div className="h-1.5 flex-1 rounded-full bg-surface-3" />
+      )}
       <span className="flex-none font-mono text-[11px] tabular-nums text-ink-3">{label}</span>
     </div>
   );
@@ -693,13 +697,15 @@ function GaugePill({ label, value, percent }: { label: string; value: string; pe
         {value}
       </div>
       <div className="h-1 w-full overflow-hidden rounded-full bg-surface-3">
-        <div
-          className={cn(
-            "h-full rounded-full",
-            percent == null ? "bg-sage-200" : percent >= 85 ? "bg-err" : percent >= 70 ? "bg-warn" : "bg-brand-400",
-          )}
-          style={{ width: `${percent ?? 30}%` }}
-        />
+        {percent != null ? (
+          <div
+            className={cn(
+              "h-full rounded-full",
+              percent >= 85 ? "bg-err" : percent >= 70 ? "bg-warn" : "bg-brand-400",
+            )}
+            style={{ width: `${percent}%` }}
+          />
+        ) : null}
       </div>
     </div>
   );

@@ -90,6 +90,7 @@ export function KubeResourceView({
   refreshTick,
   canManage,
   canJoinNode,
+  canReadLogs,
   canPodExec,
   onInspect,
   onOpenTerminal,
@@ -111,6 +112,7 @@ export function KubeResourceView({
   refreshTick: number;
   canManage: boolean;
   canJoinNode: boolean;
+  canReadLogs: boolean;
   canPodExec: boolean;
   onInspect: (target: InspectorTarget) => void;
   onOpenTerminal: (namespace: string, pod: string, container?: string) => void;
@@ -327,6 +329,7 @@ export function KubeResourceView({
                 items={filtered as unknown as KubePodItem[]}
                 showNamespace={namespace === "_all"}
                 canManage={canManage}
+                canReadLogs={canReadLogs}
                 canPodExec={canPodExec}
                 onInspect={onInspect}
                 onOpenTerminal={onOpenTerminal}
@@ -497,6 +500,7 @@ function PodsTable({
   items,
   showNamespace,
   canManage,
+  canReadLogs,
   canPodExec,
   onInspect,
   onOpenTerminal,
@@ -506,6 +510,7 @@ function PodsTable({
   items: KubePodItem[];
   showNamespace: boolean;
   canManage: boolean;
+  canReadLogs: boolean;
   canPodExec: boolean;
   onInspect: (target: InspectorTarget) => void;
   onOpenTerminal: (namespace: string, pod: string, container?: string) => void;
@@ -583,15 +588,17 @@ function PodsTable({
               </TableCell>
               <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                 <div className="inline-flex items-center justify-end gap-0.5">
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    title={t("infra.k8s.action.logs")}
-                    aria-label={t("infra.k8s.action.logs")}
-                    onClick={() => onInspect({ kind: "pods", namespace: pod.namespace, name: pod.name, initialTab: "logs" })}
-                  >
-                    <ScrollText className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
+                  {canReadLogs ? (
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      title={t("infra.k8s.action.logs")}
+                      aria-label={t("infra.k8s.action.logs")}
+                      onClick={() => onInspect({ kind: "pods", namespace: pod.namespace, name: pod.name, initialTab: "logs" })}
+                    >
+                      <ScrollText className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  ) : null}
                   {canPodExec ? (
                     <Button
                       size="icon-xs"

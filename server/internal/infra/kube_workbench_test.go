@@ -176,9 +176,16 @@ func TestSecretListOmitsValuesAndDetailRedactsWhenUnauthorized(t *testing.T) {
 			return jsonResponse(req, http.StatusOK, map[string]any{
 				"apiVersion": "v1",
 				"kind":       "Secret",
-				"metadata":   map[string]any{"name": "db-pass", "namespace": "prod", "managedFields": []any{map[string]any{"manager": "kubectl"}}},
-				"type":       "Opaque",
-				"data":       map[string]any{"password": "c2VjcmV0"},
+				"metadata": map[string]any{
+					"name":          "db-pass",
+					"namespace":     "prod",
+					"managedFields": []any{map[string]any{"manager": "kubectl"}},
+					"annotations": map[string]any{
+						"kubectl.kubernetes.io/last-applied-configuration": `{"data":{"password":"c2VjcmV0"}}`,
+					},
+				},
+				"type": "Opaque",
+				"data": map[string]any{"password": "c2VjcmV0"},
 			}), nil
 		case "/api/v1/namespaces/prod/events":
 			return jsonResponse(req, http.StatusOK, map[string]any{"items": []any{}}), nil
@@ -212,12 +219,20 @@ func TestSecretListOmitsValuesAndDetailRedactsWhenUnauthorized(t *testing.T) {
 	if strings.Contains(detail.YAML, "c2VjcmV0") || !strings.Contains(detail.YAML, "<redacted>") {
 		t.Fatalf("expected redacted YAML, got:\n%s", detail.YAML)
 	}
+	if meta, ok := detail.Object["metadata"].(map[string]any); ok {
+		annotations, _ := meta["annotations"].(map[string]any)
+		if got := annotations["kubectl.kubernetes.io/last-applied-configuration"]; got != "<redacted>" {
+			t.Fatalf("last-applied-configuration annotation = %v, want <redacted>", got)
+		}
+	} else {
+		t.Fatalf("expected metadata map in secret detail object")
+	}
 	if strings.Contains(detail.YAML, "managedFields") {
 		t.Fatalf("expected managedFields to be stripped from YAML:\n%s", detail.YAML)
 	}
 }
 
-func TestApplyMultiDocYAMLCreateAndUpdate(t *testing.T) {
+func TestApplyMultiDocYAMLUsesServerSideApply(t *testing.T) {
 	svc := &Service{now: func() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC) }}
 	created := 0
 	updated := 0
@@ -225,12 +240,21 @@ func TestApplyMultiDocYAMLCreateAndUpdate(t *testing.T) {
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/namespaces/staging/configmaps/cfg-new":
 			return jsonResponse(req, http.StatusNotFound, map[string]any{"message": "not found"}), nil
-		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/namespaces/staging/configmaps":
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/v1/namespaces/staging/configmaps/cfg-new":
+			if req.Header.Get("Content-Type") != "application/apply-patch+yaml" {
+				t.Errorf("expected application/apply-patch+yaml, got %q", req.Header.Get("Content-Type"))
+			}
+			if req.URL.Query().Get("fieldManager") != "podgents-workbench" {
+				t.Errorf("expected fieldManager=podgents-workbench, got %q", req.URL.RawQuery)
+			}
 			created++
-			return jsonResponse(req, http.StatusCreated, map[string]any{"metadata": map[string]any{"name": "cfg-new"}}), nil
+			return jsonResponse(req, http.StatusOK, map[string]any{"metadata": map[string]any{"name": "cfg-new"}}), nil
 		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/namespaces/staging/services/svc-existing":
 			return jsonResponse(req, http.StatusOK, map[string]any{"metadata": map[string]any{"name": "svc-existing", "resourceVersion": "42"}}), nil
-		case req.Method == http.MethodPut && req.URL.Path == "/api/v1/namespaces/staging/services/svc-existing":
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/v1/namespaces/staging/services/svc-existing":
+			if req.Header.Get("Content-Type") != "application/apply-patch+yaml" {
+				t.Errorf("expected application/apply-patch+yaml, got %q", req.Header.Get("Content-Type"))
+			}
 			updated++
 			return jsonResponse(req, http.StatusOK, map[string]any{"metadata": map[string]any{"name": "svc-existing"}}), nil
 		default:
@@ -277,5 +301,14 @@ metadata:
 	}
 	if created != 1 || updated != 1 {
 		t.Fatalf("created=%d updated=%d, want 1/1", created, updated)
+	}
+
+	hasSecret, err := YAMLContainsSecret(manifest)
+	if err != nil || hasSecret {
+		t.Fatalf("expected hasSecret=false, got (%v, %v)", hasSecret, err)
+	}
+	hasSecret, err = YAMLContainsSecret(manifest + "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: s1\n")
+	if err != nil || !hasSecret {
+		t.Fatalf("expected hasSecret=true, got (%v, %v)", hasSecret, err)
 	}
 }
