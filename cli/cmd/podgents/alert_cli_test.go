@@ -13,7 +13,7 @@ import (
 func TestAlertRuleCreateAndUpdate(t *testing.T) {
 	rec := &recorder{handler: func(req recordedRequest) (int, http.Header, string) {
 		if req.Method == http.MethodGet && req.Path == "/api/v1/workspaces/ws-1/alerting/rules/rule-1" {
-			return http.StatusOK, nil, `{"id":"rule-1","name":"High CPU","scope_kind":"machine","severity":"warning","query_mode":"structured","metric_name":"cpu_usage_active","aggregation":"avg","window_seconds":300,"eval_interval_seconds":60,"operator":"gt","threshold":80,"for_seconds":180,"no_data_behavior":"keep","repeat_interval_seconds":1800,"enabled":true,"notify_on_resolve":true}`
+			return http.StatusOK, nil, `{"id":"rule-1","name":"High CPU","scope_kind":"machine","severity":"warning","query_mode":"structured","metric_name":"cpu_usage_active","aggregation":"avg","window_seconds":300,"eval_interval_seconds":60,"operator":">","threshold":80,"for_seconds":180,"no_data_behavior":"keep","repeat_interval_seconds":1800,"enabled":true,"notify_on_resolve":true}`
 		}
 		return http.StatusOK, nil, `{"id":"rule-1","name":"Updated CPU","threshold":90,"enabled":true}`
 	}}
@@ -28,7 +28,7 @@ func TestAlertRuleCreateAndUpdate(t *testing.T) {
 		"--severity", "warning",
 		"--metric", "cpu_usage_active",
 		"--agg", "avg",
-		"--operator", "gt",
+		"--operator", ">",
 		"--threshold", "80.5",
 		"--window", "300",
 		"--for", "180",
@@ -92,7 +92,7 @@ func TestAlertRuleLifecycleAndEvents(t *testing.T) {
 			wantPath:   "/api/v1/workspaces/ws-1/alerting/rules/rule-1",
 		},
 		{
-			args:       []string{"alert", "rule", "preview", "--scope-kind", "machine", "--metric", "cpu_usage_active", "--operator", "gt", "--threshold", "75"},
+			args:       []string{"alert", "rule", "preview", "--scope-kind", "machine", "--metric", "cpu_usage_active", "--operator", ">", "--threshold", "75"},
 			wantMethod: http.MethodPost,
 			wantPath:   "/api/v1/workspaces/ws-1/alerting/rules/preview",
 		},
@@ -265,5 +265,43 @@ func TestOpsKubeMonitorAndSkillCommands(t *testing.T) {
 				t.Fatalf("%v query %s = %q, want %q", tc.args, tc.wantParam, q.Get(tc.wantParam), tc.wantValue)
 			}
 		}
+	}
+}
+
+func TestAlertSubscriptionSaveKeepsUnchangedFields(t *testing.T) {
+	rec := &recorder{handler: func(req recordedRequest) (int, http.Header, string) {
+		if req.Method == http.MethodGet && req.Path == "/api/v1/workspaces/ws-1/alerting/subscriptions" {
+			return http.StatusOK, nil, `[{"id":"sub-1","target_type":"scope","scope_kind":"machine","severities":["warning"],"channel_ids":["ch-1"],"enabled":false}]`
+		}
+		return http.StatusOK, nil, `{"id":"sub-1"}`
+	}}
+	server := rec.serve(t)
+	defer server.Close()
+	configPath := writeConfig(t, server.URL, "ts_sess_test")
+
+	stdout, stderr, code := runCapture(t, []string{
+		"alert", "subscription", "save",
+		"--target-type", "scope",
+		"--scope-kind", "machine",
+		"--channels", "ch-2",
+		"--workspace", "ws-1", "--config", configPath, "--output", "json",
+	})
+	if code != cli.ExitOK {
+		t.Fatalf("subscription save exit = %d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	req := lastRequest(t, rec)
+	if req.Method != http.MethodPost || req.Path != "/api/v1/workspaces/ws-1/alerting/subscriptions" {
+		t.Fatalf("unexpected subscription save: %s %s", req.Method, req.Path)
+	}
+	if req.Body["enabled"] != false {
+		t.Fatalf("disabled subscription must stay disabled, got %#v", req.Body["enabled"])
+	}
+	severities, ok := req.Body["severities"].([]any)
+	if !ok || len(severities) != 1 || severities[0] != "warning" {
+		t.Fatalf("severities must be preserved, got %#v", req.Body["severities"])
+	}
+	channels, ok := req.Body["channel_ids"].([]any)
+	if !ok || len(channels) != 1 || channels[0] != "ch-2" {
+		t.Fatalf("channel_ids must reflect the flag, got %#v", req.Body["channel_ids"])
 	}
 }

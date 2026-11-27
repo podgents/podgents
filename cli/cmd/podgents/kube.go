@@ -53,7 +53,7 @@ func runClusterK8sList(inv *invocation) int {
 	return inv.runList(listSpec{
 		path:     clusterK8sPath(ws, clusterID, "/resources/"+url.PathEscape(kind)),
 		envelope: true,
-		columns:  []string{"kind", "namespace", "name", "status", "age"},
+		columns:  []string{"name", "namespace", "created_at"},
 	}, q)
 }
 

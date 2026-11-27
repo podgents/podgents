@@ -325,9 +325,10 @@ func runMachineRuntimeSkills(inv *invocation) int {
 	if err != nil {
 		return inv.out.Error(err)
 	}
-	return inv.record(http.MethodGet,
-		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/machines/"+url.PathEscape(machineID)+"/runtime-skills",
-		nil, nil)
+	return inv.runList(listSpec{
+		path:    "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/machines/" + url.PathEscape(machineID) + "/runtime-skills",
+		columns: []string{"tool", "name", "path", "source_url", "updated_at"},
+	}, nil)
 }
 
 func runMachineRuntimeMCP(inv *invocation) int {
@@ -339,9 +340,10 @@ func runMachineRuntimeMCP(inv *invocation) int {
 	if err != nil {
 		return inv.out.Error(err)
 	}
-	return inv.record(http.MethodGet,
-		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/machines/"+url.PathEscape(machineID)+"/runtime-mcp-servers",
-		nil, nil)
+	return inv.runList(listSpec{
+		path:    "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/machines/" + url.PathEscape(machineID) + "/runtime-mcp-servers",
+		columns: []string{"tool", "name", "transport", "source"},
+	}, nil)
 }
 
 func runMachineToolProbe(inv *invocation) int {

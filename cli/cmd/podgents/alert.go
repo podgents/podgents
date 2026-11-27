@@ -383,7 +383,19 @@ func runAlertSubscriptionSave(inv *invocation) int {
 				Details: map[string]any{"flag": "--target-type"},
 			})
 		}
+		// The upsert replaces severities, channels, and enabled state, so seed the existing
+		// subscription to keep flags the caller did not change.
+		base, err := loadAlertSubscriptionBase(inv, ws, targetType,
+			strings.TrimSpace(inv.flags.String("scope-kind")),
+			strings.TrimSpace(inv.flags.String("scope-id")),
+			strings.TrimSpace(inv.flags.String("rule")))
+		if err != nil {
+			return inv.out.Error(err)
+		}
 		body = map[string]any{"target_type": targetType}
+		for key, value := range base {
+			body[key] = value
+		}
 		if inv.flags.Changed("scope-kind") {
 			body["scope_kind"] = strings.TrimSpace(inv.flags.String("scope-kind"))
 		}
@@ -406,6 +418,50 @@ func runAlertSubscriptionSave(inv *invocation) int {
 		}
 	}
 	return inv.record(http.MethodPost, alertingPath(ws, "/subscriptions"), nil, body)
+}
+
+// loadAlertSubscriptionBase returns the caller's current values for the matching subscription target.
+func loadAlertSubscriptionBase(inv *invocation, ws, targetType, scopeKind, scopeID, ruleID string) (map[string]any, error) {
+	raw, _, err := inv.call(http.MethodGet, alertingPath(ws, "/subscriptions"), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	var items []struct {
+		TargetType string   `json:"target_type"`
+		ScopeKind  string   `json:"scope_kind"`
+		ScopeID    string   `json:"scope_id"`
+		RuleID     string   `json:"rule_id"`
+		Severities []string `json:"severities"`
+		ChannelIDs []string `json:"channel_ids"`
+		Enabled    bool     `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, &cli.LocalError{Err: err}
+	}
+	for _, item := range items {
+		if !strings.EqualFold(item.TargetType, targetType) {
+			continue
+		}
+		// Scope kind is derived for rule targets, so identity depends on the target type.
+		matches := false
+		switch strings.ToLower(targetType) {
+		case "rule":
+			matches = strings.TrimSpace(item.RuleID) == ruleID
+		case "object":
+			matches = strings.TrimSpace(item.ScopeKind) == scopeKind && strings.TrimSpace(item.ScopeID) == scopeID
+		case "scope":
+			matches = strings.TrimSpace(item.ScopeKind) == scopeKind
+		}
+		if !matches {
+			continue
+		}
+		return map[string]any{
+			"severities":  item.Severities,
+			"channel_ids": item.ChannelIDs,
+			"enabled":     item.Enabled,
+		}, nil
+	}
+	return nil, nil
 }
 
 func runAlertSubscriptionBatch(inv *invocation) int {
@@ -489,9 +545,6 @@ func runAlertChannelUpdate(inv *invocation) int {
 		}
 		if inv.flags.Changed("name") {
 			body["name"] = strings.TrimSpace(inv.flags.String("name"))
-		}
-		if inv.flags.Changed("channel-type") {
-			body["channel_type"] = strings.TrimSpace(inv.flags.String("channel-type"))
 		}
 		if inv.flags.Bool("enable") && inv.flags.Bool("disable") {
 			return inv.out.Error(&cli.UsageError{

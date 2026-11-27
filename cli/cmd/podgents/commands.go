@@ -146,6 +146,7 @@ func commandTable() []command {
 			Run: runMachineUpdateTarget, Scope: "read", Output: "single"},
 		{Path: []string{"machine", "runtime-skills"}, Args: 1, Summary: "list runtime skills discovered on a machine",
 			Run: runMachineRuntimeSkills, Scope: "read", Output: "list"},
+
 		{Path: []string{"machine", "runtime-mcp"}, Args: 1, Summary: "list runtime MCP servers discovered on a machine",
 			Run: runMachineRuntimeMCP, Scope: "read", Output: "list"},
 		{Path: []string{"machine", "tool-probe"}, Args: 1, Summary: "request a fresh tool catalog probe on a machine",
@@ -352,7 +353,6 @@ func commandTable() []command {
 			Flags: []cli.FlagDef{
 				{Name: "file", Kind: cli.FlagString, Summary: "JSON payload file (- for stdin)"},
 				{Name: "name", Kind: cli.FlagString, Summary: "channel display name"},
-				{Name: "channel-type", Kind: cli.FlagString, Summary: "channel provider type"},
 				{Name: "config-file", Kind: cli.FlagString, Summary: "channel config JSON file (- for stdin)"},
 				{Name: "enable", Kind: cli.FlagBool, Summary: "enable the channel"},
 				{Name: "disable", Kind: cli.FlagBool, Summary: "disable the channel"},

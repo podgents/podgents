@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -70,10 +71,19 @@ func runOpsAssignmentSet(inv *invocation) int {
 		if err != nil {
 			return inv.out.Error(err)
 		}
+		// The upsert resets omitted fields to server defaults, so seed the current assignment
+		// to keep values the caller did not change.
+		base, err := loadOpsAssignmentBase(inv, ws, objectKind, objectID)
+		if err != nil {
+			return inv.out.Error(err)
+		}
 		body = map[string]any{
 			"object_kind": objectKind,
 			"object_id":   objectID,
 			"agent_id":    agentID,
+		}
+		for key, value := range base {
+			body[key] = value
 		}
 		if inv.flags.Changed("autonomy") {
 			body["autonomy_mode"] = strings.TrimSpace(inv.flags.String("autonomy"))
@@ -101,6 +111,39 @@ func runOpsAssignmentSet(inv *invocation) int {
 		}
 	}
 	return inv.record(http.MethodPut, opsPath(ws, "/assignments"), nil, body)
+}
+
+// loadOpsAssignmentBase returns the current assignment values for the object, if one exists.
+func loadOpsAssignmentBase(inv *invocation, ws, objectKind, objectID string) (map[string]any, error) {
+	q := url.Values{
+		"object_kind": {objectKind},
+		"object_id":   {objectID},
+	}
+	raw, _, err := inv.call(http.MethodGet, opsPath(ws, "/assignments"), q, nil)
+	if err != nil {
+		return nil, err
+	}
+	var items []struct {
+		AutonomyMode    string   `json:"autonomy_mode"`
+		AlertSeverities []string `json:"alert_severities"`
+		CooldownSeconds int      `json:"cooldown_seconds"`
+		NotifyOnAction  bool     `json:"notify_on_action"`
+		Note            string   `json:"note"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, &cli.LocalError{Err: err}
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	item := items[0]
+	return map[string]any{
+		"autonomy_mode":    item.AutonomyMode,
+		"alert_severities": item.AlertSeverities,
+		"cooldown_seconds": item.CooldownSeconds,
+		"notify_on_action": item.NotifyOnAction,
+		"note":             item.Note,
+	}, nil
 }
 
 func runOpsAssignmentDelete(inv *invocation) int {
