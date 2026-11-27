@@ -48,22 +48,61 @@ func (s *Server) handleListKubeResources(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, list)
 }
 
+// canRevealKubeSecrets checks whether the caller may read unredacted Kubernetes Secret data.
+// Uses s.can so Agent run credentials are checked against their actual grants (not bypassed by authorize),
+// and additionally requires the secrets scope for delegated automation credentials.
+func (s *Server) canRevealKubeSecrets(r *http.Request) bool {
+	if !s.can(r, v1.PermNodeManage, "") {
+		return false
+	}
+	if principal, ok := principalFrom(r.Context()); ok && principal.IsAutomation() {
+		return principal.Credential.HasScope(ScopeSecrets)
+	}
+	return true
+}
+
+// requireDelegatedScope enforces an additional payload-dependent scope for delegated credentials.
+func (s *Server) requireDelegatedScope(w http.ResponseWriter, r *http.Request, scope string) bool {
+	principal, ok := principalFrom(r.Context())
+	if !ok || !principal.IsAutomation() {
+		return true
+	}
+	if principal.Credential.HasScope(scope) {
+		return true
+	}
+	s.fail(w, r, codeForbidden, map[string]any{
+		"reason": "scope_required", "required_scope": scope,
+	})
+	return false
+}
+
+// shouldRevealKubeSecrets normalizes the requested resource kind and enforces
+// Secret read authorization for any casing of "secrets".
+func (s *Server) shouldRevealKubeSecrets(r *http.Request, rawKind string) bool {
+	if strings.ToLower(strings.TrimSpace(rawKind)) != "secrets" {
+		return true
+	}
+	return s.canRevealKubeSecrets(r)
+}
+
 func (s *Server) handleGetKubeResource(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
 		return
 	}
 	q := r.URL.Query()
-	kind := strings.TrimSpace(q.Get("kind"))
-	// Only callers with node-manage privilege may read unredacted Secret values.
-	revealSecrets := kind != "secrets" || s.authorize(r, v1.PermNodeManage, "") == nil
+	kind := strings.ToLower(strings.TrimSpace(q.Get("kind")))
+	revealSecrets := s.shouldRevealKubeSecrets(r, kind)
+	principal, _ := principalFrom(r.Context())
 	detail, err := s.Infra.GetKubeResource(
 		r.Context(),
 		pathParam(r, "workspace_id"),
 		pathParam(r, "cluster_id"),
+		principal.UserID,
 		kind,
 		q.Get("namespace"),
 		q.Get("name"),
 		revealSecrets,
+		requestMeta(r),
 	)
 	if err != nil {
 		s.failErr(w, r, err)
@@ -85,6 +124,11 @@ func (s *Server) handleUpdateKubeResource(w http.ResponseWriter, r *http.Request
 	if err := decodeBody(r, &body); err != nil {
 		s.failErr(w, r, err)
 		return
+	}
+	if strings.ToLower(strings.TrimSpace(body.Kind)) == "secrets" {
+		if !s.requireDelegatedScope(w, r, ScopeSecrets) {
+			return
+		}
 	}
 	principal, _ := principalFrom(r.Context())
 	detail, err := s.Infra.UpdateKubeResource(
@@ -142,6 +186,16 @@ func (s *Server) handleApplyKubeYAML(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(r, &body); err != nil {
 		s.failErr(w, r, err)
 		return
+	}
+	containsSecret, err := infra.YAMLContainsSecret(body.YAML)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	if containsSecret {
+		if !s.requireDelegatedScope(w, r, ScopeSecrets) {
+			return
+		}
 	}
 	principal, _ := principalFrom(r.Context())
 	results, err := s.Infra.ApplyKubeYAML(
@@ -309,6 +363,10 @@ func (s *Server) handleTriggerKubeCronJob(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleKubePodLogs(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	q := r.URL.Query()

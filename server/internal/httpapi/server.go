@@ -443,7 +443,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/clusters/{cluster_id}/k8s/nodes/cordon", point(v1.PermNodeManage), s.handleCordonKubeNode)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/clusters/{cluster_id}/k8s/namespaces", point(v1.PermNodeManage), s.handleCreateKubeNamespace)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/clusters/{cluster_id}/k8s/cronjobs/trigger", point(v1.PermNodeManage), s.handleTriggerKubeCronJob)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/clusters/{cluster_id}/k8s/pods/{namespace}/{pod}/logs", point(v1.PermInfraRead), s.handleKubePodLogs)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/clusters/{cluster_id}/k8s/pods/{namespace}/{pod}/logs", point(v1.PermNodeManage), s.handleKubePodLogs)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/infra-operations", point(v1.PermInfraRead), s.handleListOperations)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/infra-operations/{operation_id}", point(v1.PermInfraRead), s.handleGetOperation)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/infra-operations/{operation_id}/retry", point(v1.PermNodeManage), s.handleRetryOperation)

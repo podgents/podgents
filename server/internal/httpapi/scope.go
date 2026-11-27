@@ -53,7 +53,7 @@ var automationRejections = map[string]string{
 // actions are listed here.
 var destructiveSuffixes = []string{
 	"/detach", "/destroy", "/drain", "/remove", "/restart",
-	"/transfer-superadmin", "/replicas",
+	"/transfer-superadmin", "/replicas", "/scale", "/cordon",
 }
 
 // RequiredScope returns the minimum scope category the request needs. A false

@@ -140,9 +140,11 @@ export function ClusterDetailPage({
   const [scaleTarget, setScaleTarget] = useState<ScaleTarget | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ kind: KubeResourceKind; namespace?: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteFailure, setDeleteFailure] = useState<ApiFailure | null>(null);
   const [nsCreateOpen, setNsCreateOpen] = useState(false);
   const [nsName, setNsName] = useState("");
   const [nsCreating, setNsCreating] = useState(false);
+  const [nsFailure, setNsFailure] = useState<ApiFailure | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<{ target: string; label: string } | null>(null);
 
   const closed = cluster.state === "detached" || cluster.state === "destroyed";
@@ -287,7 +289,7 @@ export function ClusterDetailPage({
   const confirmDelete = async () => {
     if (!deleteTarget || deleting) return;
     setDeleting(true);
-    setActionFailure(null);
+    setDeleteFailure(null);
     try {
       await deleteKubeResource(session.config, session.config.workspaceId ?? "", cluster.id, deleteTarget);
       toast({ message: t("infra.k8s.deleteDone", { name: deleteTarget.name }) });
@@ -297,7 +299,7 @@ export function ClusterDetailPage({
       setDeleteTarget(null);
       refreshAll();
     } catch (error) {
-      setActionFailure(error instanceof ApiFailure ? error : null);
+      setDeleteFailure(error instanceof ApiFailure ? error : null);
     } finally {
       setDeleting(false);
     }
@@ -306,7 +308,7 @@ export function ClusterDetailPage({
   const submitCreateNamespace = async () => {
     if (nsCreating || !nsName.trim()) return;
     setNsCreating(true);
-    setActionFailure(null);
+    setNsFailure(null);
     try {
       const created = await createKubeNamespace(session.config, session.config.workspaceId ?? "", cluster.id, {
         name: nsName.trim(),
@@ -316,7 +318,7 @@ export function ClusterDetailPage({
       setNsCreateOpen(false);
       refreshAll();
     } catch (error) {
-      setActionFailure(error instanceof ApiFailure ? error : null);
+      setNsFailure(error instanceof ApiFailure ? error : null);
     } finally {
       setNsCreating(false);
     }
@@ -667,13 +669,20 @@ export function ClusterDetailPage({
               refreshTick={refreshTick}
               canManage={canNodeManage}
               canJoinNode={canNodeManage}
+              canReadLogs={canNodeManage}
               canPodExec={canPodExec}
               onInspect={setInspector}
               onOpenTerminal={openPodTerminal}
               onOpenScale={setScaleTarget}
-              onRequestDelete={setDeleteTarget}
+              onRequestDelete={(target) => {
+                setDeleteFailure(null);
+                setDeleteTarget(target);
+              }}
               onToggleCordon={(name, unschedulable) => void handleToggleCordon(name, unschedulable)}
-              onCreateNamespace={() => setNsCreateOpen(true)}
+              onCreateNamespace={() => {
+                setNsFailure(null);
+                setNsCreateOpen(true);
+              }}
               onSelectNamespace={(ns) => {
                 setNamespace(ns);
                 setTab("workloads");
@@ -693,12 +702,16 @@ export function ClusterDetailPage({
         clusterId={cluster.id}
         target={inspector}
         canManage={canNodeManage}
+        canReadLogs={canNodeManage}
         canPodExec={canPodExec}
         onClose={() => setInspector(null)}
         onChanged={refreshAll}
         onOpenTerminal={openPodTerminal}
         onOpenScale={setScaleTarget}
-        onRequestDelete={setDeleteTarget}
+        onRequestDelete={(target) => {
+          setDeleteFailure(null);
+          setDeleteTarget(target);
+        }}
         onToggleCordon={(name, unschedulable) => void handleToggleCordon(name, unschedulable)}
       />
 
@@ -736,12 +749,21 @@ export function ClusterDetailPage({
       {/* Delete Resource Confirmation */}
       <Modal
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setDeleteFailure(null);
+          setDeleteTarget(null);
+        }}
         parent={cluster.name}
         title={deleteTarget ? t("infra.k8s.deleteTitle", { name: deleteTarget.name }) : ""}
         footer={
           <>
-            <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
+            <Button
+              onClick={() => {
+                setDeleteFailure(null);
+                setDeleteTarget(null);
+              }}
+              disabled={deleting}
+            >
               {t("common.cancel")}
             </Button>
             <Button variant="danger" onClick={() => void confirmDelete()} disabled={deleting}>
@@ -759,17 +781,27 @@ export function ClusterDetailPage({
             })}
           </div>
         ) : null}
+        {deleteFailure ? <InfraError failure={deleteFailure} /> : null}
       </Modal>
 
       {/* Create Namespace Modal */}
       <Modal
         open={nsCreateOpen}
-        onClose={() => setNsCreateOpen(false)}
+        onClose={() => {
+          setNsFailure(null);
+          setNsCreateOpen(false);
+        }}
         parent={cluster.name}
         title={t("infra.k8s.nsCreateTitle")}
         footer={
           <>
-            <Button onClick={() => setNsCreateOpen(false)} disabled={nsCreating}>
+            <Button
+              onClick={() => {
+                setNsFailure(null);
+                setNsCreateOpen(false);
+              }}
+              disabled={nsCreating}
+            >
               {t("common.cancel")}
             </Button>
             <Button variant="primary" onClick={() => void submitCreateNamespace()} disabled={nsCreating || !nsName.trim()}>
@@ -789,6 +821,7 @@ export function ClusterDetailPage({
             spellCheck={false}
           />
         </FormField>
+        {nsFailure ? <InfraError failure={nsFailure} /> : null}
       </Modal>
 
       {/* Existing Cluster Lifecycle Modals */}
