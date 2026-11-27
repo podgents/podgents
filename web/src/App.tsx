@@ -46,6 +46,7 @@ const WelcomePage = lazy(() => import("@/pages/WelcomePage").then((module) => ({
 const WorkGroupDetailPage = lazy(() => import("@/pages/WorkGroupDetailPage").then((module) => ({ default: module.WorkGroupDetailPage })));
 const WorkGroupsPage = lazy(() => import("@/pages/WorkGroupsPage").then((module) => ({ default: module.WorkGroupsPage })));
 const ConversationPage = lazy(() => import("@/pages/ConversationPage").then((module) => ({ default: module.ConversationPage })));
+const TopicPlazaPage = lazy(() => import("@/pages/TopicPlazaPage").then((module) => ({ default: module.TopicPlazaPage })));
 import { PreferencesProvider, usePreferences } from "@/providers/preferences";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
 import { UnreadProvider } from "@/providers/unread";
@@ -244,7 +245,7 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
   const blocked = Boolean(required && !session.can(required));
 
   // Topic pages ship their own live list; other pages let the global notifier pull a waterline page (see UnreadProvider).
-  const onTopics = route.name === "topics" || route.name === "run";
+  const onTopics = route.name === "topics" || route.name === "topic-plaza" || route.name === "run";
   const currentTopicId = route.name === "topics" ? route.id : route.name === "run" ? route.topicId : null;
 
   return (
@@ -357,6 +358,8 @@ function renderPage(route: Route): ReactNode {
       return <ConversationPage topicId={null} />;
     case "topics":
       return <ConversationPage topicId={route.id} creating={Boolean(route.creating)} />;
+    case "topic-plaza":
+      return <TopicPlazaPage />;
     case "run":
       return <ConversationPage topicId={route.topicId} runId={route.runId} />;
     default:
@@ -389,6 +392,7 @@ function navKeyForRoute(route: Route): string {
       return "monitoring";
     case "stats":
       return "stats";
+    case "topic-plaza":
     case "run":
       return "topics";
     case "settings":
@@ -402,6 +406,7 @@ function navKeyForRoute(route: Route): string {
 function requiredPointForRoute(route: Route): string | undefined {
   switch (route.name) {
     case "topics":
+    case "topic-plaza":
     case "run":
     case "groups":
     case "group":
@@ -433,6 +438,8 @@ function crumbsForRoute(route: Route, workspaceName: string, t: (key: string) =>
     case "topics":
     case "run":
       return [workspaceName, t("nav.topics")];
+    case "topic-plaza":
+      return [workspaceName, t("nav.topics"), t("topics.plaza.title")];
     case "agents":
     case "agent":
       return [workspaceName, t("nav.agents")];

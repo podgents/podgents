@@ -488,6 +488,8 @@ export function listTopics(
   query: {
     q?: string;
     status?: TopicStatus;
+    visibility?: TopicVisibility;
+    archived?: boolean;
     project_id?: string;
     participant_id?: string;
     /** Only topics with an agent executing right now; queued/waiting runs are not included. */
