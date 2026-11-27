@@ -166,11 +166,17 @@ export function CommitPicker({
   id,
   value,
   commits,
+  loading,
+  failure,
+  onRetry,
   onChange,
 }: {
   id?: string;
   value: string;
   commits: GitCommitInfo[];
+  loading: boolean;
+  failure: ApiFailure | null;
+  onRetry: () => void;
   onChange: (commit: string) => void;
 }) {
   const { t } = useI18n();
@@ -180,6 +186,7 @@ export function CommitPicker({
 
   const head = commits[0];
   const selected = commits.find((commit) => commit.sha === value);
+  const headMatches = matches(query, t("apps.deploy.latestOnBranch"));
   const filtered = useMemo(
     () => commits.filter((commit) => matches(query, commit.title, commit.short_sha, commit.sha, commit.author)),
     [commits, query],
@@ -220,11 +227,23 @@ export function CommitPicker({
         <Command shouldFilter={false} loop>
           <SearchRow value={query} onChange={setQuery} placeholder={t("apps.deploy.searchCommit")} />
           <CommandList className="max-h-[280px] overflow-y-auto overscroll-contain p-1.5">
-            {filtered.length === 0 ? (
+            {commits.length === 0 && loading ? (
+              <Notice>{t("common.loading")}</Notice>
+            ) : commits.length === 0 && failure ? (
+              <Notice
+                action={
+                  <button type="button" onClick={onRetry} className="font-medium text-brand-500 hover:text-brand-600">
+                    {t("apps.deploy.retry")}
+                  </button>
+                }
+              >
+                {t("apps.deploy.commitsUnavailable")}
+              </Notice>
+            ) : !headMatches && filtered.length === 0 ? (
               <Notice>{t("apps.deploy.noMatchingCommit")}</Notice>
             ) : (
               <CommandGroup>
-                {matches(query, t("apps.deploy.latestOnBranch")) ? (
+                {headMatches ? (
                   <CommandItem value={BRANCH_HEAD} onSelect={() => choose("")} className="justify-between text-mini">
                     <span className="truncate">{t("apps.deploy.latestOnBranch")}</span>
                     {value === "" ? <Check className="ic h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" /> : null}
