@@ -20,6 +20,22 @@ export default {
       return new Response("Not Found", { status: 404 });
     }
 
+    // Static website hosting has no control-plane API; return JSON 404 instead of SPA HTML fallback.
+    if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
+      return Response.json(
+        {
+          error: {
+            code: "unavailable",
+            message_key: "error.unavailable",
+            retryable: false,
+            schema_version: "v1",
+            details: { reason: "no_server_instance" },
+          },
+        },
+        { status: 404, headers: { "cache-control": "no-store" } },
+      );
+    }
+
     const response = await env.ASSETS.fetch(request);
 
     // Never let a stale HTML shell be cached by browsers or intermediary caches.
