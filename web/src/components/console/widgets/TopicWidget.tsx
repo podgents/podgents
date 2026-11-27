@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ChevronDown, Crown, SendHorizontal } from "lucide-react";
+import { ChevronDown, Crown, GitBranch, SendHorizontal } from "lucide-react";
 
 import { AgentAvatarStack, AgentMark } from "@/components/agents/AgentMark";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -171,7 +171,14 @@ export function TopicWidget({ topic, size }: { topic: Topic; size: WidgetSize })
               />
             </div>
             {topic.subtopic_progress && topic.subtopic_progress.total > 0 ? (
-              <span className="console-inset-tile rounded-pill px-2 py-0.5 font-mono text-[10px] tabular-nums text-ink-3">
+              <span
+                className="console-inset-tile inline-flex items-center gap-1 rounded-pill px-2 py-0.5 font-mono text-[10px] tabular-nums text-ink-3"
+                title={t("detail.subtopicsProgress", {
+                  done: topic.subtopic_progress.done,
+                  total: topic.subtopic_progress.total,
+                })}
+              >
+                <GitBranch className="h-2.5 w-2.5 text-ink-4" aria-hidden="true" />
                 {topic.subtopic_progress.done}/{topic.subtopic_progress.total}
               </span>
             ) : null}

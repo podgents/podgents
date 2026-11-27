@@ -522,7 +522,11 @@ function TopicRow({
               </span>
             ) : null}
             <span className="grow" />
-            {inFlight ? <Pill tone="warn" size="sm" className="h-5 gap-1 px-1.5 text-tiny">{topic.pending_work}</Pill> : null}
+            {inFlight ? (
+              <Pill tone="warn" size="sm" className="h-5 gap-1 px-1.5 text-tiny">
+                {t("topics.pendingWork", { count: topic.pending_work })}
+              </Pill>
+            ) : null}
           </div>
         ) : null}
       </button>

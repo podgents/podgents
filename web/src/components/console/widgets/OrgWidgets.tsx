@@ -391,9 +391,6 @@ export function ProjectWidget({ project, size }: { project: Project; size: Widge
         />
         <div className="pointer-events-none relative z-10 flex items-start justify-between">
           {avatar(38)}
-          <span className="console-inset-tile rounded-pill px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-3">
-            {projectTopics.length}
-          </span>
         </div>
         <b className="pointer-events-none relative z-10 line-clamp-2 text-tiny font-semibold leading-snug text-ink">
           {project.name}
@@ -471,9 +468,6 @@ export function WorkGroupWidget({ group, size }: { group: WorkGroup; size: Widge
         />
         <div className="pointer-events-none relative z-10 flex items-start justify-between">
           {avatar(38)}
-          <span className="console-inset-tile rounded-pill px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-3">
-            {roster.length}
-          </span>
         </div>
         <b className="pointer-events-none relative z-10 line-clamp-2 text-tiny font-semibold leading-snug text-ink">
           {group.name}

@@ -14,7 +14,6 @@ import type { WidgetSize } from "@/lib/console";
 import type { Topic } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import type { StatsBreakdownRow } from "@/lib/stats";
-import { formatStatsCount, formatStatsPercent } from "@/lib/statsFormat";
 
 /**
  * Shared tactile topic-launch button for an agent card or widget.
@@ -80,9 +79,7 @@ export function AgentCard({
   machineName,
   machineState,
   week,
-  weekFailure = false,
   runningTopics = [],
-  locale,
   restoring = false,
   duplicating = false,
   canRestore = false,
@@ -97,9 +94,7 @@ export function AgentCard({
   machineName?: string;
   machineState?: string;
   week?: StatsBreakdownRow;
-  weekFailure?: boolean;
   runningTopics?: Topic[];
-  locale: "zh-CN" | "en";
   restoring?: boolean;
   duplicating?: boolean;
   canRestore?: boolean;
@@ -115,6 +110,7 @@ export function AgentCard({
   const runtimeLabel = agentRuntimeLabel(agent, machineName, t);
   const inFlight = (week?.in_flight ?? 0) || runningTopics.length;
   const running = inFlight > 0;
+  const showRunning = running && !archived;
   const hasBlockers = (agent.runtime?.blockers?.length ?? 0) > 0;
   const statusTone = running
     ? "run"
@@ -188,36 +184,19 @@ export function AgentCard({
             <span className="truncate">{runtimeLabel}</span>
           </span>
           {agent.runtime_pool && agent.runtime_pool.slots.length > 1 ? (
-            <span className="rounded-pill bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
-              +{agent.runtime_pool.slots.length - 1}
+            <span className="rounded-pill bg-surface px-1.5 py-0.5 text-[11px] text-ink-3">
+              {t("agent.pool.backupBadge", { count: agent.runtime_pool.slots.length - 1 })}
             </span>
           ) : null}
         </>
       }
       footer={
-        <>
-          {weekFailure ? (
-            <span className="truncate text-ink-4">—</span>
-          ) : week && week.runs > 0 ? (
-            <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono tabular-nums text-ink-2">
-              <span className="font-semibold">{formatStatsCount(week.runs, locale)}</span>
-              {week.success_rate !== null ? (
-                <>
-                  <span className="text-ink-4">·</span>
-                  <span className="font-semibold">{formatStatsPercent(week.success_rate, locale, 0)}</span>
-                </>
-              ) : null}
-            </span>
-          ) : (
-            <span className="truncate text-ink-4">{creator || runtimeLabel}</span>
-          )}
-          {running && !archived ? (
-            <span className="inline-flex flex-none items-center gap-1 rounded-pill bg-terra-100 px-2 py-0.5 font-mono text-micro font-semibold tabular-nums text-terra-600">
-              <span className="size-1.5 rounded-full bg-run animate-pulse-dot" />
-              {inFlight}
-            </span>
-          ) : null}
-        </>
+        showRunning ? (
+          <span className="inline-flex flex-none items-center gap-1.5 rounded-pill bg-terra-100 px-2 py-0.5 text-micro font-medium tabular-nums text-terra-600">
+            <span className="size-1.5 rounded-full bg-run animate-pulse-dot" />
+            {t("agents.card.running", { count: inFlight })}
+          </span>
+        ) : undefined
       }
       footerActions={
         archived ? (
@@ -244,10 +223,10 @@ export function AgentCard({
 
 /**
  * Single-agent desktop widget across 1x1, 2x1, 2x2, 3x2 and 4x2 proportions.
- * Combines Gent identity, live running state, 7d performance and one-click topic launch.
+ * Combines Gent identity, live running state and one-click topic launch.
  */
 export function AgentWidget({ agent, size }: { agent: Agent; size: WidgetSize }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const { machinesById, agentRunsById, runningTopicsByAgentId, openNewTopic } = useConsoleData();
   const runningTopics = runningTopicsByAgentId.get(agent.id) ?? [];
   const isRunning = runningTopics.length > 0;
@@ -327,7 +306,6 @@ export function AgentWidget({ agent, size }: { agent: Agent; size: WidgetSize })
       machineState={machine?.daemon_state}
       week={runStats}
       runningTopics={runningTopics}
-      locale={locale}
       embedded
       wide={size === "3x2" || size === "4x2"}
       onStartTopic={() => openNewTopic({ agentId: agent.id })}

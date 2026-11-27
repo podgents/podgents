@@ -204,7 +204,11 @@ export function NodeTable({
                       meta={
                         view === "list" ? (
                           <>
-                            <span className="font-mono tabular-nums">{node.pods ?? "—"}</span>
+                            <span className="font-mono tabular-nums">
+                              {node.pods !== undefined && node.pods !== null
+                                ? `${node.pods} ${t("infra.node.pods")}`
+                                : "—"}
+                            </span>
                             <span className="text-ink-4">·</span>
                             <span className="font-mono tabular-nums">{formatMillicores(node.cpu_millicores)}</span>
                             <span className="text-ink-4">·</span>

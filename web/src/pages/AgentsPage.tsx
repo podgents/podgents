@@ -28,8 +28,8 @@ const byUpdated = (left: Agent, right: Agent) => Date.parse(right.updated_at) - 
 /**
  * Agent list.
  *
- * Each record is a portrait of one agent: identity, what it is doing now, and how often it
- * worked this week. Only facts from the catalog and the stats contract are shown.
+ * Each record is a portrait of one agent: identity and what it is doing now.
+ * Only facts from the catalog and the stats contract are shown.
  */
 export function AgentsPage() {
   const { t, locale } = useI18n();
@@ -283,8 +283,6 @@ export function AgentsPage() {
               machineName={machine?.name}
               machineState={machine?.daemon_state}
               week={weekByAgent.get(agent.id)}
-              weekFailure={Boolean(weekState.failure)}
-              locale={locale}
               restoring={restoring === agent.id}
               duplicating={duplicating === agent.id}
               // Same rule as the console: the creator, or a role that manages every agent.
