@@ -345,17 +345,25 @@ func applySecret(ctx context.Context, client *infra.ClusterClient, target worklo
 	if err != nil {
 		return nil, err
 	}
-	resourceVersion := ""
-	if found {
-		resourceVersion = metadataString(existing, "resourceVersion")
-	}
-	body := target.secretObject(resourceVersion)
 	var out map[string]any
-	status, err := client.Do(ctx, http.MethodPost, secretsPath(target.Namespace), body, &out)
-	if err != nil {
-		return nil, err
+	status := 0
+	if !found {
+		// A create must not carry a resourceVersion: the API server rejects such a request instead of
+		// reporting a name conflict, which would fail every release after the first one.
+		status, err = client.Do(ctx, http.MethodPost, secretsPath(target.Namespace), target.secretObject(""), &out)
+		if err != nil {
+			return nil, err
+		}
+		if status == http.StatusConflict {
+			// Another writer created the Secret between the read and the write: update it instead.
+			existing, found, err = getObject(ctx, client, secretPath(target.Namespace, names.Secret))
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
-	if status == http.StatusConflict {
+	if found {
+		body := target.secretObject(metadataString(existing, "resourceVersion"))
 		status, err = client.Do(ctx, http.MethodPut, secretPath(target.Namespace, names.Secret), body, &out)
 		if err != nil {
 			return nil, err
