@@ -71,11 +71,14 @@ type workloadTarget struct {
 	Namespace     string
 	ReleaseID     string
 	ConfigVersion int
-	Spec          SnapshotSpec
-	Image         string
-	Replicas      int
-	SecretKeys    []string
-	SecretData    map[string]string
+	// Attempt counts executions of the same target; it is part of the pre-deploy Job name so a retry
+	// never reuses an object left by the previous run.
+	Attempt    int
+	Spec       SnapshotSpec
+	Image      string
+	Replicas   int
+	SecretKeys []string
+	SecretData map[string]string
 }
 
 func (w workloadTarget) labels() map[string]string {
@@ -509,12 +512,16 @@ type podSummary struct {
 	NodeName  string `json:"node,omitempty"`
 	StartedAt string `json:"started_at,omitempty"`
 	// Reason comes from the container waiting reason; used to map deployment failures to stable codes matching the cluster.
-	Reason string `json:"reason,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
+// podSelector matches only the app's own pods. Pre-deploy Job pods carry the same app labels but
+// component=pre-deploy, so the component term keeps one-shot tasks out of the instance list.
 func podSelector(appID string) string {
 	names := namesForApp(appID)
-	return appNameLabel + "=" + names.Deployment + "," + managedByLabel + "=" + managedByValue
+	return appNameLabel + "=" + names.Deployment + "," + managedByLabel + "=" + managedByValue +
+		"," + componentLabel + "=app"
 }
 
 // listPods lists instances for a target. The selector is derived from platform labels, never user input.
@@ -570,6 +577,9 @@ func summarizePod(item map[string]any) podSummary {
 			if waiting, ok := state["waiting"].(map[string]any); ok {
 				if reason, ok := waiting["reason"].(string); ok && pod.Reason == "" {
 					pod.Reason = reason
+				}
+				if msg, ok := waiting["message"].(string); ok && pod.Message == "" {
+					pod.Message = msg
 				}
 			}
 			if running, ok := state["running"].(map[string]any); ok && pod.StartedAt == "" {
@@ -775,4 +785,147 @@ func parseQuantity(raw string, memory bool) (int64, bool) {
 		return 1, true
 	}
 	return millicores, true
+}
+
+func (w workloadTarget) preDeployJobObject(jobName string) map[string]any {
+	container := map[string]any{
+		"name":    "pre-deploy",
+		"image":   w.Image,
+		"command": stringSliceAny(w.Spec.PreDeployCommand),
+	}
+	if env := w.containerEnv(); len(env) > 0 {
+		container["env"] = env
+	}
+	if resources := w.resources(); len(resources) > 0 {
+		container["resources"] = resources
+	}
+	labels := anyMap(w.labels())
+	labels[releaseLabel] = w.ReleaseID
+	labels[componentLabel] = "pre-deploy"
+	return map[string]any{
+		"apiVersion": "batch/v1",
+		"kind":       "Job",
+		"metadata": map[string]any{
+			"name":      jobName,
+			"namespace": w.Namespace,
+			"labels":    labels,
+		},
+		"spec": map[string]any{
+			"backoffLimit":            0,
+			"ttlSecondsAfterFinished": 3600,
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": labels},
+				"spec": map[string]any{
+					"restartPolicy": "Never",
+					"containers":    []any{container},
+				},
+			},
+		},
+	}
+}
+
+// preDeployJobName derives the Job name from the release and its attempt number, so every retry gets
+// a fresh object instead of colliding with the previous attempt's Job.
+func (w workloadTarget) preDeployJobName() string {
+	attempt := w.Attempt
+	if attempt < 1 {
+		attempt = 1
+	}
+	return "podgents-job-" + shortID(w.ReleaseID) + "-a" + strconv.Itoa(attempt)
+}
+
+// runPreDeployJob creates a one-shot batch/v1 Job for migrations/init tasks and waits until completion or timeout.
+func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target workloadTarget, timeout, poll time.Duration) (string, error) {
+	jobName := target.preDeployJobName()
+	jobsPath := "/apis/batch/v1/namespaces/" + target.Namespace + "/jobs"
+	jobPath := jobsPath + "/" + jobName
+
+	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+	_, found, err := getObject(callCtx, client, jobPath)
+	cancel()
+	if err != nil {
+		return jobName, err
+	}
+	if found {
+		if err := deleteJobObject(ctx, client, jobPath); err != nil {
+			return jobName, err
+		}
+	}
+	createCtx, createCancel := context.WithTimeout(ctx, client.Timeout())
+	status, err := client.Do(createCtx, http.MethodPost, jobsPath, target.preDeployJobObject(jobName), nil)
+	createCancel()
+	if err != nil {
+		return jobName, err
+	}
+	if status < 200 || status >= 300 {
+		return jobName, fmt.Errorf("创建发布前迁移任务返回 HTTP %d", status)
+	}
+
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		getCtx, getCancel := context.WithTimeout(ctx, client.Timeout())
+		obj, ok, getErr := getObject(getCtx, client, jobPath)
+		getCancel()
+		if getErr == nil && ok {
+			statusMap, _ := obj["status"].(map[string]any)
+			if intFromMap(statusMap, "succeeded") >= 1 {
+				return jobName, nil
+			}
+			if intFromMap(statusMap, "failed") >= 1 {
+				return jobName, fmt.Errorf("发布前迁移任务 %s 执行失败", jobName)
+			}
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return jobName, fmt.Errorf("发布前迁移任务 %s 在等待时间内未完成", jobName)
+		}
+		select {
+		case <-ctx.Done():
+			return jobName, fmt.Errorf("发布前迁移任务 %s 被取消", jobName)
+		case <-time.After(poll):
+		}
+	}
+}
+
+// deleteJobObject removes a Job left by an earlier run of the same attempt and waits until the object
+// is gone: a foreground delete plus this wait keeps the following create from failing with 409 while
+// the old Job is still terminating.
+func deleteJobObject(ctx context.Context, client *infra.ClusterClient, jobPath string) error {
+	delCtx, delCancel := context.WithTimeout(ctx, client.Timeout())
+	status, err := client.Do(delCtx, http.MethodDelete, jobPath+"?propagationPolicy=Foreground", nil, nil)
+	delCancel()
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return nil
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("清理上次发布前任务返回 HTTP %d", status)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		getCtx, getCancel := context.WithTimeout(ctx, client.Timeout())
+		_, exists, getErr := getObject(getCtx, client, jobPath)
+		getCancel()
+		if getErr != nil {
+			return getErr
+		}
+		if !exists {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("上次发布前任务 %s 未在等待时间内删除", jobPath)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }

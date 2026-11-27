@@ -702,6 +702,11 @@ func (s *Service) ReportStepResult(ctx context.Context, workspaceID, machineID, 
 		}
 		result[key+"_secret_id"] = secretID
 		result[key+"_configured"] = true
+		if stepName == "init_cluster" && key == "kube_token" {
+			if exp := parseJWTCredentialExpiry(value); exp != nil {
+				result["kube_token_expires_at"] = exp.Format(time.RFC3339)
+			}
+		}
 	}
 	if err := s.finishStepTx(ctx, tx, workspaceID, operationID, stepID, stepName, in.State, result, failure, in.Detail); err != nil {
 		return Operation{}, err

@@ -493,6 +493,19 @@ func stringValue(value any) string {
 	return text
 }
 
+// populateSourceConnectionID bridges the stored source_connection_id column back into Git/Image source structs.
+func populateSourceConnectionID(item *App) {
+	if item == nil || item.SourceConnectionID == "" {
+		return
+	}
+	if item.Source == "git" && item.Git != nil && item.Git.ConnectionID == "" {
+		item.Git.ConnectionID = item.SourceConnectionID
+	}
+	if item.Source == "image" && item.Image != nil && item.Image.ConnectionID == "" {
+		item.Image.ConnectionID = item.SourceConnectionID
+	}
+}
+
 func requireMemberTx(ctx context.Context, tx pgx.Tx, workspaceID, userID string) error {
 	var exists bool
 	if err := tx.QueryRow(ctx, `
@@ -611,6 +624,7 @@ func (s *Service) load(ctx context.Context, q rowQuerier, workspaceID, appID str
 		}
 	}
 	item.Git, item.Image = sourceConfigForInput(item.Source, config)
+	populateSourceConnectionID(&item)
 	if item.Source == "git" && item.TrunkBranch == "" && item.Git != nil {
 		item.TrunkBranch = item.Git.Branch
 	}
@@ -714,6 +728,7 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string) ([]App
 			}
 		}
 		item.Git, item.Image = sourceConfigForInput(item.Source, config)
+		populateSourceConnectionID(&item)
 		if item.Source == "git" && item.TrunkBranch == "" && item.Git != nil {
 			item.TrunkBranch = item.Git.Branch
 		}

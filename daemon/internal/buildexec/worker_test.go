@@ -459,7 +459,24 @@ func TestBuildCredentialsAreNotLogged(t *testing.T) {
 	}
 }
 
+func TestBuildGitAuthFailureReturnsActionableCode(t *testing.T) {
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+	runner.set("git", []string{"--version"}, CommandResult{})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"},
+		CommandResult{Stderr: "fatal: could not read Username for 'https://github.com': terminal prompts disabled"})
+	runner.setFailure("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"}, errors.New("exit status 128"))
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing"}
+	_, failure := builder.execute(context.Background(), task, report)
+	if failure == nil || failure.Code != "git_auth_failed" {
+		t.Fatalf("failure = %+v, want code=git_auth_failed", failure)
+	}
+}
+
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
-

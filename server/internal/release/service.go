@@ -155,12 +155,13 @@ type TargetSpec struct {
 
 // SnapshotSpec is the runtime config fixed at release time (immutable).
 type SnapshotSpec struct {
-	ServicePort int               `json:"service_port"`
-	Command     []string          `json:"command"`
-	Args        []string          `json:"args"`
-	Resources   app.Resources     `json:"resources"`
-	HealthCheck app.HealthCheck   `json:"health_check"`
-	Env         map[string]string `json:"env"`
+	ServicePort      int               `json:"service_port"`
+	Command          []string          `json:"command"`
+	Args             []string          `json:"args"`
+	PreDeployCommand []string          `json:"pre_deploy_command,omitempty"`
+	Resources        app.Resources     `json:"resources"`
+	HealthCheck      app.HealthCheck   `json:"health_check"`
+	Env              map[string]string `json:"env"`
 	// Replicas is the per-cluster replica count from the config version (the pending-deploy edit value).
 	Replicas int `json:"replicas"`
 }

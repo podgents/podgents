@@ -240,6 +240,9 @@ func (s *Service) buildParams(app App, in BuildInput) (BuildParams, string, erro
 			return BuildParams{}, "", errUnavailable("app_source_missing")
 		}
 		image := *app.Image
+		if image.ConnectionID == "" {
+			image.ConnectionID = app.SourceConnectionID
+		}
 		if in.ImageRef != nil {
 			image.Reference = strings.TrimSpace(*in.ImageRef)
 		}
@@ -255,6 +258,9 @@ func (s *Service) buildParams(app App, in BuildInput) (BuildParams, string, erro
 		return BuildParams{}, "", errUnavailable("app_source_missing")
 	}
 	git := *app.Git
+	if git.ConnectionID == "" {
+		git.ConnectionID = app.SourceConnectionID
+	}
 	if in.Branch != nil {
 		git.Branch = strings.TrimSpace(*in.Branch)
 	}

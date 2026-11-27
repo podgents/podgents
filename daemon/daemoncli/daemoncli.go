@@ -1138,6 +1138,12 @@ func runService(args []string) error {
 		}
 		return runMigrateToUser(manager, effectiveDataDir)
 	}
+	// Ensure the service account and data directory exist before managed-install chown runs.
+	if action == "install" && scope == "system" && runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		if err := manager.EnsureServicePaths(); err != nil {
+			return err
+		}
+	}
 	// Managed units need an initialized version selector. On failure fall back to a plain
 	// unit and say so, rather than installing a unit that can't start (fail-open only
 	// goes as far as preserving current behavior).
@@ -1218,13 +1224,6 @@ func runService(args []string) error {
 	case "install":
 		if scope == "user" {
 			return installUserService(manager)
-		}
-		// When installing a system service as root, create the dedicated account and data
-		// dir so the unit doesn't fail to start.
-		if runtime.GOOS == "linux" && os.Geteuid() == 0 {
-			if err := manager.EnsureServicePaths(); err != nil {
-				return err
-			}
 		}
 		if strings.TrimSpace(*configPath) == "" {
 			// System units run as the service account and often set ProtectHome=true:
