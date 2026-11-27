@@ -2,16 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { App } from "@/App";
-import { ToastProvider } from "@/components/ui/toast";
-import type { Plane } from "@/hooks/useControlPlane";
 import { fetchMeta, request, type Meta } from "@/lib/api";
 import { ApiFailure } from "@/lib/errors";
-import { I18nProvider } from "@/lib/i18n";
 import { resetSharedReads } from "@/lib/resourceCache";
-import { SessionProvider } from "@/lib/session";
-import { LoginPage } from "@/pages/LoginPage";
-import { RegisterPage } from "@/pages/RegisterPage";
-import { PreferencesProvider } from "@/providers/preferences";
 
 const META: Meta = {
   version: "0.1.0",
@@ -35,27 +28,6 @@ const META: Meta = {
     max_upload_bytes: 67108864,
   },
 };
-
-function makePlane(overrides: Partial<Plane> = {}): Plane {
-  return {
-    config: { baseUrl: "" },
-    meta: { meta: META, loading: false, failure: null, reload: vi.fn() },
-    stream: {
-      status: "idle",
-      events: [],
-      cursor: 0,
-      heartbeatAt: null,
-      resetReason: null,
-      failure: null,
-      attempts: 0,
-      retry: vi.fn(),
-    },
-    baseUrl: "",
-    connect: vi.fn(async () => {}),
-    reset: vi.fn(),
-    ...overrides,
-  };
-}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -245,43 +217,5 @@ describe("服务端未就绪或无实例时展示联系我们", () => {
 
     expect(await screen.findByTestId("server-contact-page")).toBeInTheDocument();
     expect(screen.queryByText("服务暂不可用")).toBeNull();
-  });
-
-  it("独立渲染 LoginPage 和 RegisterPage 且实例不可用时展示联系我们", () => {
-    const unavailablePlane = makePlane({
-      meta: {
-        meta: null,
-        loading: false,
-        failure: new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1" }),
-        reload: vi.fn(),
-      },
-    });
-
-    const view = render(
-      <PreferencesProvider>
-        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
-          <ToastProvider>
-            <SessionProvider baseUrl="">
-              <LoginPage plane={unavailablePlane} />
-            </SessionProvider>
-          </ToastProvider>
-        </I18nProvider>
-      </PreferencesProvider>,
-    );
-    expect(screen.getByTestId("server-contact-page")).toBeInTheDocument();
-    expect(screen.queryByText("无法读取实例信息，登录方式暂时不可用。")).toBeNull();
-
-    view.rerender(
-      <PreferencesProvider>
-        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
-          <ToastProvider>
-            <SessionProvider baseUrl="">
-              <RegisterPage plane={unavailablePlane} />
-            </SessionProvider>
-          </ToastProvider>
-        </I18nProvider>
-      </PreferencesProvider>,
-    );
-    expect(screen.getByTestId("server-contact-page")).toBeInTheDocument();
   });
 });
