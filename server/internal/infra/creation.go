@@ -137,15 +137,53 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 	if cidrsOverlap(in.PodCIDR, in.ServiceCIDR) {
 		return PrecheckResult{}, errInvalid("service_cidr", "overlaps_pod_cidr")
 	}
-	ingressClass := strings.TrimSpace(in.IngressClass)
-	if ingressClass == "" {
-		ingressClass = distro.DefaultIngressClass
+	ingressMode := strings.ToLower(strings.TrimSpace(in.IngressMode))
+	if ingressMode == "" {
+		ingressMode = "exclusive"
 	}
-	if indexOf(distro.IngressClasses, ingressClass) >= len(distro.IngressClasses) {
+	if ingressMode != "exclusive" && ingressMode != "shared" && ingressMode != "external" {
 		return PrecheckResult{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
-			"field": "ingress_class", "reason": "unsupported_ingress_class",
-			"detail": fmt.Sprintf("自建 %s 集群使用内置入口控制器（%s）；其它 class 请改用纳管集群", distro.Name, distro.DefaultIngressClass),
+			"field": "ingress_mode", "reason": "unsupported_ingress_mode",
+			"detail": "入口暴露模式只支持 exclusive、shared 或 external",
 		})
+	}
+	ingressHTTPPort := in.IngressHTTPPort
+	ingressHTTPSPort := in.IngressHTTPSPort
+	if ingressMode == "shared" {
+		if ingressHTTPPort == 0 {
+			ingressHTTPPort = 30080
+		}
+		if ingressHTTPSPort == 0 {
+			ingressHTTPSPort = 30443
+		}
+		if ingressHTTPPort < 30000 || ingressHTTPPort > 32767 {
+			return PrecheckResult{}, errInvalid("ingress_http_port", "node_port_out_of_range")
+		}
+		if ingressHTTPSPort < 30000 || ingressHTTPSPort > 32767 {
+			return PrecheckResult{}, errInvalid("ingress_https_port", "node_port_out_of_range")
+		}
+		if ingressHTTPPort == ingressHTTPSPort {
+			return PrecheckResult{}, errInvalid("ingress_https_port", "ports_must_differ")
+		}
+	} else {
+		ingressHTTPPort = 0
+		ingressHTTPSPort = 0
+	}
+	ingressClass := strings.TrimSpace(in.IngressClass)
+	if ingressMode == "external" {
+		if ingressClass != "" && (len(ingressClass) > 63 || !dnsLabelPattern.MatchString(ingressClass)) {
+			return PrecheckResult{}, errInvalid("ingress_class", "must_be_dns1123_label")
+		}
+	} else {
+		if ingressClass == "" {
+			ingressClass = distro.DefaultIngressClass
+		}
+		if indexOf(distro.IngressClasses, ingressClass) >= len(distro.IngressClasses) {
+			return PrecheckResult{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+				"field": "ingress_class", "reason": "unsupported_ingress_class",
+				"detail": fmt.Sprintf("自建 %s 集群使用内置入口控制器（%s）；其它 class 请使用 external 模式或纳管集群", distro.Name, distro.DefaultIngressClass),
+			})
+		}
 	}
 	mirror := strings.ToLower(strings.TrimSpace(in.Mirror))
 	if mirror != "" && mirror != "cn" {
@@ -154,9 +192,15 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 			"detail": "安装包源只支持默认官方源或 cn 国内安装包镜像",
 		})
 	}
-	requiredPorts := []int{6443, 10250, 8472, 10256, 2379, 2380, 80, 443}
+	requiredPorts := []int{6443, 10250, 8472, 10256, 2379, 2380}
 	if distro.ID == "rke2" {
 		requiredPorts = append(requiredPorts, 9345)
+	}
+	switch ingressMode {
+	case "exclusive":
+		requiredPorts = append(requiredPorts, 80, 443)
+	case "shared":
+		requiredPorts = append(requiredPorts, ingressHTTPPort, ingressHTTPSPort)
 	}
 	seen := map[string]bool{}
 	controlPlanes := 0
@@ -234,6 +278,9 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 					"pod_cidr":           strings.TrimSpace(in.PodCIDR),
 					"service_cidr":       strings.TrimSpace(in.ServiceCIDR),
 					"ingress_class":      ingressClass,
+					"ingress_mode":       ingressMode,
+					"ingress_http_port":  ingressHTTPPort,
+					"ingress_https_port": ingressHTTPSPort,
 					"mirror":             mirror,
 				},
 			},
@@ -248,22 +295,32 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 	} else if controlPlanes > 1 {
 		controlPlaneDetail = fmt.Sprintf("初始化 %s %s 主控制面（共 %d 个控制面节点；高可用需至少 3 个奇数控制面）", distro.Name, version, controlPlanes)
 	}
+	ingressStageDetail := fmt.Sprintf("启用并核验内置入口控制器（class=%s）", ingressClass)
+	ingressChange := "启用入口控制器（ingress class: " + ingressClass + "）"
+	switch ingressMode {
+	case "shared":
+		ingressStageDetail = fmt.Sprintf("启用并核验内置入口控制器（NodePort %d/%d，class=%s）", ingressHTTPPort, ingressHTTPSPort, ingressClass)
+		ingressChange = fmt.Sprintf("启用共享入口控制器（NodePort %d/%d，不占用宿主 80/443）", ingressHTTPPort, ingressHTTPSPort)
+	case "external":
+		ingressStageDetail = "禁用内置入口控制器，使用外部入口（class=" + firstNonEmptyString(ingressClass, "default") + "）"
+		ingressChange = "禁用内置入口控制器（保留宿主既有代理或外部 Ingress）"
+	}
 	plan := map[string]any{
-		"summary":  fmt.Sprintf("在已接入的 Linux 机器上部署 %s（Kubernetes %s），随后启用内置入口控制器并核验节点就绪", distro.Name, version),
+		"summary":  fmt.Sprintf("在已接入的 Linux 机器上部署 %s（Kubernetes %s），随后完成入口配置并核验节点就绪", distro.Name, version),
 		"machines": targetMachines,
 		"stages": []map[string]any{
 			{"name": "precheck", "detail": "系统、资源、网络、权限、端口与已有组件检查"},
 			{"name": "install_control_plane", "detail": controlPlaneDetail},
 			{"name": "init_cluster", "detail": "初始化集群并生成加入令牌"},
 			{"name": "join_node", "detail": "按角色加入其余控制面与工作节点"},
-			{"name": "install_ingress", "detail": fmt.Sprintf("启用并核验内置入口控制器（class=%s）", ingressClass)},
+			{"name": "install_ingress", "detail": ingressStageDetail},
 			{"name": "verify_cluster", "detail": "核验节点就绪与必需能力"},
 			{"name": "verify_reachability", "detail": "控制端用集群凭据核验 API 可达性（不跳过证书校验）"},
 		},
 		"changes": []string{
 			fmt.Sprintf("安装 %s Kubernetes 控制面与工作节点组件", distro.Name),
 			"配置容器运行时与集群网络插件",
-			"启用入口控制器（ingress class: " + ingressClass + "）",
+			ingressChange,
 			"不修改机器上既有业务文件，不覆盖已有 Kubernetes 组件",
 		},
 	}
@@ -278,7 +335,9 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 		Target: map[string]any{
 			"machines": targetMachines, "distribution": distro.ID, "kubernetes_version": version,
 			"pod_cidr": strings.TrimSpace(in.PodCIDR), "service_cidr": strings.TrimSpace(in.ServiceCIDR),
-			"ingress_class": ingressClass, "mirror": mirror,
+			"ingress_class": ingressClass, "ingress_mode": ingressMode,
+			"ingress_http_port": ingressHTTPPort, "ingress_https_port": ingressHTTPSPort,
+			"mirror": mirror,
 		},
 		Plan:  plan,
 		Steps: steps,
@@ -365,6 +424,28 @@ func (s *Service) CreateCluster(ctx context.Context, workspaceID, actorID string
 	}
 	podCIDR, _ := precheck.Target["pod_cidr"].(string)
 	serviceCIDR, _ := precheck.Target["service_cidr"].(string)
+	ingressMode := precheckString(precheck.Target, "ingress_mode", "exclusive")
+	ingressHTTPPort, _ := toInt(precheck.Target["ingress_http_port"])
+	ingressHTTPSPort, _ := toInt(precheck.Target["ingress_https_port"])
+	defaultIngress := "traefik"
+	if distribution == "rke2" {
+		defaultIngress = "nginx"
+	}
+	ingressClass := ""
+	if ingressMode == "external" {
+		ingressClass, _ = precheck.Target["ingress_class"].(string)
+	} else {
+		ingressClass = precheckString(precheck.Target, "ingress_class", defaultIngress)
+	}
+	var nullableHTTPPort, nullableHTTPSPort *int
+	if ingressMode == "shared" {
+		if ingressHTTPPort > 0 {
+			nullableHTTPPort = &ingressHTTPPort
+		}
+		if ingressHTTPSPort > 0 {
+			nullableHTTPSPort = &ingressHTTPSPort
+		}
+	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -382,9 +463,11 @@ func (s *Service) CreateCluster(ctx context.Context, workspaceID, actorID string
 	var clusterID string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO clusters (workspace_id, name, origin, state, kubernetes_version, distribution,
-		                      api_server, precheck_operation_id, created_by, updated_at)
-		VALUES ($1,$2,'created','installing',$3,$4,coalesce($5,''),$6,$7,$8) RETURNING id`,
-		workspaceID, name, version, distribution, apiServer, in.PrecheckID, actorID, now).Scan(&clusterID)
+		                      api_server, ingress_class, ingress_mode, ingress_http_port, ingress_https_port,
+		                      precheck_operation_id, created_by, updated_at)
+		VALUES ($1,$2,'created','installing',$3,$4,coalesce($5,''),$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+		workspaceID, name, version, distribution, apiServer, ingressClass, ingressMode,
+		nullableHTTPPort, nullableHTTPSPort, in.PrecheckID, actorID, now).Scan(&clusterID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Cluster{}, Operation{}, errConflict("cluster_name_taken", map[string]any{"name": name})
@@ -434,6 +517,7 @@ func (s *Service) CreateCluster(ctx context.Context, workspaceID, actorID string
 			"cluster_id": clusterID, "distribution": distribution, "kubernetes_version": version,
 			"pod_cidr": podCIDR, "service_cidr": serviceCIDR,
 			"api_server": apiServer, "mirror": mirror,
+			"ingress_mode": ingressMode, "ingress_http_port": ingressHTTPPort, "ingress_https_port": ingressHTTPSPort,
 			"cluster_init": len(controlPlaneJoins) > 0,
 			"note":         "控制面机器不得覆盖已有 Kubernetes 组件",
 		}},
@@ -444,14 +528,11 @@ func (s *Service) CreateCluster(ctx context.Context, workspaceID, actorID string
 	)
 	steps = append(steps, controlPlaneJoins...)
 	steps = append(steps, workerJoins...)
-	defaultIngress := "traefik"
-	if distribution == "rke2" {
-		defaultIngress = "nginx"
-	}
 	steps = append(steps,
 		stepSpec{Name: "install_ingress", MachineID: controlPlane, Params: map[string]any{
 			"cluster_id": clusterID, "distribution": distribution,
-			"ingress_class": precheckString(precheck.Target, "ingress_class", defaultIngress),
+			"ingress_class": ingressClass, "ingress_mode": ingressMode,
+			"ingress_http_port": ingressHTTPPort, "ingress_https_port": ingressHTTPSPort,
 		}},
 		stepSpec{Name: "verify_cluster", MachineID: controlPlane, Params: map[string]any{
 			"cluster_id": clusterID, "distribution": distribution,
@@ -507,6 +588,15 @@ func precheckString(target map[string]any, key, fallback string) string {
 	return fallback
 }
 
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 // reportedNodeName returns the node name self-reported by the cluster's control plane machine.
 //
 // The machine reports its hostname in init_cluster, which is the provable "this machine = this node"
@@ -550,14 +640,22 @@ func (s *Service) applyStepExtras(ctx context.Context, tx pgx.Tx, workspaceID, o
 			apiServer, _ := result["api_server"].(string)
 			caPEM, _ := result["ca_cert_pem"].(string)
 			kubeSecretID, _ := result["kube_token_secret_id"].(string)
-			if apiServer != "" || kubeSecretID != "" {
+			var credExpiresAt *time.Time
+			if rawExp, ok := result["kube_token_expires_at"].(string); ok && rawExp != "" {
+				if parsed, err := time.Parse(time.RFC3339, rawExp); err == nil {
+					utc := parsed.UTC()
+					credExpiresAt = &utc
+				}
+			}
+			if apiServer != "" || kubeSecretID != "" || credExpiresAt != nil {
 				if _, err := tx.Exec(ctx, `
 					UPDATE clusters SET api_server = coalesce(NULLIF($3,''), api_server),
 					       ca_cert_pem = coalesce(NULLIF($4,''), ca_cert_pem),
 					       credential_secret_id = coalesce(NULLIF($5,'')::uuid, credential_secret_id),
-					       updated_at = $6, version = version + 1
+					       credential_expires_at = coalesce($6, credential_expires_at),
+					       updated_at = $7, version = version + 1
 					WHERE workspace_id = $1 AND id = $2`,
-					workspaceID, *clusterID, apiServer, caPEM, kubeSecretID, now); err != nil {
+					workspaceID, *clusterID, apiServer, caPEM, kubeSecretID, credExpiresAt, now); err != nil {
 					return errUnavailable("")
 				}
 			}
@@ -582,11 +680,27 @@ func (s *Service) applyStepExtras(ctx context.Context, tx pgx.Tx, workspaceID, o
 		if clusterID == nil {
 			return nil
 		}
-		// Record the IngressClass actually used by the cluster: ingress delivery must match the controller.
-		if ingressClass, ok := result["ingress_class"].(string); ok && strings.TrimSpace(ingressClass) != "" {
+		// Record the IngressClass and shared upstream addresses reported by the cluster.
+		ingressClass, _ := result["ingress_class"].(string)
+		var upstreamsJSON []byte
+		if rawUpstreams, ok := result["upstream_addresses"].([]any); ok && len(rawUpstreams) > 0 {
+			upstreams := make([]string, 0, len(rawUpstreams))
+			for _, entry := range rawUpstreams {
+				if addr, ok := entry.(string); ok && strings.TrimSpace(addr) != "" {
+					upstreams = append(upstreams, strings.TrimSpace(addr))
+				}
+			}
+			if len(upstreams) > 0 {
+				upstreamsJSON = marshaled(upstreams)
+			}
+		}
+		if strings.TrimSpace(ingressClass) != "" || len(upstreamsJSON) > 0 {
 			if _, err := tx.Exec(ctx, `
-				UPDATE clusters SET ingress_class = $3, updated_at = $4, version = version + 1
-				WHERE workspace_id = $1 AND id = $2`, workspaceID, *clusterID, ingressClass, now); err != nil {
+				UPDATE clusters SET ingress_class = coalesce(NULLIF($3,''), ingress_class),
+				       ingress_upstreams = coalesce($4::jsonb, ingress_upstreams),
+				       updated_at = $5, version = version + 1
+				WHERE workspace_id = $1 AND id = $2`,
+				workspaceID, *clusterID, strings.TrimSpace(ingressClass), nullableJSON(upstreamsJSON), now); err != nil {
 				return errUnavailable("")
 			}
 		}

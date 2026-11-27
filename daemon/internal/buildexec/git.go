@@ -80,13 +80,13 @@ func (b *builder) checkoutSource(ctx context.Context, task *controlplane.AppBuil
 			if _, failure := runGit("fetch", "--quiet", "--depth", "1", "origin", commit); failure != nil {
 				// Some Git services reject shallow fetch by SHA: fall back to a full fetch and verify the commit.
 				if branch != "" {
-					if _, retry := runGit("fetch", "--quiet", "origin", branch); retry != nil {
-						return checkoutResult{}, &Failure{Stage: "resolving", Code: "git_fetch_failed",
-							Message: "无法从仓库取得指定 Commit"}
+					if res, retry := runGit("fetch", "--quiet", "origin", branch); retry != nil {
+						return checkoutResult{}, classifyGitFetchFailure("resolving", res, "git_fetch_failed",
+							"无法从仓库取得指定 Commit")
 					}
-				} else if _, retry := runGit("fetch", "--quiet", "origin"); retry != nil {
-					return checkoutResult{}, &Failure{Stage: "resolving", Code: "git_fetch_failed",
-						Message: "无法从仓库取得指定 Commit"}
+				} else if res, retry := runGit("fetch", "--quiet", "origin"); retry != nil {
+					return checkoutResult{}, classifyGitFetchFailure("resolving", res, "git_fetch_failed",
+						"无法从仓库取得指定 Commit")
 				}
 			}
 			if _, failure := runGit("checkout", "--quiet", "--detach", commit); failure != nil {
@@ -97,9 +97,9 @@ func (b *builder) checkoutSource(ctx context.Context, task *controlplane.AppBuil
 			if branch == "" {
 				return checkoutResult{}, &Failure{Stage: "resolving", Code: "branch_missing", Message: "构建参数缺少分支或 Commit"}
 			}
-			if _, failure := runGit("fetch", "--quiet", "--depth", "1", "origin", branch); failure != nil {
-				return checkoutResult{}, &Failure{Stage: "resolving", Code: "git_fetch_failed",
-					Message: "无法从仓库取得分支 " + branch}
+			if res, failure := runGit("fetch", "--quiet", "--depth", "1", "origin", branch); failure != nil {
+				return checkoutResult{}, classifyGitFetchFailure("resolving", res, "git_fetch_failed",
+					"无法从仓库取得分支 "+branch)
 			}
 			if _, failure := runGit("checkout", "--quiet", "--detach", "FETCH_HEAD"); failure != nil {
 				return checkoutResult{}, failure
@@ -181,9 +181,9 @@ func (b *builder) checkoutIntegration(ctx context.Context, workDir string, env [
 	_, _ = runStageGit("resolving", "config", "user.email", "integration@podgents.local")
 	_, _ = runStageGit("resolving", "config", "core.quotePath", "false")
 
-	if _, failure := runStageGit("resolving", "fetch", "--quiet", "origin", trunkBranch); failure != nil {
-		return nil, &Failure{Stage: "resolving", Code: "git_fetch_failed",
-			Message: "无法从仓库取得主干分支 " + trunkBranch}
+	if res, failure := runStageGit("resolving", "fetch", "--quiet", "origin", trunkBranch); failure != nil {
+		return nil, classifyGitFetchFailure("resolving", res, "git_fetch_failed",
+			"无法从仓库取得主干分支 "+trunkBranch)
 	}
 	trunkSHA := strings.ToLower(strings.TrimSpace(spec.TrunkSHA))
 	if trunkSHA == "" {
@@ -207,9 +207,9 @@ func (b *builder) checkoutIntegration(ctx context.Context, workDir string, env [
 
 	// Fetch and pin all branch heads up front so conflict retries reproduce exact commits.
 	for _, branch := range spec.MergeBranches {
-		if _, failure := runStageGit("resolving", "fetch", "--quiet", "origin", branch); failure != nil {
-			return nil, &Failure{Stage: "resolving", Code: "git_fetch_failed",
-				Message: "无法从仓库取得分支 " + branch}
+		if res, failure := runStageGit("resolving", "fetch", "--quiet", "origin", branch); failure != nil {
+			return nil, classifyGitFetchFailure("resolving", res, "git_fetch_failed",
+				"无法从仓库取得分支 "+branch)
 		}
 		if mergeHeads[branch] == "" {
 			rev, failure := runStageGit("resolving", "rev-parse", "FETCH_HEAD")
@@ -385,6 +385,32 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// classifyGitFetchFailure distinguishes authentication failures from generic network/ref fetch failures.
+func classifyGitFetchFailure(stage string, result CommandResult, fallbackCode, fallbackMsg string) *Failure {
+	combined := strings.ToLower(result.Stderr + "\n" + result.Stdout)
+	authPatterns := []string{
+		"could not read username",
+		"authentication failed",
+		"invalid username or token",
+		"invalid username or password",
+		"terminal prompts disabled",
+		"http basic: access denied",
+		"permission denied",
+		"the requested url returned error: 403",
+		"the requested url returned error: 401",
+	}
+	for _, pat := range authPatterns {
+		if strings.Contains(combined, pat) {
+			return &Failure{
+				Stage:   stage,
+				Code:    "git_auth_failed",
+				Message: "Git 仓库认证失败，请绑定或检查应用的 Git 连接凭据",
+			}
+		}
+	}
+	return &Failure{Stage: stage, Code: fallbackCode, Message: fallbackMsg}
 }
 
 // resolveBuildPaths joins relative paths onto the checkout directory and verifies the result stays inside it.

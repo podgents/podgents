@@ -579,6 +579,15 @@ func (s *Service) refreshGatewayObservation(ctx context.Context, workspaceID str
 	}
 	check.Detail = strings.Join(parts, "；")
 
+	var dnsCheck, connCheck *StatusCheck
+	if check.State == "synced" {
+		if route, err := s.GetIngress(ctx, workspaceID, ingressID); err == nil {
+			dns, conn := s.probeIngressConnectivity(ctx, route, now)
+			dnsCheck = &dns
+			connCheck = &conn
+		}
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return errUnavailable("")
@@ -596,6 +605,15 @@ func (s *Service) refreshGatewayObservation(ctx context.Context, workspaceID str
 	payload := unmarshalMap(observations)
 	payload["gateway"] = statusCheckPayload(check)
 	payload["gateway_targets"] = targets
+	if dnsCheck != nil {
+		payload["dns"] = statusCheckPayload(*dnsCheck)
+	}
+	if connCheck != nil {
+		payload["connectivity"] = statusCheckPayload(*connCheck)
+	}
+	if dnsCheck != nil || connCheck != nil {
+		payload["checked_at"] = now.Format(time.RFC3339Nano)
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE ingress_routes SET observations = $3, updated_at = $4, version = version + 1
 		WHERE workspace_id = $1 AND id = $2`, workspaceID, ingressID, marshaled(payload), now); err != nil {

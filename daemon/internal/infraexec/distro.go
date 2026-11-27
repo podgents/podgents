@@ -124,7 +124,7 @@ func rke2SupervisorURL(apiServer string) (string, error) {
 }
 
 // buildRKE2Config renders /etc/rancher/rke2/config.yaml for server or agent installation.
-func buildRKE2Config(sans []string, podCIDR, serviceCIDR, serverURL, token string) string {
+func buildRKE2Config(sans []string, podCIDR, serviceCIDR, serverURL, token string, disable ...string) string {
 	var b strings.Builder
 	if serverURL != "" {
 		b.WriteString("server: ")
@@ -153,6 +153,16 @@ func buildRKE2Config(sans []string, podCIDR, serviceCIDR, serverURL, token strin
 		b.WriteString("service-cidr: ")
 		b.WriteString(serviceCIDR)
 		b.WriteByte('\n')
+	}
+	if len(disable) > 0 {
+		b.WriteString("disable:\n")
+		for _, item := range disable {
+			if strings.TrimSpace(item) != "" {
+				b.WriteString("  - ")
+				b.WriteString(strings.TrimSpace(item))
+				b.WriteByte('\n')
+			}
+		}
 	}
 	return b.String()
 }

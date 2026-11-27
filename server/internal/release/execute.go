@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/infra"
 )
@@ -186,6 +188,13 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 	if err != nil {
 		return fail("deploying", "secret_apply_failed", "写入应用 Secret 失败："+err.Error())
 	}
+	if len(workload.Spec.PreDeployCommand) > 0 {
+		jobName, jobErr := runPreDeployJob(ctx, client, workload, s.opts.RolloutTimeout, s.opts.RolloutPollInterval)
+		if jobErr != nil {
+			target.Workload = map[string]any{"namespace": target.Namespace, "pre_deploy_job": jobName}
+			return fail("deploying", "pre_deploy_job_failed", jobErr.Error())
+		}
+	}
 	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
 	serviceMeta, err := applyService(callCtx, client, workload)
 	cancel()
@@ -207,14 +216,26 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 	target.State = "verifying"
 	s.saveTarget(ctx, workspaceID, target)
 
+	return s.verifyAndFinishTarget(ctx, workspaceID, client, run, target, snapshot, workload, desired)
+}
+
+func (s *Service) verifyAndFinishTarget(ctx context.Context, workspaceID string, client *infra.ClusterClient,
+	run targetRun, target Target, snapshot Snapshot, workload workloadTarget, desired int) Target {
+	fail := func(stage, code, detail string) Target {
+		return s.failTarget(ctx, workspaceID, run, target, stage, code, detail)
+	}
 	rollout := s.waitRollout(ctx, client, workload)
 	target.Health = rollout.Health
 	target.Evidence = rollout.Evidence
 	if !rollout.Stopped && rollout.Health != "ready" {
 		if rollout.Health == "unknown" {
-			return s.failTarget(ctx, workspaceID, run, target, "verifying_health", "unknown", rollout.Detail)
+			return fail("verifying_health", "unknown", rollout.Detail)
 		}
-		return fail("verifying_health", failureCode(rollout.Failure, "instances_not_ready"), rollout.Detail)
+		detail := rollout.Detail
+		if rollout.Failure != nil && rollout.Failure.Message != "" {
+			detail = rollout.Failure.Message
+		}
+		return fail("verifying_health", failureCode(rollout.Failure, "instances_not_ready"), detail)
 	}
 
 	s.emitStage(ctx, workspaceID, run, "verifying_ingress")
@@ -295,7 +316,7 @@ func (s *Service) waitRollout(ctx context.Context, client *infra.ClusterClient, 
 	}
 }
 
-// podFailure maps pod waiting reasons to stable reason codes instead of surfacing raw cluster text.
+// podFailure maps pod waiting reasons to stable reason codes and surfaces actionable pull/crash diagnostics.
 func podFailure(pods []podSummary) *Failure {
 	codes := map[string]string{
 		"ErrImagePull":               "image_pull_failed",
@@ -307,9 +328,16 @@ func podFailure(pods []podSummary) *Failure {
 	}
 	for _, pod := range pods {
 		if code, ok := codes[pod.Reason]; ok {
+			message := "实例 " + pod.Name + " 原因：" + pod.Reason
+			if pod.Message != "" {
+				message += "（" + pod.Message + "）"
+			} else if code == "image_pull_failed" {
+				message += "（请检查镜像标签、私有仓库凭据或节点 registries.yaml 配置）"
+			}
 			return &Failure{
-				Stage: "verifying_health", Code: code,
-				Message: "实例 " + pod.Name + " 原因：" + pod.Reason,
+				Stage:   "verifying_health",
+				Code:    code,
+				Message: message,
 			}
 		}
 	}
@@ -736,4 +764,104 @@ func apiReason(err error, fallback string) string {
 		}
 	}
 	return fallback
+}
+
+// RecoverInFlight finalizes or completes in-flight releases left open when the control plane restarts.
+func (s *Service) RecoverInFlight(ctx context.Context) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT r.id::text, r.workspace_id::text, r.app_id::text, r.environment_id::text,
+		       r.snapshot, r.actor_kind, r.actor_id::text,
+		       coalesce(CASE WHEN r.actor_kind = 'user' THEN r.actor_id::text ELSE (SELECT owner_id::text FROM apps WHERE id = r.app_id) END, ''),
+		       coalesce(r.agent_run_id::text, ''), r.trace_id
+		FROM releases r
+		WHERE r.state IN ('created', 'deploying')
+		ORDER BY r.created_at`)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			s.opts.Logger.Error("release_recovery_query_failed", "error", err)
+		}
+		return
+	}
+	type pendingRelease struct {
+		releaseID     string
+		workspaceID   string
+		appID         string
+		environmentID string
+		snapshotRaw   []byte
+		actor         Actor
+		traceID       string
+	}
+	var items []pendingRelease
+	for rows.Next() {
+		var item pendingRelease
+		if err := rows.Scan(&item.releaseID, &item.workspaceID, &item.appID, &item.environmentID,
+			&item.snapshotRaw, &item.actor.Kind, &item.actor.ID, &item.actor.UserID, &item.actor.RunID, &item.traceID); err != nil {
+			continue
+		}
+		items = append(items, item)
+	}
+	rows.Close()
+
+	for _, item := range items {
+		var snapshot Snapshot
+		if err := json.Unmarshal(item.snapshotRaw, &snapshot); err != nil {
+			s.opts.Logger.Error("release_recovery_snapshot_invalid", "error", err, "release_id", item.releaseID)
+			continue
+		}
+		var changeID string
+		_ = s.pool.QueryRow(ctx, `
+			SELECT id::text FROM app_env_changes
+			WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3 AND state = 'running'
+			ORDER BY started_at DESC LIMIT 1`,
+			item.workspaceID, item.appID, item.environmentID).Scan(&changeID)
+
+		run := targetRun{
+			ReleaseID:     item.releaseID,
+			AppID:         item.appID,
+			EnvironmentID: item.environmentID,
+			Actor:         item.actor,
+			Meta:          RequestMeta{TraceID: item.traceID},
+		}
+		targets, err := s.loadTargets(ctx, item.workspaceID, item.releaseID)
+		if err != nil {
+			s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "unavailable"})
+			continue
+		}
+		replicas := replicasByCluster(snapshot.Targets)
+		reasons := make([]Reason, 0)
+		for _, target := range targets {
+			switch target.State {
+			case "succeeded", "exited":
+				continue
+			case "verifying":
+				// Deployment was already applied before restart (such as self-deployment); confirm rollout and ingress health.
+				client, err := s.infra.ClusterClientFor(ctx, item.workspaceID, target.ClusterID)
+				if err != nil {
+					res := s.failTarget(ctx, item.workspaceID, run, target, "verifying_health",
+						apiReason(err, "controlplane_restarted"), "控制端重启后无法连接目标集群："+err.Error())
+					reasons = append(reasons, Reason{Code: failureCode(res.Error, "controlplane_restarted"), Target: res.ClusterID, Detail: res.Detail})
+					continue
+				}
+				desired := replicas[target.ClusterID]
+				if target.Replicas > 0 {
+					desired = target.Replicas
+				}
+				workload := workloadTarget{
+					WorkspaceID: item.workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
+					ClusterID: target.ClusterID, Namespace: target.Namespace, ReleaseID: run.ReleaseID,
+					ConfigVersion: snapshot.ConfigVersion, Spec: snapshot.Config, Image: snapshot.ImageRef,
+					Replicas: desired,
+				}
+				res := s.verifyAndFinishTarget(ctx, item.workspaceID, client, run, target, snapshot, workload, desired)
+				if res.State != "succeeded" {
+					reasons = append(reasons, Reason{Code: failureCode(res.Error, "target_failed"), Target: res.ClusterID, Detail: res.Detail})
+				}
+			default:
+				detail := strings.TrimSpace("控制端在发布执行期间重启，目标状态未确认：" + target.State)
+				res := s.failTarget(ctx, item.workspaceID, run, target, "deploying", "controlplane_restarted", detail)
+				reasons = append(reasons, Reason{Code: "controlplane_restarted", Target: res.ClusterID, Detail: res.Detail})
+			}
+		}
+		s.finishRelease(ctx, item.workspaceID, run, snapshot, changeID, reasons)
+	}
 }

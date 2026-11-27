@@ -60,6 +60,11 @@ func TestIngressApplyWritesGatewayConfig(t *testing.T) {
 	if str(gateway, "state") != "synced" {
 		t.Fatalf("gateway state after apply = %s", applied.raw)
 	}
+	dnsStatus, _ := status["dns"].(map[string]any)
+	connStatus, _ := status["connectivity"].(map[string]any)
+	if str(dnsStatus, "state") == "unknown" || str(connStatus, "state") == "unknown" {
+		t.Fatalf("synced apply must auto-probe dns and connectivity: %s", applied.raw)
+	}
 
 	// Private key is write-only: the response only reports whether it is configured, never plaintext.
 	if strings.Contains(string(applied.raw), "PRIVATE KEY") {

@@ -244,3 +244,71 @@ func TestDestroyClusterIsIdempotent(t *testing.T) {
 		t.Fatal("retry must still clean leftovers")
 	}
 }
+
+func TestIngressModesSharedAndExternal(t *testing.T) {
+	// Shared NodePort mode disables servicelb and configures NodePort HelmChartConfig.
+	executor, runner, fs, _ := newTestExecutor(t, multiNICFacts())
+	_, failure := executor.installControlPlane(context.Background(), step("install_control_plane", map[string]any{
+		"cluster_id":         "c1",
+		"kubernetes_version": "1.30",
+		"ingress_mode":       "shared",
+	}), nil)
+	if failure != nil {
+		t.Fatalf("shared control plane install failed: %+v", failure)
+	}
+	if execParams := runner.env("INSTALL_K3S_EXEC"); !strings.Contains(execParams, "--disable servicelb") {
+		t.Fatalf("shared mode must disable servicelb: %q", execParams)
+	}
+
+	runner.outputs["get deployment traefik -o json"] = CommandResult{Stdout: `{"status":{"readyReplicas":1,"replicas":1}}`}
+	outcome, failure := executor.installIngress(context.Background(), step("install_ingress", map[string]any{
+		"cluster_id":         "c1",
+		"ingress_mode":       "shared",
+		"ingress_http_port":  30080,
+		"ingress_https_port": 30443,
+		"ingress_class":      "traefik",
+	}), nil)
+	if failure != nil {
+		t.Fatalf("shared install_ingress failed: %+v", failure)
+	}
+	manifestBytes, ok := fs.files["/var/lib/rancher/k3s/server/manifests/podgents-ingress-config.yaml"]
+	if !ok {
+		t.Fatal("shared mode must write podgents-ingress-config.yaml")
+	}
+	manifest := string(manifestBytes)
+	if !strings.Contains(manifest, "nodePort: 30080") || !strings.Contains(manifest, "nodePort: 30443") {
+		t.Fatalf("unexpected traefik HelmChartConfig manifest:\n%s", manifest)
+	}
+	upstreams, _ := outcome.Result["upstream_addresses"].([]string)
+	if len(upstreams) == 0 || !strings.Contains(strings.Join(upstreams, ","), ":30080") {
+		t.Fatalf("shared mode must report upstream_addresses, got %+v", outcome.Result["upstream_addresses"])
+	}
+
+	// External mode disables built-in ingress and skips controller installation.
+	executor, runner, _, _ = newTestExecutor(t, rootFacts())
+	_, failure = executor.installControlPlane(context.Background(), step("install_control_plane", map[string]any{
+		"cluster_id":         "c1",
+		"kubernetes_version": "1.30",
+		"ingress_mode":       "external",
+	}), nil)
+	if failure != nil {
+		t.Fatalf("external control plane install failed: %+v", failure)
+	}
+	if execParams := runner.env("INSTALL_K3S_EXEC"); !strings.Contains(execParams, "--disable traefik") {
+		t.Fatalf("external mode must disable traefik: %q", execParams)
+	}
+	outcome, failure = executor.installIngress(context.Background(), step("install_ingress", map[string]any{
+		"cluster_id":    "c1",
+		"ingress_mode":  "external",
+		"ingress_class": "nginx-custom",
+	}), nil)
+	if failure != nil {
+		t.Fatalf("external install_ingress failed: %+v", failure)
+	}
+	if outcome.Result["skipped_builtin"] != true || outcome.Result["ingress_class"] != "nginx-custom" {
+		t.Fatalf("external install_ingress result = %+v", outcome.Result)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("external install_ingress must skip kubectl wait, got calls: %+v", runner.calls)
+	}
+}

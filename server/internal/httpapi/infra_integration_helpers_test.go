@@ -220,6 +220,8 @@ type fakeKube struct {
 	deploymentGate       chan struct{}
 	failDeploymentDelete bool
 	deploymentWrites     int
+	jobs                 map[string]bool
+	failPreDeployJob     bool
 }
 
 type fakeKubeNode struct {
