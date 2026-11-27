@@ -199,8 +199,10 @@ type fakeKube struct {
 	// nodeDeleteStatus overrides the node deletion status (0 means success).
 	nodeDeleteStatus int
 	// Gateway objects: namespaces, TLS Secrets, Ingresses, and backend endpoints.
-	namespaces        map[string]bool
-	secrets           map[string]map[string]string
+	namespaces map[string]bool
+	secrets    map[string]map[string]string
+	// secretWrites counts Secret updates so tests can prove a repeat release rewrote it in place.
+	secretWrites      int
 	ingresses         map[string]*fakeKubeIngress
 	services          map[string]int
 	failIngressCreate bool
