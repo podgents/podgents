@@ -197,6 +197,7 @@ describe("服务端未就绪或无实例时展示联系我们", () => {
     expect(contactPage).toBeInTheDocument();
     expect(screen.getByTestId("contact-section")).toBeInTheDocument();
     expect(screen.getAllByText("info@podgents.com").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("7 个工作日内响应")).toBeInTheDocument();
     expect(screen.queryByText("服务暂不可用")).toBeNull();
     expect(screen.queryByLabelText("密码")).toBeNull();
   });

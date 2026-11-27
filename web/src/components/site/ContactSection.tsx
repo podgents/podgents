@@ -148,8 +148,8 @@ export function ContactSection({
               <p className="m-0 text-[15px] leading-[1.7] text-ink-2">
                 {description ??
                   (zh
-                    ? "需要商业化授权、企业私有化落地支持或生态合作？填写右侧意向单，或直接发邮件，我们通常在 1–2 个工作日内回复。"
-                    : "Looking for a commercial license, enterprise deployment support, or ecosystem partnership? Send your details or email us directly—we reply within 1–2 business days.")}
+                    ? "需要商业化授权、企业私有化落地支持或生态合作？填写右侧意向单，或直接发邮件，我们通常在 7 个工作日内回复。"
+                    : "Looking for a commercial license, enterprise deployment support, or ecosystem partnership? Send your details or email us directly—we reply within 7 business days.")}
               </p>
 
               {/* Prominent Copyable Official Email Card */}
@@ -179,7 +179,7 @@ export function ContactSection({
                   <ExternalLink className="size-3.5" aria-hidden="true" />
                 </a>
                 <span aria-hidden="true" className="text-ink-4">·</span>
-                <span>{zh ? "工作日 1–2 天内响应" : "1–2 business day response"}</span>
+                <span>{zh ? "7 个工作日内响应" : "Reply within 7 business days"}</span>
               </div>
             </div>
 
