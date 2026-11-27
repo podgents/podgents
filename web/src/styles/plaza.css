@@ -339,7 +339,8 @@
 
 .plaza-primary-grid {
   flex: 1 1 auto;
-  min-width: 0;
+  /* Four minimum-width lanes plus gaps: the board scrolls instead of squeezing lanes under the cancelled column. */
+  min-width: calc(4 * 264px + 3 * 14px);
   display: grid;
   grid-template-columns: repeat(4, minmax(264px, 1fr));
   gap: 14px;
@@ -852,7 +853,15 @@
     -webkit-overflow-scrolling: touch;
   }
 
+  .plaza-board {
+    width: max-content;
+    gap: 12px;
+  }
+
   .plaza-primary-grid {
+    flex: none;
+    width: max-content;
+    min-width: 0;
     display: flex;
     gap: 12px;
   }

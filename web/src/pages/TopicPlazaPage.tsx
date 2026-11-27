@@ -333,13 +333,24 @@ export function TopicPlazaPage() {
     navigate(`topics/${id}`);
   };
 
+  const openCancelledLane = () => {
+    setCancelledOpen(true);
+    window.requestAnimationFrame(() => {
+      laneRefs.current.cancelled?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    });
+  };
+
+  const closeCancelledLane = () => {
+    setCancelledOpen(false);
+    window.requestAnimationFrame(() => {
+      laneRefs.current.todo?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    });
+  };
+
   const scrollToMobileLane = (status: TopicStatus) => {
     setMobileLane(status);
     if (status === "cancelled" && !cancelledOpen) {
-      setCancelledOpen(true);
-      window.requestAnimationFrame(() => {
-        laneRefs.current.cancelled?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-      });
+      openCancelledLane();
       return;
     }
     laneRefs.current[status]?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
@@ -613,7 +624,7 @@ export function TopicPlazaPage() {
                     className="plaza-act-btn ml-auto"
                     aria-label={t("common.collapse")}
                     title={t("common.collapse")}
-                    onClick={() => setCancelledOpen(false)}
+                    onClick={closeCancelledLane}
                   >
                     <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -655,7 +666,7 @@ export function TopicPlazaPage() {
                 data-drop-target={dropLane === "cancelled" ? "true" : undefined}
                 aria-label={t("topics.plaza.cancelledToggle")}
                 aria-expanded={false}
-                onClick={() => setCancelledOpen(true)}
+                onClick={openCancelledLane}
                 onDragOver={(event) => handleLaneDragOver(event, "cancelled")}
                 onDragLeave={() => setDropLane((current) => (current === "cancelled" ? null : current))}
                 onDrop={(event) => handleLaneDrop(event, "cancelled")}
