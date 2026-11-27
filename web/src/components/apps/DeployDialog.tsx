@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Check, Container, GitBranch, GitCommitHorizontal, GitMerge, Rocket } from "lucide-react";
+import { ArrowRight, Container, GitBranch, GitCommitHorizontal, GitMerge, Rocket } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { BranchPicker, CommitPicker } from "@/components/apps/GitRefPickers";
 import { imageTagOf, trunkBranchOf } from "@/components/apps/shared";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,6 @@ import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Pill, Tag } from "@/components/ui/pill";
 import { Segmented } from "@/components/ui/segmented";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { useAppGitBranches, useAppGitCommits } from "@/hooks/useDelivery";
 import {
@@ -62,7 +62,6 @@ export function DeployDialog({
   const [mode, setMode] = useState<GitDeployMode>("trunk");
   const [selectedBranch, setSelectedBranch] = useState(trunk);
   const [selectedCommit, setSelectedCommit] = useState("");
-  const [manualCommit, setManualCommit] = useState("");
   const [mergeBranches, setMergeBranches] = useState<string[]>([]);
   const [branchSearch, setBranchSearch] = useState("");
   const [aheadMap, setAheadMap] = useState<Record<string, number | null>>({});
@@ -78,7 +77,6 @@ export function DeployDialog({
     setMode("trunk");
     setSelectedBranch(trunk);
     setSelectedCommit("");
-    setManualCommit("");
     setMergeBranches([]);
     setBranchSearch("");
     setImageTag(imageTagOf(app.image?.reference));
@@ -89,13 +87,18 @@ export function DeployDialog({
   const branches = branchesState.data ?? [];
 
   const activeCommitBranch = mode === "trunk" ? trunk : selectedBranch;
+  // The picker searches this list in place, so it asks for the hosting API's page-size limit.
   const commitsState = useAppGitCommits(
     session.config,
     app.id,
     activeCommitBranch,
     open && isGit && (mode === "trunk" || mode === "ref"),
+    50,
   );
   const commits = commitsState.data?.commits ?? [];
+  // A branch switch keeps the previous branch's response in state until the new one lands; only the
+  // response for the selected branch feeds the commit picker.
+  const branchCommits = commitsState.data?.branch === activeCommitBranch ? commitsState.data : null;
   const latestTrunkCommit = mode === "trunk" ? commits[0] : undefined;
 
   // Fetch ahead-of-trunk counts lazily for selected integration branches.
@@ -134,7 +137,7 @@ export function DeployDialog({
     !submitting &&
     (isGit
       ? mode === "trunk" ||
-        (mode === "ref" && (Boolean(selectedBranch) || Boolean(manualCommit.trim()))) ||
+        (mode === "ref" && Boolean(selectedBranch)) ||
         (mode === "integration" && mergeBranches.length > 0)
       : Boolean(imageTag.trim()));
 
@@ -148,7 +151,7 @@ export function DeployDialog({
         environment_id: environment.id,
         mode: deployMode,
         ref: deployMode === "ref" ? selectedBranch : undefined,
-        commit: deployMode === "ref" ? selectedCommit || manualCommit.trim() || undefined : undefined,
+        commit: deployMode === "ref" ? selectedCommit || undefined : undefined,
         merge_branches: deployMode === "integration" ? mergeBranches : undefined,
         image_tag: deployMode === "image" ? imageTag.trim() : undefined,
       });
@@ -218,95 +221,33 @@ export function DeployDialog({
               {mode === "ref" ? (
                 <div className="flex flex-col gap-3">
                   <FormField label={t("apps.deploy.selectBranch")} htmlFor="deploy-ref-branch">
-                    {branches.length > 0 ? (
-                      <Select
-                        value={selectedBranch}
-                        onValueChange={(v) => {
-                          setSelectedBranch(v);
-                          setSelectedCommit("");
-                        }}
-                      >
-                        <SelectTrigger id="deploy-ref-branch">
-                          <SelectValue placeholder={t("apps.deploy.selectBranch")} />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {branches.map((branch) => (
-                              <SelectItem key={branch.name} value={branch.name}>
-                                <span className="font-mono">{branch.name}</span>
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <Input
-                        id="deploy-ref-branch"
-                        value={selectedBranch}
-                        onChange={(e) => setSelectedBranch(e.target.value)}
-                        placeholder={trunk}
-                        spellCheck={false}
-                      />
-                    )}
+                    <BranchPicker
+                      id="deploy-ref-branch"
+                      value={selectedBranch}
+                      branches={branches}
+                      loading={branchesState.loading}
+                      failure={branchesState.failure}
+                      onRetry={branchesState.reload}
+                      onChange={(branch) => {
+                        setSelectedBranch(branch);
+                        setSelectedCommit("");
+                      }}
+                    />
                   </FormField>
 
-                  {commits.length > 0 ? (
-                    <div className="flex flex-col gap-1.5">
-                      <span className="text-mini font-medium text-ink-2">{t("apps.deploy.selectCommit")}</span>
-                      <div className="flex max-h-[210px] flex-col gap-1 overflow-y-auto rounded-lg border border-line p-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCommit("")}
-                          className={cn(
-                            "flex items-center justify-between rounded-md px-2.5 py-2 text-left text-mini transition-colors",
-                            selectedCommit === "" ? "bg-surface-2 font-medium text-ink" : "text-ink-2 hover:bg-surface-2/60",
-                          )}
-                        >
-                          <span>{t("apps.deploy.latestOnBranch")}</span>
-                          {selectedCommit === "" ? <Check className="h-3.5 w-3.5 text-brand-500" /> : null}
-                        </button>
-                        {commits.map((commit) => {
-                          const active = selectedCommit === commit.sha;
-                          return (
-                            <button
-                              key={commit.sha}
-                              type="button"
-                              onClick={() => setSelectedCommit(commit.sha)}
-                              className={cn(
-                                "flex items-start justify-between gap-2 rounded-md px-2.5 py-2 text-left transition-colors",
-                                active ? "bg-surface-2 text-ink" : "text-ink-2 hover:bg-surface-2/60",
-                              )}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-mini font-medium text-ink">{commit.title}</div>
-                                <div className="mt-0.5 flex items-center gap-1.5 text-micro text-ink-3">
-                                  <span>{commit.author}</span>
-                                  {commit.authored_at ? (
-                                    <>
-                                      <span>·</span>
-                                      <span>{format.relative(commit.authored_at)}</span>
-                                    </>
-                                  ) : null}
-                                </div>
-                              </div>
-                              {active ? <Check className="mt-0.5 h-3.5 w-3.5 flex-none text-brand-500" /> : null}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
+                  {branchCommits?.api_supported !== false ? (
                     <FormField label={t("apps.deploy.selectCommit")} htmlFor="deploy-ref-commit">
-                      <Input
+                      <CommitPicker
                         id="deploy-ref-commit"
-                        value={manualCommit}
-                        onChange={(e) => setManualCommit(e.target.value)}
-                        placeholder="Commit SHA"
-                        className="font-mono"
-                        spellCheck={false}
+                        value={selectedCommit}
+                        commits={branchCommits?.commits ?? []}
+                        loading={branchCommits === null && !commitsState.failure}
+                        failure={commitsState.failure}
+                        onRetry={commitsState.reload}
+                        onChange={setSelectedCommit}
                       />
                     </FormField>
-                  )}
+                  ) : null}
                 </div>
               ) : null}
 
