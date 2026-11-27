@@ -123,7 +123,6 @@ export function PlazaCard({
       }}
       onDragEnd={onDragEnd}
       onClick={() => onPeek(topic)}
-      onDoubleClick={() => onOpen(topic.id)}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
@@ -144,7 +143,6 @@ export function PlazaCard({
       <div
         className="plaza-card-actions"
         onClick={(event) => event.stopPropagation()}
-        onDoubleClick={(event) => event.stopPropagation()}
       >
         {manageable ? (
           <TopicStatusMenu

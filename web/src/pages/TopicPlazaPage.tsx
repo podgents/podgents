@@ -37,6 +37,7 @@ import {
   DEFAULT_PLAZA_FILTERS,
   filterPlazaTopics,
   groupPlazaTopics,
+  PLAZA_ALL_LANES,
   PLAZA_PRIMARY_LANES,
   type PlazaFilterState,
   type PlazaScope,
@@ -100,6 +101,7 @@ export function TopicPlazaPage() {
 
   const currentUserId = session.user?.id ?? null;
   const serverVisibility = filters.scope === "public" ? "public" : undefined;
+  const serverParticipantId = filters.scope === "mine" && currentUserId ? currentUserId : undefined;
 
   const reload = useCallback(async () => {
     if (!session.config.workspaceId || !session.config.token) return;
@@ -110,6 +112,7 @@ export function TopicPlazaPage() {
         limit: PLAZA_PAGE_SIZE,
         archived: false,
         visibility: serverVisibility,
+        participant_id: serverParticipantId,
       });
       if (request !== requestRef.current) return;
       setTopics(page.items);
@@ -122,7 +125,7 @@ export function TopicPlazaPage() {
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
-  }, [session.config.baseUrl, session.config.workspaceId, session.config.token, serverVisibility]);
+  }, [session.config.baseUrl, session.config.workspaceId, session.config.token, serverVisibility, serverParticipantId]);
 
   const loadMore = useCallback(async () => {
     const cursor = nextCursorRef.current;
@@ -134,6 +137,7 @@ export function TopicPlazaPage() {
         limit: PLAZA_PAGE_SIZE,
         archived: false,
         visibility: serverVisibility,
+        participant_id: serverParticipantId,
         cursor,
       });
       if (request !== requestRef.current) return;
@@ -150,7 +154,7 @@ export function TopicPlazaPage() {
     } finally {
       setLoadingMore(false);
     }
-  }, [session.config.baseUrl, session.config.workspaceId, session.config.token, serverVisibility, loadingMore]);
+  }, [session.config.baseUrl, session.config.workspaceId, session.config.token, serverVisibility, serverParticipantId, loadingMore]);
 
   useEffect(() => {
     void reload();
@@ -208,21 +212,19 @@ export function TopicPlazaPage() {
     return [...seen.entries()].map(([id, name]) => ({ id, name }));
   }, [topics, projectMap]);
 
-  const filteredTopics = useMemo(
-    () => filterPlazaTopics(topics, filters, currentUserId, projectName),
+  const scopedTopics = useMemo(
+    () => filterPlazaTopics(topics, { ...filters, runningOnly: false }, currentUserId, projectName),
     [topics, filters, currentUserId, projectName],
   );
-  const grouped = useMemo(() => groupPlazaTopics(filteredTopics), [filteredTopics]);
   const runningCount = useMemo(
-    () =>
-      topics.filter(
-        (topic) =>
-          !topic.archived_at &&
-          (filters.scope !== "public" || topic.visibility === "public") &&
-          (topic.running_agents?.length ?? 0) > 0,
-      ).length,
-    [topics, filters.scope],
+    () => scopedTopics.filter((topic) => (topic.running_agents?.length ?? 0) > 0).length,
+    [scopedTopics],
   );
+  const filteredTopics = useMemo(
+    () => (filters.runningOnly ? scopedTopics.filter((topic) => (topic.running_agents?.length ?? 0) > 0) : scopedTopics),
+    [scopedTopics, filters.runningOnly],
+  );
+  const grouped = useMemo(() => groupPlazaTopics(filteredTopics), [filteredTopics]);
 
   const canManage = useCallback(
     (topic: Topic) => canManagePlazaTopic(topic, currentUserId, agentsState.data ?? []),
@@ -333,6 +335,13 @@ export function TopicPlazaPage() {
 
   const scrollToMobileLane = (status: TopicStatus) => {
     setMobileLane(status);
+    if (status === "cancelled" && !cancelledOpen) {
+      setCancelledOpen(true);
+      window.requestAnimationFrame(() => {
+        laneRefs.current.cancelled?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      });
+      return;
+    }
     laneRefs.current[status]?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
   };
 
@@ -466,7 +475,7 @@ export function TopicPlazaPage() {
       </header>
 
       <div className="plaza-mobile-tabs" role="tablist" aria-label={t("topics.plaza.lanes")}>
-        {PLAZA_PRIMARY_LANES.map((status) => (
+        {PLAZA_ALL_LANES.map((status) => (
           <button
             key={status}
             type="button"
@@ -578,6 +587,9 @@ export function TopicPlazaPage() {
 
             {cancelledOpen ? (
               <section
+                ref={(node) => {
+                  laneRefs.current.cancelled = node;
+                }}
                 className="plaza-lane plaza-cancelled-expanded"
                 data-status="cancelled"
                 data-drop-target={dropLane === "cancelled" ? "true" : undefined}

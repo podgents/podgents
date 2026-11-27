@@ -857,8 +857,10 @@
     gap: 12px;
   }
 
-  .plaza-lane {
+  .plaza-lane,
+  .plaza-cancelled-expanded {
     flex: 0 0 calc(100vw - 40px);
+    width: calc(100vw - 40px);
     scroll-snap-align: center;
   }
 

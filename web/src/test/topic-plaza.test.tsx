@@ -273,11 +273,16 @@ describe("TopicRail entry to Topic Plaza", () => {
 describe("TopicPlazaPage Kanban board", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockListTopics.mockImplementation((_config: unknown, query: { visibility?: string }) => {
-      const items =
-        query?.visibility === "public"
-          ? SAMPLE_TOPICS.filter((item) => item.visibility === "public")
-          : SAMPLE_TOPICS;
+    mockListTopics.mockImplementation((_config: unknown, query: { visibility?: string; participant_id?: string }) => {
+      let items = SAMPLE_TOPICS;
+      if (query?.visibility === "public") {
+        items = items.filter((item) => item.visibility === "public");
+      }
+      if (query?.participant_id) {
+        items = items.filter((item) =>
+          item.participants.some((p) => p.id === query.participant_id),
+        );
+      }
       return Promise.resolve({ items, has_more: false });
     });
     mockGetTopic.mockImplementation((_config: unknown, id: string) => {
@@ -301,10 +306,13 @@ describe("TopicPlazaPage Kanban board", () => {
       after_sequence: 0,
       has_more: false,
     });
-    mockUpdateTopic.mockImplementation((_config: unknown, id: string, patch: { status?: Topic["status"] }) => {
-      const base = SAMPLE_TOPICS.find((item) => item.id === id) ?? SAMPLE_TOPICS[0]!;
-      return Promise.resolve({ ...base, ...patch, version: base.version + 1 });
-    });
+    mockUpdateTopic.mockImplementation(
+      (_config: unknown, id: string, patch: { status?: Topic["status"] }, ifMatch?: number) => {
+        const base = SAMPLE_TOPICS.find((item) => item.id === id) ?? SAMPLE_TOPICS[0]!;
+        const nextVersion = (ifMatch ?? base.version) + 1;
+        return Promise.resolve({ ...base, ...patch, version: nextVersion });
+      },
+    );
     mockPostMessage.mockResolvedValue({
       id: "m2",
       topic_id: "t-other-public",
@@ -343,10 +351,50 @@ describe("TopicPlazaPage Kanban board", () => {
     expect(screen.queryByText("重构部署流水线日志")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "1 运行中" }));
 
-    // Switching to Mine shows private topics and hides others' unjoined public topics.
+    // Switching to Mine passes participant_id to the server, hides others' topics, and aligns the running count.
     fireEvent.click(screen.getByRole("button", { name: "我参与的" }));
     expect(await screen.findByText("我的私密草稿")).toBeInTheDocument();
     expect(screen.queryByText("多集群告警降噪策略")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /运行中/ })).not.toBeInTheDocument();
+    expect(mockListTopics).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ participant_id: "u1", archived: false }),
+    );
+  });
+
+  it("exposes the cancelled lane through the mobile lane tabs", async () => {
+    renderPlaza();
+    expect(await screen.findByText("多集群告警降噪策略")).toBeInTheDocument();
+    expect(screen.queryByText("旧版 Webhook 迁移方案")).not.toBeInTheDocument();
+
+    const cancelledTab = screen.getByRole("tab", { name: /已取消/ });
+    fireEvent.click(cancelledTab);
+    expect(await screen.findByText("旧版 Webhook 迁移方案")).toBeInTheDocument();
+  });
+
+  it("uses the latest topic version across consecutive status updates inside the Quick Peek drawer", async () => {
+    renderPlaza();
+    const myCard = (await screen.findByText("重构部署流水线日志")).closest("article") as HTMLElement;
+    fireEvent.click(myCard);
+
+    const dialog = await screen.findByRole("dialog");
+    // First status change in the drawer uses version 1.
+    const firstTrigger = within(dialog).getByRole("button", { name: /待处理/ });
+    firstTrigger.focus();
+    fireEvent.keyDown(firstTrigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "进行中" }));
+    await waitFor(() => {
+      expect(mockUpdateTopic).toHaveBeenNthCalledWith(1, expect.anything(), "t-todo", { status: "in_progress" }, 1);
+    });
+
+    // Second consecutive status change uses the incremented version 2 rather than the stale detail snapshot.
+    const secondTrigger = within(dialog).getByRole("button", { name: /进行中/ });
+    secondTrigger.focus();
+    fireEvent.keyDown(secondTrigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "已完成" }));
+    await waitFor(() => {
+      expect(mockUpdateTopic).toHaveBeenNthCalledWith(2, expect.anything(), "t-todo", { status: "done" }, 2);
+    });
   });
 
   it("drags a manageable card across lanes to update its status optimistically", async () => {
