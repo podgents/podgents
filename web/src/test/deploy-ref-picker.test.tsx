@@ -96,7 +96,14 @@ const ENVIRONMENT: Environment = {
   version: 1,
 };
 
-const commitState = vi.hoisted(() => ({ data: null as GitCommitsResult | null }));
+const reloadCommitsMock = vi.hoisted(() => vi.fn());
+const commitState = vi.hoisted(() => ({
+  data: null as GitCommitsResult | null,
+  /** Response forced for every branch, e.g. a branch switch whose new history has not landed yet. */
+  override: null as GitCommitsResult | null,
+  loading: false,
+  failure: null as { code: string; message_key: string; retryable: boolean } | null,
+}));
 
 vi.mock("@/lib/session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/session")>();
@@ -122,8 +129,9 @@ vi.mock("@/hooks/useDelivery", async (importOriginal) => {
       reload: reloadBranchesMock,
     }),
     useAppGitCommits: (_config: unknown, _appId: string, branch: string | undefined) => {
-      const data = branch === "feature/pay" ? FEATURE_COMMITS : branch === "main" ? commitState.data : null;
-      return { data, loading: false, failure: null, reload: vi.fn() };
+      const data =
+        commitState.override ?? (branch === "feature/pay" ? FEATURE_COMMITS : branch === "main" ? commitState.data : null);
+      return { data, loading: commitState.loading, failure: commitState.failure, reload: reloadCommitsMock };
     },
   };
 });
@@ -151,8 +159,12 @@ function openRefMode() {
 beforeEach(() => {
   branchState.data = BRANCHES;
   branchState.failure = null;
+  commitState.override = null;
+  commitState.loading = false;
+  commitState.failure = null;
   createDeployMock.mockReset();
   reloadBranchesMock.mockReset();
+  reloadCommitsMock.mockReset();
 });
 
 describe("分支 / Commit 发布", () => {
@@ -213,6 +225,28 @@ describe("分支 / Commit 发布", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(reloadBranchesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("提交读取失败时在列表里给出重试", () => {
+    commitState.data = null;
+    commitState.failure = { code: "unavailable", message_key: "error.unavailable", retryable: true };
+    openRefMode();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Commit" }));
+    expect(screen.getByText("无法读取提交")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(reloadCommitsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("切分支后不展示上一分支的提交", () => {
+    commitState.data = MAIN_COMMITS;
+    commitState.override = FEATURE_COMMITS;
+    openRefMode();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Commit" }));
+    expect(screen.getByText("加载中")).toBeTruthy();
+    expect(screen.queryByText("Wire payment retry")).toBeNull();
   });
 
   it("托管方读不到提交列表时不提供手输入口", () => {

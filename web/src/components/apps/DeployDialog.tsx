@@ -96,9 +96,9 @@ export function DeployDialog({
     50,
   );
   const commits = commitsState.data?.commits ?? [];
-  // A branch switch keeps the previous branch's response in state until the new one lands; only
-  // commits that belong to the selected branch are offered.
-  const branchCommits = commitsState.data?.branch === activeCommitBranch ? commits : [];
+  // A branch switch keeps the previous branch's response in state until the new one lands; only the
+  // response for the selected branch feeds the commit picker.
+  const branchCommits = commitsState.data?.branch === activeCommitBranch ? commitsState.data : null;
   const latestTrunkCommit = mode === "trunk" ? commits[0] : undefined;
 
   // Fetch ahead-of-trunk counts lazily for selected integration branches.
@@ -235,12 +235,15 @@ export function DeployDialog({
                     />
                   </FormField>
 
-                  {branchCommits.length > 0 ? (
+                  {branchCommits?.api_supported !== false ? (
                     <FormField label={t("apps.deploy.selectCommit")} htmlFor="deploy-ref-commit">
                       <CommitPicker
                         id="deploy-ref-commit"
                         value={selectedCommit}
-                        commits={branchCommits}
+                        commits={branchCommits?.commits ?? []}
+                        loading={branchCommits === null && !commitsState.failure}
+                        failure={commitsState.failure}
+                        onRetry={commitsState.reload}
                         onChange={setSelectedCommit}
                       />
                     </FormField>
