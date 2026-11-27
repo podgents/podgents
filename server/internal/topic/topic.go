@@ -563,6 +563,8 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 type ListOptions struct {
 	Query         string
 	Status        string
+	Visibility    string
+	Archived      *bool
 	ProjectID     string
 	ParticipantID string
 	// Running keeps only topics with an agent executing right now; queued and waiting runs do not count.
@@ -610,6 +612,20 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 		}
 		args = append(args, opts.Status)
 		conditions = append(conditions, `t.status = $`+strconv.Itoa(len(args)))
+	}
+	if opts.Visibility != "" {
+		if !visibilityValues[opts.Visibility] {
+			return TopicList{}, invalid("visibility", "invalid_visibility")
+		}
+		args = append(args, opts.Visibility)
+		conditions = append(conditions, `t.visibility = $`+strconv.Itoa(len(args)))
+	}
+	if opts.Archived != nil {
+		if *opts.Archived {
+			conditions = append(conditions, `t.archived_at IS NOT NULL`)
+		} else {
+			conditions = append(conditions, `t.archived_at IS NULL`)
+		}
 	}
 	if opts.ProjectID != "" {
 		if _, err := uuid.Parse(opts.ProjectID); err != nil {

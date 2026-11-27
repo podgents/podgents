@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useRef, useState, type DragEvent } from "react";
-import { Activity, Archive, ArchiveRestore, GripVertical, Lock, Pin, PinOff, Search, SquarePen } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, ChevronRight, Columns3, GripVertical, Lock, Pin, PinOff, Search, SquarePen } from "lucide-react";
 
 import { AgentAvatarStack } from "@/components/agents/AgentMark";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
@@ -44,6 +44,8 @@ export interface TopicRailProps {
   projectName: (id: string) => string | undefined;
   onSelect: (topicId: string) => void;
   onNew: () => void;
+  /** Opens the workspace-wide Topic Plaza Kanban page. */
+  onOpenPlaza?: () => void;
   hasMore: boolean;
   loadingMore: boolean;
   onLoadMore: () => void;
@@ -93,6 +95,7 @@ export function TopicRail({
   projectName,
   onSelect,
   onNew,
+  onOpenPlaza,
   hasMore,
   loadingMore,
   onLoadMore,
@@ -331,6 +334,22 @@ export function TopicRail({
             <span className="tl-new-label">{t("topics.new")}</span>
           </Button>
         </div>
+        {onOpenPlaza ? (
+          <button
+            type="button"
+            className="tl-plaza-entry"
+            onClick={onOpenPlaza}
+          >
+            <span className="tl-plaza-entry-ic" aria-hidden="true">
+              <Columns3 className="h-3.5 w-3.5" />
+            </span>
+            <span className="tl-plaza-entry-label">{t("topics.plaza.title")}</span>
+            {topics.some((item) => !item.archived_at && (item.running_agents?.length ?? 0) > 0) ? (
+              <span className="tl-plaza-entry-pulse" aria-hidden="true" />
+            ) : null}
+            <ChevronRight className="tl-plaza-entry-arrow h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
         <div className="search-box" style={{ minWidth: 0 }}>
           <Search className="ic" aria-hidden="true" />
           <input
