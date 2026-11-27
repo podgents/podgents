@@ -56,14 +56,30 @@ func (f *fakeKube) handleGateway(w http.ResponseWriter, r *http.Request) bool {
 		namespace := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/namespaces/"), "/secrets")
 		var body struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name            string `json:"name"`
+				ResourceVersion string `json:"resourceVersion"`
 			} `json:"metadata"`
 			Data map[string]string `json:"data"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		// The API server rejects a create carrying a resourceVersion before it checks for name conflicts.
+		if body.Metadata.ResourceVersion != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"kind":"Status","message":"resourceVersion should not be set on objects to be created"}`))
+			return true
+		}
+		key := namespace + "/" + body.Metadata.Name
 		f.mu.Lock()
-		f.secrets[namespace+"/"+body.Metadata.Name] = body.Data
+		_, exists := f.secrets[key]
+		if !exists {
+			f.secrets[key] = body.Data
+		}
 		f.mu.Unlock()
+		if exists {
+			w.WriteHeader(http.StatusConflict)
+			return true
+		}
 		writeTestJSON(w, map[string]any{"kind": "Secret"})
 		return true
 	case strings.Contains(path, "/secrets/"):
@@ -72,6 +88,25 @@ func (f *fakeKube) handleGateway(w http.ResponseWriter, r *http.Request) bool {
 			return false
 		}
 		key := parts[0] + "/" + parts[2]
+		switch r.Method {
+		case http.MethodPut:
+			var body struct {
+				Data map[string]string `json:"data"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			f.secrets[key] = body.Data
+			f.secretWrites++
+			f.mu.Unlock()
+			writeTestJSON(w, map[string]any{"kind": "Secret"})
+			return true
+		case http.MethodDelete:
+			f.mu.Lock()
+			delete(f.secrets, key)
+			f.mu.Unlock()
+			writeTestJSON(w, map[string]any{"kind": "Status", "status": "Success"})
+			return true
+		}
 		f.mu.Lock()
 		data, ok := f.secrets[key]
 		f.mu.Unlock()
