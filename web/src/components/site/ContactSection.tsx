@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink, Mail, Send } from "lucide-react";
 
 import { GentFigure } from "@/components/gent/GentFigure";
@@ -24,15 +24,25 @@ export interface ContactTopicRequest {
  */
 export function ContactSection({
   topicRequest,
+  defaultTopic = "commercial",
+  title,
+  description,
+  actions,
+  className,
 }: {
   topicRequest?: ContactTopicRequest | null;
+  defaultTopic?: ContactTopic;
+  title?: string;
+  description?: string;
+  actions?: ReactNode;
+  className?: string;
 }) {
   const { locale } = useI18n();
   const { toast } = useToast();
   const zh = locale === "zh-CN";
   const reveal = useReveal();
 
-  const [topic, setTopic] = useState<ContactTopic>(topicRequest?.topic ?? "commercial");
+  const [topic, setTopic] = useState<ContactTopic>(topicRequest?.topic ?? defaultTopic);
   const [name, setName] = useState("");
   const [contact, setContact] = useState("");
   const [organization, setOrganization] = useState("");
@@ -116,7 +126,11 @@ export function ContactSection({
   }
 
   return (
-    <section id="contact" className="scroll-mt-20 border-t border-line py-20 desk:py-24" data-testid="contact-section">
+    <section
+      id="contact"
+      className={cn("scroll-mt-20 border-t border-line py-20 desk:py-24", className)}
+      data-testid="contact-section"
+    >
       <div
         ref={reveal.ref}
         className={cn(
@@ -129,12 +143,13 @@ export function ContactSection({
           <div className="flex flex-col justify-between gap-8">
             <div className="flex flex-col gap-4">
               <h2 className="m-0 text-[26px] font-bold leading-[1.2] tracking-[-0.025em] text-ink desk:text-[34px]">
-                {zh ? "合作咨询与商业授权" : "Partnerships & Licensing"}
+                {title ?? (zh ? "合作咨询与商业授权" : "Partnerships & Licensing")}
               </h2>
               <p className="m-0 text-[15px] leading-[1.7] text-ink-2">
-                {zh
-                  ? "需要商业化授权、企业私有化落地支持或生态合作？填写右侧意向单，或直接发邮件，我们通常在 1–2 个工作日内回复。"
-                  : "Looking for a commercial license, enterprise deployment support, or ecosystem partnership? Send your details or email us directly—we reply within 1–2 business days."}
+                {description ??
+                  (zh
+                    ? "需要商业化授权、企业私有化落地支持或生态合作？填写右侧意向单，或直接发邮件，我们通常在 1–2 个工作日内回复。"
+                    : "Looking for a commercial license, enterprise deployment support, or ecosystem partnership? Send your details or email us directly—we reply within 1–2 business days.")}
               </p>
 
               {/* Prominent Copyable Official Email Card */}
@@ -150,6 +165,8 @@ export function ContactSection({
                 </a>
                 <CopyEmailButton />
               </div>
+
+              {actions}
 
               <div className="flex flex-wrap items-center gap-4 pt-1 text-small text-ink-3">
                 <a

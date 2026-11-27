@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { CommandRegistryProvider } from "@/components/shell/CommandPalette";
@@ -39,6 +39,7 @@ const ProjectDetailPage = lazy(() => import("@/pages/ProjectDetailPage").then((m
 const ProjectsPage = lazy(() => import("@/pages/ProjectsPage").then((module) => ({ default: module.ProjectsPage })));
 const RegisterPage = lazy(() => import("@/pages/RegisterPage").then((module) => ({ default: module.RegisterPage })));
 const ResetPasswordPage = lazy(() => import("@/pages/ResetPasswordPage").then((module) => ({ default: module.ResetPasswordPage })));
+const ServerContactPage = lazy(() => import("@/pages/ServerContactPage").then((module) => ({ default: module.ServerContactPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 const StatsPage = lazy(() => import("@/pages/StatsPage").then((module) => ({ default: module.StatsPage })));
 const WelcomePage = lazy(() => import("@/pages/WelcomePage").then((module) => ({ default: module.WelcomePage })));
@@ -106,15 +107,35 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
 
   useWorkspaceSwitchReset(session.workspace?.id ?? null, route);
 
-  // When signed in, don't stay on login/register/oauth callback pages (or root inside the desktop app).
+  const serverFailed =
+    !isDesktop &&
+    ((!plane.meta.loading && plane.meta.meta === null && plane.meta.failure !== null) ||
+      (session.status === "error" && session.failure?.code === "unavailable"));
+  const [contactFallback, setContactFallback] = useState(false);
+
+  useEffect(() => {
+    if (serverFailed) {
+      setContactFallback(true);
+      return;
+    }
+    if (!plane.meta.loading && session.status !== "booting" && plane.meta.meta !== null && session.status !== "error") {
+      setContactFallback(false);
+    }
+  }, [serverFailed, plane.meta.loading, plane.meta.meta, session.status]);
+
+  // Signed-in users skip public landing and auth pages and enter the workspace directly.
   // Exception: an oauth callback with a CLI pairing intent is sent back to `#/cli-login` by that page.
   useEffect(() => {
     if (session.status !== "authenticated") return;
     if (route.name === "oauth" && peekCliPairingIntent()) return;
-    if (route.name === "login" || route.name === "register" || route.name === "oauth" || (isDesktop && route.name === "home")) {
+    if (route.name === "home") {
+      replaceHash("topics");
+      return;
+    }
+    if (route.name === "login" || route.name === "register" || route.name === "oauth") {
       navigate("topics");
     }
-  }, [session.status, route.name, isDesktop]);
+  }, [session.status, route.name]);
 
   // A section the role cannot read is not rendered: the address falls back to a menu entry it can open.
   const required = requiredPointForRoute(route);
@@ -126,15 +147,46 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
   }, [session.status, session.can, required]);
 
   // Public product website and documentation render immediately without waiting for session bootstrap.
-  // The desktop shell skips the landing page and enters sign-in or the workspace directly.
+  // Signed-in users (and the desktop shell) enter the workspace instead of the marketing home page.
   if (route.name === "docs") {
     return <PageBoundary>{<DocsPage plane={plane} slug={route.slug} />}</PageBoundary>;
   }
-  if (route.name === "home" && !isDesktop) {
+  if (
+    route.name === "home" &&
+    !isDesktop &&
+    session.status !== "authenticated" &&
+    !(session.status === "booting" && session.token)
+  ) {
     return <PageBoundary>{<HomePage plane={plane} />}</PageBoundary>;
   }
 
   if (route.name === "baseline") return <PageBoundary>{<BaselinePage plane={plane} />}</PageBoundary>;
+
+  if (!isDesktop && (serverFailed || contactFallback)) {
+    return (
+      <PageBoundary>
+        <ServerContactPage
+          meta={plane.meta.meta}
+          retrying={plane.meta.loading || session.status === "booting"}
+          onRetry={() => {
+            plane.meta.reload();
+            if (session.token) void session.refresh();
+          }}
+          onSignOut={session.token ? () => void session.signOut() : undefined}
+        />
+      </PageBoundary>
+    );
+  }
+
+  // Wait for the control-plane probe on web auth entry routes before showing forms or contact fallback.
+  if (
+    !isDesktop &&
+    plane.meta.meta === null &&
+    plane.meta.failure === null &&
+    (route.name === "login" || route.name === "register")
+  ) {
+    return <BootScreen />;
+  }
 
   if (route.name === "reset-password") {
     return <PageBoundary>{<ResetPasswordPage baseUrl={plane.baseUrl} token={route.token} />}</PageBoundary>;

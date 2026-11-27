@@ -14,11 +14,13 @@ import type { Plane } from "@/hooks/useControlPlane";
 import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { listLoginProviders, register, requestEmailCode } from "@/lib/api";
 import { ApiFailure } from "@/lib/errors";
+import { desktopBridge } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 import type { LoginProviders } from "@/lib/identity";
 import { readPendingInvitation } from "@/lib/pendingInvitation";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { ServerContactPage } from "@/pages/ServerContactPage";
 import { detectTimeZone } from "@/providers/preferences";
 
 /**
@@ -79,6 +81,11 @@ export function RegisterPage({ plane }: { plane: Plane }) {
 
   const passwordEnabled = providers ? providers.providers.includes("password") : true;
   const emailEnabled = Boolean(providers?.providers.includes("email"));
+  const desktop = desktopBridge();
+
+  if (!desktop && plane.meta.meta === null && plane.meta.failure !== null && !plane.meta.loading) {
+    return <ServerContactPage meta={plane.meta.meta} onRetry={() => plane.meta.reload()} retrying={plane.meta.loading} />;
+  }
 
   function finish() {
     const pending = readPendingInvitation();

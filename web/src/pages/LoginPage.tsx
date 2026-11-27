@@ -23,6 +23,7 @@ import type { LoginProvider, LoginProviders, OAuthProviderInfo } from "@/lib/ide
 import { readPendingInvitation } from "@/lib/pendingInvitation";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { ServerContactPage } from "@/pages/ServerContactPage";
 import { detectTimeZone } from "@/providers/preferences";
 
 const OAUTH_STATE_KEY = "podgents.oauthState";
@@ -243,6 +244,10 @@ export function LoginPage({
     </div>
   );
 
+  if (!desktop && meta === null && plane.meta.failure !== null && !plane.meta.loading) {
+    return <ServerContactPage meta={meta} onRetry={() => plane.meta.reload()} retrying={plane.meta.loading} />;
+  }
+
   return (
     <>
       <AuthSplitShell mode="login" footer={hostFooter}>
@@ -253,7 +258,7 @@ export function LoginPage({
             expression={submittingVisible ? "thinking" : failure || notice ? "worried" : "wink"}
           />
 
-          {meta === null ? (
+          {desktop && meta === null && plane.meta.failure !== null && !plane.meta.loading ? (
             <InlineState kind="offline" title={t("login.instanceUnavailable")} body={t("error.unavailable")} />
           ) : null}
 

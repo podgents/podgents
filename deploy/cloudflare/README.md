@@ -27,6 +27,6 @@ Credentials come from `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 
 - `run_worker_first: true` is required, otherwise static assets are served before the worker runs
   and the `www` → apex redirect never fires.
-- The bundle talks to a control plane at the same origin (`/api`, `/meta`). On static hosting those
-  calls 404, so `登录` / `开始使用` render a "服务暂不可用" state. Point `VITE_PODGENTS_API_BASE`
-  at a running instance and rebuild to wire the app up.
+- The bundle talks to a control plane at the same origin (`/api`). On static hosting those calls
+  return `404` JSON (`unavailable`), so `登录` / `开始使用` render the contact-us page instead of
+  an error state. Point `VITE_PODGENTS_API_BASE` at a running instance and rebuild to wire the app up.
