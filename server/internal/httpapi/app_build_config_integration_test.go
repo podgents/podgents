@@ -18,6 +18,7 @@ import (
 	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/config"
+	"github.com/podgents/podgents/server/internal/connection"
 	"github.com/podgents/podgents/server/internal/events"
 	"github.com/podgents/podgents/server/internal/field"
 	"github.com/podgents/podgents/server/internal/file"
@@ -138,6 +139,7 @@ func newAppEnv(t *testing.T, schema string) *t13Env {
 	server.Team = teamService
 	server.Files = fileService
 	server.Fields = field.New(pool)
+	server.Connections = connection.New(pool, secretVault)
 	server.Machines = machineService
 	server.Agents = agentService
 	server.Skills = skillService
@@ -1189,6 +1191,63 @@ func TestBuildTargetClearing(t *testing.T) {
 	}
 	if claimed := env.claimBuild(machineToken); claimed != nil {
 		t.Fatalf("cleared target handed out build %v", claimed)
+	}
+}
+
+// TestBuildBridgesGitConnectionID verifies that an app's git.connection_id is preserved across
+// creation, non-source updates, and build claim credential resolution.
+func TestBuildBridgesGitConnectionID(t *testing.T) {
+	env := newT13Env(t)
+	ownerToken, workspaceID, _ := env.bootstrap("git-conn")
+	machineID, machineToken := env.enrollMachine(workspaceID, ownerToken, "build-conn-01")
+	expectStatus(t, env.setBuildTarget(ownerToken, workspaceID, "preferred", machineID), http.StatusOK, "set build target")
+
+	const gitSecret = "ghp_PrivateRepoToken123"
+	conn := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/connections", ownerToken, map[string]any{
+		"kind": "git", "name": "github-private", "endpoint": "https://github.com", "secret": gitSecret,
+	})
+	expectStatus(t, conn, http.StatusCreated, "create git connection")
+	connectionID := str(conn.body, "id")
+
+	created := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/apps", ownerToken, map[string]any{
+		"name":   "private-repo-app",
+		"source": "git",
+		"git": map[string]any{
+			"repository":       "https://github.com/org/private-repo.git",
+			"branch":           "main",
+			"image_repository": "registry.example.dev/org/private-repo",
+			"connection_id":    connectionID,
+		},
+	})
+	expectStatus(t, created, http.StatusCreated, "create app with git connection")
+	appID := str(created.body, "id")
+	if str(created.body, "source_connection_id") != connectionID {
+		t.Fatalf("source_connection_id = %q, want %q", str(created.body, "source_connection_id"), connectionID)
+	}
+	gitObj, _ := created.body["git"].(map[string]any)
+	if str(gitObj, "connection_id") != connectionID {
+		t.Fatalf("git.connection_id = %q, want %q", str(gitObj, "connection_id"), connectionID)
+	}
+
+	// Non-source metadata update must preserve source_connection_id and git.connection_id.
+	updated := env.request(http.MethodPatch, "/api/v1/workspaces/"+workspaceID+"/apps/"+appID, ownerToken, map[string]any{
+		"description": "updated description",
+	})
+	expectStatus(t, updated, http.StatusOK, "update app description")
+	if str(updated.body, "source_connection_id") != connectionID {
+		t.Fatalf("source_connection_id lost after update: %s", updated.raw)
+	}
+
+	queued := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/apps/"+appID+"/builds", ownerToken, map[string]any{})
+	expectStatus(t, queued, http.StatusAccepted, "queue build")
+
+	claimed := env.claimBuild(machineToken)
+	if claimed == nil {
+		t.Fatal("expected claimed build")
+	}
+	gitAuth, _ := claimed["git_auth"].(map[string]any)
+	if gitAuth == nil || str(gitAuth, "password") != gitSecret {
+		t.Fatalf("claimed build must carry decrypted git_auth from app connection: %+v", claimed)
 	}
 }
 

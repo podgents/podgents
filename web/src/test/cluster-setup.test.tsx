@@ -230,6 +230,24 @@ describe("Cluster setup selection, HA, and distribution visibility", () => {
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
+        if (url.includes("/k8s/summary")) {
+          return new Response(
+            JSON.stringify({
+              observed_at: "2026-11-26T10:00:00Z",
+              metrics_available: false,
+              counts: {
+                namespaces: 1, nodes_total: 1, nodes_ready: 1, pods_total: 0, pods_running: 0,
+                pods_pending: 0, pods_failed: 0, pods_succeeded: 0, deployments_total: 0,
+                deployments_ready: 0, statefulsets_total: 0, statefulsets_ready: 0,
+                daemonsets_total: 0, daemonsets_ready: 0, warning_events: 0,
+              },
+              capacity: { cpu_millicores: 4000, memory_bytes: 8589934592, pods: 110 },
+              allocatable: { cpu_millicores: 3800, memory_bytes: 8053063680, pods: 110 },
+              namespaces: ["default"], nodes: [], recent_warnings: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
         return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
       }),
     );
@@ -338,5 +356,78 @@ describe("Cluster setup selection, HA, and distribution visibility", () => {
       const createTab = screen.getByRole("tab", { name: /命名创建/ });
       expect(createTab).toBeDisabled();
     });
+  });
+
+  it("displays credential expiry status and ingress upstreams on ClusterDetailPage", async () => {
+    window.localStorage.setItem("podgents.sessionToken", "tok-1");
+    window.localStorage.setItem("podgents.workspaceId", "ws-1");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/auth/session")) {
+          return new Response(
+            JSON.stringify({
+              user: { id: "u-1", email: "a@b.c", display_name: "Admin" },
+              workspaces: [{ id: "ws-1", name: "WS", role: "admin", permissions: ["infra.read"] }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.includes("/k8s/summary")) {
+          return new Response(
+            JSON.stringify({
+              observed_at: "2026-11-26T10:00:00Z",
+              metrics_available: false,
+              counts: {
+                namespaces: 1, nodes_total: 1, nodes_ready: 1, pods_total: 0, pods_running: 0,
+                pods_pending: 0, pods_failed: 0, pods_succeeded: 0, deployments_total: 0,
+                deployments_ready: 0, statefulsets_total: 0, statefulsets_ready: 0,
+                daemonsets_total: 0, daemonsets_ready: 0, warning_events: 0,
+              },
+              capacity: { cpu_millicores: 4000, memory_bytes: 8589934592, pods: 110 },
+              allocatable: { cpu_millicores: 3800, memory_bytes: 8053063680, pods: 110 },
+              namespaces: ["default"], nodes: [], recent_warnings: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+
+    const sharedCluster: Cluster = {
+      id: "c-shared",
+      name: "shared-nodeport",
+      origin: "created",
+      state: "ready",
+      distribution: "k3s",
+      kubernetes_version: "1.30",
+      ingress_class: "traefik",
+      ingress_mode: "shared",
+      ingress_http_port: 30080,
+      ingress_https_port: 30443,
+      ingress_upstreams: ["10.0.0.1:30080", "10.0.0.1:30443"],
+      credential_configured: true,
+      credential_state: "expiring",
+      credential_expires_at: "2026-12-01T00:00:00Z",
+      version: 1,
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    };
+
+    wrap(
+      <ClusterDetailPage
+        cluster={sharedCluster}
+        clusters={[sharedCluster]}
+        machines={machines}
+        environments={[]}
+        onBack={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findByText("即将过期");
+    expect(screen.getByText("共享 NodePort")).toBeInTheDocument();
+    expect(screen.getByText("10.0.0.1:30080 · 10.0.0.1:30443")).toBeInTheDocument();
   });
 });

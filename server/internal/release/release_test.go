@@ -289,6 +289,31 @@ func TestWorkloadNamesAreStablePerApp(t *testing.T) {
 	}
 }
 
+// A retried target must not reuse the previous attempt's Job name, and the one-shot task must not
+// be counted as an instance of the application.
+func TestPreDeployJobIsPerAttemptAndOutsideInstances(t *testing.T) {
+	workload := sampleWorkload()
+	workload.Spec.PreDeployCommand = []string{"/bin/sh", "-c", "migrate up"}
+	workload.Attempt = 1
+	first := workload.preDeployJobName()
+	workload.Attempt = 2
+	second := workload.preDeployJobName()
+	if first == second {
+		t.Fatalf("retry must create a new job, both attempts use %s", first)
+	}
+	job := workload.preDeployJobObject(second)
+	spec, _ := job["spec"].(map[string]any)
+	template, _ := spec["template"].(map[string]any)
+	templateMeta, _ := template["metadata"].(map[string]any)
+	podLabels, _ := templateMeta["labels"].(map[string]any)
+	if podLabels[componentLabel] != "pre-deploy" {
+		t.Fatalf("job pod component = %v, want pre-deploy", podLabels[componentLabel])
+	}
+	if selector := podSelector(workload.AppID); !strings.HasSuffix(selector, componentLabel+"=app") {
+		t.Fatalf("instance selector must require component=app, got %s", selector)
+	}
+}
+
 func TestRolloutStoppedIsExplicit(t *testing.T) {
 	state := rolloutState{Health: "not_ready", Stopped: true, Detail: "副本数为 0"}
 	if state.Health == "ready" {

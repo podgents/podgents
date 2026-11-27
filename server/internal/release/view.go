@@ -24,7 +24,7 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 	var snapshotDigest string
 	var rollbackOf, retryOf *string
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, app_id::text, environment_id::text, state, intent, app_version_id::text,
+		SELECT id::text, app_id::text, environment_id::text, state, intent, coalesce(app_version_id::text, ''),
 		       config_version, image_ref, image_digest, snapshot, snapshot_digest,
 		       rollback_of_release_id::text, retry_of_release_id::text, reasons,
 		       actor_kind, actor_id::text, coalesce(agent_run_id::text, ''), trace_id,
@@ -120,7 +120,7 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 		limit = listWindowMax
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT r.id, r.environment_id, r.state, r.intent, r.app_version_id, r.config_version,
+		SELECT r.id, r.environment_id, r.state, r.intent, coalesce(r.app_version_id::text, ''), r.config_version,
 		       r.image_digest, r.actor_kind, r.actor_id, coalesce(r.agent_run_id::text, ''),
 		       r.created_at, r.finished_at,
 		       count(t.id) AS total,

@@ -300,9 +300,31 @@ func (e *stepExecutor) installControlPlane(ctx context.Context, step *controlpla
 	sans := tlsSANs(facts, explicitHost)
 	podCIDR := stringParam(step.Params, "pod_cidr")
 	serviceCIDR := stringParam(step.Params, "service_cidr")
+	ingressMode := strings.ToLower(stringParam(step.Params, "ingress_mode"))
+	if ingressMode == "" {
+		ingressMode = "exclusive"
+	}
+	httpPort, _ := intParam(step.Params, "ingress_http_port")
+	if httpPort == 0 {
+		httpPort = 30080
+	}
+	httpsPort, _ := intParam(step.Params, "ingress_https_port")
+	if httpsPort == 0 {
+		httpsPort = 30443
+	}
+	if ingressMode == "shared" {
+		if err := e.writeSharedIngressManifest(distribution, httpPort, httpsPort); err != nil {
+			return StepOutcome{}, &Failure{Stage: step.Name, Code: "config_write_failed",
+				Message: "写入共享入口配置失败：" + err.Error()}
+		}
+	}
 	progress(step.Name, "执行控制面安装", map[string]any{"distribution": distribution, "version": version})
 	if distribution == distroRKE2 {
-		config := buildRKE2Config(sans, podCIDR, serviceCIDR, "", "")
+		var disabled []string
+		if ingressMode == "external" {
+			disabled = append(disabled, "rke2-ingress-nginx")
+		}
+		config := buildRKE2Config(sans, podCIDR, serviceCIDR, "", "", disabled...)
 		if err := e.opts.FS.WriteFile(rke2ConfigPath, []byte(config), 0o600); err != nil {
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "config_write_failed",
 				Message: "写入 RKE2 配置失败：" + err.Error()}
@@ -329,6 +351,12 @@ func (e *stepExecutor) installControlPlane(ctx context.Context, step *controlpla
 		exec := "server"
 		if boolParam(step.Params, "cluster_init") {
 			exec += " --cluster-init"
+		}
+		switch ingressMode {
+		case "shared":
+			exec += " --disable servicelb"
+		case "external":
+			exec += " --disable traefik"
 		}
 		// The API certificate must cover every candidate address used by the control plane,
 		// otherwise its connection fails certificate validation. On multi-NIC machines we
@@ -626,12 +654,38 @@ func (e *stepExecutor) installIngress(ctx context.Context, step *controlplane.In
 	progress progressFunc) (StepOutcome, *Failure) {
 	progress = orNoop(progress)
 	distribution := e.stepDistribution(step)
+	ingressMode := strings.ToLower(stringParam(step.Params, "ingress_mode"))
+	if ingressMode == "" {
+		ingressMode = "exclusive"
+	}
 	ingressClass := stringParam(step.Params, "ingress_class")
+	if ingressMode == "external" {
+		return StepOutcome{Result: map[string]any{
+			"ingress_class":   ingressClass,
+			"ingress_mode":    "external",
+			"ready":           true,
+			"skipped_builtin": true,
+		}}, nil
+	}
 	if ingressClass == "" {
 		if distribution == distroRKE2 {
 			ingressClass = "nginx"
 		} else {
 			ingressClass = "traefik"
+		}
+	}
+	httpPort, _ := intParam(step.Params, "ingress_http_port")
+	if httpPort == 0 {
+		httpPort = 30080
+	}
+	httpsPort, _ := intParam(step.Params, "ingress_https_port")
+	if httpsPort == 0 {
+		httpsPort = 30443
+	}
+	if ingressMode == "shared" {
+		if err := e.writeSharedIngressManifest(distribution, httpPort, httpsPort); err != nil {
+			return StepOutcome{}, &Failure{Stage: step.Name, Code: "ingress_manifest_failed",
+				Message: "写入共享入口配置失败：" + err.Error()}
 		}
 	}
 	window := e.opts.IngressReadyTimeout
@@ -660,11 +714,19 @@ func (e *stepExecutor) installIngress(ctx context.Context, step *controlplane.In
 		}
 		if observation.ready {
 			waited := int(e.opts.Now().Sub(started).Seconds())
-			return StepOutcome{Result: map[string]any{
+			out := map[string]any{
 				"ingress_class": ingressClass, "controller": ingressClass, "ready": true,
+				"ingress_mode":   ingressMode,
 				"ready_replicas": observation.readyReplicas, "attempts": attempt,
 				"waited_seconds": waited,
-			}}, nil
+			}
+			if ingressMode == "shared" {
+				resolvedHTTP, resolvedHTTPS, upstreams := e.resolveSharedUpstreams(ctx, distribution, ingressClass, httpPort, httpsPort)
+				out["http_node_port"] = resolvedHTTP
+				out["https_node_port"] = resolvedHTTPS
+				out["upstream_addresses"] = upstreams
+			}
+			return StepOutcome{Result: out}, nil
 		}
 		lastReason = observation.reason
 		now := e.opts.Now()
@@ -1100,4 +1162,95 @@ func firstLines(output string, limit int) string {
 		return trimmed[:limit] + "…"
 	}
 	return trimmed
+}
+
+// writeSharedIngressManifest writes a HelmChartConfig manifest so the built-in ingress controller binds NodePorts instead of host ports 80/443.
+func (e *stepExecutor) writeSharedIngressManifest(distribution string, httpPort, httpsPort int) error {
+	var path, content string
+	if distribution == distroRKE2 {
+		path = "/var/lib/rancher/rke2/server/manifests/podgents-ingress-config.yaml"
+		content = fmt.Sprintf(`apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: rke2-ingress-nginx
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    controller:
+      hostPort:
+        enabled: false
+      service:
+        type: NodePort
+        nodePorts:
+          http: %d
+          https: %d
+`, httpPort, httpsPort)
+	} else {
+		path = "/var/lib/rancher/k3s/server/manifests/podgents-ingress-config.yaml"
+		content = fmt.Sprintf(`apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      type: NodePort
+    ports:
+      web:
+        nodePort: %d
+      websecure:
+        nodePort: %d
+`, httpPort, httpsPort)
+	}
+	return e.opts.FS.WriteFile(path, []byte(content), 0o600)
+}
+
+func (e *stepExecutor) resolveSharedUpstreams(ctx context.Context, distribution, ingressClass string, defaultHTTP, defaultHTTPS int) (int, int, []string) {
+	httpPort, httpsPort := defaultHTTP, defaultHTTPS
+	serviceName := ingressClass
+	if distribution == distroRKE2 {
+		serviceName = "rke2-ingress-nginx-controller"
+	}
+	if res, err := e.kubectlFor(ctx, distribution, "", "-n", "kube-system", "get", "service", serviceName, "-o", "json"); err == nil {
+		var svc struct {
+			Spec struct {
+				Ports []struct {
+					Name     string `json:"name"`
+					Port     int    `json:"port"`
+					NodePort int    `json:"nodePort"`
+				} `json:"ports"`
+			} `json:"spec"`
+		}
+		if json.Unmarshal([]byte(res.Stdout), &svc) == nil {
+			for _, p := range svc.Spec.Ports {
+				if p.NodePort == 0 {
+					continue
+				}
+				if p.Port == 80 || p.Name == "web" || p.Name == "http" {
+					httpPort = p.NodePort
+				} else if p.Port == 443 || p.Name == "websecure" || p.Name == "https" {
+					httpsPort = p.NodePort
+				}
+			}
+		}
+	}
+	hosts := []string{"127.0.0.1"}
+	if facts, err := e.opts.Probe(); err == nil {
+		if facts.PrimaryIP != "" {
+			hosts = append(hosts, facts.PrimaryIP)
+		} else if len(facts.IPv4Addresses) > 0 {
+			hosts = append(hosts, facts.IPv4Addresses[0])
+		}
+	}
+	upstreams := make([]string, 0, len(hosts)*2)
+	for _, host := range hosts {
+		if httpPort > 0 {
+			upstreams = append(upstreams, fmt.Sprintf("http://%s:%d", host, httpPort))
+		}
+		if httpsPort > 0 {
+			upstreams = append(upstreams, fmt.Sprintf("https://%s:%d", host, httpsPort))
+		}
+	}
+	return httpPort, httpsPort, upstreams
 }

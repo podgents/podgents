@@ -2,7 +2,9 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -877,5 +879,101 @@ func TestMultiControlPlaneRKE2AndAdoptIngress(t *testing.T) {
 	ingressParams, _ := ingressStep["params"].(map[string]any)
 	if str(ingressParams, "ingress_class") != "nginx" {
 		t.Fatalf("rke2 ingress_class = %+v", ingressParams)
+	}
+}
+
+func makeTestJWT(exp time.Time) string {
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp.Unix())))
+	return header + "." + payload + ".sig"
+}
+
+func TestClusterSharedIngressModeAndCredentialExpiry(t *testing.T) {
+	env := newT11Env(t)
+	token, workspaceID := env.bootstrapWorkspace("infra-shared-expiry")
+	cpID, cpToken := env.enrollMachine(workspaceID, token, "shared-cp", "linux", "amd64")
+
+	// Precheck and create a shared NodePort cluster.
+	precheck := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/clusters/prechecks", token, map[string]any{
+		"machines":           []any{map[string]any{"machine_id": cpID, "role": "control_plane"}},
+		"distribution":       "k3s",
+		"kubernetes_version": "1.30",
+		"ingress_mode":       "shared",
+		"ingress_http_port":  30080,
+		"ingress_https_port": 30443,
+	})
+	expectStatus(t, precheck, http.StatusAccepted, "shared precheck")
+	preOp, _ := precheck.body["operation"].(map[string]any)
+	precheckID := str(preOp, "id")
+	claim := env.request(http.MethodPost, "/api/v1/machines/infra-operations/claim", cpToken, nil)
+	expectStatus(t, claim, http.StatusOK, "claim precheck")
+	step, _ := claim.body["step"].(map[string]any)
+	expectStatus(t, env.request(http.MethodPost, "/api/v1/machines/infra-operations/"+str(step, "step_id")+"/result", cpToken, map[string]any{
+		"state": "succeeded", "result": map[string]any{"supported": true},
+	}), http.StatusOK, "report precheck")
+
+	created := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/clusters", token, map[string]any{
+		"source": "created", "name": "shared-k3s", "precheck_id": precheckID,
+	})
+	expectStatus(t, created, http.StatusCreated, "create shared cluster")
+	cluster, _ := created.body["cluster"].(map[string]any)
+	clusterID := str(cluster, "id")
+	if str(cluster, "ingress_mode") != "shared" {
+		t.Fatalf("cluster ingress_mode = %s", created.raw)
+	}
+
+	fake := newFakeKube(t)
+	fake.allowAllRequired()
+	validExp := time.Now().UTC().Add(365 * 24 * time.Hour)
+	for _, expected := range []string{"install_control_plane", "init_cluster", "install_ingress", "verify_cluster"} {
+		claim := env.request(http.MethodPost, "/api/v1/machines/infra-operations/claim", cpToken, nil)
+		expectStatus(t, claim, http.StatusOK, "claim "+expected)
+		step, _ := claim.body["step"].(map[string]any)
+		if str(step, "name") != expected {
+			t.Fatalf("expected step %s, got %s", expected, str(step, "name"))
+		}
+		body := map[string]any{"state": "succeeded", "detail": expected + " ok"}
+		switch expected {
+		case "init_cluster":
+			body["result"] = map[string]any{"api_server": fake.server.URL, "kube_token_expires_at": validExp.Format(time.RFC3339)}
+			body["secrets"] = map[string]any{"ca_cert_pem": "ca", "kube_token": makeTestJWT(validExp), "join_token": "jt"}
+		case "install_ingress":
+			body["result"] = map[string]any{"ingress_class": "traefik", "ready": true, "upstream_addresses": []string{"127.0.0.1:30080", "127.0.0.1:30443"}}
+		case "verify_cluster":
+			body["result"] = map[string]any{"nodes": []any{map[string]any{"name": "cp-1", "ready": true}}}
+		}
+		expectStatus(t, env.request(http.MethodPost, "/api/v1/machines/infra-operations/"+str(step, "step_id")+"/result", cpToken, body),
+			http.StatusOK, "report "+expected)
+	}
+
+	detail := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/clusters/"+clusterID, token, nil)
+	expectStatus(t, detail, http.StatusOK, "cluster detail")
+	got := detail.body
+	if str(got, "credential_state") != "valid" || str(got, "credential_expires_at") == "" {
+		t.Fatalf("credential expiry metadata missing: %s", detail.raw)
+	}
+	upstreams, _ := got["ingress_upstreams"].([]any)
+	if len(upstreams) != 2 {
+		t.Fatalf("ingress_upstreams = %s", detail.raw)
+	}
+
+	// Adopting and rotating credentials on an adopted cluster parses JWT expiry and marks expiring/expired.
+	expiringAdopt := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/clusters", token, map[string]any{
+		"source":     "adopted",
+		"name":       "adopted-jwt",
+		"api_server": fake.server.URL,
+		"credential": makeTestJWT(time.Now().UTC().Add(2 * 24 * time.Hour)),
+	})
+	expectStatus(t, expiringAdopt, http.StatusCreated, "adopt expiring jwt cluster")
+	adoptedCluster, _ := expiringAdopt.body["cluster"].(map[string]any)
+	if str(adoptedCluster, "credential_state") != "expiring" {
+		t.Fatalf("adopted expiring credential state = %s", expiringAdopt.raw)
+	}
+	rotatedExpired := env.request(http.MethodPut, "/api/v1/workspaces/"+workspaceID+"/clusters/"+str(adoptedCluster, "id")+"/credential", token, map[string]any{
+		"credential": makeTestJWT(time.Now().UTC().Add(-time.Hour)),
+	})
+	expectStatus(t, rotatedExpired, http.StatusOK, "rotate expired jwt")
+	if str(rotatedExpired.body, "credential_state") != "expired" {
+		t.Fatalf("expired credential state = %s", rotatedExpired.raw)
 	}
 }

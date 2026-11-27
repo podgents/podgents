@@ -297,6 +297,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Alerting engine: syncs built-in alert rules, evaluates due rules, and dispatches alert notifications.
 	go services.alertingEngine.Run(ctx)
 
+	// Interrupted release recovery: verifies or finalizes releases left deploying when the control plane restarts.
+	go services.releases.RecoverInFlight(ctx)
+
 	// Official runtime: the platform-provided Pi host registers as a machine per workspace and
 	// executes through the normal claim/lease path.
 	go func() {

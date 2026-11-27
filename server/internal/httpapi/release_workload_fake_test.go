@@ -27,6 +27,9 @@ type fakeKubeDeployment struct {
 func (f *fakeKube) handleWorkload(w http.ResponseWriter, r *http.Request) bool {
 	path := r.URL.Path
 	switch {
+	case strings.HasPrefix(path, "/apis/batch/v1/namespaces/") && strings.Contains(path, "/jobs"):
+		f.handleJobs(w, r)
+		return true
 	case strings.HasPrefix(path, "/apis/apps/v1/namespaces/") && strings.Contains(path, "/deployments"):
 		f.handleDeployments(w, r)
 		return true
@@ -431,4 +434,56 @@ func (f *fakeKube) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeTestJSON(w, map[string]any{"kind": "PodMetricsList", "items": items})
+}
+
+func (f *fakeKube) handleJobs(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/apis/batch/v1/namespaces/")
+	parts := strings.Split(rest, "/")
+	namespace := parts[0]
+	f.mu.Lock()
+	if f.jobs == nil {
+		f.jobs = map[string]bool{}
+	}
+	failJob := f.failPreDeployJob
+	f.mu.Unlock()
+	if len(parts) == 2 && parts[1] == "jobs" && r.Method == http.MethodPost {
+		var body struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.jobs[namespace+"/"+body.Metadata.Name] = true
+		f.mu.Unlock()
+		writeTestJSON(w, map[string]any{"kind": "Job", "metadata": map[string]any{"name": body.Metadata.Name}})
+		return
+	}
+	if len(parts) >= 3 {
+		key := namespace + "/" + parts[2]
+		switch r.Method {
+		case http.MethodDelete:
+			f.mu.Lock()
+			delete(f.jobs, key)
+			f.mu.Unlock()
+			writeTestJSON(w, map[string]any{"kind": "Status", "status": "Success"})
+		default:
+			f.mu.Lock()
+			exists := f.jobs[key]
+			f.mu.Unlock()
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			status := map[string]any{"succeeded": 1}
+			if failJob {
+				status = map[string]any{"failed": 1}
+			}
+			writeTestJSON(w, map[string]any{
+				"kind":     "Job",
+				"metadata": map[string]any{"name": parts[2]},
+				"status":   status,
+			})
+		}
+	}
 }

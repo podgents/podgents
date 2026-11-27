@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"net/url"
@@ -31,6 +33,12 @@ type Cluster struct {
 	KubernetesVersion    string                     `json:"kubernetes_version"`
 	Distribution         string                     `json:"distribution"`
 	IngressClass         string                     `json:"ingress_class,omitempty"` // IngressClass used for ingress; empty means the cluster default
+	IngressMode          string                     `json:"ingress_mode,omitempty"`
+	IngressHTTPPort      *int                       `json:"ingress_http_port,omitempty"`
+	IngressHTTPSPort     *int                       `json:"ingress_https_port,omitempty"`
+	IngressUpstreams     []string                   `json:"ingress_upstreams,omitempty"`
+	CredentialExpiresAt  *time.Time                 `json:"credential_expires_at,omitempty"`
+	CredentialState      string                     `json:"credential_state,omitempty"`
 	Support              ClusterSupport             `json:"support"`
 	Capabilities         map[string]CapabilityCheck `json:"capabilities"`
 	Connectivity         Connectivity               `json:"connectivity"`
@@ -105,6 +113,9 @@ type PrecheckInput struct {
 	PodCIDR           string            `json:"pod_cidr"`
 	ServiceCIDR       string            `json:"service_cidr"`
 	IngressClass      string            `json:"ingress_class"`
+	IngressMode       string            `json:"ingress_mode"`
+	IngressHTTPPort   int               `json:"ingress_http_port"`
+	IngressHTTPSPort  int               `json:"ingress_https_port"`
 	Mirror            string            `json:"mirror"`
 }
 
@@ -136,6 +147,8 @@ type AdoptionResult struct {
 const clusterColumns = `
 	c.id, c.name, c.origin, c.state, c.api_server, coalesce(c.ca_cert_pem, ''),
 	c.kubernetes_version, c.distribution, c.ingress_class,
+	c.ingress_mode, c.ingress_http_port, c.ingress_https_port, c.ingress_upstreams,
+	c.credential_expires_at,
 	c.capabilities, c.connectivity, c.last_error,
 	(s.id IS NOT NULL) AS credential_configured,
 	(j.id IS NOT NULL) AS join_token_configured,
@@ -241,10 +254,12 @@ type rowScanner interface {
 
 func (s *Service) scanCluster(row rowScanner) (Cluster, error) {
 	var cluster Cluster
-	var capabilities, connectivity, failure []byte
-	var detachedAt, destroyedAt, nodesObservedAt *time.Time
+	var capabilities, connectivity, failure, upstreams []byte
+	var detachedAt, destroyedAt, nodesObservedAt, credExpiresAt *time.Time
 	if err := row.Scan(&cluster.ID, &cluster.Name, &cluster.Origin, &cluster.State, &cluster.APIServer,
 		&cluster.CACertPEM, &cluster.KubernetesVersion, &cluster.Distribution, &cluster.IngressClass,
+		&cluster.IngressMode, &cluster.IngressHTTPPort, &cluster.IngressHTTPSPort, &upstreams,
+		&credExpiresAt,
 		&capabilities, &connectivity, &failure, &cluster.CredentialConfigured, &cluster.JoinTokenConfigured,
 		&cluster.CreatedAt, &cluster.UpdatedAt, &detachedAt, &destroyedAt, &cluster.Version,
 		&nodesObservedAt, &cluster.NodeCount, &cluster.ReadyNodeCount, &cluster.MachineCount); err != nil {
@@ -253,6 +268,11 @@ func (s *Service) scanCluster(row rowScanner) (Cluster, error) {
 		}
 		return Cluster{}, errUnavailable("")
 	}
+	if len(upstreams) > 0 && string(upstreams) != "null" {
+		_ = json.Unmarshal(upstreams, &cluster.IngressUpstreams)
+	}
+	cluster.CredentialExpiresAt = utcPointer(credExpiresAt)
+	cluster.CredentialState = deriveCredentialState(cluster.CredentialConfigured, cluster.CredentialExpiresAt, s.now())
 	cluster.Capabilities = map[string]CapabilityCheck{}
 	if value, ok := unmarshalAny(capabilities).(map[string]any); ok {
 		for name, raw := range value {
@@ -409,13 +429,14 @@ func (s *Service) AdoptCluster(ctx context.Context, workspaceID, actorID string,
 	if err != nil {
 		return AdoptionResult{}, err
 	}
+	credExpiresAt := parseJWTCredentialExpiry(credential)
 	var clusterID string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO clusters (workspace_id, name, origin, state, api_server, ca_cert_pem,
-		                      credential_secret_id, ingress_class, created_by, updated_at)
-		VALUES ($1,$2,'adopted','pending',$3,NULLIF($4,''),$5,$6,$7,$8)
+		                      credential_secret_id, credential_expires_at, ingress_class, created_by, updated_at)
+		VALUES ($1,$2,'adopted','pending',$3,NULLIF($4,''),$5,$6,$7,$8,$9)
 		RETURNING id`,
-		workspaceID, name, apiServer, caPEM, secretID, ingressClass, actorID, now).Scan(&clusterID)
+		workspaceID, name, apiServer, caPEM, secretID, credExpiresAt, ingressClass, actorID, now).Scan(&clusterID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return AdoptionResult{}, errConflict("cluster_name_taken", map[string]any{"name": name})
@@ -880,12 +901,13 @@ func (s *Service) RotateClusterCredential(ctx context.Context, workspaceID, clus
 			return Cluster{}, errUnavailable("")
 		}
 	}
+	credExpiresAt := parseJWTCredentialExpiry(credential)
 	if _, err := tx.Exec(ctx, `
-		UPDATE clusters SET credential_secret_id = $3, ca_cert_pem = $4,
-		       kubernetes_version = $5, distribution = $6, capabilities = $7,
-		       connectivity = $8, last_error = NULL, updated_at = $9, version = version + 1
+		UPDATE clusters SET credential_secret_id = $3, credential_expires_at = $4, ca_cert_pem = $5,
+		       kubernetes_version = $6, distribution = $7, capabilities = $8,
+		       connectivity = $9, last_error = NULL, updated_at = $10, version = version + 1
 		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, clusterID, secretID, nextCA, result.Version, result.Distribution,
+		workspaceID, clusterID, secretID, credExpiresAt, nextCA, result.Version, result.Distribution,
 		marshaled(result.Capabilities), marshaled(connectivityPayload(result.Connectivity)), now); err != nil {
 		return Cluster{}, errUnavailable("")
 	}
@@ -959,4 +981,40 @@ func isUniqueViolation(err error) bool {
 		return state.SQLState() == "23505"
 	}
 	return false
+}
+
+// parseJWTCredentialExpiry extracts the exp claim from a JWT service account token without verifying signatures.
+func parseJWTCredentialExpiry(token string) *time.Time {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp <= 0 {
+		return nil
+	}
+	exp := time.Unix(claims.Exp, 0).UTC()
+	return &exp
+}
+
+func deriveCredentialState(configured bool, expiresAt *time.Time, now time.Time) string {
+	if !configured {
+		return "missing"
+	}
+	if expiresAt == nil {
+		return "unknown"
+	}
+	if !expiresAt.After(now) {
+		return "expired"
+	}
+	if expiresAt.Sub(now) <= 30*24*time.Hour {
+		return "expiring"
+	}
+	return "valid"
 }
