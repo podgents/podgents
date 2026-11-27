@@ -48,6 +48,8 @@ var permissionLabelByKey = map[string][2]string{
 	"perm.infra.environment_manage":    {"管理环境", "Manage environments"},
 	"perm.infra.ingress_manage":        {"管理入口", "Manage ingress"},
 	"perm.infra.cert_manage":           {"管理证书", "Manage certificates"},
+	"perm.infra.alert_manage":          {"管理告警规则", "Manage alert rules"},
+	"perm.infra.alert_respond":         {"处置告警事件", "Respond to alert events"},
 	"perm.infra.read":                  {"查看集群与节点", "View clusters and nodes"},
 	"perm.workspace.settings":          {"修改空间设置", "Change workspace settings"},
 	"perm.workspace.repo_read":         {"查看工作空间仓库", "View workspace repositories"},

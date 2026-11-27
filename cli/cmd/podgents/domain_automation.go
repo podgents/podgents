@@ -439,3 +439,33 @@ func runAutomationRuns(inv *invocation) int {
 		columns: []string{"id", "status", "trigger", "created_at", "started_at", "finished_at", "error"},
 	}, nil)
 }
+
+func runAutomationDuplicate(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	automationID, err := inv.arg(0, "automation-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		automationPath(workspaceID)+"/"+url.PathEscape(automationID)+"/duplicate", nil, nil)
+}
+
+func runAutomationRunGet(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	automationID, err := inv.arg(0, "automation-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	runID, err := inv.arg(1, "run-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		automationPath(workspaceID)+"/"+url.PathEscape(automationID)+"/runs/"+url.PathEscape(runID), nil, nil)
+}

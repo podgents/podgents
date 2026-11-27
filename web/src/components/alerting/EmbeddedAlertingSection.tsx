@@ -80,7 +80,8 @@ export function EmbeddedAlertingSection({
   const { config, can } = useSession();
   const { toast } = useToast();
   const ws = config.workspaceId ?? "";
-  const canEdit = can("infra.machine.collector.configure");
+  const canEdit = can("infra.alert.manage");
+  const canRespond = can("infra.alert.respond");
 
   const [tab, setTab] = useState<ObjectAlertTab>("rules");
   const tabInitializedRef = useRef(false);
@@ -638,7 +639,7 @@ export function EmbeddedAlertingSection({
                       <TableCell className="text-tiny text-ink-4">{format.relative(ev.started_at)}</TableCell>
                       <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex items-center justify-end gap-1">
-                          {ev.state === "firing" ? (
+                          {canRespond && ev.state === "firing" ? (
                             <Button
                               size="icon-sm"
                               variant="ghost"
@@ -665,15 +666,17 @@ export function EmbeddedAlertingSection({
                                   <BellOff className="ic" aria-hidden="true" />
                                 </Button>
                               ) : null}
-                              <Button
-                                size="icon-sm"
-                                variant="ghost"
-                                aria-label={t("alerting.action.resolve")}
-                                title={t("alerting.action.resolve")}
-                                onClick={() => void quickTransition(ev, "resolve")}
-                              >
-                                <CheckCircle2 className="ic" aria-hidden="true" />
-                              </Button>
+                              {canRespond ? (
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  aria-label={t("alerting.action.resolve")}
+                                  title={t("alerting.action.resolve")}
+                                  onClick={() => void quickTransition(ev, "resolve")}
+                                >
+                                  <CheckCircle2 className="ic" aria-hidden="true" />
+                                </Button>
+                              ) : null}
                             </>
                           ) : null}
                         </div>

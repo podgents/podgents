@@ -31,7 +31,7 @@ function renderAlerts() {
             id: WORKSPACE_ID,
             name: "Prod Space",
             role: "superadmin",
-            permissions: ["infra.read", "infra.machine.collector.configure"],
+            permissions: ["infra.read", "infra.alert.manage", "infra.alert.respond", "infra.machine.collector.configure"],
           },
         ],
       });
@@ -378,7 +378,7 @@ describe("AlertsView", () => {
               id: WORKSPACE_ID,
               name: "Prod Space",
               role: "superadmin",
-              permissions: ["infra.read", "infra.machine.collector.configure"],
+              permissions: ["infra.read", "infra.alert.manage", "infra.alert.respond", "infra.machine.collector.configure"],
             },
           ],
         });
