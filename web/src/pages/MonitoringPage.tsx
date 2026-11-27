@@ -99,6 +99,7 @@ export function MonitoringPage({
   const { toast } = useToast();
   const ws = session.config.workspaceId ?? "";
   const canEdit = session.can("infra.machine.collector.configure");
+  const canEditAlerts = session.can("infra.alert.manage");
 
   const machinesState = useMachines(session.config);
   const clustersState = useClusters(session.config);
@@ -425,7 +426,7 @@ export function MonitoringPage({
           initialScopeKind={initialTargetKind}
           initialScopeId={initialTargetId}
           refreshTick={alertsRefreshTick}
-          canEdit={canEdit}
+          canEdit={canEditAlerts}
           targets={targetCatalog}
           observedMetrics={metrics}
           onSummaryChange={setAlertSummary}

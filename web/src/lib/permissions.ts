@@ -67,6 +67,7 @@ const RISKY_POINTS = new Set([
   "infra.node.manage",
   "infra.ingress.manage",
   "infra.cert.manage",
+  "infra.alert.manage",
   "workspace.settings.update",
   "workspace.member.remove",
   "workspace.role.transfer",

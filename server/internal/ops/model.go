@@ -306,6 +306,7 @@ func RelevantPermissionsForKind(kind string) []string {
 	case ObjectMachine:
 		return []string{
 			"infra.read",
+			"infra.alert.respond",
 			"infra.machine.collector.configure",
 			"infra.machine.update",
 			"infra.machine.shell",
@@ -314,6 +315,7 @@ func RelevantPermissionsForKind(kind string) []string {
 	case ObjectCluster:
 		return []string{
 			"infra.read",
+			"infra.alert.respond",
 			"infra.node.manage",
 			"infra.cluster.pod_exec",
 			"infra.cluster.adopt",
@@ -322,6 +324,7 @@ func RelevantPermissionsForKind(kind string) []string {
 	case ObjectEnvironment:
 		return []string{
 			"infra.read",
+			"infra.alert.respond",
 			"infra.environment.manage",
 			"infra.ingress.manage",
 			"infra.cert.manage",
@@ -331,6 +334,7 @@ func RelevantPermissionsForKind(kind string) []string {
 			"app.read",
 			"app.logs.read",
 			"app.metrics.read",
+			"infra.alert.respond",
 			"app.instance.restart",
 			"app.instance.scale",
 			"app.config.save",
@@ -342,6 +346,7 @@ func RelevantPermissionsForKind(kind string) []string {
 		return []string{
 			"collab.project.read",
 			"collab.project.manage",
+			"infra.alert.respond",
 			"app.read",
 			"app.logs.read",
 			"app.instance.restart",

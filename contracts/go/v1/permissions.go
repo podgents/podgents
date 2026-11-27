@@ -88,6 +88,10 @@ const (
 	PermEnvManage      PermissionPoint = "infra.environment.manage"
 	PermIngressManage  PermissionPoint = "infra.ingress.manage"
 	PermCertManage     PermissionPoint = "infra.cert.manage"
+	// PermAlertManage creates, updates, toggles, resets, and deletes alert rules, silences, and notification channels.
+	PermAlertManage PermissionPoint = "infra.alert.manage"
+	// PermAlertRespond acknowledges, unacknowledges, resolves, closes, and comments on alert events.
+	PermAlertRespond PermissionPoint = "infra.alert.respond"
 	// InfraRead grants read-only access to clusters, nodes, and environments.
 	PermInfraRead PermissionPoint = "infra.read"
 
@@ -175,6 +179,8 @@ var permissionSpecs = []PermissionSpec{
 	{PermEnvManage, CategoryInfrastructure, "perm.infra.environment_manage", false, RoleAdmin, true},
 	{PermIngressManage, CategoryInfrastructure, "perm.infra.ingress_manage", false, RoleAdmin, true},
 	{PermCertManage, CategoryInfrastructure, "perm.infra.cert_manage", false, RoleAdmin, true},
+	{PermAlertManage, CategoryInfrastructure, "perm.infra.alert_manage", false, RoleAdmin, true},
+	{PermAlertRespond, CategoryInfrastructure, "perm.infra.alert_respond", false, RoleMember, true},
 	{PermInfraRead, CategoryInfrastructure, "perm.infra.read", false, RoleMember, false},
 
 	{PermWorkspaceSettings, CategoryWorkspaceAdmin, "perm.workspace.settings", false, RoleSuperAdmin, true},
