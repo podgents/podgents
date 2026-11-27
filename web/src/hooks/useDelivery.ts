@@ -495,11 +495,17 @@ export function useAppGitBranches(config: ClientConfig, appId: string, enabled: 
 }
 
 /** Recent commits on a branch fetched from the hosting API when supported. */
-export function useAppGitCommits(config: ClientConfig, appId: string, branch: string | undefined, enabled: boolean) {
+export function useAppGitCommits(
+  config: ClientConfig,
+  appId: string,
+  branch: string | undefined,
+  enabled: boolean,
+  limit = 20,
+) {
   const workspaceId = config.workspaceId ?? "";
   return useResource<GitCommitsResult>(
-    catalogKey(config, `app:${appId}:git:commits:${branch ?? ""}`),
-    (signal) => listAppGitCommits(config, workspaceId, appId, branch, 20, signal),
+    catalogKey(config, `app:${appId}:git:commits:${branch ?? ""}:${limit}`),
+    (signal) => listAppGitCommits(config, workspaceId, appId, branch, limit, signal),
     isCatalogReady(config) && Boolean(appId) && Boolean(branch) && enabled,
   );
 }
