@@ -223,7 +223,7 @@ export function AgentCard({
 
 /**
  * Single-agent desktop widget across 1x1, 2x1, 2x2, 3x2 and 4x2 proportions.
- * Combines Gent identity, live running state, 7d performance and one-click topic launch.
+ * Combines Gent identity, live running state and one-click topic launch.
  */
 export function AgentWidget({ agent, size }: { agent: Agent; size: WidgetSize }) {
   const { t } = useI18n();
