@@ -509,7 +509,8 @@ type podSummary struct {
 	NodeName  string `json:"node,omitempty"`
 	StartedAt string `json:"started_at,omitempty"`
 	// Reason comes from the container waiting reason; used to map deployment failures to stable codes matching the cluster.
-	Reason string `json:"reason,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 func podSelector(appID string) string {
@@ -570,6 +571,9 @@ func summarizePod(item map[string]any) podSummary {
 			if waiting, ok := state["waiting"].(map[string]any); ok {
 				if reason, ok := waiting["reason"].(string); ok && pod.Reason == "" {
 					pod.Reason = reason
+				}
+				if msg, ok := waiting["message"].(string); ok && pod.Message == "" {
+					pod.Message = msg
 				}
 			}
 			if running, ok := state["running"].(map[string]any); ok && pod.StartedAt == "" {
@@ -775,4 +779,99 @@ func parseQuantity(raw string, memory bool) (int64, bool) {
 		return 1, true
 	}
 	return millicores, true
+}
+
+func (w workloadTarget) preDeployJobObject(jobName string) map[string]any {
+	container := map[string]any{
+		"name":    "pre-deploy",
+		"image":   w.Image,
+		"command": stringSliceAny(w.Spec.PreDeployCommand),
+	}
+	if env := w.containerEnv(); len(env) > 0 {
+		container["env"] = env
+	}
+	if resources := w.resources(); len(resources) > 0 {
+		container["resources"] = resources
+	}
+	labels := anyMap(w.labels())
+	labels[releaseLabel] = w.ReleaseID
+	labels[componentLabel] = "pre-deploy"
+	return map[string]any{
+		"apiVersion": "batch/v1",
+		"kind":       "Job",
+		"metadata": map[string]any{
+			"name":      jobName,
+			"namespace": w.Namespace,
+			"labels":    labels,
+		},
+		"spec": map[string]any{
+			"backoffLimit":            0,
+			"ttlSecondsAfterFinished": 3600,
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": labels},
+				"spec": map[string]any{
+					"restartPolicy": "Never",
+					"containers":    []any{container},
+				},
+			},
+		},
+	}
+}
+
+// runPreDeployJob creates a one-shot batch/v1 Job for migrations/init tasks and waits until completion or timeout.
+func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target workloadTarget, timeout, poll time.Duration) (string, error) {
+	jobName := "podgents-job-" + shortID(target.ReleaseID)
+	jobsPath := "/apis/batch/v1/namespaces/" + target.Namespace + "/jobs"
+	jobPath := jobsPath + "/" + jobName
+
+	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+	_, found, err := getObject(callCtx, client, jobPath)
+	cancel()
+	if err != nil {
+		return jobName, err
+	}
+	if found {
+		delCtx, delCancel := context.WithTimeout(ctx, client.Timeout())
+		_, _ = client.Do(delCtx, http.MethodDelete, jobPath+"?propagationPolicy=Background", nil, nil)
+		delCancel()
+	}
+	createCtx, createCancel := context.WithTimeout(ctx, client.Timeout())
+	status, err := client.Do(createCtx, http.MethodPost, jobsPath, target.preDeployJobObject(jobName), nil)
+	createCancel()
+	if err != nil {
+		return jobName, err
+	}
+	if status < 200 || status >= 300 {
+		return jobName, fmt.Errorf("创建发布前迁移任务返回 HTTP %d", status)
+	}
+
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		getCtx, getCancel := context.WithTimeout(ctx, client.Timeout())
+		obj, ok, getErr := getObject(getCtx, client, jobPath)
+		getCancel()
+		if getErr == nil && ok {
+			statusMap, _ := obj["status"].(map[string]any)
+			if intFromMap(statusMap, "succeeded") >= 1 {
+				return jobName, nil
+			}
+			if intFromMap(statusMap, "failed") >= 1 {
+				return jobName, fmt.Errorf("发布前迁移任务 %s 执行失败", jobName)
+			}
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return jobName, fmt.Errorf("发布前迁移任务 %s 在等待时间内未完成", jobName)
+		}
+		select {
+		case <-ctx.Done():
+			return jobName, fmt.Errorf("发布前迁移任务 %s 被取消", jobName)
+		case <-time.After(poll):
+		}
+	}
 }

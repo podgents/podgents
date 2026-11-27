@@ -1104,3 +1104,72 @@ func TestIngressLayerIsSeparateFromInstances(t *testing.T) {
 		t.Fatalf("ingress state = %s, want not_ready", str(failedTarget, "ingress"))
 	}
 }
+
+func TestReleaseAppVersionRequiredAndPreDeployJob(t *testing.T) {
+	env := newT14Env(t)
+	token, workspaceID, _ := env.bootstrap("release-fixes")
+	fake := newFakeKube(t)
+	fake.allowAllRequired()
+	clusterID := env.adoptCluster(token, workspaceID, "c-rel", fake)
+	environmentID := env.createEnvironment(token, workspaceID, "prod", clusterID)
+	appID := env.createImageApp(token, workspaceID, "svc")
+	version1 := env.seedVersion(workspaceID, appID, t14Digest1)
+
+	// Save config without app_version_id; releasing without app_version_id must return 422 precheck_failed, never 503.
+	expectStatus(t, env.saveConfig(token, workspaceID, appID, environmentID, map[string]any{
+		"origin": map[string]any{"config_version": 0}, "cluster_ids": []string{clusterID}, "scope_mode": "selected",
+	}), http.StatusOK, "save config without app_version_id")
+	missingVersion := env.publish(token, workspaceID, appID, map[string]any{"environment_id": environmentID})
+	expectStatus(t, missingVersion, http.StatusUnprocessableEntity, "release without app_version_id")
+	expectCode(t, missingVersion, "precheck_failed", "missing app_version_id must fail precheck")
+	if !strings.Contains(string(missingVersion.raw), "app_version_required") {
+		t.Fatalf("missing app_version_id must report app_version_required: %s", missingVersion.raw)
+	}
+
+	// Pre-deploy command creates a batch/v1 Job and fails release when the Job fails.
+	expectStatus(t, env.saveConfig(token, workspaceID, appID, environmentID, map[string]any{
+		"origin":             map[string]any{"config_version": 1},
+		"app_version_id":     version1,
+		"pre_deploy_command": []string{"/bin/sh", "-c", "migrate up"},
+	}), http.StatusOK, "save config with pre_deploy_command")
+	fake.mu.Lock()
+	fake.failPreDeployJob = true
+	fake.mu.Unlock()
+	jobFailed := env.publish(token, workspaceID, appID, map[string]any{
+		"environment_id": environmentID, "app_version_id": version1,
+	})
+	expectStatus(t, jobFailed, http.StatusCreated, "publish with failing pre-deploy job")
+	if str(jobFailed.body, "state") != "failed" {
+		t.Fatalf("failing pre-deploy job must fail release: %s", jobFailed.raw)
+	}
+	failedTarget := findTarget(t, jobFailed.body, clusterID)
+	if str(nested(failedTarget, "error"), "code") != "pre_deploy_job_failed" {
+		t.Fatalf("target failure code = %v, want pre_deploy_job_failed", failedTarget["error"])
+	}
+
+	fake.mu.Lock()
+	fake.failPreDeployJob = false
+	fake.mu.Unlock()
+	jobOK := env.publish(token, workspaceID, appID, map[string]any{
+		"environment_id": environmentID, "app_version_id": version1,
+	})
+	expectStatus(t, jobOK, http.StatusCreated, "publish with succeeding pre-deploy job")
+	if str(jobOK.body, "state") != "succeeded" {
+		t.Fatalf("succeeding pre-deploy job must allow release to succeed: %s", jobOK.raw)
+	}
+
+	// Simulate interrupted deployment left in deploying/verifying on restart and run RecoverInFlight.
+	releaseID := str(jobOK.body, "id")
+	if _, err := env.pool.Exec(context.Background(), `UPDATE releases SET state = 'deploying', finished_at = NULL WHERE id = $1::uuid`, releaseID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(context.Background(), `UPDATE release_targets SET state = 'verifying', finished_at = NULL WHERE release_id = $1::uuid`, releaseID); err != nil {
+		t.Fatal(err)
+	}
+	env.releases.RecoverInFlight(context.Background())
+	recovered := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/apps/"+appID+"/releases/"+releaseID, token, nil)
+	expectStatus(t, recovered, http.StatusOK, "get recovered release")
+	if str(recovered.body, "state") != "succeeded" {
+		t.Fatalf("RecoverInFlight must complete interrupted verifying release: %s", recovered.raw)
+	}
+}

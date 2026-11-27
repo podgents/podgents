@@ -210,6 +210,7 @@ func diffRuntime(previous, next *ConfigView, diff *ConfigDiff) []string {
 		{"service_port", previous.ServicePort, next.ServicePort},
 		{"command", previous.Command, next.Command},
 		{"args", previous.Args, next.Args},
+		{"pre_deploy_command", previous.PreDeployCommand, next.PreDeployCommand},
 		{"resources", previous.Resources, next.Resources},
 		{"replicas", previous.Replicas, next.Replicas},
 		{"health_check", previous.HealthCheck, next.HealthCheck},

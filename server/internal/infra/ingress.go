@@ -717,6 +717,50 @@ func (s *Service) VerifyIngress(ctx context.Context, workspaceID, ingressID, act
 	}
 	now := s.now()
 	observations := map[string]any{}
+	dns, connectivity := s.probeIngressConnectivity(ctx, route, now)
+	observations["dns"] = statusCheckPayload(dns)
+	previous := route.Status.Gateway
+	if previous.CheckedAt != nil {
+		observations["gateway"] = statusCheckPayload(previous)
+	}
+	// For an ingress already pushed: read the actual cluster state back (gateway object, backend endpoints, TLS Secret).
+	// An ingress never pushed stays unknown: without a push there is no gateway fact.
+	gatewayCheck, gatewayTargets, observeErr := s.refreshGatewayLive(ctx, workspaceID, route)
+	if observeErr != nil {
+		return IngressRoute{}, observeErr
+	}
+	if gatewayTargets != nil {
+		observations["gateway"] = statusCheckPayload(gatewayCheck)
+		observations["gateway_targets"] = gatewayTargets
+	}
+	observations["connectivity"] = statusCheckPayload(connectivity)
+	observations["checked_at"] = now.Format(time.RFC3339Nano)
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return IngressRoute{}, errUnavailable("")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		UPDATE ingress_routes SET observations = $3, updated_at = $4, version = version + 1
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, ingressID, marshaled(observations), now); err != nil {
+		return IngressRoute{}, errUnavailable("")
+	}
+	if err := audit.Write(ctx, tx, audit.Entry{
+		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
+		Action: "infra.ingress.verify", TargetKind: "ingress_route", TargetID: ingressID,
+		RequestID: meta.RequestID, TraceID: meta.TraceID,
+		Details: map[string]any{"dns": dns.State, "connectivity": connectivity.State, "http_status": connectivity.HTTPStatus},
+	}); err != nil {
+		return IngressRoute{}, errUnavailable("")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return IngressRoute{}, errUnavailable("")
+	}
+	return s.GetIngress(ctx, workspaceID, ingressID)
+}
+
+func (s *Service) probeIngressConnectivity(ctx context.Context, route IngressRoute, now time.Time) (StatusCheck, StatusCheck) {
 	dns := StatusCheck{State: "unknown", CheckedAt: &now}
 	if net.ParseIP(route.Host) != nil {
 		dns = StatusCheck{State: "not_required", Addresses: []string{route.Host}, CheckedAt: &now,
@@ -732,21 +776,6 @@ func (s *Service) VerifyIngress(ctx context.Context, workspaceID, ingressID, act
 		} else {
 			dns = StatusCheck{State: "resolved", Addresses: addresses, CheckedAt: &now}
 		}
-	}
-	observations["dns"] = statusCheckPayload(dns)
-	previous := route.Status.Gateway
-	if previous.CheckedAt != nil {
-		observations["gateway"] = statusCheckPayload(previous)
-	}
-	// For an ingress already pushed: read the actual cluster state back (gateway object, backend endpoints, TLS Secret).
-	// An ingress never pushed stays unknown: without a push there is no gateway fact.
-	gatewayCheck, gatewayTargets, observeErr := s.refreshGatewayLive(ctx, workspaceID, route)
-	if observeErr != nil {
-		return IngressRoute{}, observeErr
-	}
-	if gatewayTargets != nil {
-		observations["gateway"] = statusCheckPayload(gatewayCheck)
-		observations["gateway_targets"] = gatewayTargets
 	}
 	scheme := "http"
 	if route.TLS {
@@ -775,31 +804,7 @@ func (s *Service) VerifyIngress(ctx context.Context, workspaceID, ingressID, act
 		connectivity = StatusCheck{State: "unknown", Detail: "无法构造入口请求", CheckedAt: &now}
 	}
 	cancelRequest()
-	observations["connectivity"] = statusCheckPayload(connectivity)
-	observations["checked_at"] = now.Format(time.RFC3339Nano)
-
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return IngressRoute{}, errUnavailable("")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `
-		UPDATE ingress_routes SET observations = $3, updated_at = $4, version = version + 1
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, ingressID, marshaled(observations), now); err != nil {
-		return IngressRoute{}, errUnavailable("")
-	}
-	if err := audit.Write(ctx, tx, audit.Entry{
-		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
-		Action: "infra.ingress.verify", TargetKind: "ingress_route", TargetID: ingressID,
-		RequestID: meta.RequestID, TraceID: meta.TraceID,
-		Details: map[string]any{"dns": dns.State, "connectivity": connectivity.State, "http_status": connectivity.HTTPStatus},
-	}); err != nil {
-		return IngressRoute{}, errUnavailable("")
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return IngressRoute{}, errUnavailable("")
-	}
-	return s.GetIngress(ctx, workspaceID, ingressID)
+	return dns, connectivity
 }
 
 func statusCheckPayload(check StatusCheck) map[string]any {

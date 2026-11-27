@@ -263,15 +263,21 @@ func (s *Service) precheckDeploy(ctx context.Context, workspaceID, appID string,
 		ConfigVersion: config.ConfigVersion,
 		Config: SnapshotSpec{
 			ServicePort: config.ServicePort, Command: config.Command, Args: config.Args,
-			Resources: config.Resources, HealthCheck: config.HealthCheck,
+			PreDeployCommand: config.PreDeployCommand,
+			Resources:        config.Resources, HealthCheck: config.HealthCheck,
 			Env: config.Env, Replicas: config.Replicas,
 		},
 		SecretBindings: append([]app.SecretRef{}, config.Secrets...),
 		SecretRefs:     secretRefStrings(config.Secrets),
 		ReplicaChoice:  "config",
 	}
-	// The image must be pinned to an immutable content digest so mutable tags cannot yield different content per target.
-	if strings.TrimSpace(config.ImageDigest) == "" || !strings.Contains(config.ImageRef, "@sha256:") {
+	if strings.TrimSpace(config.AppVersionID) == "" {
+		result.reasons = append(result.reasons, Reason{
+			Code: "app_version_required", Field: "app_version_id",
+			Detail: "配置版本未绑定应用版本；请先构建应用版本或通过 --version 指定",
+		})
+	} else if strings.TrimSpace(config.ImageDigest) == "" || !strings.Contains(config.ImageRef, "@sha256:") {
+		// The image must be pinned to an immutable content digest so mutable tags cannot yield different content per target.
 		result.reasons = append(result.reasons, Reason{
 			Code: "image_not_pinned", Field: "app_version_id",
 			Detail: "镜像版本没有固定 digest；请先用该版本完成构建/解析",
@@ -558,7 +564,7 @@ func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, inte
 		                      config_version, image_ref, image_digest, snapshot, snapshot_digest,
 		                      rollback_of_release_id, retry_of_release_id, actor_kind, actor_id,
 		                      agent_run_id, trace_id, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,'created',$6,$7,$8,$9,$10,$11,
+		VALUES ($1,$2,$3,$4,$5,'created',NULLIF($6,'')::uuid,$7,$8,$9,$10,$11,
 		        NULLIF($12,'')::uuid, NULLIF($13,'')::uuid, $14,$15,NULLIF($16,'')::uuid,$17,$18,$18)`,
 		releaseID, workspaceID, appID, snapshot.EnvironmentID, intent, snapshot.AppVersionID,
 		snapshot.ConfigVersion, snapshot.ImageRef, snapshot.ImageDigest, marshaled(snapshot),
@@ -700,7 +706,7 @@ func (s *Service) persistPrecheckFailure(ctx context.Context, workspaceID, appID
 		                      config_version, image_ref, image_digest, snapshot, snapshot_digest,
 		                      rollback_of_release_id, reasons, actor_kind, actor_id, agent_run_id,
 		                      trace_id, created_at, updated_at, finished_at)
-		VALUES ($1,$2,$3,$4,$5,'failed',$6,$7,$8,$9,$10,$11,NULLIF($12,'')::uuid,$13,$14,$15,
+		VALUES ($1,$2,$3,$4,$5,'failed',NULLIF($6,'')::uuid,$7,$8,$9,$10,$11,NULLIF($12,'')::uuid,$13,$14,$15,
 		        NULLIF($16,'')::uuid,$17,$18,$18,$18)`,
 		releaseID, workspaceID, appID, snapshot.EnvironmentID, intent, snapshot.AppVersionID,
 		snapshot.ConfigVersion, snapshot.ImageRef, snapshot.ImageDigest, marshaled(snapshot),

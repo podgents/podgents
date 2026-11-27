@@ -362,11 +362,41 @@ export function ClusterOverview({
             <DetailField label={t("infra.cluster.api")} value={cluster.api_server || "—"} mono />
             <DetailField label={t("infra.cluster.distribution")} value={cluster.distribution || "—"} mono />
             <DetailField label={t("infra.cluster.ingressClass")} value={cluster.ingress_class || "—"} mono />
+            {cluster.ingress_mode ? (
+              <DetailField label={t("infra.cluster.ingressMode")} value={t(`infra.precheck.ingressMode.${cluster.ingress_mode}`)} />
+            ) : null}
+            {cluster.ingress_upstreams && cluster.ingress_upstreams.length > 0 ? (
+              <DetailField label={t("infra.cluster.ingressUpstreams")} value={cluster.ingress_upstreams.join(" · ")} mono />
+            ) : null}
             <div className="min-w-0">
               <div className="text-micro text-ink-4">{t("infra.cluster.credential")}</div>
-              <Pill tone={cluster.credential_configured ? "ok" : "warn"} size="sm">
-                {cluster.credential_configured ? t("infra.cluster.credentialConfigured") : t("infra.cluster.credentialMissing")}
-              </Pill>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <Pill
+                  tone={
+                    cluster.credential_state === "expired"
+                      ? "err"
+                      : cluster.credential_state === "expiring"
+                        ? "warn"
+                        : cluster.credential_configured
+                          ? "ok"
+                          : "warn"
+                  }
+                  size="sm"
+                >
+                  {cluster.credential_state === "expired"
+                    ? t("infra.cluster.credentialState.expired")
+                    : cluster.credential_state === "expiring"
+                      ? t("infra.cluster.credentialState.expiring")
+                      : cluster.credential_configured
+                        ? t("infra.cluster.credentialConfigured")
+                        : t("infra.cluster.credentialMissing")}
+                </Pill>
+                {cluster.credential_expires_at ? (
+                  <Tag className="font-mono text-micro">
+                    {t("infra.cluster.credentialExpiresAt", { time: format.relative(cluster.credential_expires_at) })}
+                  </Tag>
+                ) : null}
+              </div>
             </div>
             <div className="min-w-0">
               <div className="text-micro text-ink-4">{t("infra.cluster.support")}</div>

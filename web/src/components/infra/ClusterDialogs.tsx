@@ -174,6 +174,11 @@ export function AdoptClusterDialog({
       <FormField label={t("infra.cluster.ingressClass")} htmlFor="adopt-ingress" hint={t("infra.cluster.ingressClassHint")}>
         <Input id="adopt-ingress" value={ingressClass} onChange={(event) => setIngressClass(event.target.value)} autoComplete="off" spellCheck={false} />
       </FormField>
+      <FormDisclosure label={t("infra.cluster.bootstrapCommands")}>
+        <pre className="m-0 whitespace-pre-wrap break-all rounded-lg bg-surface-2 p-2.5 font-mono text-micro leading-relaxed text-ink-2">
+          {`kubectl -n kube-system create serviceaccount podgents-admin\nkubectl create clusterrolebinding podgents-admin \\\n  --clusterrole=cluster-admin \\\n  --serviceaccount=kube-system:podgents-admin\nkubectl -n kube-system create token podgents-admin --duration=87600h`}
+        </pre>
+      </FormDisclosure>
 
         </>
       )}
@@ -259,6 +264,10 @@ export function CreateClusterDialog({
   const [targets, setTargets] = useState<TargetMachine[]>([]);
   const [podCidr, setPodCidr] = useState("10.42.0.0/16");
   const [serviceCidr, setServiceCidr] = useState("10.43.0.0/16");
+  const [ingressMode, setIngressMode] = useState<"exclusive" | "shared" | "external">("exclusive");
+  const [ingressHttpPort, setIngressHttpPort] = useState("30080");
+  const [ingressHttpsPort, setIngressHttpsPort] = useState("30443");
+  const [customIngressClass, setCustomIngressClass] = useState("");
   const [mirror, setMirror] = useState<"default" | "cn">("default");
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
@@ -274,7 +283,10 @@ export function CreateClusterDialog({
     () => distributions.find((item) => item.id === distribution) ?? distributions[0] ?? DEFAULT_DISTRIBUTION,
     [distribution, distributions],
   );
-  const ingressClass = selectedDistro.default_ingress_class;
+  const ingressClass =
+    ingressMode === "external" && customIngressClass.trim()
+      ? customIngressClass.trim()
+      : selectedDistro.default_ingress_class;
   const controlPlaneCount = useMemo(
     () => targets.filter((item) => item.role === "control_plane").length,
     [targets],
@@ -288,10 +300,24 @@ export function CreateClusterDialog({
         targets,
         podCidr: podCidr.trim(),
         serviceCidr: serviceCidr.trim(),
+        ingressMode,
+        ingressHttpPort: ingressHttpPort.trim(),
+        ingressHttpsPort: ingressHttpsPort.trim(),
         ingressClass,
         mirror,
       }),
-    [selectedDistro.id, kubernetesVersion, targets, podCidr, serviceCidr, ingressClass, mirror],
+    [
+      selectedDistro.id,
+      kubernetesVersion,
+      targets,
+      podCidr,
+      serviceCidr,
+      ingressMode,
+      ingressHttpPort,
+      ingressHttpsPort,
+      ingressClass,
+      mirror,
+    ],
   );
   const activeSignatureRef = useRef(configSignature);
   activeSignatureRef.current = configSignature;
@@ -328,6 +354,10 @@ export function CreateClusterDialog({
     setTargets([]);
     setPodCidr("10.42.0.0/16");
     setServiceCidr("10.43.0.0/16");
+    setIngressMode("exclusive");
+    setIngressHttpPort("30080");
+    setIngressHttpsPort("30443");
+    setCustomIngressClass("");
     setMirror("default");
     setFailure(null);
     setPrecheck(null);
@@ -379,6 +409,8 @@ export function CreateClusterDialog({
     setPrecheck(null);
     precheckTracker.replace(null);
     try {
+      const httpPort = Number(ingressHttpPort.trim());
+      const httpsPort = Number(ingressHttpsPort.trim());
       const result = await precheckCluster(session.config, session.config.workspaceId ?? "", {
         machines: targets,
         distribution: selectedDistro.id,
@@ -386,6 +418,13 @@ export function CreateClusterDialog({
         pod_cidr: podCidr.trim() || undefined,
         service_cidr: serviceCidr.trim() || undefined,
         ingress_class: ingressClass,
+        ingress_mode: ingressMode,
+        ...(ingressMode === "shared"
+          ? {
+              ingress_http_port: Number.isFinite(httpPort) && httpPort > 0 ? httpPort : 30080,
+              ingress_https_port: Number.isFinite(httpsPort) && httpsPort > 0 ? httpsPort : 30443,
+            }
+          : {}),
         mirror: mirror === "cn" ? "cn" : undefined,
       });
       // Discard responses resolved after configuration edits or modal close so stale prechecks cannot be applied.
@@ -455,7 +494,11 @@ export function CreateClusterDialog({
   const advancedSummary = [
     podCidr.trim() || "10.42.0.0/16",
     serviceCidr.trim() || "10.43.0.0/16",
-    ingressClass,
+    ingressMode === "shared"
+      ? `${t("infra.precheck.ingressMode.shared")} (${ingressHttpPort.trim() || "30080"}/${ingressHttpsPort.trim() || "30443"})`
+      : ingressMode === "external"
+        ? `${t("infra.precheck.ingressMode.external")} (${ingressClass})`
+        : ingressClass,
     mirror === "cn" ? t("infra.precheck.mirrorCnShort") : null,
   ]
     .filter(Boolean)
@@ -737,9 +780,68 @@ export function CreateClusterDialog({
                   spellCheck={false}
                 />
               </FormField>
-              <FormField label={t("infra.precheck.ingressClass")} htmlFor="precheck-ingress">
-                <Input id="precheck-ingress" value={ingressClass} readOnly disabled className="font-mono text-mini" />
+              <FormField label={t("infra.precheck.ingressMode")} htmlFor="precheck-ingress-mode">
+                <Select
+                  value={ingressMode}
+                  onValueChange={(next) => {
+                    setIngressMode(next as "exclusive" | "shared" | "external");
+                    invalidatePrecheck();
+                  }}
+                >
+                  <SelectTrigger id="precheck-ingress-mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="exclusive">{t("infra.precheck.ingressMode.exclusive")}</SelectItem>
+                      <SelectItem value="shared">{t("infra.precheck.ingressMode.shared")}</SelectItem>
+                      <SelectItem value="external">{t("infra.precheck.ingressMode.external")}</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
               </FormField>
+              <FormField label={t("infra.precheck.ingressClass")} htmlFor="precheck-ingress">
+                <Input
+                  id="precheck-ingress"
+                  value={ingressMode === "external" ? customIngressClass || selectedDistro.default_ingress_class : ingressClass}
+                  readOnly={ingressMode !== "external"}
+                  disabled={ingressMode !== "external"}
+                  onChange={(event) => {
+                    setCustomIngressClass(event.target.value);
+                    invalidatePrecheck();
+                  }}
+                  className="font-mono text-mini"
+                  spellCheck={false}
+                />
+              </FormField>
+              {ingressMode === "shared" ? (
+                <>
+                  <FormField label={t("infra.precheck.ingressHttpPort")} htmlFor="precheck-http-port">
+                    <Input
+                      id="precheck-http-port"
+                      value={ingressHttpPort}
+                      onChange={(event) => {
+                        setIngressHttpPort(event.target.value);
+                        invalidatePrecheck();
+                      }}
+                      className="font-mono text-mini"
+                      inputMode="numeric"
+                    />
+                  </FormField>
+                  <FormField label={t("infra.precheck.ingressHttpsPort")} htmlFor="precheck-https-port">
+                    <Input
+                      id="precheck-https-port"
+                      value={ingressHttpsPort}
+                      onChange={(event) => {
+                        setIngressHttpsPort(event.target.value);
+                        invalidatePrecheck();
+                      }}
+                      className="font-mono text-mini"
+                      inputMode="numeric"
+                    />
+                  </FormField>
+                </>
+              ) : null}
               <FormField label={t("infra.precheck.mirror")} htmlFor="precheck-mirror">
                 <Select
                   value={mirror}

@@ -117,10 +117,16 @@ export interface Cluster {
   api_server?: string;
   ca_cert_pem?: string;
   credential_configured?: boolean;
+  credential_expires_at?: string;
+  credential_state?: "valid" | "expiring" | "expired" | "unknown" | "missing";
   join_token_configured?: boolean;
   kubernetes_version?: string;
   distribution?: string;
   ingress_class?: string;
+  ingress_mode?: "exclusive" | "shared" | "external";
+  ingress_http_port?: number;
+  ingress_https_port?: number;
+  ingress_upstreams?: string[];
   support?: { state: "candidate" | "supported" | "unsupported" | "unknown"; detail?: string };
   capabilities?: Record<string, ClusterCapability>;
   connectivity?: ClusterConnectivity;
@@ -407,6 +413,9 @@ interface PrecheckInput {
   pod_cidr?: string;
   service_cidr?: string;
   ingress_class?: string;
+  ingress_mode?: "exclusive" | "shared" | "external";
+  ingress_http_port?: number;
+  ingress_https_port?: number;
   mirror?: string;
 }
 

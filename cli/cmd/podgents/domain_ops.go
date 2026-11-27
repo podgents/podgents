@@ -39,6 +39,23 @@ func (inv *invocation) record(method, path string, query url.Values, body any) i
 	return inv.outputRecord(raw)
 }
 
+func (inv *invocation) releaseTimeout() time.Duration {
+	if inv.flags != nil && inv.flags.Changed("timeout") {
+		return inv.timeout()
+	}
+	return 5 * time.Minute
+}
+
+func (inv *invocation) recordWithTimeout(timeout time.Duration, method, path string, query url.Values, body any) int {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	raw, _, err := inv.callWith(ctx, method, path, query, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
 // caInput reads the cluster CA certificate from either `--ca-file` or `--ca-stdin`.
 // The CA is public trust material (not a private key), but is still read only from a file or stdin to keep it off the process command line.
 func (inv *invocation) caInput() (string, error) {
@@ -242,7 +259,14 @@ func runClusterPrecheck(inv *invocation) int {
 		"pod_cidr":           strings.TrimSpace(inv.flags.String("pod-cidr")),
 		"service_cidr":       strings.TrimSpace(inv.flags.String("service-cidr")),
 		"ingress_class":      strings.TrimSpace(inv.flags.String("ingress-class")),
+		"ingress_mode":       strings.TrimSpace(inv.flags.String("ingress-mode")),
 		"mirror":             strings.TrimSpace(inv.flags.String("mirror")),
+	}
+	if inv.flags.Changed("ingress-http-port") {
+		body["ingress_http_port"] = inv.flags.Int("ingress-http-port")
+	}
+	if inv.flags.Changed("ingress-https-port") {
+		body["ingress_https_port"] = inv.flags.Int("ingress-https-port")
 	}
 	return inv.record(http.MethodPost,
 		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/clusters/prechecks", nil, body)
@@ -1881,7 +1905,7 @@ func (inv *invocation) releaseCreate(extra map[string]any) int {
 			return inv.out.Error(err)
 		}
 	}
-	return inv.record(http.MethodPost,
+	return inv.recordWithTimeout(inv.releaseTimeout(), http.MethodPost,
 		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/apps/"+url.PathEscape(appID)+"/releases",
 		nil, body)
 }
@@ -1941,7 +1965,7 @@ func runReleaseRetryFailed(inv *invocation) int {
 	if err != nil {
 		return inv.out.Error(err)
 	}
-	return inv.record(http.MethodPost,
+	return inv.recordWithTimeout(inv.releaseTimeout(), http.MethodPost,
 		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/apps/"+url.PathEscape(appID)+
 			"/releases/"+url.PathEscape(releaseID)+"/retry-failed", nil, nil)
 }
