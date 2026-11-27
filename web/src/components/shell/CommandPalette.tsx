@@ -11,6 +11,7 @@ import {
 import {
   Bot,
   Boxes,
+  Columns3,
   Folder,
   GitBranch,
   KeyRound,
@@ -120,6 +121,15 @@ function useBuiltinCommands(): CommandItem[] {
         keywords: ["topics", "chat"],
         icon: <MessageSquare className="ic" />,
         run: () => navigate("topics"),
+      },
+      {
+        id: "page.topic-plaza",
+        group: "pages",
+        page: "topics",
+        label: t("topics.plaza.title"),
+        keywords: ["plaza", "board", "kanban", "public", "topics", "广场", "看板"],
+        icon: <Columns3 className="ic" />,
+        run: () => navigate("topics/plaza"),
       },
       {
         id: "page.agents",

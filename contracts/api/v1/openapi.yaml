@@ -1979,6 +1979,14 @@ paths:
         - name: status
           in: query
           schema: { type: string, enum: [todo, in_progress, awaiting_feedback, done, cancelled] }
+        - name: visibility
+          in: query
+          schema: { type: string, enum: [public, private] }
+          description: 按可见性筛选（私有话题仍只对参与者出现）
+        - name: archived
+          in: query
+          schema: { type: boolean }
+          description: 按归档状态筛选；缺省返回未归档与已归档话题
         - name: project_id
           in: query
           schema: { type: string }

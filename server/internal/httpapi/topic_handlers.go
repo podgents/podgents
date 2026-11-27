@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/topic"
 )
 
@@ -19,6 +20,23 @@ func queryLimit(value string) int {
 	return parsed
 }
 
+func queryOptionalBool(field, raw string) (*bool, error) {
+	value := strings.TrimSpace(strings.ToLower(raw))
+	if value == "" {
+		return nil, nil
+	}
+	switch value {
+	case "true", "1":
+		b := true
+		return &b, nil
+	case "false", "0":
+		b := false
+		return &b, nil
+	default:
+		return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": field, "reason": "invalid_boolean"})
+	}
+}
+
 // handleListTopics returns topics visible to the caller; lists root topics by default, use parent_topic_id to list subtopics.
 func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 	if s.Topics == nil {
@@ -27,9 +45,16 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, _ := principalFrom(r.Context())
 	query := r.URL.Query()
+	archived, err := queryOptionalBool("archived", query.Get("archived"))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	result, err := s.Topics.List(r.Context(), pathParam(r, "workspace_id"), principal.UserID, topic.ListOptions{
 		Query:         strings.TrimSpace(query.Get("q")),
 		Status:        strings.TrimSpace(query.Get("status")),
+		Visibility:    strings.TrimSpace(query.Get("visibility")),
+		Archived:      archived,
 		ProjectID:     strings.TrimSpace(query.Get("project_id")),
 		ParticipantID: strings.TrimSpace(query.Get("participant_id")),
 		Running:       query.Get("running") == "true" || query.Get("running") == "1",

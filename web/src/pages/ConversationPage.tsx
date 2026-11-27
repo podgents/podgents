@@ -335,6 +335,11 @@ export function ConversationPage({
     navigate("topics/new");
   };
 
+  const openPlaza = () => {
+    setLocalCreating(false);
+    navigate("topics/plaza");
+  };
+
   const send = async (text: string, mentions: string[]) => {
     setSending(true);
     setSendError(null);
@@ -642,6 +647,7 @@ export function ConversationPage({
     onFiltersChange: setTopicFilters,
     onSelect: openTopic,
     onNew: openNewTopic,
+    onOpenPlaza: openPlaza,
     hasMore: topicList.hasMore,
     loadingMore: topicList.loadingMore,
     onLoadMore: () => void topicList.loadMore(),
@@ -1073,6 +1079,10 @@ export function ConversationPage({
               onNew={() => {
                 setRailOpen(false);
                 openNewTopic();
+              }}
+              onOpenPlaza={() => {
+                setRailOpen(false);
+                openPlaza();
               }}
             />
           </div>
