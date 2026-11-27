@@ -1716,6 +1716,118 @@ func runAppConfigVersion(inv *invocation) int {
 		nil, nil)
 }
 
+func runAppEnvironments(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	appID, err := inv.requireApp()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.runList(listSpec{
+		path:    "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/apps/" + url.PathEscape(appID) + "/environments",
+		columns: []string{"environment_id", "name", "config_version", "last_release_state"},
+	}, nil)
+}
+
+func runAppConfigDiff(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	appID, err := inv.requireApp()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	environmentID, err := inv.requireEnv()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	from := inv.flags.Int("from")
+	to := inv.flags.Int("to")
+	if !inv.flags.Changed("from") || !inv.flags.Changed("to") {
+		return inv.out.Error(&cli.UsageError{
+			Code:    "cli.usage",
+			Reason:  "missing_flag",
+			Details: map[string]any{"flag": "--from/--to"},
+		})
+	}
+	q := url.Values{
+		"from": {strconv.Itoa(from)},
+		"to":   {strconv.Itoa(to)},
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/apps/"+url.PathEscape(appID)+
+			"/environments/"+url.PathEscape(environmentID)+"/config/diff",
+		q, nil)
+}
+
+func runAppConfigKeys(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	appID, err := inv.requireApp()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	environmentID, err := inv.requireEnv()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/apps/"+url.PathEscape(appID)+
+			"/environments/"+url.PathEscape(environmentID)+"/config/keys",
+		nil, nil)
+}
+
+func runAppConfigSync(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	appID, err := inv.requireApp()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	environmentID, err := inv.requireEnv()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	var body map[string]any
+	if inv.flags.Changed("file") {
+		body, err = readJSONObjectFlag(inv, "file", "config sync JSON")
+		if err != nil {
+			return inv.out.Error(err)
+		}
+	} else {
+		sourceEnv, err := inv.requireFlag("source-env", "--source-env")
+		if err != nil {
+			return inv.out.Error(err)
+		}
+		body = map[string]any{
+			"source_environment_id": sourceEnv,
+		}
+		if inv.flags.Changed("source-version") {
+			body["source_config_version"] = inv.flags.Int("source-version")
+		}
+		if inv.flags.Changed("expected-target-version") {
+			body["expected_target_config_version"] = inv.flags.Int("expected-target-version")
+		}
+		if inv.flags.Changed("sections") {
+			body["sections"] = splitList(inv.flags.String("sections"))
+		}
+		if inv.flags.Bool("dry-run") {
+			body["dry_run"] = true
+		}
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/apps/"+url.PathEscape(appID)+
+			"/environments/"+url.PathEscape(environmentID)+"/config/sync",
+		nil, body)
+}
+
 // ---------- Releases ----------
 
 func runReleaseCreate(inv *invocation) int {

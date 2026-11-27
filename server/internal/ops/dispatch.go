@@ -585,9 +585,6 @@ func (s *Service) resolveActionRecipients(ctx context.Context, in RecordActionIn
 // HumanizeActionLabel produces a readable short label for an agent HTTP operation
 // using the contract permission catalog without exposing raw permission IDs.
 func HumanizeActionLabel(permissionPoint, method, path string) string {
-	if permissionPoint == "infra.read" && strings.Contains(path, "/alerting/events/") {
-		return "Update alert event"
-	}
 	return notification.LocalizedPermissionLabel("en", permissionPoint, "Operation")
 }
 

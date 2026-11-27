@@ -320,6 +320,22 @@
       "elevatable": true
     },
     {
+      "point": "infra.alert.manage",
+      "category": "infrastructure",
+      "label_key": "perm.infra.alert_manage",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
+      "point": "infra.alert.respond",
+      "category": "infrastructure",
+      "label_key": "perm.infra.alert_respond",
+      "app_scoped": false,
+      "min_user_role": "member",
+      "elevatable": true
+    },
+    {
       "point": "infra.read",
       "category": "infrastructure",
       "label_key": "perm.infra.read",

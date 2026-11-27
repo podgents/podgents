@@ -296,6 +296,93 @@ func runMonitorQuery(inv *invocation) int {
 	return inv.outputRecord(raw)
 }
 
+func runMonitorLabels(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	q := url.Values{}
+	for flag, param := range map[string]string{
+		"metric":      "metric",
+		"target-kind": "target_kind",
+		"target-id":   "target_id",
+	} {
+		if v := strings.TrimSpace(inv.flags.String(flag)); v != "" {
+			q.Set(param, v)
+		}
+	}
+	return inv.record(http.MethodGet, "/api/v1/workspaces/"+url.PathEscape(ws)+"/monitoring/labels", q, nil)
+}
+
+func runMonitorDashboardList(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.runList(listSpec{
+		path:    "/api/v1/workspaces/" + url.PathEscape(ws) + "/monitoring/dashboards",
+		columns: []string{"id", "name", "time_range", "refresh_seconds", "is_default", "updated_at"},
+	}, nil)
+}
+
+func runMonitorDashboardGet(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	dashboardID, err := inv.arg(0, "dashboard-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet, "/api/v1/workspaces/"+url.PathEscape(ws)+"/monitoring/dashboards/"+url.PathEscape(dashboardID), nil, nil)
+}
+
+func runMonitorDashboardCreate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body, err := readJSONObjectFlag(inv, "file", "monitoring dashboard JSON")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost, "/api/v1/workspaces/"+url.PathEscape(ws)+"/monitoring/dashboards", nil, body)
+}
+
+func runMonitorDashboardUpdate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	dashboardID, err := inv.arg(0, "dashboard-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body, err := readJSONObjectFlag(inv, "file", "monitoring dashboard JSON")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPut, "/api/v1/workspaces/"+url.PathEscape(ws)+"/monitoring/dashboards/"+url.PathEscape(dashboardID), nil, body)
+}
+
+func runMonitorDashboardDelete(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	dashboardID, err := inv.arg(0, "dashboard-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if err := inv.requireYes("monitor dashboard delete"); err != nil {
+		return inv.out.Error(err)
+	}
+	if _, _, err := inv.call(http.MethodDelete, "/api/v1/workspaces/"+url.PathEscape(ws)+"/monitoring/dashboards/"+url.PathEscape(dashboardID), nil, nil); err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(nil)
+}
+
 func monitorConfigFlags() []cli.FlagDef {
 	return []cli.FlagDef{
 		{Name: "config-file", Kind: cli.FlagString, Summary: "full JSON payload file (- for stdin); overrides individual flags"},

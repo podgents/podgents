@@ -509,6 +509,15 @@ func runStatsReleases(inv *invocation) int {
 		[]string{"id", "app_id", "environment_id", "state", "intent", "created_at"})
 }
 
+func runStatsQuotas(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/stats/quotas", nil, nil)
+}
+
 // statsPage reads a stats drill-down page: the server defines cursor semantics and the CLI only follows it.
 func (inv *invocation) statsPage(suffix string, columns []string) int {
 	if err := inv.requireEndpoint(); err != nil {
