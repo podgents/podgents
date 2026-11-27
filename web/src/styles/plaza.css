@@ -1,0 +1,1010 @@
+/*
+ * Topic Plaza Kanban board styles and motion primitives.
+ * Uses PodGents design tokens exclusively so light, dark, and reduced-motion modes stay consistent.
+ */
+
+/* ============ Topic rail entry ============ */
+.tl-plaza-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: linear-gradient(
+    135deg,
+    var(--surface) 0%,
+    color-mix(in srgb, var(--sage-50) 75%, var(--surface)) 100%
+  );
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+  transition:
+    border-color 0.2s var(--ease),
+    background-color 0.2s var(--ease),
+    transform 0.22s var(--spring),
+    box-shadow 0.2s var(--ease);
+}
+
+.tl-plaza-entry:hover {
+  border-color: var(--sage-300);
+  transform: translateY(-1px);
+  box-shadow: var(--sh);
+}
+
+.tl-plaza-entry:active {
+  transform: translateY(0) scale(0.99);
+}
+
+.tl-plaza-entry-ic {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--sage-100);
+  color: var(--brand-soft-ink);
+  flex: none;
+  transition: transform 0.28s var(--spring), background-color 0.2s var(--ease), color 0.2s var(--ease);
+}
+
+.tl-plaza-entry:hover .tl-plaza-entry-ic {
+  background: var(--brand-solid);
+  color: var(--on-brand);
+  transform: scale(1.06) rotate(-3deg);
+}
+
+.tl-plaza-entry-label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tl-plaza-entry-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--terra);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--terra) 55%, transparent);
+  animation: plaza-radar 2s var(--ease) infinite;
+  flex: none;
+}
+
+.tl-plaza-entry-arrow {
+  color: var(--ink-4);
+  flex: none;
+  transition: transform 0.24s var(--spring), color 0.18s var(--ease);
+}
+
+.tl-plaza-entry:hover .tl-plaza-entry-arrow {
+  color: var(--ink-2);
+  transform: translateX(2.5px);
+}
+
+/* ============ Plaza page shell ============ */
+.plaza-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  overflow: hidden;
+  animation: plaza-fade-in 0.24s var(--ease) both;
+}
+
+/* ============ Toolbar ============ */
+.plaza-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  z-index: 4;
+}
+
+.plaza-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px 0 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.16s var(--ease), background-color 0.16s var(--ease), border-color 0.16s var(--ease);
+}
+
+.plaza-back:hover {
+  color: var(--ink);
+  background: var(--surface-3);
+}
+
+.plaza-back svg {
+  transition: transform 0.22s var(--spring);
+}
+
+.plaza-back:hover svg {
+  transform: translateX(-2px);
+}
+
+.plaza-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.plaza-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.plaza-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--terra-200);
+  background: var(--terra-50);
+  color: var(--terra-soft-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    transform 0.22s var(--spring),
+    background-color 0.18s var(--ease),
+    border-color 0.18s var(--ease),
+    color 0.18s var(--ease);
+}
+
+.plaza-live-pill:hover {
+  transform: translateY(-1px);
+  background: var(--terra-100);
+}
+
+.plaza-live-pill[aria-pressed="true"] {
+  background: var(--terra);
+  border-color: var(--terra);
+  color: #fff;
+}
+
+.plaza-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: plaza-radar 1.8s var(--ease) infinite;
+}
+
+/* Sliding spring scope switcher */
+.plaza-scope {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--sunken);
+  border: 1px solid var(--line-soft);
+  flex: none;
+}
+
+.plaza-scope-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--sh);
+  transform: translateX(calc(var(--scope-idx, 0) * 100%));
+  transition: transform 0.34s var(--spring);
+  pointer-events: none;
+}
+
+[data-theme="dark"] .plaza-scope-thumb {
+  background: var(--surface-3);
+  border-color: var(--line-2);
+}
+
+.plaza-scope-btn {
+  position: relative;
+  z-index: 1;
+  height: 26px;
+  min-width: 66px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.18s var(--ease);
+}
+
+.plaza-scope-btn:hover {
+  color: var(--ink);
+}
+
+.plaza-scope-btn[aria-pressed="true"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.plaza-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.plaza-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 210px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  transition: width 0.28s var(--ease), border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+
+.plaza-search:focus-within {
+  width: 260px;
+  border-color: var(--brand-400);
+  box-shadow: var(--ring);
+}
+
+.plaza-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--ink);
+  outline: none;
+  padding-left: 7px;
+}
+
+.plaza-search input::placeholder {
+  color: var(--ink-4);
+}
+
+/* ============ Mobile lane switcher ============ */
+.plaza-mobile-tabs {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 10px 14px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.plaza-mobile-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+@media (min-width: 761px) {
+  .plaza-mobile-tabs {
+    display: none;
+  }
+}
+
+/* ============ Kanban Board Canvas ============ */
+.plaza-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 16px 20px 18px;
+}
+
+.plaza-board {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+}
+
+.plaza-primary-grid {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(264px, 1fr));
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+}
+
+/* ============ Kanban Lane ============ */
+.plaza-lane {
+  --lane-accent: var(--sage-300);
+  --lane-wash: var(--sage-50);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 14px;
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-2) 86%, transparent);
+  overflow: hidden;
+  transition:
+    border-color 0.22s var(--ease),
+    background-color 0.22s var(--ease),
+    box-shadow 0.24s var(--ease);
+  animation: plaza-lane-in 0.36s var(--ease) calc(var(--lane-i, 0) * 45ms) both;
+}
+
+.plaza-lane[data-status="todo"] {
+  --lane-accent: var(--sage-300);
+  --lane-wash: var(--sage-50);
+}
+
+.plaza-lane[data-status="in_progress"] {
+  --lane-accent: var(--terra);
+  --lane-wash: var(--terra-50);
+}
+
+.plaza-lane[data-status="awaiting_feedback"] {
+  --lane-accent: var(--amber);
+  --lane-wash: var(--warn-bg);
+}
+
+.plaza-lane[data-status="done"] {
+  --lane-accent: var(--ok);
+  --lane-wash: var(--ok-bg);
+}
+
+.plaza-lane[data-status="cancelled"] {
+  --lane-accent: var(--ink-4);
+  --lane-wash: var(--surface-3);
+}
+
+.plaza-lane[data-drop-target="true"] {
+  border-color: var(--lane-accent);
+  background: color-mix(in srgb, var(--lane-wash) 72%, var(--surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lane-accent) 45%, transparent), var(--sh);
+}
+
+.plaza-lane-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px 10px;
+}
+
+.plaza-lane-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.plaza-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  animation: plaza-count-pop 0.3s var(--spring) both;
+}
+
+.plaza-lane-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+/* Magnetic drop zone when dragging over a column */
+.plaza-drop-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 54px;
+  border-radius: 11px;
+  border: 1.5px dashed var(--lane-accent);
+  background: color-mix(in srgb, var(--lane-wash) 80%, transparent);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  animation: plaza-drop-expand 0.24s var(--spring) both;
+  flex: none;
+}
+
+.plaza-lane-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 110px;
+  border-radius: 11px;
+  border: 1px dashed var(--line);
+  color: var(--ink-4);
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+/* Collapsible Cancelled rail on desktop */
+.plaza-cancelled-rail {
+  flex: none;
+  width: 46px;
+  border-radius: 14px;
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 6px;
+  gap: 10px;
+  cursor: pointer;
+  color: var(--ink-3);
+  transition:
+    width 0.32s var(--ease),
+    border-color 0.2s var(--ease),
+    background-color 0.2s var(--ease),
+    color 0.18s var(--ease);
+}
+
+.plaza-cancelled-rail:hover,
+.plaza-cancelled-rail[data-drop-target="true"] {
+  border-color: var(--line-2);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.plaza-cancelled-rail[data-drop-target="true"] {
+  border-color: var(--ink-4);
+  box-shadow: var(--sh);
+}
+
+.plaza-cancelled-vertical {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+}
+
+.plaza-cancelled-expanded {
+  flex: none;
+  width: 276px;
+  animation: plaza-lane-in 0.26s var(--ease) both;
+}
+
+/* ============ Kanban Card ============ */
+.plaza-card {
+  position: relative;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 12px 13px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  overflow: visible;
+  transition:
+    transform 0.24s var(--spring),
+    border-color 0.18s var(--ease),
+    box-shadow 0.22s var(--ease),
+    background-color 0.18s var(--ease),
+    opacity 0.18s var(--ease);
+  animation: plaza-card-in 0.34s var(--ease) calc(var(--card-i, 0) * 32ms) both;
+}
+
+/* Specular spotlight sheen following the pointer */
+.plaza-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: var(--spot-o, 0);
+  transition: opacity 0.26s var(--ease);
+  background: radial-gradient(
+    240px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    color-mix(in srgb, var(--jade) 13%, transparent),
+    transparent 68%
+  );
+}
+
+.plaza-card:hover {
+  transform: translateY(-2.5px);
+  border-color: var(--line-2);
+  box-shadow: var(--sh);
+}
+
+.plaza-card:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.plaza-card[data-selected="true"] {
+  border-color: var(--brand-400);
+  box-shadow: 0 0 0 1px var(--brand-400), var(--sh);
+}
+
+.plaza-card[data-running="true"] {
+  border-color: color-mix(in srgb, var(--terra) 36%, var(--line));
+}
+
+.plaza-card[data-dragging="true"] {
+  opacity: 0.42;
+  transform: scale(0.97);
+  border-style: dashed;
+}
+
+.plaza-card[data-landed="true"] {
+  animation: plaza-card-land 0.44s var(--spring) both;
+}
+
+.plaza-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+}
+
+.plaza-project-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 148px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.plaza-project-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex: none;
+}
+
+.plaza-running-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: var(--terra-100);
+  color: var(--terra-soft-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.plaza-wave {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 9px;
+}
+
+.plaza-wave i {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+  transform-origin: bottom;
+  animation: plaza-eq 0.9s var(--ease) infinite;
+}
+
+.plaza-wave i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.plaza-wave i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+.plaza-card-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.plaza-card-preview {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--ink-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.plaza-card-preview-who {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.plaza-sub-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plaza-sub-track {
+  flex: 1;
+  height: 3.5px;
+  border-radius: 9999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.plaza-sub-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--ok);
+  transition: width 0.4s var(--ease);
+}
+
+.plaza-sub-num {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.plaza-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.plaza-avatars {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.plaza-users {
+  display: inline-flex;
+  align-items: center;
+}
+
+.plaza-users > * {
+  margin-left: -6px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.plaza-users > *:first-child {
+  margin-left: 0;
+}
+
+.plaza-card-time {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-4);
+  white-space: nowrap;
+}
+
+/* Hover quick-action bar tucked cleanly at top-right */
+.plaza-card-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  transform: translateY(-2px) scale(0.96);
+  pointer-events: none;
+  transition: opacity 0.16s var(--ease), transform 0.2s var(--spring);
+  z-index: 2;
+}
+
+.plaza-card:hover .plaza-card-actions,
+.plaza-card:focus-within .plaza-card-actions {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.plaza-act-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+
+.plaza-act-btn:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+/* Mosaic confetti micro-burst on moving a topic to Done */
+.plaza-burst {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.plaza-burst i {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  opacity: 0;
+}
+
+.plaza-burst i:nth-child(1) {
+  background: var(--ok);
+  animation: plaza-spark-1 0.68s var(--ease) both;
+}
+
+.plaza-burst i:nth-child(2) {
+  background: var(--terra);
+  animation: plaza-spark-2 0.68s var(--ease) 0.04s both;
+}
+
+.plaza-burst i:nth-child(3) {
+  background: var(--amber);
+  animation: plaza-spark-3 0.68s var(--ease) 0.07s both;
+}
+
+.plaza-burst i:nth-child(4) {
+  background: var(--brand-500);
+  animation: plaza-spark-4 0.68s var(--ease) 0.02s both;
+}
+
+/* ============ Mobile responsive ============ */
+@media (max-width: 760px) {
+  .plaza-head {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .plaza-controls {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .plaza-search,
+  .plaza-search:focus-within {
+    flex: 1 1 160px;
+    width: auto;
+  }
+
+  .plaza-canvas {
+    padding: 8px 14px 16px;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .plaza-primary-grid {
+    display: flex;
+    gap: 12px;
+  }
+
+  .plaza-lane {
+    flex: 0 0 calc(100vw - 40px);
+    scroll-snap-align: center;
+  }
+
+  .plaza-cancelled-rail {
+    display: none;
+  }
+
+  .plaza-card-actions {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+}
+
+/* ============ Keyframes ============ */
+@keyframes plaza-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes plaza-lane-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes plaza-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes plaza-card-land {
+  0% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-400) 40%, transparent);
+  }
+  60% {
+    transform: scale(1.015);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-400) 20%, transparent), var(--sh);
+  }
+  100% {
+    transform: none;
+    box-shadow: none;
+  }
+}
+
+@keyframes plaza-drop-expand {
+  from {
+    opacity: 0;
+    transform: scaleY(0.82);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes plaza-count-pop {
+  0% {
+    transform: scale(0.84);
+  }
+  65% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes plaza-radar {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes plaza-eq {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes plaza-spark-1 {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(0.6) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-22px, -20px) scale(1.1) rotate(-48deg);
+  }
+}
+
+@keyframes plaza-spark-2 {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(0.6) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(18px, -24px) scale(1) rotate(52deg);
+  }
+}
+
+@keyframes plaza-spark-3 {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(0.6) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(24px, 10px) scale(0.95) rotate(85deg);
+  }
+}
+
+@keyframes plaza-spark-4 {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(0.6) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-14px, 16px) scale(0.9) rotate(-68deg);
+  }
+}
