@@ -21,21 +21,24 @@ export function QuotaOverviewCard({ quotas }: { quotas: StatsQuotasOverview }) {
       <CardHeader className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle>{t("stats.quotas.title")}</CardTitle>
         {summary.total > 0 ? (
-          <div className="flex flex-wrap items-center gap-3 text-micro font-mono tabular-nums text-ink-3">
+          <div className="flex flex-wrap items-center gap-3 text-micro tabular-nums text-ink-3">
             <span className="inline-flex items-center gap-1.5">
               <StatusDot tone="ok" />
-              {summary.healthy}
+              <span>{t("quota.status.ok")}</span>
+              <span className="font-mono">{summary.healthy}</span>
             </span>
             {summary.warning > 0 ? (
               <span className="inline-flex items-center gap-1.5 text-warn">
                 <StatusDot tone="warn" />
-                {summary.warning}
+                <span>{t("quota.status.warning")}</span>
+                <span className="font-mono">{summary.warning}</span>
               </span>
             ) : null}
             {summary.exhausted > 0 ? (
               <span className="inline-flex items-center gap-1.5 text-err">
                 <StatusDot tone="err" />
-                {summary.exhausted}
+                <span>{t("quota.status.exhausted")}</span>
+                <span className="font-mono">{summary.exhausted}</span>
               </span>
             ) : null}
           </div>
