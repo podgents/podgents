@@ -227,6 +227,43 @@ func TestBuiltinContentFollowsRelease(t *testing.T) {
 	}
 }
 
+func TestBuiltinCheckKeepsFollowingTheRelease(t *testing.T) {
+	svc, _, wsID, _ := builtinFixture(t, "podgents_skill_builtin_check_it")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	original := append([]builtinSpec(nil), builtinSpecs...)
+	t.Cleanup(func() { builtinSpecs = original })
+
+	skills, err := svc.List(ctx, wsID)
+	if err != nil {
+		t.Fatalf("list skills: %v", err)
+	}
+	browser := builtinByKey(t, skills, BuiltinKeyAgentBrowser)
+
+	// A release ships new content and the workspace checks it before the catalog is listed again.
+	shipBuiltin(t, BuiltinKeyAgentBrowser, "# agent-browser\n\nrelease two", "Browser automation CLI for AI agents")
+	checked, err := svc.CheckUpdate(ctx, wsID, browser.ID)
+	if err != nil {
+		t.Fatalf("check builtin update: %v", err)
+	}
+	if !checked.UpdateAvailable {
+		t.Fatalf("checked builtin = no update available, want one")
+	}
+	if checked.UpstreamHash != "" {
+		t.Fatalf("checked builtin = upstream hash %q, want the alignment marker left alone", checked.UpstreamHash)
+	}
+
+	skills, err = svc.List(ctx, wsID)
+	if err != nil {
+		t.Fatalf("list skills after check: %v", err)
+	}
+	browser = builtinByKey(t, skills, BuiltinKeyAgentBrowser)
+	if browser.Version != 2 || !strings.Contains(browser.Content, "release two") {
+		t.Fatalf("builtin after check = version %d content %q, want version 2 with the release content", browser.Version, browser.Content)
+	}
+}
+
 // shipBuiltin replaces the shipped content of one built-in skill, standing in for a release.
 func shipBuiltin(t *testing.T, key, content, description string) {
 	t.Helper()
