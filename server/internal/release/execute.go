@@ -919,6 +919,14 @@ func apiReason(err error, fallback string) string {
 	return fallback
 }
 
+// closeUnresumableRelease finalizes a release the restart cannot resume, so it does not stay open and
+// get picked up again on every boot.
+func (s *Service) closeUnresumableRelease(ctx context.Context, workspaceID, releaseID, code, detail string) {
+	if err := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{Code: code, Detail: detail}}); err != nil {
+		s.opts.Logger.Error("release_recovery_finalize_failed", "error", err, "release_id", releaseID)
+	}
+}
+
 // RecoverInFlight finalizes or completes in-flight releases left open when the control plane restarts.
 func (s *Service) RecoverInFlight(ctx context.Context) {
 	rows, err := s.pool.Query(ctx, `
@@ -959,6 +967,8 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 		var snapshot Snapshot
 		if err := json.Unmarshal(item.snapshotRaw, &snapshot); err != nil {
 			s.opts.Logger.Error("release_recovery_snapshot_invalid", "error", err, "release_id", item.releaseID)
+			s.closeUnresumableRelease(ctx, item.workspaceID, item.releaseID, "snapshot_invalid",
+				"发布快照无法读取，发布未完成")
 			continue
 		}
 		var changeID string
@@ -978,6 +988,8 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 		targets, err := s.loadTargets(ctx, item.workspaceID, item.releaseID)
 		if err != nil {
 			s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "unavailable"})
+			s.closeUnresumableRelease(ctx, item.workspaceID, item.releaseID, "targets_unavailable",
+				"重启后无法读取发布目标，发布未完成")
 			continue
 		}
 		replicas := replicasByCluster(snapshot.Targets)

@@ -203,6 +203,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
+	// Anything older than this process belongs to a previous run: recovery finalizes those rows and
+	// leaves deploys started here alone.
+	startedAt := time.Now().UTC()
 
 	store, err := store.Open(ctx, cfg.Database)
 	if err != nil {
@@ -301,7 +304,7 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// restarts, then closes the deploys whose release they finalized so no row stays open.
 	go func() {
 		services.releases.RecoverInFlight(ctx)
-		services.apps.RecoverInterruptedDeploys(ctx)
+		services.apps.RecoverInterruptedDeploys(ctx, startedAt)
 	}()
 
 	// Official runtime: the platform-provided Pi host registers as a machine per workspace and
