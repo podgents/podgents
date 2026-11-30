@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { CheckCircle2, ChevronRight, History, ShieldCheck, ShieldQuestion, XCircle } from "lucide-react";
+import { Ban, CheckCircle2, ChevronRight, History, ShieldCheck, ShieldQuestion, XCircle } from "lucide-react";
 
 import { Pill } from "@/components/ui/pill";
 import { useI18n } from "@/lib/i18n";
@@ -140,8 +140,22 @@ export function AgentOpsSection({ agentId }: { agentId: string }) {
                 ))
               : actions.slice(0, 4).map((act) => {
                   const outcome = act.outcome;
-                  const Icon = outcome === "succeeded" ? CheckCircle2 : outcome === "awaiting_approval" ? ShieldQuestion : XCircle;
-                  const tone = outcome === "succeeded" ? "text-ok" : outcome === "awaiting_approval" ? "text-warn" : "text-err";
+                  const Icon =
+                    outcome === "succeeded"
+                      ? CheckCircle2
+                      : outcome === "awaiting_approval"
+                        ? ShieldQuestion
+                        : outcome === "denied"
+                          ? Ban
+                          : XCircle;
+                  const tone =
+                    outcome === "succeeded"
+                      ? "text-ok"
+                      : outcome === "awaiting_approval"
+                        ? "text-warn"
+                        : outcome === "denied"
+                          ? "text-ink-3"
+                          : "text-err";
                   return (
                     <div key={act.id} className="flex items-center gap-2 py-2.5">
                       <Icon className={cn("h-3.5 w-3.5 flex-none", tone)} aria-hidden="true" />
