@@ -363,12 +363,30 @@ func (s *Service) ResolveDeployConflict(ctx context.Context, workspaceID, appID,
 	return s.GetDeploy(ctx, workspaceID, appID, deployID)
 }
 
-// CancelDeploy aborts a building or conflicted deploy.
+// CancelDeploy aborts a building or conflicted deploy, or closes a deploy whose release already ended.
 func (s *Service) CancelDeploy(ctx context.Context, workspaceID, appID, deployID, actorUserID string,
 	meta RequestMeta) (Deploy, error) {
 	deploy, err := s.GetDeploy(ctx, workspaceID, appID, deployID)
 	if err != nil {
 		return Deploy{}, err
+	}
+	// A deploy is written to "deploying" before the release starts and keeps that state until the
+	// release returns, so an interrupted process leaves a row that retry and cancel both reject.
+	// Once the release ended nothing can advance it any more: close it with the release outcome.
+	if deploy.State == "deploying" {
+		closed, err := s.finalizeDeploysFromReleases(ctx, s.now(), deployID)
+		if err != nil {
+			return Deploy{}, err
+		}
+		if closed == 0 {
+			return Deploy{}, errConflict("deploy_not_cancellable")
+		}
+		_ = audit.Write(ctx, s.pool, audit.Entry{
+			WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorUserID,
+			Action: "app.deploy.closed", TargetKind: "app_deploy", TargetID: deployID,
+			RequestID: meta.RequestID, TraceID: meta.TraceID,
+		})
+		return s.GetDeploy(ctx, workspaceID, appID, deployID)
 	}
 	if deploy.State != "building" && deploy.State != "conflict" {
 		return Deploy{}, errConflict("deploy_not_cancellable")
@@ -395,6 +413,77 @@ func (s *Service) CancelDeploy(ctx context.Context, workspaceID, appID, deployID
 		RequestID: meta.RequestID, TraceID: meta.TraceID,
 	})
 	return s.GetDeploy(ctx, workspaceID, appID, deployID)
+}
+
+// RecoverInterruptedDeploys closes deploys left in "deploying" when the control plane restarts.
+//
+// The release stage owns the outcome and the deploy row is only written after the release returns,
+// so a restart in between leaves the row open with nothing left to drive it. Call it at startup
+// after in-flight releases are finalized: released deploys then mirror the release outcome, and the
+// rest are marked failed because no deploy step survives a restart.
+func (s *Service) RecoverInterruptedDeploys(ctx context.Context) {
+	now := s.now()
+	closed, err := s.finalizeDeploysFromReleases(ctx, now, "")
+	if err != nil {
+		s.opts.Logger.Error("recover_interrupted_deploys_failed", "error", err)
+		return
+	}
+	failed, err := s.failDeploysWithoutRelease(ctx, now)
+	if err != nil {
+		s.opts.Logger.Error("recover_interrupted_deploys_failed", "error", err)
+		return
+	}
+	if closed > 0 || failed > 0 {
+		s.opts.Logger.Info("recover_interrupted_deploys", "closed", closed, "failed", failed)
+	}
+}
+
+// finalizeDeploysFromReleases gives deploy rows the outcome of their already finished release; an
+// empty deployID closes every stale row.
+func (s *Service) finalizeDeploysFromReleases(ctx context.Context, now time.Time, deployID string) (int64, error) {
+	args := []any{now}
+	scope := ""
+	if deployID != "" {
+		args = append(args, deployID)
+		scope = " AND d.id = $2"
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE app_deploys d
+		SET state = r.state,
+		    error = CASE WHEN r.state = 'succeeded' THEN NULL
+		                 ELSE jsonb_build_object('stage', 'deploying', 'code', 'release_interrupted',
+		                                         'message', '部署在发布执行期间中断，结果以发布记录为准',
+		                                         'at', to_jsonb($1::timestamptz))
+		            END,
+		    finished_at = coalesce(r.finished_at, $1), updated_at = $1
+		FROM releases r
+		WHERE d.release_id = r.id AND d.state = 'deploying'
+		  AND r.state IN ('succeeded', 'partial', 'failed')`+scope, args...)
+	if err != nil {
+		return 0, errUnavailable("")
+	}
+	return tag.RowsAffected(), nil
+}
+
+// failDeploysWithoutRelease closes deploys whose release never reached a final state, which only an
+// interrupted process could still have advanced.
+func (s *Service) failDeploysWithoutRelease(ctx context.Context, now time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE app_deploys d
+		SET state = 'failed',
+		    error = jsonb_build_object('stage', 'deploying', 'code', 'deploy_interrupted',
+		                               'message', '部署在发布执行期间中断，未产生发布结果',
+		                               'at', to_jsonb($1::timestamptz)),
+		    finished_at = $1, updated_at = $1
+		WHERE d.state = 'deploying'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM releases r
+		      WHERE r.id = d.release_id AND r.state IN ('succeeded', 'partial', 'failed')
+		  )`, now)
+	if err != nil {
+		return 0, errUnavailable("")
+	}
+	return tag.RowsAffected(), nil
 }
 
 // RetryDeploy creates a new deploy attempt using the same parameters (and pinned integration heads if any).
