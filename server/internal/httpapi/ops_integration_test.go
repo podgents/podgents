@@ -207,7 +207,7 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	agentID := str(agentResp.body, "id")
 
 	grantResp := e.request(http.MethodPut, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/permissions", ownerToken, map[string]any{
-		"permission_points": []string{"infra.read", "infra.machine.rename", "collab.topic.message"},
+		"permission_points": []string{"infra.read", "infra.machine.rename", "collab.topic.message", "collab.project.manage"},
 	})
 	expectStatus(t, grantResp, http.StatusOK, "grant agent permissions")
 
@@ -332,14 +332,44 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	})
 	expectStatus(t, rename, http.StatusOK, "autonomous agent rename machine")
 
+	// A reply in the incident topic is collaboration: it must neither appear as an executed ops
+	// action nor inflate the incident's action count.
+	incidentDetail := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/incidents/"+incidentID, ownerToken, nil)
+	expectStatus(t, incidentDetail, http.StatusOK, "get active incident")
+	posted := e.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/topics/"+incidentTopicID+"/messages", runToken, map[string]any{
+		"body_format": "markdown", "body": "Investigating the CPU spike.",
+	})
+	expectStatus(t, posted, http.StatusOK, "post in incident topic")
+
 	actionsResp := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/actions?agent_id="+agentID, ownerToken, nil)
 	expectStatus(t, actionsResp, http.StatusOK, "list agent actions")
 	var actions []map[string]any
-	if err := json.Unmarshal(actionsResp.raw, &actions); err != nil || len(actions) == 0 {
-		t.Fatalf("expected recorded autonomous action, got err=%v body=%s", err, actionsResp.raw)
+	if err := json.Unmarshal(actionsResp.raw, &actions); err != nil || len(actions) != 1 {
+		t.Fatalf("expected only the machine rename as an ops action, got err=%v body=%s", err, actionsResp.raw)
 	}
 	if str(actions[0], "auth_mode") != "pregranted" || str(actions[0], "outcome") != "succeeded" || str(actions[0], "incident_id") != incidentID {
 		t.Fatalf("unexpected action record: %#v", actions[0])
+	}
+
+	incidentDetail = e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/incidents/"+incidentID, ownerToken, nil)
+	if incidentDetail.body["actions_count"] != float64(1) {
+		t.Fatalf("a chat reply must not count as an executed action: %#v", incidentDetail.body)
+	}
+
+	// Project management is ops work even though its permission point lives in the collab namespace.
+	project := e.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/projects", ownerToken, map[string]any{"name": "Payments"})
+	expectStatus(t, project, http.StatusCreated, "create project")
+	projectID := str(project.body, "id")
+	updated := e.request(http.MethodPatch, "/api/v1/workspaces/"+ws+"/projects/"+projectID, runToken, map[string]any{"name": "Payments API"})
+	expectStatus(t, updated, http.StatusOK, "agent updates project")
+
+	actionsResp = e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/actions?agent_id="+agentID, ownerToken, nil)
+	expectStatus(t, actionsResp, http.StatusOK, "list agent actions after project update")
+	if err := json.Unmarshal(actionsResp.raw, &actions); err != nil || len(actions) != 2 {
+		t.Fatalf("expected machine rename and project update as ops actions, got err=%v body=%s", err, actionsResp.raw)
+	}
+	if str(actions[0], "permission_point") != "collab.project.manage" || str(actions[0], "object_kind") != "project" || str(actions[0], "object_id") != projectID {
+		t.Fatalf("unexpected project action record: %#v", actions[0])
 	}
 
 	notifsResp := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/notifications", ownerToken, nil)

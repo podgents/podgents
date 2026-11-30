@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
-import { ChevronRight, ShieldCheck, Zap } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Ban, CheckCircle2, ChevronRight, History, ShieldCheck, ShieldQuestion, XCircle } from "lucide-react";
 
-import { SectionCard } from "@/components/shell/ModulePage";
 import { Pill } from "@/components/ui/pill";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/cn";
 import {
   isIncidentActive,
   listOpsActions,
@@ -73,86 +73,130 @@ export function AgentOpsSection({ agentId }: { agentId: string }) {
 
   return (
     <>
-      <SectionCard
-        title={t("ops.agentGuardedTitle")}
-        count={assignments.length}
-      >
-        <div className="flex flex-col gap-3">
-          {assignments.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {assignments.map((item) => {
-                const href = objectDetailRoute(item.object_kind, item.object_id);
-                const live = isIncidentActive(item.active_incident?.state);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => href && navigate(href)}
-                    className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface-2/60 px-2.5 py-1 text-micro font-medium text-ink transition-colors hover:border-brand/40 hover:bg-surface"
-                  >
-                    <span
-                      className={live ? "size-2 animate-pulse-dot rounded-full bg-terra" : "size-1.5 rounded-full bg-ok"}
-                      aria-hidden="true"
-                    />
-                    <span className="text-ink-3">{t(`ops.object.${item.object_kind}`)}</span>
-                    <span className="max-w-[140px] truncate">{item.object_name || item.object_id.slice(0, 8)}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {incidents.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {incidents.slice(0, 4).map((inc) => (
+      {assignments.length > 0 ? (
+        <OpsRailCard
+          title={t("ops.agentGuardedTitle")}
+          icon={<ShieldCheck className="ic" aria-hidden="true" />}
+          tone="bg-sage-100 text-brand-500"
+        >
+          <div className="flex flex-wrap gap-1.5 px-4 pb-4 pt-2">
+            {assignments.map((item) => {
+              const href = objectDetailRoute(item.object_kind, item.object_id);
+              const live = isIncidentActive(item.active_incident?.state);
+              const state = live && item.active_incident ? t(`ops.state.${item.active_incident.state}`) : "";
+              return (
                 <button
-                  key={inc.id}
+                  key={item.id}
                   type="button"
-                  onClick={() => setReplayId(inc.id)}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-left transition-colors hover:border-brand/35"
+                  disabled={!href}
+                  title={state ? `${t(`ops.object.${item.object_kind}`)} · ${state}` : undefined}
+                  onClick={() => href && navigate(href)}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-line bg-surface px-2 py-1 text-micro font-medium transition-colors hover:border-brand/40 hover:bg-surface-2/60 focus-visible:outline-none focus-visible:shadow-ring disabled:cursor-default disabled:hover:border-line disabled:hover:bg-surface"
                 >
-                  <div className="min-w-0">
-                    <span className="block truncate text-small font-medium text-ink">{inc.title}</span>
-                    <span className="block text-micro text-ink-4">
-                      {format.relative(inc.started_at)} · {t("ops.actionsCount", { count: inc.actions_count })}
+                  <span
+                    className={cn(
+                      "size-1.5 flex-none rounded-full",
+                      live ? "animate-pulse-dot bg-terra" : "bg-ok",
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="flex-none text-ink-4">{t(`ops.object.${item.object_kind}`)}</span>
+                  <span className="truncate text-ink">{item.object_name || item.object_id.slice(0, 8)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </OpsRailCard>
+      ) : null}
+
+      {incidents.length > 0 || actions.length > 0 ? (
+        <OpsRailCard
+          title={t("ops.recentActivity")}
+          icon={<History className="ic" aria-hidden="true" />}
+          tone="bg-info-bg text-info"
+        >
+          <div className="mt-1 flex flex-col divide-y divide-line-soft px-4 pb-3">
+            {incidents.length > 0
+              ? incidents.slice(0, 4).map((inc) => (
+                  <button
+                    key={inc.id}
+                    type="button"
+                    onClick={() => setReplayId(inc.id)}
+                    className="group flex w-full items-center gap-2 py-2.5 text-left focus-visible:outline-none focus-visible:shadow-ring"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-small font-medium text-ink transition-colors group-hover:text-brand">
+                        {inc.title}
+                      </span>
+                      <span className="mt-0.5 block text-micro text-ink-4">
+                        {format.relative(inc.started_at)} · {t("ops.actionsCount", { count: inc.actions_count })}
+                      </span>
                     </span>
-                  </div>
-                  <div className="flex flex-none items-center gap-1.5">
                     <Pill tone={incidentTone(inc.state)} size="sm">
                       {t(`ops.state.${inc.state}`)}
                     </Pill>
-                    <ChevronRight className="h-3.5 w-3.5 text-ink-4" aria-hidden="true" />
-                  </div>
-                </button>
-              ))}
-            </div>
-          ) : actions.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {actions.slice(0, 4).map((act) => (
-                <div
-                  key={act.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-micro"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {act.auth_mode === "pregranted" ? (
-                      <Zap className="h-3.5 w-3.5 flex-none text-terra" aria-hidden="true" />
-                    ) : (
-                      <ShieldCheck className="h-3.5 w-3.5 flex-none text-info" aria-hidden="true" />
-                    )}
-                    <span className="truncate font-medium text-ink">
-                      {permissionLabel(t, act.permission_point, act.action_label)}
-                    </span>
-                    {act.object_name ? <span className="truncate text-ink-3">{act.object_name}</span> : null}
-                  </div>
-                  <span className="flex-none text-ink-4">{format.relative(act.created_at)}</span>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      </SectionCard>
+                    <ChevronRight className="h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
+                  </button>
+                ))
+              : actions.slice(0, 4).map((act) => {
+                  const outcome = act.outcome;
+                  const Icon =
+                    outcome === "succeeded"
+                      ? CheckCircle2
+                      : outcome === "awaiting_approval"
+                        ? ShieldQuestion
+                        : outcome === "denied"
+                          ? Ban
+                          : XCircle;
+                  const tone =
+                    outcome === "succeeded"
+                      ? "text-ok"
+                      : outcome === "awaiting_approval"
+                        ? "text-warn"
+                        : outcome === "denied"
+                          ? "text-ink-3"
+                          : "text-err";
+                  return (
+                    <div key={act.id} className="flex items-center gap-2 py-2.5">
+                      <Icon className={cn("h-3.5 w-3.5 flex-none", tone)} aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate text-small">
+                        <span className="font-medium text-ink">
+                          {permissionLabel(t, act.permission_point, act.action_label)}
+                        </span>
+                        {act.object_name ? <span className="text-ink-4"> · {act.object_name}</span> : null}
+                      </span>
+                      <span className="flex-none text-micro text-ink-4">{format.relative(act.created_at)}</span>
+                    </div>
+                  );
+                })}
+          </div>
+        </OpsRailCard>
+      ) : null}
 
       <OpsIncidentDrawer incidentId={replayId} onClose={() => setReplayId(null)} />
     </>
+  );
+}
+
+/** Section card shared with the other agent rail panels: small icon tile, title, then the content. */
+function OpsRailCard({
+  title,
+  icon,
+  tone,
+  children,
+}: {
+  title: string;
+  icon: ReactNode;
+  tone: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="rounded-xl border border-line bg-surface" aria-label={title}>
+      <header className="flex items-center gap-2.5 px-4 pt-3.5">
+        <span className={cn("grid size-7 place-items-center rounded-[8px]", tone)}>{icon}</span>
+        <h2 className="m-0 text-base-lg font-semibold text-ink">{title}</h2>
+      </header>
+      {children}
+    </section>
   );
 }
