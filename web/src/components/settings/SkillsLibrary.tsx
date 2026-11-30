@@ -138,7 +138,7 @@ export function SkillsLibrary() {
       const updated = await applySkillUpdate(session.config, session.config.workspaceId, skill.id, skill.version);
       skillsState.reload();
       toast({
-        message: t("settings.skills.updatedToVersion", { name: updated.name, version: updated.version }),
+        message: t("settings.skills.updated", { name: updated.name }),
       });
     } catch (error) {
       toast({
