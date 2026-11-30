@@ -2,12 +2,17 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
 const (
@@ -134,6 +139,141 @@ func DeriveServiceName(name, appID string) string {
 	return slug
 }
 
+// ComponentServiceName returns the service name of one component under the app service name.
+func ComponentServiceName(baseServiceName, componentName string) string {
+	if componentName == "" {
+		return baseServiceName
+	}
+	if baseServiceName == "" {
+		return fitDNSLabel(componentName)
+	}
+	return fitDNSLabel(baseServiceName + "-" + componentName)
+}
+
+// HeadlessServiceName returns the peer-discovery service name of a workload.
+func HeadlessServiceName(serviceName, workloadName string) string {
+	base := serviceName
+	if base == "" {
+		base = workloadName
+	}
+	return fitDNSLabel(base + "-headless")
+}
+
+// fitDNSLabel truncates long names while keeping a stable hash suffix, so two different
+// names never collapse into the same Service name.
+func fitDNSLabel(value string) string {
+	if len(value) <= 63 {
+		return value
+	}
+	sum := sha256.Sum256([]byte(value))
+	suffix := "-" + hex.EncodeToString(sum[:3])
+	trimmed := strings.TrimRight(value[:63-len(suffix)], "-")
+	return trimmed + suffix
+}
+
+func workloadUsesHeadless(kind string, cluster ClusterTopology) bool {
+	return kind == WorkloadKindStatefulSet || cluster.HeadlessService
+}
+
+// serviceNameConflicts rejects names this configuration would occupy that another app in the
+// same environment already publishes, or that appear twice inside this app.
+func (s *Service) serviceNameConflicts(ctx context.Context, q rowQuerier, workspaceID, appID, environmentID,
+	serviceName, workloadKind string, cluster ClusterTopology, components []ComponentConfig) error {
+	own := map[string]string{}
+	claim := func(name, owner string) error {
+		if name == "" {
+			return nil
+		}
+		if previous, exists := own[name]; exists && previous != owner {
+			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+				"field": "service_name", "reason": "service_name_conflict", "service_name": name,
+			})
+		}
+		own[name] = owner
+		return nil
+	}
+	if err := claim(serviceName, "app"); err != nil {
+		return err
+	}
+	if workloadUsesHeadless(workloadKind, cluster) {
+		if err := claim(HeadlessServiceName(serviceName, ""), "app_headless"); err != nil {
+			return err
+		}
+	}
+	for _, comp := range components {
+		compName := ComponentServiceName(serviceName, comp.Name)
+		if err := claim(compName, "component:"+comp.Name); err != nil {
+			return err
+		}
+		if workloadUsesHeadless(comp.WorkloadKind, comp.Cluster) {
+			if err := claim(HeadlessServiceName(compName, ""), "component_headless:"+comp.Name); err != nil {
+				return err
+			}
+		}
+	}
+
+	rows, err := q.Query(ctx, `
+		SELECT a.id::text, a.name, a.service_name,
+		       coalesce(cfg.workload_kind, a.workload_kind, 'deployment'), coalesce(cfg.topology, '{}'::jsonb)
+		FROM apps a
+		LEFT JOIN LATERAL (
+			SELECT workload_kind, topology FROM app_env_configs c
+			WHERE c.workspace_id = a.workspace_id AND c.app_id = a.id AND c.environment_id = $2
+			ORDER BY c.config_version DESC LIMIT 1
+		) cfg ON true
+		WHERE a.workspace_id = $1 AND a.id <> $3 AND a.deleted_at IS NULL
+		  AND EXISTS (
+			SELECT 1 FROM app_env_configs e
+			WHERE e.workspace_id = a.workspace_id AND e.app_id = a.id AND e.environment_id = $2
+		  )`,
+		workspaceID, environmentID, appID)
+	if err != nil {
+		return errUnavailable("")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var otherID, otherName, otherService, otherKind string
+		var topologyRaw []byte
+		if err := rows.Scan(&otherID, &otherName, &otherService, &otherKind, &topologyRaw); err != nil {
+			return errUnavailable("")
+		}
+		if otherService == "" {
+			otherService = DeriveServiceName(otherName, otherID)
+		}
+		if otherKind == "" {
+			otherKind = WorkloadKindDeployment
+		}
+		var topo storedTopology
+		if len(topologyRaw) > 0 {
+			if err := json.Unmarshal(topologyRaw, &topo); err != nil {
+				continue
+			}
+		}
+		other := []string{otherService}
+		if workloadUsesHeadless(otherKind, topo.Cluster) {
+			other = append(other, HeadlessServiceName(otherService, ""))
+		}
+		for _, comp := range topo.Components {
+			compName := ComponentServiceName(otherService, comp.Name)
+			other = append(other, compName)
+			if workloadUsesHeadless(comp.WorkloadKind, comp.Cluster) {
+				other = append(other, HeadlessServiceName(compName, ""))
+			}
+		}
+		for _, name := range other {
+			if _, exists := own[name]; exists {
+				return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+					"field": "service_name", "reason": "service_name_conflict", "service_name": name,
+				})
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return errUnavailable("")
+	}
+	return nil
+}
+
 func normalizeServiceName(field, raw string) (string, error) {
 	value := strings.ToLower(strings.TrimSpace(raw))
 	if value == "" {
@@ -170,6 +310,9 @@ func validateServicePorts(field string, ports []ServicePort) ([]ServicePort, err
 		name := strings.ToLower(strings.TrimSpace(item.Name))
 		if name == "" || len(name) > 63 || !dnsLabelRe.MatchString(name) {
 			return nil, errInvalid(field+".name", "must_be_dns1123_label")
+		}
+		if name == "http" {
+			return nil, errInvalid(field+".name", "reserved_port_name")
 		}
 		if seenNames[name] {
 			return nil, errInvalid(field+".name", "duplicate_port_name")
@@ -287,6 +430,9 @@ func validateVolumes(field, workloadKind string, volumes []VolumeClaim) ([]Volum
 		name := strings.ToLower(strings.TrimSpace(item.Name))
 		if name == "" || len(name) > 63 || !dnsLabelRe.MatchString(name) {
 			return nil, errInvalid(field+".name", "must_be_dns1123_label")
+		}
+		if name == "http" {
+			return nil, errInvalid(field+".name", "reserved_port_name")
 		}
 		if seenNames[name] {
 			return nil, errInvalid(field+".name", "duplicate_volume_name")
