@@ -230,7 +230,12 @@ type ReleaseSummary struct {
 	Intent        string     `json:"intent"`
 	AppVersionID  string     `json:"app_version_id"`
 	ConfigVersion int        `json:"app_config_version"`
+	ImageRef      string     `json:"image_ref,omitempty"`
 	ImageDigest   string     `json:"image_digest"`
+	CommitSHA     string     `json:"commit_sha,omitempty"`
+	CommitMessage string     `json:"commit_message,omitempty"`
+	CommitAuthor  string     `json:"commit_author,omitempty"`
+	CommitAt      *time.Time `json:"commit_at,omitempty"`
 	Actor         Actor      `json:"actor"`
 	TargetsTotal  int        `json:"targets_total"`
 	TargetsOK     int        `json:"targets_ok"`

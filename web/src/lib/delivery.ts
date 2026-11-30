@@ -521,7 +521,12 @@ export interface ReleaseSummary {
   intent: ReleaseIntent;
   app_version_id: string;
   app_config_version: number;
+  image_ref?: string;
   image_digest?: string;
+  commit_sha?: string;
+  commit_message?: string;
+  commit_author?: string;
+  commit_at?: string;
   actor: ReleaseActor;
   targets_total: number;
   targets_ok: number;

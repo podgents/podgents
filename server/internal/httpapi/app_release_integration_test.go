@@ -281,6 +281,37 @@ func TestMultiTargetReleasePartialAndRetry(t *testing.T) {
 	if pending, _ := config.body["pending"].(bool); !pending {
 		t.Fatalf("V3 must stay pending after retrying the old snapshot: %s", config.raw)
 	}
+
+	// Release history rows carry the pinned version's commit metadata for display.
+	if _, err := env.pool.Exec(context.Background(), `
+		UPDATE app_versions
+		SET commit_sha = 'abc123', commit_message = 'deploy checkout v1',
+		    commit_author = 'Chenpeman', commit_at = '2026-11-26T08:00:00Z'
+		WHERE id = $1`, version1); err != nil {
+		t.Fatalf("seed version commit metadata: %v", err)
+	}
+	history := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/apps/"+appID+
+		"/releases?environment_id="+environmentID, token, nil)
+	expectStatus(t, history, http.StatusOK, "list releases")
+	var rows []map[string]any
+	if err := json.Unmarshal(history.raw, &rows); err != nil {
+		t.Fatalf("decode release history: %v", err)
+	}
+	var firstRow map[string]any
+	for _, row := range rows {
+		if str(row, "id") == str(release, "id") {
+			firstRow = row
+			break
+		}
+	}
+	if firstRow == nil {
+		t.Fatalf("first release missing from history: %s", history.raw)
+	}
+	if str(firstRow, "commit_message") != "deploy checkout v1" ||
+		str(firstRow, "commit_author") != "Chenpeman" || str(firstRow, "commit_sha") != "abc123" ||
+		str(firstRow, "image_ref") == "" {
+		t.Fatalf("release history must carry version metadata: %v", firstRow)
+	}
 }
 
 // effectiveVersion reads the config version actually running on a cluster.
