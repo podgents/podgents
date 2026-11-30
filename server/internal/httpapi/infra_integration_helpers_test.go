@@ -207,8 +207,12 @@ type fakeKube struct {
 	services          map[string]int
 	failIngressCreate bool
 	// Deployment workloads, pod logs, and resource metrics.
-	deployments map[string]*fakeKubeDeployment
-	podLogs     map[string]string
+	deployments     map[string]*fakeKubeDeployment
+	statefulsets    map[string]*fakeKubeDeployment
+	networkPolicies map[string]map[string]any
+	pdbs            map[string]map[string]any
+	hpas            map[string]map[string]any
+	podLogs         map[string]string
 	// podLogStatus overrides the pod log status (0 uses podLogs).
 	podLogStatus int
 	// podLogLineDelay and podLogIdleHold simulate slow output and idle log following.
@@ -246,16 +250,20 @@ type fakeKubePod struct {
 func newFakeKube(t *testing.T) *fakeKube {
 	t.Helper()
 	fake := &fakeKube{
-		version:     "v1.29.3+k3s1",
-		readyZ:      http.StatusOK,
-		allowed:     map[string]bool{},
-		pdbBlocked:  map[string]bool{},
-		namespaces:  map[string]bool{},
-		secrets:     map[string]map[string]string{},
-		ingresses:   map[string]*fakeKubeIngress{},
-		services:    map[string]int{},
-		deployments: map[string]*fakeKubeDeployment{},
-		podLogs:     map[string]string{},
+		version:         "v1.29.3+k3s1",
+		readyZ:          http.StatusOK,
+		allowed:         map[string]bool{},
+		pdbBlocked:      map[string]bool{},
+		namespaces:      map[string]bool{},
+		secrets:         map[string]map[string]string{},
+		ingresses:       map[string]*fakeKubeIngress{},
+		services:        map[string]int{},
+		deployments:     map[string]*fakeKubeDeployment{},
+		statefulsets:    map[string]*fakeKubeDeployment{},
+		networkPolicies: map[string]map[string]any{},
+		pdbs:            map[string]map[string]any{},
+		hpas:            map[string]map[string]any{},
+		podLogs:         map[string]string{},
 		nodes: []fakeKubeNode{{
 			Name: "cp-1", Role: "control_plane", Ready: true, KubeletVersion: "v1.29.3+k3s1",
 			CPU: "4", Memory: "8Gi",

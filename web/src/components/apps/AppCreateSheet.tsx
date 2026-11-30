@@ -16,7 +16,7 @@ import { useProjects } from "@/hooks/useCatalog";
 import { useDeliveryConnections } from "@/hooks/useDelivery";
 import { useMembers } from "@/hooks/useMembers";
 import { memberName } from "@/components/settings/shared";
-import { createApp, type App, type AppSource } from "@/lib/delivery";
+import { createApp, type App, type AppSource, type WorkloadKind } from "@/lib/delivery";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
@@ -48,6 +48,8 @@ export function AppCreateSheet({
   const [projectIds, setProjectIds] = useState<string[]>([]);
   const [source, setSource] = useState<AppSource>(initialSource);
   const [servicePort, setServicePort] = useState("8080");
+  const [serviceName, setServiceName] = useState("");
+  const [workloadKind, setWorkloadKind] = useState<WorkloadKind>("deployment");
 
   // Git fields
   const [gitConnectionId, setGitConnectionId] = useState("");
@@ -74,6 +76,8 @@ export function AppCreateSheet({
     setProjectIds([]);
     setSource(initialSource);
     setServicePort("8080");
+    setServiceName("");
+    setWorkloadKind("deployment");
     setGitConnectionId("");
     setRepository("");
     setTrunkBranch("main");
@@ -111,6 +115,8 @@ export function AppCreateSheet({
         source,
         trunk_branch: source === "git" ? trunkBranch.trim() || "main" : undefined,
         service_port: Number(servicePort) || 8080,
+        service_name: serviceName.trim() || undefined,
+        workload_kind: workloadKind,
         git:
           source === "git"
             ? {
@@ -196,6 +202,31 @@ export function AppCreateSheet({
                 value={servicePort}
                 onChange={(e) => setServicePort(e.target.value)}
               />
+            </FormField>
+
+            <FormField label={t("apps.form.serviceName")} htmlFor="app-new-svc">
+              <Input
+                id="app-new-svc"
+                value={serviceName}
+                onChange={(e) => setServiceName(e.target.value)}
+                placeholder={t("apps.form.serviceNamePlaceholder")}
+                spellCheck={false}
+                className="font-mono text-mini"
+              />
+            </FormField>
+
+            <FormField label={t("apps.form.workloadKind")} htmlFor="app-new-kind">
+              <Select value={workloadKind} onValueChange={(v) => setWorkloadKind(v as WorkloadKind)}>
+                <SelectTrigger id="app-new-kind">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="deployment">{t("apps.workload.deployment")}</SelectItem>
+                    <SelectItem value="statefulset">{t("apps.workload.statefulset")}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </FormField>
           </div>
 

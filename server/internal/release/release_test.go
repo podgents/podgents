@@ -38,8 +38,8 @@ func sampleWorkload() workloadTarget {
 }
 
 func TestDeploymentManifestPinsImageAndSecretRefs(t *testing.T) {
-	target := sampleWorkload()
-	manifest := target.deploymentObject("")
+	unit := sampleWorkload().units(nil)[0]
+	manifest := unit.deploymentObject("")
 	raw, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatalf("marshal deployment: %v", err)
@@ -84,7 +84,8 @@ func TestDeploymentManifestPinsImageAndSecretRefs(t *testing.T) {
 
 func TestServiceAndSecretManifests(t *testing.T) {
 	target := sampleWorkload()
-	service := target.serviceObject()
+	unit := target.units(nil)[0]
+	service := unit.serviceObjectNamed(unit.WorkloadName, false)
 	spec := service["spec"].(map[string]any)
 	ports := spec["ports"].([]any)[0].(map[string]any)
 	if ports["port"] != 8080 || ports["targetPort"] != 8080 {
@@ -284,8 +285,62 @@ func TestWorkloadNamesAreStablePerApp(t *testing.T) {
 	if shortID("short") != "short" {
 		t.Fatal("short ids must be kept as-is")
 	}
-	if selector := podSelector(appID); !strings.Contains(selector, appNameLabel+"=") {
-		t.Fatalf("pod selector = %s", selector)
+	selector := sampleWorkload().units(nil)[0].selector()
+	if selector[appNameLabel] != names.Deployment || selector[managedByLabel] != managedByValue {
+		t.Fatalf("pod selector = %v", selector)
+	}
+}
+
+func TestStatefulSetImmutableChangesRequireRecreate(t *testing.T) {
+	unit := workloadUnit{
+		WorkspaceID: "ws-1", AppID: "11111111-2222-3333-4444-555555555555",
+		Namespace: "podgents-prod-abc", WorkloadName: "podgents-app-11111111",
+		ServiceName: "order-db", HeadlessName: "order-db-headless", WorkloadKind: app.WorkloadKindStatefulSet,
+		Image: "postgres:16", ServicePort: 5432, Replicas: 1,
+		Cluster: app.ClusterTopology{PodManagementPolicy: app.PodManagementOrderedReady},
+		Volumes: []app.VolumeClaim{{Name: "data", MountPath: "/data", Size: "10Gi"}},
+	}
+	existing := unit.statefulsetObject("")
+	if statefulSetRequiresRecreate(existing, unit.statefulsetObject("")) {
+		t.Fatal("an unchanged StatefulSet must be updated in place")
+	}
+	scaled := unit
+	scaled.Replicas = 3
+	if statefulSetRequiresRecreate(existing, scaled.statefulsetObject("")) {
+		t.Fatal("replica changes must not force a recreate")
+	}
+	resized := unit
+	resized.Volumes = []app.VolumeClaim{{Name: "data", MountPath: "/data", Size: "20Gi"}}
+	if !statefulSetRequiresRecreate(existing, resized.statefulsetObject("")) {
+		t.Fatal("volume changes must force a recreate")
+	}
+	equivalent := unit
+	equivalent.Volumes = []app.VolumeClaim{{Name: "data", MountPath: "/data", Size: "10240Mi"}}
+	if statefulSetRequiresRecreate(existing, equivalent.statefulsetObject("")) {
+		t.Fatal("equivalent storage quantities must not force a recreate")
+	}
+	renamed := unit
+	renamed.HeadlessName = "order-db-v2-headless"
+	if !statefulSetRequiresRecreate(existing, renamed.statefulsetObject("")) {
+		t.Fatal("headless service changes must force a recreate")
+	}
+}
+
+func TestServiceOwnershipGuard(t *testing.T) {
+	owned := map[string]any{"metadata": map[string]any{"labels": map[string]any{
+		managedByLabel: managedByValue, appIDLabel: "app-1",
+	}}}
+	if !serviceOwnedBy(owned, "app-1") {
+		t.Fatal("a service written by this app must be recognised")
+	}
+	other := map[string]any{"metadata": map[string]any{"labels": map[string]any{
+		managedByLabel: managedByValue, appIDLabel: "app-2",
+	}}}
+	if serviceOwnedBy(other, "app-1") {
+		t.Fatal("a service owned by another app must be rejected")
+	}
+	if serviceOwnedBy(map[string]any{}, "app-1") {
+		t.Fatal("unlabelled services must not be adopted")
 	}
 }
 
@@ -309,8 +364,22 @@ func TestPreDeployJobIsPerAttemptAndOutsideInstances(t *testing.T) {
 	if podLabels[componentLabel] != "pre-deploy" {
 		t.Fatalf("job pod component = %v, want pre-deploy", podLabels[componentLabel])
 	}
-	if selector := podSelector(workload.AppID); !strings.HasSuffix(selector, componentLabel+"=app") {
-		t.Fatalf("instance selector must require component=app, got %s", selector)
+	if selector := unitPodSelector(namesForApp(workload.AppID).Deployment); !strings.Contains(selector, componentLabel+"!=pre-deploy") {
+		t.Fatalf("instance selector must exclude pre-deploy jobs, got %s", selector)
+	}
+}
+
+func TestClaimMatchingUsesExactPrefix(t *testing.T) {
+	volumes := []app.VolumeClaim{{Name: "data"}, {Name: "data-logs"}}
+	if claim, ok := claimForPVCName("data-logs-podgents-app-1-0", "podgents-app-1", volumes); !ok || claim.Name != "data-logs" {
+		t.Fatalf("claim = %+v, ok = %v", claim, ok)
+	}
+	if claim, ok := claimForPVCName("data-podgents-app-1-0", "podgents-app-1", volumes); !ok || claim.Name != "data" {
+		t.Fatalf("claim = %+v, ok = %v", claim, ok)
+	}
+	if _, ok := claimForPVCName("data-podgents-app-1-0", "podgents-app-1", []app.VolumeClaim{{Name: "data-logs"}}); ok {
+		t.Fatal("a leftover claim must not match another volume")
+
 	}
 }
 
@@ -321,5 +390,68 @@ func TestRolloutStoppedIsExplicit(t *testing.T) {
 	}
 	if !state.Stopped {
 		t.Fatal("zero replicas must be an explicit stopped outcome")
+	}
+}
+
+func TestStatefulSetAndClusterUnits(t *testing.T) {
+	target := workloadTarget{
+		WorkspaceID: "ws-1", AppID: "11111111-2222-3333-4444-555555555555",
+		EnvironmentID: "env-1", Namespace: "prod", ReleaseID: "rel-1", ConfigVersion: 2,
+		Image: "app:v1", Replicas: 2,
+		Spec: SnapshotSpec{
+			ServicePort:  8080,
+			ServiceName:  "order-api",
+			WorkloadKind: app.WorkloadKindDeployment,
+			Cluster: app.ClusterTopology{
+				PodAntiAffinity: app.AntiAffinityPreferred,
+				MinAvailable:    "1",
+				Autoscaling:     &app.AutoscalingConfig{Enabled: true, MinReplicas: 2, MaxReplicas: 6, TargetCPUUtilization: 75},
+			},
+			Components: []app.ComponentConfig{
+				{
+					Name:         "db",
+					WorkloadKind: app.WorkloadKindStatefulSet,
+					ImageRef:     "postgres:16",
+					ServicePort:  5432,
+					Replicas:     1,
+					Cluster:      app.ClusterTopology{HeadlessService: true, PodAntiAffinity: app.AntiAffinityRequired},
+					Volumes:      []app.VolumeClaim{{Name: "pgdata", MountPath: "/var/lib/postgresql/data", Size: "20Gi", StorageClass: "local-path"}},
+				},
+			},
+		},
+	}
+	units := target.units(map[string]string{"PODGENTS_SERVICE_USER_HOST": "user-svc"})
+	if len(units) != 2 {
+		t.Fatalf("expected 2 units, got %d", len(units))
+	}
+	// StatefulSet component must be ordered before Deployment primary.
+	if units[0].WorkloadKind != app.WorkloadKindStatefulSet || units[0].ComponentName != "db" {
+		t.Fatalf("expected StatefulSet component first, got %+v", units[0])
+	}
+	sts := units[0].statefulsetObject("")
+	spec := sts["spec"].(map[string]any)
+	if spec["serviceName"] != "order-api-db-headless" {
+		t.Fatalf("unexpected serviceName: %v", spec["serviceName"])
+	}
+	claims := spec["volumeClaimTemplates"].([]any)
+	if len(claims) != 1 {
+		t.Fatalf("expected 1 volumeClaimTemplate, got %d", len(claims))
+	}
+	dep := units[1].deploymentObject("")
+	podSpec := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	if podSpec["affinity"] == nil {
+		t.Fatal("expected podAntiAffinity on cluster deployment")
+	}
+	pdb := units[1].pdbObject()
+	if pdb["kind"] != "PodDisruptionBudget" {
+		t.Fatalf("unexpected pdb kind: %v", pdb["kind"])
+	}
+	hpa := units[1].hpaObject()
+	if hpa["kind"] != "HorizontalPodAutoscaler" {
+		t.Fatalf("unexpected hpa kind: %v", hpa["kind"])
+	}
+	np := environmentIsolationPolicyObject("prod", "ws-1", "env-1")
+	if np["kind"] != "NetworkPolicy" || np["metadata"].(map[string]any)["name"] != envIsolationPolicyName {
+		t.Fatalf("unexpected network policy: %+v", np)
 	}
 }

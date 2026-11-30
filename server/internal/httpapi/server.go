@@ -461,6 +461,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/environments/{environment_id}/clusters/{cluster_id}", point(v1.PermEnvManage), s.handleRemoveEnvironmentCluster)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/environments/{environment_id}/scopes", point(v1.PermInfraRead), s.handleListScopes)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/environments/{environment_id}/deployment-targets", point(v1.PermInfraRead), s.handleListDeploymentTargets)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/environments/{environment_id}/services", point(v1.PermInfraRead), s.handleListEnvironmentServices)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/environments", point(v1.PermAppRead), s.handleListAppEnvironments)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/scope", point(v1.PermAppRead), s.handleGetScope)

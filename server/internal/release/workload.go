@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -92,11 +91,6 @@ func (w workloadTarget) labels() map[string]string {
 	}
 }
 
-func (w workloadTarget) selector() map[string]string {
-	names := namesForApp(w.AppID)
-	return map[string]string{managedByLabel: managedByValue, appNameLabel: names.Deployment}
-}
-
 // anyMap converts a label map to map[string]any for in-place manifest edits and assertions.
 func anyMap(values map[string]string) map[string]any {
 	out := make(map[string]any, len(values))
@@ -178,95 +172,12 @@ func (w workloadTarget) probe() map[string]any {
 	return probe
 }
 
-func (w workloadTarget) container() map[string]any {
-	container := map[string]any{
-		"name":  "app",
-		"image": w.Image,
-		"ports": []any{map[string]any{
-			"name": "http", "containerPort": w.Spec.ServicePort, "protocol": "TCP",
-		}},
-	}
-	if len(w.Spec.Command) > 0 {
-		container["command"] = stringSliceAny(w.Spec.Command)
-	}
-	if len(w.Spec.Args) > 0 {
-		container["args"] = stringSliceAny(w.Spec.Args)
-	}
-	if env := w.containerEnv(); len(env) > 0 {
-		container["env"] = env
-	}
-	if resources := w.resources(); len(resources) > 0 {
-		container["resources"] = resources
-	}
-	if probe := w.probe(); probe != nil {
-		// Only readiness is configured: a Running container is not ready for traffic; ready count is the health evidence.
-		container["readinessProbe"] = probe
-	}
-	return container
-}
-
 func stringSliceAny(values []string) []any {
 	out := make([]any, 0, len(values))
 	for _, value := range values {
 		out = append(out, value)
 	}
 	return out
-}
-
-func (w workloadTarget) deploymentObject(restartedAt string) map[string]any {
-	names := namesForApp(w.AppID)
-	podAnnotations := map[string]any{
-		configAnno:  strconv.Itoa(w.ConfigVersion),
-		releaseAnno: w.ReleaseID,
-	}
-	if restartedAt != "" {
-		podAnnotations[restartedAnno] = restartedAt
-	}
-	return map[string]any{
-		"apiVersion": "apps/v1",
-		"kind":       "Deployment",
-		"metadata": map[string]any{
-			"name": names.Deployment, "namespace": w.Namespace,
-			"labels": anyMap(w.labels()),
-		},
-		"spec": map[string]any{
-			"replicas": w.Replicas,
-			"selector": map[string]any{"matchLabels": anyMap(w.selector())},
-			"strategy": map[string]any{
-				"type": "RollingUpdate",
-				"rollingUpdate": map[string]any{
-					"maxUnavailable": 0, "maxSurge": 1,
-				},
-			},
-			"revisionHistoryLimit": 5,
-			"template": map[string]any{
-				"metadata": map[string]any{
-					"labels": anyMap(w.labels()), "annotations": podAnnotations,
-				},
-				"spec": map[string]any{"containers": []any{w.container()}},
-			},
-		},
-	}
-}
-
-func (w workloadTarget) serviceObject() map[string]any {
-	names := namesForApp(w.AppID)
-	selector := w.selector()
-	return map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Service",
-		"metadata": map[string]any{
-			"name": names.Service, "namespace": w.Namespace, "labels": anyMap(w.labels()),
-		},
-		"spec": map[string]any{
-			"type":     "ClusterIP",
-			"selector": anyMap(selector),
-			"ports": []any{map[string]any{
-				"name": "http", "port": w.Spec.ServicePort, "targetPort": w.Spec.ServicePort,
-				"protocol": "TCP",
-			}},
-		},
-	}
 }
 
 func (w workloadTarget) secretObject(resourceVersion string) map[string]any {
@@ -375,95 +286,6 @@ func applySecret(ctx context.Context, client *infra.ClusterClient, target worklo
 	return map[string]any{"secret": names.Secret, "keys": target.SecretKeys}, nil
 }
 
-// applyService creates or updates the Service. Updates keep the cluster-assigned clusterIP and change only ports and selector.
-func applyService(ctx context.Context, client *infra.ClusterClient, target workloadTarget) (map[string]any, error) {
-	names := namesForApp(target.AppID)
-	desired := target.serviceObject()
-	existing, found, err := getObject(ctx, client, servicePath(target.Namespace, names.Service))
-	if err != nil {
-		return nil, err
-	}
-	var object map[string]any
-	status := 0
-	if !found {
-		status, err = client.Do(ctx, http.MethodPost, servicesPath(target.Namespace), desired, &object)
-	} else {
-		spec, _ := existing["spec"].(map[string]any)
-		if spec != nil {
-			spec["ports"] = desired["spec"].(map[string]any)["ports"]
-			spec["selector"] = desired["spec"].(map[string]any)["selector"]
-		}
-		existing["metadata"] = mergeMetadata(existing["metadata"], desired["metadata"].(map[string]any)["labels"])
-		status, err = client.Do(ctx, http.MethodPut, servicePath(target.Namespace, names.Service), existing, &object)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("写入应用 Service 返回 HTTP %d", status)
-	}
-	return map[string]any{"service": names.Service, "port": target.Spec.ServicePort}, nil
-}
-
-// applyDeployment creates or rolls out the Deployment.
-func applyDeployment(ctx context.Context, client *infra.ClusterClient, target workloadTarget) (map[string]any, bool, error) {
-	names := namesForApp(target.AppID)
-	desired := target.deploymentObject("")
-	existing, found, err := getObject(ctx, client, deploymentPath(target.Namespace, names.Deployment))
-	if err != nil {
-		return nil, false, err
-	}
-	var object map[string]any
-	status := 0
-	if !found {
-		status, err = client.Do(ctx, http.MethodPost, deploymentsPath(target.Namespace), desired, &object)
-	} else {
-		restartedAt := ""
-		if spec, ok := existing["spec"].(map[string]any); ok {
-			if template, ok := spec["template"].(map[string]any); ok {
-				if annotations, ok := template["metadata"].(map[string]any); ok {
-					// Keep the existing restart marker so a normal release does not overwrite the last restart.
-					if value, ok := annotations[restartedAnno].(string); ok {
-						restartedAt = value
-					}
-				}
-			}
-		}
-		updated := desired
-		if resourceVersion := metadataString(existing, "resourceVersion"); resourceVersion != "" {
-			updated["metadata"].(map[string]any)["resourceVersion"] = resourceVersion
-		}
-		if restartedAt != "" {
-			annotations := updated["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
-			annotations[restartedAnno] = restartedAt
-		}
-		annotations := updated["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
-		annotations["podgents.io/revision"] = strconv.FormatInt(time.Now().UTC().UnixNano(), 10)
-		status, err = client.Do(ctx, http.MethodPut, deploymentPath(target.Namespace, names.Deployment), updated, &object)
-		if err == nil && status == http.StatusConflict {
-			// Concurrent write conflict: re-read resourceVersion and write again, retrying at most once to avoid an unbounded loop.
-			refetched, ok, refetchErr := getObject(ctx, client, deploymentPath(target.Namespace, names.Deployment))
-			if refetchErr != nil {
-				return nil, false, refetchErr
-			}
-			if ok {
-				updated["metadata"].(map[string]any)["resourceVersion"] = metadataString(refetched, "resourceVersion")
-				status, err = client.Do(ctx, http.MethodPut, deploymentPath(target.Namespace, names.Deployment), updated, &object)
-			}
-		}
-	}
-	if err != nil {
-		return nil, found, err
-	}
-	if status < 200 || status >= 300 {
-		return nil, found, fmt.Errorf("写入应用 Deployment 返回 HTTP %d", status)
-	}
-	return map[string]any{
-		"deployment": names.Deployment, "namespace": target.Namespace,
-		"replicas": target.Replicas, "image": target.Image,
-	}, found, nil
-}
-
 // mergeMetadata overlays platform labels on top of existing labels.
 func mergeMetadata(raw any, labels any) map[string]any {
 	metadata := map[string]any{}
@@ -522,37 +344,6 @@ type podSummary struct {
 	// Reason comes from the container waiting reason; used to map deployment failures to stable codes matching the cluster.
 	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
-}
-
-// podSelector matches only the app's own pods. Pre-deploy Job pods carry the same app labels but
-// component=pre-deploy, so the component term keeps one-shot tasks out of the instance list.
-func podSelector(appID string) string {
-	names := namesForApp(appID)
-	return appNameLabel + "=" + names.Deployment + "," + managedByLabel + "=" + managedByValue +
-		"," + componentLabel + "=app"
-}
-
-// listPods lists instances for a target. The selector is derived from platform labels, never user input.
-func listPods(ctx context.Context, client *infra.ClusterClient, namespace, appID string) ([]podSummary, error) {
-	var list struct {
-		Items []map[string]any `json:"items"`
-	}
-	query := url.Values{}
-	query.Set("labelSelector", podSelector(appID))
-	status, err := client.Do(ctx, http.MethodGet,
-		"/api/v1/namespaces/"+namespace+"/pods?"+query.Encode(), nil, &list)
-	if err != nil {
-		return nil, err
-	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("读取实例列表返回 HTTP %d", status)
-	}
-	out := make([]podSummary, 0, len(list.Items))
-	for _, item := range list.Items {
-		out = append(out, summarizePod(item))
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
 }
 
 func summarizePod(item map[string]any) podSummary {
@@ -626,69 +417,6 @@ type rolloutState struct {
 	Stopped  bool
 }
 
-// observeRollout reads back Deployment status to decide whether it is truly ready.
-// "Running but not Ready" is not success; unreadable status is unknown, not healthy.
-func observeRollout(ctx context.Context, client *infra.ClusterClient, target workloadTarget,
-	stage string, now time.Time) rolloutState {
-	names := namesForApp(target.AppID)
-	object, found, err := getObject(ctx, client, deploymentPath(target.Namespace, names.Deployment))
-	if err != nil {
-		return rolloutState{
-			Health: "unknown", Detail: "读取 Deployment 失败，结果未知：" + err.Error(),
-			Failure: &Failure{Stage: stage, Code: "cluster_unreachable", Message: "读取 Deployment 失败", At: now},
-		}
-	}
-	if !found {
-		return rolloutState{
-			Health: "not_ready", Detail: "Deployment 不存在",
-			Failure: &Failure{Stage: stage, Code: "workload_not_found", Message: "目标集群上没有该应用的 Deployment", At: now},
-		}
-	}
-	desired := intFromAny(object, "spec", "replicas")
-	statusMap, _ := object["status"].(map[string]any)
-	ready := intFromMap(statusMap, "readyReplicas")
-	available := intFromMap(statusMap, "availableReplicas")
-	updated := intFromMap(statusMap, "updatedReplicas")
-	total := intFromMap(statusMap, "replicas")
-	generation := metadataInt64(object, "generation")
-	observed := int64(intFromMap(statusMap, "observedGeneration"))
-	evidence := map[string]any{
-		"observed_at": now.Format(time.RFC3339), "desired_replicas": desired,
-		"ready_replicas": ready, "available_replicas": available,
-		"updated_replicas": updated, "replicas": total,
-		"generation": generation, "observed_generation": observed,
-	}
-	if generation > 0 && observed > 0 && observed < generation {
-		return rolloutState{
-			Health: "not_ready", Detail: "控制器尚未处理最新配置", Evidence: evidence,
-			Failure: &Failure{Stage: "verifying_health", Code: "rollout_not_observed", Message: "Deployment 尚未被控制器观察到最新 generation", At: now},
-		}
-	}
-	if desired == 0 {
-		// Zero replicas is an explicit stopped state: no instances and no available replicas, never "running healthy".
-		if total == 0 && ready == 0 {
-			evidence["stopped"] = true
-			return rolloutState{
-				Health: "not_ready", Detail: "副本数为 0：应用已停服，没有可接流量的实例",
-				Evidence: evidence, Stopped: true,
-			}
-		}
-		return rolloutState{
-			Health: "not_ready", Detail: "期望 0 副本但集群仍有实例", Evidence: evidence,
-			Failure: &Failure{Stage: "verifying_health", Code: "scale_not_converged", Message: "仍有实例在运行", At: now},
-		}
-	}
-	if ready >= desired && available >= desired && updated >= desired && total <= desired {
-		return rolloutState{Health: "ready", Detail: fmt.Sprintf("全部 %d 个实例就绪", desired), Evidence: evidence}
-	}
-	return rolloutState{
-		Health:   "not_ready",
-		Detail:   fmt.Sprintf("实例就绪 %d/%d（可用 %d，已更新 %d）", ready, desired, available, updated),
-		Evidence: evidence,
-		Failure:  &Failure{Stage: "verifying_health", Code: "instances_not_ready", Message: "实例未全部就绪", At: now},
-	}
-}
-
 func intFromAny(object map[string]any, section, key string) int {
 	value, _ := object[section].(map[string]any)
 	return intFromMap(value, key)
@@ -707,47 +435,6 @@ func intFromMap(object map[string]any, key string) int {
 		return int(typed)
 	}
 	return 0
-}
-
-// exitWorkload tears down this app environment's workload and ingress backend objects on a cluster.
-// It deletes only objects derived from this app ID in the platform namespace, never other apps or user workloads.
-func exitWorkload(ctx context.Context, client *infra.ClusterClient, target workloadTarget,
-	ingressIDs []string) map[string]any {
-	names := namesForApp(target.AppID)
-	deleted := make([]string, 0)
-	failures := make([]string, 0)
-	remove := func(path, label string) {
-		status, err := client.Do(ctx, http.MethodDelete, path, nil, nil)
-		if err != nil {
-			failures = append(failures, label+": "+err.Error())
-			return
-		}
-		if status == http.StatusNotFound {
-			return
-		}
-		if status < 200 || status >= 300 {
-			failures = append(failures, fmt.Sprintf("%s: HTTP %d", label, status))
-			return
-		}
-		deleted = append(deleted, label)
-	}
-	remove(deploymentPath(target.Namespace, names.Deployment), "deployment")
-	remove(servicePath(target.Namespace, names.Service), "service")
-	remove(secretPath(target.Namespace, names.Secret), "secret")
-	for _, ingressID := range ingressIDs {
-		suffix := shortID(ingressID)
-		remove("/apis/networking.k8s.io/v1/namespaces/"+target.Namespace+"/ingresses/podgents-ingress-"+suffix, "ingress/"+suffix)
-		remove(secretPath(target.Namespace, "podgents-tls-"+suffix), "tls-secret/"+suffix)
-	}
-	// Teardown must be verified by reading back: if the Deployment still exists, it was not actually removed.
-	_, stillThere, err := getObject(ctx, client, deploymentPath(target.Namespace, names.Deployment))
-	if err != nil {
-		failures = append(failures, "verify: "+err.Error())
-	}
-	if stillThere {
-		failures = append(failures, "verify: Deployment 仍然存在")
-	}
-	return map[string]any{"deleted": deleted, "failures": failures, "verified": len(failures) == 0}
 }
 
 // parseQuantity parses a Kubernetes CPU/memory quantity (e.g. 250m, 1.5, 64Mi, 1Gi).

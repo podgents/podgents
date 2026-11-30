@@ -12,15 +12,18 @@ import (
 // metrics APIs. It models only the Kubernetes API protocol shape.
 
 type fakeKubeDeployment struct {
-	Namespace       string
-	Name            string
-	Replicas        int
-	Image           string
-	Env             []any
-	Annotations     map[string]string
-	ResourceVersion int
-	Generation      int64
-	ReadyReplicas   int
+	Namespace            string
+	Name                 string
+	Replicas             int
+	Image                string
+	Env                  []any
+	Annotations          map[string]string
+	ServiceName          string
+	VolumeClaimTemplates []any
+	Affinity             map[string]any
+	ResourceVersion      int
+	Generation           int64
+	ReadyReplicas        int
 }
 
 // handleWorkload handles release-related cluster APIs and returns false when no route matches.
@@ -32,6 +35,18 @@ func (f *fakeKube) handleWorkload(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	case strings.HasPrefix(path, "/apis/apps/v1/namespaces/") && strings.Contains(path, "/deployments"):
 		f.handleDeployments(w, r)
+		return true
+	case strings.HasPrefix(path, "/apis/apps/v1/namespaces/") && strings.Contains(path, "/statefulsets"):
+		f.handleStatefulSets(w, r)
+		return true
+	case strings.HasPrefix(path, "/apis/networking.k8s.io/v1/namespaces/") && strings.Contains(path, "/networkpolicies"):
+		f.handleGenericObject(w, r, "/apis/networking.k8s.io/v1/namespaces/", "networkpolicies", "NetworkPolicy", f.networkPolicies)
+		return true
+	case strings.HasPrefix(path, "/apis/policy/v1/namespaces/") && strings.Contains(path, "/poddisruptionbudgets"):
+		f.handleGenericObject(w, r, "/apis/policy/v1/namespaces/", "poddisruptionbudgets", "PodDisruptionBudget", f.pdbs)
+		return true
+	case strings.HasPrefix(path, "/apis/autoscaling/v2/namespaces/") && strings.Contains(path, "/horizontalpodautoscalers"):
+		f.handleGenericObject(w, r, "/apis/autoscaling/v2/namespaces/", "horizontalpodautoscalers", "HorizontalPodAutoscaler", f.hpas)
 		return true
 	case strings.HasPrefix(path, "/apis/metrics.k8s.io/v1beta1/namespaces/"):
 		f.handleMetrics(w, r)
@@ -292,37 +307,39 @@ func (f *fakeKube) handlePodList(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	items := []any{}
-	for _, deployment := range f.deployments {
-		if deployment.Namespace != namespace {
-			continue
-		}
-		if name != "" && deployment.Name != name {
-			continue
-		}
-		for index := 0; index < deployment.Replicas; index++ {
-			podName := deployment.Name + "-" + strconv.Itoa(index)
-			ready := index < deployment.ReadyReplicas
-			containerStatus := map[string]any{
-				"name": "app", "ready": ready, "restartCount": 0,
-				"state": map[string]any{"running": map[string]any{
-					"startedAt": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339),
-				}},
+	for _, list := range []map[string]*fakeKubeDeployment{f.deployments, f.statefulsets} {
+		for _, deployment := range list {
+			if deployment.Namespace != namespace {
+				continue
 			}
-			phase := "Running"
-			if !ready {
-				phase = "Pending"
-				containerStatus["state"] = map[string]any{"waiting": map[string]any{
-					"reason": "ImagePullBackOff", "message": "pull access denied",
-				}}
+			if name != "" && deployment.Name != name {
+				continue
 			}
-			items = append(items, map[string]any{
-				"metadata": map[string]any{"name": podName, "namespace": namespace,
-					"labels": map[string]any{"app.kubernetes.io/name": deployment.Name}},
-				"spec": map[string]any{"nodeName": "worker-1"},
-				"status": map[string]any{
-					"phase": phase, "containerStatuses": []any{containerStatus},
-				},
-			})
+			for index := 0; index < deployment.Replicas; index++ {
+				podName := deployment.Name + "-" + strconv.Itoa(index)
+				ready := index < deployment.ReadyReplicas
+				containerStatus := map[string]any{
+					"name": "app", "ready": ready, "restartCount": 0,
+					"state": map[string]any{"running": map[string]any{
+						"startedAt": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339),
+					}},
+				}
+				phase := "Running"
+				if !ready {
+					phase = "Pending"
+					containerStatus["state"] = map[string]any{"waiting": map[string]any{
+						"reason": "ImagePullBackOff", "message": "pull access denied",
+					}}
+				}
+				items = append(items, map[string]any{
+					"metadata": map[string]any{"name": podName, "namespace": namespace,
+						"labels": map[string]any{"app.kubernetes.io/name": deployment.Name}},
+					"spec": map[string]any{"nodeName": "worker-1"},
+					"status": map[string]any{
+						"phase": phase, "containerStatuses": []any{containerStatus},
+					},
+				})
+			}
 		}
 	}
 	writeTestJSON(w, map[string]any{"items": items})
@@ -407,9 +424,12 @@ func (f *fakeKube) handlePodLog(w http.ResponseWriter, r *http.Request) {
 func (f *fakeKube) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	disabled := f.metricsDisabled
-	deployments := make([]*fakeKubeDeployment, 0, len(f.deployments))
+	deployments := make([]*fakeKubeDeployment, 0, len(f.deployments)+len(f.statefulsets))
 	for _, deployment := range f.deployments {
 		deployments = append(deployments, deployment)
+	}
+	for _, sts := range f.statefulsets {
+		deployments = append(deployments, sts)
 	}
 	f.mu.Unlock()
 	if disabled {
@@ -434,6 +454,196 @@ func (f *fakeKube) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeTestJSON(w, map[string]any{"kind": "PodMetricsList", "items": items})
+}
+
+func (f *fakeKube) handleStatefulSets(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/apis/apps/v1/namespaces/")
+	parts := strings.Split(rest, "/")
+	namespace := parts[0]
+	switch {
+	case len(parts) == 2 && parts[1] == "statefulsets" && r.Method == http.MethodPost:
+		var body struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				Replicas             int    `json:"replicas"`
+				ServiceName          string `json:"serviceName"`
+				VolumeClaimTemplates []any  `json:"volumeClaimTemplates"`
+				Template             struct {
+					Metadata struct {
+						Annotations map[string]string `json:"annotations"`
+					} `json:"metadata"`
+					Spec struct {
+						Affinity   map[string]any `json:"affinity"`
+						Containers []struct {
+							Image string `json:"image"`
+							Env   []any  `json:"env"`
+						} `json:"containers"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"spec"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		sts := &fakeKubeDeployment{
+			Namespace: namespace, Name: body.Metadata.Name, Replicas: body.Spec.Replicas,
+			ServiceName: body.Spec.ServiceName, VolumeClaimTemplates: body.Spec.VolumeClaimTemplates,
+			Affinity:    body.Spec.Template.Spec.Affinity,
+			Annotations: map[string]string{}, ResourceVersion: 1, Generation: 1,
+		}
+		applyFakeDeploymentPayload(sts, body.Spec.Replicas, body.Spec.Template.Metadata.Annotations,
+			body.Spec.Template.Spec.Containers)
+		f.settleDeployment(sts)
+		f.statefulsets[namespace+"/"+sts.Name] = sts
+		writeTestJSON(w, statefulsetObject(sts))
+	case strings.Contains(r.URL.Path, "/statefulsets/") && r.Method == http.MethodGet:
+		name := parts[len(parts)-1]
+		f.mu.Lock()
+		sts, ok := f.statefulsets[namespace+"/"+name]
+		f.mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		writeTestJSON(w, statefulsetObject(sts))
+	case strings.Contains(r.URL.Path, "/statefulsets/") && r.Method == http.MethodPut:
+		name := parts[len(parts)-1]
+		var body struct {
+			Spec struct {
+				Replicas             int    `json:"replicas"`
+				ServiceName          string `json:"serviceName"`
+				VolumeClaimTemplates []any  `json:"volumeClaimTemplates"`
+				Template             struct {
+					Metadata struct {
+						Annotations map[string]string `json:"annotations"`
+					} `json:"metadata"`
+					Spec struct {
+						Affinity   map[string]any `json:"affinity"`
+						Containers []struct {
+							Image string `json:"image"`
+							Env   []any  `json:"env"`
+						} `json:"containers"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"spec"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		sts, ok := f.statefulsets[namespace+"/"+name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sts.Generation++
+		sts.ResourceVersion++
+		if body.Spec.ServiceName != "" {
+			sts.ServiceName = body.Spec.ServiceName
+		}
+		if body.Spec.VolumeClaimTemplates != nil {
+			sts.VolumeClaimTemplates = body.Spec.VolumeClaimTemplates
+		}
+		if body.Spec.Template.Spec.Affinity != nil {
+			sts.Affinity = body.Spec.Template.Spec.Affinity
+		}
+		applyFakeDeploymentPayload(sts, body.Spec.Replicas, body.Spec.Template.Metadata.Annotations,
+			body.Spec.Template.Spec.Containers)
+		f.settleDeployment(sts)
+		writeTestJSON(w, statefulsetObject(sts))
+	case strings.Contains(r.URL.Path, "/statefulsets/") && r.Method == http.MethodDelete:
+		name := parts[len(parts)-1]
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if _, ok := f.statefulsets[namespace+"/"+name]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(f.statefulsets, namespace+"/"+name)
+		writeTestJSON(w, map[string]any{"kind": "Status", "status": "Success"})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func statefulsetObject(sts *fakeKubeDeployment) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{
+			"name": sts.Name, "namespace": sts.Namespace,
+			"generation":      sts.Generation,
+			"resourceVersion": strconv.Itoa(sts.ResourceVersion),
+		},
+		"spec": map[string]any{"replicas": sts.Replicas, "serviceName": sts.ServiceName},
+		"status": map[string]any{
+			"observedGeneration": sts.Generation,
+			"replicas":           sts.ReadyReplicas,
+			"readyReplicas":      sts.ReadyReplicas,
+			"currentReplicas":    sts.ReadyReplicas,
+			"updatedReplicas":    sts.ReadyReplicas,
+		},
+	}
+}
+
+func (f *fakeKube) handleGenericObject(w http.ResponseWriter, r *http.Request, prefix, resource, kind string,
+	store map[string]map[string]any) {
+	rest := strings.TrimPrefix(r.URL.Path, prefix)
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 || parts[1] != resource {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	namespace := parts[0]
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		meta, _ := body["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		if meta == nil {
+			meta = map[string]any{}
+			body["metadata"] = meta
+		}
+		meta["resourceVersion"] = "1"
+		store[namespace+"/"+name] = body
+		writeTestJSON(w, body)
+		return
+	}
+	if len(parts) >= 3 {
+		key := namespace + "/" + parts[2]
+		switch r.Method {
+		case http.MethodGet:
+			obj, ok := store[key]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			writeTestJSON(w, obj)
+			return
+		case http.MethodPut:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			meta, _ := body["metadata"].(map[string]any)
+			if meta == nil {
+				meta = map[string]any{}
+				body["metadata"] = meta
+			}
+			meta["resourceVersion"] = "2"
+			store[key] = body
+			writeTestJSON(w, body)
+			return
+		case http.MethodDelete:
+			if _, ok := store[key]; !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			delete(store, key)
+			writeTestJSON(w, map[string]any{"kind": "Status", "status": "Success", "kindRemoved": kind})
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
 }
 
 func (f *fakeKube) handleJobs(w http.ResponseWriter, r *http.Request) {

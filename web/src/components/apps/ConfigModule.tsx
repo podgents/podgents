@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { TopologyConfigSection, type TopologyDraft } from "@/components/apps/TopologyConfigSection";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -124,6 +125,23 @@ function buildRuntimeFromConfig(config: AppEnvConfig | null, env: Environment | 
   };
 }
 
+function buildTopologyFromConfig(config: AppEnvConfig | null, app: App): TopologyDraft {
+  return {
+    workloadKind: config?.workload_kind ?? app.workload_kind ?? "deployment",
+    ports: [...(config?.ports ?? [])],
+    cluster: {
+      pod_anti_affinity: config?.cluster?.pod_anti_affinity ?? "none",
+      headless_service: Boolean(config?.cluster?.headless_service),
+      pod_management_policy: config?.cluster?.pod_management_policy ?? "OrderedReady",
+      min_available: config?.cluster?.min_available ?? "",
+      autoscaling: config?.cluster?.autoscaling,
+    },
+    volumes: [...(config?.volumes ?? [])],
+    components: [...(config?.components ?? [])],
+    serviceLinks: [...(config?.service_links ?? [])],
+  };
+}
+
 /** Environment configuration module: unified variables table + collapsible runtime parameters. */
 export function ConfigModule({
   app,
@@ -154,9 +172,11 @@ export function ConfigModule({
 
   const initialRows = useMemo(() => buildRowsFromConfig(config), [config]);
   const initialRuntime = useMemo(() => buildRuntimeFromConfig(config, environment), [config, environment]);
+  const initialTopology = useMemo(() => buildTopologyFromConfig(config, app), [config, app]);
 
   const [rows, setRows] = useState<VarRow[]>(initialRows);
   const [runtime, setRuntime] = useState<RuntimeDraft>(initialRuntime);
+  const [topology, setTopology] = useState<TopologyDraft>(initialTopology);
   const [runtimeOpen, setRuntimeOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
@@ -166,12 +186,14 @@ export function ConfigModule({
   useEffect(() => {
     setRows(initialRows);
     setRuntime(initialRuntime);
+    setTopology(initialTopology);
     setFailure(null);
-  }, [initialRows, initialRuntime]);
+  }, [initialRows, initialRuntime, initialTopology]);
 
   const dirty =
     JSON.stringify(rows) !== JSON.stringify(initialRows) ||
-    JSON.stringify(runtime) !== JSON.stringify(initialRuntime);
+    JSON.stringify(runtime) !== JSON.stringify(initialRuntime) ||
+    JSON.stringify(topology) !== JSON.stringify(initialTopology);
 
   const addRow = () => {
     setRows((cur) => [
@@ -243,7 +265,7 @@ export function ConfigModule({
 
     const payload: AppEnvConfigWrite = {
       origin: { config_version: config?.config_version ?? 0 },
-      replicas: Math.max(0, Number(runtime.replicas) || 1),
+      replicas: runtime.replicas.trim() === "0" ? 0 : Math.max(0, Number(runtime.replicas) || 1),
       resources: {
         cpu_request_millicores: toOptionalInt(runtime.cpuRequest),
         cpu_limit_millicores: toOptionalInt(runtime.cpuLimit),
@@ -253,6 +275,12 @@ export function ConfigModule({
       health_check: runtime.healthPath.trim() ? { path: runtime.healthPath.trim() } : {},
       command: splitWords(runtime.command),
       args: splitWords(runtime.args),
+      workload_kind: topology.workloadKind,
+      ports: topology.ports,
+      cluster: topology.cluster,
+      volumes: topology.volumes,
+      components: topology.components,
+      service_links: topology.serviceLinks,
       env: envOps,
       secrets: secretOps,
       deploy_now: false,
@@ -450,6 +478,14 @@ export function ConfigModule({
         </CardContent>
       </Card>
 
+      <TopologyConfigSection
+        appId={app.id}
+        environmentId={environmentId}
+        canEdit={canEdit}
+        draft={topology}
+        onChange={setTopology}
+      />
+
       <Collapsible open={runtimeOpen} onOpenChange={setRuntimeOpen}>
         <Card>
           <CollapsibleTrigger asChild>
@@ -597,6 +633,7 @@ export function ConfigModule({
             onClick={() => {
               setRows(initialRows);
               setRuntime(initialRuntime);
+              setTopology(initialTopology);
               setFailure(null);
             }}
           >

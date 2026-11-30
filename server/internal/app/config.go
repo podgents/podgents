@@ -75,16 +75,22 @@ type ConfigInput struct {
 	Origin struct {
 		ConfigVersion int `json:"config_version"`
 	} `json:"origin"`
-	AppVersionID     string        `json:"app_version_id"`
-	ServicePort      *int          `json:"service_port"`
-	Command          *[]string     `json:"command"`
-	Args             *[]string     `json:"args"`
-	PreDeployCommand *[]string     `json:"pre_deploy_command"`
-	Resources        *Resources    `json:"resources"`
-	Replicas         *int          `json:"replicas"`
-	HealthCheck      *HealthCheck  `json:"health_check"`
-	Env              []EnvVarInput `json:"env"`
-	Secrets          []SecretInput `json:"secrets"`
+	AppVersionID     string             `json:"app_version_id"`
+	ServicePort      *int               `json:"service_port"`
+	Command          *[]string          `json:"command"`
+	Args             *[]string          `json:"args"`
+	PreDeployCommand *[]string          `json:"pre_deploy_command"`
+	Resources        *Resources         `json:"resources"`
+	Replicas         *int               `json:"replicas"`
+	HealthCheck      *HealthCheck       `json:"health_check"`
+	WorkloadKind     *string            `json:"workload_kind"`
+	Ports            *[]ServicePort     `json:"ports"`
+	Cluster          *ClusterTopology   `json:"cluster"`
+	Volumes          *[]VolumeClaim     `json:"volumes"`
+	Components       *[]ComponentConfig `json:"components"`
+	ServiceLinks     *[]ServiceLink     `json:"service_links"`
+	Env              []EnvVarInput      `json:"env"`
+	Secrets          []SecretInput      `json:"secrets"`
 	// ClusterIDs, when non-nil, saves the deploy scope; an empty array is rejected (at least one cluster required).
 	ClusterIDs *[]string `json:"cluster_ids"`
 	// ScopeMode is the scope intent: all resolves to all current clusters of the environment on save.
@@ -132,6 +138,12 @@ type ConfigView struct {
 	Resources          Resources         `json:"resources"`
 	Replicas           int               `json:"replicas"`
 	HealthCheck        HealthCheck       `json:"health_check"`
+	WorkloadKind       string            `json:"workload_kind"`
+	Ports              []ServicePort     `json:"ports"`
+	Cluster            ClusterTopology   `json:"cluster"`
+	Volumes            []VolumeClaim     `json:"volumes"`
+	Components         []ComponentConfig `json:"components"`
+	ServiceLinks       []ServiceLink     `json:"service_links"`
 	Env                map[string]string `json:"env"`
 	Secrets            []SecretRef       `json:"secrets"`
 	UnavailableSecrets []string          `json:"unavailable_secret_keys"`
@@ -239,6 +251,15 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 	preDeployCommand := []string{}
 	resources := Resources{}
 	health := HealthCheck{}
+	workloadKind := app.WorkloadKind
+	if workloadKind == "" {
+		workloadKind = WorkloadKindDeployment
+	}
+	ports := []ServicePort{}
+	cluster := ClusterTopology{PodAntiAffinity: AntiAffinityNone, PodManagementPolicy: PodManagementOrderedReady}
+	volumes := []VolumeClaim{}
+	components := []ComponentConfig{}
+	serviceLinks := []ServiceLink{}
 	envValues := map[string]string{}
 	secretRefs := []SecretRef{}
 	clusterIDs := []string{}
@@ -250,6 +271,14 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 		preDeployCommand = previous.PreDeployCommand
 		resources = previous.Resources
 		health = previous.HealthCheck
+		if previous.WorkloadKind != "" {
+			workloadKind = previous.WorkloadKind
+		}
+		ports = append([]ServicePort{}, previous.Ports...)
+		cluster = previous.Cluster
+		volumes = append([]VolumeClaim{}, previous.Volumes...)
+		components = append([]ComponentConfig{}, previous.Components...)
+		serviceLinks = append([]ServiceLink{}, previous.ServiceLinks...)
 		for key, value := range previous.Env {
 			envValues[key] = value
 		}
@@ -294,6 +323,70 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 			return ConfigView{}, err
 		}
 		health = *in.HealthCheck
+	}
+	if in.WorkloadKind != nil {
+		workloadKind, err = normalizeWorkloadKind("workload_kind", *in.WorkloadKind)
+		if err != nil {
+			return ConfigView{}, err
+		}
+	}
+	if in.Ports != nil {
+		ports = *in.Ports
+	}
+	if ports, err = validateServicePorts("ports", ports); err != nil {
+		return ConfigView{}, err
+	}
+	if in.Cluster != nil {
+		cluster = *in.Cluster
+	}
+	if cluster, err = validateClusterTopology("cluster", workloadKind, cluster); err != nil {
+		return ConfigView{}, err
+	}
+	if in.Volumes != nil {
+		volumes = *in.Volumes
+	}
+	if volumes, err = validateVolumes("volumes", workloadKind, volumes); err != nil {
+		return ConfigView{}, err
+	}
+	if previous != nil {
+		if err := validateVolumeChanges("volumes", previous.Volumes, volumes); err != nil {
+			return ConfigView{}, err
+		}
+	}
+	if in.Components != nil {
+		components = *in.Components
+	}
+	if components, err = validateComponents(components); err != nil {
+		return ConfigView{}, err
+	}
+	if previous != nil {
+		previousComponents := map[string]ComponentConfig{}
+		for _, item := range previous.Components {
+			previousComponents[item.Name] = item
+		}
+		for _, item := range components {
+			old, exists := previousComponents[item.Name]
+			if !exists {
+				continue
+			}
+			if err := validateVolumeChanges("components.volumes", old.Volumes, item.Volumes); err != nil {
+				return ConfigView{}, err
+			}
+		}
+	}
+	serviceName := app.ServiceName
+	if serviceName == "" {
+		serviceName = DeriveServiceName(app.Name, appID)
+	}
+	if err := s.serviceNameConflicts(ctx, tx, workspaceID, appID, environmentID,
+		serviceName, workloadKind, cluster, components); err != nil {
+		return ConfigView{}, err
+	}
+	if in.ServiceLinks != nil {
+		serviceLinks = *in.ServiceLinks
+	}
+	if serviceLinks, err = s.validateServiceLinks(ctx, tx, workspaceID, appID, serviceLinks); err != nil {
+		return ConfigView{}, err
 	}
 	for _, item := range in.Env {
 		key := strings.TrimSpace(item.Key)
@@ -356,8 +449,11 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 	candidate := ConfigView{
 		AppID: appID, EnvironmentID: environmentID,
 		AppVersionID: appVersionID, ImageDigest: versionDigest, ImageRef: versionRef,
-		ServicePort: servicePort, Command: command, Args: args, PreDeployCommand: preDeployCommand, Resources: resources,
-		Replicas: replicas, HealthCheck: health, Env: envValues, Secrets: secretRefs,
+		ServicePort: servicePort, Command: command, Args: args, PreDeployCommand: preDeployCommand,
+		Resources: resources, Replicas: replicas, HealthCheck: health,
+		WorkloadKind: workloadKind, Ports: ports, Cluster: cluster, Volumes: volumes,
+		Components: components, ServiceLinks: serviceLinks,
+		Env: envValues, Secrets: secretRefs,
 		ClusterIDs: clusterIDs,
 	}
 	summary, _ := DiffConfigs(previous, &candidate)
@@ -441,15 +537,31 @@ func (s *Service) insertConfigVersionTx(ctx context.Context, tx pgx.Tx, workspac
 			return "", errInvalid("deploy_intent", "invalid")
 		}
 	}
+	topologyJSON, err := json.Marshal(storedTopology{
+		Ports:        item.Ports,
+		Cluster:      item.Cluster,
+		Volumes:      item.Volumes,
+		Components:   item.Components,
+		ServiceLinks: item.ServiceLinks,
+	})
+	if err != nil {
+		return "", errInvalid("topology", "invalid")
+	}
+	workloadKind := item.WorkloadKind
+	if workloadKind == "" {
+		workloadKind = WorkloadKindDeployment
+	}
 	var configID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO app_env_configs (workspace_id, app_id, environment_id, config_version, app_version_id,
-		                             service_port, command, args, pre_deploy_command, resources, replicas, health_check, env,
+		                             service_port, command, args, pre_deploy_command, resources, replicas, health_check,
+		                             workload_kind, topology, env,
 		                             secret_refs, cluster_ids, deploy_intent, change_summary, origin, saved_by)
-		VALUES ($1,$2,$3,$4,NULLIF($5,'')::uuid,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+		VALUES ($1,$2,$3,$4,NULLIF($5,'')::uuid,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 		RETURNING id::text`,
 		workspaceID, appID, environmentID, configVersion, item.AppVersionID, item.ServicePort,
-		item.Command, item.Args, item.PreDeployCommand, resourcesJSON, item.Replicas, healthJSON, envJSON, secretJSON,
+		item.Command, item.Args, item.PreDeployCommand, resourcesJSON, item.Replicas, healthJSON,
+		workloadKind, topologyJSON, envJSON, secretJSON,
 		item.ClusterIDs, intentJSON, summaryJSON, originJSON, actorUserID).Scan(&configID); err != nil {
 		return "", errUnavailable("")
 	}
@@ -779,19 +891,20 @@ func (s *Service) loadConfigVersion(ctx context.Context, q rowQuerier, workspace
 		return nil, errInvalid("config_version", "must_be_positive")
 	}
 	var item ConfigView
-	var envJSON, secretJSON, resourcesJSON, healthJSON, intentJSON, summaryJSON, originJSON []byte
+	var envJSON, secretJSON, resourcesJSON, healthJSON, topologyJSON, intentJSON, summaryJSON, originJSON []byte
 	var clusterIDs []string
 	err := q.QueryRow(ctx, `
 		SELECT c.id, c.app_id, c.environment_id, c.config_version, coalesce(c.app_version_id::text, ''),
 		       coalesce(v.image_digest, ''), coalesce(v.image_ref, ''), c.service_port, c.command, c.args,
 		       c.pre_deploy_command, c.resources,
-		       c.replicas, c.health_check, c.env, c.secret_refs, c.cluster_ids, c.deploy_intent,
+		       c.replicas, c.health_check, c.workload_kind, c.topology, c.env, c.secret_refs, c.cluster_ids, c.deploy_intent,
 		       c.change_summary, c.origin, c.saved_by, c.created_at
 		FROM app_env_configs c LEFT JOIN app_versions v ON v.id = c.app_version_id
 		WHERE c.workspace_id = $1 AND c.app_id = $2 AND c.environment_id = $3 AND c.config_version = $4`,
 		workspaceID, appID, environmentID, version).Scan(&item.ID, &item.AppID, &item.EnvironmentID,
 		&item.ConfigVersion, &item.AppVersionID, &item.ImageDigest, &item.ImageRef, &item.ServicePort,
-		&item.Command, &item.Args, &item.PreDeployCommand, &resourcesJSON, &item.Replicas, &healthJSON, &envJSON, &secretJSON,
+		&item.Command, &item.Args, &item.PreDeployCommand, &resourcesJSON, &item.Replicas, &healthJSON,
+		&item.WorkloadKind, &topologyJSON, &envJSON, &secretJSON,
 		&clusterIDs, &intentJSON, &summaryJSON, &originJSON, &item.SavedBy, &item.SavedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("config_version_not_found")
@@ -827,6 +940,20 @@ func (s *Service) loadConfigVersion(ctx context.Context, q rowQuerier, workspace
 			return nil, errUnavailable("invalid_stored_health_check")
 		}
 	}
+	if item.WorkloadKind == "" {
+		item.WorkloadKind = WorkloadKindDeployment
+	}
+	var topo storedTopology
+	if len(topologyJSON) > 0 {
+		if err := json.Unmarshal(topologyJSON, &topo); err != nil {
+			return nil, errUnavailable("invalid_stored_topology")
+		}
+	}
+	item.Ports = nonNilPorts(topo.Ports)
+	item.Cluster = normalizeStoredCluster(item.WorkloadKind, topo.Cluster)
+	item.Volumes = nonNilVolumes(topo.Volumes)
+	item.Components = nonNilComponents(topo.Components)
+	item.ServiceLinks = nonNilServiceLinks(topo.ServiceLinks)
 	item.ClusterIDs = nonNilStrings(clusterIDs)
 	if len(intentJSON) > 0 {
 		var intent DeployIntent
