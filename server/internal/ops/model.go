@@ -2,7 +2,10 @@
 // autonomous alert triage/remediation incidents, and full audit records of agent platform actions.
 package ops
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	ObjectMachine     = "machine"
@@ -203,7 +206,13 @@ type ActionRecord struct {
 	CreatedAt       time.Time      `json:"created_at"`
 }
 
-// ActionFilter narrows listed agent action audit records.
+// IsOpsPermissionPoint reports whether a permission point operates infrastructure or an
+// application, so the action belongs to the autonomous ops record rather than collaboration.
+func IsOpsPermissionPoint(point string) bool {
+	return strings.HasPrefix(point, "infra.") || strings.HasPrefix(point, "app.")
+}
+
+// ActionFilter narrows listed ops action records.
 type ActionFilter struct {
 	AgentID    string
 	ObjectKind string
