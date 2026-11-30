@@ -64,7 +64,8 @@ func (s *Service) ListGitBranches(ctx context.Context, workspaceID, appID string
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(callCtx, "git", "ls-remote", "--heads", item.Git.Repository)
+	// `--` terminates options: a repository address that starts with a dash is never parsed as a git flag.
+	cmd := exec.CommandContext(callCtx, "git", "ls-remote", "--heads", "--", item.Git.Repository)
 	env, cleanup, err := buildAskpassEnv(gitAuth)
 	if err != nil {
 		return nil, errUnavailable("git_auth_setup_failed")

@@ -143,3 +143,26 @@ func TestValidateGitSourceDefaults(t *testing.T) {
 		t.Fatal("branch and commit are both missing; must be rejected")
 	}
 }
+
+func TestValidateGitSourceRejectsNonCloneAddresses(t *testing.T) {
+	cases := map[string]bool{
+		"https://git.example.dev/pay/checkout.git":   true,
+		"ssh://git@git.example.dev/pay/checkout.git": true,
+		"git@git.example.dev:pay/checkout.git":       true,
+		"http://10.0.0.5/pay/checkout.git":           true,
+		"file:///etc/private/repo":                   false,
+		"ext::sh -c whoami":                          false,
+		"--upload-pack=/bin/echo":                    false,
+		"not a url":                                  false,
+	}
+	for repository, want := range cases {
+		if got := validGitRepository(repository); got != want {
+			t.Errorf("validGitRepository(%q) = %v, want %v", repository, got, want)
+		}
+	}
+	source := &GitSource{Repository: "file:///etc/private/repo", Branch: "main",
+		ImageRepository: "registry.example.dev/pay/checkout"}
+	if err := validateGitSource(source); err == nil {
+		t.Fatal("local repository address must be rejected")
+	}
+}

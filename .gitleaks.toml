@@ -1,0 +1,19 @@
+# Secret scanning configuration for `gitleaks detect`, used by the Security workflow.
+# The default rule set is kept as is; this file only records the credential-shaped values that are
+# part of the repository on purpose, so a real leak is never hidden behind a broad exclusion.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Redaction fixtures and the documented development-only encryption key"
+paths = [
+  '''daemon/internal/executor/redact_test\.go''',
+  '''web/src/test/conversation-run-items\.test\.tsx''',
+]
+regexes = [
+  # Sample key in the example config and in the config package; validation rejects it outside dev.
+  '''cG9kZ2VudHMtZGV2LW9ubHktc2VjcmV0LWtleS0zMmI=''',
+  # Error identifier that matches the generic API key heuristic.
+  '''v1\.ErrNotFound''',
+]

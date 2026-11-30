@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -167,6 +168,24 @@ func cleanRelativePath(field, value string, fallback string) (string, error) {
 	return value, nil
 }
 
+// validGitRepository accepts only the clone address forms the control plane talks to: HTTP(S), ssh://,
+// or the scp-like user@host:path. Local and transport-specific forms (file://, ext::) are rejected so a
+// stored address cannot read the host filesystem or run a git helper. A leading dash is never a URL.
+func validGitRepository(value string) bool {
+	if strings.HasPrefix(value, "-") {
+		return false
+	}
+	lower := strings.ToLower(value)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "ssh://") {
+		parsed, err := url.Parse(value)
+		return err == nil && parsed.Host != "" && parsed.Path != ""
+	}
+	// scp-like: the colon separates host and path, so a scheme such as file: or ext: has no user@ before it.
+	at := strings.IndexByte(value, '@')
+	colon := strings.IndexByte(value, ':')
+	return at > 0 && colon > at+1 && !strings.ContainsAny(value[:at], ":/")
+}
+
 func validateGitSource(in *GitSource) error {
 	if in == nil {
 		return errInvalid("git", "required")
@@ -177,6 +196,9 @@ func validateGitSource(in *GitSource) error {
 	}
 	if len(in.Repository) > 2048 || strings.ContainsAny(in.Repository, " \t\r\n\x00") {
 		return errInvalid("git.repository", "invalid")
+	}
+	if !validGitRepository(in.Repository) {
+		return errInvalid("git.repository", "unsupported_scheme")
 	}
 	in.Branch = strings.TrimSpace(in.Branch)
 	in.Commit = strings.ToLower(strings.TrimSpace(in.Commit))
