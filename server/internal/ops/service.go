@@ -557,9 +557,16 @@ func (s *Service) GetIncidentDetail(ctx context.Context, workspaceID, incidentID
 	return inc, nil
 }
 
-// opsPointSQL narrows a query to permission points that operate infrastructure or apps.
+// opsPointSQL narrows a query to the ops permission points declared in model.go.
 func opsPointSQL(alias string) string {
-	return fmt.Sprintf("(%[1]s.permission_point LIKE 'infra.%%' OR %[1]s.permission_point LIKE 'app.%%')", alias)
+	conds := make([]string, 0, len(opsPermissionPrefixes)+len(opsPermissionPoints))
+	for _, prefix := range opsPermissionPrefixes {
+		conds = append(conds, fmt.Sprintf("%s.permission_point LIKE '%s%%'", alias, prefix))
+	}
+	for _, point := range opsPermissionPoints {
+		conds = append(conds, fmt.Sprintf("%s.permission_point = '%s'", alias, point))
+	}
+	return "(" + strings.Join(conds, " OR ") + ")"
 }
 
 // ListActions returns ops action records matching the filter, newest first.
@@ -569,8 +576,8 @@ func (s *Service) ListActions(ctx context.Context, workspaceID string, filter Ac
 		limit = 50
 	}
 	args := []any{workspaceID}
-	// Ops records cover infrastructure and application operations; collaboration chatter stays
-	// in the platform audit trail but never shows up as an executed ops action.
+	// Ops records cover operations on guarded objects; collaboration chatter is still recorded
+	// for audit but never shows up as an executed ops action.
 	conds := []string{"r.workspace_id = $1", opsPointSQL("r")}
 	if filter.AgentID != "" {
 		if _, err := uuid.Parse(filter.AgentID); err != nil {
