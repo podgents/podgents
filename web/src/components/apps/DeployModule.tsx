@@ -70,6 +70,7 @@ export function DeployModule({
   app,
   environment,
   releases,
+  releasesLoading,
   actorNames,
   clusterNames,
   onReloadReleases,
@@ -78,6 +79,7 @@ export function DeployModule({
   app: App;
   environment: Environment | null;
   releases: ReleaseSummary[];
+  releasesLoading: boolean;
   actorNames: Map<string, string>;
   clusterNames: Map<string, string>;
   onReloadReleases: () => void;
@@ -108,9 +110,11 @@ export function DeployModule({
 
   const activeConflict = deploys.find((d) => d.state === "conflict") ?? null;
   const latestSucceededDeploy = deploys.find((d) => d.state === "succeeded") ?? null;
-  const latestRelease = envReleases[0] ?? null;
   const latestEffectiveRelease =
     envReleases.find((release) => release.state === "succeeded" || release.state === "partial") ?? null;
+  const runningDeploy = latestEffectiveRelease
+    ? deploys.find((deploy) => deploy.release_id === latestEffectiveRelease.id) ?? null
+    : latestSucceededDeploy;
 
   // Ready pod counts across all clusters in this environment.
   const podStats = useMemo(() => {
@@ -221,24 +225,24 @@ export function DeployModule({
     );
   }
 
-  const runningTone = latestRelease
-    ? releaseToneOf(latestRelease.state)
-    : latestSucceededDeploy
-      ? deployToneOf(latestSucceededDeploy.state)
+  const runningTone = latestEffectiveRelease
+    ? releaseToneOf(latestEffectiveRelease.state)
+    : runningDeploy
+      ? deployToneOf(runningDeploy.state)
       : "off";
 
-  const runningHeadline = latestSucceededDeploy
-    ? deployHeadline(latestSucceededDeploy, app)
-    : latestRelease
-      ? releaseHeadline(latestRelease, t("apps.release.record", { id: latestRelease.id.slice(0, 8) })) ||
-        (app.source === "git" ? trunkBranchOf(app) : imageTagOf(app.image?.reference))
+  const runningHeadline = latestEffectiveRelease
+    ? releaseHeadline(latestEffectiveRelease, t("apps.release.record", { id: latestEffectiveRelease.id.slice(0, 8) }))
+    : runningDeploy
+      ? deployHeadline(runningDeploy, app)
       : t("apps.deploy.notDeployed");
 
-  const runningAuthor = latestSucceededDeploy?.commit_author ||
-    (latestSucceededDeploy?.actor_id ? actorNames.get(latestSucceededDeploy.actor_id) : undefined) ||
-    latestRelease?.commit_author ||
-    (latestRelease?.actor.id ? actorNames.get(latestRelease.actor.id) : undefined);
-  const runningAt = latestSucceededDeploy?.finished_at ?? latestSucceededDeploy?.created_at ?? latestRelease?.finished_at ?? latestRelease?.created_at;
+  const runningAuthor = latestEffectiveRelease?.commit_author ||
+    (latestEffectiveRelease?.actor.id ? actorNames.get(latestEffectiveRelease.actor.id) : undefined) ||
+    runningDeploy?.commit_author ||
+    (runningDeploy?.actor_id ? actorNames.get(runningDeploy.actor_id) : undefined);
+  const runningAt = latestEffectiveRelease?.finished_at ?? latestEffectiveRelease?.created_at ??
+    runningDeploy?.finished_at ?? runningDeploy?.created_at;
 
   return (
     <div className="flex flex-col gap-4 animate-rise">
@@ -269,9 +273,7 @@ export function DeployModule({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="truncate text-body-lg font-semibold text-ink">{runningHeadline}</span>
-                {latestSucceededDeploy ? (
-                  <DeployModeTag deploy={latestSucceededDeploy} />
-                ) : null}
+                {runningDeploy ? <DeployModeTag deploy={runningDeploy} /> : null}
                 {podStats.total > 0 ? (
                   <Pill tone={podStats.ready === podStats.total ? "ok" : "warn"} size="sm">
                     {podStats.ready}/{podStats.total}
@@ -289,7 +291,7 @@ export function DeployModule({
           </div>
 
           <div className="flex flex-none items-center gap-2">
-            {(canRestart || canScale) && (latestRelease || latestSucceededDeploy) ? (
+            {(canRestart || canScale) && (latestEffectiveRelease || runningDeploy) ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button size="icon-sm" variant="outline" aria-label={t("common.more")}>
@@ -338,7 +340,7 @@ export function DeployModule({
           <CardTitle>{t("apps.deploy.timeline")}</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          {deploysState.loading && timeline.length === 0 ? (
+          {(deploysState.loading || releasesLoading) && timeline.length === 0 ? (
             <div className="p-6">
               <StatePanel kind="loading" title={t("common.loading")} />
             </div>
@@ -368,9 +370,7 @@ export function DeployModule({
                 const who = deploy
                   ? deploy.commit_author || actorNames.get(deploy.actor_id) || "—"
                   : release?.commit_author || (release ? actorNames.get(release.actor.id) : "") || "—";
-                const happenedAt = deploy
-                  ? deploy.commit_at || deploy.created_at
-                  : release?.created_at || entry.at;
+                const happenedAt = deploy ? deploy.created_at : release?.created_at || entry.at;
                 const stateLabel = deploy
                   ? t(`apps.deploy.state.${deploy.state}`)
                   : t(`apps.release.state.${release?.state ?? "created"}`);

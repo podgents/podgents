@@ -87,7 +87,7 @@ const RELEASE: ReleaseSummary = {
   finished_at: "2026-11-27T08:01:00Z",
 };
 
-function renderModule() {
+function renderModule(releases: ReleaseSummary[] = [RELEASE]) {
   return render(
     <PreferencesProvider>
       <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
@@ -95,7 +95,8 @@ function renderModule() {
           <DeployModule
             app={APP}
             environment={ENVIRONMENT}
-            releases={[RELEASE]}
+            releases={releases}
+            releasesLoading={false}
             actorNames={new Map()}
             clusterNames={new Map()}
             onReloadReleases={vi.fn()}
@@ -114,6 +115,23 @@ describe("app release history", () => {
     expect(screen.queryByText("尚未发布")).toBeNull();
     expect(screen.getAllByText("Deploy checkout fix").length).toBeGreaterThan(0);
     expect(screen.getByText("成功")).toBeTruthy();
+  });
+
+  it("keeps the current version on the last successful release", () => {
+    const failed: ReleaseSummary = {
+      ...RELEASE,
+      id: "release-2",
+      state: "failed",
+      commit_message: "Failed release",
+      created_at: "2026-11-27T09:00:00Z",
+      finished_at: "2026-11-27T09:00:00Z",
+      targets_ok: 0,
+      targets_failed: 1,
+    };
+    renderModule([failed, RELEASE]);
+
+    expect(screen.getAllByText("Deploy checkout fix")).toHaveLength(2);
+    expect(screen.getAllByText("Failed release")).toHaveLength(1);
   });
 
   it("expands a release row into its target results", () => {
