@@ -747,6 +747,7 @@ function deployModeDetail(deploy?: AppDeploy | null): string | undefined {
 function releaseMode(release: ReleaseSummary, app: App): AppDeployMode {
   if (release.merge_branches && release.merge_branches.length > 0) return "integration";
   if ((release.source || app.source) === "image") return "image";
+  // Older versions may not record a branch; present them as trunk deploys of the app's trunk.
   const trunk = trunkBranchOf(app);
   return release.branch && release.branch !== trunk ? "ref" : "trunk";
 }

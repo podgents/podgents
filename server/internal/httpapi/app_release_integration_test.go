@@ -296,7 +296,7 @@ func TestReleaseHistoryCarriesVersionMetadata(t *testing.T) {
 	versionID := env.seedVersion(workspaceID, appID, t14Digest1)
 	if _, err := env.pool.Exec(context.Background(), `
 		UPDATE app_versions
-		SET commit_sha = 'abc123', commit_message = 'deploy checkout v1',
+		SET source = 'git', commit_sha = 'abc123', commit_message = 'deploy checkout v1',
 		    commit_author = 'Chenpeman', commit_at = '2026-11-26T08:00:00Z',
 		    build_params = '{"kind":"build","git":{"branch":"release/main"},"integration":{"merge_branches":["feat/a","feat/b"]}}'::jsonb
 		WHERE id = $1`, versionID); err != nil {
@@ -328,7 +328,7 @@ func TestReleaseHistoryCarriesVersionMetadata(t *testing.T) {
 	if row == nil {
 		t.Fatalf("release missing from history: %s", history.raw)
 	}
-	if str(row, "source") != "image" || str(row, "branch") != "release/main" ||
+	if str(row, "source") != "git" || str(row, "branch") != "release/main" ||
 		str(row, "commit_sha") != "abc123" || str(row, "commit_message") != "deploy checkout v1" ||
 		str(row, "commit_author") != "Chenpeman" || str(row, "image_ref") == "" {
 		t.Fatalf("release history must carry version metadata: %v", row)
