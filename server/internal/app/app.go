@@ -901,6 +901,11 @@ func (s *Service) Update(ctx context.Context, workspaceID, appID, actorUserID st
 		}
 		current.WorkloadKind = workloadKind
 	}
+	if in.ServiceName != nil {
+		if err := s.validateServiceNameChange(ctx, tx, workspaceID, appID, current.ServiceName); err != nil {
+			return App{}, err
+		}
+	}
 	if in.Avatar != nil {
 		avatarValue, err := avatar.Resolve(ctx, tx, workspaceID, avatar.KindApp, *in.Avatar)
 		if err != nil {

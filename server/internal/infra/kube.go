@@ -103,6 +103,7 @@ var requiredCapabilities = []capabilityRequest{
 		Name: "cluster_topology",
 		Checks: []capabilityCheck{
 			{Group: "apps", Resource: "statefulsets", Verb: "create"},
+			{Resource: "persistentvolumeclaims", Verb: "update"},
 			{Group: "networking.k8s.io", Resource: "networkpolicies", Verb: "create"},
 			{Group: "policy", Resource: "poddisruptionbudgets", Verb: "create"},
 			{Group: "autoscaling", Resource: "horizontalpodautoscalers", Verb: "create"},
