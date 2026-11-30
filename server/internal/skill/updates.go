@@ -165,6 +165,20 @@ func (s *Service) CheckUpdate(ctx context.Context, workspaceID, skillID string) 
 	}
 	upHash := contentHash(fetched.write.Content)
 	available := upHash != contentHash(item.Content)
+	// A built-in copy aligns from the shipped spec; recording the upstream hash here would read as
+	// a workspace edit and stop the copy from following later releases.
+	if item.IsBuiltin || item.Source == SourceBuiltin {
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE skills SET
+				last_checked_at = now(),
+				update_available = $3,
+				last_check_error = ''
+			WHERE workspace_id = $1 AND id = $2`,
+			workspaceID, skillID, available); err != nil {
+			return Skill{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		return s.Get(ctx, workspaceID, skillID)
+	}
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE skills SET
 			last_checked_at = now(),
