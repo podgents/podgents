@@ -103,9 +103,10 @@ func (s *Service) Import(ctx context.Context, workspaceID, actorID string, in Im
 	}
 
 	var (
-		write  Write
-		source string
-		origin map[string]any
+		write           Write
+		source          string
+		origin          map[string]any
+		upstreamVersion string
 	)
 	switch strings.TrimSpace(in.Source) {
 	case SourceRepo:
@@ -113,14 +114,14 @@ func (s *Service) Import(ctx context.Context, workspaceID, actorID string, in Im
 		if err != nil {
 			return ImportResult{}, err
 		}
-		write, origin = fetched.write, fetched.origin
+		write, origin, upstreamVersion = fetched.write, fetched.origin, fetched.upstreamVersion
 		source = SourceRepo
 	case SourceRuntime:
 		fetched, err := s.importFromRuntime(ctx, workspaceID, in.MachineID, in.Path)
 		if err != nil {
 			return ImportResult{}, err
 		}
-		write, origin = fetched.write, fetched.origin
+		write, origin, upstreamVersion = fetched.write, fetched.origin, fetched.upstreamVersion
 		source = SourceRuntime
 	default:
 		return ImportResult{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "source"})
@@ -131,7 +132,7 @@ func (s *Service) Import(ctx context.Context, workspaceID, actorID string, in Im
 		return ImportResult{}, err
 	}
 	write = Write{Name: name, Description: description, Content: content}
-	return s.applyImport(ctx, workspaceID, actorID, write, source, origin, onConflict, meta)
+	return s.applyImport(ctx, workspaceID, actorID, write, source, origin, upstreamVersion, onConflict, meta)
 }
 
 // ImportBatch is the result of a batch runtime-skill import. Each item applies the conflict
@@ -201,7 +202,7 @@ func (s *Service) ImportMany(ctx context.Context, workspaceID, actorID, machineI
 			}
 			result, err := s.applyImport(ctx, workspaceID, actorID,
 				Write{Name: name, Description: description, Content: content},
-				SourceRuntime, fetched.origin, onConflict, meta)
+				SourceRuntime, fetched.origin, fetched.upstreamVersion, onConflict, meta)
 			if err != nil {
 				item.Result = ImportResult{Status: ImportFailed, Reason: syncFailureReason(err)}
 				out.Items = append(out.Items, item)
@@ -248,8 +249,9 @@ func normalizeImportPaths(paths []string) ([]string, error) {
 }
 
 // applyImport resolves name conflicts and writes to the directory inside a transaction.
+// upstreamVersion is the version the source declares, recorded for display.
 func (s *Service) applyImport(ctx context.Context, workspaceID, actorID string, write Write,
-	source string, origin map[string]any, onConflict string, meta RequestMeta) (ImportResult, error) {
+	source string, origin map[string]any, upstreamVersion, onConflict string, meta RequestMeta) (ImportResult, error) {
 
 	originJSON, err := json.Marshal(origin)
 	if err != nil {
@@ -301,9 +303,9 @@ func (s *Service) applyImport(ctx context.Context, workspaceID, actorID string, 
 		if _, err := tx.Exec(ctx, `
 			UPDATE skills SET
 				description = $2, version = $3, source = $4, origin = $5,
-				update_available = false, upstream_version = '', upstream_hash = $6, last_checked_at = now(), last_check_error = '',
+				update_available = false, upstream_version = $6, upstream_hash = $7, last_checked_at = now(), last_check_error = '',
 				updated_at = now()
-			WHERE id = $1`, existingID, write.Description, next, source, originJSON, contentHash(write.Content)); err != nil {
+			WHERE id = $1`, existingID, write.Description, next, source, originJSON, upstreamVersion, contentHash(write.Content)); err != nil {
 			return ImportResult{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		if err := audit.Write(ctx, tx, audit.Entry{
@@ -331,9 +333,11 @@ func (s *Service) applyImport(ctx context.Context, workspaceID, actorID string, 
 
 	var id string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO skills (workspace_id, name, description, version, source, origin, upstream_hash, last_checked_at, created_by)
-		VALUES ($1, $2, $3, 1, $4, $5, $6, now(), $7) RETURNING id`,
-		workspaceID, name, write.Description, source, originJSON, contentHash(write.Content), actorID).Scan(&id)
+		INSERT INTO skills (workspace_id, name, description, version, source, origin,
+		                    upstream_version, upstream_hash, last_checked_at, created_by)
+		VALUES ($1, $2, $3, 1, $4, $5, $6, $7, now(), $8) RETURNING id`,
+		workspaceID, name, write.Description, source, originJSON, upstreamVersion,
+		contentHash(write.Content), actorID).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -484,9 +488,11 @@ func (s *Service) readRuntimeSkill(ctx context.Context, workspaceID, machineID, 
 				}
 			}
 		}
+		_, _, version, _ := parseSkillFileDetailed([]byte(record.Content), record.Name)
 		return importContent{
-			write:  Write{Name: record.Name, Description: record.Description, Content: record.Content},
-			origin: origin,
+			write:           Write{Name: record.Name, Description: record.Description, Content: record.Content},
+			origin:          origin,
+			upstreamVersion: version,
 		}, nil
 	}
 	return importContent{}, v1.NewAPIError(v1.ErrNotFound, map[string]any{"reason": "runtime_skill_not_found"})

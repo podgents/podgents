@@ -211,8 +211,13 @@ export function SkillsPane({
                                 <span className="min-w-0 flex-1">
                                   <span className="flex items-center gap-2">
                                     <b className="truncate text-body font-semibold text-ink">{skill.name}</b>
-                                    {behind && boundRef ? (
-                                      <Tag className="font-mono">{`v${boundRef.version} → v${skill.version}`}</Tag>
+                                    {skill.upstream_version ? (
+                                      <Tag className="font-mono">{skill.upstream_version}</Tag>
+                                    ) : null}
+                                    {behind ? (
+                                      <Pill tone="info" size="sm">
+                                        {t("settings.skills.updateAvailable")}
+                                      </Pill>
                                     ) : null}
                                     {skill.is_builtin ? <Tag>{t("settings.skills.source.builtin")}</Tag> : null}
                                   </span>

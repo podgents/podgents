@@ -126,12 +126,13 @@ check_lock_versions() {
   done
 }
 
+# check_builtin_go_version verifies a Go constant pinning a bundled runtime version.
 check_builtin_go_version() {
-  local sym=$1 expected=$2 file="$ROOT/daemon/internal/tools/builtin_runtime.go" actual
+  local rel=$1 sym=$2 expected=$3 file="$ROOT/$1" actual
   actual=$(sed -nE "s/^[[:space:]]*${sym}[[:space:]]*=[[:space:]]*\"([^\"]*)\"/\1/p" "$file" | head -1)
-  [ -n "$actual" ] || fail "daemon/internal/tools/builtin_runtime.go is missing $sym"
+  [ -n "$actual" ] || fail "$rel is missing $sym"
   [ "$actual" = "$expected" ] ||
-    fail "daemon/internal/tools/builtin_runtime.go $sym is '$actual', expected '$expected' (must match versions.env)"
+    fail "$rel $sym is '$actual', expected '$expected' (must match versions.env)"
 }
 
 # add_missing_artifact_keys appends artifact keys the file does not carry yet.
@@ -257,8 +258,15 @@ check_all() {
       fail "${name} must be x.y.z, got '$current'"
   done
 
-  check_builtin_go_version DefaultAgentBrowserVersion "$(read_key AGENT_BROWSER_VERSION)"
-  check_builtin_go_version DefaultAgentDesktopVersion "$(read_key AGENT_DESKTOP_VERSION)"
+  for entry in \
+    "daemon/internal/tools/builtin_runtime.go:DefaultAgentBrowserVersion:AGENT_BROWSER_VERSION" \
+    "daemon/internal/tools/builtin_runtime.go:DefaultAgentDesktopVersion:AGENT_DESKTOP_VERSION" \
+    "server/internal/skill/builtin.go:builtinAgentBrowserVersion:AGENT_BROWSER_VERSION" \
+    "server/internal/skill/builtin.go:builtinAgentDesktopVersion:AGENT_DESKTOP_VERSION"; do
+    file=${entry%%:*}
+    rest=${entry#*:}
+    check_builtin_go_version "$file" "${rest%%:*}" "$(read_key "${rest#*:}")"
+  done
 
   expected=$(component_version web)
   [ "$(package_version "$ROOT/web/package.json")" = "$expected" ] ||
