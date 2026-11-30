@@ -71,12 +71,14 @@ type Skill struct {
 	// LastCheckedAt is the time of the last version check against the upstream source.
 	LastCheckedAt   *time.Time `json:"last_checked_at,omitempty"`
 	UpdateAvailable bool       `json:"update_available"`
-	UpstreamVersion string     `json:"upstream_version,omitempty"`
-	UpstreamHash    string     `json:"upstream_hash,omitempty"`
-	LastCheckError  string     `json:"last_check_error,omitempty"`
-	CreatedBy       string     `json:"created_by"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	// UpstreamVersion is the version the source declares; built-in skills report the bundled
+	// runtime tool version their instructions belong to.
+	UpstreamVersion string    `json:"upstream_version,omitempty"`
+	UpstreamHash    string    `json:"upstream_hash,omitempty"`
+	LastCheckError  string    `json:"last_check_error,omitempty"`
+	CreatedBy       string    `json:"created_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // Write is the input for creating a skill.
@@ -155,6 +157,9 @@ func scanSkill(row scanner) (Skill, error) {
 		return Skill{}, err
 	}
 	item.Origin = decodeOrigin(originJSON)
+	if item.IsBuiltin {
+		item.UpstreamVersion = builtinVersion(item.BuiltinKey)
+	}
 	item.CreatedAt = item.CreatedAt.UTC()
 	item.UpdatedAt = item.UpdatedAt.UTC()
 	if item.LastSyncedAt != nil {

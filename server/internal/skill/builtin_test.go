@@ -57,6 +57,12 @@ func TestBuiltinSkillsLifecycle(t *testing.T) {
 			t.Fatalf("expected builtin skill, got %+v", item)
 		}
 	}
+	if got := builtinByKey(t, skills, BuiltinKeyAgentBrowser).UpstreamVersion; got != builtinAgentBrowserVersion {
+		t.Fatalf("browser version = %q, want %q", got, builtinAgentBrowserVersion)
+	}
+	if got := builtinByKey(t, skills, BuiltinKeyAgentDesktop).UpstreamVersion; got != builtinAgentDesktopVersion {
+		t.Fatalf("desktop version = %q, want %q", got, builtinAgentDesktopVersion)
+	}
 
 	// EnsureBuiltin is idempotent and BuiltinSkillIDs returns both in canonical order.
 	ids, err := svc.BuiltinSkillIDs(ctx, wsID)
@@ -87,7 +93,7 @@ func TestBuiltinSkillsLifecycle(t *testing.T) {
 	// Overwrite import must not clobber a built-in skill.
 	res, err := svc.applyImport(ctx, wsID, userID, Write{
 		Name: browser.Name, Description: "custom", Content: "custom body",
-	}, SourceRepo, map[string]any{"kind": SourceRepo}, OnConflictOverwrite, RequestMeta{})
+	}, SourceRepo, map[string]any{"kind": SourceRepo}, "", OnConflictOverwrite, RequestMeta{})
 	if err != nil || res.Status != ImportConflict || res.Reason != "builtin_skill_cannot_overwrite" {
 		t.Fatalf("overwrite builtin = %+v, %v", res, err)
 	}

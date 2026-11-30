@@ -157,14 +157,18 @@ func TestSkillCheckUpdateApplyAndLinkSource(t *testing.T) {
 	if got, _ := imported.Skill.Origin["url"].(string); got != "https://skills.sh/acme/skills/review" {
 		t.Fatalf("expected detected upstream url, got %#v", imported.Skill.Origin)
 	}
+	if imported.Skill.UpstreamVersion != "1.0.0" {
+		t.Fatalf("imported version = %q, want the version the skill file declares", imported.Skill.UpstreamVersion)
+	}
 
-	// 2. Upstream changes -> CheckUpdate marks update_available without modifying version; ApplyUpdate bumps version.
+	// 2. Upstream changes -> CheckUpdate only flags the update and keeps the held version;
+	// ApplyUpdate then moves both content and version to the upstream release.
 	upstreamBody = "---\nname: review\nversion: 2.0.0\n---\nv2 body"
 	checked, err := svc.CheckUpdate(ctx, workspaceID, imported.Skill.ID)
 	if err != nil {
 		t.Fatalf("CheckUpdate: %v", err)
 	}
-	if !checked.UpdateAvailable || checked.UpstreamVersion != "2.0.0" || checked.Version != 1 {
+	if !checked.UpdateAvailable || checked.UpstreamVersion != "1.0.0" || checked.Version != 1 {
 		t.Fatalf("unexpected checked state: %+v", checked)
 	}
 
@@ -172,7 +176,7 @@ func TestSkillCheckUpdateApplyAndLinkSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyUpdate: %v", err)
 	}
-	if applied.Version != 2 || applied.UpdateAvailable || applied.Content != "v2 body" {
+	if applied.Version != 2 || applied.UpdateAvailable || applied.Content != "v2 body" || applied.UpstreamVersion != "2.0.0" {
 		t.Fatalf("unexpected applied state: %+v", applied)
 	}
 
@@ -204,8 +208,8 @@ func TestSkillCheckUpdateApplyAndLinkSource(t *testing.T) {
 	// 4. Manual content update clears stale update_available and upstream tracking state.
 	upstreamBody = "---\nname: custom-skill\nversion: 1.2.0\n---\nnewer upstream"
 	flagged, err := svc.CheckUpdate(ctx, workspaceID, updatedManual.ID)
-	if err != nil || !flagged.UpdateAvailable || flagged.UpstreamVersion != "1.2.0" {
-		t.Fatalf("expected UpdateAvailable=true and UpstreamVersion=1.2.0, got %+v, %v", flagged, err)
+	if err != nil || !flagged.UpdateAvailable || flagged.UpstreamVersion != "1.1.0" {
+		t.Fatalf("expected UpdateAvailable=true and the held version 1.1.0, got %+v, %v", flagged, err)
 	}
 	newBody := "manual override"
 	edited, err := svc.Update(ctx, workspaceID, userID, flagged.ID, Update{Content: &newBody}, &flagged.Version, RequestMeta{})
@@ -231,5 +235,17 @@ func TestSkillCheckUpdateApplyAndLinkSource(t *testing.T) {
 		if !errors.As(err, &apiErr) || apiErr.Details["reason"] != "skill_no_source" {
 			t.Fatalf("unexpected error: %v", err)
 		}
+	}
+
+	// 6. A repo import records the version its skill file declares.
+	upstreamBody = "---\nname: release-notes\nversion: 4.1.0\n---\nrepo body"
+	fromRepo, err := svc.Import(ctx, workspaceID, userID, ImportRequest{
+		Source: SourceRepo, URL: "https://github.com/acme/skills/tree/main/release-notes",
+	}, RequestMeta{})
+	if err != nil || fromRepo.Skill == nil {
+		t.Fatalf("repo import: %v %+v", err, fromRepo)
+	}
+	if fromRepo.Skill.UpstreamVersion != "4.1.0" {
+		t.Fatalf("repo import version = %q, want 4.1.0", fromRepo.Skill.UpstreamVersion)
 	}
 }
