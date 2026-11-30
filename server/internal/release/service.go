@@ -237,6 +237,9 @@ type ReleaseSummary struct {
 	Intent        string     `json:"intent"`
 	AppVersionID  string     `json:"app_version_id"`
 	ConfigVersion int        `json:"app_config_version"`
+	Source        string     `json:"source,omitempty"`
+	Branch        string     `json:"branch,omitempty"`
+	MergeBranches []string   `json:"merge_branches,omitempty"`
 	ImageRef      string     `json:"image_ref,omitempty"`
 	ImageDigest   string     `json:"image_digest"`
 	CommitSHA     string     `json:"commit_sha,omitempty"`
