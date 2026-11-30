@@ -9024,7 +9024,12 @@ components:
         intent: { type: string, enum: [deploy, rollback, retry_failed] }
         app_version_id: { type: string }
         app_config_version: { type: integer }
+        image_ref: { type: string, description: 固定到 digest 的镜像引用 }
         image_digest: { type: string }
+        commit_sha: { type: string, description: 发布版本的提交；镜像来源的版本为空 }
+        commit_message: { type: string }
+        commit_author: { type: string }
+        commit_at: { type: string, format: date-time }
         actor: { $ref: "#/components/schemas/ReleaseActor" }
         targets_total: { type: integer }
         targets_ok: { type: integer }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,19 +24,25 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 	var snapshot, reasons []byte
 	var snapshotDigest string
 	var rollbackOf, retryOf *string
+	var commitSHA, commitMessage, commitAuthor string
+	var commitAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, app_id::text, environment_id::text, state, intent, coalesce(app_version_id::text, ''),
-		       config_version, image_ref, image_digest, snapshot, snapshot_digest,
-		       rollback_of_release_id::text, retry_of_release_id::text, reasons,
-		       actor_kind, actor_id::text, coalesce(agent_run_id::text, ''), trace_id,
-		       created_at, updated_at, finished_at
-		FROM releases
-		WHERE workspace_id = $1 AND app_id = $2 AND id = $3`,
+		SELECT r.id::text, r.app_id::text, r.environment_id::text, r.state, r.intent,
+		       coalesce(r.app_version_id::text, ''), r.config_version, r.image_ref, r.image_digest,
+		       r.snapshot, r.snapshot_digest, r.rollback_of_release_id::text,
+		       r.retry_of_release_id::text, r.reasons, r.actor_kind, r.actor_id::text,
+		       coalesce(r.agent_run_id::text, ''), r.trace_id, r.created_at, r.updated_at,
+		       r.finished_at, coalesce(v.commit_sha, ''), coalesce(v.commit_message, ''),
+		       coalesce(v.commit_author, ''), v.commit_at
+		FROM releases r
+		LEFT JOIN app_versions v ON v.id = r.app_version_id
+		WHERE r.workspace_id = $1 AND r.app_id = $2 AND r.id = $3`,
 		workspaceID, appID, releaseID).Scan(&item.ID, &item.AppID, &item.EnvironmentID, &item.State,
 		&item.Intent, &item.AppVersionID, &item.ConfigVersion, &item.ImageRef, &item.ImageDigest,
 		&snapshot, &snapshotDigest, &rollbackOf, &retryOf, &reasons,
 		&item.Actor.Kind, &item.Actor.ID, &item.Actor.RunID, &item.TraceID,
-		&item.CreatedAt, &item.UpdatedAt, &item.FinishedAt)
+		&item.CreatedAt, &item.UpdatedAt, &item.FinishedAt,
+		&commitSHA, &commitMessage, &commitAuthor, &commitAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Release{}, errNotFound("release_not_found")
 	}
@@ -77,6 +84,10 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 	}
 	item.Scope = item.Snapshot.Scope
 	item.Summary = summarize(item, targets)
+	item.Summary.CommitSHA = commitSHA
+	item.Summary.CommitMessage = commitMessage
+	item.Summary.CommitAuthor = commitAuthor
+	item.Summary.CommitAt = utcPointer(commitAt)
 	return item, nil
 }
 
@@ -84,8 +95,8 @@ func summarize(item Release, targets []Target) ReleaseSummary {
 	summary := ReleaseSummary{
 		ID: item.ID, AppID: item.AppID, EnvironmentID: item.EnvironmentID, State: item.State,
 		Intent: item.Intent, AppVersionID: item.AppVersionID, ConfigVersion: item.ConfigVersion,
-		ImageDigest: item.ImageDigest, Actor: item.Actor, CreatedAt: item.CreatedAt,
-		FinishedAt: item.FinishedAt, TargetsTotal: len(targets),
+		ImageRef: item.ImageRef, ImageDigest: item.ImageDigest, Actor: item.Actor,
+		CreatedAt: item.CreatedAt, FinishedAt: item.FinishedAt, TargetsTotal: len(targets),
 	}
 	for _, target := range targets {
 		switch target.State {
@@ -120,16 +131,21 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 		limit = listWindowMax
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT r.id, r.environment_id, r.state, r.intent, coalesce(r.app_version_id::text, ''), r.config_version,
-		       r.image_digest, r.actor_kind, r.actor_id, coalesce(r.agent_run_id::text, ''),
+		SELECT r.id, r.environment_id, r.state, r.intent, coalesce(r.app_version_id::text, ''),
+		       r.config_version, r.image_ref, r.image_digest,
+		       coalesce(v.commit_sha, ''), coalesce(v.commit_message, ''),
+		       coalesce(v.commit_author, ''), v.commit_at,
+		       r.actor_kind, r.actor_id, coalesce(r.agent_run_id::text, ''),
 		       r.created_at, r.finished_at,
 		       count(t.id) AS total,
 		       count(t.id) FILTER (WHERE t.state IN ('succeeded', 'exited')) AS ok,
 		       count(t.id) FILTER (WHERE t.state NOT IN ('succeeded', 'exited')) AS failed
-		FROM releases r LEFT JOIN release_targets t ON t.release_id = r.id
+		FROM releases r
+		LEFT JOIN app_versions v ON v.id = r.app_version_id
+		LEFT JOIN release_targets t ON t.release_id = r.id
 		WHERE r.workspace_id = $1 AND r.app_id = $2
 		  AND ($3 = '' OR r.environment_id = NULLIF($3,'')::uuid)
-		GROUP BY r.id
+		GROUP BY r.id, v.id
 		ORDER BY r.created_at DESC
 		LIMIT $4`, workspaceID, appID, environmentID, limit)
 	if err != nil {
@@ -140,13 +156,16 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 	for rows.Next() {
 		var item ReleaseSummary
 		if err := rows.Scan(&item.ID, &item.EnvironmentID, &item.State, &item.Intent, &item.AppVersionID,
-			&item.ConfigVersion, &item.ImageDigest, &item.Actor.Kind, &item.Actor.ID, &item.Actor.RunID,
+			&item.ConfigVersion, &item.ImageRef, &item.ImageDigest,
+			&item.CommitSHA, &item.CommitMessage, &item.CommitAuthor, &item.CommitAt,
+			&item.Actor.Kind, &item.Actor.ID, &item.Actor.RunID,
 			&item.CreatedAt, &item.FinishedAt, &item.TargetsTotal, &item.TargetsOK, &item.TargetsFailed); err != nil {
 			return nil, errUnavailable("")
 		}
 		item.AppID = appID
 		item.CreatedAt = item.CreatedAt.UTC()
 		item.FinishedAt = utcPointer(item.FinishedAt)
+		item.CommitAt = utcPointer(item.CommitAt)
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
