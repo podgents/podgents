@@ -202,17 +202,17 @@ func TestVolumeChangesStayWithinImmutability(t *testing.T) {
 		t.Fatalf("parse 2Gi = %d, %v", got, ok)
 	}
 	previous := []VolumeClaim{{Name: "data", Size: "10Gi", StorageClass: "fast", AccessMode: "ReadWriteOnce"}}
-	if err := validateVolumeChanges(previous, []VolumeClaim{
+	if err := validateVolumeChanges("volumes", previous, []VolumeClaim{
 		{Name: "data", Size: "20Gi", StorageClass: "fast", AccessMode: "ReadWriteOnce"},
 	}); err != nil {
 		t.Fatalf("growth must be allowed: %v", err)
 	}
-	if err := validateVolumeChanges(previous, []VolumeClaim{
+	if err := validateVolumeChanges("volumes", previous, []VolumeClaim{
 		{Name: "data", Size: "5Gi", StorageClass: "fast", AccessMode: "ReadWriteOnce"},
 	}); err == nil {
 		t.Fatal("shrink must be rejected")
 	}
-	if err := validateVolumeChanges(previous, []VolumeClaim{
+	if err := validateVolumeChanges("volumes", previous, []VolumeClaim{
 		{Name: "data", Size: "10Gi", StorageClass: "slow", AccessMode: "ReadWriteOnce"},
 	}); err == nil {
 		t.Fatal("storage class changes must be rejected")

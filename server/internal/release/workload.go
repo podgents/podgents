@@ -346,7 +346,6 @@ type podSummary struct {
 	Message string `json:"message,omitempty"`
 }
 
-
 func summarizePod(item map[string]any) podSummary {
 	pod := podSummary{Name: metadataString(item, "name")}
 	if _, ok := item["metadata"].(map[string]any)["deletionTimestamp"]; ok {

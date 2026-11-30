@@ -349,7 +349,7 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 		return ConfigView{}, err
 	}
 	if previous != nil {
-		if err := validateVolumeChanges(previous.Volumes, volumes); err != nil {
+		if err := validateVolumeChanges("volumes", previous.Volumes, volumes); err != nil {
 			return ConfigView{}, err
 		}
 	}
@@ -358,6 +358,21 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 	}
 	if components, err = validateComponents(components); err != nil {
 		return ConfigView{}, err
+	}
+	if previous != nil {
+		previousComponents := map[string]ComponentConfig{}
+		for _, item := range previous.Components {
+			previousComponents[item.Name] = item
+		}
+		for _, item := range components {
+			old, exists := previousComponents[item.Name]
+			if !exists {
+				continue
+			}
+			if err := validateVolumeChanges("components.volumes", old.Volumes, item.Volumes); err != nil {
+				return ConfigView{}, err
+			}
+		}
 	}
 	serviceName := app.ServiceName
 	if serviceName == "" {

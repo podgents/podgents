@@ -156,6 +156,32 @@ func TestAppClusterStatefulSetAndServiceRegistry(t *testing.T) {
 		},
 	}), http.StatusOK, "save multi-component config")
 
+	// Component volumes follow the same immutability rules as the primary workload.
+	shrunk := env.saveConfig(token, workspaceID, apiAppID, devEnvID, map[string]any{
+		"origin":         map[string]any{"config_version": 1},
+		"app_version_id": apiVer,
+		"service_port":   8080,
+		"replicas":       2,
+		"workload_kind":  "deployment",
+		"components": []map[string]any{
+			{
+				"name":          "cache",
+				"workload_kind": "statefulset",
+				"image_ref":     "redis:7",
+				"service_port":  6379,
+				"replicas":      1,
+				"volumes": []map[string]any{
+					{"name": "data", "mount_path": "/data", "size": "1Gi"},
+				},
+			},
+			{"name": "worker", "workload_kind": "deployment", "service_port": 9090, "replicas": 1},
+		},
+	})
+	expectStatus(t, shrunk, http.StatusBadRequest, "reject shrinking component volume")
+	if !containsSubstr(string(shrunk.raw), "shrink_not_allowed") {
+		t.Fatalf("expected a shrink_not_allowed reason: %s", shrunk.raw)
+	}
+
 	apiRel := env.publish(token, workspaceID, apiAppID, map[string]any{
 		"environment_id": devEnvID,
 		"app_version_id": apiVer,

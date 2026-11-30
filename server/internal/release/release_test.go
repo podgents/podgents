@@ -369,6 +369,20 @@ func TestPreDeployJobIsPerAttemptAndOutsideInstances(t *testing.T) {
 	}
 }
 
+func TestClaimMatchingUsesExactPrefix(t *testing.T) {
+	volumes := []app.VolumeClaim{{Name: "data"}, {Name: "data-logs"}}
+	if claim, ok := claimForPVCName("data-logs-podgents-app-1-0", "podgents-app-1", volumes); !ok || claim.Name != "data-logs" {
+		t.Fatalf("claim = %+v, ok = %v", claim, ok)
+	}
+	if claim, ok := claimForPVCName("data-podgents-app-1-0", "podgents-app-1", volumes); !ok || claim.Name != "data" {
+		t.Fatalf("claim = %+v, ok = %v", claim, ok)
+	}
+	if _, ok := claimForPVCName("data-podgents-app-1-0", "podgents-app-1", []app.VolumeClaim{{Name: "data-logs"}}); ok {
+		t.Fatal("a leftover claim must not match another volume")
+
+	}
+}
+
 func TestRolloutStoppedIsExplicit(t *testing.T) {
 	state := rolloutState{Health: "not_ready", Stopped: true, Detail: "副本数为 0"}
 	if state.Health == "ready" {
