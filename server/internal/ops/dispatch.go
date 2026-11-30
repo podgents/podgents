@@ -380,19 +380,22 @@ func (s *Service) RecordAgentAction(ctx context.Context, in RecordActionInput) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
 	defer cancel()
 
-	// Resolve incident linked to this run or topic, if any.
+	// Only operations on managed objects belong to an incident; a reply in the incident topic
+	// is collaboration and must not inflate the incident's executed action count.
 	var incidentID, incidentState string
-	if in.RunID != "" {
-		_ = s.pool.QueryRow(ctx, `
-			SELECT id::text, state FROM agent_ops_incidents
-			WHERE workspace_id = $1 AND run_id = $2
-			ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.RunID).Scan(&incidentID, &incidentState)
-	}
-	if incidentID == "" && in.TopicID != "" {
-		_ = s.pool.QueryRow(ctx, `
-			SELECT id::text, state FROM agent_ops_incidents
-			WHERE workspace_id = $1 AND topic_id = $2
-			ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.TopicID).Scan(&incidentID, &incidentState)
+	if IsOpsPermissionPoint(in.PermissionPoint) {
+		if in.RunID != "" {
+			_ = s.pool.QueryRow(ctx, `
+				SELECT id::text, state FROM agent_ops_incidents
+				WHERE workspace_id = $1 AND run_id = $2
+				ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.RunID).Scan(&incidentID, &incidentState)
+		}
+		if incidentID == "" && in.TopicID != "" {
+			_ = s.pool.QueryRow(ctx, `
+				SELECT id::text, state FROM agent_ops_incidents
+				WHERE workspace_id = $1 AND topic_id = $2
+				ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.TopicID).Scan(&incidentID, &incidentState)
+		}
 	}
 
 	objectName := ""
@@ -538,15 +541,13 @@ func (s *Service) shouldNotifyAction(ctx context.Context, in RecordActionInput, 
 	if in.Outcome != OutcomeSucceeded || in.AuthMode != AuthPregranted {
 		return false
 	}
-	// Only notify on real management mutations; skip conversation/file chatter.
+	// Only notify on real infrastructure and application mutations.
 	switch in.HTTPMethod {
 	case "POST", "PUT", "PATCH", "DELETE":
 	default:
 		return false
 	}
-	switch in.PermissionPoint {
-	case "collab.topic.message", "collab.topic.create", "collab.subtopic.create",
-		"collab.file.upload", "collab.file.download", "collab.topic.manage":
+	if !IsOpsPermissionPoint(in.PermissionPoint) {
 		return false
 	}
 	// Honor assignment notify_on_action toggle when an object assignment exists.

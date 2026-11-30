@@ -20,6 +20,22 @@ func TestIsValidObjectKind(t *testing.T) {
 	}
 }
 
+func TestIsOpsPermissionPoint(t *testing.T) {
+	for _, point := range []string{
+		"infra.machine.rename", "infra.read", "app.instance.restart", "app.release.deploy",
+		"collab.project.manage",
+	} {
+		if !IsOpsPermissionPoint(point) {
+			t.Fatalf("expected %q to be an ops permission point", point)
+		}
+	}
+	for _, point := range []string{"", "collab.topic.message", "collab.topic.manage", "collab.project.read", "workspace.member.invite"} {
+		if IsOpsPermissionPoint(point) {
+			t.Fatalf("expected %q not to be an ops permission point", point)
+		}
+	}
+}
+
 func TestRelevantPermissionsForKind(t *testing.T) {
 	for _, kind := range []string{ObjectMachine, ObjectCluster, ObjectEnvironment, ObjectApp, ObjectProject} {
 		pts := RelevantPermissionsForKind(kind)
@@ -128,6 +144,7 @@ func TestShouldNotifyActionOnlyForStandalonePregrantedMutations(t *testing.T) {
 		"failed":   func(in *RecordActionInput) { in.Outcome = OutcomeFailed },
 		"read":     func(in *RecordActionInput) { in.HTTPMethod = "GET" },
 		"chat":     func(in *RecordActionInput) { in.PermissionPoint = "collab.topic.message" },
+		"admin":    func(in *RecordActionInput) { in.PermissionPoint = "workspace.member.invite" },
 	} {
 		in := base
 		mutate(&in)

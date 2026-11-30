@@ -2,7 +2,10 @@
 // autonomous alert triage/remediation incidents, and full audit records of agent platform actions.
 package ops
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	ObjectMachine     = "machine"
@@ -203,7 +206,30 @@ type ActionRecord struct {
 	CreatedAt       time.Time      `json:"created_at"`
 }
 
-// ActionFilter narrows listed agent action audit records.
+// Ops actions cover infrastructure and application operations, plus management of a guarded
+// project. The Go check and the SQL filter both read these lists so they can never diverge.
+var (
+	opsPermissionPrefixes = []string{"infra.", "app."}
+	opsPermissionPoints   = []string{"collab.project.manage"}
+)
+
+// IsOpsPermissionPoint reports whether a permission point operates a guarded object, so the
+// action belongs to the autonomous ops record rather than collaboration.
+func IsOpsPermissionPoint(point string) bool {
+	for _, prefix := range opsPermissionPrefixes {
+		if strings.HasPrefix(point, prefix) {
+			return true
+		}
+	}
+	for _, allowed := range opsPermissionPoints {
+		if point == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+// ActionFilter narrows listed ops action records.
 type ActionFilter struct {
 	AgentID    string
 	ObjectKind string
