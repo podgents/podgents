@@ -125,8 +125,9 @@ func (s *Service) ensureBuiltinRows(ctx context.Context, workspaceID string) err
 	return nil
 }
 
-// alignBuiltinContent moves built-in skills to the content shipped with this release. A copy the
-// workspace edited keeps its content and is left as is.
+// alignBuiltinContent moves built-in skills to the content shipped with this release. Only content
+// follows the release: descriptions and copies the workspace edited keep their current values. One
+// control plane serves a database at a time, so its shipped spec is the newest content.
 func (s *Service) alignBuiltinContent(ctx context.Context, workspaceID string) error {
 	rows, err := s.pool.Query(ctx, `
 		SELECT s.id::text, s.builtin_key, s.version, s.upstream_hash, coalesce(v.content, '')
@@ -216,15 +217,14 @@ func (s *Service) applyBuiltinContent(ctx context.Context, workspaceID, skillID 
 	if _, err := tx.Exec(ctx, `
 		UPDATE skills SET
 			version = $3,
-			description = $4,
-			upstream_hash = $5,
+			upstream_hash = $4,
 			upstream_version = '',
 			update_available = false,
 			last_check_error = '',
 			last_checked_at = now(),
 			updated_at = now()
 		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, skillID, next, spec.Description, shipped); err != nil {
+		workspaceID, skillID, next, shipped); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if err := audit.Write(ctx, tx, audit.Entry{

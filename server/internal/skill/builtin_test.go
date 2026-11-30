@@ -191,13 +191,25 @@ func TestBuiltinContentFollowsRelease(t *testing.T) {
 		t.Fatalf("desktop after release = version %d, want 2", got)
 	}
 
-	// A workspace edit survives later releases.
+	// A workspace description edit stays while the content keeps following the release.
+	wording := "Drive desktop apps on the Mac"
+	described, err := svc.Update(ctx, wsID, userID, builtinByKey(t, skills, BuiltinKeyAgentDesktop).ID,
+		Update{Description: &wording}, nil, RequestMeta{})
+	if err != nil {
+		t.Fatalf("edit builtin description: %v", err)
+	}
+	if described.Description != wording {
+		t.Fatalf("description after edit = %q, want %q", described.Description, wording)
+	}
+
+	// A workspace content edit survives later releases.
 	custom := "# agent-browser\n\nworkspace copy"
 	edited, err := svc.Update(ctx, wsID, userID, browser.ID, Update{Content: &custom}, nil, RequestMeta{})
 	if err != nil {
 		t.Fatalf("edit builtin content: %v", err)
 	}
 	shipBuiltin(t, BuiltinKeyAgentBrowser, "# agent-browser\n\nrelease three", "Browser automation CLI for AI agents")
+	shipBuiltin(t, BuiltinKeyAgentDesktop, "# agent-desktop\n\nrelease three", "Drive desktop apps on the computer")
 	skills, err = svc.List(ctx, wsID)
 	if err != nil {
 		t.Fatalf("list skills after second release: %v", err)
@@ -205,6 +217,13 @@ func TestBuiltinContentFollowsRelease(t *testing.T) {
 	browser = builtinByKey(t, skills, BuiltinKeyAgentBrowser)
 	if browser.Version != edited.Version || strings.TrimSpace(browser.Content) != custom {
 		t.Fatalf("edited builtin = version %d, want version %d kept with workspace content", browser.Version, edited.Version)
+	}
+	desktop := builtinByKey(t, skills, BuiltinKeyAgentDesktop)
+	if !strings.Contains(desktop.Content, "release three") {
+		t.Fatalf("desktop content = %q, want the release content", desktop.Content)
+	}
+	if desktop.Description != wording {
+		t.Fatalf("desktop description = %q, want the workspace wording %q", desktop.Description, wording)
 	}
 }
 
