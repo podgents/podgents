@@ -146,7 +146,8 @@ func (s *Service) LinkSource(ctx context.Context, workspaceID, actorID, skillID 
 	return s.Get(ctx, workspaceID, skillID)
 }
 
-// CheckUpdate checks whether a skill's upstream source has newer content.
+// CheckUpdate checks whether a skill's upstream source has newer content. It records only the
+// result: the stored version keeps describing the content the skill currently holds.
 func (s *Service) CheckUpdate(ctx context.Context, workspaceID, skillID string) (Skill, error) {
 	item, err := s.Get(ctx, workspaceID, skillID)
 	if err != nil {
@@ -183,11 +184,10 @@ func (s *Service) CheckUpdate(ctx context.Context, workspaceID, skillID string) 
 		UPDATE skills SET
 			last_checked_at = now(),
 			update_available = $3,
-			upstream_version = $4,
-			upstream_hash = $5,
+			upstream_hash = $4,
 			last_check_error = ''
 		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, skillID, available, fetched.upstreamVersion, upHash); err != nil {
+		workspaceID, skillID, available, upHash); err != nil {
 		return Skill{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	return s.Get(ctx, workspaceID, skillID)

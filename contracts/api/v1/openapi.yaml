@@ -7332,7 +7332,7 @@ components:
           description: 上游是否有新内容可更新
         upstream_version:
           type: string
-          description: 上游声明的版本号（如有）
+          description: 当前内容对应的来源版本（导入或更新时写入）；系统内置技能为随产品发布的运行时工具版本
         upstream_hash:
           type: string
           description: 最近一次检测到的上游内容摘要

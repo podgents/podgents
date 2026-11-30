@@ -28,6 +28,7 @@ const REPO_SKILL: Skill = {
   version: 3,
   source: "repo",
   origin: { kind: "repo", url: "https://github.com/acme/skills/tree/main/release" },
+  upstream_version: "3.2.0",
   auto_update: false,
   created_at: "2026-11-06T10:00:00Z",
   updated_at: "2026-11-06T10:00:00Z",
@@ -170,7 +171,7 @@ describe("skill auto update", () => {
   });
 
   it("支持检查更新、一键更新可升级技能以及关联源头", async () => {
-    skills = [{ ...REPO_SKILL, update_available: true, upstream_version: "4.0.0" }, MANUAL_SKILL];
+    skills = [{ ...REPO_SKILL, update_available: true }, MANUAL_SKILL];
     checkSkillUpdates.mockReset().mockResolvedValue(skills);
     applySkillUpdate.mockReset().mockResolvedValue({ ...REPO_SKILL, version: 4, update_available: false });
     linkSkillSource.mockReset().mockResolvedValue({ ...MANUAL_SKILL, source: "repo" });
@@ -263,7 +264,10 @@ describe("skill auto update", () => {
         </PreferencesProvider>
       </I18nProvider>,
     );
-    expect(screen.getByText("v2 → v3")).toBeTruthy();
+    // The row shows the version the source declares, and the pin is just marked as behind.
+    expect(screen.getByText("3.2.0")).toBeTruthy();
+    expect(screen.getByText("有更新")).toBeTruthy();
+    expect(screen.queryByText(/^v\d+ → v\d+$/)).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "release 跟随最新" }));
     expect(onFollow).toHaveBeenCalledWith(["s1"]);
   });
