@@ -218,7 +218,6 @@ export function SkillsLibrary() {
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2">
                         <b className="truncate text-body font-semibold text-ink">{skill.name}</b>
-                        <Tag className="font-mono">v{skill.version}</Tag>
                         {skill.update_available ? (
                           <Pill tone="info" size="sm" title={skill.upstream_version ? `v${skill.upstream_version}` : undefined}>
                             {t("settings.skills.updateAvailable")}
