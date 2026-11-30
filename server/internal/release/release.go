@@ -34,6 +34,10 @@ type CreateInput struct {
 	ReplicaChoice string `json:"replica_choice"`
 	// OverrideAppVersion allows the unified deploy flow to combine a newly built app version with the environment's current config.
 	OverrideAppVersion bool `json:"override_app_version,omitempty"`
+
+	// deployID links the release to the unified deploy that asked for it. Only the deploy bridge sets
+	// it, so a deploy interrupted before its release returns still resolves what it started.
+	deployID string
 }
 
 // precheck holds the collected pre-release validation results; missing items are listed at once.
@@ -143,7 +147,7 @@ func (s *Service) createDeploy(ctx context.Context, workspaceID string, appItem 
 		}
 		return Release{}, precheckError("deploy", release, result)
 	}
-	return s.launch(ctx, workspaceID, appID, "deploy", result.snapshot, actor, meta, in.AcknowledgeScopeChange)
+	return s.launch(ctx, workspaceID, appID, "deploy", result.snapshot, actor, meta, in.AcknowledgeScopeChange, in.deployID)
 }
 
 // DeployFromAppDeploy bridges a finished build from app_deploys into the multi-cluster release engine.
@@ -154,6 +158,7 @@ func (s *Service) DeployFromAppDeploy(ctx context.Context, req app.DeployRelease
 		Intent:             "deploy",
 		ReplicaChoice:      "baseline",
 		OverrideAppVersion: true,
+		deployID:           req.DeployID,
 	}, Actor{
 		Kind:  req.ActorKind,
 		ID:    req.ActorID,
@@ -252,7 +257,7 @@ func (s *Service) createRollback(ctx context.Context, workspaceID, appID string,
 		return Release{}, blockingError("rollback", release, result)
 	}
 	return s.launchWithSource(ctx, workspaceID, appID, "rollback", result.snapshot, actor, meta,
-		in.AcknowledgeScopeChange, source.ID, "")
+		in.AcknowledgeScopeChange, source.ID, "", "")
 }
 
 // precheckDeploy collects all gaps for a release: image, config, secrets, targets, scope changes and replica differences.
@@ -562,13 +567,13 @@ func (s *Service) precheckRollback(ctx context.Context, workspaceID, appID, envi
 
 // launch creates a new release (normal deploy).
 func (s *Service) launch(ctx context.Context, workspaceID, appID, intent string, snapshot Snapshot,
-	actor Actor, meta RequestMeta, acknowledge bool) (Release, error) {
-	return s.launchWithSource(ctx, workspaceID, appID, intent, snapshot, actor, meta, acknowledge, "", "")
+	actor Actor, meta RequestMeta, acknowledge bool, deployOf string) (Release, error) {
+	return s.launchWithSource(ctx, workspaceID, appID, intent, snapshot, actor, meta, acknowledge, "", "", deployOf)
 }
 
 // launchWithSource persists the release and per-target rows, then executes targets serially.
 func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, intent string, snapshot Snapshot,
-	actor Actor, meta RequestMeta, acknowledge bool, rollbackOf, retryOf string) (Release, error) {
+	actor Actor, meta RequestMeta, acknowledge bool, rollbackOf, retryOf, deployOf string) (Release, error) {
 	releaseID := s.newID()
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)
@@ -579,13 +584,13 @@ func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, inte
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO releases (id, workspace_id, app_id, environment_id, intent, state, app_version_id,
 		                      config_version, image_ref, image_digest, snapshot, snapshot_digest,
-		                      rollback_of_release_id, retry_of_release_id, actor_kind, actor_id,
+		                      rollback_of_release_id, retry_of_release_id, deploy_id, actor_kind, actor_id,
 		                      agent_run_id, trace_id, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,'created',NULLIF($6,'')::uuid,$7,$8,$9,$10,$11,
-		        NULLIF($12,'')::uuid, NULLIF($13,'')::uuid, $14,$15,NULLIF($16,'')::uuid,$17,$18,$18)`,
+		        NULLIF($12,'')::uuid, NULLIF($13,'')::uuid, NULLIF($14,'')::uuid, $15,$16,NULLIF($17,'')::uuid,$18,$19,$19)`,
 		releaseID, workspaceID, appID, snapshot.EnvironmentID, intent, snapshot.AppVersionID,
 		snapshot.ConfigVersion, snapshot.ImageRef, snapshot.ImageDigest, marshaled(snapshot),
-		snapshot.SnapshotDigest, rollbackOf, retryOf, actor.Kind, actor.ID, actor.RunID,
+		snapshot.SnapshotDigest, rollbackOf, retryOf, deployOf, actor.Kind, actor.ID, actor.RunID,
 		traceOr(meta.TraceID, meta.RequestID), now); err != nil {
 		return Release{}, errUnavailable("")
 	}
