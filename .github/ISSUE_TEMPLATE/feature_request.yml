@@ -1,0 +1,27 @@
+name: Feature request
+description: A capability the product should have, or behavior that should change
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The workflow that is difficult or impossible today, in the terms of the product (workspaces, topics, agents, apps, machines).
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: What the user does and what the result looks like. Interface copy is written by maintainers, so describe intent rather than exact wording.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you tried, or existing features that come close.
+    validations:
+      required: false
