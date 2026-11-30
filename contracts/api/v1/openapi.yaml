@@ -9057,6 +9057,9 @@ components:
         intent: { type: string, enum: [deploy, rollback, retry_failed] }
         app_version_id: { type: string }
         app_config_version: { type: integer }
+        source: { type: string, enum: [git, image], description: 发布版本来源 }
+        branch: { type: string, description: 发布版本构建时使用的分支 }
+        merge_branches: { type: array, items: { type: string }, description: 集成发布合入的分支 }
         image_ref: { type: string, description: 固定到 digest 的镜像引用 }
         image_digest: { type: string }
         commit_sha: { type: string, description: 发布版本的提交；镜像来源的版本为空 }
