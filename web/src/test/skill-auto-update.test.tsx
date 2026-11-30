@@ -171,7 +171,7 @@ describe("skill auto update", () => {
   });
 
   it("支持检查更新、一键更新可升级技能以及关联源头", async () => {
-    skills = [{ ...REPO_SKILL, update_available: true, upstream_version: "4.0.0" }, MANUAL_SKILL];
+    skills = [{ ...REPO_SKILL, update_available: true }, MANUAL_SKILL];
     checkSkillUpdates.mockReset().mockResolvedValue(skills);
     applySkillUpdate.mockReset().mockResolvedValue({ ...REPO_SKILL, version: 4, update_available: false });
     linkSkillSource.mockReset().mockResolvedValue({ ...MANUAL_SKILL, source: "repo" });
