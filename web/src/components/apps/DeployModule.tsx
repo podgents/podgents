@@ -17,6 +17,7 @@ import {
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { DeployDialog } from "@/components/apps/DeployDialog";
 import { deployToneOf, imageTagOf, releaseToneOf, trunkBranchOf } from "@/components/apps/shared";
+import { buildReleaseTimeline } from "@/components/apps/timeline";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -53,7 +54,9 @@ import {
   scaleAppReplicas,
   type App,
   type AppDeploy,
+  type ReleaseIntent,
   type ReleaseSummary,
+  type ReleaseTarget,
 } from "@/lib/delivery";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -67,6 +70,7 @@ export function DeployModule({
   app,
   environment,
   releases,
+  releasesLoading,
   actorNames,
   clusterNames,
   onReloadReleases,
@@ -75,6 +79,7 @@ export function DeployModule({
   app: App;
   environment: Environment | null;
   releases: ReleaseSummary[];
+  releasesLoading: boolean;
   actorNames: Map<string, string>;
   clusterNames: Map<string, string>;
   onReloadReleases: () => void;
@@ -101,10 +106,15 @@ export function DeployModule({
     () => releases.filter((r) => r.environment_id === environmentId),
     [releases, environmentId],
   );
+  const timeline = useMemo(() => buildReleaseTimeline(deploys, envReleases), [deploys, envReleases]);
 
   const activeConflict = deploys.find((d) => d.state === "conflict") ?? null;
   const latestSucceededDeploy = deploys.find((d) => d.state === "succeeded") ?? null;
-  const latestRelease = envReleases[0] ?? null;
+  const latestEffectiveRelease =
+    envReleases.find((release) => release.state === "succeeded" || release.state === "partial") ?? null;
+  const runningDeploy = latestEffectiveRelease
+    ? deploys.find((deploy) => deploy.release_id === latestEffectiveRelease.id) ?? null
+    : latestSucceededDeploy;
 
   // Ready pod counts across all clusters in this environment.
   const podStats = useMemo(() => {
@@ -215,24 +225,24 @@ export function DeployModule({
     );
   }
 
-  const runningTone = latestRelease
-    ? releaseToneOf(latestRelease.state)
-    : latestSucceededDeploy
-      ? deployToneOf(latestSucceededDeploy.state)
+  const runningTone = latestEffectiveRelease
+    ? releaseToneOf(latestEffectiveRelease.state)
+    : runningDeploy
+      ? deployToneOf(runningDeploy.state)
       : "off";
 
-  const runningHeadline = latestSucceededDeploy
-    ? deployHeadline(latestSucceededDeploy, app)
-    : latestRelease
-      ? app.source === "git"
-        ? trunkBranchOf(app)
-        : imageTagOf(app.image?.reference)
+  const runningHeadline = latestEffectiveRelease
+    ? releaseHeadline(latestEffectiveRelease, t("apps.release.record", { id: latestEffectiveRelease.id.slice(0, 8) }))
+    : runningDeploy
+      ? deployHeadline(runningDeploy, app)
       : t("apps.deploy.notDeployed");
 
-  const runningAuthor = latestSucceededDeploy?.commit_author ||
-    (latestSucceededDeploy?.actor_id ? actorNames.get(latestSucceededDeploy.actor_id) : undefined) ||
-    (latestRelease?.actor.id ? actorNames.get(latestRelease.actor.id) : undefined);
-  const runningAt = latestSucceededDeploy?.finished_at ?? latestSucceededDeploy?.created_at ?? latestRelease?.finished_at ?? latestRelease?.created_at;
+  const runningAuthor = latestEffectiveRelease?.commit_author ||
+    (latestEffectiveRelease?.actor.id ? actorNames.get(latestEffectiveRelease.actor.id) : undefined) ||
+    runningDeploy?.commit_author ||
+    (runningDeploy?.actor_id ? actorNames.get(runningDeploy.actor_id) : undefined);
+  const runningAt = latestEffectiveRelease?.finished_at ?? latestEffectiveRelease?.created_at ??
+    runningDeploy?.finished_at ?? runningDeploy?.created_at;
 
   return (
     <div className="flex flex-col gap-4 animate-rise">
@@ -263,9 +273,7 @@ export function DeployModule({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="truncate text-body-lg font-semibold text-ink">{runningHeadline}</span>
-                {latestSucceededDeploy ? (
-                  <DeployModeTag deploy={latestSucceededDeploy} />
-                ) : null}
+                {runningDeploy ? <DeployModeTag deploy={runningDeploy} /> : null}
                 {podStats.total > 0 ? (
                   <Pill tone={podStats.ready === podStats.total ? "ok" : "warn"} size="sm">
                     {podStats.ready}/{podStats.total}
@@ -283,7 +291,7 @@ export function DeployModule({
           </div>
 
           <div className="flex flex-none items-center gap-2">
-            {(canRestart || canScale) && (latestRelease || latestSucceededDeploy) ? (
+            {(canRestart || canScale) && (latestEffectiveRelease || runningDeploy) ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button size="icon-sm" variant="outline" aria-label={t("common.more")}>
@@ -332,11 +340,11 @@ export function DeployModule({
           <CardTitle>{t("apps.deploy.timeline")}</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          {deploysState.loading && deploys.length === 0 ? (
+          {(deploysState.loading || releasesLoading) && timeline.length === 0 ? (
             <div className="p-6">
               <StatePanel kind="loading" title={t("common.loading")} />
             </div>
-          ) : deploys.length === 0 && envReleases.length === 0 ? (
+          ) : timeline.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
               <span className="text-small text-ink-3">{t("apps.deploy.notDeployed")}</span>
               {canDeploy ? (
@@ -348,21 +356,35 @@ export function DeployModule({
             </div>
           ) : (
             <div className="divide-y divide-line-soft">
-              {deploys.map((deploy) => {
-                const expanded = expandedId === deploy.id;
-                const tone = deployToneOf(deploy.state);
-                const who = deploy.commit_author || actorNames.get(deploy.actor_id) || "—";
-                const isLatestSucceeded = latestSucceededDeploy?.id === deploy.id;
+              {timeline.map((entry) => {
+                const deploy = entry.kind === "deploy" ? entry.deploy : null;
+                const release = entry.kind === "release" ? entry.release : null;
+                const expanded = expandedId === entry.key;
+                const toggle = () => setExpandedId(expanded ? null : entry.key);
+                const tone = deploy ? deployToneOf(deploy.state) : releaseToneOf(release?.state);
+                const headline = deploy
+                  ? deployHeadline(deploy, app)
+                  : release
+                    ? releaseHeadline(release, t("apps.release.record", { id: release.id.slice(0, 8) }))
+                    : "";
+                const who = deploy
+                  ? deploy.commit_author || actorNames.get(deploy.actor_id) || "—"
+                  : release?.commit_author || (release ? actorNames.get(release.actor.id) : "") || "—";
+                const happenedAt = deploy ? deploy.created_at : release?.created_at || entry.at;
+                const stateLabel = deploy
+                  ? t(`apps.deploy.state.${deploy.state}`)
+                  : t(`apps.release.state.${release?.state ?? "created"}`);
+                const isLatestSucceeded = deploy ? latestSucceededDeploy?.id === deploy.id : false;
                 return (
-                  <div key={deploy.id} className="transition-colors">
+                  <div key={entry.key} className="transition-colors">
                     <div
                       role="button"
                       tabIndex={0}
-                      onClick={() => setExpandedId(expanded ? null : deploy.id)}
+                      onClick={toggle}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          setExpandedId(expanded ? null : deploy.id);
+                          toggle();
                         }
                       }}
                       className="flex cursor-pointer flex-wrap items-center gap-3 px-[18px] py-3.5 hover:bg-surface-2/40"
@@ -370,16 +392,14 @@ export function DeployModule({
                       <StatusDot tone={tone === "off" ? "off" : tone} />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-body font-medium text-ink">
-                            {deployHeadline(deploy, app)}
-                          </span>
-                          <DeployModeTag deploy={deploy} />
+                          <span className="truncate text-body font-medium text-ink">{headline}</span>
+                          {deploy ? <DeployModeTag deploy={deploy} /> : release ? <ReleaseIntentTag intent={release.intent} /> : null}
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-micro text-ink-3">
                           <span>{who}</span>
                           <span>·</span>
-                          <span>{format.relative(deploy.commit_at || deploy.created_at)}</span>
-                          {deploy.merge_branches && deploy.merge_branches.length > 0 ? (
+                          <span>{format.relative(happenedAt)}</span>
+                          {deploy?.merge_branches && deploy.merge_branches.length > 0 ? (
                             <>
                               <span>·</span>
                               <span className="font-mono text-ink-4">{deploy.merge_branches.join(" + ")}</span>
@@ -403,16 +423,16 @@ export function DeployModule({
                                     : "neutral"
                           }
                         >
-                          {t(`apps.deploy.state.${deploy.state}`)}
+                          {stateLabel}
                         </Pill>
 
-                        {deploy.state === "conflict" ? (
+                        {deploy?.state === "conflict" ? (
                           <Button size="sm" variant="primary" className="h-7 px-2.5 text-micro" onClick={() => onOpenConflict(deploy.id)}>
                             {t("apps.deploy.resolveConflict")}
                           </Button>
                         ) : null}
 
-                        {(deploy.state === "failed" || deploy.state === "cancelled" || deploy.state === "partial") && canDeploy ? (
+                        {deploy && (deploy.state === "failed" || deploy.state === "cancelled" || deploy.state === "partial") && canDeploy ? (
                           <Button
                             size="sm"
                             variant="outline"
@@ -425,7 +445,7 @@ export function DeployModule({
                           </Button>
                         ) : null}
 
-                        {deploy.state === "building" && canDeploy ? (
+                        {deploy?.state === "building" && canDeploy ? (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -437,13 +457,29 @@ export function DeployModule({
                           </Button>
                         ) : null}
 
-                        {deploy.state === "succeeded" && deploy.release_id && !isLatestSucceeded && canRollback ? (
+                        {deploy?.state === "succeeded" && deploy.release_id && !isLatestSucceeded && canRollback ? (
                           <Button
                             size="sm"
                             variant="ghost"
                             className="h-7 px-2.5 text-micro"
                             disabled={busyAction !== null}
                             onClick={() => void handleRollback(deploy.release_id!)}
+                          >
+                            <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
+                            {t("apps.deploy.rollbackTo")}
+                          </Button>
+                        ) : null}
+
+                        {release &&
+                        (release.state === "succeeded" || release.state === "partial") &&
+                        release.id !== latestEffectiveRelease?.id &&
+                        canRollback ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2.5 text-micro"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleRollback(release.id)}
                           >
                             <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
                             {t("apps.deploy.rollbackTo")}
@@ -461,11 +497,19 @@ export function DeployModule({
                     </div>
 
                     {expanded ? (
-                      <DeployExpandedDetail
-                        appId={app.id}
-                        deploy={deploy}
-                        clusterNames={clusterNames}
-                      />
+                      deploy ? (
+                        <DeployExpandedDetail
+                          appId={app.id}
+                          deploy={deploy}
+                          clusterNames={clusterNames}
+                        />
+                      ) : release ? (
+                        <ReleaseExpandedDetail
+                          appId={app.id}
+                          release={release}
+                          clusterNames={clusterNames}
+                        />
+                      ) : null
                     ) : null}
                   </div>
                 );
@@ -532,7 +576,6 @@ function DeployExpandedDetail({
   const session = useSession();
   const buildState = useAppBuild(session.config, appId, deploy.build_id ?? null, 120);
   const releaseState = useRelease(session.config, appId, deploy.release_id ?? null);
-
   const logs = buildState.data?.logs ?? [];
   const targets = releaseState.data?.targets ?? [];
 
@@ -544,26 +587,7 @@ function DeployExpandedDetail({
         </div>
       ) : null}
 
-      {targets.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {targets.map((target) => {
-            const ok = target.state === "succeeded";
-            const err = target.state === "failed";
-            return (
-              <span
-                key={target.target_id}
-                className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-1 text-micro"
-              >
-                <StatusDot tone={ok ? "ok" : err ? "err" : "run"} />
-                <span className="font-medium text-ink">
-                  {target.cluster_name || clusterNames.get(target.cluster_id) || target.namespace}
-                </span>
-                {target.detail ? <span className="text-ink-3">· {target.detail}</span> : null}
-              </span>
-            );
-          })}
-        </div>
-      ) : null}
+      <TargetPills targets={targets} clusterNames={clusterNames} />
 
       {deploy.build_id ? (
         <div className="flex flex-col gap-1.5">
@@ -594,6 +618,77 @@ function DeployExpandedDetail({
         </div>
       ) : null}
     </div>
+  );
+}
+
+function TargetPills({
+  targets,
+  clusterNames,
+}: {
+  targets: ReleaseTarget[];
+  clusterNames: Map<string, string>;
+}) {
+  if (targets.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {targets.map((target) => {
+        const ok = target.state === "succeeded";
+        const err = target.state === "failed";
+        return (
+          <span
+            key={target.target_id}
+            className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-1 text-micro"
+          >
+            <StatusDot tone={ok ? "ok" : err ? "err" : "run"} />
+            <span className="font-medium text-ink">
+              {target.cluster_name || clusterNames.get(target.cluster_id) || target.namespace}
+            </span>
+            {target.detail ? <span className="text-ink-3">· {target.detail}</span> : null}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function ReleaseExpandedDetail({
+  appId,
+  release,
+  clusterNames,
+}: {
+  appId: string;
+  release: ReleaseSummary;
+  clusterNames: Map<string, string>;
+}) {
+  const session = useSession();
+  const releaseState = useRelease(session.config, appId, release.id);
+  const targets = releaseState.data?.targets ?? [];
+  const reasons = releaseState.data?.reasons ?? [];
+
+  return (
+    <div className="flex flex-col gap-3 border-t border-line-soft bg-surface-2/30 px-[18px] py-3.5 animate-rise">
+      {reasons.length > 0 ? (
+        <div className="rounded-lg border border-err-line bg-err-bg px-3 py-2 text-mini text-err">
+          {reasons.map((reason, index) => (
+            <div key={`${reason.code}:${index}`}>{reason.detail || reason.code}</div>
+          ))}
+        </div>
+      ) : null}
+      <TargetPills targets={targets} clusterNames={clusterNames} />
+    </div>
+  );
+}
+
+function ReleaseIntentTag({ intent }: { intent: ReleaseIntent }) {
+  const { t } = useI18n();
+  if (intent === "deploy") return null;
+  const label =
+    intent === "rollback" ? t("apps.release.intent.rollback") : t("apps.release.intent.retryFailed");
+  return (
+    <Tag className="inline-flex items-center gap-1">
+      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+      {label}
+    </Tag>
   );
 }
 
@@ -628,4 +723,13 @@ function deployHeadline(deploy: AppDeploy, app: App): string {
     return `${deploy.trunk_branch || trunkBranchOf(app)} ← ${deploy.merge_branches.join(", ")}`;
   }
   return deploy.ref || deploy.trunk_branch || trunkBranchOf(app) || app.name;
+}
+
+function releaseHeadline(release: ReleaseSummary, fallback: string): string {
+  if (release.commit_message) return release.commit_message;
+  if (release.image_ref) {
+    const tag = imageTagOf(release.image_ref.split("@")[0]);
+    if (tag && tag !== "latest") return tag;
+  }
+  return fallback;
 }
