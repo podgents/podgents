@@ -19,6 +19,12 @@ const (
 	BuiltinKeyAgentDesktop = "agent-desktop"
 )
 
+// Versions of the runtime tools the built-in skills belong to; they must match versions.env.
+var (
+	builtinAgentBrowserVersion = "0.43.0"
+	builtinAgentDesktopVersion = "1.3.1"
+)
+
 //go:embed builtin/*/SKILL.md
 var builtinSkillFS embed.FS
 
@@ -27,6 +33,18 @@ type builtinSpec struct {
 	Name        string
 	Description string
 	Content     string
+}
+
+// builtinVersion returns the runtime tool version a built-in skill belongs to.
+func builtinVersion(key string) string {
+	switch key {
+	case BuiltinKeyAgentBrowser:
+		return builtinAgentBrowserVersion
+	case BuiltinKeyAgentDesktop:
+		return builtinAgentDesktopVersion
+	default:
+		return ""
+	}
 }
 
 var builtinSpecs = loadBuiltinSpecs()

@@ -20,6 +20,7 @@ const BUILTIN_BROWSER: Skill = {
   source: "builtin",
   is_builtin: true,
   builtin_key: "agent-browser",
+  upstream_version: "0.43.0",
   auto_update: false,
   created_at: "2026-11-25T00:00:00Z",
   updated_at: "2026-11-25T00:00:00Z",
@@ -34,6 +35,7 @@ const BUILTIN_DESKTOP: Skill = {
   source: "builtin",
   is_builtin: true,
   builtin_key: "agent-desktop",
+  upstream_version: "1.3.1",
   auto_update: false,
   created_at: "2026-11-25T00:00:00Z",
   updated_at: "2026-11-25T00:00:00Z",
@@ -159,7 +161,8 @@ describe("system built-in skills", () => {
     const customRow = screen.getByText("release-check").closest("li")!;
     expect(within(customRow).getByRole("button", { name: "删除" })).toBeTruthy();
 
-    // The library lists what can be managed, not content revision numbers.
+    // Rows carry the version the source declares, never a bare revision number.
+    expect(within(builtinRow).getByText("0.43.0")).toBeTruthy();
     expect(within(builtinRow).queryByText(/^v\d+$/)).toBeNull();
     expect(within(customRow).queryByText(/^v\d+$/)).toBeNull();
   });

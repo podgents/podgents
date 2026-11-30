@@ -28,6 +28,7 @@ const REPO_SKILL: Skill = {
   version: 3,
   source: "repo",
   origin: { kind: "repo", url: "https://github.com/acme/skills/tree/main/release" },
+  upstream_version: "3.2.0",
   auto_update: false,
   created_at: "2026-11-06T10:00:00Z",
   updated_at: "2026-11-06T10:00:00Z",
@@ -263,7 +264,10 @@ describe("skill auto update", () => {
         </PreferencesProvider>
       </I18nProvider>,
     );
-    expect(screen.getByText("v2 → v3")).toBeTruthy();
+    // The row shows the version the source declares, and the pin is just marked as behind.
+    expect(screen.getByText("3.2.0")).toBeTruthy();
+    expect(screen.getByText("有更新")).toBeTruthy();
+    expect(screen.queryByText(/^v\d+ → v\d+$/)).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "release 跟随最新" }));
     expect(onFollow).toHaveBeenCalledWith(["s1"]);
   });
