@@ -178,6 +178,10 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 		keys = append(keys, ref.Key)
 	}
 	linkEnv := s.resolveServiceLinkEnv(ctx, workspaceID, snapshot.EnvironmentID, target.Namespace, snapshot.Config.ServiceLinks)
+	// Snapshots created before service names existed fall back to the current app record, so DNS never points at a missing Service.
+	if snapshot.Config.ServiceName == "" {
+		snapshot.Config.ServiceName = s.appServiceName(ctx, workspaceID, snapshot.AppID)
+	}
 	prevWorkload := s.loadTargetWorkload(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID, target.ClusterID)
 	workload := workloadTarget{
 		WorkspaceID: workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
@@ -615,6 +619,20 @@ func (s *Service) markExited(ctx context.Context, workspaceID string, run target
 		return errUnavailable("")
 	}
 	return nil
+}
+
+// appServiceName reads the app's in-cluster service name, deriving one for records created before it existed.
+func (s *Service) appServiceName(ctx context.Context, workspaceID, appID string) string {
+	var name, serviceName string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT name, service_name FROM apps
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`, workspaceID, appID).Scan(&name, &serviceName); err != nil {
+		return ""
+	}
+	if serviceName == "" {
+		serviceName = app.DeriveServiceName(name, appID)
+	}
+	return serviceName
 }
 
 func (s *Service) loadTargetWorkload(ctx context.Context, workspaceID, appID, environmentID, clusterID string) map[string]any {

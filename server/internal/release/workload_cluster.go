@@ -69,21 +69,11 @@ func componentWorkloadName(appID, componentName string) string {
 }
 
 func componentServiceName(baseServiceName, componentName string) string {
-	if componentName == "" {
-		return baseServiceName
-	}
-	if baseServiceName == "" {
-		return trimDNSLabel(componentName, 63)
-	}
-	return trimDNSLabel(baseServiceName+"-"+componentName, 63)
+	return app.ComponentServiceName(baseServiceName, componentName)
 }
 
 func headlessServiceName(serviceName, workloadName string) string {
-	base := serviceName
-	if base == "" {
-		base = workloadName
-	}
-	return trimDNSLabel(base, 63-len("-headless")) + "-headless"
+	return app.HeadlessServiceName(serviceName, workloadName)
 }
 
 func (w workloadTarget) units(linkEnv map[string]string) []workloadUnit {
@@ -611,6 +601,101 @@ func hpasPath(namespace string) string {
 	return "/apis/autoscaling/v2/namespaces/" + namespace + "/horizontalpodautoscalers"
 }
 
+// serviceOwnedBy reports whether an existing Service belongs to this app and platform.
+func serviceOwnedBy(object map[string]any, appID string) bool {
+	metadata, _ := object["metadata"].(map[string]any)
+	labels, _ := metadata["labels"].(map[string]any)
+	managedBy, _ := labels[managedByLabel].(string)
+	owner, _ := labels[appIDLabel].(string)
+	return managedBy == managedByValue && owner == appID
+}
+
+// applyStatusError turns a Kubernetes write status into an error, pointing at the repair path for permission gaps.
+func applyStatusError(label string, status int) error {
+	if status == http.StatusForbidden {
+		return fmt.Errorf("写入 %s 返回 HTTP 403：集群凭据缺少该资源的写权限；平台创建的集群请重新核验权限，自建集群请补齐对应 RBAC", label)
+	}
+	return fmt.Errorf("写入 %s 返回 HTTP %d", label, status)
+}
+
+// statefulSetRequiresRecreate reports whether the desired StatefulSet changes a field the
+// API server treats as immutable; such updates are rejected, so the object must be replaced.
+func statefulSetRequiresRecreate(existing, desired map[string]any) bool {
+	existingSpec, _ := existing["spec"].(map[string]any)
+	desiredSpec, _ := desired["spec"].(map[string]any)
+	if existingSpec == nil || desiredSpec == nil {
+		return true
+	}
+	for _, key := range []string{"serviceName", "podManagementPolicy"} {
+		if fmt.Sprint(existingSpec[key]) != fmt.Sprint(desiredSpec[key]) {
+			return true
+		}
+	}
+	return !volumeClaimTemplatesEqual(existingSpec["volumeClaimTemplates"], desiredSpec["volumeClaimTemplates"])
+}
+
+func volumeClaimTemplatesEqual(left, right any) bool {
+	leftClaims, leftOK := left.([]any)
+	rightClaims, rightOK := right.([]any)
+	if !leftOK || !rightOK {
+		return len(leftClaims) == 0 && len(rightClaims) == 0
+	}
+	if len(leftClaims) != len(rightClaims) {
+		return false
+	}
+	for index := range leftClaims {
+		leftClaim, _ := leftClaims[index].(map[string]any)
+		rightClaim, _ := rightClaims[index].(map[string]any)
+		leftMeta, _ := leftClaim["metadata"].(map[string]any)
+		rightMeta, _ := rightClaim["metadata"].(map[string]any)
+		if fmt.Sprint(leftMeta["name"]) != fmt.Sprint(rightMeta["name"]) {
+			return false
+		}
+		leftSpec, _ := leftClaim["spec"].(map[string]any)
+		rightSpec, _ := rightClaim["spec"].(map[string]any)
+		if fmt.Sprint(leftSpec["accessModes"]) != fmt.Sprint(rightSpec["accessModes"]) {
+			return false
+		}
+		if fmt.Sprint(leftSpec["storageClassName"]) != fmt.Sprint(rightSpec["storageClassName"]) {
+			return false
+		}
+		leftStorage, _ := leftSpec["resources"].(map[string]any)
+		rightStorage, _ := rightSpec["resources"].(map[string]any)
+		leftRequests, _ := leftStorage["requests"].(map[string]any)
+		rightRequests, _ := rightStorage["requests"].(map[string]any)
+		if fmt.Sprint(leftRequests["storage"]) != fmt.Sprint(rightRequests["storage"]) {
+			return false
+		}
+	}
+	return true
+}
+
+// deleteAndWait removes one object and waits for it to disappear so a replacement can be created.
+func deleteAndWait(ctx context.Context, client *infra.ClusterClient, path string) error {
+	status, err := client.Do(ctx, http.MethodDelete, path, nil, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNotFound && (status < 200 || status >= 300) {
+		return fmt.Errorf("删除对象返回 HTTP %d", status)
+	}
+	for attempt := 0; attempt < 30; attempt++ {
+		_, found, err := getObject(ctx, client, path)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("等待旧对象删除超时")
+}
+
 func deleteObjectIgnoreMissing(ctx context.Context, client *infra.ClusterClient, path string) error {
 	status, err := client.Do(ctx, http.MethodDelete, path, nil, nil)
 	if err != nil {
@@ -654,7 +739,7 @@ func applySimpleObject(ctx context.Context, client *infra.ClusterClient, listPat
 		return err
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("写入 %s 返回 HTTP %d", label, status)
+		return applyStatusError(label, status)
 	}
 	return nil
 }
@@ -670,6 +755,9 @@ func applyUnitServiceNamed(ctx context.Context, client *infra.ClusterClient, uni
 	existing, found, err := getObject(ctx, client, servicePath(unit.Namespace, name))
 	if err != nil {
 		return err
+	}
+	if found && !serviceOwnedBy(existing, unit.AppID) {
+		return fmt.Errorf("服务名 %s 已被本应用之外的对象占用", name)
 	}
 	var out map[string]any
 	status := 0
@@ -691,7 +779,7 @@ func applyUnitServiceNamed(ctx context.Context, client *infra.ClusterClient, uni
 		return err
 	}
 	if status < 200 || status >= 300 {
-		return fmt.Errorf("写入应用 Service 返回 HTTP %d", status)
+		return applyStatusError("应用 Service", status)
 	}
 	return nil
 }
@@ -755,6 +843,21 @@ func applyUnitWorkload(ctx context.Context, client *infra.ClusterClient, unit wo
 	} else {
 		desired = unit.deploymentObject(restartedAt)
 	}
+	// A workload that switched kind must disappear first, or both controllers fight over the same pods.
+	if _, staleFound, staleErr := getObject(ctx, client, stalePath); staleErr != nil {
+		return nil, found, staleErr
+	} else if staleFound {
+		if err := deleteAndWait(ctx, client, stalePath); err != nil {
+			return nil, found, err
+		}
+	}
+	// serviceName, podManagementPolicy and volumeClaimTemplates are immutable: replace instead of updating.
+	if isStateful && found && statefulSetRequiresRecreate(existing, desired) {
+		if err := deleteAndWait(ctx, client, itemPath); err != nil {
+			return nil, found, err
+		}
+		found = false
+	}
 	var out map[string]any
 	status := 0
 	if !found {
@@ -781,11 +884,8 @@ func applyUnitWorkload(ctx context.Context, client *infra.ClusterClient, unit wo
 		return nil, found, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, found, fmt.Errorf("写入应用 %s 返回 HTTP %d", label, status)
+		return nil, found, applyStatusError("应用 "+label, status)
 	}
-	// Clean up a stale opposite-kind workload if the app switched between Deployment and StatefulSet.
-	_ = deleteObjectIgnoreMissing(ctx, client, stalePath)
-
 	if unit.Cluster.MinAvailable != "" && unit.Replicas > 1 {
 		if err := applySimpleObject(ctx, client, pdbsPath(unit.Namespace), pdbPath(unit.Namespace, unit.pdbName()),
 			unit.pdbObject(), "PodDisruptionBudget"); err != nil {
@@ -892,12 +992,18 @@ func observeUnitRollout(ctx context.Context, client *infra.ClusterClient, unit w
 	}
 }
 
+// unitPodSelector matches the workloads of one unit and keeps one-shot pre-deploy Job pods out.
+func unitPodSelector(workloadName string) string {
+	return appNameLabel + "=" + workloadName + "," + managedByLabel + "=" + managedByValue +
+		"," + componentLabel + "!=pre-deploy"
+}
+
 func listPodsForUnit(ctx context.Context, client *infra.ClusterClient, namespace, workloadName string) ([]podSummary, error) {
 	var list struct {
 		Items []map[string]any `json:"items"`
 	}
 	query := url.Values{}
-	query.Set("labelSelector", appNameLabel+"="+workloadName+","+managedByLabel+"="+managedByValue)
+	query.Set("labelSelector", unitPodSelector(workloadName))
 	status, err := client.Do(ctx, http.MethodGet,
 		"/api/v1/namespaces/"+namespace+"/pods?"+query.Encode(), nil, &list)
 	if err != nil {

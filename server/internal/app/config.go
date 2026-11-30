@@ -354,6 +354,14 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 	if components, err = validateComponents(components); err != nil {
 		return ConfigView{}, err
 	}
+	serviceName := app.ServiceName
+	if serviceName == "" {
+		serviceName = DeriveServiceName(app.Name, appID)
+	}
+	if err := s.serviceNameConflicts(ctx, tx, workspaceID, appID, environmentID,
+		serviceName, workloadKind, cluster, components); err != nil {
+		return ConfigView{}, err
+	}
 	if in.ServiceLinks != nil {
 		serviceLinks = *in.ServiceLinks
 	}

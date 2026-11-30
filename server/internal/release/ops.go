@@ -789,7 +789,7 @@ func (s *Service) targetUnitWorkloadNames(ctx context.Context, workspaceID, appI
 func (s *Service) podDetailsForUnits(ctx context.Context, client *infra.ClusterClient, namespace string, workloadNames []string) (map[string][]ContainerState, error) {
 	out := map[string][]ContainerState{}
 	for _, wkName := range workloadNames {
-		selector := appNameLabel + "=" + wkName + "," + managedByLabel + "=" + managedByValue
+		selector := unitPodSelector(wkName)
 		part, err := s.podDetailsWithSelector(ctx, client, namespace, selector)
 		if err != nil {
 			return nil, err
@@ -799,11 +799,6 @@ func (s *Service) podDetailsForUnits(ctx context.Context, client *infra.ClusterC
 		}
 	}
 	return out, nil
-}
-
-// podDetails reads each instance's container states (readiness, restart count, waiting reason).
-func (s *Service) podDetails(ctx context.Context, client *infra.ClusterClient, namespace, appID string) (map[string][]ContainerState, error) {
-	return s.podDetailsWithSelector(ctx, client, namespace, podSelector(appID))
 }
 
 func (s *Service) podDetailsWithSelector(ctx context.Context, client *infra.ClusterClient, namespace, selector string) (map[string][]ContainerState, error) {
@@ -870,7 +865,8 @@ func (s *Service) podMetrics(ctx context.Context, client *infra.ClusterClient, n
 		} `json:"items"`
 	}
 	query := url.Values{}
-	query.Set("labelSelector", podSelector(appID))
+	// Sample every unit of the app (primary and components) through the platform labels.
+	query.Set("labelSelector", managedByLabel+"="+managedByValue+","+appIDLabel+"="+appID+","+componentLabel+"!=pre-deploy")
 	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
 	defer cancel()
 	status, err := client.Do(callCtx, http.MethodGet,

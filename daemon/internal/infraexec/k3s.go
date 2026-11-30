@@ -42,7 +42,7 @@ const (
 	// rbacManifestVersion identifies the version of the control plane identity manifest.
 	// Re-applying via apply_control_plane_rbac reports it so audit records show which
 	// permission set was written.
-	rbacManifestVersion = "2026-11-27.1"
+	rbacManifestVersion = "2026-11-30.1"
 )
 
 // k3sLeftovers are directories the official uninstall script leaves behind that would

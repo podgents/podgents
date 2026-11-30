@@ -197,6 +197,27 @@ func TestAppClusterStatefulSetAndServiceRegistry(t *testing.T) {
 		}
 	}
 
+	// A second app must not claim a service name another app already publishes in the same environment.
+	collide := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/apps", token, map[string]any{
+		"name":         "Cache Alias",
+		"service_name": "order-api-cache",
+		"source":       "image",
+		"service_port": 8080,
+		"image":        map[string]any{"reference": "registry.example.dev/pay/cache-alias:stable"},
+	})
+	expectStatus(t, collide, http.StatusCreated, "create colliding app")
+	collideVer := env.seedVersion(workspaceID, str(collide.body, "id"), t14Digest1)
+	conflict := env.saveConfig(token, workspaceID, str(collide.body, "id"), devEnvID, map[string]any{
+		"origin":         map[string]any{"config_version": 0},
+		"app_version_id": collideVer,
+		"service_port":   8080,
+		"replicas":       1,
+	})
+	expectStatus(t, conflict, http.StatusBadRequest, "reject duplicate service name")
+	if !containsSubstr(string(conflict.raw), "service_name_conflict") {
+		t.Fatalf("expected a service_name_conflict reason: %s", conflict.raw)
+	}
+
 	prodReg := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/environments/"+prodEnvID+"/services", token, nil)
 	expectStatus(t, prodReg, http.StatusOK, "list prod service registry")
 	if !containsSubstr(string(prodReg.raw), "pg-db") || containsSubstr(string(prodReg.raw), "order-api") {

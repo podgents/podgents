@@ -176,6 +176,24 @@ func TestDeriveServiceName(t *testing.T) {
 	}
 }
 
+func TestServiceNamesStayUniqueAfterTruncation(t *testing.T) {
+	base := strings.Repeat("a", 63)
+	left := ComponentServiceName(base, "postgres")
+	right := ComponentServiceName(base, "redis")
+	if left == right {
+		t.Fatalf("component service names collapsed: %q", left)
+	}
+	if left == base || len(left) > 63 || len(right) > 63 {
+		t.Fatalf("component service names must stay within one DNS label: %q %q", left, right)
+	}
+	if HeadlessServiceName(base, "") == base || len(HeadlessServiceName(base, "")) > 63 {
+		t.Fatalf("headless service name must differ from the base and stay valid: %q", HeadlessServiceName(base, ""))
+	}
+	if _, err := validateServicePorts("ports", []ServicePort{{Name: "http", Port: 9090}}); err == nil {
+		t.Fatal("the implicit primary port name must stay reserved")
+	}
+}
+
 func TestValidateVolumesAndClusterTopology(t *testing.T) {
 	if _, err := validateVolumes("volumes", WorkloadKindDeployment, []VolumeClaim{
 		{Name: "data", MountPath: "/var/lib/pg", Size: "10Gi"},

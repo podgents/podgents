@@ -38,8 +38,8 @@ func sampleWorkload() workloadTarget {
 }
 
 func TestDeploymentManifestPinsImageAndSecretRefs(t *testing.T) {
-	target := sampleWorkload()
-	manifest := target.deploymentObject("")
+	unit := sampleWorkload().units(nil)[0]
+	manifest := unit.deploymentObject("")
 	raw, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatalf("marshal deployment: %v", err)
@@ -84,7 +84,8 @@ func TestDeploymentManifestPinsImageAndSecretRefs(t *testing.T) {
 
 func TestServiceAndSecretManifests(t *testing.T) {
 	target := sampleWorkload()
-	service := target.serviceObject()
+	unit := target.units(nil)[0]
+	service := unit.serviceObjectNamed(unit.WorkloadName, false)
 	spec := service["spec"].(map[string]any)
 	ports := spec["ports"].([]any)[0].(map[string]any)
 	if ports["port"] != 8080 || ports["targetPort"] != 8080 {
@@ -284,8 +285,57 @@ func TestWorkloadNamesAreStablePerApp(t *testing.T) {
 	if shortID("short") != "short" {
 		t.Fatal("short ids must be kept as-is")
 	}
-	if selector := podSelector(appID); !strings.Contains(selector, appNameLabel+"=") {
-		t.Fatalf("pod selector = %s", selector)
+	selector := sampleWorkload().units(nil)[0].selector()
+	if selector[appNameLabel] != names.Deployment || selector[managedByLabel] != managedByValue {
+		t.Fatalf("pod selector = %v", selector)
+	}
+}
+
+func TestStatefulSetImmutableChangesRequireRecreate(t *testing.T) {
+	unit := workloadUnit{
+		WorkspaceID: "ws-1", AppID: "11111111-2222-3333-4444-555555555555",
+		Namespace: "podgents-prod-abc", WorkloadName: "podgents-app-11111111",
+		ServiceName: "order-db", HeadlessName: "order-db-headless", WorkloadKind: app.WorkloadKindStatefulSet,
+		Image: "postgres:16", ServicePort: 5432, Replicas: 1,
+		Cluster: app.ClusterTopology{PodManagementPolicy: app.PodManagementOrderedReady},
+		Volumes: []app.VolumeClaim{{Name: "data", MountPath: "/data", Size: "10Gi"}},
+	}
+	existing := unit.statefulsetObject("")
+	if statefulSetRequiresRecreate(existing, unit.statefulsetObject("")) {
+		t.Fatal("an unchanged StatefulSet must be updated in place")
+	}
+	scaled := unit
+	scaled.Replicas = 3
+	if statefulSetRequiresRecreate(existing, scaled.statefulsetObject("")) {
+		t.Fatal("replica changes must not force a recreate")
+	}
+	resized := unit
+	resized.Volumes = []app.VolumeClaim{{Name: "data", MountPath: "/data", Size: "20Gi"}}
+	if !statefulSetRequiresRecreate(existing, resized.statefulsetObject("")) {
+		t.Fatal("volume changes must force a recreate")
+	}
+	renamed := unit
+	renamed.HeadlessName = "order-db-v2-headless"
+	if !statefulSetRequiresRecreate(existing, renamed.statefulsetObject("")) {
+		t.Fatal("headless service changes must force a recreate")
+	}
+}
+
+func TestServiceOwnershipGuard(t *testing.T) {
+	owned := map[string]any{"metadata": map[string]any{"labels": map[string]any{
+		managedByLabel: managedByValue, appIDLabel: "app-1",
+	}}}
+	if !serviceOwnedBy(owned, "app-1") {
+		t.Fatal("a service written by this app must be recognised")
+	}
+	other := map[string]any{"metadata": map[string]any{"labels": map[string]any{
+		managedByLabel: managedByValue, appIDLabel: "app-2",
+	}}}
+	if serviceOwnedBy(other, "app-1") {
+		t.Fatal("a service owned by another app must be rejected")
+	}
+	if serviceOwnedBy(map[string]any{}, "app-1") {
+		t.Fatal("unlabelled services must not be adopted")
 	}
 }
 
@@ -309,8 +359,8 @@ func TestPreDeployJobIsPerAttemptAndOutsideInstances(t *testing.T) {
 	if podLabels[componentLabel] != "pre-deploy" {
 		t.Fatalf("job pod component = %v, want pre-deploy", podLabels[componentLabel])
 	}
-	if selector := podSelector(workload.AppID); !strings.HasSuffix(selector, componentLabel+"=app") {
-		t.Fatalf("instance selector must require component=app, got %s", selector)
+	if selector := unitPodSelector(namesForApp(workload.AppID).Deployment); !strings.Contains(selector, componentLabel+"!=pre-deploy") {
+		t.Fatalf("instance selector must exclude pre-deploy jobs, got %s", selector)
 	}
 }
 
