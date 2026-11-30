@@ -207,7 +207,7 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	agentID := str(agentResp.body, "id")
 
 	grantResp := e.request(http.MethodPut, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/permissions", ownerToken, map[string]any{
-		"permission_points": []string{"infra.read", "infra.machine.rename", "collab.topic.message"},
+		"permission_points": []string{"infra.read", "infra.machine.rename", "collab.topic.message", "collab.project.manage"},
 	})
 	expectStatus(t, grantResp, http.StatusOK, "grant agent permissions")
 
@@ -354,6 +354,22 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	incidentDetail = e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/incidents/"+incidentID, ownerToken, nil)
 	if incidentDetail.body["actions_count"] != float64(1) {
 		t.Fatalf("a chat reply must not count as an executed action: %#v", incidentDetail.body)
+	}
+
+	// Project management is ops work even though its permission point lives in the collab namespace.
+	project := e.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/projects", ownerToken, map[string]any{"name": "Payments"})
+	expectStatus(t, project, http.StatusCreated, "create project")
+	projectID := str(project.body, "id")
+	updated := e.request(http.MethodPatch, "/api/v1/workspaces/"+ws+"/projects/"+projectID, runToken, map[string]any{"name": "Payments API"})
+	expectStatus(t, updated, http.StatusOK, "agent updates project")
+
+	actionsResp = e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/actions?agent_id="+agentID, ownerToken, nil)
+	expectStatus(t, actionsResp, http.StatusOK, "list agent actions after project update")
+	if err := json.Unmarshal(actionsResp.raw, &actions); err != nil || len(actions) != 2 {
+		t.Fatalf("expected machine rename and project update as ops actions, got err=%v body=%s", err, actionsResp.raw)
+	}
+	if str(actions[0], "permission_point") != "collab.project.manage" || str(actions[0], "object_kind") != "project" || str(actions[0], "object_id") != projectID {
+		t.Fatalf("unexpected project action record: %#v", actions[0])
 	}
 
 	notifsResp := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/notifications", ownerToken, nil)

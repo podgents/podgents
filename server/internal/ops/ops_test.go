@@ -21,12 +21,15 @@ func TestIsValidObjectKind(t *testing.T) {
 }
 
 func TestIsOpsPermissionPoint(t *testing.T) {
-	for _, point := range []string{"infra.machine.rename", "infra.read", "app.instance.restart", "app.release.deploy"} {
+	for _, point := range []string{
+		"infra.machine.rename", "infra.read", "app.instance.restart", "app.release.deploy",
+		"collab.project.manage",
+	} {
 		if !IsOpsPermissionPoint(point) {
 			t.Fatalf("expected %q to be an ops permission point", point)
 		}
 	}
-	for _, point := range []string{"", "collab.topic.message", "collab.topic.manage", "workspace.member.invite"} {
+	for _, point := range []string{"", "collab.topic.message", "collab.topic.manage", "collab.project.read", "workspace.member.invite"} {
 		if IsOpsPermissionPoint(point) {
 			t.Fatalf("expected %q not to be an ops permission point", point)
 		}
