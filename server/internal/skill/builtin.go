@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/audit"
 )
 
 // Built-in skill keys identify system skills seeded for every workspace.
@@ -53,11 +54,20 @@ func loadBuiltinSpecs() []builtinSpec {
 	return specs
 }
 
-// EnsureBuiltin idempotently provisions system built-in skills for a workspace.
+// EnsureBuiltin idempotently provisions system built-in skills for a workspace and moves them
+// to the content shipped with this release.
 func (s *Service) EnsureBuiltin(ctx context.Context, workspaceID string) error {
 	if _, err := uuid.Parse(workspaceID); err != nil {
 		return nil
 	}
+	if err := s.ensureBuiltinRows(ctx, workspaceID); err != nil {
+		return err
+	}
+	return s.alignBuiltinContent(ctx, workspaceID)
+}
+
+// ensureBuiltinRows creates the built-in skills the workspace is missing.
+func (s *Service) ensureBuiltinRows(ctx context.Context, workspaceID string) error {
 	var count int
 	if err := s.pool.QueryRow(ctx, `
 		SELECT count(*) FROM skills
@@ -113,6 +123,141 @@ func (s *Service) EnsureBuiltin(ctx context.Context, workspaceID string) error {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return nil
+}
+
+// alignBuiltinContent moves built-in skills to the content shipped with this release. A copy the
+// workspace edited keeps its content and is left as is.
+func (s *Service) alignBuiltinContent(ctx context.Context, workspaceID string) error {
+	rows, err := s.pool.Query(ctx, `
+		SELECT s.id::text, s.builtin_key, s.version, s.upstream_hash, coalesce(v.content, '')
+		FROM skills s
+		LEFT JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.version
+		WHERE s.workspace_id = $1 AND s.is_builtin = true AND s.deleted_at IS NULL`,
+		workspaceID)
+	if err != nil {
+		return v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer rows.Close()
+
+	stale := make([]string, 0, len(builtinSpecs))
+	for rows.Next() {
+		var id, key, upstreamHash, content string
+		var version int
+		if err := rows.Scan(&id, &key, &version, &upstreamHash, &content); err != nil {
+			return v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		spec, ok := builtinSpecFor(key)
+		if !ok {
+			continue
+		}
+		current := contentHash(strings.TrimSpace(content))
+		if current == contentHash(spec.Content) || !builtinCopyUntouched(version, upstreamHash, current) {
+			continue
+		}
+		stale = append(stale, id)
+	}
+	if err := rows.Err(); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+
+	for _, skillID := range stale {
+		if err := s.applyBuiltinContent(ctx, workspaceID, skillID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyBuiltinContent writes the shipped content as a new version for one built-in skill.
+func (s *Service) applyBuiltinContent(ctx context.Context, workspaceID, skillID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var key, upstreamHash string
+	var version int
+	if err := tx.QueryRow(ctx, `
+		SELECT builtin_key, version, upstream_hash FROM skills
+		WHERE workspace_id = $1 AND id = $2 AND is_builtin = true AND deleted_at IS NULL
+		FOR UPDATE`, workspaceID, skillID).Scan(&key, &version, &upstreamHash); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	spec, ok := builtinSpecFor(key)
+	if !ok {
+		return nil
+	}
+	var content string
+	if err := tx.QueryRow(ctx, `
+		SELECT coalesce(v.content, '')
+		FROM skills s
+		LEFT JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.version
+		WHERE s.workspace_id = $1 AND s.id = $2`, workspaceID, skillID).Scan(&content); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+
+	shipped := contentHash(spec.Content)
+	current := contentHash(strings.TrimSpace(content))
+	if current == shipped || !builtinCopyUntouched(version, upstreamHash, current) {
+		return nil
+	}
+
+	next := version + 1
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO skill_versions (workspace_id, skill_id, version, content, created_by)
+		VALUES ($1, $2, $3, $4, NULL)`,
+		workspaceID, skillID, next, spec.Content); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE skills SET
+			version = $3,
+			description = $4,
+			upstream_hash = $5,
+			upstream_version = '',
+			update_available = false,
+			last_check_error = '',
+			last_checked_at = now(),
+			updated_at = now()
+		WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, skillID, next, spec.Description, shipped); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := audit.Write(ctx, tx, audit.Entry{
+		WorkspaceID: workspaceID, ActorKind: "system",
+		Action:     "workspace.skill.sync",
+		TargetKind: "skill", TargetID: skillID,
+		Details: map[string]any{"version": next, "previous_version": version, "source": SourceBuiltin},
+	}); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return nil
+}
+
+// builtinCopyUntouched reports whether a built-in copy still matches what the release shipped:
+// either the original seed, or the content of the last aligned release.
+func builtinCopyUntouched(version int, upstreamHash, currentHash string) bool {
+	if upstreamHash != "" {
+		return upstreamHash == currentHash
+	}
+	return version == 1
+}
+
+// builtinSpecFor returns the shipped spec for a built-in key.
+func builtinSpecFor(key string) (builtinSpec, bool) {
+	for _, spec := range builtinSpecs {
+		if spec.Key == key {
+			return spec, true
+		}
+	}
+	return builtinSpec{}, false
 }
 
 // BuiltinSkillIDs ensures the workspace's built-in skills exist and returns their IDs in canonical order.
