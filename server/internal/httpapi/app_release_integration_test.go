@@ -281,15 +281,36 @@ func TestMultiTargetReleasePartialAndRetry(t *testing.T) {
 	if pending, _ := config.body["pending"].(bool); !pending {
 		t.Fatalf("V3 must stay pending after retrying the old snapshot: %s", config.raw)
 	}
+}
 
-	// Release history rows carry the pinned version's commit metadata for display.
+// TestReleaseHistoryCarriesVersionMetadata: release history rows expose the pinned version's
+// source, branch, merge branches and commit metadata without re-reading the build at display time.
+func TestReleaseHistoryCarriesVersionMetadata(t *testing.T) {
+	env := newT14Env(t)
+	token, workspaceID, _ := env.bootstrap("history")
+	fake := newFakeKube(t)
+	fake.allowAllRequired()
+	clusterID := env.adoptCluster(token, workspaceID, "c1", fake)
+	environmentID := env.createEnvironment(token, workspaceID, "prod", clusterID)
+	appID := env.createImageApp(token, workspaceID, "history-app")
+	versionID := env.seedVersion(workspaceID, appID, t14Digest1)
 	if _, err := env.pool.Exec(context.Background(), `
 		UPDATE app_versions
-		SET commit_sha = 'abc123', commit_message = 'deploy checkout v1',
-		    commit_author = 'Chenpeman', commit_at = '2026-11-26T08:00:00Z'
-		WHERE id = $1`, version1); err != nil {
-		t.Fatalf("seed version commit metadata: %v", err)
+		SET source = 'git', commit_sha = 'abc123', commit_message = 'deploy checkout v1',
+		    commit_author = 'Chenpeman', commit_at = '2026-11-26T08:00:00Z',
+		    build_params = '{"kind":"build","git":{"branch":"release/main"},"integration":{"merge_branches":["feat/a","feat/b"]}}'::jsonb
+		WHERE id = $1`, versionID); err != nil {
+		t.Fatalf("seed version metadata: %v", err)
 	}
+	expectStatus(t, env.saveConfig(token, workspaceID, appID, environmentID, map[string]any{
+		"origin": map[string]any{"config_version": 0}, "app_version_id": versionID,
+	}), http.StatusOK, "save config")
+
+	published := env.publish(token, workspaceID, appID, map[string]any{
+		"environment_id": environmentID, "app_version_id": versionID,
+	})
+	expectStatus(t, published, http.StatusCreated, "publish version")
+
 	history := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/apps/"+appID+
 		"/releases?environment_id="+environmentID, token, nil)
 	expectStatus(t, history, http.StatusOK, "list releases")
@@ -297,20 +318,24 @@ func TestMultiTargetReleasePartialAndRetry(t *testing.T) {
 	if err := json.Unmarshal(history.raw, &rows); err != nil {
 		t.Fatalf("decode release history: %v", err)
 	}
-	var firstRow map[string]any
-	for _, row := range rows {
-		if str(row, "id") == str(release, "id") {
-			firstRow = row
+	var row map[string]any
+	for _, item := range rows {
+		if str(item, "id") == str(published.body, "id") {
+			row = item
 			break
 		}
 	}
-	if firstRow == nil {
-		t.Fatalf("first release missing from history: %s", history.raw)
+	if row == nil {
+		t.Fatalf("release missing from history: %s", history.raw)
 	}
-	if str(firstRow, "commit_message") != "deploy checkout v1" ||
-		str(firstRow, "commit_author") != "Chenpeman" || str(firstRow, "commit_sha") != "abc123" ||
-		str(firstRow, "image_ref") == "" {
-		t.Fatalf("release history must carry version metadata: %v", firstRow)
+	if str(row, "source") != "git" || str(row, "branch") != "release/main" ||
+		str(row, "commit_sha") != "abc123" || str(row, "commit_message") != "deploy checkout v1" ||
+		str(row, "commit_author") != "Chenpeman" || str(row, "image_ref") == "" {
+		t.Fatalf("release history must carry version metadata: %v", row)
+	}
+	merges, _ := row["merge_branches"].([]any)
+	if len(merges) != 2 || merges[0] != "feat/a" || merges[1] != "feat/b" {
+		t.Fatalf("release history must carry integration branches: %v", row["merge_branches"])
 	}
 }
 

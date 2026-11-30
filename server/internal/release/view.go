@@ -24,6 +24,8 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 	var snapshot, reasons []byte
 	var snapshotDigest string
 	var rollbackOf, retryOf *string
+	var source, branch string
+	var mergeRaw []byte
 	var commitSHA, commitMessage, commitAuthor string
 	var commitAt *time.Time
 	err := s.pool.QueryRow(ctx, `
@@ -33,16 +35,23 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 		       r.retry_of_release_id::text, r.reasons, r.actor_kind, r.actor_id::text,
 		       coalesce(r.agent_run_id::text, ''), r.trace_id, r.created_at, r.updated_at,
 		       r.finished_at, coalesce(v.commit_sha, ''), coalesce(v.commit_message, ''),
-		       coalesce(v.commit_author, ''), v.commit_at
+		       coalesce(v.commit_author, ''), v.commit_at,
+		       coalesce(v.source, ''),
+		       CASE WHEN v.source = 'git'
+		            THEN coalesce(nullif(v.build_params->'git'->>'branch', ''), a.trunk_branch, '')
+		            ELSE '' END,
+		       coalesce(v.build_params->'integration'->'merge_branches', '[]'::jsonb)
 		FROM releases r
 		LEFT JOIN app_versions v ON v.id = r.app_version_id
+		LEFT JOIN apps a ON a.id = r.app_id
 		WHERE r.workspace_id = $1 AND r.app_id = $2 AND r.id = $3`,
 		workspaceID, appID, releaseID).Scan(&item.ID, &item.AppID, &item.EnvironmentID, &item.State,
 		&item.Intent, &item.AppVersionID, &item.ConfigVersion, &item.ImageRef, &item.ImageDigest,
 		&snapshot, &snapshotDigest, &rollbackOf, &retryOf, &reasons,
 		&item.Actor.Kind, &item.Actor.ID, &item.Actor.RunID, &item.TraceID,
 		&item.CreatedAt, &item.UpdatedAt, &item.FinishedAt,
-		&commitSHA, &commitMessage, &commitAuthor, &commitAt)
+		&commitSHA, &commitMessage, &commitAuthor, &commitAt,
+		&source, &branch, &mergeRaw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Release{}, errNotFound("release_not_found")
 	}
@@ -84,6 +93,11 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 	}
 	item.Scope = item.Snapshot.Scope
 	item.Summary = summarize(item, targets)
+	item.Summary.Source = source
+	item.Summary.Branch = branch
+	if len(mergeRaw) > 0 {
+		_ = json.Unmarshal(mergeRaw, &item.Summary.MergeBranches)
+	}
 	item.Summary.CommitSHA = commitSHA
 	item.Summary.CommitMessage = commitMessage
 	item.Summary.CommitAuthor = commitAuthor
@@ -135,6 +149,11 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 		       r.config_version, r.image_ref, r.image_digest,
 		       coalesce(v.commit_sha, ''), coalesce(v.commit_message, ''),
 		       coalesce(v.commit_author, ''), v.commit_at,
+		       coalesce(v.source, ''),
+		       CASE WHEN v.source = 'git'
+		            THEN coalesce(nullif(v.build_params->'git'->>'branch', ''), a.trunk_branch, '')
+		            ELSE '' END,
+		       coalesce(v.build_params->'integration'->'merge_branches', '[]'::jsonb),
 		       r.actor_kind, r.actor_id, coalesce(r.agent_run_id::text, ''),
 		       r.created_at, r.finished_at,
 		       count(t.id) AS total,
@@ -142,10 +161,11 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 		       count(t.id) FILTER (WHERE t.state NOT IN ('succeeded', 'exited')) AS failed
 		FROM releases r
 		LEFT JOIN app_versions v ON v.id = r.app_version_id
+		LEFT JOIN apps a ON a.id = r.app_id
 		LEFT JOIN release_targets t ON t.release_id = r.id
 		WHERE r.workspace_id = $1 AND r.app_id = $2
 		  AND ($3 = '' OR r.environment_id = NULLIF($3,'')::uuid)
-		GROUP BY r.id, v.id
+		GROUP BY r.id, v.id, a.id
 		ORDER BY r.created_at DESC
 		LIMIT $4`, workspaceID, appID, environmentID, limit)
 	if err != nil {
@@ -155,9 +175,11 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 	out := make([]ReleaseSummary, 0, limit)
 	for rows.Next() {
 		var item ReleaseSummary
+		var mergeRaw []byte
 		if err := rows.Scan(&item.ID, &item.EnvironmentID, &item.State, &item.Intent, &item.AppVersionID,
 			&item.ConfigVersion, &item.ImageRef, &item.ImageDigest,
 			&item.CommitSHA, &item.CommitMessage, &item.CommitAuthor, &item.CommitAt,
+			&item.Source, &item.Branch, &mergeRaw,
 			&item.Actor.Kind, &item.Actor.ID, &item.Actor.RunID,
 			&item.CreatedAt, &item.FinishedAt, &item.TargetsTotal, &item.TargetsOK, &item.TargetsFailed); err != nil {
 			return nil, errUnavailable("")
@@ -166,6 +188,9 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 		item.CreatedAt = item.CreatedAt.UTC()
 		item.FinishedAt = utcPointer(item.FinishedAt)
 		item.CommitAt = utcPointer(item.CommitAt)
+		if len(mergeRaw) > 0 {
+			_ = json.Unmarshal(mergeRaw, &item.MergeBranches)
+		}
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
