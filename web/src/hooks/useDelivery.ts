@@ -29,6 +29,7 @@ import {
   listAppInstances,
   listAppVersions,
   listAppVersionsPage,
+  listEnvironmentServices,
   listApps,
   listAppsPage,
   listReleasesPage,
@@ -45,6 +46,7 @@ import {
   type BuildTarget,
   type ConfigComparison,
   type ConfigVersionSummary,
+  type EnvironmentServiceRegistry,
   type GitBranchInfo,
   type GitCommitsResult,
   type InstanceFilter,
@@ -524,5 +526,15 @@ export function useAppEnvironmentLogs(
     catalogKey(config, `app:${appId}:env:${environmentId ?? ""}:logs:${queryKey}`),
     (signal) => queryAppEnvironmentLogs(config, workspaceId, appId, environmentId ?? "", query, signal),
     isCatalogReady(config) && Boolean(appId) && Boolean(environmentId) && enabled,
+  );
+}
+
+/** Native service registry for one environment. */
+export function useEnvironmentServices(config: ClientConfig, environmentId: string | null, enabled = true) {
+  const workspaceId = config.workspaceId ?? "";
+  return useResource<EnvironmentServiceRegistry>(
+    catalogKey(config, `env:${environmentId ?? ""}:services`),
+    (signal) => listEnvironmentServices(config, workspaceId, environmentId ?? "", signal),
+    isCatalogReady(config) && Boolean(environmentId) && enabled,
   );
 }

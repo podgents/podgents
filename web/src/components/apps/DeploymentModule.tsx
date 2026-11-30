@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Copy,
   Cpu,
   HardDrive,
   RefreshCw,
   ScrollText,
   Server,
+  ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
 
@@ -247,6 +249,40 @@ export function DeploymentModule({
           </div>
         </CardContent>
       </Card>
+
+      {app.service_name ? (
+        <Card>
+          <CardContent className="flex flex-wrap items-center gap-2.5 py-2.5">
+            <Pill tone="ok" size="sm">
+              <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+              {t("apps.registry.isolated")}
+            </Pill>
+            <Tag className="font-mono">{configState.data?.workload_kind ?? app.workload_kind ?? "deployment"}</Tag>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-sm border border-line bg-surface-2 px-2 py-0.5 font-mono text-micro text-ink hover:border-line-2"
+              onClick={() => {
+                const port = configState.data?.service_port ?? app.service_port;
+                void navigator.clipboard?.writeText(`${app.service_name}:${port}`);
+                toast({ message: `${app.service_name}:${port}` });
+              }}
+            >
+              <span>{`${app.service_name}:${configState.data?.service_port ?? app.service_port}`}</span>
+              <Copy className="h-3 w-3 text-ink-4" aria-hidden="true" />
+            </button>
+            {environment.namespace ? (
+              <span className="font-mono text-micro text-ink-3">
+                {`${app.service_name}.${environment.namespace}.svc.cluster.local`}
+              </span>
+            ) : null}
+            {(configState.data?.components ?? []).map((comp) => (
+              <Tag key={comp.name} className="font-mono">
+                {`${app.service_name}-${comp.name}:${comp.service_port}`}
+              </Tag>
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
 
       {instancesState.failure ? <ErrorNotice failure={instancesState.failure} onRetry={instancesState.reload} /> : null}
       {actionFailure ? <ErrorNotice failure={actionFailure} /> : null}

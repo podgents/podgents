@@ -156,6 +156,8 @@ type TargetSpec struct {
 // SnapshotSpec is the runtime config fixed at release time (immutable).
 type SnapshotSpec struct {
 	ServicePort      int               `json:"service_port"`
+	ServiceName      string            `json:"service_name,omitempty"`
+	WorkloadKind     string            `json:"workload_kind,omitempty"`
 	Command          []string          `json:"command"`
 	Args             []string          `json:"args"`
 	PreDeployCommand []string          `json:"pre_deploy_command,omitempty"`
@@ -163,7 +165,12 @@ type SnapshotSpec struct {
 	HealthCheck      app.HealthCheck   `json:"health_check"`
 	Env              map[string]string `json:"env"`
 	// Replicas is the per-cluster replica count from the config version (the pending-deploy edit value).
-	Replicas int `json:"replicas"`
+	Replicas     int                   `json:"replicas"`
+	Ports        []app.ServicePort     `json:"ports,omitempty"`
+	Cluster      app.ClusterTopology   `json:"cluster,omitempty"`
+	Volumes      []app.VolumeClaim     `json:"volumes,omitempty"`
+	Components   []app.ComponentConfig `json:"components,omitempty"`
+	ServiceLinks []app.ServiceLink     `json:"service_links,omitempty"`
 }
 
 // Target is the per-target result: state, instance health and ingress readiness are three independent layers.

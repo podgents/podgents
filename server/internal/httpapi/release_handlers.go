@@ -126,6 +126,23 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (s *Server) handleListEnvironmentServices(w http.ResponseWriter, r *http.Request) {
+	if !s.releaseReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	registry, err := s.Release.ListEnvironmentServices(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "environment_id"))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, registry)
+}
+
 func (s *Server) handleRetryFailedTargets(w http.ResponseWriter, r *http.Request) {
 	if !s.releaseReady(w, r) {
 		return

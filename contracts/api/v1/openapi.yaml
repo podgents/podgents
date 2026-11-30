@@ -4703,6 +4703,21 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/DeploymentTarget" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/environments/{environment_id}/services:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/EnvironmentID" }
+    get:
+      tags: [infra]
+      operationId: listEnvironmentServices
+      summary: 环境内的原生服务注册表（服务名、集群域名与跨环境隔离策略）
+      responses:
+        "200":
+          description: 已注册服务
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentServiceRegistry" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/apps/{app_id}/environments:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -8418,6 +8433,8 @@ components:
         source: { type: string, enum: [git, image] }
         owner_id: { type: string }
         service_port: { type: integer, minimum: 1, maximum: 65535 }
+        service_name: { type: string, description: 空间内唯一的集群内服务名；空表示按应用名派生 }
+        workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
         source_connection_id: { type: string }
         git: { $ref: "#/components/schemas/AppGitSource" }
         image: { $ref: "#/components/schemas/AppImageSource" }
@@ -8459,6 +8476,8 @@ components:
         owner_id: { type: string, description: 缺省为创建者；必须是空间成员 }
         source: { type: string, enum: [git, image] }
         service_port: { type: integer, minimum: 1, maximum: 65535 }
+        service_name: { type: string, description: 缺省按应用名派生并保证空间内唯一 }
+        workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
         project_ids: { type: array, items: { type: string } }
         git: { $ref: "#/components/schemas/AppGitSource" }
         image: { $ref: "#/components/schemas/AppImageSource" }
@@ -8471,6 +8490,8 @@ components:
         owner_id: { type: string }
         source: { type: string, enum: [git, image] }
         service_port: { type: integer, minimum: 1, maximum: 65535 }
+        service_name: { type: string, description: 传空字符串表示按应用名重新派生 }
+        workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
         project_ids: { type: array, items: { type: string } }
         git: { $ref: "#/components/schemas/AppGitSource" }
         image: { $ref: "#/components/schemas/AppImageSource" }
@@ -8623,6 +8644,12 @@ components:
             period_seconds: { type: integer, minimum: 0 }
             timeout_seconds: { type: integer, minimum: 0 }
             failure_threshold: { type: integer, minimum: 0 }
+        workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
+        ports: { type: array, items: { $ref: "#/components/schemas/ServicePort" }, description: 附加容器端口 }
+        cluster: { $ref: "#/components/schemas/ClusterTopology" }
+        volumes: { type: array, items: { $ref: "#/components/schemas/VolumeClaim" }, description: 仅 StatefulSet 允许持久化卷 }
+        components: { type: array, items: { $ref: "#/components/schemas/AppComponent" }, description: 同一应用内的多组件编排 }
+        service_links: { type: array, items: { $ref: "#/components/schemas/AppServiceLink" }, description: 同环境内被依赖的服务 }
         cluster_ids: { type: array, items: { type: string }, description: 部署范围；新增集群不自动扩大范围 }
         scope_mode: { type: string, enum: [all, selected], description: all 表示保存时解析为环境当前全部集群 }
         env:
@@ -8676,6 +8703,12 @@ components:
             period_seconds: { type: integer }
             timeout_seconds: { type: integer }
             failure_threshold: { type: integer }
+        workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
+        ports: { type: array, items: { $ref: "#/components/schemas/ServicePort" } }
+        cluster: { $ref: "#/components/schemas/ClusterTopology" }
+        volumes: { type: array, items: { $ref: "#/components/schemas/VolumeClaim" } }
+        components: { type: array, items: { $ref: "#/components/schemas/AppComponent" } }
+        service_links: { type: array, items: { $ref: "#/components/schemas/AppServiceLink" } }
         env:
           type: object
           additionalProperties: { type: string }
@@ -9536,6 +9569,111 @@ components:
         last_release_id: { type: string }
         updated_at: { type: string, format: date-time }
         exited_at: { type: string, format: date-time }
+    WorkloadKind:
+      type: string
+      enum: [deployment, statefulset]
+      description: 工作负载形态；statefulset 强制使用 Headless 服务并允许持久化卷
+    ServicePort:
+      type: object
+      required: [name, port]
+      properties:
+        name: { type: string, description: DNS-1123 标签，同一工作负载内唯一 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        target_port: { type: integer, minimum: 1, maximum: 65535, description: 缺省等于 port }
+        protocol: { type: string, enum: [TCP, UDP], description: 缺省 TCP }
+    ClusterTopology:
+      type: object
+      properties:
+        pod_anti_affinity: { type: string, enum: [none, preferred, required], description: 按节点打散实例 }
+        headless_service: { type: boolean, description: StatefulSet 恒为 true }
+        pod_management_policy: { type: string, enum: [OrderedReady, Parallel] }
+        min_available: { type: string, description: PodDisruptionBudget 的 minAvailable，可为整数或百分比 }
+        autoscaling:
+          type: object
+          description: 仅 Deployment 支持
+          required: [enabled]
+          properties:
+            enabled: { type: boolean }
+            min_replicas: { type: integer, minimum: 1 }
+            max_replicas: { type: integer, minimum: 1 }
+            target_cpu_utilization: { type: integer, minimum: 1, maximum: 100 }
+    VolumeClaim:
+      type: object
+      required: [name, mount_path, size]
+      properties:
+        name: { type: string, description: volumeClaimTemplate 名称 }
+        mount_path: { type: string }
+        size: { type: string, description: 例如 10Gi }
+        storage_class: { type: string, description: 空表示集群默认 StorageClass }
+        access_mode: { type: string, enum: [ReadWriteOnce, ReadWriteMany, ReadOnlyMany], description: 缺省 ReadWriteOnce }
+    AppComponent:
+      type: object
+      required: [name, workload_kind, service_port]
+      description: 主应用之外的附加组件；运行名称为 <应用工作负载>-<组件名>
+      properties:
+        name: { type: string }
+        workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
+        image_ref: { type: string, description: 空表示沿用主应用镜像 }
+        service_port: { type: integer, minimum: 1, maximum: 65535 }
+        ports: { type: array, items: { $ref: "#/components/schemas/ServicePort" } }
+        replicas: { type: integer, minimum: 0 }
+        command: { type: array, items: { type: string } }
+        args: { type: array, items: { type: string } }
+        resources: { type: object, additionalProperties: true }
+        health_check: { type: object, additionalProperties: true }
+        env: { type: object, additionalProperties: { type: string } }
+        cluster: { $ref: "#/components/schemas/ClusterTopology" }
+        volumes: { type: array, items: { $ref: "#/components/schemas/VolumeClaim" } }
+    AppServiceLink:
+      type: object
+      required: [app_id]
+      description: 依赖同环境内的另一应用；平台注入 PODGENTS_SERVICE_<别名>_HOST/PORT/URL
+      properties:
+        app_id: { type: string }
+        component_name: { type: string }
+        alias: { type: string, description: 环境变量前缀，缺省取目标服务名 }
+    EnvironmentServicePort:
+      type: object
+      required: [name, port, protocol]
+      properties:
+        name: { type: string }
+        port: { type: integer }
+        target_port: { type: integer }
+        protocol: { type: string }
+    EnvironmentServiceCluster:
+      type: object
+      required: [cluster_id, namespace, state, replicas]
+      properties:
+        cluster_id: { type: string }
+        cluster_name: { type: string }
+        namespace: { type: string }
+        state: { type: string }
+        replicas: { type: integer }
+    EnvironmentService:
+      type: object
+      required: [app_id, app_name, service_name, short_dns, dns_name, workload_kind, namespace, ports, state, clusters, updated_at]
+      properties:
+        app_id: { type: string }
+        app_name: { type: string }
+        component_name: { type: string, description: 非空表示组件级服务 }
+        service_name: { type: string }
+        short_dns: { type: string, description: 同命名空间内的短名 }
+        dns_name: { type: string, description: 集群域名 }
+        headless_dns: { type: string, description: StatefulSet 的稳定 Peer 域名 }
+        workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
+        namespace: { type: string }
+        ports: { type: array, items: { $ref: "#/components/schemas/EnvironmentServicePort" } }
+        state: { type: string, enum: [ready, degraded, pending, stopped] }
+        clusters: { type: array, items: { $ref: "#/components/schemas/EnvironmentServiceCluster" } }
+        updated_at: { type: string, format: date-time }
+    EnvironmentServiceRegistry:
+      type: object
+      required: [environment_id, environment_name, isolation_policy, services]
+      properties:
+        environment_id: { type: string }
+        environment_name: { type: string }
+        isolation_policy: { type: string, description: 当前固定为 namespace_network_policy }
+        services: { type: array, items: { $ref: "#/components/schemas/EnvironmentService" } }
     StatsNullableNumber:
       type: [number, "null"]
       description: |

@@ -323,3 +323,66 @@ func TestRolloutStoppedIsExplicit(t *testing.T) {
 		t.Fatal("zero replicas must be an explicit stopped outcome")
 	}
 }
+
+func TestStatefulSetAndClusterUnits(t *testing.T) {
+	target := workloadTarget{
+		WorkspaceID: "ws-1", AppID: "11111111-2222-3333-4444-555555555555",
+		EnvironmentID: "env-1", Namespace: "prod", ReleaseID: "rel-1", ConfigVersion: 2,
+		Image: "app:v1", Replicas: 2,
+		Spec: SnapshotSpec{
+			ServicePort:  8080,
+			ServiceName:  "order-api",
+			WorkloadKind: app.WorkloadKindDeployment,
+			Cluster: app.ClusterTopology{
+				PodAntiAffinity: app.AntiAffinityPreferred,
+				MinAvailable:    "1",
+				Autoscaling:     &app.AutoscalingConfig{Enabled: true, MinReplicas: 2, MaxReplicas: 6, TargetCPUUtilization: 75},
+			},
+			Components: []app.ComponentConfig{
+				{
+					Name:         "db",
+					WorkloadKind: app.WorkloadKindStatefulSet,
+					ImageRef:     "postgres:16",
+					ServicePort:  5432,
+					Replicas:     1,
+					Cluster:      app.ClusterTopology{HeadlessService: true, PodAntiAffinity: app.AntiAffinityRequired},
+					Volumes:      []app.VolumeClaim{{Name: "pgdata", MountPath: "/var/lib/postgresql/data", Size: "20Gi", StorageClass: "local-path"}},
+				},
+			},
+		},
+	}
+	units := target.units(map[string]string{"PODGENTS_SERVICE_USER_HOST": "user-svc"})
+	if len(units) != 2 {
+		t.Fatalf("expected 2 units, got %d", len(units))
+	}
+	// StatefulSet component must be ordered before Deployment primary.
+	if units[0].WorkloadKind != app.WorkloadKindStatefulSet || units[0].ComponentName != "db" {
+		t.Fatalf("expected StatefulSet component first, got %+v", units[0])
+	}
+	sts := units[0].statefulsetObject("")
+	spec := sts["spec"].(map[string]any)
+	if spec["serviceName"] != "order-api-db-headless" {
+		t.Fatalf("unexpected serviceName: %v", spec["serviceName"])
+	}
+	claims := spec["volumeClaimTemplates"].([]any)
+	if len(claims) != 1 {
+		t.Fatalf("expected 1 volumeClaimTemplate, got %d", len(claims))
+	}
+	dep := units[1].deploymentObject("")
+	podSpec := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	if podSpec["affinity"] == nil {
+		t.Fatal("expected podAntiAffinity on cluster deployment")
+	}
+	pdb := units[1].pdbObject()
+	if pdb["kind"] != "PodDisruptionBudget" {
+		t.Fatalf("unexpected pdb kind: %v", pdb["kind"])
+	}
+	hpa := units[1].hpaObject()
+	if hpa["kind"] != "HorizontalPodAutoscaler" {
+		t.Fatalf("unexpected hpa kind: %v", hpa["kind"])
+	}
+	np := environmentIsolationPolicyObject("prod", "ws-1", "env-1")
+	if np["kind"] != "NetworkPolicy" || np["metadata"].(map[string]any)["name"] != envIsolationPolicyName {
+		t.Fatalf("unexpected network policy: %+v", np)
+	}
+}
