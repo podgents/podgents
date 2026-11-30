@@ -158,6 +158,10 @@ describe("system built-in skills", () => {
 
     const customRow = screen.getByText("release-check").closest("li")!;
     expect(within(customRow).getByRole("button", { name: "删除" })).toBeTruthy();
+
+    // The library lists what can be managed, not content revision numbers.
+    expect(within(builtinRow).queryByText(/^v\d+$/)).toBeNull();
+    expect(within(customRow).queryByText(/^v\d+$/)).toBeNull();
   });
 
   it("SkillDialog locks name and hides delete for built-in skills", () => {
