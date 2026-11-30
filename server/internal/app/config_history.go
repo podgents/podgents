@@ -214,6 +214,12 @@ func diffRuntime(previous, next *ConfigView, diff *ConfigDiff) []string {
 		{"resources", previous.Resources, next.Resources},
 		{"replicas", previous.Replicas, next.Replicas},
 		{"health_check", previous.HealthCheck, next.HealthCheck},
+		{"workload_kind", previous.WorkloadKind, next.WorkloadKind},
+		{"ports", previous.Ports, next.Ports},
+		{"cluster", previous.Cluster, next.Cluster},
+		{"volumes", previous.Volumes, next.Volumes},
+		{"components", previous.Components, next.Components},
+		{"service_links", previous.ServiceLinks, next.ServiceLinks},
 	}
 	changed := make([]string, 0)
 	for _, field := range fields {

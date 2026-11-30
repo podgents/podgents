@@ -1092,6 +1092,12 @@ func runAppCreate(inv *invocation) int {
 		"project_ids":  splitList(inv.flags.String("project")),
 		"avatar":       strings.TrimSpace(inv.flags.String("avatar")),
 	}
+	if name := strings.TrimSpace(inv.flags.String("service-name")); name != "" {
+		body["service_name"] = name
+	}
+	if kind := strings.TrimSpace(inv.flags.String("workload")); kind != "" {
+		body["workload_kind"] = kind
+	}
 	if body["name"] == "" || body["source"] == "" {
 		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag",
 			Details: map[string]any{"flag": "--name/--source"}})
@@ -1156,6 +1162,12 @@ func runAppUpdate(inv *invocation) int {
 	}
 	if inv.flags.Changed("port") {
 		body["service_port"] = inv.flags.Int("port")
+	}
+	if inv.flags.Changed("service-name") {
+		body["service_name"] = strings.TrimSpace(inv.flags.String("service-name"))
+	}
+	if inv.flags.Changed("workload") {
+		body["workload_kind"] = strings.TrimSpace(inv.flags.String("workload"))
 	}
 	if inv.flags.Changed("trunk-branch") {
 		body["trunk_branch"] = strings.TrimSpace(inv.flags.String("trunk-branch"))

@@ -39,6 +39,99 @@ function appPath(workspaceId: string, appId: string, suffix = ""): string {
 // Apps and versions
 
 export type AppSource = "git" | "image";
+export type WorkloadKind = "deployment" | "statefulset";
+export type PodAntiAffinityMode = "none" | "preferred" | "required";
+export type PodManagementPolicy = "OrderedReady" | "Parallel";
+
+export interface ServicePort {
+  name: string;
+  port: number;
+  target_port?: number;
+  protocol?: "TCP" | "UDP";
+}
+
+export interface AutoscalingConfig {
+  enabled: boolean;
+  min_replicas?: number;
+  max_replicas?: number;
+  target_cpu_utilization?: number;
+}
+
+export interface ClusterTopology {
+  pod_anti_affinity?: PodAntiAffinityMode;
+  headless_service?: boolean;
+  pod_management_policy?: PodManagementPolicy;
+  min_available?: string;
+  autoscaling?: AutoscalingConfig;
+}
+
+export interface VolumeClaim {
+  name: string;
+  mount_path: string;
+  size: string;
+  storage_class?: string;
+  access_mode?: "ReadWriteOnce" | "ReadWriteMany" | "ReadOnlyMany";
+}
+
+export interface ComponentConfig {
+  name: string;
+  workload_kind: WorkloadKind;
+  image_ref?: string;
+  service_port: number;
+  ports?: ServicePort[];
+  replicas: number;
+  command?: string[];
+  args?: string[];
+  resources?: AppResources;
+  health_check?: AppHealthCheck;
+  env?: Record<string, string>;
+  cluster?: ClusterTopology;
+  volumes?: VolumeClaim[];
+}
+
+export interface ServiceLink {
+  app_id: string;
+  component_name?: string;
+  alias?: string;
+}
+
+export interface EnvironmentServicePort {
+  name: string;
+  port: number;
+  target_port?: number;
+  protocol: string;
+}
+
+export interface EnvironmentServiceCluster {
+  cluster_id: string;
+  cluster_name: string;
+  namespace: string;
+  state: string;
+  replicas: number;
+}
+
+export interface EnvironmentService {
+  app_id: string;
+  app_name: string;
+  component_name?: string;
+  service_name: string;
+  short_dns: string;
+  dns_name: string;
+  headless_dns?: string;
+  workload_kind: WorkloadKind;
+  namespace: string;
+  ports: EnvironmentServicePort[];
+  state: string;
+  clusters: EnvironmentServiceCluster[];
+  updated_at: string;
+}
+
+export interface EnvironmentServiceRegistry {
+  environment_id: string;
+  environment_name: string;
+  isolation_policy: string;
+  services: EnvironmentService[];
+}
 
 export interface GitSource {
   connection_id?: string;
@@ -78,6 +171,8 @@ export interface App {
   source: AppSource;
   trunk_branch?: string;
   service_port: number;
+  service_name?: string;
+  workload_kind?: WorkloadKind;
   source_connection_id?: string;
   git?: GitSource;
   image?: ImageSource;
@@ -97,6 +192,8 @@ export interface AppCreate {
   source: AppSource;
   trunk_branch?: string;
   service_port?: number;
+  service_name?: string;
+  workload_kind?: WorkloadKind;
   project_ids?: string[];
   git?: GitSource;
   image?: ImageSource;
@@ -270,6 +367,12 @@ export interface AppEnvConfig {
   resources?: AppResources;
   replicas?: number;
   health_check?: AppHealthCheck;
+  workload_kind?: WorkloadKind;
+  ports?: ServicePort[];
+  cluster?: ClusterTopology;
+  volumes?: VolumeClaim[];
+  components?: ComponentConfig[];
+  service_links?: ServiceLink[];
   env?: Record<string, string>;
   secrets?: SecretRef[];
   unavailable_secret_keys?: string[];
@@ -439,6 +542,12 @@ export interface AppEnvConfigWrite {
   resources?: AppResources;
   replicas?: number;
   health_check?: AppHealthCheck;
+  workload_kind?: WorkloadKind;
+  ports?: ServicePort[];
+  cluster?: ClusterTopology;
+  volumes?: VolumeClaim[];
+  components?: ComponentConfig[];
+  service_links?: ServiceLink[];
   cluster_ids?: string[];
   scope_mode?: "all" | "selected";
   env?: EnvVarWrite[];
@@ -1914,4 +2023,17 @@ export function unifiedLogStreamUrl(
   if (query.q) params.set("q", query.q);
   const base = (config.baseUrl ?? "").replace(/\/+$/, "");
   return `${base}/api/v1/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}/environments/${encodeURIComponent(environmentId)}/logs?${params.toString()}`;
+}
+
+export function listEnvironmentServices(
+  config: ClientConfig,
+  workspaceId: string,
+  environmentId: string,
+  signal?: AbortSignal,
+) {
+  return request<EnvironmentServiceRegistry>(
+    config,
+    workspacePath(workspaceId, `/environments/${encodeURIComponent(environmentId)}/services`),
+    { signal },
+  );
 }

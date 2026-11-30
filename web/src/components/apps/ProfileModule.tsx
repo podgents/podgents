@@ -18,7 +18,7 @@ import { useToast } from "@/components/ui/toast";
 import { useProjects } from "@/hooks/useCatalog";
 import { useDeliveryConnections } from "@/hooks/useDelivery";
 import { useMembers } from "@/hooks/useMembers";
-import { updateApp, type App, type AppSource } from "@/lib/delivery";
+import { updateApp, type App, type AppSource, type WorkloadKind } from "@/lib/delivery";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
@@ -32,6 +32,8 @@ interface ProfileDraft {
   avatar: string;
   projectIds: string[];
   servicePort: string;
+  serviceName: string;
+  workloadKind: WorkloadKind;
   source: AppSource;
   gitConnectionId: string;
   repository: string;
@@ -54,6 +56,8 @@ function draftFromApp(app: App): ProfileDraft {
     avatar: app.avatar ?? "",
     projectIds: [...(app.project_ids ?? [])],
     servicePort: String(app.service_port || 8080),
+    serviceName: app.service_name ?? "",
+    workloadKind: app.workload_kind ?? "deployment",
     source: app.source,
     gitConnectionId: app.git?.connection_id ?? app.source_connection_id ?? "",
     repository: app.git?.repository ?? "",
@@ -120,6 +124,8 @@ export function ProfileModule({
           avatar: draft.avatar,
           project_ids: draft.projectIds,
           service_port: Number(draft.servicePort) || 8080,
+          service_name: draft.serviceName.trim(),
+          workload_kind: draft.workloadKind,
           source: draft.source,
           trunk_branch: draft.source === "git" ? draft.trunkBranch.trim() || "main" : "",
           git:
@@ -219,6 +225,36 @@ export function ProfileModule({
                   disabled={!canEdit}
                   onChange={(e) => patch({ servicePort: e.target.value })}
                 />
+              </FormField>
+
+              <FormField label={t("apps.form.serviceName")} htmlFor="profile-svc-name">
+                <Input
+                  id="profile-svc-name"
+                  value={draft.serviceName}
+                  disabled={!canEdit}
+                  placeholder={t("apps.form.serviceNamePlaceholder")}
+                  spellCheck={false}
+                  className="font-mono text-mini"
+                  onChange={(e) => patch({ serviceName: e.target.value })}
+                />
+              </FormField>
+
+              <FormField label={t("apps.form.workloadKind")} htmlFor="profile-workload-kind">
+                <Select
+                  value={draft.workloadKind}
+                  disabled={!canEdit}
+                  onValueChange={(v) => patch({ workloadKind: v as WorkloadKind })}
+                >
+                  <SelectTrigger id="profile-workload-kind">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="deployment">{t("apps.workload.deployment")}</SelectItem>
+                      <SelectItem value="statefulset">{t("apps.workload.statefulset")}</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
               </FormField>
             </div>
 

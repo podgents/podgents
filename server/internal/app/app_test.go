@@ -166,3 +166,61 @@ func TestValidateGitSourceRejectsNonCloneAddresses(t *testing.T) {
 		t.Fatal("local repository address must be rejected")
 	}
 }
+
+func TestDeriveServiceName(t *testing.T) {
+	if got := DeriveServiceName("Order Service API", "11111111-2222-3333-4444-555555555555"); got != "order-service-api" {
+		t.Fatalf("got %q, want order-service-api", got)
+	}
+	if got := DeriveServiceName("订单服务", "abcdef12-3456-7890-abcd-ef1234567890"); got != "app-abcdef12" {
+		t.Fatalf("got %q, want app-abcdef12", got)
+	}
+}
+
+func TestValidateVolumesAndClusterTopology(t *testing.T) {
+	if _, err := validateVolumes("volumes", WorkloadKindDeployment, []VolumeClaim{
+		{Name: "data", MountPath: "/var/lib/pg", Size: "10Gi"},
+	}); err == nil {
+		t.Fatal("volumes on Deployment must be rejected")
+	}
+	vols, err := validateVolumes("volumes", WorkloadKindStatefulSet, []VolumeClaim{
+		{Name: "data", MountPath: "/var/lib/pg", Size: "10Gi"},
+	})
+	if err != nil || len(vols) != 1 || vols[0].AccessMode != "ReadWriteOnce" {
+		t.Fatalf("unexpected volumes result: %+v, err=%v", vols, err)
+	}
+	cluster, err := validateClusterTopology("cluster", WorkloadKindStatefulSet, ClusterTopology{
+		PodAntiAffinity: AntiAffinityPreferred,
+		MinAvailable:    "1",
+	})
+	if err != nil || !cluster.HeadlessService || cluster.PodManagementPolicy != PodManagementOrderedReady {
+		t.Fatalf("unexpected statefulset cluster topology: %+v, err=%v", cluster, err)
+	}
+	if _, err := validateClusterTopology("cluster", WorkloadKindStatefulSet, ClusterTopology{
+		Autoscaling: &AutoscalingConfig{Enabled: true, MinReplicas: 2, MaxReplicas: 5},
+	}); err == nil {
+		t.Fatal("autoscaling on StatefulSet must be rejected")
+	}
+}
+
+func TestValidateComponents(t *testing.T) {
+	comps, err := validateComponents([]ComponentConfig{
+		{
+			Name:         "postgres",
+			WorkloadKind: WorkloadKindStatefulSet,
+			ImageRef:     "postgres:16",
+			ServicePort:  5432,
+			Replicas:     1,
+			Volumes:      []VolumeClaim{{Name: "data", MountPath: "/var/lib/postgresql/data", Size: "20Gi"}},
+		},
+	})
+	if err != nil || len(comps) != 1 || !comps[0].Cluster.HeadlessService {
+		t.Fatalf("unexpected components result: %+v, err=%v", comps, err)
+	}
+	if _, err := validateComponents([]ComponentConfig{
+		{Name: "api", WorkloadKind: WorkloadKindDeployment, ServicePort: 8080, Replicas: 1},
+		{Name: "api", WorkloadKind: WorkloadKindDeployment, ServicePort: 8081, Replicas: 1},
+	}); err == nil {
+		t.Fatal("duplicate component names must be rejected")
+
+	}
+}
