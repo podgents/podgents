@@ -630,6 +630,9 @@ export interface ReleaseSummary {
   intent: ReleaseIntent;
   app_version_id: string;
   app_config_version: number;
+  source?: "git" | "image";
+  branch?: string;
+  merge_branches?: string[];
   image_ref?: string;
   image_digest?: string;
   commit_sha?: string;

@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Container,
   GitBranch,
+  GitCommitHorizontal,
   GitMerge,
   MoreHorizontal,
   RefreshCw,
@@ -54,6 +55,7 @@ import {
   scaleAppReplicas,
   type App,
   type AppDeploy,
+  type AppDeployMode,
   type ReleaseIntent,
   type ReleaseSummary,
   type ReleaseTarget,
@@ -243,6 +245,10 @@ export function DeployModule({
     (runningDeploy?.actor_id ? actorNames.get(runningDeploy.actor_id) : undefined);
   const runningAt = latestEffectiveRelease?.finished_at ?? latestEffectiveRelease?.created_at ??
     runningDeploy?.finished_at ?? runningDeploy?.created_at;
+  const runningMode = latestEffectiveRelease ? releaseMode(latestEffectiveRelease, app) : runningDeploy?.mode;
+  const runningModeDetail = latestEffectiveRelease
+    ? releaseModeDetail(latestEffectiveRelease, app)
+    : deployModeDetail(runningDeploy);
 
   return (
     <div className="flex flex-col gap-4 animate-rise">
@@ -273,7 +279,7 @@ export function DeployModule({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="truncate text-body-lg font-semibold text-ink">{runningHeadline}</span>
-                {runningDeploy ? <DeployModeTag deploy={runningDeploy} /> : null}
+                {runningMode ? <ModeTag mode={runningMode} detail={runningModeDetail} /> : null}
                 {podStats.total > 0 ? (
                   <Pill tone={podStats.ready === podStats.total ? "ok" : "warn"} size="sm">
                     {podStats.ready}/{podStats.total}
@@ -375,6 +381,14 @@ export function DeployModule({
                   ? t(`apps.deploy.state.${deploy.state}`)
                   : t(`apps.release.state.${release?.state ?? "created"}`);
                 const isLatestSucceeded = deploy ? latestSucceededDeploy?.id === deploy.id : false;
+                const mode = deploy ? deploy.mode : release ? releaseMode(release, app) : null;
+                const modeDetail = deploy
+                  ? deployModeDetail(deploy)
+                  : release
+                    ? releaseModeDetail(release, app)
+                    : undefined;
+                const mergeBranches = deploy?.merge_branches ?? release?.merge_branches ?? [];
+                const commitSHA = deploy?.commit_sha || release?.commit_sha;
                 return (
                   <div key={entry.key} className="transition-colors">
                     <div
@@ -393,16 +407,18 @@ export function DeployModule({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-body font-medium text-ink">{headline}</span>
-                          {deploy ? <DeployModeTag deploy={deploy} /> : release ? <ReleaseIntentTag intent={release.intent} /> : null}
+                          {release ? <ReleaseIntentTag intent={release.intent} /> : null}
+                          {mode ? <ModeTag mode={mode} detail={modeDetail} /> : null}
+                          <CommitTag sha={commitSHA} />
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-micro text-ink-3">
                           <span>{who}</span>
                           <span>·</span>
                           <span>{format.relative(happenedAt)}</span>
-                          {deploy?.merge_branches && deploy.merge_branches.length > 0 ? (
+                          {mergeBranches.length > 0 ? (
                             <>
                               <span>·</span>
-                              <span className="font-mono text-ink-4">{deploy.merge_branches.join(" + ")}</span>
+                              <span className="font-mono text-ink-4">{mergeBranches.join(" + ")}</span>
                             </>
                           ) : null}
                         </div>
@@ -692,28 +708,54 @@ function ReleaseIntentTag({ intent }: { intent: ReleaseIntent }) {
   );
 }
 
-function DeployModeTag({ deploy }: { deploy: AppDeploy }) {
+function ModeTag({ mode, detail }: { mode: AppDeployMode; detail?: string }) {
   const { t } = useI18n();
   const icon =
-    deploy.mode === "integration" ? (
+    mode === "integration" ? (
       <GitMerge className="h-3 w-3" aria-hidden="true" />
-    ) : deploy.mode === "image" ? (
+    ) : mode === "image" ? (
       <Container className="h-3 w-3" aria-hidden="true" />
     ) : (
       <GitBranch className="h-3 w-3" aria-hidden="true" />
     );
-  const label =
-    deploy.mode === "ref" && deploy.ref
-      ? deploy.ref
-      : deploy.mode === "trunk" && deploy.trunk_branch
-        ? deploy.trunk_branch
-        : t(`apps.deploy.mode.${deploy.mode}`);
   return (
-    <Tag className="inline-flex items-center gap-1 font-mono">
+    <Tag className="inline-flex items-center gap-1">
       {icon}
-      {label}
+      <span>{t(`apps.deploy.mode.${mode}`)}</span>
+      {detail ? <span className="font-mono text-ink-3">· {detail}</span> : null}
     </Tag>
   );
+}
+
+function CommitTag({ sha }: { sha?: string }) {
+  if (!sha) return null;
+  return (
+    <Tag className="inline-flex items-center gap-1 font-mono" title={sha}>
+      <GitCommitHorizontal className="h-3 w-3" aria-hidden="true" />
+      {sha.slice(0, 7)}
+    </Tag>
+  );
+}
+
+function deployModeDetail(deploy?: AppDeploy | null): string | undefined {
+  if (!deploy) return undefined;
+  if (deploy.mode === "ref") return deploy.ref;
+  if (deploy.mode === "trunk") return deploy.trunk_branch || undefined;
+  return undefined;
+}
+
+function releaseMode(release: ReleaseSummary, app: App): AppDeployMode {
+  if (release.merge_branches && release.merge_branches.length > 0) return "integration";
+  if ((release.source || app.source) === "image") return "image";
+  // Older versions may not record a branch; present them as trunk deploys of the app's trunk.
+  const trunk = trunkBranchOf(app);
+  return release.branch && release.branch !== trunk ? "ref" : "trunk";
+}
+
+function releaseModeDetail(release: ReleaseSummary, app: App): string | undefined {
+  const mode = releaseMode(release, app);
+  if (mode === "ref" || mode === "trunk") return release.branch || trunkBranchOf(app) || undefined;
+  return undefined;
 }
 
 function deployHeadline(deploy: AppDeploy, app: App): string {

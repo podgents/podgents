@@ -77,6 +77,9 @@ const RELEASE: ReleaseSummary = {
   intent: "deploy",
   app_version_id: "version-1",
   app_config_version: 1,
+  source: "git",
+  branch: "main",
+  commit_sha: "abc1234567890",
   commit_message: "Deploy checkout fix",
   commit_author: "Chenpeman",
   actor: { kind: "user", id: "u1" },
@@ -114,6 +117,8 @@ describe("app release history", () => {
 
     expect(screen.queryByText("尚未发布")).toBeNull();
     expect(screen.getAllByText("Deploy checkout fix").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("主干发布").length).toBeGreaterThan(0);
+    expect(screen.getByText("abc1234")).toBeTruthy();
     expect(screen.getByText("成功")).toBeTruthy();
   });
 
@@ -132,6 +137,20 @@ describe("app release history", () => {
 
     expect(screen.getAllByText("Deploy checkout fix")).toHaveLength(2);
     expect(screen.getAllByText("Failed release")).toHaveLength(1);
+  });
+
+  it("shows the branch and commit for a feature release", () => {
+    renderModule([
+      {
+        ...RELEASE,
+        branch: "feat/release-history",
+        commit_sha: "def5678901234",
+      },
+    ]);
+
+    expect(screen.getAllByText("分支 / Commit").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("· feat/release-history").length).toBeGreaterThan(0);
+    expect(screen.getByText("def5678")).toBeTruthy();
   });
 
   it("expands a release row into its target results", () => {
