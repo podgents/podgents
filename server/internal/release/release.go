@@ -695,16 +695,17 @@ func (s *Service) markReleaseFailed(ctx context.Context, workspaceID, releaseID 
 		return errUnavailable("")
 	}
 	// Targets never ran: they cannot stay pending forever, so finalize them as failed with the same reason.
-	detail := ""
+	detail, code := "", "release_failed"
 	if len(reasons) > 0 {
 		detail = reasons[0].Detail
+		code = firstNonEmpty(reasons[0].Code, code)
 	}
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE release_targets
 		SET state = 'failed', detail = $2, error = $3, finished_at = $4, updated_at = $4
 		WHERE workspace_id = $5 AND release_id = $1 AND state = 'pending'`,
 		releaseID, detail,
-		marshaled(&Failure{Stage: "preparing", Code: "operation_in_progress", Message: detail, At: now}),
+		marshaled(&Failure{Stage: "preparing", Code: code, Message: detail, At: now}),
 		now, workspaceID); err != nil {
 		return errUnavailable("")
 	}
