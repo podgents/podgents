@@ -437,6 +437,7 @@ export function AppDetailPage({
             app={app}
             environment={selectedEnvironment}
             releases={releases}
+            releasesLoading={releasesState.loading}
             actorNames={actorNames}
             clusterNames={clusterNames}
             onReloadReleases={() => {
