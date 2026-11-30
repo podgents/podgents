@@ -332,14 +332,28 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	})
 	expectStatus(t, rename, http.StatusOK, "autonomous agent rename machine")
 
+	// A reply in the incident topic is collaboration: it must neither appear as an executed ops
+	// action nor inflate the incident's action count.
+	incidentDetail := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/incidents/"+incidentID, ownerToken, nil)
+	expectStatus(t, incidentDetail, http.StatusOK, "get active incident")
+	posted := e.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/topics/"+incidentTopicID+"/messages", runToken, map[string]any{
+		"body_format": "markdown", "body": "Investigating the CPU spike.",
+	})
+	expectStatus(t, posted, http.StatusOK, "post in incident topic")
+
 	actionsResp := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/actions?agent_id="+agentID, ownerToken, nil)
 	expectStatus(t, actionsResp, http.StatusOK, "list agent actions")
 	var actions []map[string]any
-	if err := json.Unmarshal(actionsResp.raw, &actions); err != nil || len(actions) == 0 {
-		t.Fatalf("expected recorded autonomous action, got err=%v body=%s", err, actionsResp.raw)
+	if err := json.Unmarshal(actionsResp.raw, &actions); err != nil || len(actions) != 1 {
+		t.Fatalf("expected only the machine rename as an ops action, got err=%v body=%s", err, actionsResp.raw)
 	}
 	if str(actions[0], "auth_mode") != "pregranted" || str(actions[0], "outcome") != "succeeded" || str(actions[0], "incident_id") != incidentID {
 		t.Fatalf("unexpected action record: %#v", actions[0])
+	}
+
+	incidentDetail = e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/incidents/"+incidentID, ownerToken, nil)
+	if incidentDetail.body["actions_count"] != float64(1) {
+		t.Fatalf("a chat reply must not count as an executed action: %#v", incidentDetail.body)
 	}
 
 	notifsResp := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/notifications", ownerToken, nil)

@@ -557,14 +557,21 @@ func (s *Service) GetIncidentDetail(ctx context.Context, workspaceID, incidentID
 	return inc, nil
 }
 
-// ListActions returns agent action audit records matching the filter, newest first.
+// opsPointSQL narrows a query to permission points that operate infrastructure or apps.
+func opsPointSQL(alias string) string {
+	return fmt.Sprintf("(%[1]s.permission_point LIKE 'infra.%%' OR %[1]s.permission_point LIKE 'app.%%')", alias)
+}
+
+// ListActions returns ops action records matching the filter, newest first.
 func (s *Service) ListActions(ctx context.Context, workspaceID string, filter ActionFilter) ([]ActionRecord, error) {
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	args := []any{workspaceID}
-	conds := []string{"r.workspace_id = $1"}
+	// Ops records cover infrastructure and application operations; collaboration chatter stays
+	// in the platform audit trail but never shows up as an executed ops action.
+	conds := []string{"r.workspace_id = $1", opsPointSQL("r")}
 	if filter.AgentID != "" {
 		if _, err := uuid.Parse(filter.AgentID); err != nil {
 			return []ActionRecord{}, nil
@@ -666,14 +673,15 @@ func (s *Service) GetOverview(ctx context.Context, workspaceID string) (Overview
 	_ = s.pool.QueryRow(ctx, `
 		SELECT count(*) FROM agent_ops_incidents
 		WHERE workspace_id = $1 AND state = 'resolved' AND updated_at >= $2`, workspaceID, since).Scan(&ov.ResolvedIncidents24h)
-	_ = s.pool.QueryRow(ctx, `
+	_ = s.pool.QueryRow(ctx, fmt.Sprintf(`
 		SELECT count(*) FROM agent_action_records
-		WHERE workspace_id = $1 AND outcome = 'succeeded' AND created_at >= $2`, workspaceID, since).Scan(&ov.AutonomousActions24h)
+		WHERE workspace_id = $1 AND outcome = 'succeeded' AND created_at >= $2
+		  AND %s`, opsPointSQL("agent_action_records")), workspaceID, since).Scan(&ov.AutonomousActions24h)
 	_ = s.pool.QueryRow(ctx, `
 		SELECT count(*) FROM agent_ops_incidents
 		WHERE workspace_id = $1 AND state = 'awaiting_approval'`, workspaceID).Scan(&ov.AwaitingApprovals)
 
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT a.id::text, a.name, coalesce(a.avatar, ''), a.enabled,
 		       count(DISTINCT oa.id) AS guarded_count,
 		       coalesce((
@@ -684,12 +692,13 @@ func (s *Service) GetOverview(ctx context.Context, workspaceID string) (Overview
 		       coalesce((
 		           SELECT count(*) FROM agent_action_records r
 		           WHERE r.workspace_id = $1 AND r.agent_id = a.id AND r.created_at >= $2
+		             AND %s
 		       ), 0) AS actions_24h
 		FROM object_agent_assignments oa
 		JOIN agents a ON a.id = oa.agent_id AND a.workspace_id = oa.workspace_id
 		WHERE oa.workspace_id = $1
 		GROUP BY a.id, a.name, a.avatar, a.enabled
-		ORDER BY active_incidents DESC, guarded_count DESC, a.name ASC`, workspaceID, since)
+		ORDER BY active_incidents DESC, guarded_count DESC, a.name ASC`, opsPointSQL("r")), workspaceID, since)
 	if err != nil {
 		return ov, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
@@ -863,11 +872,12 @@ func (s *Service) loadObjectActivityStats(ctx context.Context, workspaceID strin
 		}
 		rows.Close()
 	}
-	if rows, err := s.pool.Query(ctx, `
+	if rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT object_kind, object_id::text, count(*), max(created_at)
 		FROM agent_action_records
 		WHERE workspace_id = $1 AND object_id IS NOT NULL AND created_at >= $2
-		GROUP BY object_kind, object_id`, workspaceID, since); err == nil {
+		  AND %s
+		GROUP BY object_kind, object_id`, opsPointSQL("agent_action_records")), workspaceID, since); err == nil {
 		for rows.Next() {
 			var kind, id string
 			var cnt int
