@@ -653,9 +653,7 @@ func volumeClaimTemplatesEqual(left, right any) bool {
 		if fmt.Sprint(leftSpec["accessModes"]) != fmt.Sprint(rightSpec["accessModes"]) {
 			return false
 		}
-		// An empty desired class means "cluster default", which the API may report explicitly.
-		if desiredClass, _ := rightSpec["storageClassName"].(string); desiredClass != "" &&
-			desiredClass != fmt.Sprint(leftSpec["storageClassName"]) {
+		if fmt.Sprint(leftSpec["storageClassName"]) != fmt.Sprint(rightSpec["storageClassName"]) {
 			return false
 		}
 		leftStorage, _ := leftSpec["resources"].(map[string]any)
@@ -710,45 +708,55 @@ func expandUnitVolumes(ctx context.Context, client *infra.ClusterClient, unit wo
 	}
 	for _, item := range list.Items {
 		name := metadataString(item, "name")
-		for _, volume := range unit.Volumes {
-			if !strings.HasPrefix(name, volume.Name+"-") {
-				continue
-			}
-			desired, ok := app.ParseStorageBytes(volume.Size)
-			if !ok {
-				return fmt.Errorf("存储卷 %s 的容量 %q 无法解析", volume.Name, volume.Size)
-			}
-			spec, _ := item["spec"].(map[string]any)
-			if spec == nil {
-				continue
-			}
-			resources, _ := spec["resources"].(map[string]any)
-			requests, _ := resources["requests"].(map[string]any)
-			current, _ := requests["storage"].(string)
-			currentBytes, currentOK := app.ParseStorageBytes(current)
-			if currentOK && desired <= currentBytes {
-				continue
-			}
-			if requests == nil {
-				requests = map[string]any{}
-				resources = map[string]any{"requests": requests}
-				spec["resources"] = resources
-			}
-			requests["storage"] = volume.Size
-			delete(item, "status")
-			putStatus, putErr := client.Do(ctx, http.MethodPut, pvcPath(unit.Namespace, name), item, nil)
-			if putErr != nil {
-				return putErr
-			}
-			if putStatus == http.StatusUnprocessableEntity {
-				return fmt.Errorf("持久卷 %s 扩容到 %s 失败：StorageClass 不支持扩容（HTTP 422）", name, volume.Size)
-			}
-			if putStatus < 200 || putStatus >= 300 {
-				return applyStatusError("持久卷 "+name, putStatus)
-			}
+		volume, matched := claimForPVCName(name, unit.WorkloadName, unit.Volumes)
+		if !matched {
+			continue
+		}
+		desired, ok := app.ParseStorageBytes(volume.Size)
+		if !ok {
+			return fmt.Errorf("存储卷 %s 的容量 %q 无法解析", volume.Name, volume.Size)
+		}
+		spec, _ := item["spec"].(map[string]any)
+		if spec == nil {
+			continue
+		}
+		resources, _ := spec["resources"].(map[string]any)
+		requests, _ := resources["requests"].(map[string]any)
+		current, _ := requests["storage"].(string)
+		currentBytes, currentOK := app.ParseStorageBytes(current)
+		if currentOK && desired <= currentBytes {
+			continue
+		}
+		if requests == nil {
+			requests = map[string]any{}
+			resources = map[string]any{"requests": requests}
+			spec["resources"] = resources
+		}
+		requests["storage"] = volume.Size
+		delete(item, "status")
+		putStatus, putErr := client.Do(ctx, http.MethodPut, pvcPath(unit.Namespace, name), item, nil)
+		if putErr != nil {
+			return putErr
+		}
+		if putStatus == http.StatusUnprocessableEntity {
+			return fmt.Errorf("持久卷 %s 扩容到 %s 失败：StorageClass 不支持扩容（HTTP 422）", name, volume.Size)
+		}
+		if putStatus < 200 || putStatus >= 300 {
+			return applyStatusError("持久卷 "+name, putStatus)
 		}
 	}
 	return nil
+}
+
+// claimForPVCName matches a claim by its exact <claim>-<workload>- prefix, so claims whose
+// names are prefixes of each other never grow the wrong volume.
+func claimForPVCName(pvcName, workloadName string, volumes []app.VolumeClaim) (app.VolumeClaim, bool) {
+	for _, volume := range volumes {
+		if strings.HasPrefix(pvcName, volume.Name+"-"+workloadName+"-") {
+			return volume, true
+		}
+	}
+	return app.VolumeClaim{}, false
 }
 
 // deleteAndWait removes one object and waits for it to disappear so a replacement can be created.

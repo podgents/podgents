@@ -164,7 +164,7 @@ func ParseStorageBytes(raw string) (int64, bool) {
 
 // validateVolumeChanges rejects claim fields that cannot change under an existing StatefulSet
 // volume: storage class and access mode are fixed at creation, and volumes never shrink.
-func validateVolumeChanges(previous, next []VolumeClaim) error {
+func validateVolumeChanges(field string, previous, next []VolumeClaim) error {
 	if len(previous) == 0 {
 		return nil
 	}
@@ -178,15 +178,15 @@ func validateVolumeChanges(previous, next []VolumeClaim) error {
 			continue
 		}
 		if old.StorageClass != item.StorageClass {
-			return errInvalid("volumes.storage_class", "immutable")
+			return errInvalid(field+".storage_class", "immutable")
 		}
 		if old.AccessMode != item.AccessMode {
-			return errInvalid("volumes.access_mode", "immutable")
+			return errInvalid(field+".access_mode", "immutable")
 		}
 		oldBytes, oldOK := ParseStorageBytes(old.Size)
 		newBytes, newOK := ParseStorageBytes(item.Size)
 		if oldOK && newOK && newBytes < oldBytes {
-			return errInvalid("volumes.size", "shrink_not_allowed")
+			return errInvalid(field+".size", "shrink_not_allowed")
 		}
 	}
 	return nil
