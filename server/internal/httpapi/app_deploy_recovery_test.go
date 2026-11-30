@@ -182,6 +182,12 @@ func TestRestartClosesUnresumableReleases(t *testing.T) {
 		VALUES ($1,$2,$3,'deploy','deploying',$4,1,'registry.example.dev/pay/checkout',$5,
 		        '"unreadable"'::jsonb,'snapshot','user',$6)
 		RETURNING id::text`, workspaceID, appID, environmentID, versionID, t14Digest1, userID)
+	// The interrupted release left its change running, which blocks every later change of the pair.
+	changeID := env.seedQuery(`
+		INSERT INTO app_env_changes (workspace_id, app_id, environment_id, kind, state, release_id,
+		                             actor_kind, actor_id)
+		VALUES ($1,$2,$3,'release','running',$4::uuid,'user',$5)
+		RETURNING id::text`, workspaceID, appID, environmentID, releaseID, userID)
 
 	env.releases.RecoverInFlight(context.Background())
 
@@ -189,5 +195,8 @@ func TestRestartClosesUnresumableReleases(t *testing.T) {
 		FROM releases WHERE id = $1::uuid`, releaseID)
 	if outcome != "failed snapshot_invalid" {
 		t.Fatalf("unresumable release = %q, want %q", outcome, "failed snapshot_invalid")
+	}
+	if state := env.seedQuery(`SELECT state FROM app_env_changes WHERE id = $1::uuid`, changeID); state != "failed" {
+		t.Fatalf("interrupted change state = %q, want failed", state)
 	}
 }

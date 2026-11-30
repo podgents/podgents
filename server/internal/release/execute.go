@@ -964,19 +964,23 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 	rows.Close()
 
 	for _, item := range items {
-		var snapshot Snapshot
-		if err := json.Unmarshal(item.snapshotRaw, &snapshot); err != nil {
-			s.opts.Logger.Error("release_recovery_snapshot_invalid", "error", err, "release_id", item.releaseID)
-			s.closeUnresumableRelease(ctx, item.workspaceID, item.releaseID, "snapshot_invalid",
-				"发布快照无法读取，发布未完成")
-			continue
-		}
+		// The running change is read first: every path below must close it, or the app environment keeps
+		// a running change and the unique running index blocks all later changes.
 		var changeID string
 		_ = s.pool.QueryRow(ctx, `
 			SELECT id::text FROM app_env_changes
 			WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3 AND state = 'running'
 			ORDER BY started_at DESC LIMIT 1`,
 			item.workspaceID, item.appID, item.environmentID).Scan(&changeID)
+
+		var snapshot Snapshot
+		if err := json.Unmarshal(item.snapshotRaw, &snapshot); err != nil {
+			s.opts.Logger.Error("release_recovery_snapshot_invalid", "error", err, "release_id", item.releaseID)
+			s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "snapshot_invalid"})
+			s.closeUnresumableRelease(ctx, item.workspaceID, item.releaseID, "snapshot_invalid",
+				"发布快照无法读取，发布未完成")
+			continue
+		}
 
 		run := targetRun{
 			ReleaseID:     item.releaseID,
