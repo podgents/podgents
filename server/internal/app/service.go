@@ -70,11 +70,14 @@ type DeployReleaseRequest struct {
 	WorkspaceID   string
 	AppID         string
 	EnvironmentID string
-	AppVersionID  string
-	ActorKind     string
-	ActorID       string
-	ActorRunID    string
-	Meta          RequestMeta
+	// DeployID lets the release record which deploy produced it, so the pair resolves even when the
+	// deploy step never returns.
+	DeployID     string
+	AppVersionID string
+	ActorKind    string
+	ActorID      string
+	ActorRunID   string
+	Meta         RequestMeta
 }
 
 // DeployReleaseOutcome reports the resulting release ID and terminal state.

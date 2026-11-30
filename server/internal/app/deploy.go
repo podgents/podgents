@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -363,12 +364,31 @@ func (s *Service) ResolveDeployConflict(ctx context.Context, workspaceID, appID,
 	return s.GetDeploy(ctx, workspaceID, appID, deployID)
 }
 
-// CancelDeploy aborts a building or conflicted deploy.
+// CancelDeploy aborts a building or conflicted deploy, or closes a deploy whose release already ended.
 func (s *Service) CancelDeploy(ctx context.Context, workspaceID, appID, deployID, actorUserID string,
 	meta RequestMeta) (Deploy, error) {
 	deploy, err := s.GetDeploy(ctx, workspaceID, appID, deployID)
 	if err != nil {
 		return Deploy{}, err
+	}
+	// A deploy is written to "deploying" before the release starts and keeps that state until the
+	// release returns, so an interrupted process leaves a row that retry and cancel both reject.
+	// Once the release ended nothing can advance it any more: close it with the release outcome.
+	if deploy.State == "deploying" {
+		closed, err := s.finalizeDeploysFromReleases(ctx, s.now(), deployID, time.Time{})
+		if err != nil {
+			s.opts.Logger.Error("close_deploy_failed", "error", err, "deploy_id", deployID)
+			return Deploy{}, errUnavailable("")
+		}
+		if closed == 0 {
+			return Deploy{}, errConflict("deploy_not_cancellable")
+		}
+		_ = audit.Write(ctx, s.pool, audit.Entry{
+			WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorUserID,
+			Action: "app.deploy.closed", TargetKind: "app_deploy", TargetID: deployID,
+			RequestID: meta.RequestID, TraceID: meta.TraceID,
+		})
+		return s.GetDeploy(ctx, workspaceID, appID, deployID)
 	}
 	if deploy.State != "building" && deploy.State != "conflict" {
 		return Deploy{}, errConflict("deploy_not_cancellable")
@@ -395,6 +415,89 @@ func (s *Service) CancelDeploy(ctx context.Context, workspaceID, appID, deployID
 		RequestID: meta.RequestID, TraceID: meta.TraceID,
 	})
 	return s.GetDeploy(ctx, workspaceID, appID, deployID)
+}
+
+// RecoverInterruptedDeploys closes deploys left in "deploying" by a control plane that stopped before
+// this one started.
+//
+// The release stage owns the outcome and the deploy row is only written after the release returns, so
+// an interrupted process leaves the row open with nothing left to drive it. Call it at startup after
+// in-flight releases are finalized: a deploy whose release ended takes the release outcome, and the
+// rest are marked failed because no deploy step survives a restart. Rows created after startedAt
+// belong to a deploy this process is running and keep their state.
+func (s *Service) RecoverInterruptedDeploys(ctx context.Context, startedAt time.Time) {
+	now := s.now()
+	closed, err := s.finalizeDeploysFromReleases(ctx, now, "", startedAt)
+	if err != nil {
+		s.opts.Logger.Error("recover_interrupted_deploys_failed", "error", err)
+		return
+	}
+	failed, err := s.failDeploysWithoutRelease(ctx, now, startedAt)
+	if err != nil {
+		s.opts.Logger.Error("recover_interrupted_deploys_failed", "error", err)
+		return
+	}
+	if closed > 0 || failed > 0 {
+		s.opts.Logger.Info("recover_interrupted_deploys", "closed", closed, "failed", failed)
+	}
+}
+
+// finalizeDeploysFromReleases gives deploy rows the outcome of their release; an empty deployID
+// covers every row and a zero createdBefore drops the age bound. The link is read from either side
+// because only the shorter of the two writes happens before a release returns.
+func (s *Service) finalizeDeploysFromReleases(ctx context.Context, now time.Time, deployID string, createdBefore time.Time) (int64, error) {
+	args := []any{now}
+	filters := ""
+	if deployID != "" {
+		args = append(args, deployID)
+		filters += fmt.Sprintf(" AND d.id = $%d", len(args))
+	}
+	if !createdBefore.IsZero() {
+		args = append(args, createdBefore)
+		filters += fmt.Sprintf(" AND d.created_at < $%d", len(args))
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE app_deploys d
+		SET release_id = r.id, state = r.state,
+		    error = CASE WHEN r.state = 'succeeded' THEN NULL
+		                 ELSE jsonb_build_object('stage', 'deploying', 'code', 'release_interrupted',
+		                                         'message', '部署在发布执行期间中断，结果以发布记录为准')
+		            END,
+		    finished_at = coalesce(r.finished_at, $1), updated_at = $1
+		FROM releases r
+		WHERE (d.release_id = r.id OR r.deploy_id = d.id) AND d.state = 'deploying'
+		  AND r.state IN ('succeeded', 'partial', 'failed')`+filters, args...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// failDeploysWithoutRelease closes deploys whose release never reached a final state, which only an
+// interrupted process could still have advanced.
+func (s *Service) failDeploysWithoutRelease(ctx context.Context, now time.Time, createdBefore time.Time) (int64, error) {
+	args := []any{now}
+	bound := ""
+	if !createdBefore.IsZero() {
+		args = append(args, createdBefore)
+		bound = fmt.Sprintf(" AND d.created_at < $%d", len(args))
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE app_deploys d
+		SET state = 'failed',
+		    error = jsonb_build_object('stage', 'deploying', 'code', 'deploy_interrupted',
+		                               'message', '部署在发布执行期间中断，未产生发布结果'),
+		    finished_at = $1, updated_at = $1
+		WHERE d.state = 'deploying'`+bound+`
+		  AND NOT EXISTS (
+		      SELECT 1 FROM releases r
+		      WHERE (r.id = d.release_id OR r.deploy_id = d.id)
+		        AND r.state IN ('succeeded', 'partial', 'failed')
+		  )`, args...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // RetryDeploy creates a new deploy attempt using the same parameters (and pinned integration heads if any).
@@ -558,6 +661,7 @@ func (s *Service) advanceDeployForBuild(ctx context.Context, workspaceID string,
 			WorkspaceID:   workspaceID,
 			AppID:         build.AppID,
 			EnvironmentID: envID,
+			DeployID:      deployID,
 			AppVersionID:  build.AppVersionID,
 			ActorKind:     actorKind,
 			ActorID:       actorID,
@@ -617,7 +721,9 @@ func (s *Service) GetDeploy(ctx context.Context, workspaceID, appID, deployID st
 		       d.trunk_branch, d.trunk_sha, d.merge_branches, d.merge_heads, d.image_ref,
 		       d.conflict, d.conflict_resolutions,
 		       coalesce(d.build_id::text, ''), coalesce(b.stage, ''),
-		       coalesce(d.app_version_id::text, ''), coalesce(d.release_id::text, ''),
+		       coalesce(d.app_version_id::text, ''), coalesce(d.release_id::text, (
+		           SELECT r.id::text FROM releases r WHERE r.deploy_id = d.id ORDER BY r.created_at DESC LIMIT 1
+		       ), ''),
 		       d.error, d.actor_kind, d.actor_id::text, coalesce(d.agent_run_id::text, ''),
 		       d.trace_id, d.created_at, d.updated_at, d.finished_at
 		FROM app_deploys d
@@ -648,7 +754,9 @@ func (s *Service) ListDeploys(ctx context.Context, workspaceID, appID, environme
 		       d.trunk_branch, d.trunk_sha, d.merge_branches, d.merge_heads, d.image_ref,
 		       d.conflict, d.conflict_resolutions,
 		       coalesce(d.build_id::text, ''), coalesce(b.stage, ''),
-		       coalesce(d.app_version_id::text, ''), coalesce(d.release_id::text, ''),
+		       coalesce(d.app_version_id::text, ''), coalesce(d.release_id::text, (
+		           SELECT r.id::text FROM releases r WHERE r.deploy_id = d.id ORDER BY r.created_at DESC LIMIT 1
+		       ), ''),
 		       d.error, d.actor_kind, d.actor_id::text, coalesce(d.agent_run_id::text, ''),
 		       d.trace_id, d.created_at, d.updated_at, d.finished_at
 		FROM app_deploys d

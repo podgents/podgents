@@ -203,6 +203,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
+	// Anything older than this process belongs to a previous run: recovery finalizes those rows and
+	// leaves deploys started here alone.
+	startedAt := time.Now().UTC()
 
 	store, err := store.Open(ctx, cfg.Database)
 	if err != nil {
@@ -297,8 +300,12 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Alerting engine: syncs built-in alert rules, evaluates due rules, and dispatches alert notifications.
 	go services.alertingEngine.Run(ctx)
 
-	// Interrupted release recovery: verifies or finalizes releases left deploying when the control plane restarts.
-	go services.releases.RecoverInFlight(ctx)
+	// Interrupted release recovery: verifies or finalizes releases left deploying when the control plane
+	// restarts, then closes the deploys whose release they finalized so no row stays open.
+	go func() {
+		services.releases.RecoverInFlight(ctx)
+		services.apps.RecoverInterruptedDeploys(ctx, startedAt)
+	}()
 
 	// Official runtime: the platform-provided Pi host registers as a machine per workspace and
 	// executes through the normal claim/lease path.
