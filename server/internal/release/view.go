@@ -37,7 +37,9 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 		       r.finished_at, coalesce(v.commit_sha, ''), coalesce(v.commit_message, ''),
 		       coalesce(v.commit_author, ''), v.commit_at,
 		       coalesce(v.source, ''),
-		       coalesce(nullif(v.build_params->'git'->>'branch', ''), a.trunk_branch, ''),
+		       CASE WHEN v.source = 'git'
+		            THEN coalesce(nullif(v.build_params->'git'->>'branch', ''), a.trunk_branch, '')
+		            ELSE '' END,
 		       coalesce(v.build_params->'integration'->'merge_branches', '[]'::jsonb)
 		FROM releases r
 		LEFT JOIN app_versions v ON v.id = r.app_version_id
@@ -148,7 +150,9 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 		       coalesce(v.commit_sha, ''), coalesce(v.commit_message, ''),
 		       coalesce(v.commit_author, ''), v.commit_at,
 		       coalesce(v.source, ''),
-		       coalesce(nullif(v.build_params->'git'->>'branch', ''), a.trunk_branch, ''),
+		       CASE WHEN v.source = 'git'
+		            THEN coalesce(nullif(v.build_params->'git'->>'branch', ''), a.trunk_branch, '')
+		            ELSE '' END,
 		       coalesce(v.build_params->'integration'->'merge_branches', '[]'::jsonb),
 		       r.actor_kind, r.actor_id, coalesce(r.agent_run_id::text, ''),
 		       r.created_at, r.finished_at,
