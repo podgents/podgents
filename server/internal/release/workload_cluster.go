@@ -49,23 +49,12 @@ type workloadUnit struct {
 	Volumes       []app.VolumeClaim
 }
 
-func trimDNSLabel(value string, maxLen int) string {
-	if len(value) <= maxLen {
-		return value
-	}
-	trimmed := strings.TrimRight(value[:maxLen], "-")
-	if trimmed == "" {
-		return value[:maxLen]
-	}
-	return trimmed
-}
-
 func componentWorkloadName(appID, componentName string) string {
 	base := namesForApp(appID).Deployment
 	if componentName == "" {
 		return base
 	}
-	return trimDNSLabel(base+"-"+componentName, 63)
+	return app.FitDNSLabel(base + "-" + componentName)
 }
 
 func componentServiceName(baseServiceName, componentName string) string {
@@ -467,12 +456,20 @@ func (u workloadUnit) statefulsetObject(restartedAt string) map[string]any {
 	}
 }
 
+func workloadPDBName(workloadName string) string {
+	return app.FitDNSLabel("podgents-pdb-" + workloadName)
+}
+
+func workloadHPAName(workloadName string) string {
+	return app.FitDNSLabel("podgents-hpa-" + workloadName)
+}
+
 func (u workloadUnit) pdbName() string {
-	return trimDNSLabel("podgents-pdb-"+u.WorkloadName, 63)
+	return workloadPDBName(u.WorkloadName)
 }
 
 func (u workloadUnit) hpaName() string {
-	return trimDNSLabel("podgents-hpa-"+u.WorkloadName, 63)
+	return workloadHPAName(u.WorkloadName)
 }
 
 func (u workloadUnit) pdbObject() map[string]any {
@@ -656,18 +653,102 @@ func volumeClaimTemplatesEqual(left, right any) bool {
 		if fmt.Sprint(leftSpec["accessModes"]) != fmt.Sprint(rightSpec["accessModes"]) {
 			return false
 		}
-		if fmt.Sprint(leftSpec["storageClassName"]) != fmt.Sprint(rightSpec["storageClassName"]) {
+		// An empty desired class means "cluster default", which the API may report explicitly.
+		if desiredClass, _ := rightSpec["storageClassName"].(string); desiredClass != "" &&
+			desiredClass != fmt.Sprint(leftSpec["storageClassName"]) {
 			return false
 		}
 		leftStorage, _ := leftSpec["resources"].(map[string]any)
 		rightStorage, _ := rightSpec["resources"].(map[string]any)
 		leftRequests, _ := leftStorage["requests"].(map[string]any)
 		rightRequests, _ := rightStorage["requests"].(map[string]any)
-		if fmt.Sprint(leftRequests["storage"]) != fmt.Sprint(rightRequests["storage"]) {
+		if !storageQuantitiesEqual(fmt.Sprint(leftRequests["storage"]), fmt.Sprint(rightRequests["storage"])) {
 			return false
 		}
 	}
 	return true
+}
+
+// storageQuantitiesEqual compares two quantities by value, so 1024Mi and 1Gi stay equal.
+func storageQuantitiesEqual(left, right string) bool {
+	leftBytes, leftOK := app.ParseStorageBytes(left)
+	rightBytes, rightOK := app.ParseStorageBytes(right)
+	if leftOK && rightOK {
+		return leftBytes == rightBytes
+	}
+	return left == right
+}
+
+func pvcPath(namespace, name string) string {
+	return "/api/v1/namespaces/" + namespace + "/persistentvolumeclaims/" + name
+}
+
+func pvcsPath(namespace string) string {
+	return "/api/v1/namespaces/" + namespace + "/persistentvolumeclaims"
+}
+
+// expandUnitVolumes grows existing claims to the configured size. StatefulSet templates never
+// resize already-bound claims, so growth is applied directly to each PVC.
+func expandUnitVolumes(ctx context.Context, client *infra.ClusterClient, unit workloadUnit) error {
+	if len(unit.Volumes) == 0 {
+		return nil
+	}
+	query := url.Values{}
+	query.Set("labelSelector", appNameLabel+"="+unit.WorkloadName+","+managedByLabel+"="+managedByValue)
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	status, err := client.Do(ctx, http.MethodGet, pvcsPath(unit.Namespace)+"?"+query.Encode(), nil, &list)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return nil
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("读取持久卷返回 HTTP %d", status)
+	}
+	for _, item := range list.Items {
+		name := metadataString(item, "name")
+		for _, volume := range unit.Volumes {
+			if !strings.HasPrefix(name, volume.Name+"-") {
+				continue
+			}
+			desired, ok := app.ParseStorageBytes(volume.Size)
+			if !ok {
+				return fmt.Errorf("存储卷 %s 的容量 %q 无法解析", volume.Name, volume.Size)
+			}
+			spec, _ := item["spec"].(map[string]any)
+			if spec == nil {
+				continue
+			}
+			resources, _ := spec["resources"].(map[string]any)
+			requests, _ := resources["requests"].(map[string]any)
+			current, _ := requests["storage"].(string)
+			currentBytes, currentOK := app.ParseStorageBytes(current)
+			if currentOK && desired <= currentBytes {
+				continue
+			}
+			if requests == nil {
+				requests = map[string]any{}
+				resources = map[string]any{"requests": requests}
+				spec["resources"] = resources
+			}
+			requests["storage"] = volume.Size
+			delete(item, "status")
+			putStatus, putErr := client.Do(ctx, http.MethodPut, pvcPath(unit.Namespace, name), item, nil)
+			if putErr != nil {
+				return putErr
+			}
+			if putStatus == http.StatusUnprocessableEntity {
+				return fmt.Errorf("持久卷 %s 扩容到 %s 失败：StorageClass 不支持扩容（HTTP 422）", name, volume.Size)
+			}
+			if putStatus < 200 || putStatus >= 300 {
+				return applyStatusError("持久卷 "+name, putStatus)
+			}
+		}
+	}
+	return nil
 }
 
 // deleteAndWait removes one object and waits for it to disappear so a replacement can be created.
@@ -904,6 +985,11 @@ func applyUnitWorkload(ctx context.Context, client *infra.ClusterClient, unit wo
 		_ = deleteObjectIgnoreMissing(ctx, client, hpaPath(unit.Namespace, unit.hpaName()))
 	}
 
+	if isStateful && len(unit.Volumes) > 0 {
+		if err := expandUnitVolumes(ctx, client, unit); err != nil {
+			return nil, found, err
+		}
+	}
 	meta := map[string]any{
 		"workload_kind": unit.WorkloadKind,
 		"namespace":     unit.Namespace,
@@ -1050,8 +1136,8 @@ func cleanupStaleWorkloads(ctx context.Context, client *infra.ClusterClient, nam
 		if wkName != "" && !activeWorkloads[wkName] {
 			_ = deleteObjectIgnoreMissing(ctx, client, deploymentPath(namespace, wkName))
 			_ = deleteObjectIgnoreMissing(ctx, client, statefulsetPath(namespace, wkName))
-			_ = deleteObjectIgnoreMissing(ctx, client, pdbPath(namespace, trimDNSLabel("podgents-pdb-"+wkName, 63)))
-			_ = deleteObjectIgnoreMissing(ctx, client, hpaPath(namespace, trimDNSLabel("podgents-hpa-"+wkName, 63)))
+			_ = deleteObjectIgnoreMissing(ctx, client, pdbPath(namespace, workloadPDBName(wkName)))
+			_ = deleteObjectIgnoreMissing(ctx, client, hpaPath(namespace, workloadHPAName(wkName)))
 		}
 		svcName, _ := comp["service_name"].(string)
 		if svcName != "" && !activeServices[svcName] {
@@ -1095,8 +1181,8 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 	} else if target.Spec.ServiceName != "" {
 		remove(servicePath(target.Namespace, headlessServiceName(target.Spec.ServiceName, names.Deployment)), "headless")
 	}
-	remove(pdbPath(target.Namespace, trimDNSLabel("podgents-pdb-"+names.Deployment, 63)), "pdb")
-	remove(hpaPath(target.Namespace, trimDNSLabel("podgents-hpa-"+names.Deployment, 63)), "hpa")
+	remove(pdbPath(target.Namespace, workloadPDBName(names.Deployment)), "pdb")
+	remove(hpaPath(target.Namespace, workloadHPAName(names.Deployment)), "hpa")
 	if rawComps, ok := prevWorkload["components"].([]any); ok {
 		for _, raw := range rawComps {
 			comp, ok := raw.(map[string]any)
@@ -1107,8 +1193,8 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 			if wkName != "" {
 				remove(deploymentPath(target.Namespace, wkName), "deployment/"+wkName)
 				remove(statefulsetPath(target.Namespace, wkName), "statefulset/"+wkName)
-				remove(pdbPath(target.Namespace, trimDNSLabel("podgents-pdb-"+wkName, 63)), "pdb/"+wkName)
-				remove(hpaPath(target.Namespace, trimDNSLabel("podgents-hpa-"+wkName, 63)), "hpa/"+wkName)
+				remove(pdbPath(target.Namespace, workloadPDBName(wkName)), "pdb/"+wkName)
+				remove(hpaPath(target.Namespace, workloadHPAName(wkName)), "hpa/"+wkName)
 			}
 			if svcName, _ := comp["service_name"].(string); svcName != "" {
 				remove(servicePath(target.Namespace, svcName), "service/"+svcName)

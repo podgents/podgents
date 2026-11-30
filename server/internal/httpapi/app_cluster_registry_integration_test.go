@@ -218,6 +218,14 @@ func TestAppClusterStatefulSetAndServiceRegistry(t *testing.T) {
 		t.Fatalf("expected a service_name_conflict reason: %s", conflict.raw)
 	}
 
+	// Renaming an app must not claim a name another app already publishes (for example a headless name).
+	rename := env.request(http.MethodPatch, "/api/v1/workspaces/"+workspaceID+"/apps/"+apiAppID, token,
+		map[string]any{"service_name": "pg-db-headless"})
+	expectStatus(t, rename, http.StatusBadRequest, "reject renamed service name collision")
+	if !containsSubstr(string(rename.raw), "service_name_conflict") {
+		t.Fatalf("expected a service_name_conflict reason: %s", rename.raw)
+	}
+
 	prodReg := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/environments/"+prodEnvID+"/services", token, nil)
 	expectStatus(t, prodReg, http.StatusOK, "list prod service registry")
 	if !containsSubstr(string(prodReg.raw), "pg-db") || containsSubstr(string(prodReg.raw), "order-api") {

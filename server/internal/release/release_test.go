@@ -314,6 +314,11 @@ func TestStatefulSetImmutableChangesRequireRecreate(t *testing.T) {
 	if !statefulSetRequiresRecreate(existing, resized.statefulsetObject("")) {
 		t.Fatal("volume changes must force a recreate")
 	}
+	equivalent := unit
+	equivalent.Volumes = []app.VolumeClaim{{Name: "data", MountPath: "/data", Size: "10240Mi"}}
+	if statefulSetRequiresRecreate(existing, equivalent.statefulsetObject("")) {
+		t.Fatal("equivalent storage quantities must not force a recreate")
+	}
 	renamed := unit
 	renamed.HeadlessName = "order-db-v2-headless"
 	if !statefulSetRequiresRecreate(existing, renamed.statefulsetObject("")) {

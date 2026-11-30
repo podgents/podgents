@@ -194,6 +194,36 @@ func TestServiceNamesStayUniqueAfterTruncation(t *testing.T) {
 	}
 }
 
+func TestVolumeChangesStayWithinImmutability(t *testing.T) {
+	if got, ok := ParseStorageBytes("1024Mi"); !ok || got != 1024<<20 {
+		t.Fatalf("parse 1024Mi = %d, %v", got, ok)
+	}
+	if got, ok := ParseStorageBytes("2Gi"); !ok || got != 2<<30 {
+		t.Fatalf("parse 2Gi = %d, %v", got, ok)
+	}
+	previous := []VolumeClaim{{Name: "data", Size: "10Gi", StorageClass: "fast", AccessMode: "ReadWriteOnce"}}
+	if err := validateVolumeChanges(previous, []VolumeClaim{
+		{Name: "data", Size: "20Gi", StorageClass: "fast", AccessMode: "ReadWriteOnce"},
+	}); err != nil {
+		t.Fatalf("growth must be allowed: %v", err)
+	}
+	if err := validateVolumeChanges(previous, []VolumeClaim{
+		{Name: "data", Size: "5Gi", StorageClass: "fast", AccessMode: "ReadWriteOnce"},
+	}); err == nil {
+		t.Fatal("shrink must be rejected")
+	}
+	if err := validateVolumeChanges(previous, []VolumeClaim{
+		{Name: "data", Size: "10Gi", StorageClass: "slow", AccessMode: "ReadWriteOnce"},
+	}); err == nil {
+		t.Fatal("storage class changes must be rejected")
+	}
+	if _, err := validateVolumes("volumes", WorkloadKindStatefulSet, []VolumeClaim{
+		{Name: "http", MountPath: "/data", Size: "1Gi"},
+	}); err != nil {
+		t.Fatalf("volume names do not share the port namespace: %v", err)
+	}
+}
+
 func TestValidateVolumesAndClusterTopology(t *testing.T) {
 	if _, err := validateVolumes("volumes", WorkloadKindDeployment, []VolumeClaim{
 		{Name: "data", MountPath: "/var/lib/pg", Size: "10Gi"},

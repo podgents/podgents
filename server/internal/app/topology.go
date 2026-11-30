@@ -139,15 +139,116 @@ func DeriveServiceName(name, appID string) string {
 	return slug
 }
 
+var storageSuffixes = map[string]int64{
+	"Ki": 1 << 10, "Mi": 1 << 20, "Gi": 1 << 30, "Ti": 1 << 40, "Pi": 1 << 50,
+	"k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
+}
+
+// ParseStorageBytes reads a storage quantity such as 10Gi or 500M into bytes.
+func ParseStorageBytes(raw string) (int64, bool) {
+	value := strings.TrimSpace(raw)
+	multiplier := int64(1)
+	for suffix, factor := range storageSuffixes {
+		if strings.HasSuffix(value, suffix) {
+			multiplier = factor
+			value = strings.TrimSuffix(value, suffix)
+			break
+		}
+	}
+	number, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || number <= 0 {
+		return 0, false
+	}
+	return number * multiplier, true
+}
+
+// validateVolumeChanges rejects claim fields that cannot change under an existing StatefulSet
+// volume: storage class and access mode are fixed at creation, and volumes never shrink.
+func validateVolumeChanges(previous, next []VolumeClaim) error {
+	if len(previous) == 0 {
+		return nil
+	}
+	before := map[string]VolumeClaim{}
+	for _, item := range previous {
+		before[item.Name] = item
+	}
+	for _, item := range next {
+		old, exists := before[item.Name]
+		if !exists {
+			continue
+		}
+		if old.StorageClass != item.StorageClass {
+			return errInvalid("volumes.storage_class", "immutable")
+		}
+		if old.AccessMode != item.AccessMode {
+			return errInvalid("volumes.access_mode", "immutable")
+		}
+		oldBytes, oldOK := ParseStorageBytes(old.Size)
+		newBytes, newOK := ParseStorageBytes(item.Size)
+		if oldOK && newOK && newBytes < oldBytes {
+			return errInvalid("volumes.size", "shrink_not_allowed")
+		}
+	}
+	return nil
+}
+
+// validateServiceNameChange re-checks service name ownership in every environment this app
+// already has a configuration for, so renaming cannot steal another app's published names.
+func (s *Service) validateServiceNameChange(ctx context.Context, q rowQuerier, workspaceID, appID, serviceName string) error {
+	rows, err := q.Query(ctx, `
+		SELECT environment_id::text, coalesce(workload_kind, 'deployment'), coalesce(topology, '{}'::jsonb)
+		FROM app_env_configs c
+		WHERE c.workspace_id = $1 AND c.app_id = $2
+		  AND c.config_version = (
+			SELECT max(d.config_version) FROM app_env_configs d
+			WHERE d.workspace_id = c.workspace_id AND d.app_id = c.app_id
+			  AND d.environment_id = c.environment_id
+		  )`, workspaceID, appID)
+	if err != nil {
+		return errUnavailable("")
+	}
+	defer rows.Close()
+	type envTopology struct {
+		environmentID string
+		workloadKind  string
+		topology      storedTopology
+	}
+	environments := make([]envTopology, 0)
+	for rows.Next() {
+		var environmentID, workloadKind string
+		var topologyRaw []byte
+		if err := rows.Scan(&environmentID, &workloadKind, &topologyRaw); err != nil {
+			return errUnavailable("")
+		}
+		var topo storedTopology
+		if len(topologyRaw) > 0 {
+			if err := json.Unmarshal(topologyRaw, &topo); err != nil {
+				continue
+			}
+		}
+		environments = append(environments, envTopology{environmentID, workloadKind, topo})
+	}
+	if err := rows.Err(); err != nil {
+		return errUnavailable("")
+	}
+	for _, item := range environments {
+		if err := s.serviceNameConflicts(ctx, q, workspaceID, appID, item.environmentID, serviceName,
+			item.workloadKind, item.topology.Cluster, item.topology.Components); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ComponentServiceName returns the service name of one component under the app service name.
 func ComponentServiceName(baseServiceName, componentName string) string {
 	if componentName == "" {
 		return baseServiceName
 	}
 	if baseServiceName == "" {
-		return fitDNSLabel(componentName)
+		return FitDNSLabel(componentName)
 	}
-	return fitDNSLabel(baseServiceName + "-" + componentName)
+	return FitDNSLabel(baseServiceName + "-" + componentName)
 }
 
 // HeadlessServiceName returns the peer-discovery service name of a workload.
@@ -156,12 +257,12 @@ func HeadlessServiceName(serviceName, workloadName string) string {
 	if base == "" {
 		base = workloadName
 	}
-	return fitDNSLabel(base + "-headless")
+	return FitDNSLabel(base + "-headless")
 }
 
-// fitDNSLabel truncates long names while keeping a stable hash suffix, so two different
-// names never collapse into the same Service name.
-func fitDNSLabel(value string) string {
+// FitDNSLabel truncates a name to one DNS label while keeping a stable hash suffix, so two
+// different names never collapse into the same object name.
+func FitDNSLabel(value string) string {
 	if len(value) <= 63 {
 		return value
 	}
@@ -430,9 +531,6 @@ func validateVolumes(field, workloadKind string, volumes []VolumeClaim) ([]Volum
 		name := strings.ToLower(strings.TrimSpace(item.Name))
 		if name == "" || len(name) > 63 || !dnsLabelRe.MatchString(name) {
 			return nil, errInvalid(field+".name", "must_be_dns1123_label")
-		}
-		if name == "http" {
-			return nil, errInvalid(field+".name", "reserved_port_name")
 		}
 		if seenNames[name] {
 			return nil, errInvalid(field+".name", "duplicate_volume_name")

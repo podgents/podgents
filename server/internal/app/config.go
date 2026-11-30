@@ -348,6 +348,11 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 	if volumes, err = validateVolumes("volumes", workloadKind, volumes); err != nil {
 		return ConfigView{}, err
 	}
+	if previous != nil {
+		if err := validateVolumeChanges(previous.Volumes, volumes); err != nil {
+			return ConfigView{}, err
+		}
+	}
 	if in.Components != nil {
 		components = *in.Components
 	}
