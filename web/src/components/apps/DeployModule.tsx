@@ -109,6 +109,20 @@ export function DeployModule({
     [releases, environmentId],
   );
   const timeline = useMemo(() => buildReleaseTimeline(deploys, envReleases), [deploys, envReleases]);
+  // A deploy left in deploying after its release ended has nothing running behind it, so closing the
+  // record is the only way out; the deploy row only lists states, the release carries the outcome.
+  const settledReleaseIds = useMemo(
+    () =>
+      new Set(
+        envReleases
+          .filter(
+            (release) =>
+              release.state === "succeeded" || release.state === "partial" || release.state === "failed",
+          )
+          .map((release) => release.id),
+      ),
+    [envReleases],
+  );
 
   const activeConflict = deploys.find((d) => d.state === "conflict") ?? null;
   const latestSucceededDeploy = deploys.find((d) => d.state === "succeeded") ?? null;
@@ -381,6 +395,9 @@ export function DeployModule({
                   ? t(`apps.deploy.state.${deploy.state}`)
                   : t(`apps.release.state.${release?.state ?? "created"}`);
                 const isLatestSucceeded = deploy ? latestSucceededDeploy?.id === deploy.id : false;
+                const closable = Boolean(
+                  deploy?.state === "deploying" && deploy.release_id && settledReleaseIds.has(deploy.release_id),
+                );
                 const mode = deploy ? deploy.mode : release ? releaseMode(release, app) : null;
                 const modeDetail = deploy
                   ? deployModeDetail(deploy)
@@ -461,7 +478,7 @@ export function DeployModule({
                           </Button>
                         ) : null}
 
-                        {deploy?.state === "building" && canDeploy ? (
+                        {deploy && (deploy.state === "building" || closable) && canDeploy ? (
                           <Button
                             size="sm"
                             variant="ghost"
