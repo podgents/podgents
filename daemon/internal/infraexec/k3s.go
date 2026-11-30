@@ -42,7 +42,7 @@ const (
 	// rbacManifestVersion identifies the version of the control plane identity manifest.
 	// Re-applying via apply_control_plane_rbac reports it so audit records show which
 	// permission set was written.
-	rbacManifestVersion = "2026-11-27.1"
+	rbacManifestVersion = "2026-11-30.1"
 )
 
 // k3sLeftovers are directories the official uninstall script leaves behind that would
@@ -116,6 +116,15 @@ rules:
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -67,7 +67,8 @@ func (s *Service) Create(ctx context.Context, workspaceID, appID string, in Crea
 	if err != nil {
 		return Release{}, err
 	}
-	if _, err := s.apps.Get(ctx, workspaceID, appID); err != nil {
+	appItem, err := s.apps.Get(ctx, workspaceID, appID)
+	if err != nil {
 		return Release{}, err
 	}
 	intent := strings.TrimSpace(in.Intent)
@@ -76,7 +77,7 @@ func (s *Service) Create(ctx context.Context, workspaceID, appID string, in Crea
 	}
 	switch intent {
 	case "deploy":
-		return s.createDeploy(ctx, workspaceID, appID, in, actor, meta)
+		return s.createDeploy(ctx, workspaceID, appItem, in, actor, meta)
 	case "rollback":
 		return s.createRollback(ctx, workspaceID, appID, in, actor, meta)
 	default:
@@ -84,8 +85,9 @@ func (s *Service) Create(ctx context.Context, workspaceID, appID string, in Crea
 	}
 }
 
-func (s *Service) createDeploy(ctx context.Context, workspaceID, appID string, in CreateInput, actor Actor,
+func (s *Service) createDeploy(ctx context.Context, workspaceID string, appItem app.App, in CreateInput, actor Actor,
 	meta RequestMeta) (Release, error) {
+	appID := appItem.ID
 	var config app.ConfigView
 	configVersion := in.AppConfigVersion
 	if configVersion <= 0 {
@@ -129,7 +131,7 @@ func (s *Service) createDeploy(ctx context.Context, workspaceID, appID string, i
 		}
 	}
 
-	result, err := s.precheckDeploy(ctx, workspaceID, appID, config, in)
+	result, err := s.precheckDeploy(ctx, workspaceID, appItem, config, in)
 	if err != nil {
 		return Release{}, err
 	}
@@ -254,18 +256,33 @@ func (s *Service) createRollback(ctx context.Context, workspaceID, appID string,
 }
 
 // precheckDeploy collects all gaps for a release: image, config, secrets, targets, scope changes and replica differences.
-func (s *Service) precheckDeploy(ctx context.Context, workspaceID, appID string, config app.ConfigView,
+func (s *Service) precheckDeploy(ctx context.Context, workspaceID string, appItem app.App, config app.ConfigView,
 	in CreateInput) (precheck, error) {
+	appID := appItem.ID
+	serviceName := appItem.ServiceName
+	if serviceName == "" {
+		serviceName = app.DeriveServiceName(appItem.Name, appID)
+	}
+	workloadKind := config.WorkloadKind
+	if workloadKind == "" {
+		workloadKind = appItem.WorkloadKind
+	}
+	if workloadKind == "" {
+		workloadKind = app.WorkloadKindDeployment
+	}
 	result := precheck{baseline: map[string]int{}, targets: nil, exitTargets: nil}
 	snapshot := Snapshot{
 		AppID: appID, EnvironmentID: in.EnvironmentID,
 		AppVersionID: config.AppVersionID, ImageRef: config.ImageRef, ImageDigest: config.ImageDigest,
 		ConfigVersion: config.ConfigVersion,
 		Config: SnapshotSpec{
-			ServicePort: config.ServicePort, Command: config.Command, Args: config.Args,
+			ServicePort: config.ServicePort, ServiceName: serviceName, WorkloadKind: workloadKind,
+			Command: config.Command, Args: config.Args,
 			PreDeployCommand: config.PreDeployCommand,
 			Resources:        config.Resources, HealthCheck: config.HealthCheck,
 			Env: config.Env, Replicas: config.Replicas,
+			Ports: config.Ports, Cluster: config.Cluster, Volumes: config.Volumes,
+			Components: config.Components, ServiceLinks: config.ServiceLinks,
 		},
 		SecretBindings: append([]app.SecretRef{}, config.Secrets...),
 		SecretRefs:     secretRefStrings(config.Secrets),

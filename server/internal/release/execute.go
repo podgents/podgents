@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/infra"
 )
 
@@ -175,6 +177,12 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 	for _, ref := range snapshot.SecretBindings {
 		keys = append(keys, ref.Key)
 	}
+	linkEnv := s.resolveServiceLinkEnv(ctx, workspaceID, snapshot.EnvironmentID, target.Namespace, snapshot.Config.ServiceLinks)
+	// Snapshots created before service names existed fall back to the current app record, so DNS never points at a missing Service.
+	if snapshot.Config.ServiceName == "" {
+		snapshot.Config.ServiceName = s.appServiceName(ctx, workspaceID, snapshot.AppID)
+	}
+	prevWorkload := s.loadTargetWorkload(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID, target.ClusterID)
 	workload := workloadTarget{
 		WorkspaceID: workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
 		ClusterID: target.ClusterID, Namespace: target.Namespace, ReleaseID: run.ReleaseID,
@@ -196,35 +204,94 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 		}
 	}
 	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
-	serviceMeta, err := applyService(callCtx, client, workload)
+	if err := applyEnvironmentIsolation(callCtx, client, workload); err != nil {
+		cancel()
+		return fail("deploying", "network_policy_apply_failed", "写入环境隔离策略失败："+err.Error())
+	}
 	cancel()
-	if err != nil {
-		return fail("deploying", "service_apply_failed", "写入应用 Service 失败："+err.Error())
+
+	units := workload.units(linkEnv)
+	unitSummaries := make([]map[string]any, 0, len(units))
+	var primaryWorkloadMeta, primaryServiceMeta map[string]any
+	for _, unit := range units {
+		callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+		svcMeta, svcErr := applyUnitServices(callCtx, client, unit)
+		cancel()
+		if svcErr != nil {
+			return fail("deploying", "service_apply_failed", "写入应用 Service 失败："+svcErr.Error())
+		}
+		callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+		wkMeta, _, wkErr := applyUnitWorkload(callCtx, client, unit)
+		cancel()
+		if wkErr != nil {
+			code := "deployment_apply_failed"
+			if unit.WorkloadKind == app.WorkloadKindStatefulSet {
+				code = "statefulset_apply_failed"
+			}
+			return fail("deploying", code, "写入应用负载失败："+wkErr.Error())
+		}
+		if unit.ComponentName == "" {
+			primaryWorkloadMeta = wkMeta
+			primaryServiceMeta = svcMeta
+		} else {
+			unitSummaries = append(unitSummaries, map[string]any{
+				"component":        unit.ComponentName,
+				"workload_kind":    unit.WorkloadKind,
+				"workload_name":    unit.WorkloadName,
+				"service_name":     unit.ServiceName,
+				"headless_service": svcMeta["headless_service"],
+				"replicas":         unit.Replicas,
+			})
+		}
 	}
-	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
-	deploymentMeta, _, err := applyDeployment(callCtx, client, workload)
-	cancel()
-	if err != nil {
-		return fail("deploying", "deployment_apply_failed", "写入应用 Deployment 失败："+err.Error())
+
+	if len(prevWorkload) > 0 {
+		callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+		cleanupStaleWorkloads(callCtx, client, target.Namespace, prevWorkload, units)
+		cancel()
 	}
-	target.Workload = map[string]any{
-		"namespace": target.Namespace, "deployment": deploymentMeta["deployment"],
-		"service": serviceMeta["service"], "secret": secretMeta["secret"],
-		"image": snapshot.ImageRef, "image_digest": snapshot.ImageDigest,
-		"config_version": snapshot.ConfigVersion, "replicas": desired,
+
+	targetWorkload := map[string]any{
+		"namespace":        target.Namespace,
+		"service":          primaryServiceMeta["service"],
+		"secret":           secretMeta["secret"],
+		"image":            snapshot.ImageRef,
+		"image_digest":     snapshot.ImageDigest,
+		"config_version":   snapshot.ConfigVersion,
+		"replicas":         desired,
+		"workload_kind":    firstNonEmpty(snapshot.Config.WorkloadKind, app.WorkloadKindDeployment),
+		"isolation_policy": "namespace_network_policy",
 	}
+	if dep, ok := primaryWorkloadMeta["deployment"]; ok {
+		targetWorkload["deployment"] = dep
+	}
+	if sts, ok := primaryWorkloadMeta["statefulset"]; ok {
+		targetWorkload["statefulset"] = sts
+	}
+	if alias, ok := primaryServiceMeta["service_alias"]; ok {
+		targetWorkload["service_name"] = alias
+	} else if snapshot.Config.ServiceName != "" {
+		targetWorkload["service_name"] = snapshot.Config.ServiceName
+	}
+	if headless, ok := primaryServiceMeta["headless_service"]; ok {
+		targetWorkload["headless_service"] = headless
+	}
+	if len(unitSummaries) > 0 {
+		targetWorkload["components"] = unitSummaries
+	}
+	target.Workload = targetWorkload
 	target.State = "verifying"
 	s.saveTarget(ctx, workspaceID, target)
 
-	return s.verifyAndFinishTarget(ctx, workspaceID, client, run, target, snapshot, workload, desired)
+	return s.verifyAndFinishTarget(ctx, workspaceID, client, run, target, snapshot, units, desired)
 }
 
 func (s *Service) verifyAndFinishTarget(ctx context.Context, workspaceID string, client *infra.ClusterClient,
-	run targetRun, target Target, snapshot Snapshot, workload workloadTarget, desired int) Target {
+	run targetRun, target Target, snapshot Snapshot, units []workloadUnit, desired int) Target {
 	fail := func(stage, code, detail string) Target {
 		return s.failTarget(ctx, workspaceID, run, target, stage, code, detail)
 	}
-	rollout := s.waitRollout(ctx, client, workload)
+	rollout := s.waitUnitsRollout(ctx, client, units)
 	target.Health = rollout.Health
 	target.Evidence = rollout.Evidence
 	if !rollout.Stopped && rollout.Health != "ready" {
@@ -281,30 +348,84 @@ func mergeEvidence(base map[string]any, extra map[string]any) map[string]any {
 	return out
 }
 
-// waitRollout polls rollout state until ready, stopped, or timed out. An unreadable state is unknown, not healthy.
-func (s *Service) waitRollout(ctx context.Context, client *infra.ClusterClient, workload workloadTarget) rolloutState {
+func (s *Service) waitUnitsRollout(ctx context.Context, client *infra.ClusterClient, units []workloadUnit) rolloutState {
 	deadline := time.Now().Add(s.opts.RolloutTimeout)
 	var last rolloutState
 	for {
-		callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
-		last = observeRollout(callCtx, client, workload, "verifying_health", s.now())
-		if last.Health == "ready" || last.Stopped || last.Health == "unknown" {
+		allReady := true
+		allStopped := true
+		var combinedPods []podSummary
+		unitStates := make([]map[string]any, 0, len(units))
+		var pendingState *rolloutState
+
+		for _, unit := range units {
+			callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+			st := observeUnitRollout(callCtx, client, unit, "verifying_health", s.now())
 			cancel()
+			unitStates = append(unitStates, map[string]any{
+				"component":     firstNonEmpty(unit.ComponentName, "app"),
+				"workload_kind": unit.WorkloadKind,
+				"workload_name": unit.WorkloadName,
+				"health":        st.Health,
+				"stopped":       st.Stopped,
+				"detail":        st.Detail,
+			})
+			if st.Health == "unknown" {
+				st.Evidence = mergeEvidence(st.Evidence, map[string]any{"units": unitStates})
+				return st
+			}
+			if !st.Stopped {
+				allStopped = false
+			}
+			if st.Health != "ready" && !st.Stopped {
+				allReady = false
+				if pendingState == nil {
+					copied := st
+					pendingState = &copied
+				}
+				podsCtx, cancelPods := context.WithTimeout(ctx, client.Timeout())
+				pods, podErr := listPodsForUnit(podsCtx, client, unit.Namespace, unit.WorkloadName)
+				cancelPods()
+				if podErr == nil && len(pods) > 0 {
+					combinedPods = append(combinedPods, pods...)
+				}
+			}
+			if len(units) == 1 {
+				last = st
+			}
+		}
+
+		if allStopped {
+			if len(units) > 1 {
+				last = rolloutState{
+					Health: "not_ready", Stopped: true, Detail: "副本数为 0：应用已停服，没有可接流量的实例",
+					Evidence: map[string]any{"stopped": true, "units": unitStates},
+				}
+			}
 			return last
 		}
-		// Failure causes come from in-cluster pod state: image pull, container config, and insufficient resources are all identifiable.
-		podsCtx, cancelPods := context.WithTimeout(ctx, client.Timeout())
-		pods, podErr := listPods(podsCtx, client, workload.Namespace, workload.AppID)
-		cancelPods()
-		if podErr == nil && len(pods) > 0 {
-			last.Evidence = mergeEvidence(last.Evidence, map[string]any{"pods": pods})
-			if failure := podFailure(pods); failure != nil {
-				cancel()
+		if allReady {
+			if len(units) > 1 {
+				last = rolloutState{
+					Health: "ready", Detail: fmt.Sprintf("全部 %d 个组件实例就绪", len(units)),
+					Evidence: map[string]any{"units": unitStates},
+				}
+			}
+			return last
+		}
+		if pendingState != nil {
+			last = *pendingState
+			if len(units) > 1 {
+				last.Evidence = mergeEvidence(last.Evidence, map[string]any{"units": unitStates})
+			}
+		}
+		if len(combinedPods) > 0 {
+			last.Evidence = mergeEvidence(last.Evidence, map[string]any{"pods": combinedPods})
+			if failure := podFailure(combinedPods); failure != nil {
 				last.Failure = failure
 				return last
 			}
 		}
-		cancel()
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			return last
 		}
@@ -455,12 +576,14 @@ func (s *Service) exitTarget(ctx context.Context, workspaceID string, run target
 	for _, route := range routes {
 		ingressIDs = append(ingressIDs, route.ID)
 	}
+	prevWorkload := s.loadTargetWorkload(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID, target.ClusterID)
 	workload := workloadTarget{
 		WorkspaceID: workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
 		ClusterID: target.ClusterID, Namespace: target.Namespace, ReleaseID: run.ReleaseID,
+		Spec: snapshot.Config,
 	}
 	callCtx, cancel := context.WithTimeout(ctx, client.Timeout()*2)
-	result := exitWorkload(callCtx, client, workload, ingressIDs)
+	result := exitWorkloadWithRecord(callCtx, client, workload, ingressIDs, prevWorkload)
 	cancel()
 	target.Workload = map[string]any{"action": "exit"}
 	target.Evidence = map[string]any{"exit": result, "observed_at": s.now().Format(time.RFC3339)}
@@ -496,6 +619,36 @@ func (s *Service) markExited(ctx context.Context, workspaceID string, run target
 		return errUnavailable("")
 	}
 	return nil
+}
+
+// appServiceName reads the app's in-cluster service name, deriving one for records created before it existed.
+func (s *Service) appServiceName(ctx context.Context, workspaceID, appID string) string {
+	var name, serviceName string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT name, service_name FROM apps
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`, workspaceID, appID).Scan(&name, &serviceName); err != nil {
+		return ""
+	}
+	if serviceName == "" {
+		serviceName = app.DeriveServiceName(name, appID)
+	}
+	return serviceName
+}
+
+func (s *Service) loadTargetWorkload(ctx context.Context, workspaceID, appID, environmentID, clusterID string) map[string]any {
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT workload FROM deployment_targets
+		WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3 AND cluster_id = $4`,
+		workspaceID, appID, environmentID, clusterID).Scan(&raw)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 func (s *Service) failTarget(ctx context.Context, workspaceID string, run targetRun, target Target,
@@ -852,7 +1005,8 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 					ConfigVersion: snapshot.ConfigVersion, Spec: snapshot.Config, Image: snapshot.ImageRef,
 					Replicas: desired, Attempt: target.Attempt,
 				}
-				res := s.verifyAndFinishTarget(ctx, item.workspaceID, client, run, target, snapshot, workload, desired)
+				res := s.verifyAndFinishTarget(ctx, item.workspaceID, client, run, target, snapshot,
+					workload.units(nil), desired)
 				if res.State != "succeeded" {
 					reasons = append(reasons, Reason{Code: failureCode(res.Error, "target_failed"), Target: res.ClusterID, Detail: res.Detail})
 				}

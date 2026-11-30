@@ -75,7 +75,8 @@ type capabilityRequest struct {
 // requiredCapabilities is the minimal set of capabilities for onboarding, node lifecycle,
 // instance observation and termination. Each entry maps to a real call site: logs read
 // pods/log, sampling reads metrics.k8s.io, node removal deletes nodes, terminating a target
-// deletes Deployment/Service/Secret.
+// deletes the workload, services and secret, and topology features write StatefulSets,
+// NetworkPolicies, PodDisruptionBudgets and HorizontalPodAutoscalers.
 var requiredCapabilities = []capabilityRequest{
 	{Name: "namespaces", Checks: []capabilityCheck{{Resource: "namespaces", Verb: "create"}}, Required: true},
 	{Name: "deployments", Checks: []capabilityCheck{{Group: "apps", Resource: "deployments", Verb: "create"}}, Required: true},
@@ -89,8 +90,23 @@ var requiredCapabilities = []capabilityRequest{
 		Name: "workload_cleanup",
 		Checks: []capabilityCheck{
 			{Group: "apps", Resource: "deployments", Verb: "delete"},
+			{Group: "apps", Resource: "statefulsets", Verb: "delete"},
+			{Group: "networking.k8s.io", Resource: "networkpolicies", Verb: "delete"},
+			{Group: "policy", Resource: "poddisruptionbudgets", Verb: "delete"},
+			{Group: "autoscaling", Resource: "horizontalpodautoscalers", Verb: "delete"},
 			{Resource: "services", Verb: "delete"},
 			{Resource: "secrets", Verb: "delete"},
+		},
+		CreatedOnly: true,
+	},
+	{
+		Name: "cluster_topology",
+		Checks: []capabilityCheck{
+			{Group: "apps", Resource: "statefulsets", Verb: "create"},
+			{Resource: "persistentvolumeclaims", Verb: "update"},
+			{Group: "networking.k8s.io", Resource: "networkpolicies", Verb: "create"},
+			{Group: "policy", Resource: "poddisruptionbudgets", Verb: "create"},
+			{Group: "autoscaling", Resource: "horizontalpodautoscalers", Verb: "create"},
 		},
 		CreatedOnly: true,
 	},

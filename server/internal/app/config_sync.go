@@ -267,6 +267,9 @@ func buildSyncCandidate(app App, source ConfigView, previous *ConfigView, scopeC
 	candidate := ConfigView{
 		AppID: app.ID, EnvironmentID: source.EnvironmentID,
 		ServicePort: app.ServicePort, Replicas: 1, Command: []string{}, Args: []string{},
+		WorkloadKind: firstNonEmptyStr(app.WorkloadKind, WorkloadKindDeployment),
+		Ports:        []ServicePort{}, Cluster: normalizeStoredCluster(app.WorkloadKind, ClusterTopology{}),
+		Volumes: []VolumeClaim{}, Components: []ComponentConfig{}, ServiceLinks: []ServiceLink{},
 		Env: map[string]string{}, Secrets: []SecretRef{}, ClusterIDs: append([]string{}, scopeClusterIDs...),
 	}
 	if previous != nil {
@@ -274,6 +277,10 @@ func buildSyncCandidate(app App, source ConfigView, previous *ConfigView, scopeC
 		candidate.ID = ""
 		candidate.Env = cloneStringMap(previous.Env)
 		candidate.Secrets = append([]SecretRef{}, previous.Secrets...)
+		candidate.Ports = append([]ServicePort{}, previous.Ports...)
+		candidate.Volumes = append([]VolumeClaim{}, previous.Volumes...)
+		candidate.Components = append([]ComponentConfig{}, previous.Components...)
+		candidate.ServiceLinks = append([]ServiceLink{}, previous.ServiceLinks...)
 		candidate.ClusterIDs = append([]string{}, scopeClusterIDs...)
 		candidate.DeployIntent = nil
 		candidate.Effective = nil
@@ -286,6 +293,12 @@ func buildSyncCandidate(app App, source ConfigView, previous *ConfigView, scopeC
 		candidate.Resources = source.Resources
 		candidate.Replicas = source.Replicas
 		candidate.HealthCheck = source.HealthCheck
+		candidate.WorkloadKind = source.WorkloadKind
+		candidate.Ports = append([]ServicePort{}, source.Ports...)
+		candidate.Cluster = source.Cluster
+		candidate.Volumes = append([]VolumeClaim{}, source.Volumes...)
+		candidate.Components = append([]ComponentConfig{}, source.Components...)
+		candidate.ServiceLinks = append([]ServiceLink{}, source.ServiceLinks...)
 	}
 	if sections["env"] {
 		candidate.Env = cloneStringMap(source.Env)

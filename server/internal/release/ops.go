@@ -16,6 +16,7 @@ import (
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/infra"
 )
 
@@ -200,12 +201,10 @@ func (s *Service) restartTarget(ctx context.Context, workspaceID, appID, environ
 		result["error"] = map[string]any{"code": apiReason(err, "cluster_credential_missing"), "stage": "preparing"}
 		return result
 	}
-	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
-	deployment, found, err := getObject(callCtx, client, deploymentPath(target.Namespace, names.Deployment))
-	cancel()
+	object, wkKind, wkPath, found, err := getActiveWorkload(ctx, client, target.Namespace, names.Deployment)
 	if err != nil {
 		result["state"] = "failed"
-		result["detail"] = "读取 Deployment 失败：" + err.Error()
+		result["detail"] = "读取工作负载失败：" + err.Error()
 		result["error"] = map[string]any{"code": "cluster_unreachable", "stage": "preparing"}
 		return result
 	}
@@ -215,7 +214,7 @@ func (s *Service) restartTarget(ctx context.Context, workspaceID, appID, environ
 		result["error"] = map[string]any{"code": "workload_not_found", "stage": "preparing"}
 		return result
 	}
-	desired := intFromAny(deployment, "spec", "replicas")
+	desired := intFromAny(object, "spec", "replicas")
 	result["replicas"] = desired
 	if desired == 0 {
 		result["state"] = "failed"
@@ -224,10 +223,9 @@ func (s *Service) restartTarget(ctx context.Context, workspaceID, appID, environ
 		return result
 	}
 	restartedAt := s.now().Format(time.RFC3339)
-	applyRestartAnnotation(deployment, restartedAt)
-	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
-	status, err := client.Do(callCtx, http.MethodPut, deploymentPath(target.Namespace, names.Deployment),
-		deployment, nil)
+	applyRestartAnnotation(object, restartedAt)
+	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+	status, err := client.Do(callCtx, http.MethodPut, wkPath, object, nil)
 	cancel()
 	if err != nil {
 		result["state"] = "failed"
@@ -241,11 +239,12 @@ func (s *Service) restartTarget(ctx context.Context, workspaceID, appID, environ
 		result["error"] = map[string]any{"code": "deployment_apply_failed", "stage": "deploying"}
 		return result
 	}
-	workload := workloadTarget{
+	unit := workloadUnit{
 		WorkspaceID: workspaceID, AppID: appID, EnvironmentID: environmentID,
-		ClusterID: target.ClusterID, Namespace: target.Namespace, Replicas: desired,
+		ClusterID: target.ClusterID, Namespace: target.Namespace,
+		WorkloadName: names.Deployment, WorkloadKind: wkKind, Replicas: desired,
 	}
-	rollout := s.waitRollout(ctx, client, workload)
+	rollout := s.waitUnitsRollout(ctx, client, []workloadUnit{unit})
 	result["health"] = rollout.Health
 	result["observed_at"] = s.now().Format(time.RFC3339)
 	result["evidence"] = rollout.Evidence
@@ -377,12 +376,10 @@ func (s *Service) scaleTarget(ctx context.Context, workspaceID, appID, environme
 		result["error"] = map[string]any{"code": apiReason(err, "cluster_credential_missing"), "stage": "preparing"}
 		return result
 	}
-	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
-	deployment, found, err := getObject(callCtx, client, deploymentPath(target.Namespace, names.Deployment))
-	cancel()
+	object, wkKind, wkPath, found, err := getActiveWorkload(ctx, client, target.Namespace, names.Deployment)
 	if err != nil {
 		result["state"] = "failed"
-		result["detail"] = "读取 Deployment 失败：" + err.Error()
+		result["detail"] = "读取工作负载失败：" + err.Error()
 		result["error"] = map[string]any{"code": "cluster_unreachable", "stage": "preparing"}
 		return result
 	}
@@ -392,16 +389,15 @@ func (s *Service) scaleTarget(ctx context.Context, workspaceID, appID, environme
 		result["error"] = map[string]any{"code": "workload_not_found", "stage": "preparing"}
 		return result
 	}
-	result["previous_replicas"] = intFromAny(deployment, "spec", "replicas")
-	spec, _ := deployment["spec"].(map[string]any)
+	result["previous_replicas"] = intFromAny(object, "spec", "replicas")
+	spec, _ := object["spec"].(map[string]any)
 	if spec == nil {
 		spec = map[string]any{}
-		deployment["spec"] = spec
+		object["spec"] = spec
 	}
 	spec["replicas"] = replicas
-	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
-	status, err := client.Do(callCtx, http.MethodPut, deploymentPath(target.Namespace, names.Deployment),
-		deployment, nil)
+	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+	status, err := client.Do(callCtx, http.MethodPut, wkPath, object, nil)
 	cancel()
 	if err != nil {
 		result["state"] = "failed"
@@ -415,11 +411,12 @@ func (s *Service) scaleTarget(ctx context.Context, workspaceID, appID, environme
 		result["error"] = map[string]any{"code": "deployment_apply_failed", "stage": "deploying"}
 		return result
 	}
-	workload := workloadTarget{
+	unit := workloadUnit{
 		WorkspaceID: workspaceID, AppID: appID, EnvironmentID: environmentID,
-		ClusterID: target.ClusterID, Namespace: target.Namespace, Replicas: replicas,
+		ClusterID: target.ClusterID, Namespace: target.Namespace,
+		WorkloadName: names.Deployment, WorkloadKind: wkKind, Replicas: replicas,
 	}
-	rollout := s.waitRollout(ctx, client, workload)
+	rollout := s.waitUnitsRollout(ctx, client, []workloadUnit{unit})
 	result["health"] = rollout.Health
 	result["stopped"] = rollout.Stopped
 	result["observed_at"] = s.now().Format(time.RFC3339)
@@ -661,16 +658,26 @@ func (s *Service) Instances(ctx context.Context, workspaceID, appID, environment
 			report.Clusters = append(report.Clusters, cluster)
 			continue
 		}
-		callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
-		pods, err := listPods(callCtx, client, target.Namespace, appID)
-		cancel()
-		if err != nil {
-			cluster.Error = "读取实例失败：" + err.Error()
+		unitNames := s.targetUnitWorkloadNames(ctx, workspaceID, appID, environmentID, target.ClusterID)
+		pods := make([]podSummary, 0)
+		var listErr error
+		for _, wkName := range unitNames {
+			callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+			unitPods, uErr := listPodsForUnit(callCtx, client, target.Namespace, wkName)
+			cancel()
+			if uErr != nil {
+				listErr = uErr
+				break
+			}
+			pods = append(pods, unitPods...)
+		}
+		if listErr != nil {
+			cluster.Error = "读取实例失败：" + listErr.Error()
 			report.Warnings = append(report.Warnings, cluster.Error)
 			report.Clusters = append(report.Clusters, cluster)
 			continue
 		}
-		containers, podErr := s.podDetails(ctx, client, target.Namespace, appID)
+		containers, podErr := s.podDetailsForUnits(ctx, client, target.Namespace, unitNames)
 		samples, metricsErr := s.podMetrics(ctx, client, target.Namespace, appID, now)
 		if podErr != nil && metricsErr != nil {
 			cluster.Error = "读取实例详情与采样均失败：" + podErr.Error()
@@ -737,13 +744,69 @@ func matchesInstanceFilter(instance Instance, filter InstanceFilter) bool {
 	}
 }
 
-// podDetails reads each instance's container states (readiness, restart count, waiting reason).
-func (s *Service) podDetails(ctx context.Context, client *infra.ClusterClient, namespace, appID string) (map[string][]ContainerState, error) {
+// getActiveWorkload resolves an existing Deployment or StatefulSet object by name.
+func getActiveWorkload(ctx context.Context, client *infra.ClusterClient, namespace, name string) (map[string]any, string, string, bool, error) {
+	depPath := deploymentPath(namespace, name)
+	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+	obj, found, err := getObject(callCtx, client, depPath)
+	cancel()
+	if err != nil {
+		return nil, "", "", false, err
+	}
+	if found {
+		return obj, app.WorkloadKindDeployment, depPath, true, nil
+	}
+	stsPath := statefulsetPath(namespace, name)
+	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+	obj, found, err = getObject(callCtx, client, stsPath)
+	cancel()
+	if err != nil {
+		return nil, "", "", false, err
+	}
+	if found {
+		return obj, app.WorkloadKindStatefulSet, stsPath, true, nil
+	}
+	return nil, "", "", false, nil
+}
+
+func (s *Service) targetUnitWorkloadNames(ctx context.Context, workspaceID, appID, environmentID, clusterID string) []string {
+	primary := namesForApp(appID).Deployment
+	names := []string{primary}
+	workload := s.loadTargetWorkload(ctx, workspaceID, appID, environmentID, clusterID)
+	rawComps, _ := workload["components"].([]any)
+	for _, raw := range rawComps {
+		comp, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if wkName, _ := comp["workload_name"].(string); wkName != "" && wkName != primary {
+			names = append(names, wkName)
+		}
+	}
+	return names
+}
+
+func (s *Service) podDetailsForUnits(ctx context.Context, client *infra.ClusterClient, namespace string, workloadNames []string) (map[string][]ContainerState, error) {
+	out := map[string][]ContainerState{}
+	for _, wkName := range workloadNames {
+		selector := unitPodSelector(wkName)
+		part, err := s.podDetailsWithSelector(ctx, client, namespace, selector)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range part {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) podDetailsWithSelector(ctx context.Context, client *infra.ClusterClient, namespace, selector string) (map[string][]ContainerState, error) {
 	var list struct {
 		Items []map[string]any `json:"items"`
 	}
 	query := url.Values{}
-	query.Set("labelSelector", podSelector(appID))
+	query.Set("labelSelector", selector)
 	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
 	defer cancel()
 	status, err := client.Do(callCtx, http.MethodGet,
@@ -802,7 +865,8 @@ func (s *Service) podMetrics(ctx context.Context, client *infra.ClusterClient, n
 		} `json:"items"`
 	}
 	query := url.Values{}
-	query.Set("labelSelector", podSelector(appID))
+	// Sample every unit of the app (primary and components) through the platform labels.
+	query.Set("labelSelector", managedByLabel+"="+managedByValue+","+appIDLabel+"="+appID+","+componentLabel+"!=pre-deploy")
 	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
 	defer cancel()
 	status, err := client.Do(callCtx, http.MethodGet,

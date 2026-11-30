@@ -61,6 +61,8 @@ type App struct {
 	Source             string         `json:"source"`
 	TrunkBranch        string         `json:"trunk_branch,omitempty"`
 	ServicePort        int            `json:"service_port"`
+	ServiceName        string         `json:"service_name"`
+	WorkloadKind       string         `json:"workload_kind"`
 	SourceConnectionID string         `json:"source_connection_id,omitempty"`
 	Git                *GitSource     `json:"git,omitempty"`
 	Image              *ImageSource   `json:"image,omitempty"`
@@ -86,30 +88,34 @@ type VersionDigest struct {
 
 // CreateInput is the create-app request.
 type CreateInput struct {
-	Name        string       `json:"name"`
-	Description string       `json:"description"`
-	OwnerID     string       `json:"owner_id"`
-	Source      string       `json:"source"`
-	TrunkBranch string       `json:"trunk_branch"`
-	ServicePort int          `json:"service_port"`
-	ProjectIDs  []string     `json:"project_ids"`
-	Git         *GitSource   `json:"git"`
-	Image       *ImageSource `json:"image"`
+	Name         string       `json:"name"`
+	Description  string       `json:"description"`
+	OwnerID      string       `json:"owner_id"`
+	Source       string       `json:"source"`
+	TrunkBranch  string       `json:"trunk_branch"`
+	ServicePort  int          `json:"service_port"`
+	ServiceName  string       `json:"service_name"`
+	WorkloadKind string       `json:"workload_kind"`
+	ProjectIDs   []string     `json:"project_ids"`
+	Git          *GitSource   `json:"git"`
+	Image        *ImageSource `json:"image"`
 	// Avatar is the avatar value (see internal/avatar); empty means unset.
 	Avatar string `json:"avatar"`
 }
 
 // UpdateInput is the update-app request; omitted fields stay unchanged.
 type UpdateInput struct {
-	Name        *string      `json:"name"`
-	Description *string      `json:"description"`
-	OwnerID     *string      `json:"owner_id"`
-	Source      *string      `json:"source"`
-	TrunkBranch *string      `json:"trunk_branch"`
-	ServicePort *int         `json:"service_port"`
-	ProjectIDs  *[]string    `json:"project_ids"`
-	Git         *GitSource   `json:"git"`
-	Image       *ImageSource `json:"image"`
+	Name         *string      `json:"name"`
+	Description  *string      `json:"description"`
+	OwnerID      *string      `json:"owner_id"`
+	Source       *string      `json:"source"`
+	TrunkBranch  *string      `json:"trunk_branch"`
+	ServicePort  *int         `json:"service_port"`
+	ServiceName  *string      `json:"service_name"`
+	WorkloadKind *string      `json:"workload_kind"`
+	ProjectIDs   *[]string    `json:"project_ids"`
+	Git          *GitSource   `json:"git"`
+	Image        *ImageSource `json:"image"`
 	// Avatar is updated only when provided.
 	Avatar *string `json:"avatar"`
 }
@@ -359,6 +365,14 @@ func (s *Service) Create(ctx context.Context, workspaceID, actorUserID string, i
 	if err := validatePort(in.ServicePort); err != nil {
 		return App{}, err
 	}
+	serviceName, err := normalizeServiceName("service_name", in.ServiceName)
+	if err != nil {
+		return App{}, err
+	}
+	workloadKind, err := normalizeWorkloadKind("workload_kind", in.WorkloadKind)
+	if err != nil {
+		return App{}, err
+	}
 	projectIDs, err := normalizeProjectIDs(in.ProjectIDs)
 	if err != nil {
 		return App{}, err
@@ -416,14 +430,40 @@ func (s *Service) Create(ctx context.Context, workspaceID, actorUserID string, i
 		return App{}, err
 	}
 	appID := s.newID()
+	explicitServiceName := serviceName != ""
+	if !explicitServiceName {
+		serviceName = DeriveServiceName(name, appID)
+		var taken bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM apps
+				WHERE workspace_id = $1 AND service_name = $2 AND deleted_at IS NULL
+			)`, workspaceID, serviceName).Scan(&taken); err != nil {
+			return App{}, errUnavailable("")
+		}
+		if taken {
+			suffix := strings.ReplaceAll(appID, "-", "")
+			if len(suffix) > 6 {
+				suffix = suffix[:6]
+			}
+			prefix := serviceName
+			if len(prefix) > 63-1-len(suffix) {
+				prefix = strings.TrimRight(prefix[:63-1-len(suffix)], "-")
+			}
+			serviceName = prefix + "-" + suffix
+		}
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO apps (id, workspace_id, name, description, owner_id, source, trunk_branch, service_port,
-		                  source_connection_id, source_config, avatar, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid,$10,$11,$12)`,
+		                  service_name, workload_kind, source_connection_id, source_config, avatar, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,'')::uuid,$12,$13,$14)`,
 		appID, workspaceID, name, description, in.OwnerID, source, trunkBranch, in.ServicePort,
-		connectionID, sourceConfig, avatarValue.String(), actorUserID); err != nil {
+		serviceName, workloadKind, connectionID, sourceConfig, avatarValue.String(), actorUserID); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if pgErr.ConstraintName == "apps_workspace_service_name" {
+				return App{}, errConflict("service_name_exists")
+			}
 			return App{}, errConflict("app_name_exists")
 		}
 		return App{}, errUnavailable("")
@@ -624,12 +664,13 @@ func (s *Service) load(ctx context.Context, q rowQuerier, workspaceID, appID str
 	var sourceConfig []byte
 	err := q.QueryRow(ctx, `
 		SELECT id, name, description, owner_id, source, trunk_branch, service_port,
-		       coalesce(source_connection_id::text, ''), source_config, avatar,
+		       service_name, workload_kind, coalesce(source_connection_id::text, ''), source_config, avatar,
 		       created_by, created_at, updated_at, version
 		FROM apps
 		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
 		workspaceID, appID).Scan(&item.ID, &item.Name, &item.Description, &item.OwnerID, &item.Source,
-		&item.TrunkBranch, &item.ServicePort, &item.SourceConnectionID, &sourceConfig, &item.Avatar,
+		&item.TrunkBranch, &item.ServicePort, &item.ServiceName, &item.WorkloadKind,
+		&item.SourceConnectionID, &sourceConfig, &item.Avatar,
 		&item.CreatedBy, &item.CreatedAt, &item.UpdatedAt, &item.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return App{}, errNotFound("")
@@ -705,7 +746,7 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string) ([]App
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT a.id, a.name, a.description, a.owner_id, a.source, a.trunk_branch, a.service_port,
-		       coalesce(a.source_connection_id::text, ''), a.source_config, a.avatar,
+		       a.service_name, a.workload_kind, coalesce(a.source_connection_id::text, ''), a.source_config, a.avatar,
 		       a.created_by, a.created_at, a.updated_at, a.version,
 		       coalesce(p.project_ids, '[]'::json),
 		       coalesce(v.id::text, ''), coalesce(v.image_digest, ''), coalesce(v.commit_sha, ''),
@@ -736,7 +777,8 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string) ([]App
 		var latestID, latestDigest, latestCommit, latestCommitMsg, latestCommitAuthor string
 		var latestCommitAt, latestAt *time.Time
 		if err := rows.Scan(&item.ID, &item.Name, &item.Description, &item.OwnerID, &item.Source,
-			&item.TrunkBranch, &item.ServicePort, &item.SourceConnectionID, &sourceConfig, &item.Avatar, &item.CreatedBy,
+			&item.TrunkBranch, &item.ServicePort, &item.ServiceName, &item.WorkloadKind,
+			&item.SourceConnectionID, &sourceConfig, &item.Avatar, &item.CreatedBy,
 			&item.CreatedAt, &item.UpdatedAt, &item.Version, &projectsRaw,
 			&latestID, &latestDigest, &latestCommit, &latestCommitMsg, &latestCommitAuthor, &latestCommitAt, &latestAt); err != nil {
 			return nil, errUnavailable("")
@@ -842,6 +884,28 @@ func (s *Service) Update(ctx context.Context, workspaceID, appID, actorUserID st
 		}
 		current.ServicePort = *in.ServicePort
 	}
+	if in.ServiceName != nil {
+		serviceName, err := normalizeServiceName("service_name", *in.ServiceName)
+		if err != nil {
+			return App{}, err
+		}
+		if serviceName == "" {
+			serviceName = DeriveServiceName(current.Name, current.ID)
+		}
+		current.ServiceName = serviceName
+	}
+	if in.WorkloadKind != nil {
+		workloadKind, err := normalizeWorkloadKind("workload_kind", *in.WorkloadKind)
+		if err != nil {
+			return App{}, err
+		}
+		current.WorkloadKind = workloadKind
+	}
+	if in.ServiceName != nil {
+		if err := s.validateServiceNameChange(ctx, tx, workspaceID, appID, current.ServiceName); err != nil {
+			return App{}, err
+		}
+	}
 	if in.Avatar != nil {
 		avatarValue, err := avatar.Resolve(ctx, tx, workspaceID, avatar.KindApp, *in.Avatar)
 		if err != nil {
@@ -919,13 +983,17 @@ func (s *Service) Update(ctx context.Context, workspaceID, appID, actorUserID st
 	if _, err := tx.Exec(ctx, `
 		UPDATE apps
 		SET name = $3, description = $4, owner_id = $5, source = $6, trunk_branch = $7, service_port = $8,
-		    source_connection_id = NULLIF($9,'')::uuid, source_config = $10, avatar = $11,
+		    service_name = $9, workload_kind = $10,
+		    source_connection_id = NULLIF($11,'')::uuid, source_config = $12, avatar = $13,
 		    version = version + 1, updated_at = now()
 		WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, appID, current.Name, current.Description, current.OwnerID, source, trunkBranch,
-		current.ServicePort, connectionID, sourceConfig, current.Avatar); err != nil {
+		current.ServicePort, current.ServiceName, current.WorkloadKind, connectionID, sourceConfig, current.Avatar); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if pgErr.ConstraintName == "apps_workspace_service_name" {
+				return App{}, errConflict("service_name_exists")
+			}
 			return App{}, errConflict("app_name_exists")
 		}
 		return App{}, errUnavailable("")

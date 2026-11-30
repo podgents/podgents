@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Globe, Pencil, Plus, Target, Trash2 } from "lucide-react";
+import { Copy, Globe, Pencil, Plus, ShieldCheck, Target, Trash2 } from "lucide-react";
 
 import { EmbeddedAlertingSection } from "@/components/alerting/EmbeddedAlertingSection";
 import { ObjectAlertControls } from "@/components/alerting/ObjectAlertControls";
@@ -10,7 +10,9 @@ import { PageScaffold } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { Pill, StatusDot, Tag } from "@/components/ui/pill";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
+import { useEnvironmentServices } from "@/hooks/useDelivery";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -91,6 +93,8 @@ export function EnvironmentDetailPage({
     () => targets.filter((target) => target.environment_id === environment.id),
     [targets, environment.id],
   );
+  const registryState = useEnvironmentServices(session.config, environment.id);
+  const envServices = registryState.data?.services ?? [];
 
   const clusterName = (id: string) => clusters.find((cluster) => cluster.id === id)?.name ?? id.slice(0, 8);
   const scopeCount = environment.app_scope_count ?? envScopes.length;
@@ -327,6 +331,70 @@ export function EnvironmentDetailPage({
                   ))}
                 </div>
               ) : null}
+          </SectionCard>
+
+          <SectionCard
+            title={t("apps.registry.title")}
+            count={envServices.length}
+            action={
+              <Pill tone="ok" size="sm">
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                {t("apps.registry.isolated")}
+              </Pill>
+            }
+            bodyClassName={envServices.length > 0 ? "p-0" : "p-4"}
+          >
+            {envServices.length === 0 ? (
+              <p className="m-0 text-small text-ink-3">{t("apps.registry.empty")}</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-5">{t("apps.registry.service")}</TableHead>
+                    <TableHead>{t("apps.form.workloadKind")}</TableHead>
+                    <TableHead>{t("apps.registry.ports")}</TableHead>
+                    <TableHead className="pr-5">{t("apps.registry.fqdn")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {envServices.map((svc) => (
+                    <TableRow key={`${svc.app_id}:${svc.component_name ?? ""}:${svc.service_name}`}>
+                      <TableCell className="pl-5">
+                        <div className="flex items-center gap-2">
+                          <span title={t(`apps.registry.state.${svc.state}`)}>
+                            <StatusDot tone={svc.state === "ready" ? "ok" : svc.state === "stopped" ? "off" : "warn"} />
+                          </span>
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 font-mono text-mini font-medium text-ink hover:text-ink-2"
+                            onClick={() => {
+                              const address = `${svc.short_dns}:${svc.ports[0]?.port ?? ""}`;
+                              void navigator.clipboard?.writeText(address);
+                              toast({ message: address });
+                            }}
+                          >
+                            <span>{svc.service_name}</span>
+                            <Copy className="h-3 w-3 text-ink-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Tag className="font-mono">{svc.workload_kind}</Tag>
+                      </TableCell>
+                      <TableCell className="font-mono text-mini text-ink-2">
+                        {svc.ports.map((p) => `${p.port}/${p.protocol}`).join(", ")}
+                      </TableCell>
+                      <TableCell className="pr-5 font-mono text-micro text-ink-3">
+                        <div className="flex flex-col gap-0.5">
+                          <span>{svc.dns_name}</span>
+                          {svc.headless_dns ? <span className="text-ink-4">{svc.headless_dns}</span> : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
           </SectionCard>
 
           <SectionCard
