@@ -13,6 +13,7 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { NotificationBell } from "@/components/shell/NotificationCenter";
 import { QuickFilters } from "@/components/topics/QuickFilters";
 import { TopicCard, type CardResizeEdge } from "@/components/topics/TopicCard";
+import { TopicConversationPane } from "@/components/topics/TopicConversationPane";
 import {
   TopicFilterMenu,
   countTopicFilters,
@@ -20,50 +21,19 @@ import {
   type TopicFilters,
 } from "@/components/topics/TopicFilterMenu";
 import { TopicLayoutSwitch } from "@/components/topics/TopicLayoutSwitch";
-import { SubtopicDialog, ConclusionDialog } from "@/components/topics/SubtopicDialog";
-import { ParticipantDialog } from "@/components/topics/ParticipantDialog";
-import { ResourceDialog } from "@/components/topics/ResourceDialog";
+import { SubtopicDialog } from "@/components/topics/SubtopicDialog";
 import { NewTopicDialog } from "@/components/topics/NewTopicDialog";
-import { MessageStream } from "@/components/topics/MessageStream";
-import { Composer } from "@/components/topics/Composer";
-import { SubtopicStartBanner } from "@/components/topics/SubtopicStartBanner";
-import { TopicDetail } from "@/components/topics/TopicDetail";
-import { TopicDetailSkeleton } from "@/components/topics/TopicDetailSkeleton";
-import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
-import { buildDirectory } from "@/components/topics/directory";
-import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { AutoLoadMore } from "@/components/ui/auto-load-more";
-import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { StatePanel } from "@/components/ui/state-panel";
-import { useToast } from "@/components/ui/toast";
-import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
-import { useConversation } from "@/hooks/useConversation";
-import { useTopicResources } from "@/hooks/useTopicResources";
-import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import type { ClientConfig } from "@/lib/api";
 import type { Agent, Project, WorkGroup } from "@/lib/catalog";
-import { cn } from "@/lib/cn";
-import {
-  cancelRun,
-  isActiveRun,
-  retryRun,
-  startSubtopic,
-  updateTopic,
-  type MessageAttachment,
-  type ParticipantKind,
-  type Topic,
-  type TopicStatus,
-  type TopicUpdate,
-  type TopicVisibility,
-} from "@/lib/conversation";
+import type { MessageAttachment, Topic } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import type { Member } from "@/lib/identity";
-import { errorReasonKey } from "@/lib/messages";
-import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
 import {
   CARD_GRID_GAP,
   CARD_MAX_HEIGHT,
@@ -79,7 +49,7 @@ import {
   type TopicCardSpan,
   type TopicLayoutMode,
 } from "@/lib/topicLayout";
-import { applyWorkStates, describeWorkItems } from "@/lib/workQueue";
+import type { describeWorkItems } from "@/lib/workQueue";
 import { useUnread } from "@/providers/unread";
 import type { EventEnvelope } from "@contracts/event-envelope";
 
@@ -118,6 +88,7 @@ export interface TopicCardsViewProps {
   config: ClientConfig;
   stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null; retry: () => void };
   currentUserId: string | null;
+  currentUserName?: string | null;
   agents: Agent[];
   members: Member[];
   machines: Parameters<typeof describeWorkItems>[3];
@@ -133,8 +104,8 @@ export interface TopicCardsViewProps {
   onOpenNew: () => void;
   onCloseNew: () => void;
   onCreatedTopic: (topic: Topic) => void;
-  onOpenFocusSplit: (topicId: string) => void;
   onOpenRun: (topicId: string, runId: string) => void;
+  onReloadMachines?: () => void;
   onSetPinned: (topic: Topic, pinned: boolean) => Promise<void>;
   onSetArchived: (topic: Topic, archived: boolean) => Promise<void>;
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
@@ -157,6 +128,7 @@ export function TopicCardsView({
   config,
   stream,
   currentUserId,
+  currentUserName = null,
   agents,
   members,
   machines,
@@ -172,8 +144,8 @@ export function TopicCardsView({
   onOpenNew,
   onCloseNew,
   onCreatedTopic,
-  onOpenFocusSplit,
   onOpenRun,
+  onReloadMachines,
   onSetPinned,
   onSetArchived,
   onPreviewAttachment,
@@ -193,10 +165,9 @@ export function TopicCardsView({
   const [gridNode, setGridNode] = useState<HTMLDivElement | null>(null);
   const [canvasWidth, setCanvasWidth] = useState(1200);
 
-  // Dialog & sidebar states shared across cards.
+  // Shared slide-over conversation sheet & subtopic dialog state.
   const [subtopicTarget, setSubtopicTarget] = useState<Topic | null>(null);
-  const [focusSubtopicId, setFocusSubtopicId] = useState<string | null>(null);
-  const [detailTopicId, setDetailTopicId] = useState<string | null>(null);
+  const [sheetTopic, setSheetTopic] = useState<{ id: string; detailOpen: boolean } | null>(null);
   const seenSnapshotRef = useRef<Map<string, { watermark: number; lastSeq: number }> | null>(null);
   const lastFilterSigRef = useRef("");
   const lastScrolledHighlightRef = useRef<string | null>(null);
@@ -303,7 +274,7 @@ export function TopicCardsView({
       const grew = prev ? topic.watermark > prev.watermark || lastSeq > prev.lastSeq : true;
       if (!grew) continue;
       if (topic.last_message?.author_id === currentUserId) continue;
-      if (detailTopicId === topic.id) continue;
+      if (sheetTopic?.id === topic.id) continue;
       const rect = masonry.rects[topic.id];
       const outOfView =
         !rect ||
@@ -320,7 +291,7 @@ export function TopicCardsView({
         return [...fresh, ...current.filter((item) => !seen.has(item.id))];
       });
     }
-  }, [topics, visibleTopics, loading, filterSig, currentUserId, detailTopicId, masonry.rects]);
+  }, [topics, visibleTopics, loading, filterSig, currentUserId, sheetTopic?.id, masonry.rects]);
 
   const handleCanvasScroll = useCallback(() => {
     if (pendingUpdates.length === 0) return;
@@ -342,11 +313,11 @@ export function TopicCardsView({
     });
   }, [pendingUpdates.length, masonry.rects]);
 
-  const openDetailSidebar = useCallback(
-    (topicId: string) => {
+  const openTopicSidebar = useCallback(
+    (topicId: string, detailOpen: boolean) => {
       const target = topics.find((item) => item.id === topicId);
       if (target) markRead(target.id, target.watermark);
-      setDetailTopicId(topicId);
+      setSheetTopic({ id: topicId, detailOpen });
       setPendingUpdates((current) => current.filter((item) => item.id !== topicId));
     },
     [topics, markRead],
@@ -639,7 +610,7 @@ export function TopicCardsView({
                 <button
                   type="button"
                   className="tc-new-updates-btn"
-                  onClick={() => openDetailSidebar(pendingUpdates[0]!.id)}
+                  onClick={() => openTopicSidebar(pendingUpdates[0]!.id, true)}
                 >
                   <PanelRight className="h-3 w-3 flex-none" aria-hidden="true" />
                   <span>{t("topics.cards.openDetail")}</span>
@@ -734,7 +705,7 @@ export function TopicCardsView({
                       projectName={projectName}
                       canManage={canManage(topic)}
                       highlighted={highlightedTopicId === topic.id}
-                      detailOpen={detailTopicId === topic.id}
+                      detailOpen={sheetTopic?.id === topic.id}
                       rect={rect}
                       canSpanWide={canSpanWide}
                       canResizeLeft={canResizeLeft}
@@ -756,9 +727,9 @@ export function TopicCardsView({
                       onResetSize={resetCardSize}
                       onSetPinned={onSetPinned}
                       onSetArchived={onSetArchived}
-                      onOpenDetail={(item) => openDetailSidebar(item.id)}
-                      onOpenFocus={onOpenFocusSplit}
-                      onOpenSubtopic={(subId) => setFocusSubtopicId(subId)}
+                      onOpenDetail={(item) => openTopicSidebar(item.id, true)}
+                      onOpenFocus={(id) => openTopicSidebar(id, false)}
+                      onOpenSubtopic={(subId) => openTopicSidebar(subId, false)}
                       onOpenRun={onOpenRun}
                       onOpenSubtopicDialog={setSubtopicTarget}
                       onPreviewAttachment={onPreviewAttachment}
@@ -779,7 +750,7 @@ export function TopicCardsView({
         </div>
       </div>
 
-      {/* Modals & slide-over sidebars triggered directly from cards */}
+      {/* Modals & slide-over conversation sheet triggered directly from cards */}
       <NewTopicDialog
         open={creating}
         config={config}
@@ -806,490 +777,52 @@ export function TopicCardsView({
           onCreated={(subtopic) => {
             setSubtopicTarget(null);
             void onReload();
-            setFocusSubtopicId(subtopic.id);
+            openTopicSidebar(subtopic.id, false);
           }}
         />
       ) : null}
 
-      <TopicDetailSheet
-        topicId={detailTopicId}
-        config={config}
-        stream={stream}
-        currentUserId={currentUserId}
-        agents={agents}
-        members={members}
-        machines={machines}
-        projects={projects}
-        projectName={projectName}
-        canManage={canManage}
-        onClose={() => setDetailTopicId(null)}
-        onOpenSubtopic={(id) => {
-          setDetailTopicId(null);
-          setFocusSubtopicId(id);
-        }}
-        onOpenRun={onOpenRun}
-        onPreviewAttachment={onPreviewAttachment}
-        onDownloadAttachment={onDownloadAttachment}
-        onTopicUpdated={() => void onReload()}
-      />
-
-      <SubtopicFocusSheet
-        topicId={focusSubtopicId}
-        config={config}
-        stream={stream}
-        currentUserId={currentUserId}
-        agents={agents}
-        members={members}
-        machines={machines}
-        onClose={() => setFocusSubtopicId(null)}
-        onOpenSubtopic={(id) => setFocusSubtopicId(id)}
-        onOpenRun={onOpenRun}
-        onPreviewAttachment={onPreviewAttachment}
-        onDownloadAttachment={onDownloadAttachment}
-        onTopicUpdated={() => void onReload()}
-      />
-    </div>
-  );
-}
-
-/** Slide-over drawer for inspecting and replying inside a subtopic without leaving the card wall. */
-function SubtopicFocusSheet({
-  topicId,
-  config,
-  stream,
-  currentUserId,
-  agents,
-  members,
-  machines,
-  onClose,
-  onOpenSubtopic,
-  onOpenRun,
-  onPreviewAttachment,
-  onDownloadAttachment,
-  onTopicUpdated,
-}: {
-  topicId: string | null;
-  config: ClientConfig;
-  stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null };
-  currentUserId: string | null;
-  agents: Agent[];
-  members: Member[];
-  machines: Parameters<typeof describeWorkItems>[3];
-  onClose: () => void;
-  onOpenSubtopic: (id: string) => void;
-  onOpenRun: (topicId: string, runId: string) => void;
-  onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
-  onDownloadAttachment: (attachment: MessageAttachment) => void;
-  onTopicUpdated: () => void;
-}) {
-  const { t } = useI18n();
-  const { toast } = useToast();
-  const conversation = useConversation(config, topicId, stream);
-  const attachmentDraft = useAttachmentDraft(config);
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [conclusionOpen, setConclusionOpen] = useState(false);
-  const [subtopicOpen, setSubtopicOpen] = useState(false);
-  const [decidingId, setDecidingId] = useState<string | null>(null);
-  const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
-
-  const topic = conversation.topic;
-  const directory = useMemo(() => buildDirectory(topic, members, agents), [topic, members, agents]);
-  const workStates = useMemo(
-    () => describeWorkItems(conversation.workItems, conversation.runs, agents, machines),
-    [conversation.workItems, conversation.runs, agents, machines],
-  );
-  const presence = useMemo(() => applyWorkStates(conversation.presence, workStates), [conversation.presence, workStates]);
-  const activeRuns = useMemo(() => conversation.runs.filter((r) => isActiveRun(r.state)), [conversation.runs]);
-  const dormant = isDormantSubtopic(topic);
-  const canStart = canStartSubtopic(topic, currentUserId);
-
-  const localizeFailure = useCallback(
-    (failure: ApiFailure | null, fallbackKey: string) => {
-      if (!failure) return t(fallbackKey);
-      const reason = errorReasonKey(failure.code, failure.details?.reason);
-      return t(reason ?? failure.messageKey);
-    },
-    [t],
-  );
-
-  return (
-    <Sheet open={Boolean(topicId)} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent side="right" className="flex w-[min(94vw,540px)] flex-col gap-0 border-l border-line bg-surface p-0">
-        <SheetHeader className="sr-only">
-          <SheetTitle>{topic?.title ?? t("detail.subtopics")}</SheetTitle>
-          <SheetDescription>{t("topics.rail.description")}</SheetDescription>
-        </SheetHeader>
-        {topic ? (
-          <>
-            <div className="flex items-center gap-2 border-b border-line-soft px-4 py-3 pr-12">
-              <TopicStatusMenu
-                status={topic.status}
-                onSelect={(status: TopicStatus) => {
-                  void updateTopic(config, topic.id, { status }, topic.version)
-                    .then(() => {
-                      void conversation.actions.sync("delta");
-                      onTopicUpdated();
-                    })
-                    .catch((error) =>
-                      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unknown"), tone: "error" }),
-                    );
-                }}
-                trigger={() => (
-                  <button
-                    type="button"
-                    className={cn(badgeVariants({ variant: "outline" }), "h-7 gap-1.5 rounded-full px-2.5 text-mini")}
-                  >
-                    <TopicStatusIcon status={topic.status} />
-                    <span>{t(`topic.status.${topic.status}`)}</span>
-                  </button>
-                )}
-              />
-              <h2 className="m-0 min-w-0 flex-1 truncate text-body-lg font-semibold text-ink">{topic.title}</h2>
-              {topic.parent_topic_id ? (
-                <Button size="sm" variant="secondary" className="h-7 px-2.5 text-tiny" onClick={() => setConclusionOpen(true)}>
-                  {t("subtopic.conclusion")}
-                </Button>
-              ) : null}
-            </div>
-
-            {dormant ? (
-              <SubtopicStartBanner
-                canStart={canStart}
-                starting={starting}
-                onStart={() => {
-                  setStarting(true);
-                  void startSubtopic(config, topic.id)
-                    .then(() => {
-                      void conversation.actions.sync("delta");
-                      onTopicUpdated();
-                      toast({ message: t("subtopic.startedToast") });
-                    })
-                    .catch((error) =>
-                      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "subtopic.startFailed"), tone: "error" }),
-                    )
-                    .finally(() => setStarting(false));
-                }}
-              />
-            ) : null}
-
-            <div className="flex min-h-0 flex-1 flex-col">
-              <MessageStream
-                compact
-                viewportId={`subtopic-sheet-${topic.id}`}
-                topic={topic}
-                config={config}
-                messages={conversation.messages}
-                workStates={workStates}
-                runs={conversation.runs}
-                operations={conversation.operations}
-                directory={directory}
-                currentUserId={currentUserId}
-                decidingId={decidingId}
-                decideFailure={null}
-                onDecide={(operation, decision) => {
-                  setDecidingId(operation.id);
-                  void conversation.actions
-                    .decide(operation, decision)
-                    .then(() => conversation.actions.sync("delta"))
-                    .finally(() => setDecidingId(null));
-                }}
-                onStopRun={(run) => void cancelRun(config, run.id).then(() => conversation.actions.sync("delta"))}
-                onRetryRun={(runId) => {
-                  setRetryingRunId(runId);
-                  void retryRun(config, runId)
-                    .then(() => conversation.actions.sync("delta"))
-                    .finally(() => setRetryingRunId(null));
-                }}
-                retryingRunId={retryingRunId}
-                onOpenRun={(runId) => onOpenRun(topic.id, runId)}
-                onOpenSubtopic={onOpenSubtopic}
-                onDownload={onDownloadAttachment}
-                onPreviewAttachment={onPreviewAttachment}
-                hasEarlier={conversation.hasEarlier}
-                loadingEarlier={conversation.loadingEarlier}
-                onLoadEarlier={() => void conversation.actions.loadEarlier()}
-              />
-            </div>
-
-            <div className="border-t border-line-soft">
-              <Composer
-                compact
-                directory={directory}
-                presence={presence}
-                sending={sending}
-                failure={sendError}
-                activeRuns={activeRuns.length}
-                onStop={() => void Promise.allSettled(activeRuns.map((run) => cancelRun(config, run.id))).then(() => conversation.actions.sync("delta"))}
-                attachments={attachmentDraft.items}
-                onUpload={attachmentDraft.upload}
-                onRemoveAttachment={attachmentDraft.remove}
-                onPreviewAttachment={(att) => onPreviewAttachment(att)}
-                draftId={topic.id}
-                onRestoreAttachments={attachmentDraft.restore}
-                onSend={async (text, mentions) => {
-                  setSending(true);
-                  setSendError(null);
-                  try {
-                    await conversation.actions.send(text, {
-                      mentions,
-                      clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-                    });
-                    attachmentDraft.reset();
-                    onTopicUpdated();
-                    return true;
-                  } catch (error) {
-                    setSendError(localizeFailure(error instanceof ApiFailure ? error : null, "chat.sendFailed"));
-                    return false;
-                  } finally {
-                    setSending(false);
-                  }
-                }}
-                onOpenSubtopic={() => setSubtopicOpen(true)}
-              />
-            </div>
-
-            <ConclusionDialog
-              open={conclusionOpen}
+      <Sheet open={Boolean(sheetTopic)} onOpenChange={(open) => { if (!open) setSheetTopic(null); }}>
+        <SheetContent
+          side="right"
+          showClose={false}
+          className="flex w-[min(95vw,1100px)] max-w-none flex-col gap-0 overflow-hidden border-l border-line bg-surface p-0"
+        >
+          <SheetHeader className="sr-only">
+            <SheetTitle>
+              {topics.find((item) => item.id === sheetTopic?.id)?.title ?? t("chat.detail")}
+            </SheetTitle>
+            <SheetDescription>{t("topics.rail.description")}</SheetDescription>
+          </SheetHeader>
+          {sheetTopic ? (
+            <TopicConversationPane
+              embedded
               config={config}
-              subtopicId={topic.id}
-              onClose={() => setConclusionOpen(false)}
-              onPosted={() => {
-                setConclusionOpen(false);
-                void conversation.actions.sync("delta");
-                onTopicUpdated();
-              }}
-            />
-
-            <SubtopicDialog
-              open={subtopicOpen}
-              config={config}
-              topic={topic}
+              topicId={sheetTopic.id}
+              stream={stream}
+              currentUserId={currentUserId}
+              currentUserName={currentUserName}
               agents={agents}
               members={members}
-              onClose={() => setSubtopicOpen(false)}
-              onCreated={(created) => {
-                setSubtopicOpen(false);
-                onOpenSubtopic(created.id);
-              }}
-            />
-          </>
-        ) : (
-          <div className="grid flex-1 place-items-center p-6">
-            <StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[320px]" />
-          </div>
-        )}
-      </SheetContent>
-    </Sheet>
-  );
-}
-
-/** Slide-over right sidebar reusing the shared TopicDetail inspector without leaving the tiled view. */
-function TopicDetailSheet({
-  topicId,
-  config,
-  stream,
-  currentUserId,
-  agents,
-  members,
-  projects,
-  projectName,
-  canManage,
-  onClose,
-  onOpenSubtopic,
-  onOpenRun,
-  onPreviewAttachment,
-  onDownloadAttachment,
-  onTopicUpdated,
-}: {
-  topicId: string | null;
-  config: ClientConfig;
-  stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null };
-  currentUserId: string | null;
-  agents: Agent[];
-  members: Member[];
-  machines: Parameters<typeof describeWorkItems>[3];
-  projects: Project[];
-  projectName: (id: string) => string | undefined;
-  canManage: (topic: Topic) => boolean;
-  onClose: () => void;
-  onOpenSubtopic: (id: string) => void;
-  onOpenRun: (topicId: string, runId: string) => void;
-  onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
-  onDownloadAttachment: (attachment: MessageAttachment) => void;
-  onTopicUpdated: () => void;
-}) {
-  const { t } = useI18n();
-  const { toast } = useToast();
-  const conversation = useConversation(config, topicId, stream);
-  const topic = conversation.topic;
-  const topicResources = useTopicResources(config, topicId, conversation.messages.at(-1)?.id);
-  const runHistory = useTopicRunHistory(config, topicId, conversation.runs);
-
-  const [participantOpen, setParticipantOpen] = useState(false);
-  const [conclusionOpen, setConclusionOpen] = useState(false);
-  const [resourcesOpen, setResourcesOpen] = useState(false);
-
-  const directory = useMemo(() => buildDirectory(topic, members, agents), [topic, members, agents]);
-  const people = useMemo(() => {
-    const list: Array<{ kind: ParticipantKind; id: string; name: string; avatar?: string }> = agents.map((agent) => ({
-      kind: "agent" as const,
-      id: agent.id,
-      name: agent.name,
-    }));
-    for (const member of members) {
-      list.push({
-        kind: "user",
-        id: member.user_id,
-        name: member.display_name || member.email || member.user_id.slice(0, 8),
-        avatar: member.avatar,
-      });
-    }
-    return list;
-  }, [agents, members]);
-
-  const localizeFailure = useCallback(
-    (failure: ApiFailure | null, fallbackKey: string) => {
-      if (!failure) return t(fallbackKey);
-      const reason = errorReasonKey(failure.code, failure.details?.reason);
-      return t(reason ?? failure.messageKey);
-    },
-    [t],
-  );
-
-  const patchTopic = async (body: TopicUpdate) => {
-    if (!topic) return;
-    try {
-      await updateTopic(config, topic.id, body, topic.version);
-      await conversation.actions.sync("delta");
-      onTopicUpdated();
-    } catch (error) {
-      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unknown"), tone: "error" });
-    }
-  };
-
-  const changeVisibility = async (visibility: TopicVisibility) => {
-    if (!topic || topic.visibility === visibility) return;
-    try {
-      const updated = await updateTopic(config, topic.id, { visibility }, topic.version);
-      await conversation.actions.sync("delta");
-      onTopicUpdated();
-      toast({ message: t("chat.visibilityChanged", { value: t(`topic.visibility.${updated.visibility}`) }) });
-    } catch (error) {
-      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unknown"), tone: "error" });
-    }
-  };
-
-  const changeMode = async (mode: "directed" | "free") => {
-    if (!topic || topic.mode === mode) return;
-    try {
-      const updated = await updateTopic(config, topic.id, { mode }, topic.version);
-      await conversation.actions.sync("delta");
-      onTopicUpdated();
-      toast({ message: t("chat.modeSwitched", { mode: t(`topic.mode.${updated.mode}`) }) });
-    } catch (error) {
-      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.modeSwitchFailed"), tone: "error" });
-    }
-  };
-
-  const resourcesPending = Boolean(topic) && !topicResources.settled;
-  const canConclude = useMemo(() => {
-    if (!topic || !currentUserId) return undefined;
-    return topic.participants.some((participant) => participant.kind === "user" && participant.id === currentUserId);
-  }, [topic, currentUserId]);
-
-  return (
-    <Sheet open={Boolean(topicId)} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent side="right" className="flex w-[min(92vw,340px)] flex-col gap-0 border-l border-line bg-surface-2 p-0">
-        <SheetHeader className="sr-only">
-          <SheetTitle>{topic?.title ?? t("chat.detail")}</SheetTitle>
-          <SheetDescription>{t("topics.rail.description")}</SheetDescription>
-        </SheetHeader>
-
-        <div className="flex flex-none items-center gap-2 border-b border-line-soft px-4 py-3 pr-12">
-          <h2 className="m-0 min-w-0 flex-1 truncate text-body-lg font-semibold text-ink">
-            {topic?.title ?? t("chat.detail")}
-          </h2>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {conversation.failure && !topic ? (
-            <div className="p-4">
-              <ErrorNotice failure={conversation.failure} onRetry={() => void conversation.actions.sync("full")} />
-            </div>
-          ) : topic && !resourcesPending ? (
-            <TopicDetail
-              className="is-inline"
-              topic={topic}
-              directory={directory}
-              runs={runHistory.runs}
-              runHistory={runHistory}
-              onOpenRun={(runId) => onOpenRun(topic.id, runId)}
-              projectName={topic.project_id ? projectName(topic.project_id) : undefined}
-              resources={topicResources}
-              config={config}
+              machines={machines}
+              groups={groups}
+              projects={projects}
+              projectName={projectName}
+              canManageTopic={canManage}
+              defaultDetailOpen={sheetTopic.detailOpen}
+              onClose={() => setSheetTopic(null)}
+              onSelectTopic={(nextId) =>
+                setSheetTopic((current) => (current ? { ...current, id: nextId } : { id: nextId, detailOpen: false }))
+              }
+              onOpenRun={onOpenRun}
               onPreviewAttachment={onPreviewAttachment}
               onDownloadAttachment={onDownloadAttachment}
-              onOpenResources={() => setResourcesOpen(true)}
-              canConclude={canConclude}
-              canManage={canManage(topic)}
-              people={people}
-              projects={projects}
-              onStatusChange={(status) => void patchTopic({ status })}
-              onOwnerChange={(owner) => void patchTopic({ owner })}
-              onVisibilityChange={(visibility) => void changeVisibility(visibility)}
-              onModeChange={(mode) => void changeMode(mode)}
-              onProjectChange={(projectId) => void patchTopic({ project_id: projectId })}
-              onOpenSubtopic={onOpenSubtopic}
-              onInvite={() => setParticipantOpen(true)}
-              onConclusion={() => setConclusionOpen(true)}
+              onReloadMachines={onReloadMachines}
+              onTopicMutated={() => void onReload()}
             />
-          ) : (
-            <TopicDetailSkeleton className="is-inline" />
-          )}
-        </div>
-
-        {topic ? (
-          <>
-            <ParticipantDialog
-              open={participantOpen}
-              config={config}
-              topic={topic}
-              agents={agents}
-              members={members}
-              currentUserId={currentUserId}
-              onClose={() => setParticipantOpen(false)}
-              onUpdated={() => {
-                void conversation.actions.sync("delta");
-                onTopicUpdated();
-              }}
-              onFailure={() => undefined}
-            />
-
-            <ConclusionDialog
-              open={conclusionOpen}
-              config={config}
-              subtopicId={topic.id}
-              onClose={() => setConclusionOpen(false)}
-              onPosted={() => {
-                setConclusionOpen(false);
-                void conversation.actions.sync("delta");
-                onTopicUpdated();
-              }}
-            />
-
-            <ResourceDialog
-              open={resourcesOpen}
-              onClose={() => setResourcesOpen(false)}
-              state={topicResources}
-              config={config}
-              onPreview={onPreviewAttachment}
-              onDownload={onDownloadAttachment}
-            />
-          </>
-        ) : null}
-      </SheetContent>
-    </Sheet>
+          ) : null}
+        </SheetContent>
+      </Sheet>
+    </div>
   );
 }

@@ -477,13 +477,26 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(within(card1).getByText("已完成限流阈值评估，建议开启自适应令牌桶。")).toBeInTheDocument();
     });
 
-    // Open topic detail from card header -> opens right Sheet with shared TopicDetail without leaving tiled view
+    // Open topic detail from card header -> opens right Sheet with shared conversation + TopicDetail without leaving tiled view
     fireEvent.click(within(card1).getByRole("button", { name: "详情" }));
     const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelector(".chat-layout.no-rail")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("heading", { name: "集群网关限流改造", level: 1 })).toBeInTheDocument();
     expect(dialog.querySelector("[data-slot='topic-detail']")).toBeInTheDocument();
     expect(readTopicLayout("w1:u1")).toBe("cards");
 
     fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Clicking focus mode on a card also opens the slide-over conversation sheet without switching back to split view
+    fireEvent.click(within(card1).getByRole("button", { name: "专注模式" }));
+    const focusDialog = await screen.findByRole("dialog");
+    expect(await within(focusDialog).findByRole("heading", { name: "集群网关限流改造", level: 1 })).toBeInTheDocument();
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+
+    fireEvent.keyDown(focusDialog, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
@@ -521,9 +534,10 @@ describe("话题页卡片平铺视图与交互", () => {
     const notice = await screen.findByRole("status");
     expect(within(notice).getByText("「集群网关限流改造」有新消息")).toBeInTheDocument();
 
-    // Clicking "话题详情" on the floating notice opens the right detail sidebar directly
+    // Clicking "话题详情" on the floating notice opens the shared conversation + detail sidebar directly
     fireEvent.click(within(notice).getByRole("button", { name: "话题详情" }));
     const detailSheet = await screen.findByRole("dialog");
+    expect(await within(detailSheet).findByRole("heading", { name: "集群网关限流改造", level: 1 })).toBeInTheDocument();
     expect(detailSheet.querySelector("[data-slot='topic-detail']")).toBeInTheDocument();
     expect(readTopicLayout("w1:u1")).toBe("cards");
 

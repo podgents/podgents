@@ -1,0 +1,1039 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ChevronDown, MessageSquare, PanelRight, Pencil, Search, Square, X } from "lucide-react";
+
+import { ErrorNotice } from "@/components/ErrorNotice";
+import { UserAvatar } from "@/components/avatars/UserAvatar";
+import { AgentPresence } from "@/components/gent/AgentPresence";
+import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import { NotificationBell } from "@/components/shell/NotificationCenter";
+import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
+import { Composer } from "@/components/topics/Composer";
+import { MessageStream } from "@/components/topics/MessageStream";
+import { NewTopicStage } from "@/components/topics/NewTopicStage";
+import { ParticipantDialog } from "@/components/topics/ParticipantDialog";
+import { ResourceDialog } from "@/components/topics/ResourceDialog";
+import { ConclusionDialog, SubtopicDialog } from "@/components/topics/SubtopicDialog";
+import { SubtopicStartBanner } from "@/components/topics/SubtopicStartBanner";
+import { TopicDetail } from "@/components/topics/TopicDetail";
+import { TopicDetailSkeleton } from "@/components/topics/TopicDetailSkeleton";
+import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
+import { buildDirectory } from "@/components/topics/directory";
+import { badgeVariants } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Drawer } from "@/components/ui/drawer";
+import { SidebarTrigger } from "@/components/ui/sidebar";
+import { StatePanel } from "@/components/ui/state-panel";
+import { useToast } from "@/components/ui/toast";
+import { useBelow } from "@/hooks/use-mobile";
+import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import { useConversation } from "@/hooks/useConversation";
+import { useTopicResources } from "@/hooks/useTopicResources";
+import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
+import { agentWho } from "@/lib/agentIdentity";
+import type { ClientConfig } from "@/lib/api";
+import type { Agent, Machine, Project, WorkGroup } from "@/lib/catalog";
+import { cn } from "@/lib/cn";
+import {
+  cancelRun,
+  cancelTopicResponses,
+  isActiveRun,
+  retryRun,
+  startSubtopic,
+  updateTopic,
+  type MessageAttachment,
+  type ParticipantKind,
+  type Topic,
+  type TopicStatus,
+  type TopicUpdate,
+  type TopicVisibility,
+} from "@/lib/conversation";
+import { ApiFailure } from "@/lib/errors";
+import { useI18n } from "@/lib/i18n";
+import type { Member } from "@/lib/identity";
+import { errorReasonKey } from "@/lib/messages";
+import { RUN_NOTIFICATION_TYPES } from "@/lib/notifications";
+import type { PresenceState } from "@/lib/presence";
+import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
+import { applyWorkStates, describeWorkItems, type WorkProgress } from "@/lib/workQueue";
+import { useOptionalNotifications } from "@/providers/notifications";
+import { useUnread } from "@/providers/unread";
+import type { EventEnvelope } from "@contracts/event-envelope";
+
+/** Agent chips that keep a face in the header; the rest fold into a count. */
+const HEADER_AGENT_LIMIT = 4;
+/** States that earn a caption: an agent is doing something, blocked, or failed. */
+const LIVE_PRESENCE = new Set<PresenceState>(["thinking", "working", "waiting", "error"]);
+
+export interface TopicConversationPaneProps {
+  config: ClientConfig;
+  topicId: string | null;
+  stream: {
+    events: EventEnvelope[];
+    cursor: number;
+    status: string;
+    attempts: number;
+    resetReason: string | null;
+    retry: () => void;
+  };
+  currentUserId: string | null;
+  currentUserName?: string | null;
+  agents: Agent[];
+  members: Member[];
+  machines: Machine[];
+  groups: WorkGroup[];
+  projects: Project[];
+  projectName: (id: string) => string | undefined;
+  canManageTopic: (topic: Topic) => boolean;
+  /** Optional left rail & splitter rendered inside the shared `.chat-layout` grid (split view). */
+  rail?: ReactNode;
+  railWidth?: number;
+  /** True when creating a new topic in split view. */
+  creating?: boolean;
+  /** Allow empty state to fall back to NewTopicStage when the workspace has no topics yet. */
+  allowEmptyNewStage?: boolean;
+  /** True when the pane lives inside a slide-over sheet rather than the split view. */
+  embedded?: boolean;
+  /** Initial open state for the right-hand TopicDetail column. */
+  defaultDetailOpen?: boolean;
+  /** Parent list loading/failure passed from split view. */
+  listLoading?: boolean;
+  listFailure?: ApiFailure | null;
+  keepUnselected?: boolean;
+  railOpen?: boolean;
+  onOpenRail?: () => void;
+  /** Optional close button placed in the header action row when embedded in a sheet. */
+  onClose?: () => void;
+  onSelectTopic: (topicId: string) => void;
+  onOpenRun: (topicId: string, runId: string) => void;
+  onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
+  onDownloadAttachment: (attachment: MessageAttachment) => void;
+  onReloadMachines?: () => void;
+  onTopicCreated?: (created: Topic) => void;
+  onTopicMutated?: () => void;
+  onConversationLoaded?: (topic: Topic) => void;
+  onNotFound?: (topicId: string) => void;
+}
+
+/**
+ * Shared topic conversation + detail inspector workspace.
+ *
+ * Used by both classic split view (with TopicRail) and the tiled card view's slide-over sheet,
+ * keeping message stream, header presence/actions, composer, and TopicDetail identical.
+ */
+export function TopicConversationPane({
+  config,
+  topicId,
+  stream,
+  currentUserId,
+  currentUserName = null,
+  agents,
+  members,
+  machines,
+  groups,
+  projects,
+  projectName,
+  canManageTopic,
+  rail,
+  railWidth,
+  creating = false,
+  allowEmptyNewStage = false,
+  embedded = false,
+  defaultDetailOpen = false,
+  listLoading = false,
+  listFailure = null,
+  keepUnselected = false,
+  railOpen = false,
+  onOpenRail,
+  onClose,
+  onSelectTopic,
+  onOpenRun,
+  onPreviewAttachment,
+  onDownloadAttachment,
+  onReloadMachines,
+  onTopicCreated,
+  onTopicMutated,
+  onConversationLoaded,
+  onNotFound,
+}: TopicConversationPaneProps) {
+  const { t } = useI18n();
+  const { toast } = useToast();
+
+  const conversation = useConversation(config, topicId, stream);
+  const runHistory = useTopicRunHistory(config, topicId, conversation.runs);
+  const attachmentDraft = useAttachmentDraft(config);
+  const topicResources = useTopicResources(config, topicId, conversation.messages.at(-1)?.id);
+
+  const topic = conversation.topic;
+  const isCreating = !topicId && creating;
+  const directory = useMemo(() => buildDirectory(topic, members, agents), [topic, members, agents]);
+
+  const workStates = useMemo<WorkProgress[]>(
+    () => describeWorkItems(conversation.workItems, conversation.runs, agents, machines),
+    [conversation.workItems, conversation.runs, agents, machines],
+  );
+  const presence = useMemo(() => applyWorkStates(conversation.presence, workStates), [conversation.presence, workStates]);
+
+  const waitingSignature = useMemo(
+    () =>
+      workStates
+        .filter((state) => state.phase === "waiting")
+        .map((state) => `${state.item.id}:${state.reasonKey}`)
+        .join("|"),
+    [workStates],
+  );
+  useEffect(() => {
+    if (!waitingSignature) return;
+    onReloadMachines?.();
+  }, [waitingSignature, onReloadMachines]);
+
+  const { markRead: markTopicRead } = useUnread();
+  const openTopicId = topic?.id ?? null;
+  const parentTopicId = topic?.parent_topic_id ?? null;
+  const openWatermark = topic?.watermark ?? 0;
+  const markNotificationsForTopic = useOptionalNotifications()?.markLinkRead;
+  const clearedTopicRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openTopicId) {
+      clearedTopicRef.current = null;
+      return;
+    }
+    markTopicRead(openTopicId, openWatermark);
+    if (clearedTopicRef.current === openTopicId) return;
+    clearedTopicRef.current = openTopicId;
+    void markNotificationsForTopic?.(`topics/${openTopicId}`, RUN_NOTIFICATION_TYPES);
+  }, [openTopicId, openWatermark, markTopicRead, markNotificationsForTopic]);
+
+  useEffect(() => {
+    if (!topic || topic.id !== topicId || topic.workspace_id !== config.workspaceId) return;
+    onConversationLoaded?.(topic);
+  }, [topic, topicId, config.workspaceId, onConversationLoaded]);
+
+  const conversationFailureCode = conversation.failure?.code;
+  useEffect(() => {
+    if (conversationFailureCode !== "not_found" || !topicId) return;
+    onNotFound?.(topicId);
+  }, [conversationFailureCode, topicId, onNotFound]);
+
+  const [subtopicOpen, setSubtopicOpen] = useState(false);
+  const [startingSubtopic, setStartingSubtopic] = useState(false);
+  const [participantOpen, setParticipantOpen] = useState(false);
+  const [conclusionOpen, setConclusionOpen] = useState(false);
+  // Embedded sheets omit the left topic rail, so side-by-side detail fits down to 860px.
+  const compactDetail = useBelow(embedded ? 860 : 1100);
+  const [detailOpen, setDetailOpen] = useState(defaultDetailOpen);
+  const [resourcesOpen, setResourcesOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const [composerHeight, setComposerHeight] = useState(0);
+  const [decideError, setDecideError] = useState<{ id: string; message: string } | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+
+  useEffect(() => {
+    setDetailOpen(defaultDetailOpen);
+    setDrawerOpen(false);
+    setSearching(false);
+    setQuery("");
+  }, [defaultDetailOpen, topicId]);
+
+  const canConclude = useMemo(() => {
+    if (!topic || !currentUserId) return undefined;
+    return topic.participants.some((participant) => participant.kind === "user" && participant.id === currentUserId);
+  }, [topic, currentUserId]);
+  const canManage = topic ? canManageTopic(topic) : false;
+  const canStart = canStartSubtopic(topic, currentUserId);
+  const dormantSubtopic = isDormantSubtopic(topic);
+
+  const people = useMemo(() => {
+    const list: Array<{ kind: ParticipantKind; id: string; name: string; avatar?: string }> = agents.map((agent) => ({
+      kind: "agent" as const,
+      id: agent.id,
+      name: agent.name,
+    }));
+    for (const member of members) {
+      list.push({
+        kind: "user",
+        id: member.user_id,
+        name: member.display_name || member.email || member.user_id.slice(0, 8),
+        avatar: member.avatar,
+      });
+    }
+    return list;
+  }, [agents, members]);
+
+  const localizeFailure = useCallback(
+    (failure: ApiFailure | null, fallbackKey: string) => {
+      if (!failure) return t(fallbackKey);
+      const reason = errorReasonKey(failure.code, failure.details?.reason);
+      return t(reason ?? failure.messageKey);
+    },
+    [t],
+  );
+
+  const filteredMessages = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!searching || !term) return conversation.messages;
+    return conversation.messages.filter((message) => (message.body ?? "").toLowerCase().includes(term));
+  }, [conversation.messages, searching, query]);
+
+  const send = async (text: string, mentions: string[]) => {
+    setSending(true);
+    setSendError(null);
+    try {
+      await conversation.actions.send(text, {
+        mentions,
+        clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      });
+      attachmentDraft.reset();
+      onTopicMutated?.();
+      return true;
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      setSendError(localizeFailure(failure, "chat.sendFailed"));
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const [cancellingAll, setCancellingAll] = useState(false);
+  const cancelAll = async () => {
+    if (!topic || cancellingAll) return;
+    setCancellingAll(true);
+    try {
+      await cancelTopicResponses(config, topic.id);
+      await conversation.actions.sync("delta");
+      onTopicMutated?.();
+    } catch (error) {
+      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.cancelAllFailed") });
+    } finally {
+      setCancellingAll(false);
+    }
+  };
+
+  const activeRuns = useMemo(() => conversation.runs.filter((run) => isActiveRun(run.state)), [conversation.runs]);
+  const [stopPending, setStopPending] = useState(false);
+  const stopRuns = async (runIds: string[]) => {
+    const targets = runIds.filter((id) => activeRuns.some((run) => run.id === id));
+    if (targets.length === 0 || stopPending) return;
+    setStopPending(true);
+    try {
+      const results = await Promise.allSettled(targets.map((id) => cancelRun(config, id)));
+      await conversation.actions.sync("delta");
+      onTopicMutated?.();
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (rejected) {
+        toast({
+          message: localizeFailure(rejected.reason instanceof ApiFailure ? rejected.reason : null, "chat.stopFailed"),
+        });
+      }
+    } finally {
+      setStopPending(false);
+    }
+  };
+
+  const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
+  const retryRuns = async (runId: string) => {
+    if (retryingRunId) return;
+    setRetryingRunId(runId);
+    try {
+      await retryRun(config, runId);
+      await conversation.actions.sync("delta");
+      onTopicMutated?.();
+    } catch (error) {
+      toast({
+        message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.runNote.retryFailed"),
+      });
+    } finally {
+      setRetryingRunId(null);
+    }
+  };
+
+  const changeMode = async (mode: "directed" | "free") => {
+    if (!topic || topic.mode === mode) return;
+    try {
+      const updated = await updateTopic(config, topic.id, { mode }, topic.version);
+      conversation.actions.sync("delta");
+      onTopicMutated?.();
+      toast({ message: t("chat.modeSwitched", { mode: t(`topic.mode.${updated.mode}`) }) });
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      toast({ message: localizeFailure(failure, "chat.modeSwitchFailed") });
+    }
+  };
+
+  const startDiscussion = async () => {
+    if (!topic || startingSubtopic) return;
+    setStartingSubtopic(true);
+    try {
+      await startSubtopic(config, topic.id);
+      await conversation.actions.sync("delta");
+      onTopicMutated?.();
+      toast({ message: t("subtopic.startedToast") });
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      toast({ message: localizeFailure(failure, "subtopic.startFailed") });
+    } finally {
+      setStartingSubtopic(false);
+    }
+  };
+
+  const changeStatus = async (status: TopicStatus) => {
+    if (!topic) return;
+    try {
+      await updateTopic(config, topic.id, { status }, topic.version);
+      conversation.actions.sync("delta");
+      onTopicMutated?.();
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      toast({ message: localizeFailure(failure, "error.unknown") });
+    }
+  };
+
+  const patchTopic = async (body: TopicUpdate) => {
+    if (!topic) return;
+    try {
+      await updateTopic(config, topic.id, body, topic.version);
+      conversation.actions.sync("delta");
+      onTopicMutated?.();
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      toast({ message: localizeFailure(failure, "error.unknown") });
+    }
+  };
+
+  const changeVisibility = async (visibility: TopicVisibility) => {
+    if (!topic) return;
+    try {
+      await updateTopic(config, topic.id, { visibility }, topic.version);
+      conversation.actions.sync("delta");
+      onTopicMutated?.();
+      toast({ message: t("chat.visibilityChanged", { value: t(`topic.visibility.${visibility}`) }) });
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      toast({ message: localizeFailure(failure, "error.unknown") });
+    }
+  };
+
+  const titleCancelled = useRef(false);
+  const startRename = () => {
+    if (!topic) return;
+    titleCancelled.current = false;
+    setTitleDraft(topic.title);
+    setRenaming(true);
+  };
+  const cancelRename = () => {
+    titleCancelled.current = true;
+    setRenaming(false);
+  };
+  const commitTitle = async () => {
+    if (!topic) return;
+    if (titleCancelled.current) return;
+    titleCancelled.current = true;
+    const next = titleDraft.trim();
+    setRenaming(false);
+    if (!next || next === topic.title) return;
+    try {
+      await updateTopic(config, topic.id, { title: next }, topic.version);
+      conversation.actions.sync("delta");
+      onTopicMutated?.();
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      toast({ message: localizeFailure(failure, "topic.renameFailed") });
+    }
+  };
+
+  const decide = async (operationId: string, decision: "approved" | "rejected") => {
+    const operation = conversation.operations.find((item) => item.id === operationId);
+    if (!operation) return;
+    setDecidingId(operationId);
+    setDecideError(null);
+    try {
+      await conversation.actions.decide(operation, decision);
+      void conversation.actions.sync("delta");
+      onTopicMutated?.();
+    } catch (error) {
+      const failure = error instanceof ApiFailure ? error : null;
+      setDecideError({ id: operationId, message: localizeFailure(failure, "elev.decisionFailed") });
+      void conversation.actions.refreshOperations();
+    } finally {
+      setDecidingId(null);
+    }
+  };
+
+  const waitingDetail = (agentId: string) => {
+    const pending = conversation.operations.some(
+      (operation) => operation.agent_id === agentId && operation.state === "requested",
+    );
+    if (pending) return t("chat.presence.waitingApproval");
+    const queuedWork = workStates.find((state) => state.item.agent_id === agentId && state.phase === "waiting");
+    if (queuedWork) return t(queuedWork.reasonKey);
+    const run = conversation.runs.find(
+      (item) => item.agent_id === agentId && (item.state === "waiting" || item.state === "queued"),
+    );
+    if (!run) return undefined;
+    if (run.state === "queued") return t("run.state.queued");
+    return (run.waiting_reason ? t(`run.waiting.${run.waiting_reason}`) : "") || t("run.state.waiting");
+  };
+
+  const latestRunByAgent = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const run of runHistory.runs) {
+      if (!map.has(run.agent_id)) map.set(run.agent_id, run.id);
+    }
+    return map;
+  }, [runHistory.runs]);
+
+  useLayoutEffect(() => {
+    const node = composerRef.current;
+    if (!node) return;
+    const measure = () => setComposerHeight(Math.ceil(node.getBoundingClientRect().height));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [topic?.id]);
+
+  const agentParticipants = topic ? topic.participants.filter((item) => item.kind === "agent") : [];
+  const userParticipants = topic ? topic.participants.filter((item) => item.kind === "user") : [];
+  const headerAgents = agentParticipants.slice(0, HEADER_AGENT_LIMIT);
+  const foldedAgents = agentParticipants.slice(HEADER_AGENT_LIMIT);
+  const liveAgentId = headerAgents.find((participant) =>
+    LIVE_PRESENCE.has(presence.get(participant.id)?.state ?? "idle"),
+  )?.id;
+  const failure = conversation.failure ?? listFailure;
+  const detailVisible = detailOpen && !compactDetail;
+  const resourcesPending = Boolean(topic) && !topicResources.settled;
+  const detailPending = detailVisible && Boolean(topicId) && !conversation.failure && (!topic || resourcesPending);
+  const showDetailColumn = !isCreating && detailVisible && Boolean(topicId) && (Boolean(topic) || detailPending);
+  const showNewStage =
+    isCreating || (allowEmptyNewStage && !topicId && !keepUnselected && !failure && !conversation.loading && !listLoading);
+
+  return (
+    <>
+      <div
+        className={cn("chat-layout", embedded && "no-rail", !showDetailColumn && "no-detail")}
+        data-stream-status={stream.status}
+        style={railWidth !== undefined ? ({ "--rail-w": `${railWidth}px` } as React.CSSProperties) : undefined}
+      >
+        {rail}
+
+        <section className="chat" aria-label={showNewStage ? t("topics.new") : (topic?.title ?? t("nav.topics"))}>
+          {showNewStage ? (
+            <div className="chat-head chat-head-minimal desk:hidden">
+              <div className="chat-title">
+                <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} />
+                {onOpenRail ? (
+                  <span className="desk:hidden">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={t("nav.topics")}
+                      aria-expanded={railOpen}
+                      onClick={onOpenRail}
+                    >
+                      <MessageSquare className="ic" aria-hidden="true" />
+                    </button>
+                  </span>
+                ) : null}
+                <div className="right">
+                  <NotificationBell />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="chat-head">
+              <div className="chat-title">
+                {!embedded ? <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} /> : null}
+                {parentTopicId ? (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={t("chat.back")}
+                    title={t("chat.back")}
+                    onClick={() => onSelectTopic(parentTopicId)}
+                  >
+                    <ArrowLeft className="ic" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {onOpenRail ? (
+                  <span className="desk:hidden">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={t("nav.topics")}
+                      aria-expanded={railOpen}
+                      onClick={onOpenRail}
+                    >
+                      <MessageSquare className="ic" aria-hidden="true" />
+                    </button>
+                  </span>
+                ) : null}
+                {renaming && topic ? (
+                  <input
+                    className="chat-title-input"
+                    value={titleDraft}
+                    autoFocus
+                    aria-label={t("topic.rename")}
+                    onChange={(event) => setTitleDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void commitTitle();
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelRename();
+                      }
+                    }}
+                    onBlur={() => void commitTitle()}
+                  />
+                ) : (
+                  <div className="chat-title-name">
+                    <h1>{topic?.title ?? t("nav.topics")}</h1>
+                    {topic && canManage ? (
+                      <button
+                        type="button"
+                        className="chat-title-edit"
+                        aria-label={t("topic.rename")}
+                        title={t("topic.rename")}
+                        onClick={startRename}
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+                {topic ? (
+                  <TopicStatusMenu
+                    status={topic.status}
+                    onSelect={(status) => void changeStatus(status)}
+                    trigger={({ open }) => (
+                      <button
+                        type="button"
+                        aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
+                        aria-expanded={open}
+                        className={cn(
+                          badgeVariants({ variant: "outline" }),
+                          "chat-status group/status hidden h-7 cursor-pointer gap-1.5 rounded-full border-transparent bg-transparent px-2.5 text-mini font-medium text-ink-2 transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-ring hover:border-line hover:bg-surface-2 hover:text-ink desk:inline-flex",
+                          open && "border-line bg-surface-2 text-ink",
+                        )}
+                      >
+                        <TopicStatusIcon status={topic.status} />
+                        {t(`topic.status.${topic.status}`)}
+                        <ChevronDown
+                          className="h-3 w-3 flex-none text-ink-4 transition-transform duration-150 group-data-[state=open]/status:rotate-180"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    )}
+                  />
+                ) : null}
+                {topic ? (
+                  <div className="presence">
+                    {userParticipants.slice(0, 2).map((participant) => (
+                      <UserAvatar
+                        key={participant.id}
+                        name={directory.get("user", participant.id).name}
+                        avatar={directory.get("user", participant.id).avatar}
+                        size={26}
+                        className="pres-user"
+                      />
+                    ))}
+                    {userParticipants.length > 0 && agentParticipants.length > 0 ? <span className="pres-sep" /> : null}
+                    {headerAgents.map((participant) => {
+                      const entry = presence.get(participant.id);
+                      return (
+                        <AgentPresence
+                          key={participant.id}
+                          who={agentWho(participant.id)}
+                          name={directory.get("agent", participant.id).name}
+                          state={entry?.state ?? "idle"}
+                          detail={entry?.state === "waiting" ? waitingDetail(participant.id) : undefined}
+                          className={participant.id === liveAgentId ? undefined : "is-tight"}
+                          onActivate={
+                            topic.mode === "free" && latestRunByAgent.has(participant.id)
+                              ? () => onOpenRun(topic.id, latestRunByAgent.get(participant.id)!)
+                              : undefined
+                          }
+                          activateLabel={t("chat.run.open")}
+                        />
+                      );
+                    })}
+                    {foldedAgents.length > 0 ? (
+                      <span
+                        className="pres-more"
+                        title={foldedAgents.map((participant) => directory.get("agent", participant.id).name).join("、")}
+                      >
+                        <span aria-hidden="true">+{foldedAgents.length}</span>
+                        <span className="sr-only">{t("chat.presence.folded", { count: foldedAgents.length })}</span>
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+                {topic &&
+                topic.mode === "free" &&
+                topic.participants.some((item) => item.kind === "user" && item.id === currentUserId) &&
+                (topic.pending_work > 0 || conversation.runs.some((run) => ["queued", "leased", "running", "waiting"].includes(run.state))) ? (
+                  <button
+                    type="button"
+                    className="pres-stop"
+                    disabled={cancellingAll}
+                    title={t("chat.cancelAll")}
+                    aria-label={t("chat.cancelAll")}
+                    aria-busy={cancellingAll || undefined}
+                    onClick={() => void cancelAll()}
+                  >
+                    {cancellingAll ? (
+                      <MosaicSpinner size={12} />
+                    ) : (
+                      <Square className="size-2.5 fill-current" strokeWidth={0} aria-hidden="true" />
+                    )}
+                  </button>
+                ) : null}
+                <div className="right">
+                  {!embedded ? (
+                    <span className="desk:hidden">
+                      <NotificationBell />
+                    </span>
+                  ) : null}
+                  {topic ? (
+                    <span className="hidden desk:inline-grid">
+                      <button
+                        type="button"
+                        className={cn("icon-btn", searching && "is-on")}
+                        title={t("chat.search")}
+                        aria-label={t("chat.search")}
+                        aria-pressed={searching}
+                        onClick={() => {
+                          setSearching((value) => !value);
+                          setQuery("");
+                        }}
+                      >
+                        <Search className="ic" aria-hidden="true" />
+                      </button>
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={cn("icon-btn", (compactDetail ? drawerOpen : detailVisible) && "is-on")}
+                    title={t("chat.detail")}
+                    aria-label={t("chat.detail")}
+                    aria-pressed={compactDetail ? drawerOpen : detailVisible}
+                    onClick={() => {
+                      if (compactDetail) setDrawerOpen(true);
+                      else setDetailOpen((value) => !value);
+                    }}
+                  >
+                    <PanelRight className="ic" aria-hidden="true" />
+                  </button>
+                  {onClose ? (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t("common.close")}
+                      aria-label={t("common.close")}
+                      onClick={onClose}
+                    >
+                      <X className="ic" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {searching ? (
+                <div className="search-box animate-rise" style={{ minWidth: 0 }}>
+                  <Search className="ic" aria-hidden="true" />
+                  <input
+                    autoFocus
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSearching(false);
+                        setQuery("");
+                      }
+                    }}
+                    placeholder={t("chat.search")}
+                    aria-label={t("chat.search")}
+                    title={t("chat.searchScope", { count: conversation.messages.length })}
+                  />
+                  {query ? (
+                    <span className="small muted mono">
+                      {filteredMessages.length}/{conversation.messages.length}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="text-ink-4 transition-colors hover:text-ink"
+                    aria-label={t("common.close")}
+                    onClick={() => {
+                      setSearching(false);
+                      setQuery("");
+                    }}
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          {!embedded && stream.status === "reconnecting" ? (
+            <div className="flex items-center gap-2 border-b border-warn-line bg-warn-bg px-5 py-1.5 text-tiny text-warn" role="status">
+              <span className="sdot warn" aria-hidden="true" />
+              {t("chat.stream.reconnecting")}
+            </div>
+          ) : !embedded && stream.status === "error" ? (
+            <div className="flex items-center gap-2 border-b border-err-line bg-err-bg px-5 py-1.5 text-tiny text-err" role="status">
+              <span className="sdot err" aria-hidden="true" />
+              {t("chat.stream.offline")}
+              <button type="button" className="ml-auto font-semibold underline" onClick={stream.retry}>
+                {t("common.refresh")}
+              </button>
+            </div>
+          ) : null}
+
+          {failure && topic ? (
+            <div className="px-5 pt-3">
+              <ErrorNotice failure={failure} onRetry={() => void conversation.actions.sync("full")} />
+            </div>
+          ) : null}
+
+          {topic && dormantSubtopic ? (
+            <SubtopicStartBanner
+              canStart={canStart}
+              starting={startingSubtopic}
+              onStart={() => void startDiscussion()}
+            />
+          ) : null}
+
+          {showNewStage ? (
+            <NewTopicStage
+              config={config}
+              currentUserId={currentUserId}
+              currentUserName={currentUserName}
+              agents={agents}
+              members={members}
+              groups={groups}
+              projects={projects}
+              onCreated={(created) => onTopicCreated?.(created)}
+            />
+          ) : topic ? (
+            <div className="chat-stage" style={{ "--composer-h": `${composerHeight}px` } as React.CSSProperties}>
+              <MessageStream
+                key={topic.id}
+                viewportId={embedded ? `sheet-stream-${topic.id}` : undefined}
+                topic={topic}
+                config={config}
+                messages={filteredMessages}
+                workStates={workStates}
+                runs={conversation.runs}
+                operations={conversation.operations}
+                directory={directory}
+                currentUserId={currentUserId}
+                decidingId={decidingId}
+                decideFailure={decideError?.message ?? null}
+                onDecide={(operation, decision) => void decide(operation.id, decision)}
+                onStopRun={(run) => void stopRuns([run.id])}
+                onRetryRun={(id) => void retryRuns(id)}
+                retryingRunId={retryingRunId}
+                onOpenRun={(id) => onOpenRun(topic.id, id)}
+                onOpenSubtopic={onSelectTopic}
+                onDownload={onDownloadAttachment}
+                onPreviewAttachment={onPreviewAttachment}
+                searching={searching && query.trim().length > 0}
+                hasEarlier={conversation.hasEarlier}
+                loadingEarlier={conversation.loadingEarlier}
+                onLoadEarlier={() => void conversation.actions.loadEarlier()}
+              />
+              <div className="chat-composer" ref={composerRef}>
+                <Composer
+                  directory={directory}
+                  presence={presence}
+                  sending={sending}
+                  failure={sendError}
+                  activeRuns={activeRuns.length}
+                  onStop={() => void stopRuns(activeRuns.map((run) => run.id))}
+                  attachments={attachmentDraft.items}
+                  onUpload={attachmentDraft.upload}
+                  onRemoveAttachment={attachmentDraft.remove}
+                  onPreviewAttachment={onPreviewAttachment}
+                  draftId={topic.id}
+                  onRestoreAttachments={attachmentDraft.restore}
+                  onSend={send}
+                  onOpenSubtopic={() => setSubtopicOpen(true)}
+                />
+              </div>
+            </div>
+          ) : failure ? (
+            <div className="grid flex-1 place-items-center px-6">
+              <StatePanel
+                kind="error"
+                title={t("state.error.title")}
+                body={t(failure.messageKey)}
+                action={
+                  <Button size="sm" onClick={() => void conversation.actions.sync("full")}>
+                    {t("common.refresh")}
+                  </Button>
+                }
+              />
+            </div>
+          ) : conversation.loading ? (
+            <div className="grid flex-1 place-items-center px-6">
+              <StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[440px]" />
+            </div>
+          ) : (
+            <div className="grid flex-1 place-items-center px-6">
+              <StatePanel kind="empty" title={t("chat.selectTopic")} />
+            </div>
+          )}
+        </section>
+
+        {!showNewStage && topic && !resourcesPending ? (
+          <TopicDetail
+            className={cn(!detailOpen && "is-collapsed")}
+            topic={topic}
+            directory={directory}
+            runs={runHistory.runs}
+            runHistory={runHistory}
+            onOpenRun={(id) => onOpenRun(topic.id, id)}
+            projectName={topic.project_id ? projectName(topic.project_id) : undefined}
+            resources={topicResources}
+            config={config}
+            onPreviewAttachment={onPreviewAttachment}
+            onDownloadAttachment={onDownloadAttachment}
+            onOpenResources={() => setResourcesOpen(true)}
+            canConclude={canConclude}
+            canManage={canManage}
+            people={people}
+            projects={projects}
+            onStatusChange={(status) => void changeStatus(status)}
+            onOwnerChange={(owner) => void patchTopic({ owner })}
+            onVisibilityChange={(visibility) => void changeVisibility(visibility)}
+            onModeChange={(mode) => void changeMode(mode)}
+            onProjectChange={(projectId) => void patchTopic({ project_id: projectId })}
+            onOpenSubtopic={onSelectTopic}
+            onInvite={() => setParticipantOpen(true)}
+            onConclusion={() => setConclusionOpen(true)}
+          />
+        ) : detailPending ? (
+          <TopicDetailSkeleton />
+        ) : null}
+      </div>
+
+      {topic ? (
+        <SubtopicDialog
+          open={subtopicOpen}
+          config={config}
+          topic={topic}
+          agents={agents}
+          members={members}
+          onClose={() => setSubtopicOpen(false)}
+          onCreated={(subtopic) => {
+            setSubtopicOpen(false);
+            toast({ message: t("chat.subtopicCreated") });
+            void conversation.actions.sync("delta");
+            onTopicMutated?.();
+            onSelectTopic(subtopic.id);
+          }}
+        />
+      ) : null}
+
+      {topic ? (
+        <ParticipantDialog
+          open={participantOpen}
+          config={config}
+          topic={topic}
+          agents={agents}
+          members={members}
+          currentUserId={currentUserId}
+          onClose={() => setParticipantOpen(false)}
+          onUpdated={() => {
+            void conversation.actions.sync("delta");
+            onTopicMutated?.();
+          }}
+          onFailure={() => undefined}
+        />
+      ) : null}
+
+      {topic ? (
+        <ConclusionDialog
+          open={conclusionOpen}
+          config={config}
+          subtopicId={topic.id}
+          onClose={() => setConclusionOpen(false)}
+          onPosted={() => {
+            setConclusionOpen(false);
+            toast({ message: t("subtopic.conclusionPosted") });
+            void conversation.actions.sync("delta");
+            onTopicMutated?.();
+          }}
+        />
+      ) : null}
+
+      <ResourceDialog
+        open={resourcesOpen}
+        onClose={() => setResourcesOpen(false)}
+        state={topicResources}
+        config={config}
+        onPreview={onPreviewAttachment}
+        onDownload={onDownloadAttachment}
+      />
+
+      <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title={t("chat.detail")}>
+        {!showNewStage && topic && !resourcesPending ? (
+          <TopicDetail
+            className="is-inline"
+            topic={topic}
+            directory={directory}
+            runs={runHistory.runs}
+            runHistory={runHistory}
+            onOpenRun={(id) => onOpenRun(topic.id, id)}
+            projectName={topic.project_id ? projectName(topic.project_id) : undefined}
+            resources={topicResources}
+            config={config}
+            onPreviewAttachment={onPreviewAttachment}
+            onDownloadAttachment={onDownloadAttachment}
+            onOpenResources={() => {
+              setDrawerOpen(false);
+              setResourcesOpen(true);
+            }}
+            canConclude={canConclude}
+            canManage={canManage}
+            people={people}
+            projects={projects}
+            onStatusChange={(status) => void changeStatus(status)}
+            onOwnerChange={(owner) => void patchTopic({ owner })}
+            onVisibilityChange={(visibility) => void changeVisibility(visibility)}
+            onModeChange={(mode) => void changeMode(mode)}
+            onProjectChange={(projectId) => void patchTopic({ project_id: projectId })}
+            onOpenSubtopic={(id) => {
+              setDrawerOpen(false);
+              onSelectTopic(id);
+            }}
+            onInvite={() => {
+              setDrawerOpen(false);
+              setParticipantOpen(true);
+            }}
+            onConclusion={() => {
+              setDrawerOpen(false);
+              setConclusionOpen(true);
+            }}
+          />
+        ) : topic ? (
+          <TopicDetailSkeleton className="is-inline" />
+        ) : null}
+      </Drawer>
+    </>
+  );
+}
