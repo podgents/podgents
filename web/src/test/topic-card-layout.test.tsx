@@ -302,6 +302,8 @@ describe("自适应瀑布流布局引擎与持久化", () => {
   });
 
   it("持久化布局模式与卡片尺寸并限制合法边界", () => {
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+    writeTopicLayout("w1:u1", "split");
     expect(readTopicLayout("w1:u1")).toBe("split");
     writeTopicLayout("w1:u1", "cards");
     expect(readTopicLayout("w1:u1")).toBe("cards");
@@ -315,12 +317,8 @@ describe("自适应瀑布流布局引擎与持久化", () => {
 });
 
 describe("话题页卡片平铺视图与交互", () => {
-  it("支持在分栏与平铺卡片样式间切换并持久记忆", async () => {
+  it("默认以平铺卡片展示，并支持在平铺与分栏样式间切换及持久记忆", async () => {
     const view = render(<Harness />);
-    await waitFor(() => expect(screen.getByRole("heading", { name: "集群网关限流改造" })).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole("button", { name: "平铺" }));
-
     const grid = await screen.findByRole("region", { name: "话题平铺视图" });
     expect(within(grid).getByRole("article", { name: "集群网关限流改造" })).toBeInTheDocument();
     expect(within(grid).getByRole("article", { name: "日志采样成本优化" })).toBeInTheDocument();
@@ -330,13 +328,18 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(within(grid).getByText("已完成限流阈值评估，建议开启自适应令牌桶。")).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByRole("button", { name: "分栏" }));
+    expect(readTopicLayout("w1:u1")).toBe("split");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "集群网关限流改造" })).toBeInTheDocument());
+
     view.unmount();
 
     render(<Harness />);
-    expect(await screen.findByRole("region", { name: "话题平铺视图" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "集群网关限流改造" })).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: "分栏" }));
-    expect(readTopicLayout("w1:u1")).toBe("split");
+    fireEvent.click(screen.getByRole("button", { name: "平铺" }));
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+    expect(await screen.findByRole("region", { name: "话题平铺视图" })).toBeInTheDocument();
   });
 
   it("直接在卡片内完成回复、状态修改、置顶及调整卡片尺寸", async () => {
