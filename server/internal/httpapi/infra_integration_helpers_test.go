@@ -205,6 +205,7 @@ type fakeKube struct {
 	secretWrites      int
 	ingresses         map[string]*fakeKubeIngress
 	services          map[string]int
+	serviceLabels     map[string]map[string]string
 	failIngressCreate bool
 	// Deployment workloads, pod logs, and resource metrics.
 	deployments     map[string]*fakeKubeDeployment
@@ -258,6 +259,7 @@ func newFakeKube(t *testing.T) *fakeKube {
 		secrets:         map[string]map[string]string{},
 		ingresses:       map[string]*fakeKubeIngress{},
 		services:        map[string]int{},
+		serviceLabels:   map[string]map[string]string{},
 		deployments:     map[string]*fakeKubeDeployment{},
 		statefulsets:    map[string]*fakeKubeDeployment{},
 		networkPolicies: map[string]map[string]any{},
@@ -313,6 +315,9 @@ func (f *fakeKube) handle(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/readyz":
 		w.WriteHeader(f.readyZ)
 		_, _ = w.Write([]byte("ok"))
+	case r.URL.Path == "/api/v1/namespaces/kube-system/serviceaccounts/podgents-shell/token" && r.Method == http.MethodPost:
+		w.WriteHeader(http.StatusCreated)
+		writeTestJSON(w, map[string]any{"status": map[string]any{"token": "shell-token"}})
 	case r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
 		var body struct {
 			Spec struct {
@@ -430,17 +435,27 @@ func (f *fakeKube) allowAllRequired() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.allowed = map[string]bool{
-		"|namespaces||create":                 true,
-		"apps|deployments||create":            true,
-		"networking.k8s.io|ingresses||create": true,
-		"|nodes||patch":                       true,
-		"|nodes||delete":                      true,
-		"|pods|eviction|create":               true,
-		"|pods|log|get":                       true,
-		"|services||delete":                   true,
-		"|secrets||delete":                    true,
-		"apps|deployments||delete":            true,
-		"metrics.k8s.io|pods||list":           true,
+		"|namespaces||create":                          true,
+		"apps|deployments||create":                     true,
+		"networking.k8s.io|ingresses||create":          true,
+		"|nodes||patch":                                true,
+		"|nodes||delete":                               true,
+		"|pods|eviction|create":                        true,
+		"|pods|log|get":                                true,
+		"|pods|exec|create":                            true,
+		"|services||delete":                            true,
+		"|secrets||delete":                             true,
+		"apps|deployments||delete":                     true,
+		"apps|statefulsets||delete":                    true,
+		"networking.k8s.io|networkpolicies||delete":    true,
+		"policy|poddisruptionbudgets||delete":          true,
+		"autoscaling|horizontalpodautoscalers||delete": true,
+		"apps|statefulsets||create":                    true,
+		"|persistentvolumeclaims||update":              true,
+		"networking.k8s.io|networkpolicies||create":    true,
+		"policy|poddisruptionbudgets||create":          true,
+		"autoscaling|horizontalpodautoscalers||create": true,
+		"metrics.k8s.io|pods||list":                    true,
 	}
 }
 

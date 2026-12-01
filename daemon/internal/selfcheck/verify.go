@@ -229,7 +229,7 @@ func capabilityStatus(detection tools.Detection, name tools.CapabilityName) tool
 			return capability.Status
 		}
 	}
-	return tools.StatusUnverified
+	return tools.StatusUnsupported
 }
 
 func appendArgs(tool tools.Tool) []string {

@@ -244,18 +244,32 @@ func deploymentObject(deployment *fakeKubeDeployment) map[string]any {
 	}
 }
 
+func (f *fakeKube) setServiceLabelsLocked(key string, labels map[string]string) {
+	if len(labels) == 0 {
+		return
+	}
+	copied := make(map[string]string, len(labels))
+	for k, v := range labels {
+		copied[k] = v
+	}
+	f.serviceLabels[key] = copied
+}
+
 func (f *fakeKube) handleServiceCreate(w http.ResponseWriter, r *http.Request) {
 	namespace := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/"), "/services")
 	var body struct {
 		Metadata struct {
-			Name string `json:"name"`
+			Name   string            `json:"name"`
+			Labels map[string]string `json:"labels"`
 		} `json:"metadata"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	key := namespace + "/" + body.Metadata.Name
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.services[namespace+"/"+body.Metadata.Name] = 0
-	writeTestJSON(w, map[string]any{"kind": "Service", "metadata": map[string]any{"name": body.Metadata.Name}})
+	f.services[key] = 0
+	f.setServiceLabelsLocked(key, body.Metadata.Labels)
+	writeTestJSON(w, map[string]any{"kind": "Service", "metadata": map[string]any{"name": body.Metadata.Name, "labels": f.serviceLabels[key]}})
 }
 
 func (f *fakeKube) handleServiceObject(w http.ResponseWriter, r *http.Request) {
@@ -267,22 +281,38 @@ func (f *fakeKube) handleServiceObject(w http.ResponseWriter, r *http.Request) {
 	key := parts[0] + "/" + parts[2]
 	f.mu.Lock()
 	_, ok := f.services[key]
+	labels := f.serviceLabels[key]
 	f.mu.Unlock()
 	switch r.Method {
 	case http.MethodDelete:
 		f.mu.Lock()
 		delete(f.services, key)
+		delete(f.serviceLabels, key)
 		f.mu.Unlock()
 		writeTestJSON(w, map[string]any{"kind": "Status", "status": "Success"})
 	case http.MethodPut:
-		writeTestJSON(w, map[string]any{"kind": "Service"})
+		var body struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.setServiceLabelsLocked(key, body.Metadata.Labels)
+		updatedLabels := f.serviceLabels[key]
+		f.mu.Unlock()
+		writeTestJSON(w, map[string]any{"kind": "Service", "metadata": map[string]any{"name": parts[2], "labels": updatedLabels}})
 	default:
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		meta := map[string]any{"name": parts[2], "resourceVersion": "1"}
+		if len(labels) > 0 {
+			meta["labels"] = labels
+		}
 		writeTestJSON(w, map[string]any{
-			"metadata": map[string]any{"name": parts[2], "resourceVersion": "1"},
+			"metadata": meta,
 			"spec":     map[string]any{"clusterIP": "10.43.0.10"},
 		})
 	}

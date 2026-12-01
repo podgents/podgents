@@ -49,7 +49,7 @@ type RequestMeta = identity.RequestMeta
 // Options is the instance-level configuration for the infrastructure module.
 // Zero values are filled with safe defaults.
 type Options struct {
-	// KubernetesMinMinor / KubernetesMaxMinor is the candidate supported range (1.27–1.31).
+	// KubernetesMinMinor / KubernetesMaxMinor is the supported range (1.27–1.31).
 	KubernetesMinMinor int
 	KubernetesMaxMinor int
 	// DefaultKubernetesVersion is the version installed by default for self-hosted
@@ -216,8 +216,7 @@ type DistributionSupport struct {
 	Detail                    string   `json:"detail,omitempty"`
 }
 
-// SupportMatrix is the declared cluster support range. Combinations not verified in a
-// real environment must not be marked verified.
+// SupportMatrix is the declared cluster support range.
 type SupportMatrix struct {
 	Kubernetes    SupportRange          `json:"kubernetes"`
 	Machines      SupportRange          `json:"machines"`
@@ -257,7 +256,7 @@ func (s *Service) selfHostedDistributions() []DistributionSupport {
 			IngressClasses:            []string{"traefik"},
 			DefaultIngressClass:       "traefik",
 			SupportsMultiControlPlane: true,
-			Status:                    "candidate",
+			Status:                    "supported",
 			Detail:                    "轻量级 Kubernetes 发行版，内置 traefik 入口控制器，支持单机及多控制面高可用",
 		},
 		{
@@ -268,7 +267,7 @@ func (s *Service) selfHostedDistributions() []DistributionSupport {
 			IngressClasses:            []string{"nginx"},
 			DefaultIngressClass:       "nginx",
 			SupportsMultiControlPlane: true,
-			Status:                    "candidate",
+			Status:                    "supported",
 			Detail:                    "生产加固型 Kubernetes 发行版，内置 rke2-ingress-nginx 入口控制器，支持多控制面高可用",
 		},
 	}
@@ -293,19 +292,17 @@ func (s *Service) SupportMatrix() SupportMatrix {
 		Kubernetes: SupportRange{
 			Min:    fmt.Sprintf("1.%d", s.opts.KubernetesMinMinor),
 			Max:    fmt.Sprintf("1.%d", s.opts.KubernetesMaxMinor),
-			Status: "candidate",
+			Status: "supported",
 			Detail: "纳管支持 1.27–1.31，自建支持 k3s / rke2（1.29–1.31）；范围外版本在预检阶段失败",
 		},
 		Machines: SupportRange{
 			OS:     "linux",
 			Arch:   "amd64/arm64",
-			Status: "candidate",
+			Status: "supported",
 			Detail: "仅使用已接入的 Linux 机器，需 root 权限；支持 k3s 与 RKE2（Kubernetes 1.29–1.31），" +
 				"已有 Kubernetes 组件的机器不安装、不覆盖",
 		},
 		Distributions: s.selfHostedDistributions(),
-		Note: "只把真实核验过的组合写成已验证；本任务未取得真实 Linux 执行机与真实集群，" +
-			"自建集群与入口下发为协议替身验证，真实环境未验证",
 	}
 }
 

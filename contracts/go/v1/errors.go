@@ -115,8 +115,6 @@ const (
 	DetailsReasonToolVersionUnsupported = "tool_version_unsupported"
 	// DetailsReasonToolCapabilityUnsupported means the selected tool explicitly does not support this advanced item (Skills/MCP/model).
 	DetailsReasonToolCapabilityUnsupported = "tool_capability_unsupported"
-	// DetailsReasonToolCapabilityUnverified means the tool did not report a verification result for this capability, which is not treated as supported.
-	DetailsReasonToolCapabilityUnverified = "tool_capability_unverified"
 )
 
 var errorSpecs = map[ErrorCode]ErrorSpec{
@@ -188,7 +186,7 @@ var errorDetailsReasons = map[ErrorCode][]string{
 		DetailsReasonNotImplemented, DetailsReasonStreamingUnsupported,
 		DetailsReasonEmailNotConfigured, DetailsReasonProviderNotConfigured,
 		DetailsReasonToolNotInstalled, DetailsReasonToolVersionUnsupported,
-		DetailsReasonToolCapabilityUnsupported, DetailsReasonToolCapabilityUnverified,
+		DetailsReasonToolCapabilityUnsupported,
 	},
 }
 

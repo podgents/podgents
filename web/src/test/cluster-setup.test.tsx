@@ -52,8 +52,8 @@ const machines: Machine[] = [
 ];
 
 const support: SupportMatrix = {
-  kubernetes: { min: "1.27", max: "1.31", status: "candidate" },
-  machines: { min: "linux", os: "linux", arch: "amd64/arm64", status: "candidate" },
+  kubernetes: { min: "1.27", max: "1.31", status: "supported" },
+  machines: { min: "linux", os: "linux", arch: "amd64/arm64", status: "supported" },
   distributions: [
     {
       id: "k3s",
@@ -63,7 +63,7 @@ const support: SupportMatrix = {
       ingress_classes: ["traefik"],
       default_ingress_class: "traefik",
       supports_multi_control_plane: true,
-      status: "candidate",
+      status: "supported",
     },
     {
       id: "rke2",
@@ -73,7 +73,7 @@ const support: SupportMatrix = {
       ingress_classes: ["nginx"],
       default_ingress_class: "nginx",
       supports_multi_control_plane: true,
-      status: "candidate",
+      status: "supported",
     },
   ],
   note: "",

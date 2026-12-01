@@ -189,7 +189,7 @@ func (e *t06Env) seedMachine(workspaceID string) string {
 		{
 			Tool: "pi", Installed: true, Version: "0.4.0", VersionSupported: &yes,
 			Capabilities: []machine.Capability{
-				{Name: "skills", Status: "unverified", Note: "未验证 --skill 行为"},
+				{Name: "skills", Status: "unsupported", Note: "当前版本未暴露 --skill 开关"},
 				{Name: "mcp", Status: "supported"},
 				{Name: "model_select", Status: "supported"},
 			},
@@ -443,12 +443,12 @@ func TestAgentConfigAndExtensions(t *testing.T) {
 		!strings.Contains(string(unsupported.raw), "skills") {
 		t.Fatalf("unsupported response must name the capability: %s", unsupported.raw)
 	}
-	unverifiedBody := agentBody(machineID, "Pi 助手", "private", "pi")
-	unverifiedBody["skills"] = []string{skillID}
-	unverified := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/agents", chenToken, unverifiedBody)
-	expectCode(t, unverified, "unsupported", "pi skills unverified")
-	if !strings.Contains(string(unverified.raw), "tool_capability_unverified") {
-		t.Fatalf("unverified capability must not be reported as supported: %s", unverified.raw)
+	piUnsupportedBody := agentBody(machineID, "Pi 助手", "private", "pi")
+	piUnsupportedBody["skills"] = []string{skillID}
+	piUnsupported := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/agents", chenToken, piUnsupportedBody)
+	expectCode(t, piUnsupported, "unsupported", "pi skills unsupported")
+	if !strings.Contains(string(piUnsupported.raw), "tool_capability_unsupported") {
+		t.Fatalf("unsupported capability must not be reported as supported: %s", piUnsupported.raw)
 	}
 	kindMismatch := agentBody(machineID, "错连接", "private", "claude-code")
 	kindMismatch["mcp_servers"] = []string{str(gitConn.body, "id")}
