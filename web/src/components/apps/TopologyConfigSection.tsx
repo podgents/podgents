@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { Boxes, HardDrive, Link2, Pencil, Plus, Trash2 } from "lucide-react";
+import { Boxes, HardDrive, KeyRound, Link2, Pencil, Plus, Trash2 } from "lucide-react";
 
+import {
+  buildVarRows,
+  healthDraftFromConfig,
+  healthDraftToConfig,
+  HealthCheckFields,
+  splitWords,
+  VarRowsTable,
+  type HealthDraft,
+  type VarRow,
+} from "@/components/apps/configHelpers";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -16,12 +26,15 @@ import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useEnvironmentServices } from "@/hooks/useDelivery";
+import { useDeliveryConnections, useEnvironmentServices } from "@/hooks/useDelivery";
+import type { Connection } from "@/lib/identity";
 import type {
   ClusterTopology,
   ComponentConfig,
   PodAntiAffinityMode,
   PodManagementPolicy,
+  SecretRef,
+  SecretWrite,
   ServiceLink,
   ServicePort,
   VolumeClaim,
@@ -56,6 +69,11 @@ export function TopologyConfigSection({
   const { t } = useI18n();
   const session = useSession();
   const registryState = useEnvironmentServices(session.config, environmentId, Boolean(environmentId));
+  const connectionsState = useDeliveryConnections(session.config);
+  const registryConnections = useMemo(
+    () => (connectionsState.data ?? []).filter((c) => c.kind === "registry"),
+    [connectionsState.data],
+  );
   const envServices = useMemo(
     () => (registryState.data?.services ?? []).filter((svc) => svc.app_id !== appId),
     [registryState.data?.services, appId],
@@ -566,44 +584,67 @@ export function TopologyConfigSection({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {draft.components.map((comp, idx) => (
-                    <TableRow key={`${comp.name}-${idx}`}>
-                      <TableCell className="pl-5 font-mono text-mini font-medium text-ink">{comp.name}</TableCell>
-                      <TableCell>
-                        <Tag className="font-mono">{comp.workload_kind}</Tag>
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-mini">{comp.service_port}</TableCell>
-                      <TableCell className="text-right font-mono text-mini">{comp.replicas}x</TableCell>
-                      {canEdit ? (
-                        <TableCell className="pr-4 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={t("common.edit")}
-                              onClick={() => setComponentEditor({ index: idx, value: { ...comp } })}
-                            >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            </Button>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              className="text-ink-4 hover:text-err"
-                              aria-label={t("common.delete")}
-                              onClick={() =>
-                                onChange({
-                                  ...draft,
-                                  components: draft.components.filter((_, i) => i !== idx),
-                                })
-                              }
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </Button>
+                  {draft.components.map((comp, idx) => {
+                    const secretCount = buildVarRows(comp.env, comp.secrets, comp.secret_ops).filter((r) => r.sensitive).length;
+                    const probeType =
+                      comp.health_check?.type ??
+                      (comp.health_check?.path
+                        ? "http"
+                        : comp.health_check?.command?.length
+                          ? "exec"
+                          : comp.health_check?.port
+                            ? "tcp"
+                            : "");
+                    return (
+                      <TableRow key={`${comp.name}-${idx}`}>
+                        <TableCell className="pl-5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-mini font-medium text-ink">{comp.name}</span>
+                            {probeType ? <Tag className="font-mono">{probeType}</Tag> : null}
+                            {secretCount > 0 ? (
+                              <Tag className="inline-flex items-center gap-1 font-mono">
+                                <KeyRound className="h-2.5 w-2.5" aria-hidden="true" />
+                                {secretCount}
+                              </Tag>
+                            ) : null}
                           </div>
                         </TableCell>
-                      ) : null}
-                    </TableRow>
-                  ))}
+                        <TableCell>
+                          <Tag className="font-mono">{comp.workload_kind}</Tag>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-mini">{comp.service_port}</TableCell>
+                        <TableCell className="text-right font-mono text-mini">{comp.replicas}x</TableCell>
+                        {canEdit ? (
+                          <TableCell className="pr-4 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={t("common.edit")}
+                                onClick={() => setComponentEditor({ index: idx, value: { ...comp } })}
+                              >
+                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                className="text-ink-4 hover:text-err"
+                                aria-label={t("common.delete")}
+                                onClick={() =>
+                                  onChange({
+                                    ...draft,
+                                    components: draft.components.filter((_, i) => i !== idx),
+                                  })
+                                }
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        ) : null}
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}
@@ -668,6 +709,7 @@ export function TopologyConfigSection({
 
       <ComponentEditorDialog
         editor={componentEditor}
+        registryConnections={registryConnections}
         onClose={() => setComponentEditor(null)}
         onSave={(saved) => {
           if (!componentEditor) return;
@@ -685,20 +727,40 @@ export function TopologyConfigSection({
   );
 }
 
+const REGISTRY_NONE = "__none__";
+
 function ComponentEditorDialog({
   editor,
+  registryConnections,
   onClose,
   onSave,
 }: {
   editor: { index: number | null; value: ComponentConfig } | null;
+  registryConnections: Connection[];
   onClose: () => void;
   onSave: (value: ComponentConfig) => void;
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<ComponentConfig | null>(editor?.value ?? null);
+  const [varRows, setVarRows] = useState<VarRow[]>([]);
+  const [health, setHealth] = useState<HealthDraft>(() => healthDraftFromConfig(editor?.value.health_check));
+  const [commandText, setCommandText] = useState("");
+  const [argsText, setArgsText] = useState("");
 
   useEffect(() => {
-    setDraft(editor ? { ...editor.value, volumes: [...(editor.value.volumes ?? [])] } : null);
+    if (!editor) {
+      setDraft(null);
+      setVarRows([]);
+      setHealth({ type: "", path: "", port: "", command: "" });
+      setCommandText("");
+      setArgsText("");
+      return;
+    }
+    setDraft({ ...editor.value, volumes: [...(editor.value.volumes ?? [])] });
+    setVarRows(buildVarRows(editor.value.env, editor.value.secrets, editor.value.secret_ops));
+    setHealth(healthDraftFromConfig(editor.value.health_check));
+    setCommandText((editor.value.command ?? []).join(" "));
+    setArgsText((editor.value.args ?? []).join(" "));
   }, [editor]);
 
   const current = editor ? (draft ?? editor.value) : null;
@@ -710,6 +772,64 @@ function ComponentEditorDialog({
 
   const setComp = (patch: Partial<ComponentConfig>) => setDraft({ ...current, ...patch });
 
+  const addVarRow = () => {
+    setVarRows((cur) => [
+      ...cur,
+      {
+        id: `comp-var:${Date.now()}:${Math.random()}`,
+        key: "",
+        value: "",
+        sensitive: false,
+        existingSecret: false,
+        rotating: false,
+      },
+    ]);
+  };
+
+  const handleConfirm = () => {
+    const prevSecrets = current.secrets ?? [];
+    const prevSecretMap = new Map(prevSecrets.map((s) => [s.key, s]));
+    const envOut: Record<string, string> = {};
+    const keptSecrets: SecretRef[] = [];
+    const secretOps: SecretWrite[] = [];
+    const seenSecrets = new Set<string>();
+
+    for (const row of varRows) {
+      const key = row.key.trim();
+      if (!key) continue;
+      if (!row.sensitive) {
+        envOut[key] = row.value;
+        continue;
+      }
+      seenSecrets.add(key);
+      if (row.existingSecret && !row.rotating) {
+        const ref = prevSecretMap.get(key);
+        if (ref) keptSecrets.push(ref);
+      } else {
+        secretOps.push({ key, operation: "set", value: row.value });
+      }
+    }
+    for (const prev of prevSecrets) {
+      if (!seenSecrets.has(prev.key)) {
+        secretOps.push({ key: prev.key, operation: "clear" });
+      }
+    }
+
+    onSave({
+      ...current,
+      name: current.name.trim().toLowerCase(),
+      image_ref: current.image_ref?.trim() || undefined,
+      registry_connection_id: current.registry_connection_id?.trim() || undefined,
+      command: splitWords(commandText),
+      args: splitWords(argsText),
+      health_check: healthDraftToConfig(health, current.health_check),
+      env: envOut,
+      secrets: keptSecrets,
+      secret_ops: secretOps.length > 0 ? secretOps : undefined,
+    });
+    setDraft(null);
+  };
+
   return (
     <Dialog
       open={Boolean(editor)}
@@ -720,13 +840,13 @@ function ComponentEditorDialog({
         }
       }}
     >
-      <DialogContent className="max-w-[520px]">
+      <DialogContent className="flex max-h-[85vh] max-w-[620px] flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>
             {editor.index === null ? t("apps.config.addComponent") : t("apps.config.editComponent")}
           </DialogTitle>
         </DialogHeader>
-        <div className="grid gap-3 py-1 sm:grid-cols-2">
+        <div className="-mx-1 grid flex-1 gap-3 overflow-y-auto px-1 py-1 sm:grid-cols-2">
           <FormField label={t("apps.config.componentName")} htmlFor="comp-name">
             <Input
               id="comp-name"
@@ -760,15 +880,36 @@ function ComponentEditorDialog({
             </Select>
           </FormField>
 
-          <FormField label={t("apps.config.componentImage")} htmlFor="comp-img" className="sm:col-span-2">
+          <FormField label={t("apps.config.componentImage")} htmlFor="comp-img">
             <Input
               id="comp-img"
               value={current.image_ref ?? ""}
-              placeholder="postgres:16"
+              placeholder="postgres:16-alpine"
               spellCheck={false}
               className="font-mono text-mini"
               onChange={(e) => setComp({ image_ref: e.target.value })}
             />
+          </FormField>
+
+          <FormField label={t("apps.config.componentRegistry")} htmlFor="comp-registry">
+            <Select
+              value={current.registry_connection_id || REGISTRY_NONE}
+              onValueChange={(v) => setComp({ registry_connection_id: v === REGISTRY_NONE ? undefined : v })}
+            >
+              <SelectTrigger id="comp-registry">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value={REGISTRY_NONE}>{t("apps.form.connectionNone")}</SelectItem>
+                  {registryConnections.map((conn) => (
+                    <SelectItem key={conn.id} value={conn.id}>
+                      {conn.name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </FormField>
 
           <FormField label={t("apps.form.port")} htmlFor="comp-port">
@@ -791,6 +932,49 @@ function ComponentEditorDialog({
               onChange={(e) => setComp({ replicas: Math.max(0, Number(e.target.value) || 0) })}
             />
           </FormField>
+
+          <FormField label={t("apps.config.command")} htmlFor="comp-cmd">
+            <Input
+              id="comp-cmd"
+              value={commandText}
+              spellCheck={false}
+              className="font-mono text-mini"
+              onChange={(e) => setCommandText(e.target.value)}
+            />
+          </FormField>
+
+          <FormField label={t("apps.config.args")} htmlFor="comp-args">
+            <Input
+              id="comp-args"
+              value={argsText}
+              spellCheck={false}
+              className="font-mono text-mini"
+              onChange={(e) => setArgsText(e.target.value)}
+            />
+          </FormField>
+
+          <div className="border-t border-line pt-3 sm:col-span-2">
+            <HealthCheckFields
+              idPrefix="comp-health"
+              value={health}
+              defaultPort={current.service_port}
+              canEdit={true}
+              onChange={setHealth}
+            />
+          </div>
+
+          <div className="flex flex-col gap-2 border-t border-line pt-3 sm:col-span-2">
+            <div className="flex items-center justify-between">
+              <span className="text-mini font-medium text-ink">{t("apps.config.componentVars")}</span>
+              <Button size="sm" variant="outline" onClick={addVarRow}>
+                <Plus className="ic h-3.5 w-3.5" aria-hidden="true" />
+                {t("apps.config.addVar")}
+              </Button>
+            </div>
+            {varRows.length > 0 ? (
+              <VarRowsTable rows={varRows} canEdit={true} compact={true} onChange={setVarRows} />
+            ) : null}
+          </div>
 
           {isSts ? (
             <div className="flex flex-col gap-2 border-t border-line pt-3 sm:col-span-2">
@@ -864,18 +1048,7 @@ function ComponentEditorDialog({
           >
             {t("common.cancel")}
           </Button>
-          <Button
-            variant="primary"
-            disabled={!valid}
-            onClick={() => {
-              onSave({
-                ...current,
-                name: current.name.trim().toLowerCase(),
-                image_ref: current.image_ref?.trim() || undefined,
-              });
-              setDraft(null);
-            }}
-          >
+          <Button variant="primary" disabled={!valid} onClick={handleConfirm}>
             {t("common.confirm")}
           </Button>
         </DialogFooter>

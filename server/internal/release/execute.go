@@ -173,6 +173,18 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 		return fail("preparing", apiReason(err, "secret_ref_unavailable"),
 			"历史敏感引用不可用，不能部署该快照")
 	}
+	compSecrets := make(map[string]map[string]string, len(snapshot.Config.Components))
+	for _, comp := range snapshot.Config.Components {
+		if len(comp.Secrets) == 0 {
+			continue
+		}
+		values, compErr := s.apps.SecretValues(ctx, workspaceID, comp.Secrets)
+		if compErr != nil {
+			return fail("preparing", apiReason(compErr, "secret_ref_unavailable"),
+				"组件敏感引用不可用，不能部署该快照")
+		}
+		compSecrets[comp.Name] = values
+	}
 	keys := make([]string, 0, len(snapshot.SecretBindings))
 	for _, ref := range snapshot.SecretBindings {
 		keys = append(keys, ref.Key)
@@ -190,19 +202,55 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 		Replicas: desired, SecretKeys: keys, SecretData: secretValues, Attempt: target.Attempt,
 	}
 
+	units := workload.units(linkEnv)
+	regConnIDs := make([]string, 0, len(units))
+	for _, unit := range units {
+		if unit.RegistryConnectionID != "" {
+			regConnIDs = append(regConnIDs, unit.RegistryConnectionID)
+		}
+	}
+	var pullAuths map[string]app.RegistryPullAuth
+	if len(regConnIDs) > 0 {
+		pullAuths, err = s.apps.RegistryPullAuths(ctx, workspaceID, regConnIDs)
+		if err != nil {
+			return fail("preparing", apiReason(err, "registry_credential_unavailable"),
+				"镜像仓库凭据不可用："+err.Error())
+		}
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
 	secretMeta, err := applySecret(callCtx, client, workload)
 	cancel()
 	if err != nil {
 		return fail("deploying", "secret_apply_failed", "写入应用 Secret 失败："+err.Error())
 	}
-	if len(workload.Spec.PreDeployCommand) > 0 {
-		jobName, jobErr := runPreDeployJob(ctx, client, workload, s.opts.RolloutTimeout, s.opts.RolloutPollInterval)
-		if jobErr != nil {
-			target.Workload = map[string]any{"namespace": target.Namespace, "pre_deploy_job": jobName}
-			return fail("deploying", "pre_deploy_job_failed", jobErr.Error())
+	for index := range units {
+		unit := &units[index]
+		if unit.ComponentName != "" {
+			callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+			compSecErr := applyComponentSecret(callCtx, client, unit.Namespace, unit.WorkspaceID, unit.SecretName,
+				unit.labels(), compSecrets[unit.ComponentName])
+			cancel()
+			if compSecErr != nil {
+				return fail("deploying", "secret_apply_failed", "写入组件 Secret 失败："+compSecErr.Error())
+			}
+		}
+		if unit.RegistryConnectionID != "" {
+			auth := pullAuths[unit.RegistryConnectionID]
+			pullName := pullSecretName(unit.WorkloadName)
+			callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+			applied, pullErr := applyPullSecret(callCtx, client, unit.Namespace, unit.WorkspaceID, pullName,
+				unit.labels(), dockerConfigServer(auth.Host, unit.Image), auth.Username, auth.Password)
+			cancel()
+			if pullErr != nil {
+				return fail("deploying", "secret_apply_failed", "写入镜像拉取凭据失败："+pullErr.Error())
+			}
+			if applied {
+				unit.PullSecretName = pullName
+			}
 		}
 	}
+
 	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
 	if err := applyEnvironmentIsolation(callCtx, client, workload); err != nil {
 		cancel()
@@ -210,15 +258,25 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 	}
 	cancel()
 
-	units := workload.units(linkEnv)
-	unitSummaries := make([]map[string]any, 0, len(units))
-	var primaryWorkloadMeta, primaryServiceMeta map[string]any
+	componentUnits := make([]workloadUnit, 0, len(units))
+	primaryUnits := make([]workloadUnit, 0, 1)
 	for _, unit := range units {
-		callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
+		if unit.ComponentName == "" {
+			primaryUnits = append(primaryUnits, unit)
+		} else {
+			componentUnits = append(componentUnits, unit)
+		}
+	}
+
+	unitSummaries := make([]map[string]any, 0, len(componentUnits))
+	var primaryWorkloadMeta, primaryServiceMeta map[string]any
+	applyUnit := func(unit workloadUnit) (map[string]any, map[string]any, *Target) {
+		callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
 		svcMeta, svcErr := applyUnitServices(callCtx, client, unit)
 		cancel()
 		if svcErr != nil {
-			return fail("deploying", "service_apply_failed", "写入应用 Service 失败："+svcErr.Error())
+			failed := fail("deploying", "service_apply_failed", "写入应用 Service 失败："+svcErr.Error())
+			return nil, nil, &failed
 		}
 		callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
 		wkMeta, _, wkErr := applyUnitWorkload(callCtx, client, unit)
@@ -228,21 +286,78 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 			if unit.WorkloadKind == app.WorkloadKindStatefulSet {
 				code = "statefulset_apply_failed"
 			}
-			return fail("deploying", code, "写入应用负载失败："+wkErr.Error())
+			failed := fail("deploying", code, "写入应用负载失败："+wkErr.Error())
+			return nil, nil, &failed
 		}
-		if unit.ComponentName == "" {
-			primaryWorkloadMeta = wkMeta
-			primaryServiceMeta = svcMeta
+		return svcMeta, wkMeta, nil
+	}
+
+	for _, unit := range componentUnits {
+		svcMeta, _, failed := applyUnit(unit)
+		if failed != nil {
+			return *failed
+		}
+		summary := map[string]any{
+			"component":        unit.ComponentName,
+			"workload_kind":    unit.WorkloadKind,
+			"workload_name":    unit.WorkloadName,
+			"service_name":     unit.ServiceName,
+			"headless_service": svcMeta["headless_service"],
+			"replicas":         unit.Replicas,
+		}
+		if len(unit.SecretKeys) > 0 {
+			summary["secret_name"] = unit.SecretName
+		}
+		if unit.PullSecretName != "" {
+			summary["pull_secret_name"] = unit.PullSecretName
+		}
+		unitSummaries = append(unitSummaries, summary)
+	}
+
+	if len(componentUnits) > 0 {
+		compRollout := s.waitUnitsRollout(ctx, client, componentUnits)
+		if !compRollout.Stopped && compRollout.Health != "ready" {
+			target.Workload = map[string]any{"namespace": target.Namespace, "components": unitSummaries}
+			target.Health = compRollout.Health
+			target.Evidence = compRollout.Evidence
+			if compRollout.Health == "unknown" {
+				return fail("verifying_health", "unknown", compRollout.Detail)
+			}
+			detail := compRollout.Detail
+			if compRollout.Failure != nil && compRollout.Failure.Message != "" {
+				detail = compRollout.Failure.Message
+			}
+			return fail("verifying_health", failureCode(compRollout.Failure, "instances_not_ready"), detail)
+		}
+	}
+
+	if len(workload.Spec.PreDeployCommand) > 0 {
+		var preDeployEnv []any
+		var preDeployPullSecret string
+		if len(primaryUnits) > 0 {
+			preDeployEnv = primaryUnits[0].containerEnv()
+			preDeployPullSecret = primaryUnits[0].PullSecretName
 		} else {
-			unitSummaries = append(unitSummaries, map[string]any{
-				"component":        unit.ComponentName,
-				"workload_kind":    unit.WorkloadKind,
-				"workload_name":    unit.WorkloadName,
-				"service_name":     unit.ServiceName,
-				"headless_service": svcMeta["headless_service"],
-				"replicas":         unit.Replicas,
-			})
+			preDeployEnv = workload.containerEnv()
 		}
+		jobName, jobErr := runPreDeployJob(ctx, client, workload, preDeployEnv, preDeployPullSecret, s.opts.RolloutTimeout, s.opts.RolloutPollInterval)
+		if jobErr != nil {
+			failedWorkload := map[string]any{"namespace": target.Namespace, "pre_deploy_job": jobName}
+			if len(unitSummaries) > 0 {
+				failedWorkload["components"] = unitSummaries
+			}
+			target.Workload = failedWorkload
+			return fail("deploying", "pre_deploy_job_failed", jobErr.Error())
+		}
+	}
+
+	for _, unit := range primaryUnits {
+		svcMeta, wkMeta, failed := applyUnit(unit)
+		if failed != nil {
+			return *failed
+		}
+		primaryWorkloadMeta = wkMeta
+		primaryServiceMeta = svcMeta
 	}
 
 	if len(prevWorkload) > 0 {
@@ -261,6 +376,9 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 		"replicas":         desired,
 		"workload_kind":    firstNonEmpty(snapshot.Config.WorkloadKind, app.WorkloadKindDeployment),
 		"isolation_policy": "namespace_network_policy",
+	}
+	if len(primaryUnits) > 0 && primaryUnits[0].PullSecretName != "" {
+		targetWorkload["pull_secret"] = primaryUnits[0].PullSecretName
 	}
 	if dep, ok := primaryWorkloadMeta["deployment"]; ok {
 		targetWorkload["deployment"] = dep
