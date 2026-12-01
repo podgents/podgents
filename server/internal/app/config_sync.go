@@ -307,15 +307,7 @@ func buildSyncCandidate(app App, source ConfigView, previous *ConfigView, scopeC
 		syncedComps := make([]ComponentConfig, 0, len(source.Components))
 		for _, comp := range source.Components {
 			copied := comp
-			if !sections["secrets"] {
-				if kept, ok := prevCompSecrets[comp.Name]; ok {
-					copied.Secrets = kept
-				} else {
-					copied.Secrets = []SecretRef{}
-				}
-			} else {
-				copied.Secrets = append([]SecretRef{}, comp.Secrets...)
-			}
+			copied.Secrets = append([]SecretRef{}, prevCompSecrets[comp.Name]...)
 			syncedComps = append(syncedComps, copied)
 		}
 		candidate.Components = syncedComps
@@ -326,6 +318,20 @@ func buildSyncCandidate(app App, source ConfigView, previous *ConfigView, scopeC
 	}
 	if sections["secrets"] {
 		candidate.Secrets = append([]SecretRef{}, source.Secrets...)
+		// Component secrets sync independently of component runtime fields, so a secrets-only sync still follows the source.
+		sourceSecrets := make(map[string][]SecretRef, len(source.Components))
+		for _, comp := range source.Components {
+			sourceSecrets[comp.Name] = comp.Secrets
+		}
+		syncedComps := make([]ComponentConfig, len(candidate.Components))
+		for i, comp := range candidate.Components {
+			copied := comp
+			if refs, ok := sourceSecrets[comp.Name]; ok {
+				copied.Secrets = append([]SecretRef{}, refs...)
+			}
+			syncedComps[i] = copied
+		}
+		candidate.Components = syncedComps
 	}
 	if sections["image"] || candidate.AppVersionID == "" {
 		candidate.AppVersionID = source.AppVersionID
