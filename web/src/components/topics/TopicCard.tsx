@@ -17,13 +17,13 @@ import {
   Lock,
   Maximize2,
   MoreHorizontal,
+  PanelRight,
   Paperclip,
   Pencil,
   Pin,
   PinOff,
   RotateCcw,
   Send,
-  SlidersHorizontal,
   Square,
 } from "lucide-react";
 
@@ -33,7 +33,6 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { Composer } from "@/components/topics/Composer";
 import { MessageStream } from "@/components/topics/MessageStream";
-import { TopicDetail } from "@/components/topics/TopicDetail";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { buildDirectory } from "@/components/topics/directory";
 import { badgeVariants } from "@/components/ui/badge";
@@ -43,11 +42,10 @@ import { useToast } from "@/components/ui/toast";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import { useConversation } from "@/hooks/useConversation";
 import { useSpotlight } from "@/hooks/useMotion";
-import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { agentWho } from "@/lib/agentIdentity";
 import type { ClientConfig } from "@/lib/api";
-import type { Agent, Project } from "@/lib/catalog";
+import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { readDraft } from "@/lib/composerDraft";
 import {
@@ -58,11 +56,9 @@ import {
   retryRun,
   updateTopic,
   type MessageAttachment,
-  type ParticipantKind,
   type Topic,
   type TopicStatus,
   type TopicUpdate,
-  type TopicVisibility,
 } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -86,6 +82,8 @@ const CARD_AGENT_LIMIT = 4;
 const LIVE_PRESENCE = new Set<PresenceState>(["thinking", "working", "waiting", "error"]);
 const PRESET_ORDER: readonly TopicCardPreset[] = ["compact", "standard", "tall", "wide", "focus"];
 
+export type CardResizeEdge = "left" | "right" | "bottom" | "bottom-left" | "bottom-right";
+
 export interface TopicCardProps {
   topic: Topic;
   index: number;
@@ -95,26 +93,26 @@ export interface TopicCardProps {
   agents: Agent[];
   members: Member[];
   machines: Parameters<typeof describeWorkItems>[3];
-  projects: Project[];
   projectName: (id: string) => string | undefined;
   canManage: boolean;
   highlighted?: boolean;
+  detailOpen?: boolean;
   rect: { x: number; y: number; width: number; height: number; colSpan: TopicCardSpan };
   canSpanWide: boolean;
+  canResizeLeft: boolean;
+  canResizeRight: boolean;
   resizing: boolean;
-  liveResize?: { width: number; height: number; colSpan: TopicCardSpan } | null;
+  liveResize?: { x: number; y: number; width: number; height: number; colSpan: TopicCardSpan } | null;
   onResizePreset: (topicId: string, size: TopicCardSize) => void;
-  onResizeStart: (event: ReactPointerEvent<HTMLElement>, topicId: string, mode: "both" | "height" | "width") => void;
+  onResizeStart: (event: ReactPointerEvent<HTMLElement>, topicId: string, edge: CardResizeEdge) => void;
   onResetSize: (topicId: string) => void;
   onSetPinned: (topic: Topic, pinned: boolean) => Promise<void>;
   onSetArchived: (topic: Topic, archived: boolean) => Promise<void>;
+  onOpenDetail: (topic: Topic) => void;
   onOpenFocus: (topicId: string) => void;
   onOpenSubtopic: (topicId: string) => void;
   onOpenRun: (topicId: string, runId: string) => void;
   onOpenSubtopicDialog: (topic: Topic) => void;
-  onOpenParticipantDialog: (topic: Topic) => void;
-  onOpenResourceDialog: (topic: Topic, state: ReturnType<typeof useTopicResources>) => void;
-  onOpenConclusionDialog: (topic: Topic) => void;
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
   onDownloadAttachment: (attachment: MessageAttachment) => void;
   onTopicUpdated: () => void;
@@ -134,12 +132,14 @@ export function TopicCard({
   agents,
   members,
   machines,
-  projects,
   projectName,
   canManage,
   highlighted = false,
+  detailOpen = false,
   rect,
   canSpanWide,
+  canResizeLeft,
+  canResizeRight,
   resizing,
   liveResize,
   onResizePreset,
@@ -147,13 +147,11 @@ export function TopicCard({
   onResetSize,
   onSetPinned,
   onSetArchived,
+  onOpenDetail,
   onOpenFocus,
   onOpenSubtopic,
   onOpenRun,
   onOpenSubtopicDialog,
-  onOpenParticipantDialog,
-  onOpenResourceDialog,
-  onOpenConclusionDialog,
   onPreviewAttachment,
   onDownloadAttachment,
   onTopicUpdated,
@@ -191,11 +189,11 @@ export function TopicCard({
 
   const conversation = useConversation(config, hydrated ? listTopic.id : null, stream);
   const topic = conversation.topic ?? listTopic;
-  const topicResources = useTopicResources(config, hydrated ? topic.id : null, conversation.messages.at(-1)?.id);
   const runHistory = useTopicRunHistory(config, hydrated ? topic.id : null, conversation.runs);
   const attachmentDraft = useAttachmentDraft(config);
 
   const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopic.id)));
+  const [autoMention, setAutoMention] = useState(false);
   const [quickDraft, setQuickDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -207,8 +205,50 @@ export function TopicCard({
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [busyAction, setBusyAction] = useState(false);
-  const [detailOpen, setDetailOpen] = useState(false);
   const titleCancelled = useRef(false);
+  const composerWrapRef = useRef<HTMLDivElement | null>(null);
+  const quickFileRef = useRef<HTMLInputElement | null>(null);
+  const syncedVersionRef = useRef(0);
+
+  // Keep hydrated card state synced when mutated from the detail sidebar.
+  useEffect(() => {
+    if (!hydrated) return;
+    const loadedVersion = conversation.topic?.version ?? 0;
+    if (listTopic.version > loadedVersion && listTopic.version > syncedVersionRef.current) {
+      syncedVersionRef.current = listTopic.version;
+      void conversation.actions.sync("delta");
+    }
+  }, [hydrated, listTopic.version, conversation.topic?.version, conversation.actions]);
+
+  // Collapse the expanded inline composer automatically when focus leaves it empty.
+  useEffect(() => {
+    if (!composerActive) return;
+    const maybeCollapse = (target: EventTarget | null) => {
+      if (sending) return;
+      const wrap = composerWrapRef.current;
+      if (!wrap) return;
+      if (target instanceof Node) {
+        if (wrap.contains(target)) return;
+        if (
+          target instanceof Element &&
+          target.closest("[data-radix-popper-content-wrapper], [role='listbox'], [role='dialog']")
+        ) {
+          return;
+        }
+      }
+      if (readDraft(topic.id).trim().length > 0 || attachmentDraft.items.length > 0) return;
+      setAutoMention(false);
+      setComposerActive(false);
+    };
+    const onPointerDown = (event: PointerEvent) => maybeCollapse(event.target);
+    const onFocusIn = (event: FocusEvent) => maybeCollapse(event.target);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
+  }, [composerActive, sending, topic.id, attachmentDraft.items.length]);
 
   const localizeFailure = useCallback(
     (failure: ApiFailure | null, fallbackKey: string) => {
@@ -225,23 +265,6 @@ export function TopicCard({
     [conversation.workItems, conversation.runs, agents, machines],
   );
   const presence = useMemo(() => applyWorkStates(conversation.presence, workStates), [conversation.presence, workStates]);
-
-  const people = useMemo(() => {
-    const list: Array<{ kind: ParticipantKind; id: string; name: string; avatar?: string }> = agents.map((agent) => ({
-      kind: "agent" as const,
-      id: agent.id,
-      name: agent.name,
-    }));
-    for (const member of members) {
-      list.push({
-        kind: "user",
-        id: member.user_id,
-        name: member.display_name || member.email || member.user_id.slice(0, 8),
-        avatar: member.avatar,
-      });
-    }
-    return list;
-  }, [agents, members]);
 
   const activeRuns = useMemo(
     () => conversation.runs.filter((run) => isActiveRun(run.state)),
@@ -298,30 +321,6 @@ export function TopicCard({
   const changeStatus = async (status: TopicStatus) => {
     if (topic.status === status) return;
     await patchTopic({ status });
-  };
-
-  const changeVisibility = async (visibility: TopicVisibility) => {
-    if (topic.visibility === visibility) return;
-    try {
-      const updated = await updateTopic(config, topic.id, { visibility }, topic.version);
-      await conversation.actions.sync("delta");
-      onTopicUpdated();
-      toast({ message: t("chat.visibilityChanged", { value: t(`topic.visibility.${updated.visibility}`) }) });
-    } catch (error) {
-      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unknown"), tone: "error" });
-    }
-  };
-
-  const changeMode = async (mode: "directed" | "free") => {
-    if (topic.mode === mode) return;
-    try {
-      const updated = await updateTopic(config, topic.id, { mode }, topic.version);
-      await conversation.actions.sync("delta");
-      onTopicUpdated();
-      toast({ message: t("chat.modeSwitched", { mode: t(`topic.mode.${updated.mode}`) }) });
-    } catch (error) {
-      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.modeSwitchFailed"), tone: "error" });
-    }
   };
 
   const startRename = () => {
@@ -485,13 +484,15 @@ export function TopicCard({
     }
   };
 
+  const slotX = resizing && liveResize ? liveResize.x : rect.x;
+  const slotY = resizing && liveResize ? liveResize.y : rect.y;
   const slotWidth = resizing && liveResize ? liveResize.width : rect.width;
   const slotHeight = resizing && liveResize ? liveResize.height : rect.height;
 
   const slotStyle: CSSProperties = {
     width: `${slotWidth}px`,
     height: `${slotHeight}px`,
-    transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
+    transform: `translate3d(${slotX}px, ${slotY}px, 0)`,
     ["--tc-i" as string]: Math.min(index, 12),
   };
 
@@ -514,6 +515,7 @@ export function TopicCard({
         data-running={isRunning ? "true" : undefined}
         data-pinned={pinned ? "true" : undefined}
         data-highlighted={highlighted ? "true" : undefined}
+        data-detail-open={detailOpen ? "true" : undefined}
         data-pending-approval={pendingApprovalCount > 0 ? "true" : undefined}
         style={spotlightStyle}
         onMouseMove={onMouseMove}
@@ -619,66 +621,19 @@ export function TopicCard({
               </button>
             ) : null}
 
-            <Popover open={detailOpen} onOpenChange={setDetailOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className={cn("tc-icon-btn tc-hover-act", detailOpen && "is-active")}
-                  title={t("chat.detail")}
-                  aria-label={t("chat.detail")}
-                  aria-expanded={detailOpen}
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="tc-detail-pop w-[320px] max-h-[460px] overflow-auto p-0">
-                <TopicDetail
-                  className="is-inline"
-                  topic={topic}
-                  directory={directory}
-                  runs={runHistory.runs}
-                  runHistory={runHistory}
-                  onOpenRun={(runId) => {
-                    setDetailOpen(false);
-                    onOpenRun(topic.id, runId);
-                  }}
-                  projectName={projectLabel}
-                  resources={topicResources}
-                  config={config}
-                  onPreviewAttachment={onPreviewAttachment}
-                  onDownloadAttachment={onDownloadAttachment}
-                  onOpenResources={() => {
-                    setDetailOpen(false);
-                    onOpenResourceDialog(topic, topicResources);
-                  }}
-                  canConclude={
-                    currentUserId
-                      ? topic.participants.some((p) => p.kind === "user" && p.id === currentUserId)
-                      : undefined
-                  }
-                  canManage={canManage}
-                  people={people}
-                  projects={projects}
-                  onStatusChange={(next) => void changeStatus(next)}
-                  onOwnerChange={(nextOwner) => void patchTopic({ owner: nextOwner })}
-                  onVisibilityChange={(visibility) => void changeVisibility(visibility)}
-                  onModeChange={(mode) => void changeMode(mode)}
-                  onProjectChange={(projectId) => void patchTopic({ project_id: projectId })}
-                  onOpenSubtopic={(subId) => {
-                    setDetailOpen(false);
-                    onOpenSubtopic(subId);
-                  }}
-                  onInvite={() => {
-                    setDetailOpen(false);
-                    onOpenParticipantDialog(topic);
-                  }}
-                  onConclusion={() => {
-                    setDetailOpen(false);
-                    onOpenConclusionDialog(topic);
-                  }}
-                />
-              </PopoverContent>
-            </Popover>
+            <button
+              type="button"
+              className={cn("tc-icon-btn", detailOpen && "is-active")}
+              title={t("chat.detail")}
+              aria-label={t("chat.detail")}
+              aria-expanded={detailOpen}
+              onClick={() => {
+                acknowledge();
+                onOpenDetail(topic);
+              }}
+            >
+              <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
 
             <button
               type="button"
@@ -908,11 +863,35 @@ export function TopicCard({
         </div>
 
         {/* Direct inline composer (upgrades seamlessly to full rich Composer on interaction) */}
-        <div className="tc-composer-wrap">
+        <div
+          ref={composerWrapRef}
+          className="tc-composer-wrap"
+          onKeyDown={(event) => {
+            if (!composerActive || event.key !== "Escape" || event.defaultPrevented || sending) return;
+            if (readDraft(topic.id).trim().length > 0 || attachmentDraft.items.length > 0) return;
+            setAutoMention(false);
+            setComposerActive(false);
+          }}
+        >
+          <input
+            ref={quickFileRef}
+            type="file"
+            multiple
+            className="sr-only"
+            onChange={(event) => {
+              if (event.target.files && event.target.files.length > 0) {
+                acknowledge();
+                setComposerActive(true);
+                void attachmentDraft.upload(event.target.files);
+              }
+              event.target.value = "";
+            }}
+          />
           {composerActive ? (
             <Composer
               compact
               autoFocus
+              autoMention={autoMention}
               directory={directory}
               presence={presence}
               sending={sending}
@@ -926,6 +905,11 @@ export function TopicCard({
               draftId={topic.id}
               onRestoreAttachments={attachmentDraft.restore}
               onSend={sendMessage}
+              onSubmitted={() => {
+                setAutoMention(false);
+                setQuickDraft("");
+                setComposerActive(false);
+              }}
               onOpenSubtopic={() => onOpenSubtopicDialog(topic)}
             />
           ) : (
@@ -936,7 +920,7 @@ export function TopicCard({
                   className="tc-quick-icon"
                   title={t("chat.attach")}
                   aria-label={t("chat.attach")}
-                  onClick={() => setComposerActive(true)}
+                  onClick={() => quickFileRef.current?.click()}
                 >
                   <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -945,7 +929,11 @@ export function TopicCard({
                   className="tc-quick-icon"
                   title={t("chat.mention")}
                   aria-label={t("chat.mention")}
-                  onClick={() => setComposerActive(true)}
+                  onClick={() => {
+                    acknowledge();
+                    setAutoMention(true);
+                    setComposerActive(true);
+                  }}
                 >
                   <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -957,6 +945,7 @@ export function TopicCard({
                   aria-label={t("chat.composerPlaceholder")}
                   onFocus={() => {
                     acknowledge();
+                    setAutoMention(false);
                     setComposerActive(true);
                   }}
                   onChange={(event) => setQuickDraft(event.target.value)}
@@ -999,14 +988,25 @@ export function TopicCard({
           )}
         </div>
 
-        {/* Precision corner & edge resize handles */}
-        {canSpanWide ? (
+        {/* Precision corner & edge resize handles (left, right, bottom, bottom-left, bottom-right) */}
+        {canResizeLeft ? (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("topics.cards.resizeHandleLeft")}
+            className="tc-resize-left"
+            onPointerDown={(event) => onResizeStart(event, topic.id, "left")}
+            onDoubleClick={() => onResetSize(topic.id)}
+          />
+        ) : null}
+
+        {canResizeRight ? (
           <div
             role="separator"
             aria-orientation="vertical"
             aria-label={t("topics.cards.resizeHandle")}
             className="tc-resize-right"
-            onPointerDown={(event) => onResizeStart(event, topic.id, "width")}
+            onPointerDown={(event) => onResizeStart(event, topic.id, "right")}
             onDoubleClick={() => onResetSize(topic.id)}
           />
         ) : null}
@@ -1016,17 +1016,49 @@ export function TopicCard({
           aria-orientation="horizontal"
           aria-label={t("topics.cards.resizeHandle")}
           className="tc-resize-bottom"
-          onPointerDown={(event) => onResizeStart(event, topic.id, "height")}
+          onPointerDown={(event) => onResizeStart(event, topic.id, "bottom")}
           onDoubleClick={() => onResetSize(topic.id)}
         />
+
+        {canResizeLeft ? (
+          <button
+            type="button"
+            data-card-resize-left={topic.id}
+            aria-label={t("topics.cards.resizeHandleLeft")}
+            title={t("topics.cards.resizeHandleLeft")}
+            className="tc-resize-corner is-left"
+            onPointerDown={(event) => onResizeStart(event, topic.id, "bottom-left")}
+            onDoubleClick={() => onResetSize(topic.id)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height + 40 });
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height - 40 });
+              } else if (event.key === "ArrowLeft" && canSpanWide) {
+                event.preventDefault();
+                onResizePreset(topic.id, { colSpan: 2, height: currentSize.height });
+              } else if (event.key === "ArrowRight") {
+                event.preventDefault();
+                onResizePreset(topic.id, { colSpan: 1, height: currentSize.height });
+              }
+            }}
+          >
+            <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
+              <path d="M1.5 3.5L8.5 10.5M1.5 7.5L4.5 10.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </button>
+        ) : null}
 
         <button
           type="button"
           data-card-resize={topic.id}
+          data-height-only={!canResizeRight ? "true" : undefined}
           aria-label={t("topics.cards.resizeHandle")}
           title={t("topics.cards.resizeHandle")}
           className="tc-resize-corner"
-          onPointerDown={(event) => onResizeStart(event, topic.id, "both")}
+          onPointerDown={(event) => onResizeStart(event, topic.id, "bottom-right")}
           onDoubleClick={() => onResetSize(topic.id)}
           onKeyDown={(event) => {
             if (event.key === "ArrowDown") {

@@ -1404,9 +1404,12 @@ body.col-resizing * {
   border-left-color: transparent;
 }
 
-/* Narrow screens put the same panel in a sheet that already scrolls; there it follows the sheet width. */
+/* Sheets and drawers put the same panel inside an already-scrolling surface without an extra divider. */
 .detail.is-inline {
   width: 100%;
+  height: auto;
+  border-left: 0;
+  overflow: visible;
 }
 
 /* Hairline-divided inspector sections keep the panel flat and calm without nested card boxes. */
