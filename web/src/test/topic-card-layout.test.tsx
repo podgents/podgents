@@ -604,5 +604,20 @@ describe("话题页卡片平铺视图与交互", () => {
     fireEvent.click(within(multiNotice).getByRole("button", { name: "跳转查看" }));
     expect(await within(screen.getByRole("status")).findByText("「日志采样成本优化」有新消息")).toBeInTheDocument();
     view.unmount();
+
+    // Narrow viewport (<= 860px): opening card details immediately opens the detail Drawer
+    const prevWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 720, writable: true, configurable: true });
+    try {
+      const narrowView = render(<Harness />);
+      const narrowCard1 = await screen.findByRole("article", { name: "集群网关限流改造" });
+      fireEvent.click(within(narrowCard1).getByRole("button", { name: "详情" }));
+      await waitFor(() => {
+        expect(document.body.querySelector("[data-slot='topic-detail']")).toBeInTheDocument();
+      });
+      narrowView.unmount();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevWidth, writable: true, configurable: true });
+    }
   });
 });

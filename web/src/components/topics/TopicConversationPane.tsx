@@ -220,9 +220,13 @@ export function TopicConversationPane({
   const [conclusionOpen, setConclusionOpen] = useState(false);
   // Embedded sheets omit the left topic rail, so side-by-side detail fits down to 860px.
   const compactDetail = useBelow(embedded ? 860 : 1100);
+  const compactDetailRef = useRef(compactDetail);
+  compactDetailRef.current = compactDetail;
+  // A narrow embedded pane cannot show the detail column, so an initial detail request opens the drawer instead.
+  const drawerStartsOpen = (compact: boolean) => embedded && defaultDetailOpen && compact;
   const [detailOpen, setDetailOpen] = useState(defaultDetailOpen);
   const [resourcesOpen, setResourcesOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(() => drawerStartsOpen(compactDetail));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const [sending, setSending] = useState(false);
@@ -236,10 +240,10 @@ export function TopicConversationPane({
 
   useEffect(() => {
     setDetailOpen(defaultDetailOpen);
-    setDrawerOpen(false);
+    setDrawerOpen(embedded && defaultDetailOpen && compactDetailRef.current);
     setSearching(false);
     setQuery("");
-  }, [defaultDetailOpen, topicId]);
+  }, [embedded, defaultDetailOpen, topicId]);
 
   const canConclude = useMemo(() => {
     if (!topic || !currentUserId) return undefined;
