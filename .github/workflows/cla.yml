@@ -30,4 +30,4 @@ jobs:
           branch: "main"
           # Committer names come from the GitHub login verbatim and are matched with `===`,
           # so this list is case-sensitive: `chenpeman` never matches the login `Chenpeman`.
-          allowlist: "Chenpeman,dependabot[bot],github-actions[bot]"
+          allowlist: "Chenpeman,github-actions[bot]"
