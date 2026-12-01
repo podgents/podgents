@@ -115,10 +115,12 @@ body.col-resizing * {
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--ink);
+  white-space: nowrap;
+  flex: none;
 }
 
-/* A narrow rail keeps the primary action to its plus, so the title row stays on one line in every language. */
-@container (max-width: 279px) {
+/* A narrow rail keeps the primary action to its icon, so the title row stays on one line in every language. */
+@container (max-width: 328px) {
   .tl-new-label {
     display: none;
   }
