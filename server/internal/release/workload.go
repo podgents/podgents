@@ -608,10 +608,6 @@ func parseQuantity(raw string, memory bool) (int64, bool) {
 	return millicores, true
 }
 
-func (w workloadTarget) preDeployJobObject(jobName string) map[string]any {
-	return w.preDeployJobObjectWithSpec(jobName, w.containerEnv(), "")
-}
-
 func (w workloadTarget) preDeployJobObjectWithSpec(jobName string, env []any, pullSecretName string) map[string]any {
 	container := map[string]any{
 		"name":    "pre-deploy",

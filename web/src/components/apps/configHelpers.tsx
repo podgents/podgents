@@ -117,7 +117,9 @@ export function healthDraftToConfig(draft: HealthDraft, previous?: AppHealthChec
     return {};
   }
   if (draft.type === "http") {
-    return { ...timing, type: "http", path: draft.path.trim() };
+    // The form has no port field for HTTP probes; keep a saved override instead of dropping it.
+    const keepPort = previous?.port && (previous.type === "http" || (!previous.type && previous.path));
+    return { ...timing, type: "http", path: draft.path.trim(), ...(keepPort ? { port: previous.port } : {}) };
   }
   if (draft.type === "tcp") {
     const parsedPort = Number(draft.port.trim());

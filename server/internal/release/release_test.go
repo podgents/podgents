@@ -356,7 +356,7 @@ func TestPreDeployJobIsPerAttemptAndOutsideInstances(t *testing.T) {
 	if first == second {
 		t.Fatalf("retry must create a new job, both attempts use %s", first)
 	}
-	job := workload.preDeployJobObject(second)
+	job := workload.preDeployJobObjectWithSpec(second, workload.containerEnv(), "")
 	spec, _ := job["spec"].(map[string]any)
 	template, _ := spec["template"].(map[string]any)
 	templateMeta, _ := template["metadata"].(map[string]any)
