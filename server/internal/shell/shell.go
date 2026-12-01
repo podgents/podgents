@@ -38,9 +38,9 @@ const (
 	maxCallBytes     = 256 << 10
 )
 
-// ExecCredential is the short-lived cluster credential handed to the Daemon that runs kubectl
-// for a pod terminal. It is only returned in the authenticated claim response and is never
-// written to session rows, audits or logs.
+// ExecCredential is the short-lived cluster credential used by the control plane to proxy a pod
+// terminal. It is only held in memory for the session and is never written to session rows,
+// audits or logs.
 type ExecCredential struct {
 	APIServer string
 	CAPEM     string
@@ -55,6 +55,8 @@ type Options struct {
 	SessionTTL   time.Duration
 	// MaxSessionsPerMachine caps concurrent terminals so one machine cannot be flooded.
 	MaxSessionsPerMachine int
+	// MaxSessionsPerCluster caps concurrent pod terminals so one cluster cannot be flooded.
+	MaxSessionsPerCluster int
 	OutputBacklogBytes    int
 	InputBacklogBytes     int
 	// DaemonSilence is how long a claimed session may go without contact before the reaper
@@ -92,6 +94,9 @@ func New(pool *pgxpool.Pool, opts Options) *Service {
 	}
 	if opts.MaxSessionsPerMachine <= 0 {
 		opts.MaxSessionsPerMachine = 4
+	}
+	if opts.MaxSessionsPerCluster <= 0 {
+		opts.MaxSessionsPerCluster = 4
 	}
 	if opts.OutputBacklogBytes <= 0 {
 		opts.OutputBacklogBytes = 2 << 20
@@ -251,6 +256,18 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 			})
 		}
 		machineIDArg = &machineID
+	} else {
+		var open int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM shell_sessions
+			WHERE cluster_id = $1 AND state IN ('queued', 'claimed')`, in.Target.ClusterID).Scan(&open); err != nil {
+			return Session{}, errUnavailable()
+		}
+		if open >= s.opts.MaxSessionsPerCluster {
+			return Session{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
+				"reason": "cluster_shell_limit", "limit": s.opts.MaxSessionsPerCluster, "cluster_id": in.Target.ClusterID,
+			})
+		}
 	}
 
 	sessionID := uuid.NewString()

@@ -20,7 +20,7 @@ type PodExecCredential struct {
 }
 
 // shellServiceAccount is the exec identity created by the platform install step. It can create
-// pods/exec and get pods, so a terminal never needs the control plane's broader credential.
+// pods/exec, so a terminal never needs the control plane's broader credential.
 const (
 	shellServiceAccount     = "podgents-shell"
 	shellServiceAccountNS   = "kube-system"

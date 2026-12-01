@@ -14,7 +14,7 @@ func TestRBACManifestCoversRealOperations(t *testing.T) {
 		"apiGroups: [\"metrics.k8s.io\"]",
 		"resources: [\"nodes\"]\n    verbs: [\"get\", \"list\", \"patch\", \"delete\"]",
 		"resources: [\"pods/eviction\"]",
-		"resources: [\"pods\"]\n    verbs: [\"get\"]",
+		"resources: [\"pods/exec\"]\n    verbs: [\"create\"]",
 		"resources: [\"services\", \"secrets\"]\n    verbs: [\"delete\"]",
 		"resources: [\"deployments\"]\n    verbs: [\"delete\"]",
 	}
