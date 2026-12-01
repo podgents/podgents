@@ -15,7 +15,7 @@ export interface SupportRange {
   max?: string;
   os?: string;
   arch?: string;
-  status: "candidate" | "supported" | "unsupported";
+  status: "supported" | "unsupported";
   detail?: string;
 }
 
@@ -27,7 +27,7 @@ export interface DistributionSupport {
   ingress_classes: string[];
   default_ingress_class: string;
   supports_multi_control_plane: boolean;
-  status: "candidate" | "supported" | "unsupported";
+  status: "supported" | "unsupported";
   detail?: string;
 }
 
@@ -127,7 +127,7 @@ export interface Cluster {
   ingress_http_port?: number;
   ingress_https_port?: number;
   ingress_upstreams?: string[];
-  support?: { state: "candidate" | "supported" | "unsupported" | "unknown"; detail?: string };
+  support?: { state: "supported" | "unsupported" | "unknown"; detail?: string };
   capabilities?: Record<string, ClusterCapability>;
   connectivity?: ClusterConnectivity;
   last_error?: ClusterFailure;

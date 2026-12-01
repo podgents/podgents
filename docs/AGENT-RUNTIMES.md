@@ -175,8 +175,8 @@ incompatible. Raising a floor requires a real local run, passing adapter tests a
 - Every tool: `--version`.
 - Claude Code: `auth status`; Codex: `login status`; Pi: `auth check --provider <p> --json --no-refresh`;
   Qoder: `--list-models`; Cursor: `status`.
-- Capability detection only reads flags that actually exist in `--help`. A missing help entry is not
-  proof the capability is absent; mark it unverified.
+- Capability detection only reads flags that actually exist in `--help`. When help cannot be read or a
+  mechanism cannot be confirmed, mark the capability unsupported.
 
 ## 3. Change locations
 

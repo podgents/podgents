@@ -42,7 +42,7 @@ const (
 	// rbacManifestVersion identifies the version of the control plane identity manifest.
 	// Re-applying via apply_control_plane_rbac reports it so audit records show which
 	// permission set was written.
-	rbacManifestVersion = "2026-11-30.1"
+	rbacManifestVersion = "2026-12-01.1"
 )
 
 // k3sLeftovers are directories the official uninstall script leaves behind that would
@@ -54,8 +54,7 @@ var k3sLeftovers = []string{"/var/lib/kubelet", "/etc/cni", "/opt/cni", "/var/li
 // item with requiredCapabilities in server/internal/infra/kube.go: namespaces, workloads,
 // ingress, node lifecycle (including removal), pod eviction, instance logs, and
 // metrics.k8s.io sampling. It also creates the exec identity used by pod terminals:
-// that identity can create pods/exec and get pods (kubectl exec reads the target pod first;
-// get cannot be restricted by resource name), and the control plane can only mint tokens for it.
+// that identity can create pods/exec, and the control plane can only mint tokens for it.
 // Permissions are scoped to real call sites; no cluster-admin, wildcard resources, or unused verbs.
 const rbacManifest = `apiVersion: v1
 kind: ServiceAccount
@@ -154,9 +153,6 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

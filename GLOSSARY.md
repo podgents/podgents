@@ -158,7 +158,8 @@ _Avoid_: node (it means a Kubernetes resource)
 connected server.
 
 **SSH gateway**: an optional SSH entry on the control plane that uses a platform token as the password
-and routes by the target encoded in the username to a machine daemon or `kubectl exec` on a cluster node.
+and routes by the target encoded in the username to a machine daemon for machine terminals or to the
+Kubernetes exec API for pod terminals.
 _Avoid_: bastion (the gateway is not a general-purpose jump host; the target must be registered)
 
 **Terminal session**: an interactive shell or single command running on a machine or in a cluster pod.

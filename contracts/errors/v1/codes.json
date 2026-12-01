@@ -326,8 +326,7 @@
       "provider_not_configured",
       "tool_not_installed",
       "tool_version_unsupported",
-      "tool_capability_unsupported",
-      "tool_capability_unverified"
+      "tool_capability_unsupported"
     ],
     "details_reason_keys": {
       "not_implemented": [

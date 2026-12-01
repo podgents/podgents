@@ -80,7 +80,7 @@ func t24R2Nodes(t *testing.T, env *t11Env, token, workspaceID, clusterID string)
 // missing pods/log, metrics.k8s.io or nodes delete fails created cluster creation and names the gaps;
 // after restoring permissions the retry succeeds and capabilities are reported as granted.
 func TestCapabilityProbeMatchesRealOperations(t *testing.T) {
-	denied := []string{"|pods|log|get", "metrics.k8s.io|pods||list", "|nodes||delete", "apps|deployments||delete"}
+	denied := []string{"|pods|log|get", "|pods|exec|create", "metrics.k8s.io|pods||list", "|nodes||delete", "apps|deployments||delete"}
 	env, token, workspaceID, clusterID, fake, _, _ := t24R2Fixture(t, "capability", func(fake *fakeKube) {
 		for _, key := range denied {
 			fake.allowed[key] = false
@@ -93,7 +93,7 @@ func TestCapabilityProbeMatchesRealOperations(t *testing.T) {
 	}
 	lastError, _ := cluster["last_error"].(map[string]any)
 	message := str(lastError, "message")
-	for _, name := range []string{"pod_logs", "pod_metrics", "node_removal", "workload_cleanup"} {
+	for _, name := range []string{"pod_logs", "pod_exec", "pod_metrics", "node_removal", "workload_cleanup"} {
 		if !strings.Contains(message, name) {
 			t.Fatalf("capability failure must name %s, got %q", name, message)
 		}
@@ -124,7 +124,7 @@ func TestCapabilityProbeMatchesRealOperations(t *testing.T) {
 		t.Fatalf("cluster state after retry = %v", cluster)
 	}
 	capabilities, _ := cluster["capabilities"].(map[string]any)
-	for _, name := range []string{"pod_logs", "pod_metrics", "node_removal", "workload_cleanup"} {
+	for _, name := range []string{"pod_logs", "pod_exec", "pod_metrics", "node_removal", "workload_cleanup"} {
 		check, _ := capabilities[name].(map[string]any)
 		if check == nil || str(check, "state") != "granted" || check["required"] != true {
 			t.Fatalf("capability %s = %v, want granted/required", name, check)
@@ -133,7 +133,7 @@ func TestCapabilityProbeMatchesRealOperations(t *testing.T) {
 }
 
 // TestAdoptedClusterReportsOptionalCapabilityWithoutBlocking covers adopted clusters:
-// missing log/metrics/node-delete permissions are reported as denied (required=false) and still allow adoption;
+// missing log/exec/metrics/node-delete permissions are reported as denied (required=false) and still allow adoption;
 // missing required platform permissions (e.g. nodes patch) still fail.
 func TestAdoptedClusterReportsOptionalCapabilityWithoutBlocking(t *testing.T) {
 	env := newT11Env(t)
@@ -141,6 +141,7 @@ func TestAdoptedClusterReportsOptionalCapabilityWithoutBlocking(t *testing.T) {
 	fake := newFakeKube(t)
 	fake.allowAllRequired()
 	fake.allowed["|pods|log|get"] = false
+	fake.allowed["|pods|exec|create"] = false
 	fake.allowed["metrics.k8s.io|pods||list"] = false
 	fake.allowed["|nodes||delete"] = false
 	fake.allowed["apps|deployments||delete"] = false
@@ -161,7 +162,7 @@ func TestAdoptedClusterReportsOptionalCapabilityWithoutBlocking(t *testing.T) {
 		t.Fatalf("adopted cluster with optional capabilities missing must stay usable: %v", cluster)
 	}
 	capabilities, _ := cluster["capabilities"].(map[string]any)
-	for _, name := range []string{"pod_logs", "pod_metrics", "node_removal", "workload_cleanup"} {
+	for _, name := range []string{"pod_logs", "pod_exec", "pod_metrics", "node_removal", "workload_cleanup"} {
 		check, _ := capabilities[name].(map[string]any)
 		if check == nil || str(check, "state") != "denied" || check["required"] != false {
 			t.Fatalf("adopted capability %s = %v, want denied/optional", name, check)
@@ -248,7 +249,7 @@ func TestReconcileRepairsAssociationAndCapabilities(t *testing.T) {
 		t.Fatalf("legacy placeholder must be closed by the product path: %v", nodes)
 	}
 	capabilities, _ := cluster["capabilities"].(map[string]any)
-	for _, name := range []string{"pod_logs", "pod_metrics", "node_removal", "workload_cleanup"} {
+	for _, name := range []string{"pod_logs", "pod_exec", "pod_metrics", "node_removal", "workload_cleanup"} {
 		check, _ := capabilities[name].(map[string]any)
 		if check == nil || str(check, "state") != "granted" {
 			t.Fatalf("capability %s after reconcile = %v", name, check)

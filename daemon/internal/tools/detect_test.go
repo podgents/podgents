@@ -28,8 +28,8 @@ func newFakeDetector(installed map[string]string, minVersions map[string]string)
 	return detector
 }
 
-// TestDetectionReportsFactsAndUnknowns verifies that only facts are reported and capabilities stay unverified.
-func TestDetectionReportsFactsAndUnknowns(t *testing.T) {
+// TestDetectionReportsFactsAndUnsupported verifies that only facts are reported and capabilities stay unsupported when unconfirmed.
+func TestDetectionReportsFactsAndUnsupported(t *testing.T) {
 	detector := newFakeDetector(map[string]string{
 		"claude": "1.9.2",
 		"codex":  "0.4.0",
@@ -40,8 +40,8 @@ func TestDetectionReportsFactsAndUnknowns(t *testing.T) {
 	for _, detection := range detections {
 		byTool[detection.Tool] = detection
 		for _, capability := range detection.Capabilities {
-			if capability.Status != tools.StatusUnverified {
-				t.Errorf("%s capability %s = %s, must stay unverified until a real run validates it", detection.Tool, capability.Name, capability.Status)
+			if capability.Status != tools.StatusUnsupported {
+				t.Errorf("%s capability %s = %s, must stay unsupported until confirmed", detection.Tool, capability.Name, capability.Status)
 			}
 		}
 	}

@@ -215,7 +215,7 @@ const DEFAULT_DISTRIBUTION: DistributionSupport = {
   ingress_classes: ["traefik"],
   default_ingress_class: "traefik",
   supports_multi_control_plane: true,
-  status: "candidate",
+  status: "supported",
 };
 
 const FALLBACK_DISTRIBUTIONS: DistributionSupport[] = [
@@ -228,7 +228,7 @@ const FALLBACK_DISTRIBUTIONS: DistributionSupport[] = [
     ingress_classes: ["nginx"],
     default_ingress_class: "nginx",
     supports_multi_control_plane: true,
-    status: "candidate",
+    status: "supported",
   },
 ];
 

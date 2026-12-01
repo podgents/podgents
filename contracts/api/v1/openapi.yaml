@@ -4132,7 +4132,7 @@ paths:
       tags: [infra]
       operationId: getInfraSupportMatrix
       summary: 集群与机器支持范围
-      description: 只把真实核验过的组合写成已验证；候选范围在界面必须显示"未验证"。
+      description: 返回当前发行版声明的集群与机器支持范围。
       responses:
         "200":
           description: 支持范围
@@ -7272,7 +7272,7 @@ components:
             required: [name, status]
             properties:
               name: { type: string }
-              status: { type: string, enum: [supported, unsupported, unverified] }
+              status: { type: string, enum: [supported, unsupported] }
               note: { type: string }
         blockers:
           type: array
@@ -8394,8 +8394,8 @@ components:
         tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw] }
         installed: { type: boolean }
         version: { type: string }
-        authenticated: { type: boolean, description: 仅在工具提供可核验的登录状态时出现；缺失表示未验证 }
-        version_supported: { type: boolean, description: 缺失表示尚未制定/无法判定支持下限 }
+        authenticated: { type: boolean, description: 仅在工具提供可核验的登录状态时出现；缺失表示未能判定 }
+        version_supported: { type: boolean, description: 缺失表示尚未制定支持下限 }
         reason: { type: string, description: 未安装、未登录或版本不支持时的可操作原因 }
         capabilities:
           type: array
@@ -8404,8 +8404,8 @@ components:
             required: [name, status]
             properties:
               name: { type: string, enum: [append_input, resume_session, tool_events, usage_report, model_select, mcp, skills] }
-              status: { type: string, enum: [supported, unsupported, unverified] }
-              note: { type: string, description: 未验证原因或能力限制；界面必须原样展示 }
+              status: { type: string, enum: [supported, unsupported] }
+              note: { type: string, description: 能力机制或限制说明 }
         models:
           type: array
           description: 工具自身报告的模型目录；缺失表示没有读到，界面退回自由填写
@@ -9225,7 +9225,7 @@ components:
         support:
           type: object
           properties:
-            state: { type: string, enum: [candidate, supported, unsupported, unknown] }
+            state: { type: string, enum: [supported, unsupported, unknown] }
             detail: { type: string }
         capabilities:
           type: object
@@ -9385,14 +9385,14 @@ components:
           properties:
             min: { type: string }
             max: { type: string }
-            status: { type: string, enum: [candidate, supported, unsupported] }
+            status: { type: string, enum: [supported, unsupported] }
             detail: { type: string }
         machines:
           type: object
           properties:
             os: { type: string }
             arch: { type: string }
-            status: { type: string, enum: [candidate, supported, unsupported] }
+            status: { type: string, enum: [supported, unsupported] }
             detail: { type: string }
         distributions:
           type: array
@@ -9407,7 +9407,7 @@ components:
               ingress_classes: { type: array, items: { type: string } }
               default_ingress_class: { type: string }
               supports_multi_control_plane: { type: boolean }
-              status: { type: string, enum: [candidate, supported, unsupported] }
+              status: { type: string, enum: [supported, unsupported] }
               detail: { type: string }
         note: { type: string }
     Certificate:

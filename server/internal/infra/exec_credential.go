@@ -11,7 +11,7 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
-// PodExecCredential is the cluster endpoint and credential handed to a Daemon for one pod
+// PodExecCredential is the cluster endpoint and credential used by the control plane for one pod
 // terminal. The token is short-lived when the cluster is platform-created.
 type PodExecCredential struct {
 	APIServer string
@@ -20,8 +20,7 @@ type PodExecCredential struct {
 }
 
 // shellServiceAccount is the exec identity created by the platform install step. It can create
-// pods/exec and get pods (kubectl exec reads the target pod first; get cannot be name-scoped),
-// so a terminal never needs the control plane's broader credential.
+// pods/exec, so a terminal never needs the control plane's broader credential.
 const (
 	shellServiceAccount     = "podgents-shell"
 	shellServiceAccountNS   = "kube-system"
@@ -29,12 +28,12 @@ const (
 	shellServiceAccountPath = "/api/v1/namespaces/" + shellServiceAccountNS + "/serviceaccounts/" + shellServiceAccount + "/token"
 )
 
-// PodExecCredential returns credentials the claiming Daemon can use with kubectl exec.
+// PodExecCredential returns credentials the control plane uses to proxy pods/exec.
 //
-// Platform-created clusters mint a fresh token for the exec service account, so the
-// Daemon never receives the control plane's credential. Adopted clusters use the stored
-// credential as-is: the platform does not create or escalate identities in user-managed
-// clusters, and the stored credential must already allow pods/exec and get pods.
+// Platform-created clusters mint a fresh token for the exec service account instead of reusing
+// the control plane's broader credential. Adopted clusters use the stored credential as-is:
+// the platform does not create or escalate identities in user-managed clusters, and the stored
+// credential must already allow pods/exec.
 func (s *Service) PodExecCredential(ctx context.Context, workspaceID, clusterID string) (PodExecCredential, error) {
 	if !isUUID(clusterID) {
 		return PodExecCredential{}, errInvalid("cluster_id", "")

@@ -38,9 +38,9 @@ const (
 	maxCallBytes     = 256 << 10
 )
 
-// ExecCredential is the short-lived cluster credential handed to the Daemon that runs kubectl
-// for a pod terminal. It is only returned in the authenticated claim response and is never
-// written to session rows, audits or logs.
+// ExecCredential is the short-lived cluster credential used by the control plane to proxy a pod
+// terminal. It is only held in memory for the session and is never written to session rows,
+// audits or logs.
 type ExecCredential struct {
 	APIServer string
 	CAPEM     string
@@ -55,6 +55,8 @@ type Options struct {
 	SessionTTL   time.Duration
 	// MaxSessionsPerMachine caps concurrent terminals so one machine cannot be flooded.
 	MaxSessionsPerMachine int
+	// MaxSessionsPerCluster caps concurrent pod terminals so one cluster cannot be flooded.
+	MaxSessionsPerCluster int
 	OutputBacklogBytes    int
 	InputBacklogBytes     int
 	// DaemonSilence is how long a claimed session may go without contact before the reaper
@@ -65,6 +67,8 @@ type Options struct {
 	ReaderSilence time.Duration
 	// ExecCredential provides pod terminal credentials; nil fails pod sessions explicitly.
 	ExecCredential func(ctx context.Context, workspaceID, clusterID string) (ExecCredential, error)
+	// PodExec overrides the control-plane Kubernetes WebSocket exec runner in tests.
+	PodExec func(ctx context.Context, session Session, credential ExecCredential) (int, string, string)
 }
 
 // Service owns terminal session rows and frame transport.
@@ -90,6 +94,9 @@ func New(pool *pgxpool.Pool, opts Options) *Service {
 	}
 	if opts.MaxSessionsPerMachine <= 0 {
 		opts.MaxSessionsPerMachine = 4
+	}
+	if opts.MaxSessionsPerCluster <= 0 {
+		opts.MaxSessionsPerCluster = 4
 	}
 	if opts.OutputBacklogBytes <= 0 {
 		opts.OutputBacklogBytes = 2 << 20
@@ -159,7 +166,7 @@ type CreateInput struct {
 	Meta       RequestMeta
 }
 
-// Create validates the target, picks the claiming machine and stores a queued session.
+// Create validates the target, creates a queued session, and starts pod exec when targeting a pod.
 func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 	if s == nil || s.pool == nil {
 		return Session{}, errUnavailable()
@@ -182,17 +189,18 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 
 	now := s.now()
 	machineID := in.Target.MachineID
+	var podCredential ExecCredential
 	if in.Target.Kind == KindPod {
 		if in.Target.ClusterID == "" {
 			return Session{}, errTargetInvalid("cluster_missing", "")
 		}
-		selected, err := s.nodeMachineForCluster(ctx, in.Target.WorkspaceID, in.Target.ClusterID, now)
+		var err error
+		podCredential, err = s.execCredential(ctx, in.Target.WorkspaceID, in.Target.ClusterID)
 		if err != nil {
 			return Session{}, err
 		}
-		machineID = selected
-	}
-	if machineID == "" {
+		machineID = ""
+	} else if machineID == "" {
 		return Session{}, errTargetInvalid("machine_missing", "")
 	}
 
@@ -202,47 +210,75 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var machineName, hostname, daemonState, machineKind string
-	var lastSeen *time.Time
-	var revoked *time.Time
-	if err := tx.QueryRow(ctx, `
-		SELECT name, coalesce(hostname, ''), daemon_state, last_seen_at, revoked_at, kind
-		FROM machines
-		WHERE workspace_id = $1 AND id = $2
-		FOR UPDATE`, in.Target.WorkspaceID, machineID).Scan(
-		&machineName, &hostname, &daemonState, &lastSeen, &revoked, &machineKind); err != nil {
-		if isNoRows(err) {
-			return Session{}, errNotFound("machine_not_found")
+	var machineName string
+	var machineIDArg *string
+	if machineID != "" {
+		var hostname, daemonState, machineKind string
+		var lastSeen *time.Time
+		var revoked *time.Time
+		if err := tx.QueryRow(ctx, `
+			SELECT name, coalesce(hostname, ''), daemon_state, last_seen_at, revoked_at, kind
+			FROM machines
+			WHERE workspace_id = $1 AND id = $2
+			FOR UPDATE`, in.Target.WorkspaceID, machineID).Scan(
+			&machineName, &hostname, &daemonState, &lastSeen, &revoked, &machineKind); err != nil {
+			if isNoRows(err) {
+				return Session{}, errNotFound("machine_not_found")
+			}
+			return Session{}, errUnavailable()
 		}
-		return Session{}, errUnavailable()
-	}
-	if machineKind != "user" {
-		// The official runtime runs on the control-plane host; a terminal there would cross the
-		// workspace boundary the platform is supposed to enforce.
-		return Session{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "official_runtime_host", "machine_id": machineID,
-			"detail": "the official runtime host cannot be used as a terminal target",
-		})
-	}
-	if revoked != nil {
-		return Session{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{"reason": "machine_revoked", "machine_id": machineID})
-	}
-	if in.Target.Kind == KindMachine && (lastSeen == nil || lastSeen.Before(now.Add(-s.opts.OfflineAfter))) {
-		return Session{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "machine_offline", "machine_id": machineID, "daemon_state": daemonState,
-			"detail": "the machine Daemon is not reporting; start it and retry",
-		})
-	}
-	var open int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM shell_sessions
-		WHERE machine_id = $1 AND state IN ('queued', 'claimed')`, machineID).Scan(&open); err != nil {
-		return Session{}, errUnavailable()
-	}
-	if open >= s.opts.MaxSessionsPerMachine {
-		return Session{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
-			"reason": "machine_shell_limit", "limit": s.opts.MaxSessionsPerMachine, "machine_id": machineID,
-		})
+		if machineKind != "user" {
+			// The official runtime runs on the control-plane host; a terminal there would cross the
+			// workspace boundary the platform is supposed to enforce.
+			return Session{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason": "official_runtime_host", "machine_id": machineID,
+				"detail": "the official runtime host cannot be used as a terminal target",
+			})
+		}
+		if revoked != nil {
+			return Session{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{"reason": "machine_revoked", "machine_id": machineID})
+		}
+		if lastSeen == nil || lastSeen.Before(now.Add(-s.opts.OfflineAfter)) {
+			return Session{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason": "machine_offline", "machine_id": machineID, "daemon_state": daemonState,
+				"detail": "the machine Daemon is not reporting; start it and retry",
+			})
+		}
+		var open int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM shell_sessions
+			WHERE machine_id = $1 AND state IN ('queued', 'claimed')`, machineID).Scan(&open); err != nil {
+			return Session{}, errUnavailable()
+		}
+		if open >= s.opts.MaxSessionsPerMachine {
+			return Session{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
+				"reason": "machine_shell_limit", "limit": s.opts.MaxSessionsPerMachine, "machine_id": machineID,
+			})
+		}
+		machineIDArg = &machineID
+	} else {
+		// Serialize concurrent creates on the cluster row so the open-session count below cannot race.
+		var clusterID string
+		if err := tx.QueryRow(ctx, `
+			SELECT id FROM clusters
+			WHERE workspace_id = $1 AND id = $2
+			FOR UPDATE`, in.Target.WorkspaceID, in.Target.ClusterID).Scan(&clusterID); err != nil {
+			if isNoRows(err) {
+				return Session{}, errNotFound("cluster_not_found")
+			}
+			return Session{}, errUnavailable()
+		}
+		var open int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM shell_sessions
+			WHERE cluster_id = $1 AND state IN ('queued', 'claimed')`, in.Target.ClusterID).Scan(&open); err != nil {
+			return Session{}, errUnavailable()
+		}
+		if open >= s.opts.MaxSessionsPerCluster {
+			return Session{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
+				"reason": "cluster_shell_limit", "limit": s.opts.MaxSessionsPerCluster, "cluster_id": in.Target.ClusterID,
+			})
+		}
 	}
 
 	sessionID := uuid.NewString()
@@ -265,7 +301,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 			client_addr, expires_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 		RETURNING `+sessionColumns,
-		sessionID, in.Target.WorkspaceID, in.CreatedBy, in.ActorKind, in.ActorID, in.Target.Kind, machineID,
+		sessionID, in.Target.WorkspaceID, in.CreatedBy, in.ActorKind, in.ActorID, in.Target.Kind, machineIDArg,
 		clusterID, namespace, podName, container, in.Command, in.Term, in.TTY, in.Cols, in.Rows,
 		in.ClientAddr, now.Add(s.opts.SessionTTL)).Scan(
 		&session.ID, &session.WorkspaceID, &session.CreatedBy, &session.ActorKind, &session.ActorID,
@@ -282,21 +318,28 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 	session.ExitCode = exitCode
 	session.ClaimedAt = nowUTC(claimedAt)
 	session.ClosedAt = nowUTC(closedAt)
+	auditDetails := map[string]any{
+		"session_id": sessionID, "target": formatTargetRef(in.Target.Kind, machineName, in.Target.ClusterName, in.Target.Namespace, in.Target.Pod),
+		"cluster_id": in.Target.ClusterID,
+		"namespace":  in.Target.Namespace, "pod": in.Target.Pod, "container": in.Target.Container,
+		"command_given": in.Command != "", "command_bytes": len(in.Command), "client_addr": in.ClientAddr,
+	}
+	if machineID != "" {
+		auditDetails["machine_id"] = machineID
+	}
 	if err := audit.Write(ctx, tx, audit.Entry{
 		WorkspaceID: in.Target.WorkspaceID, ActorKind: in.ActorKind, ActorID: in.ActorID,
 		Action: "shell.open", TargetKind: in.Target.Kind, TargetID: sessionID,
 		RequestID: in.Meta.RequestID, TraceID: in.Meta.TraceID,
-		Details: map[string]any{
-			"session_id": sessionID, "target": formatTargetRef(in.Target.Kind, machineName, in.Target.ClusterName, in.Target.Namespace, in.Target.Pod),
-			"machine_id": machineID, "cluster_id": in.Target.ClusterID,
-			"namespace": in.Target.Namespace, "pod": in.Target.Pod, "container": in.Target.Container,
-			"command_given": in.Command != "", "command_bytes": len(in.Command), "client_addr": in.ClientAddr,
-		},
+		Details: auditDetails,
 	}); err != nil {
 		return Session{}, errUnavailable()
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Session{}, errUnavailable()
+	}
+	if in.Target.Kind == KindPod {
+		s.startPodSession(session, podCredential)
 	}
 	return session, nil
 }
@@ -322,35 +365,7 @@ func (s *Service) execCredential(ctx context.Context, workspaceID, clusterID str
 	return credential, nil
 }
 
-// nodeMachineForCluster picks an online cluster node machine as the exec runner. A control
-// plane node is preferred because it is the node that already holds cluster credentials locally.
-func (s *Service) nodeMachineForCluster(ctx context.Context, workspaceID, clusterID string, now time.Time) (string, error) {
-	var machineID *string
-	err := s.pool.QueryRow(ctx, `
-		SELECT n.machine_id
-		FROM cluster_nodes n
-		JOIN machines m ON m.id = n.machine_id
-		JOIN clusters c ON c.id = n.cluster_id
-		WHERE n.workspace_id = $1 AND n.cluster_id = $2 AND n.machine_id IS NOT NULL
-		  AND c.detached_at IS NULL AND c.destroyed_at IS NULL
-		  AND n.removed_at IS NULL AND m.revoked_at IS NULL AND m.kind IN ('user', 'desktop') 
-		  AND m.last_seen_at IS NOT NULL AND m.last_seen_at > $3
-		ORDER BY (n.role = 'control_plane') DESC, n.created_at
-		LIMIT 1`, workspaceID, clusterID, now.Add(-s.opts.OfflineAfter)).Scan(&machineID)
-	if err != nil && !isNoRows(err) {
-		return "", errUnavailable()
-	}
-	if machineID == nil || *machineID == "" {
-		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "pod_exec_node_unavailable", "cluster_id": clusterID,
-			"detail": "no online workspace machine is a node of this cluster; enroll a cluster node machine and start its Daemon",
-		})
-	}
-	return *machineID, nil
-}
-
-// Claim is one claimed session plus the credential the Daemon needs to run it. Credential is
-// non-nil only for pod sessions.
+// Claim is one claimed session plus any cluster credential needed to run it.
 type Claim struct {
 	Session    Session
 	Credential *ExecCredential
@@ -444,46 +459,48 @@ type InputResult struct {
 // Input returns gateway frames after the given sequence and acknowledges everything before it.
 // It waits up to wait for new input so a keystroke reaches the shell without an extra poll.
 func (s *Service) Input(ctx context.Context, machineID, sessionID string, after int64, wait time.Duration) (InputResult, error) {
+	session, err := s.sessionForMachine(ctx, machineID, sessionID)
+	if err != nil {
+		return InputResult{}, err
+	}
+	return s.pollInput(ctx, session, after, wait)
+}
+
+func (s *Service) pollInput(ctx context.Context, session Session, after int64, wait time.Duration) (InputResult, error) {
 	if wait <= 0 {
 		wait = 20 * time.Second
 	}
 	if wait > 25*time.Second {
 		wait = 25 * time.Second
 	}
-	session, err := s.sessionForMachine(ctx, machineID, sessionID)
-	if err != nil {
-		return InputResult{}, err
-	}
-	// Every poll is also the Daemon keepalive: an idle shell with a live Daemon must not be
-	// reaped as daemon_lost.
+	// Every poll is also the runner keepalive: an idle shell with a live runner must not be reaped.
 	if session.State == stateClaimed {
-		_, _ = s.pool.Exec(ctx, `UPDATE shell_sessions SET last_seen_at = $2 WHERE id = $1`, sessionID, s.now())
+		_, _ = s.pool.Exec(ctx, `UPDATE shell_sessions SET last_seen_at = $2 WHERE id = $1`, session.ID, s.now())
 	}
 	if after > 0 {
-		// The Daemon acknowledges frames by asking for the next sequence; only then are they
-		// dropped, so a lost response is redelivered rather than losing keystrokes.
+		// Acknowledge frames only when asking for the next sequence, so a lost response is redelivered.
 		if _, err := s.pool.Exec(ctx, `
 			DELETE FROM shell_frames
-			WHERE session_id = $1 AND direction = 'in' AND seq <= $2`, sessionID, after); err != nil {
+			WHERE session_id = $1 AND direction = 'in' AND seq <= $2`, session.ID, after); err != nil {
 			return InputResult{}, errUnavailable()
 		}
 	}
 	deadline := time.Now().Add(wait)
 	// Subscribe before the first read: input written between the read and the wait must wake us.
-	signal, stop := s.hub.subscribe(sessionID)
+	signal, stop := s.hub.subscribe(session.ID)
 	defer func() { stop() }()
 	for {
-		frames, err := s.readFrames(ctx, sessionID, "in", after, maxFramesPerCall)
+		frames, err := s.readFrames(ctx, session.ID, "in", after, maxFramesPerCall)
 		if err != nil {
 			return InputResult{}, err
 		}
 		if len(frames) > 0 {
 			_, _ = s.pool.Exec(ctx, `
-				UPDATE shell_sessions SET last_seen_at = $2 WHERE id = $1`, sessionID, s.now())
+				UPDATE shell_sessions SET last_seen_at = $2 WHERE id = $1`, session.ID, s.now())
 			return InputResult{Frames: frames, State: session.State, CloseReason: session.CloseReason}, nil
 		}
 		// State can change while waiting (client close, expiry); read it after the frames.
-		session, err = s.Get(ctx, sessionID)
+		session, err = s.Get(ctx, session.ID)
 		if err != nil {
 			return InputResult{}, err
 		}
@@ -505,7 +522,7 @@ func (s *Service) Input(ctx context.Context, machineID, sessionID string, after 
 			return InputResult{State: session.State, CloseReason: session.CloseReason}, nil
 		case <-signal:
 			timer.Stop()
-			signal, stop = s.resubscribe(sessionID, stop)
+			signal, stop = s.resubscribe(session.ID, stop)
 		case <-timer.C:
 		}
 	}
@@ -531,6 +548,10 @@ func (s *Service) AppendOutput(ctx context.Context, machineID, sessionID string,
 	if err != nil {
 		return OutputAck{}, err
 	}
+	return s.appendOutputForSession(ctx, session, frames)
+}
+
+func (s *Service) appendOutputForSession(ctx context.Context, session Session, frames []InputFrame) (OutputAck, error) {
 	if session.State == stateClosed {
 		return OutputAck{State: session.State}, nil
 	}
@@ -554,17 +575,17 @@ func (s *Service) AppendOutput(ctx context.Context, machineID, sessionID string,
 	if err := s.pool.QueryRow(ctx, `
 		SELECT coalesce(sum(length(payload)), 0)
 		FROM shell_frames
-		WHERE session_id = $1 AND direction = 'out'`, sessionID).Scan(&pending); err != nil {
+		WHERE session_id = $1 AND direction = 'out'`, session.ID).Scan(&pending); err != nil {
 		return OutputAck{}, errUnavailable()
 	}
 	if pending+total > s.opts.OutputBacklogBytes {
 		return OutputAck{PendingBytes: pending, RetryAfter: 50 * time.Millisecond, State: session.State}, nil
 	}
-	if err := s.insertFrames(ctx, sessionID, "out", frames); err != nil {
+	if err := s.insertFrames(ctx, session.ID, "out", frames); err != nil {
 		return OutputAck{}, err
 	}
-	s.hub.publish(sessionID)
-	_, _ = s.pool.Exec(ctx, `UPDATE shell_sessions SET last_seen_at = $2 WHERE id = $1`, sessionID, s.now())
+	s.hub.publish(session.ID)
+	_, _ = s.pool.Exec(ctx, `UPDATE shell_sessions SET last_seen_at = $2 WHERE id = $1`, session.ID, s.now())
 	return OutputAck{Accepted: true, PendingBytes: pending + total, State: session.State}, nil
 }
 
@@ -677,6 +698,10 @@ func (s *Service) Exit(ctx context.Context, machineID, sessionID string, exitCod
 	if err != nil {
 		return err
 	}
+	return s.exitSession(ctx, existing, exitCode, errorCode, detail)
+}
+
+func (s *Service) exitSession(ctx context.Context, existing Session, exitCode int, errorCode, detail string) error {
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -689,8 +714,8 @@ func (s *Service) Exit(ctx context.Context, machineID, sessionID string, exitCod
 		    exit_code = $3, error_code = NULLIF($4, ''), error_detail = NULLIF($5, ''),
 		    command = '',
 		    closed_at = coalesce(closed_at, $2), last_seen_at = $2, version = version + 1
-		WHERE id = $1 AND machine_id = $6`,
-		sessionID, now, exitCode, truncate(errorCode, 64), truncate(detail, 500), machineID)
+		WHERE id = $1`,
+		existing.ID, now, exitCode, truncate(errorCode, 64), truncate(detail, 500))
 	if err != nil {
 		return errUnavailable()
 	}
@@ -698,14 +723,14 @@ func (s *Service) Exit(ctx context.Context, machineID, sessionID string, exitCod
 		return errNotFound("shell_session_not_found")
 	}
 	if existing.State != stateClosed {
-		if err := s.writeCloseAudit(ctx, tx, sessionID, "exited", &exitCode, errorCode); err != nil {
+		if err := s.writeCloseAudit(ctx, tx, existing.ID, "exited", &exitCode, errorCode); err != nil {
 			return errUnavailable()
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return errUnavailable()
 	}
-	s.hub.publish(sessionID)
+	s.hub.publish(existing.ID)
 	return nil
 }
 
@@ -892,7 +917,11 @@ func (s *Service) reap(ctx context.Context) {
 		`state IN ('queued', 'claimed') AND expires_at <= $3`, now)
 	// A claimed session whose Daemon stopped polling is abandoned: no process will report an exit.
 	s.closeAbandoned(ctx, "daemon_lost",
-		`state = 'claimed' AND coalesce(last_seen_at, claimed_at, created_at) < $3`,
+		`state = 'claimed' AND machine_id IS NOT NULL AND coalesce(last_seen_at, claimed_at, created_at) < $3`,
+		now.Add(-s.opts.DaemonSilence))
+	// A control-plane pod session that stopped updating heartbeats is abandoned (for example after a crash).
+	s.closeAbandoned(ctx, "pod_exec_lost",
+		`state = 'claimed' AND machine_id IS NULL AND coalesce(last_seen_at, claimed_at, created_at) < $3`,
 		now.Add(-s.opts.DaemonSilence))
 	// A claimed session whose gateway stopped reading has nobody to show output to.
 	s.closeAbandoned(ctx, "client_lost",
@@ -947,14 +976,14 @@ func (s *Service) closeAbandoned(ctx context.Context, reason, condition string, 
 func (s *Service) now() time.Time { return s.opts.Now().UTC() }
 
 // sessionColumns is the shared projection for session scans; the order must match scanSession callers.
-const sessionColumns = `id, workspace_id, created_by, actor_kind, actor_id, target_kind, machine_id::text,
+const sessionColumns = `id, workspace_id, created_by, actor_kind, actor_id, target_kind, coalesce(machine_id::text, ''),
 	coalesce(cluster_id::text, ''), coalesce(namespace, ''), coalesce(pod_name, ''), coalesce(container, ''),
 	command, term, tty, cols, rows, state, coalesce(close_reason, ''), exit_code, coalesce(error_code, ''),
 	coalesce(error_detail, ''), created_at, claimed_at, closed_at, expires_at`
 
 // sessionColumnsAliased qualifies the projection for the claim UPDATE, where the target table and
 // the queued subquery both expose an id column.
-const sessionColumnsAliased = `s.id, s.workspace_id, s.created_by, s.actor_kind, s.actor_id, s.target_kind, s.machine_id::text,
+const sessionColumnsAliased = `s.id, s.workspace_id, s.created_by, s.actor_kind, s.actor_id, s.target_kind, coalesce(s.machine_id::text, ''),
 	coalesce(s.cluster_id::text, ''), coalesce(s.namespace, ''), coalesce(s.pod_name, ''), coalesce(s.container, ''),
 	s.command, s.term, s.tty, s.cols, s.rows, s.state, coalesce(s.close_reason, ''), s.exit_code, coalesce(s.error_code, ''),
 	coalesce(s.error_detail, ''), s.created_at, s.claimed_at, s.closed_at, s.expires_at`
