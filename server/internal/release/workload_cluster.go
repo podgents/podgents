@@ -21,32 +21,34 @@ const (
 
 // workloadUnit represents one deployable Kubernetes workload unit (either the primary app or a named component).
 type workloadUnit struct {
-	WorkspaceID   string
-	AppID         string
-	EnvironmentID string
-	ClusterID     string
-	Namespace     string
-	ReleaseID     string
-	ConfigVersion int
-	ComponentName string
-	WorkloadName  string
-	ServiceName   string
-	HeadlessName  string
-	SecretName    string
-	WorkloadKind  string
-	Image         string
-	ServicePort   int
-	Ports         []app.ServicePort
-	Replicas      int
-	Command       []string
-	Args          []string
-	Resources     app.Resources
-	HealthCheck   app.HealthCheck
-	Env           map[string]string
-	ExtraEnv      map[string]string
-	SecretKeys    []string
-	Cluster       app.ClusterTopology
-	Volumes       []app.VolumeClaim
+	WorkspaceID          string
+	AppID                string
+	EnvironmentID        string
+	ClusterID            string
+	Namespace            string
+	ReleaseID            string
+	ConfigVersion        int
+	ComponentName        string
+	WorkloadName         string
+	ServiceName          string
+	HeadlessName         string
+	SecretName           string
+	PullSecretName       string
+	RegistryConnectionID string
+	WorkloadKind         string
+	Image                string
+	ServicePort          int
+	Ports                []app.ServicePort
+	Replicas             int
+	Command              []string
+	Args                 []string
+	Resources            app.Resources
+	HealthCheck          app.HealthCheck
+	Env                  map[string]string
+	ExtraEnv             map[string]string
+	SecretKeys           []string
+	Cluster              app.ClusterTopology
+	Volumes              []app.VolumeClaim
 }
 
 func componentWorkloadName(appID, componentName string) string {
@@ -55,6 +57,18 @@ func componentWorkloadName(appID, componentName string) string {
 		return base
 	}
 	return app.FitDNSLabel(base + "-" + componentName)
+}
+
+func componentSecretName(appID, componentName string) string {
+	base := namesForApp(appID).Secret
+	if componentName == "" {
+		return base
+	}
+	return app.FitDNSLabel(base + "-" + componentName)
+}
+
+func pullSecretName(workloadName string) string {
+	return app.FitDNSLabel(strings.Replace(workloadName, "podgents-app-", "podgents-pull-", 1))
 }
 
 func componentServiceName(baseServiceName, componentName string) string {
@@ -105,19 +119,31 @@ func (w workloadTarget) units(linkEnv map[string]string) []workloadUnit {
 			compKind = app.WorkloadKindDeployment
 		}
 		img := comp.ImageRef
+		regConnID := strings.TrimSpace(comp.RegistryConnectionID)
 		if img == "" {
 			img = w.Image
+			if regConnID == "" {
+				regConnID = strings.TrimSpace(w.Spec.RegistryConnectionID)
+			}
 		}
+		compSecretKeys := make([]string, 0, len(comp.Secrets))
+		for _, ref := range comp.Secrets {
+			compSecretKeys = append(compSecretKeys, ref.Key)
+		}
+		sort.Strings(compSecretKeys)
 		units = append(units, workloadUnit{
 			WorkspaceID: w.WorkspaceID, AppID: w.AppID, EnvironmentID: w.EnvironmentID,
 			ClusterID: w.ClusterID, Namespace: w.Namespace, ReleaseID: w.ReleaseID,
 			ConfigVersion: w.ConfigVersion, ComponentName: comp.Name,
 			WorkloadName: compWorkload, ServiceName: compSvc,
-			HeadlessName: headlessServiceName(compSvc, compWorkload), SecretName: names.Secret,
-			WorkloadKind: compKind, Image: img, ServicePort: comp.ServicePort,
+			HeadlessName:         headlessServiceName(compSvc, compWorkload),
+			SecretName:           componentSecretName(w.AppID, comp.Name),
+			RegistryConnectionID: regConnID,
+			WorkloadKind:         compKind, Image: img, ServicePort: comp.ServicePort,
 			Ports: comp.Ports, Replicas: comp.Replicas, Command: comp.Command, Args: comp.Args,
 			Resources: comp.Resources, HealthCheck: comp.HealthCheck,
-			Env: comp.Env, ExtraEnv: componentEnv, Cluster: comp.Cluster, Volumes: comp.Volumes,
+			Env: comp.Env, ExtraEnv: componentEnv, SecretKeys: compSecretKeys,
+			Cluster: comp.Cluster, Volumes: comp.Volumes,
 		})
 	}
 
@@ -127,8 +153,10 @@ func (w workloadTarget) units(linkEnv map[string]string) []workloadUnit {
 		ClusterID: w.ClusterID, Namespace: w.Namespace, ReleaseID: w.ReleaseID,
 		ConfigVersion: w.ConfigVersion, ComponentName: "",
 		WorkloadName: names.Deployment, ServiceName: primaryService,
-		HeadlessName: primaryHeadless, SecretName: names.Secret,
-		WorkloadKind: primaryKind, Image: w.Image, ServicePort: w.Spec.ServicePort,
+		HeadlessName:         primaryHeadless,
+		SecretName:           names.Secret,
+		RegistryConnectionID: strings.TrimSpace(w.Spec.RegistryConnectionID),
+		WorkloadKind:         primaryKind, Image: w.Image, ServicePort: w.Spec.ServicePort,
 		Ports: w.Spec.Ports, Replicas: w.Replicas, Command: w.Spec.Command, Args: w.Spec.Args,
 		Resources: w.Spec.Resources, HealthCheck: w.Spec.HealthCheck,
 		Env: w.Spec.Env, ExtraEnv: componentEnv, SecretKeys: w.SecretKeys,
@@ -335,6 +363,9 @@ func (u workloadUnit) container() map[string]any {
 func (u workloadUnit) podSpec() map[string]any {
 	spec := map[string]any{
 		"containers": []any{u.container()},
+	}
+	if u.PullSecretName != "" {
+		spec["imagePullSecrets"] = []any{map[string]any{"name": u.PullSecretName}}
 	}
 	if aff := u.affinity(); aff != nil {
 		spec["affinity"] = aff
@@ -1118,6 +1149,7 @@ func cleanupStaleWorkloads(ctx context.Context, client *infra.ClusterClient, nam
 	prevWorkload map[string]any, current []workloadUnit) {
 	activeWorkloads := map[string]bool{}
 	activeServices := map[string]bool{}
+	activeSecrets := map[string]bool{}
 	for _, unit := range current {
 		activeWorkloads[unit.WorkloadName] = true
 		activeServices[unit.WorkloadName] = true
@@ -1127,12 +1159,21 @@ func cleanupStaleWorkloads(ctx context.Context, client *infra.ClusterClient, nam
 		if unit.Cluster.HeadlessService || unit.WorkloadKind == app.WorkloadKindStatefulSet {
 			activeServices[unit.HeadlessName] = true
 		}
+		if len(unit.SecretKeys) > 0 && unit.SecretName != "" {
+			activeSecrets[unit.SecretName] = true
+		}
+		if unit.PullSecretName != "" {
+			activeSecrets[unit.PullSecretName] = true
+		}
 	}
 	if prevSvc, _ := prevWorkload["service_name"].(string); prevSvc != "" && !activeServices[prevSvc] {
 		_ = deleteObjectIgnoreMissing(ctx, client, servicePath(namespace, prevSvc))
 	}
 	if prevHeadless, _ := prevWorkload["headless_service"].(string); prevHeadless != "" && !activeServices[prevHeadless] {
 		_ = deleteObjectIgnoreMissing(ctx, client, servicePath(namespace, prevHeadless))
+	}
+	if prevPull, _ := prevWorkload["pull_secret"].(string); prevPull != "" && !activeSecrets[prevPull] {
+		_ = deleteObjectIgnoreMissing(ctx, client, secretPath(namespace, prevPull))
 	}
 	rawComps, _ := prevWorkload["components"].([]any)
 	for _, raw := range rawComps {
@@ -1154,6 +1195,14 @@ func cleanupStaleWorkloads(ctx context.Context, client *infra.ClusterClient, nam
 		hName, _ := comp["headless_service"].(string)
 		if hName != "" && !activeServices[hName] {
 			_ = deleteObjectIgnoreMissing(ctx, client, servicePath(namespace, hName))
+		}
+		secName, _ := comp["secret_name"].(string)
+		if secName != "" && !activeSecrets[secName] {
+			_ = deleteObjectIgnoreMissing(ctx, client, secretPath(namespace, secName))
+		}
+		pullName, _ := comp["pull_secret_name"].(string)
+		if pullName != "" && !activeSecrets[pullName] {
+			_ = deleteObjectIgnoreMissing(ctx, client, secretPath(namespace, pullName))
 		}
 	}
 }
@@ -1210,9 +1259,16 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 			if hName, _ := comp["headless_service"].(string); hName != "" {
 				remove(servicePath(target.Namespace, hName), "headless/"+hName)
 			}
+			if secName, _ := comp["secret_name"].(string); secName != "" {
+				remove(secretPath(target.Namespace, secName), "secret/"+secName)
+			}
+			if pullName, _ := comp["pull_secret_name"].(string); pullName != "" {
+				remove(secretPath(target.Namespace, pullName), "pull-secret/"+pullName)
+			}
 		}
 	}
 	remove(secretPath(target.Namespace, names.Secret), "secret")
+	remove(secretPath(target.Namespace, pullSecretName(names.Deployment)), "pull-secret")
 	for _, ingressID := range ingressIDs {
 		suffix := shortID(ingressID)
 		remove("/apis/networking.k8s.io/v1/namespaces/"+target.Namespace+"/ingresses/podgents-ingress-"+suffix, "ingress/"+suffix)

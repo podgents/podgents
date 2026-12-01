@@ -8628,6 +8628,7 @@ components:
         service_port: { type: integer, minimum: 1, maximum: 65535 }
         command: { type: array, items: { type: string }, description: 缺省沿用上一版本；空数组表示清空 }
         args: { type: array, items: { type: string } }
+        pre_deploy_command: { type: array, items: { type: string }, description: 发布前迁移或初始化命令；在组件就绪后执行 }
         resources:
           type: object
           properties:
@@ -8636,14 +8637,7 @@ components:
             memory_request_bytes: { type: integer, minimum: 0 }
             memory_limit_bytes: { type: integer, minimum: 0 }
         replicas: { type: integer, minimum: 0, description: 每个集群的副本数 }
-        health_check:
-          type: object
-          properties:
-            path: { type: string }
-            initial_delay_seconds: { type: integer, minimum: 0 }
-            period_seconds: { type: integer, minimum: 0 }
-            timeout_seconds: { type: integer, minimum: 0 }
-            failure_threshold: { type: integer, minimum: 0 }
+        health_check: { $ref: "#/components/schemas/HealthCheck" }
         workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
         ports: { type: array, items: { $ref: "#/components/schemas/ServicePort" }, description: 附加容器端口 }
         cluster: { $ref: "#/components/schemas/ClusterTopology" }
@@ -8687,6 +8681,7 @@ components:
         service_port: { type: integer }
         command: { type: array, items: { type: string } }
         args: { type: array, items: { type: string } }
+        pre_deploy_command: { type: array, items: { type: string } }
         resources:
           type: object
           properties:
@@ -8695,14 +8690,7 @@ components:
             memory_request_bytes: { type: integer }
             memory_limit_bytes: { type: integer }
         replicas: { type: integer }
-        health_check:
-          type: object
-          properties:
-            path: { type: string }
-            initial_delay_seconds: { type: integer }
-            period_seconds: { type: integer }
-            timeout_seconds: { type: integer }
-            failure_threshold: { type: integer }
+        health_check: { $ref: "#/components/schemas/HealthCheck" }
         workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
         ports: { type: array, items: { $ref: "#/components/schemas/ServicePort" } }
         cluster: { $ref: "#/components/schemas/ClusterTopology" }
@@ -9609,6 +9597,17 @@ components:
         size: { type: string, description: 例如 10Gi }
         storage_class: { type: string, description: 空表示集群默认 StorageClass }
         access_mode: { type: string, enum: [ReadWriteOnce, ReadWriteMany, ReadOnlyMany], description: 缺省 ReadWriteOnce }
+    HealthCheck:
+      type: object
+      properties:
+        type: { type: string, enum: [http, tcp, exec] }
+        path: { type: string }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        command: { type: array, items: { type: string } }
+        initial_delay_seconds: { type: integer, minimum: 0 }
+        period_seconds: { type: integer, minimum: 0 }
+        timeout_seconds: { type: integer, minimum: 0 }
+        failure_threshold: { type: integer, minimum: 0 }
     AppComponent:
       type: object
       required: [name, workload_kind, service_port]
@@ -9617,14 +9616,34 @@ components:
         name: { type: string }
         workload_kind: { $ref: "#/components/schemas/WorkloadKind" }
         image_ref: { type: string, description: 空表示沿用主应用镜像 }
+        registry_connection_id: { type: string, description: 私有镜像仓库连接 ID，用于生成 imagePullSecrets }
         service_port: { type: integer, minimum: 1, maximum: 65535 }
         ports: { type: array, items: { $ref: "#/components/schemas/ServicePort" } }
         replicas: { type: integer, minimum: 0 }
         command: { type: array, items: { type: string } }
         args: { type: array, items: { type: string } }
         resources: { type: object, additionalProperties: true }
-        health_check: { type: object, additionalProperties: true }
+        health_check: { $ref: "#/components/schemas/HealthCheck" }
         env: { type: object, additionalProperties: { type: string } }
+        secrets:
+          type: array
+          items:
+            type: object
+            required: [key, secret_version]
+            properties:
+              key: { type: string }
+              secret_version: { type: integer }
+              secret_id: { type: string }
+        secret_ops:
+          type: array
+          items:
+            type: object
+            required: [key, operation]
+            properties:
+              key: { type: string }
+              operation: { type: string, enum: [keep, set, clear] }
+              value: { type: string, writeOnly: true }
+              secret_ref: { type: string }
         cluster: { $ref: "#/components/schemas/ClusterTopology" }
         volumes: { type: array, items: { $ref: "#/components/schemas/VolumeClaim" } }
     AppServiceLink:

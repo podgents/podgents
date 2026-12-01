@@ -240,7 +240,7 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 		})
 	}
 	// Secret refs in the original snapshot must be available; otherwise block instead of using current secrets.
-	if missing := s.apps.SecretRefsAvailable(ctx, workspaceID, current.Snapshot.SecretBindings); len(missing) > 0 {
+	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, current.Snapshot.SecretBindings, current.Snapshot.Config.Components); len(missing) > 0 {
 		return Release{}, v1.NewAPIError(v1.ErrSecretRefUnavailable, map[string]any{
 			"release_id": current.ID, "keys": missing,
 			"detail": "原发布快照的敏感引用已不可用，重试不会套用当前秘密",

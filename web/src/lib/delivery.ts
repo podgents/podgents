@@ -77,6 +77,7 @@ export interface ComponentConfig {
   name: string;
   workload_kind: WorkloadKind;
   image_ref?: string;
+  registry_connection_id?: string;
   service_port: number;
   ports?: ServicePort[];
   replicas: number;
@@ -85,6 +86,8 @@ export interface ComponentConfig {
   resources?: AppResources;
   health_check?: AppHealthCheck;
   env?: Record<string, string>;
+  secrets?: SecretRef[];
+  secret_ops?: SecretWrite[];
   cluster?: ClusterTopology;
   volumes?: VolumeClaim[];
 }
@@ -319,8 +322,13 @@ export interface AppResources {
   memory_limit_bytes?: number;
 }
 
+export type HealthCheckType = "http" | "tcp" | "exec";
+
 export interface AppHealthCheck {
+  type?: HealthCheckType;
   path?: string;
+  port?: number;
+  command?: string[];
   initial_delay_seconds?: number;
   period_seconds?: number;
   timeout_seconds?: number;
@@ -364,6 +372,7 @@ export interface AppEnvConfig {
   service_port?: number;
   command?: string[];
   args?: string[];
+  pre_deploy_command?: string[];
   resources?: AppResources;
   replicas?: number;
   health_check?: AppHealthCheck;
@@ -539,6 +548,7 @@ export interface AppEnvConfigWrite {
   service_port?: number;
   command?: string[];
   args?: string[];
+  pre_deploy_command?: string[];
   resources?: AppResources;
   replicas?: number;
   health_check?: AppHealthCheck;

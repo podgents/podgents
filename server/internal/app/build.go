@@ -1246,74 +1246,121 @@ func (s *Service) expireBuildLeases(ctx context.Context, workspaceID, machineID 
 	return ids, nil
 }
 
+// RegistryPullAuth holds resolved registry credentials in memory for generating cluster imagePullSecrets.
+type RegistryPullAuth struct {
+	ConnectionID string
+	Host         string
+	Username     string
+	Password     string
+}
+
+func (s *Service) loadConnectionAuth(ctx context.Context, q rowQuerier, workspaceID, connectionID, kind, field string) (*BuildAuth, string, error) {
+	if connectionID == "" {
+		return nil, "", nil
+	}
+	var name, endpoint string
+	var config []byte
+	var secretID *string
+	err := q.QueryRow(ctx, `
+		SELECT name, endpoint, config, secret_id::text FROM connections
+		WHERE workspace_id = $1 AND id = $2 AND kind = $3 AND deleted_at IS NULL`,
+		workspaceID, connectionID, kind).Scan(&name, &endpoint, &config, &secretID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", fmt.Errorf("%s connection is not available", field)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	host := endpoint
+	username := ""
+	if len(config) > 0 {
+		settings := map[string]any{}
+		if err := json.Unmarshal(config, &settings); err == nil {
+			if value, ok := settings["username"].(string); ok {
+				username = value
+			}
+			if value, ok := settings["host"].(string); ok && value != "" {
+				host = value
+			}
+		}
+	}
+	if host == "" {
+		return nil, "", fmt.Errorf("%s connection has no endpoint", field)
+	}
+	if secretID == nil {
+		return &BuildAuth{Host: host, Username: username}, host, nil
+	}
+	if s.vault == nil {
+		return nil, "", fmt.Errorf("secret key not configured")
+	}
+	var ciphertext []byte
+	var cleared *time.Time
+	if err := q.QueryRow(ctx, `
+		SELECT ciphertext, cleared_at FROM secrets
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, *secretID).Scan(&ciphertext, &cleared); err != nil {
+		return nil, "", fmt.Errorf("%s connection secret is not available", field)
+	}
+	if cleared != nil {
+		return nil, "", fmt.Errorf("%s connection secret was cleared", field)
+	}
+	plaintext, err := s.vault.Open(ciphertext)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s connection secret cannot be decrypted", field)
+	}
+	if username == "" {
+		username = defaultTokenUsername(host)
+	}
+	return &BuildAuth{Host: host, Username: username, Password: string(plaintext)}, host, nil
+}
+
+// RegistryPullAuths resolves registry connection credentials in memory for cluster imagePullSecrets.
+func (s *Service) RegistryPullAuths(ctx context.Context, workspaceID string, connectionIDs []string) (map[string]RegistryPullAuth, error) {
+	out := make(map[string]RegistryPullAuth, len(connectionIDs))
+	for _, rawID := range connectionIDs {
+		connectionID := strings.TrimSpace(rawID)
+		if connectionID == "" {
+			continue
+		}
+		if _, exists := out[connectionID]; exists {
+			continue
+		}
+		if _, err := uuid.Parse(connectionID); err != nil {
+			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "registry_connection_id", "reason": "invalid_uuid"})
+		}
+		auth, host, err := s.loadConnectionAuth(ctx, s.pool, workspaceID, connectionID, "registry", "registry")
+		if err != nil {
+			return nil, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason": "registry_credential_unavailable", "connection_id": connectionID, "detail": err.Error(),
+			})
+		}
+		if auth != nil {
+			if auth.Host == "" {
+				auth.Host = host
+			}
+			out[connectionID] = RegistryPullAuth{
+				ConnectionID: connectionID,
+				Host:         auth.Host,
+				Username:     auth.Username,
+				Password:     auth.Password,
+			}
+		}
+	}
+	return out, nil
+}
+
 func (s *Service) resolveBuildCredentials(ctx context.Context, tx pgx.Tx, workspaceID string,
 	params *BuildParams) (*BuildAuth, *BuildAuth, error) {
 	if s.vault == nil {
 		return nil, nil, fmt.Errorf("secret key not configured")
 	}
-	load := func(connectionID, kind, field string) (*BuildAuth, string, error) {
-		if connectionID == "" {
-			return nil, "", nil
-		}
-		var name, endpoint string
-		var config []byte
-		var secretID *string
-		err := tx.QueryRow(ctx, `
-			SELECT name, endpoint, config, secret_id::text FROM connections
-			WHERE workspace_id = $1 AND id = $2 AND kind = $3 AND deleted_at IS NULL`,
-			workspaceID, connectionID, kind).Scan(&name, &endpoint, &config, &secretID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, "", fmt.Errorf("%s connection is not available", field)
-		}
-		if err != nil {
-			return nil, "", err
-		}
-		host := endpoint
-		username := ""
-		if len(config) > 0 {
-			settings := map[string]any{}
-			if err := json.Unmarshal(config, &settings); err == nil {
-				if value, ok := settings["username"].(string); ok {
-					username = value
-				}
-				if value, ok := settings["host"].(string); ok && value != "" {
-					host = value
-				}
-			}
-		}
-		if host == "" {
-			return nil, "", fmt.Errorf("%s connection has no endpoint", field)
-		}
-		if secretID == nil {
-			return &BuildAuth{Host: host, Username: username}, host, nil
-		}
-		var ciphertext []byte
-		var cleared *time.Time
-		if err := tx.QueryRow(ctx, `
-			SELECT ciphertext, cleared_at FROM secrets
-			WHERE workspace_id = $1 AND id = $2`, workspaceID, *secretID).Scan(&ciphertext, &cleared); err != nil {
-			return nil, "", fmt.Errorf("%s connection secret is not available", field)
-		}
-		if cleared != nil {
-			return nil, "", fmt.Errorf("%s connection secret was cleared", field)
-		}
-		plaintext, err := s.vault.Open(ciphertext)
-		if err != nil {
-			return nil, "", fmt.Errorf("%s connection secret cannot be decrypted", field)
-		}
-		if username == "" {
-			username = defaultTokenUsername(host)
-		}
-		return &BuildAuth{Host: host, Username: username, Password: string(plaintext)}, host, nil
-	}
 	if params.Git != nil {
-		gitAuth, _, err := load(params.Git.ConnectionID, "git", "git")
+		gitAuth, _, err := s.loadConnectionAuth(ctx, tx, workspaceID, params.Git.ConnectionID, "git", "git")
 		if err != nil {
 			return nil, nil, err
 		}
 		var registryAuth *BuildAuth
 		if params.Git.RegistryConnectionID != "" {
-			auth, host, err := load(params.Git.RegistryConnectionID, "registry", "registry")
+			auth, host, err := s.loadConnectionAuth(ctx, tx, workspaceID, params.Git.RegistryConnectionID, "registry", "registry")
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1325,7 +1372,7 @@ func (s *Service) resolveBuildCredentials(ctx context.Context, tx pgx.Tx, worksp
 		return gitAuth, registryAuth, nil
 	}
 	if params.Image != nil {
-		auth, _, err := load(params.Image.ConnectionID, "registry", "registry")
+		auth, _, err := s.loadConnectionAuth(ctx, tx, workspaceID, params.Image.ConnectionID, "registry", "registry")
 		if err != nil {
 			return nil, nil, err
 		}

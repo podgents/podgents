@@ -74,19 +74,23 @@ type VolumeClaim struct {
 
 // ComponentConfig defines one service component inside a multi-component application.
 type ComponentConfig struct {
-	Name         string            `json:"name"`
-	WorkloadKind string            `json:"workload_kind"`
-	ImageRef     string            `json:"image_ref,omitempty"`
-	ServicePort  int               `json:"service_port"`
-	Ports        []ServicePort     `json:"ports,omitempty"`
-	Replicas     int               `json:"replicas"`
-	Command      []string          `json:"command,omitempty"`
-	Args         []string          `json:"args,omitempty"`
-	Resources    Resources         `json:"resources,omitempty"`
-	HealthCheck  HealthCheck       `json:"health_check,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	Cluster      ClusterTopology   `json:"cluster,omitempty"`
-	Volumes      []VolumeClaim     `json:"volumes,omitempty"`
+	Name                 string            `json:"name"`
+	WorkloadKind         string            `json:"workload_kind"`
+	ImageRef             string            `json:"image_ref,omitempty"`
+	RegistryConnectionID string            `json:"registry_connection_id,omitempty"`
+	ServicePort          int               `json:"service_port"`
+	Ports                []ServicePort     `json:"ports,omitempty"`
+	Replicas             int               `json:"replicas"`
+	Command              []string          `json:"command,omitempty"`
+	Args                 []string          `json:"args,omitempty"`
+	Resources            Resources         `json:"resources,omitempty"`
+	HealthCheck          HealthCheck       `json:"health_check,omitempty"`
+	Env                  map[string]string `json:"env,omitempty"`
+	Secrets              []SecretRef       `json:"secrets,omitempty"`
+	// SecretOps carries write-only secret operations on save and is cleared before persistence.
+	SecretOps []SecretInput   `json:"secret_ops,omitempty"`
+	Cluster   ClusterTopology `json:"cluster,omitempty"`
+	Volumes   []VolumeClaim   `json:"volumes,omitempty"`
 }
 
 // ServiceLink declares a dependency on another application in the same environment.
@@ -597,6 +601,12 @@ func validateComponents(components []ComponentConfig) ([]ComponentConfig, error)
 		if imageRef != "" && !validImageReference(imageRef) {
 			return nil, errInvalid("components.image_ref", "invalid_image_reference")
 		}
+		registryConnID := strings.TrimSpace(item.RegistryConnectionID)
+		if registryConnID != "" {
+			if _, err := uuid.Parse(registryConnID); err != nil {
+				return nil, errInvalid("components.registry_connection_id", "invalid_uuid")
+			}
+		}
 		port := item.ServicePort
 		if port == 0 {
 			port = 8080
@@ -622,7 +632,8 @@ func validateComponents(components []ComponentConfig) ([]ComponentConfig, error)
 		if err := validateResources(item.Resources); err != nil {
 			return nil, err
 		}
-		if err := validateHealthCheck(item.HealthCheck); err != nil {
+		healthCheck, err := normalizeHealthCheck("components.health_check", item.HealthCheck)
+		if err != nil {
 			return nil, err
 		}
 		envOut := map[string]string{}
@@ -636,6 +647,19 @@ func validateComponents(components []ComponentConfig) ([]ComponentConfig, error)
 			}
 			envOut[key] = v
 		}
+		var secretsIn []SecretRef
+		if item.Secrets != nil {
+			secretsIn = make([]SecretRef, 0, len(item.Secrets))
+			for _, ref := range item.Secrets {
+				key := strings.TrimSpace(ref.Key)
+				if !envKeyPattern.MatchString(key) {
+					return nil, errInvalid("components.secrets.key", "invalid_key")
+				}
+				ref.Key = key
+				ref.SecretID = strings.TrimSpace(ref.SecretID)
+				secretsIn = append(secretsIn, ref)
+			}
+		}
 		cluster, err := validateClusterTopology("components.cluster", kind, item.Cluster)
 		if err != nil {
 			return nil, err
@@ -645,19 +669,22 @@ func validateComponents(components []ComponentConfig) ([]ComponentConfig, error)
 			return nil, err
 		}
 		out = append(out, ComponentConfig{
-			Name:         name,
-			WorkloadKind: kind,
-			ImageRef:     imageRef,
-			ServicePort:  port,
-			Ports:        ports,
-			Replicas:     item.Replicas,
-			Command:      cmd,
-			Args:         args,
-			Resources:    item.Resources,
-			HealthCheck:  item.HealthCheck,
-			Env:          envOut,
-			Cluster:      cluster,
-			Volumes:      volumes,
+			Name:                 name,
+			WorkloadKind:         kind,
+			ImageRef:             imageRef,
+			RegistryConnectionID: registryConnID,
+			ServicePort:          port,
+			Ports:                ports,
+			Replicas:             item.Replicas,
+			Command:              cmd,
+			Args:                 args,
+			Resources:            item.Resources,
+			HealthCheck:          healthCheck,
+			Env:                  envOut,
+			Secrets:              secretsIn,
+			SecretOps:            item.SecretOps,
+			Cluster:              cluster,
+			Volumes:              volumes,
 		})
 	}
 	return out, nil
@@ -740,6 +767,10 @@ func nonNilComponents(values []ComponentConfig) []ComponentConfig {
 		if item.Env == nil {
 			item.Env = map[string]string{}
 		}
+		if item.Secrets == nil {
+			item.Secrets = []SecretRef{}
+		}
+		item.SecretOps = nil
 		item.Cluster = normalizeStoredCluster(item.WorkloadKind, item.Cluster)
 		out = append(out, item)
 	}

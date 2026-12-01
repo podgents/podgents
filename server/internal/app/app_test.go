@@ -269,6 +269,60 @@ func TestValidateComponents(t *testing.T) {
 		{Name: "api", WorkloadKind: WorkloadKindDeployment, ServicePort: 8081, Replicas: 1},
 	}); err == nil {
 		t.Fatal("duplicate component names must be rejected")
+	}
+	if _, err := validateComponents([]ComponentConfig{
+		{Name: "db", WorkloadKind: WorkloadKindStatefulSet, ServicePort: 5432, Replicas: 1, RegistryConnectionID: "not-a-uuid"},
+	}); err == nil {
+		t.Fatal("invalid component registry_connection_id must be rejected")
+	}
+	tcpComp, err := validateComponents([]ComponentConfig{
+		{
+			Name: "db", WorkloadKind: WorkloadKindStatefulSet, ServicePort: 5432, Replicas: 1,
+			HealthCheck: HealthCheck{Type: HealthCheckTCP},
+		},
+	})
+	if err != nil || tcpComp[0].HealthCheck.Type != HealthCheckTCP {
+		t.Fatalf("tcp component health check rejected: %+v, err=%v", tcpComp, err)
+	}
+}
 
+func TestNormalizeHealthCheckModes(t *testing.T) {
+	httpHC, err := normalizeHealthCheck("health_check", HealthCheck{Path: "/readyz", PeriodSeconds: 5})
+	if err != nil || httpHC.Type != HealthCheckHTTP || httpHC.Path != "/readyz" {
+		t.Fatalf("http health check = %+v, err=%v", httpHC, err)
+	}
+	tcpHC, err := normalizeHealthCheck("health_check", HealthCheck{Type: HealthCheckTCP, Port: 5432})
+	if err != nil || tcpHC.Type != HealthCheckTCP || tcpHC.Port != 5432 {
+		t.Fatalf("tcp health check = %+v, err=%v", tcpHC, err)
+	}
+	execHC, err := normalizeHealthCheck("health_check", HealthCheck{Type: HealthCheckExec, Command: []string{"pg_isready", "-U", "podgents"}})
+	if err != nil || execHC.Type != HealthCheckExec || len(execHC.Command) != 3 {
+		t.Fatalf("exec health check = %+v, err=%v", execHC, err)
+	}
+	if _, err := normalizeHealthCheck("health_check", HealthCheck{Type: HealthCheckExec}); err == nil {
+		t.Fatal("exec health check without command must be rejected")
+	}
+	if _, err := normalizeHealthCheck("health_check", HealthCheck{Type: HealthCheckTCP, Path: "/bad"}); err == nil {
+		t.Fatal("tcp health check with path must be rejected")
+	}
+	if _, err := normalizeHealthCheck("health_check", HealthCheck{Type: "grpc"}); err == nil {
+		t.Fatal("unknown health check type must be rejected")
+	}
+}
+
+func TestAllSecretRefsScopesComponentKeys(t *testing.T) {
+	primary := []SecretRef{{Key: "PASSWORD", SecretID: "s-primary", SecretVersion: 1}}
+	comps := []ComponentConfig{
+		{Name: "postgres", Secrets: []SecretRef{{Key: "PASSWORD", SecretID: "s-pg", SecretVersion: 2}}},
+	}
+	all := AllSecretRefs(primary, comps)
+	if len(all) != 2 {
+		t.Fatalf("all = %+v", all)
+	}
+	d1 := SnapshotDigest("a", "e", "v", 1, "sha256:x", all, []string{"c1"})
+	comps[0].Secrets[0].SecretVersion = 3
+	d2 := SnapshotDigest("a", "e", "v", 1, "sha256:x", AllSecretRefs(primary, comps), []string{"c1"})
+	if d1 == d2 {
+		t.Fatal("rotating a component secret must change snapshot digest")
 	}
 }

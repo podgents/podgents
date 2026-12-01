@@ -39,13 +39,40 @@ type Resources struct {
 	MemoryLimitBytes     *int64 `json:"memory_limit_bytes,omitempty"`
 }
 
+const (
+	HealthCheckHTTP = "http"
+	HealthCheckTCP  = "tcp"
+	HealthCheckExec = "exec"
+)
+
 // HealthCheck is the instance health check; zero value means unconfigured.
 type HealthCheck struct {
-	Path                string `json:"path,omitempty"`
-	InitialDelaySeconds int    `json:"initial_delay_seconds,omitempty"`
-	PeriodSeconds       int    `json:"period_seconds,omitempty"`
-	TimeoutSeconds      int    `json:"timeout_seconds,omitempty"`
-	FailureThreshold    int    `json:"failure_threshold,omitempty"`
+	Type                string   `json:"type,omitempty"`
+	Path                string   `json:"path,omitempty"`
+	Port                int      `json:"port,omitempty"`
+	Command             []string `json:"command,omitempty"`
+	InitialDelaySeconds int      `json:"initial_delay_seconds,omitempty"`
+	PeriodSeconds       int      `json:"period_seconds,omitempty"`
+	TimeoutSeconds      int      `json:"timeout_seconds,omitempty"`
+	FailureThreshold    int      `json:"failure_threshold,omitempty"`
+}
+
+// ResolveHealthCheckType returns the effective probe kind ("http", "tcp", "exec") or "" when unconfigured.
+func ResolveHealthCheckType(in HealthCheck) string {
+	kind := strings.ToLower(strings.TrimSpace(in.Type))
+	if kind != "" {
+		return kind
+	}
+	if strings.TrimSpace(in.Path) != "" {
+		return HealthCheckHTTP
+	}
+	if len(in.Command) > 0 {
+		return HealthCheckExec
+	}
+	if in.Port > 0 {
+		return HealthCheckTCP
+	}
+	return ""
 }
 
 // EnvVarInput is a write intent for a non-sensitive variable: keep/set/clear.
@@ -319,10 +346,11 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 		resources = *in.Resources
 	}
 	if in.HealthCheck != nil {
-		if err := validateHealthCheck(*in.HealthCheck); err != nil {
+		normalized, err := normalizeHealthCheck("health_check", *in.HealthCheck)
+		if err != nil {
 			return ConfigView{}, err
 		}
-		health = *in.HealthCheck
+		health = normalized
 	}
 	if in.WorkloadKind != nil {
 		workloadKind, err = normalizeWorkloadKind("workload_kind", *in.WorkloadKind)
@@ -359,8 +387,8 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 	if components, err = validateComponents(components); err != nil {
 		return ConfigView{}, err
 	}
+	previousComponents := map[string]ComponentConfig{}
 	if previous != nil {
-		previousComponents := map[string]ComponentConfig{}
 		for _, item := range previous.Components {
 			previousComponents[item.Name] = item
 		}
@@ -372,6 +400,25 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 			if err := validateVolumeChanges("components.volumes", old.Volumes, item.Volumes); err != nil {
 				return ConfigView{}, err
 			}
+		}
+	}
+	if in.Components != nil {
+		for idx := range components {
+			comp := &components[idx]
+			if err := validateConnectionTx(ctx, tx, workspaceID, "components.registry_connection_id",
+				comp.RegistryConnectionID, "registry"); err != nil {
+				return ConfigView{}, err
+			}
+			var prevPtr *ComponentConfig
+			if old, exists := previousComponents[comp.Name]; exists {
+				prevPtr = &old
+			}
+			resolvedSecrets, err := s.resolveComponentSecrets(ctx, tx, workspaceID, appID, environmentID, *comp, prevPtr)
+			if err != nil {
+				return ConfigView{}, err
+			}
+			comp.Secrets = resolvedSecrets
+			comp.SecretOps = nil
 		}
 	}
 	serviceName := app.ServiceName
@@ -465,13 +512,14 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 		if len(clusterIDs) == 0 {
 			return ConfigView{}, errInvalid("cluster_ids", "deploy_requires_target")
 		}
+		allSecrets := AllSecretRefs(secretRefs, components)
 		intent = &DeployIntent{
 			Requested: true, Status: "pending_release", RequestedAt: s.now(), RequestedBy: actorUserID,
 			AppVersionID: appVersionID, ConfigVersion: latestVersion + 1,
-			ClusterIDs: sortedCopy(clusterIDs), SecretRefs: secretRefList(secretRefs),
+			ClusterIDs: sortedCopy(clusterIDs), SecretRefs: secretRefList(allSecrets),
 		}
 		intent.SnapshotDigest = SnapshotDigest(appID, environmentID, appVersionID, latestVersion+1,
-			versionDigest, secretRefs, clusterIDs)
+			versionDigest, allSecrets, clusterIDs)
 	}
 
 	configID, err := s.insertConfigVersionTx(ctx, tx, workspaceID, appID, environmentID, actorUserID,
@@ -659,22 +707,130 @@ func validateResources(in Resources) error {
 }
 
 func validateHealthCheck(in HealthCheck) error {
-	if in.Path != "" {
-		if !strings.HasPrefix(in.Path, "/") || len(in.Path) > 1024 || strings.ContainsAny(in.Path, " \t\r\n\x00") {
-			return errInvalid("health_check.path", "must_start_with_slash")
-		}
+	_, err := normalizeHealthCheck("health_check", in)
+	return err
+}
+
+func normalizeHealthCheck(field string, in HealthCheck) (HealthCheck, error) {
+	out := HealthCheck{
+		Type:                strings.ToLower(strings.TrimSpace(in.Type)),
+		Path:                strings.TrimSpace(in.Path),
+		Port:                in.Port,
+		InitialDelaySeconds: in.InitialDelaySeconds,
+		PeriodSeconds:       in.PeriodSeconds,
+		TimeoutSeconds:      in.TimeoutSeconds,
+		FailureThreshold:    in.FailureThreshold,
 	}
-	for field, value := range map[string]int{
-		"health_check.initial_delay_seconds": in.InitialDelaySeconds,
-		"health_check.period_seconds":        in.PeriodSeconds,
-		"health_check.timeout_seconds":       in.TimeoutSeconds,
-		"health_check.failure_threshold":     in.FailureThreshold,
+	if len(in.Command) > 0 {
+		out.Command = append([]string{}, in.Command...)
+	}
+	for sub, value := range map[string]int{
+		field + ".initial_delay_seconds": out.InitialDelaySeconds,
+		field + ".period_seconds":        out.PeriodSeconds,
+		field + ".timeout_seconds":       out.TimeoutSeconds,
+		field + ".failure_threshold":     out.FailureThreshold,
 	} {
 		if value < 0 || value > 86400 {
-			return errInvalid(field, "out_of_range")
+			return HealthCheck{}, errInvalid(sub, "out_of_range")
 		}
 	}
-	return nil
+	kind := ResolveHealthCheckType(out)
+	switch kind {
+	case "":
+		return HealthCheck{
+			InitialDelaySeconds: out.InitialDelaySeconds,
+			PeriodSeconds:       out.PeriodSeconds,
+			TimeoutSeconds:      out.TimeoutSeconds,
+			FailureThreshold:    out.FailureThreshold,
+		}, nil
+	case HealthCheckHTTP:
+		if out.Path == "" || !strings.HasPrefix(out.Path, "/") || len(out.Path) > 1024 || strings.ContainsAny(out.Path, " \t\r\n\x00") {
+			return HealthCheck{}, errInvalid(field+".path", "must_start_with_slash")
+		}
+		if out.Port < 0 || out.Port > 65535 {
+			return HealthCheck{}, errInvalid(field+".port", "out_of_range")
+		}
+		if len(out.Command) > 0 {
+			return HealthCheck{}, errInvalid(field+".command", "unexpected_for_http_probe")
+		}
+		out.Type = HealthCheckHTTP
+		out.Command = nil
+		return out, nil
+	case HealthCheckTCP:
+		if out.Port < 0 || out.Port > 65535 {
+			return HealthCheck{}, errInvalid(field+".port", "out_of_range")
+		}
+		if out.Path != "" {
+			return HealthCheck{}, errInvalid(field+".path", "unexpected_for_tcp_probe")
+		}
+		if len(out.Command) > 0 {
+			return HealthCheck{}, errInvalid(field+".command", "unexpected_for_tcp_probe")
+		}
+		out.Type = HealthCheckTCP
+		out.Path = ""
+		out.Command = nil
+		return out, nil
+	case HealthCheckExec:
+		cmd, err := validateCommand(field+".command", out.Command)
+		if err != nil {
+			return HealthCheck{}, err
+		}
+		if len(cmd) == 0 || strings.TrimSpace(cmd[0]) == "" {
+			return HealthCheck{}, errInvalid(field+".command", "required")
+		}
+		if out.Path != "" {
+			return HealthCheck{}, errInvalid(field+".path", "unexpected_for_exec_probe")
+		}
+		if out.Port != 0 {
+			return HealthCheck{}, errInvalid(field+".port", "unexpected_for_exec_probe")
+		}
+		out.Type = HealthCheckExec
+		out.Path = ""
+		out.Port = 0
+		out.Command = cmd
+		return out, nil
+	default:
+		return HealthCheck{}, errInvalid(field+".type", "must_be_http_tcp_or_exec")
+	}
+}
+
+func (s *Service) resolveComponentSecrets(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID string,
+	comp ComponentConfig, previous *ComponentConfig) ([]SecretRef, error) {
+	var refs []SecretRef
+	if comp.Secrets == nil {
+		if previous != nil {
+			refs = append([]SecretRef{}, previous.Secrets...)
+		}
+	} else {
+		seen := map[string]bool{}
+		refs = make([]SecretRef, 0, len(comp.Secrets))
+		for _, ref := range comp.Secrets {
+			if seen[ref.Key] {
+				return nil, errInvalid("components.secrets.key", "duplicate_key")
+			}
+			seen[ref.Key] = true
+			resolved, err := s.resolveSecretRef(ctx, tx, workspaceID, ref.Key, ref.SecretID)
+			if err != nil {
+				return nil, err
+			}
+			if resolved.SecretVersion != ref.SecretVersion {
+				return nil, v1.NewAPIError(v1.ErrSecretRefUnavailable, map[string]any{"key": comp.Name + "." + ref.Key})
+			}
+			refs = append(refs, resolved)
+		}
+	}
+	if len(comp.SecretOps) > 0 {
+		var err error
+		refs, err = s.applySecretOperations(ctx, tx, workspaceID, appID, environmentID, refs, comp.SecretOps)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if refs == nil {
+		refs = []SecretRef{}
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].Key < refs[j].Key })
+	return refs, nil
 }
 
 // applySecretOperations applies keep/set/clear to the previous version's secret refs.
@@ -871,7 +1027,7 @@ func (s *Service) GetConfigVersion(ctx context.Context, workspaceID, appID, envi
 	if err != nil {
 		return ConfigView{}, err
 	}
-	item.UnavailableSecrets = s.SecretRefsAvailable(ctx, workspaceID, item.Secrets)
+	item.UnavailableSecrets = s.AllSecretRefsAvailable(ctx, workspaceID, item.Secrets, item.Components)
 	scope, err := s.scopes.GetScope(ctx, workspaceID, appID, environmentID)
 	if err != nil {
 		return ConfigView{}, err
@@ -1148,6 +1304,28 @@ func (s *Service) SecretValues(ctx context.Context, workspaceID string, refs []S
 		out[ref.Key] = string(plaintext)
 	}
 	return out, nil
+}
+
+// AllSecretRefs combines primary and component secret references using scoped keys so snapshot digests
+// and availability checks track component secret rotations without key collisions.
+func AllSecretRefs(primary []SecretRef, components []ComponentConfig) []SecretRef {
+	out := make([]SecretRef, 0, len(primary))
+	out = append(out, primary...)
+	for _, comp := range components {
+		for _, ref := range comp.Secrets {
+			out = append(out, SecretRef{
+				Key:           comp.Name + "." + ref.Key,
+				SecretID:      ref.SecretID,
+				SecretVersion: ref.SecretVersion,
+			})
+		}
+	}
+	return out
+}
+
+// AllSecretRefsAvailable checks both primary and component secret references, returning scoped keys for any missing ones.
+func (s *Service) AllSecretRefsAvailable(ctx context.Context, workspaceID string, primary []SecretRef, components []ComponentConfig) []string {
+	return s.secretRefsAvailable(ctx, s.pool, workspaceID, AllSecretRefs(primary, components))
 }
 
 // SecretRefsAvailable only checks whether a set of refs is currently readable (pre-validation), returning no plaintext.

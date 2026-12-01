@@ -52,6 +52,14 @@ vi.mock("@/hooks/useDelivery", async (importOriginal) => {
       failure: null,
       reload: vi.fn(),
     }),
+    useDeliveryConnections: () => ({
+      data: [
+        { id: "reg-1", kind: "registry", name: "ghcr", endpoint: "ghcr.io", config: {}, secret_configured: true, secret_version: 1, version: 1, created_at: "2026-11-30T00:00:00Z", updated_at: "2026-11-30T00:00:00Z" },
+      ],
+      loading: false,
+      failure: null,
+      reload: vi.fn(),
+    }),
   };
 });
 
@@ -140,5 +148,62 @@ describe("Cluster topology, StatefulSet storage, and native service registry", (
     expect(screen.getByText(/Network isolated|跨环境隔离/)).toBeInTheDocument();
     expect(screen.getByText("pg-db.ns-dev.svc.cluster.local")).toBeInTheDocument();
     expect(screen.getByText("5432/TCP")).toBeInTheDocument();
+  });
+
+  it("edits component secrets, tcp health probe, and registry connection in the component dialog", () => {
+    const onChange = vi.fn();
+    const draft: TopologyDraft = {
+      workloadKind: "deployment",
+      ports: [],
+      cluster: { pod_anti_affinity: "none" },
+      volumes: [],
+      components: [
+        {
+          name: "postgres",
+          workload_kind: "statefulset",
+          image_ref: "postgres:16-alpine",
+          service_port: 5432,
+          replicas: 1,
+          health_check: { type: "tcp", port: 5432 },
+          secrets: [{ key: "POSTGRES_PASSWORD", secret_id: "s-1", secret_version: 1 }],
+        },
+      ],
+      serviceLinks: [],
+    };
+
+    render(
+      wrap(
+        <TopologyConfigSection
+          appId="app-api"
+          environmentId="env-dev"
+          canEdit={true}
+          draft={draft}
+          onChange={onChange}
+        />,
+      ),
+    );
+
+    expect(screen.getByText("postgres")).toBeInTheDocument();
+    expect(screen.getByText("tcp")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    expect(screen.getByDisplayValue("POSTGRES_PASSWORD")).toBeInTheDocument();
+    expect(screen.getByText("••••••••")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Add variable|添加变量/ }));
+    const keyInputs = screen.getAllByPlaceholderText("VARIABLE_NAME");
+    const valInputs = screen.getAllByPlaceholderText(/Value|变量值/);
+    fireEvent.change(keyInputs.at(-1)!, { target: { value: "APP_SECRET" } });
+    fireEvent.change(valInputs.at(-1)!, { target: { value: "demo-pass" } });
+    const switches = screen.getAllByRole("switch", { name: /Sensitive|敏感/ });
+    fireEvent.click(switches.at(-1)!);
+
+    fireEvent.click(screen.getByRole("button", { name: /Confirm|确认/ }));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const updated = onChange.mock.calls[0]?.[0] as TopologyDraft;
+    expect(updated.components[0]?.secrets).toHaveLength(1);
+    expect(updated.components[0]?.secret_ops).toEqual([
+      { key: "APP_SECRET", operation: "set", value: "demo-pass" },
+    ]);
   });
 });
