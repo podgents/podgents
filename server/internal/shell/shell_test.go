@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,6 +221,50 @@ func TestPodSessionLimitPerCluster(t *testing.T) {
 	var apiErr v1.APIError
 	if err := fixture.createError(t, target); !asAPIError(err, &apiErr) || apiErr.Details["reason"] != "cluster_shell_limit" {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestPodSessionLimitPerClusterIsAtomic(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_pod_limit_atomic_it")
+	ctx := context.Background()
+	fixture.addAdoptedCluster(t, "hk-hongkong")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	fixture.service.opts.PodExec = func(context.Context, Session, ExecCredential) (int, string, string) {
+		<-release
+		return 0, "", ""
+	}
+	target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "pod/hk-hongkong/apps/api")
+	if err != nil {
+		t.Fatalf("resolve pod: %v", err)
+	}
+	const attempts = 12
+	var group sync.WaitGroup
+	var mu sync.Mutex
+	created, limited, other := 0, 0, 0
+	for index := 0; index < attempts; index++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			_, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID})
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				created++
+				return
+			}
+			var apiErr v1.APIError
+			if asAPIError(err, &apiErr) && apiErr.Details["reason"] == "cluster_shell_limit" {
+				limited++
+				return
+			}
+			other++
+			t.Errorf("unexpected create error: %v", err)
+		}()
+	}
+	group.Wait()
+	if created != 4 || limited != attempts-4 || other != 0 {
+		t.Fatalf("created=%d limited=%d other=%d, want 4/%d/0", created, limited, other, attempts-4)
 	}
 }
 

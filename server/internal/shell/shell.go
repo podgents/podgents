@@ -257,6 +257,17 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 		}
 		machineIDArg = &machineID
 	} else {
+		// Serialize concurrent creates on the cluster row so the open-session count below cannot race.
+		var clusterID string
+		if err := tx.QueryRow(ctx, `
+			SELECT id FROM clusters
+			WHERE workspace_id = $1 AND id = $2
+			FOR UPDATE`, in.Target.WorkspaceID, in.Target.ClusterID).Scan(&clusterID); err != nil {
+			if isNoRows(err) {
+				return Session{}, errNotFound("cluster_not_found")
+			}
+			return Session{}, errUnavailable()
+		}
 		var open int
 		if err := tx.QueryRow(ctx, `
 			SELECT count(*) FROM shell_sessions
