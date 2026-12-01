@@ -598,43 +598,59 @@ func requireProjectsTx(ctx context.Context, tx pgx.Tx, workspaceID string, proje
 	return nil
 }
 
+func validateConnectionTx(ctx context.Context, tx pgx.Tx, workspaceID, field, connectionID, kind string) error {
+	if connectionID == "" {
+		return nil
+	}
+	if _, err := uuid.Parse(connectionID); err != nil {
+		return errInvalid(field, "invalid_uuid")
+	}
+	var foundKind string
+	err := tx.QueryRow(ctx, `
+		SELECT kind FROM connections
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
+		workspaceID, connectionID).Scan(&foundKind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errInvalid(field, "connection_not_found")
+	}
+	if err != nil {
+		return errUnavailable("")
+	}
+	if foundKind != kind {
+		return errInvalid(field, "connection_kind_mismatch")
+	}
+	return nil
+}
+
+// PrimaryRegistryConnectionID returns the registry connection ID configured on an app's delivery source, if any.
+func PrimaryRegistryConnectionID(item App) string {
+	switch item.Source {
+	case "git":
+		if item.Git != nil {
+			return strings.TrimSpace(item.Git.RegistryConnectionID)
+		}
+	case "image":
+		if item.Image != nil {
+			return strings.TrimSpace(item.Image.ConnectionID)
+		}
+	}
+	return ""
+}
+
 func (s *Service) validateConnectionsTx(ctx context.Context, tx pgx.Tx, workspaceID, source string,
 	git *GitSource, image *ImageSource) (string, error) {
 	primary := ""
-	check := func(field, connectionID, kind string) error {
-		if connectionID == "" {
-			return nil
-		}
-		if _, err := uuid.Parse(connectionID); err != nil {
-			return errInvalid(field, "invalid_uuid")
-		}
-		var foundKind string
-		err := tx.QueryRow(ctx, `
-			SELECT kind FROM connections
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
-			workspaceID, connectionID).Scan(&foundKind)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errInvalid(field, "connection_not_found")
-		}
-		if err != nil {
-			return errUnavailable("")
-		}
-		if foundKind != kind {
-			return errInvalid(field, "connection_kind_mismatch")
-		}
-		return nil
-	}
 	if source == "git" && git != nil {
-		if err := check("git.connection_id", git.ConnectionID, "git"); err != nil {
+		if err := validateConnectionTx(ctx, tx, workspaceID, "git.connection_id", git.ConnectionID, "git"); err != nil {
 			return "", err
 		}
-		if err := check("git.registry_connection_id", git.RegistryConnectionID, "registry"); err != nil {
+		if err := validateConnectionTx(ctx, tx, workspaceID, "git.registry_connection_id", git.RegistryConnectionID, "registry"); err != nil {
 			return "", err
 		}
 		primary = git.ConnectionID
 	}
 	if source == "image" && image != nil {
-		if err := check("image.connection_id", image.ConnectionID, "registry"); err != nil {
+		if err := validateConnectionTx(ctx, tx, workspaceID, "image.connection_id", image.ConnectionID, "registry"); err != nil {
 			return "", err
 		}
 		primary = image.ConnectionID

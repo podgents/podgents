@@ -3,13 +3,16 @@ package release
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/infra"
 )
 
@@ -147,15 +150,32 @@ func (w workloadTarget) resources() map[string]any {
 }
 
 func (w workloadTarget) probe() map[string]any {
-	if strings.TrimSpace(w.Spec.HealthCheck.Path) == "" {
+	health := w.Spec.HealthCheck
+	kind := app.ResolveHealthCheckType(health)
+	if kind == "" {
 		return nil
 	}
-	health := w.Spec.HealthCheck
-	probe := map[string]any{
-		"httpGet": map[string]any{
+	probe := map[string]any{}
+	port := health.Port
+	if port <= 0 {
+		port = w.Spec.ServicePort
+	}
+	switch kind {
+	case app.HealthCheckHTTP:
+		probe["httpGet"] = map[string]any{
 			"path": health.Path,
-			"port": w.Spec.ServicePort,
-		},
+			"port": port,
+		}
+	case app.HealthCheckTCP:
+		probe["tcpSocket"] = map[string]any{
+			"port": port,
+		}
+	case app.HealthCheckExec:
+		probe["exec"] = map[string]any{
+			"command": stringSliceAny(health.Command),
+		}
+	default:
+		return nil
 	}
 	if health.InitialDelaySeconds > 0 {
 		probe["initialDelaySeconds"] = health.InitialDelaySeconds
@@ -180,22 +200,81 @@ func stringSliceAny(values []string) []any {
 	return out
 }
 
-func (w workloadTarget) secretObject(resourceVersion string) map[string]any {
-	names := namesForApp(w.AppID)
+func buildSecretObject(namespace, name, secretType, resourceVersion string, labels map[string]string, rawData map[string][]byte) map[string]any {
 	data := map[string]any{}
-	for key, value := range w.SecretData {
-		data[key] = base64.StdEncoding.EncodeToString([]byte(value))
+	for key, value := range rawData {
+		data[key] = base64.StdEncoding.EncodeToString(value)
 	}
 	metadata := map[string]any{
-		"name": names.Secret, "namespace": w.Namespace, "labels": anyMap(w.labels()),
+		"name": name, "namespace": namespace, "labels": anyMap(labels),
 	}
 	if resourceVersion != "" {
 		metadata["resourceVersion"] = resourceVersion
 	}
 	return map[string]any{
 		"apiVersion": "v1", "kind": "Secret", "metadata": metadata,
-		"type": "Opaque", "data": data,
+		"type": secretType, "data": data,
 	}
+}
+
+func (w workloadTarget) secretObject(resourceVersion string) map[string]any {
+	names := namesForApp(w.AppID)
+	rawData := make(map[string][]byte, len(w.SecretData))
+	for key, value := range w.SecretData {
+		rawData[key] = []byte(value)
+	}
+	return buildSecretObject(w.Namespace, names.Secret, "Opaque", resourceVersion, w.labels(), rawData)
+}
+
+func dockerConfigServer(host, imageRef string) string {
+	trimmed := strings.TrimSpace(host)
+	if trimmed != "" {
+		if strings.Contains(trimmed, "://") {
+			if parsed, err := url.Parse(trimmed); err == nil && parsed.Host != "" {
+				trimmed = parsed.Host
+			}
+		} else if idx := strings.Index(trimmed, "/"); idx > 0 {
+			trimmed = trimmed[:idx]
+		}
+	}
+	if trimmed == "" {
+		trimmed = registryHostFromImage(imageRef)
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "docker.io" || lower == "index.docker.io" || lower == "registry-1.docker.io" {
+		return "https://index.docker.io/v1/"
+	}
+	return trimmed
+}
+
+func registryHostFromImage(image string) string {
+	image = strings.TrimSpace(image)
+	if at := strings.Index(image, "@"); at >= 0 {
+		image = image[:at]
+	}
+	slash := strings.Index(image, "/")
+	if slash < 0 {
+		return "docker.io"
+	}
+	first := image[:slash]
+	if strings.Contains(first, ".") || strings.Contains(first, ":") || first == "localhost" {
+		return first
+	}
+	return "docker.io"
+}
+
+func buildDockerConfigJSON(server, username, password string) ([]byte, error) {
+	authToken := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
+	payload := map[string]any{
+		"auths": map[string]any{
+			server: map[string]any{
+				"username": username,
+				"password": password,
+				"auth":     authToken,
+			},
+		},
+	}
+	return json.Marshal(payload)
 }
 
 func deploymentPath(namespace, name string) string {
@@ -238,21 +317,19 @@ func getObject(ctx context.Context, client *infra.ClusterClient, path string) (m
 	return object, true, nil
 }
 
-// applySecret writes the snapshot's secret references into a cluster Secret. With no secret references
-// the old Secret is deleted so stale keys from a previous version cannot be picked up by later workloads.
-func applySecret(ctx context.Context, client *infra.ClusterClient, target workloadTarget) (map[string]any, error) {
-	names := namesForApp(target.AppID)
-	if err := client.EnsureNamespace(ctx, target.Namespace, target.WorkspaceID); err != nil {
+func applyNamedSecret(ctx context.Context, client *infra.ClusterClient, namespace, workspaceID, secretName, secretType string,
+	labels map[string]string, rawData map[string][]byte) (map[string]any, error) {
+	if err := client.EnsureNamespace(ctx, namespace, workspaceID); err != nil {
 		return nil, err
 	}
-	if len(target.SecretKeys) == 0 {
-		status, err := client.Do(ctx, http.MethodDelete, secretPath(target.Namespace, names.Secret), nil, nil)
+	if len(rawData) == 0 {
+		status, err := client.Do(ctx, http.MethodDelete, secretPath(namespace, secretName), nil, nil)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"secret": names.Secret, "removed": status == http.StatusOK || status == http.StatusNotFound}, nil
+		return map[string]any{"secret": secretName, "removed": status == http.StatusOK || status == http.StatusNotFound}, nil
 	}
-	existing, found, err := getObject(ctx, client, secretPath(target.Namespace, names.Secret))
+	existing, found, err := getObject(ctx, client, secretPath(namespace, secretName))
 	if err != nil {
 		return nil, err
 	}
@@ -261,21 +338,22 @@ func applySecret(ctx context.Context, client *infra.ClusterClient, target worklo
 	if !found {
 		// A create must not carry a resourceVersion: the API server rejects such a request instead of
 		// reporting a name conflict, which would fail every release after the first one.
-		status, err = client.Do(ctx, http.MethodPost, secretsPath(target.Namespace), target.secretObject(""), &out)
+		body := buildSecretObject(namespace, secretName, secretType, "", labels, rawData)
+		status, err = client.Do(ctx, http.MethodPost, secretsPath(namespace), body, &out)
 		if err != nil {
 			return nil, err
 		}
 		if status == http.StatusConflict {
 			// Another writer created the Secret between the read and the write: update it instead.
-			existing, found, err = getObject(ctx, client, secretPath(target.Namespace, names.Secret))
+			existing, found, err = getObject(ctx, client, secretPath(namespace, secretName))
 			if err != nil {
 				return nil, err
 			}
 		}
 	}
 	if found {
-		body := target.secretObject(metadataString(existing, "resourceVersion"))
-		status, err = client.Do(ctx, http.MethodPut, secretPath(target.Namespace, names.Secret), body, &out)
+		body := buildSecretObject(namespace, secretName, secretType, metadataString(existing, "resourceVersion"), labels, rawData)
+		status, err = client.Do(ctx, http.MethodPut, secretPath(namespace, secretName), body, &out)
 		if err != nil {
 			return nil, err
 		}
@@ -283,7 +361,55 @@ func applySecret(ctx context.Context, client *infra.ClusterClient, target worklo
 	if status < 200 || status >= 300 {
 		return nil, fmt.Errorf("写入应用 Secret 返回 HTTP %d", status)
 	}
-	return map[string]any{"secret": names.Secret, "keys": target.SecretKeys}, nil
+	return map[string]any{"secret": secretName}, nil
+}
+
+// applySecret writes the snapshot's secret references into a cluster Secret. With no secret references
+// the old Secret is deleted so stale keys from a previous version cannot be picked up by later workloads.
+func applySecret(ctx context.Context, client *infra.ClusterClient, target workloadTarget) (map[string]any, error) {
+	names := namesForApp(target.AppID)
+	rawData := make(map[string][]byte, len(target.SecretData))
+	if len(target.SecretKeys) > 0 {
+		for key, value := range target.SecretData {
+			rawData[key] = []byte(value)
+		}
+	}
+	meta, err := applyNamedSecret(ctx, client, target.Namespace, target.WorkspaceID, names.Secret, "Opaque", target.labels(), rawData)
+	if err != nil {
+		return nil, err
+	}
+	if len(target.SecretKeys) > 0 {
+		meta["keys"] = target.SecretKeys
+	}
+	return meta, nil
+}
+
+func applyComponentSecret(ctx context.Context, client *infra.ClusterClient, namespace, workspaceID, secretName string,
+	labels map[string]string, secretData map[string]string) error {
+	rawData := make(map[string][]byte, len(secretData))
+	for key, value := range secretData {
+		rawData[key] = []byte(value)
+	}
+	_, err := applyNamedSecret(ctx, client, namespace, workspaceID, secretName, "Opaque", labels, rawData)
+	return err
+}
+
+func applyPullSecret(ctx context.Context, client *infra.ClusterClient, namespace, workspaceID, secretName string,
+	labels map[string]string, server, username, password string) (bool, error) {
+	if username == "" && password == "" {
+		_, err := applyNamedSecret(ctx, client, namespace, workspaceID, secretName, "kubernetes.io/dockerconfigjson", labels, nil)
+		return false, err
+	}
+	cfg, err := buildDockerConfigJSON(server, username, password)
+	if err != nil {
+		return false, err
+	}
+	_, err = applyNamedSecret(ctx, client, namespace, workspaceID, secretName, "kubernetes.io/dockerconfigjson", labels,
+		map[string][]byte{".dockerconfigjson": cfg})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // mergeMetadata overlays platform labels on top of existing labels.
@@ -483,16 +609,27 @@ func parseQuantity(raw string, memory bool) (int64, bool) {
 }
 
 func (w workloadTarget) preDeployJobObject(jobName string) map[string]any {
+	return w.preDeployJobObjectWithSpec(jobName, w.containerEnv(), "")
+}
+
+func (w workloadTarget) preDeployJobObjectWithSpec(jobName string, env []any, pullSecretName string) map[string]any {
 	container := map[string]any{
 		"name":    "pre-deploy",
 		"image":   w.Image,
 		"command": stringSliceAny(w.Spec.PreDeployCommand),
 	}
-	if env := w.containerEnv(); len(env) > 0 {
+	if len(env) > 0 {
 		container["env"] = env
 	}
 	if resources := w.resources(); len(resources) > 0 {
 		container["resources"] = resources
+	}
+	podSpec := map[string]any{
+		"restartPolicy": "Never",
+		"containers":    []any{container},
+	}
+	if pullSecretName != "" {
+		podSpec["imagePullSecrets"] = []any{map[string]any{"name": pullSecretName}}
 	}
 	labels := anyMap(w.labels())
 	labels[releaseLabel] = w.ReleaseID
@@ -510,10 +647,7 @@ func (w workloadTarget) preDeployJobObject(jobName string) map[string]any {
 			"ttlSecondsAfterFinished": 3600,
 			"template": map[string]any{
 				"metadata": map[string]any{"labels": labels},
-				"spec": map[string]any{
-					"restartPolicy": "Never",
-					"containers":    []any{container},
-				},
+				"spec":     podSpec,
 			},
 		},
 	}
@@ -530,7 +664,8 @@ func (w workloadTarget) preDeployJobName() string {
 }
 
 // runPreDeployJob creates a one-shot batch/v1 Job for migrations/init tasks and waits until completion or timeout.
-func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target workloadTarget, timeout, poll time.Duration) (string, error) {
+func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target workloadTarget,
+	env []any, pullSecretName string, timeout, poll time.Duration) (string, error) {
 	jobName := target.preDeployJobName()
 	jobsPath := "/apis/batch/v1/namespaces/" + target.Namespace + "/jobs"
 	jobPath := jobsPath + "/" + jobName
@@ -547,7 +682,7 @@ func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target wo
 		}
 	}
 	createCtx, createCancel := context.WithTimeout(ctx, client.Timeout())
-	status, err := client.Do(createCtx, http.MethodPost, jobsPath, target.preDeployJobObject(jobName), nil)
+	status, err := client.Do(createCtx, http.MethodPost, jobsPath, target.preDeployJobObjectWithSpec(jobName, env, pullSecretName), nil)
 	createCancel()
 	if err != nil {
 		return jobName, err

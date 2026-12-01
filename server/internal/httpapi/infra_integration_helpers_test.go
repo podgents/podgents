@@ -228,6 +228,7 @@ type fakeKube struct {
 	failDeploymentDelete bool
 	deploymentWrites     int
 	jobs                 map[string]bool
+	jobSpecs             map[string]map[string]any
 	failPreDeployJob     bool
 }
 

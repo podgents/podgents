@@ -306,7 +306,7 @@ func (s *Service) DiffConfigVersions(ctx context.Context, workspaceID, appID, en
 		}
 	}
 	_, diff := DiffConfigs(previous, next)
-	diff.Secrets.Unavailable = s.SecretRefsAvailable(ctx, workspaceID, next.Secrets)
+	diff.Secrets.Unavailable = s.AllSecretRefsAvailable(ctx, workspaceID, next.Secrets, next.Components)
 	return ConfigComparison{From: from, To: to, Changes: diff}, nil
 }
 

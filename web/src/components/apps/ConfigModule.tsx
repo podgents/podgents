@@ -3,16 +3,24 @@ import {
   ChevronDown,
   Copy,
   History,
-  KeyRound,
   MoreHorizontal,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
-  Trash2,
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import {
+  buildVarRows,
+  healthDraftFromConfig,
+  healthDraftToConfig,
+  HealthCheckFields,
+  splitWords,
+  VarRowsTable,
+  type HealthDraft,
+  type VarRow,
+} from "@/components/apps/configHelpers";
 import { TopologyConfigSection, type TopologyDraft } from "@/components/apps/TopologyConfigSection";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
@@ -39,8 +47,6 @@ import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { StatePanel } from "@/components/ui/state-panel";
-import { Switch } from "@/components/ui/switch";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { useAppConfig, useConfigVersions } from "@/hooks/useDelivery";
 import {
@@ -60,54 +66,22 @@ import { useSession } from "@/lib/session";
 import { useFormat } from "@/lib/useFormat";
 import { cn } from "@/lib/cn";
 
-interface VarRow {
-  id: string;
-  key: string;
-  value: string;
-  sensitive: boolean;
-  /** True when backed by an existing secret whose plaintext is write-only on the server. */
-  existingSecret: boolean;
-  /** True when the user chose to rotate an existing secret's value. */
-  rotating: boolean;
-}
-
 interface RuntimeDraft {
   replicas: string;
   cpuRequest: string;
   cpuLimit: string;
   memRequestMb: string;
   memLimitMb: string;
-  healthPath: string;
+  health: HealthDraft;
   command: string;
   args: string;
+  preDeployCommand: string;
   clusterIds: string[];
 }
 
 function buildRowsFromConfig(config: AppEnvConfig | null): VarRow[] {
-  const rows: VarRow[] = [];
-  if (!config) return rows;
-  for (const [key, value] of Object.entries(config.env ?? {})) {
-    rows.push({
-      id: `env:${key}`,
-      key,
-      value,
-      sensitive: false,
-      existingSecret: false,
-      rotating: false,
-    });
-  }
-  for (const secret of config.secrets ?? []) {
-    rows.push({
-      id: `sec:${secret.key}`,
-      key: secret.key,
-      value: "",
-      sensitive: true,
-      existingSecret: true,
-      rotating: false,
-    });
-  }
-  rows.sort((a, b) => a.key.localeCompare(b.key));
-  return rows;
+  if (!config) return [];
+  return buildVarRows(config.env, config.secrets);
 }
 
 function buildRuntimeFromConfig(config: AppEnvConfig | null, env: Environment | null): RuntimeDraft {
@@ -118,9 +92,10 @@ function buildRuntimeFromConfig(config: AppEnvConfig | null, env: Environment | 
     cpuLimit: config?.resources?.cpu_limit_millicores ? String(config.resources.cpu_limit_millicores) : "",
     memRequestMb: bytesToMb(config?.resources?.memory_request_bytes),
     memLimitMb: bytesToMb(config?.resources?.memory_limit_bytes),
-    healthPath: config?.health_check?.path ?? "",
+    health: healthDraftFromConfig(config?.health_check),
     command: (config?.command ?? []).join(" "),
     args: (config?.args ?? []).join(" "),
+    preDeployCommand: (config?.pre_deploy_command ?? []).join(" "),
     clusterIds: config?.cluster_ids?.length ? [...config.cluster_ids] : [...(env?.cluster_ids ?? [])],
   };
 }
@@ -209,14 +184,6 @@ export function ConfigModule({
     ]);
   };
 
-  const updateRow = (id: string, patch: Partial<VarRow>) => {
-    setRows((cur) => cur.map((row) => (row.id === id ? { ...row, ...patch } : row)));
-  };
-
-  const removeRow = (id: string) => {
-    setRows((cur) => cur.filter((row) => row.id !== id));
-  };
-
   const buildWritePayload = (): AppEnvConfigWrite => {
     const prevEnvKeys = new Set(Object.keys(config?.env ?? {}));
     const prevSecretKeys = new Set((config?.secrets ?? []).map((s) => s.key));
@@ -257,12 +224,6 @@ export function ConfigModule({
       const n = toOptionalInt(raw);
       return n !== undefined ? n * 1024 * 1024 : undefined;
     };
-    const splitWords = (raw: string) =>
-      raw
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
-
     const payload: AppEnvConfigWrite = {
       origin: { config_version: config?.config_version ?? 0 },
       replicas: runtime.replicas.trim() === "0" ? 0 : Math.max(0, Number(runtime.replicas) || 1),
@@ -272,9 +233,10 @@ export function ConfigModule({
         memory_request_bytes: mbToBytes(runtime.memRequestMb),
         memory_limit_bytes: mbToBytes(runtime.memLimitMb),
       },
-      health_check: runtime.healthPath.trim() ? { path: runtime.healthPath.trim() } : {},
+      health_check: healthDraftToConfig(runtime.health, config?.health_check),
       command: splitWords(runtime.command),
       args: splitWords(runtime.args),
+      pre_deploy_command: splitWords(runtime.preDeployCommand),
       workload_kind: topology.workloadKind,
       ports: topology.ports,
       cluster: topology.cluster,
@@ -394,86 +356,7 @@ export function ConfigModule({
               ) : null}
             </div>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-[34%] pl-5">Key</TableHead>
-                  <TableHead>Value</TableHead>
-                  <TableHead className="w-[96px] text-center">{t("apps.config.sensitive")}</TableHead>
-                  {canEdit ? <TableHead className="w-[56px] pr-5" /> : null}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((row) => (
-                  <TableRow key={row.id} className="group transition-colors">
-                    <TableCell className="pl-5 align-middle">
-                      <Input
-                        value={row.key}
-                        disabled={!canEdit || row.existingSecret}
-                        placeholder={t("apps.config.keyPlaceholder")}
-                        spellCheck={false}
-                        className="h-8 font-mono text-mini"
-                        onChange={(e) => updateRow(row.id, { key: e.target.value })}
-                      />
-                    </TableCell>
-                    <TableCell className="align-middle">
-                      {row.sensitive && row.existingSecret && !row.rotating ? (
-                        <div className="flex h-8 items-center justify-between gap-2 rounded-sm border border-line bg-surface-2 px-2.5">
-                          <span className="inline-flex items-center gap-1.5 font-mono text-mini text-ink-3">
-                            <KeyRound className="h-3 w-3 text-ink-4" aria-hidden="true" />
-                            ••••••••
-                          </span>
-                          {canEdit ? (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-micro"
-                              onClick={() => updateRow(row.id, { rotating: true, value: "" })}
-                            >
-                              {t("common.edit")}
-                            </Button>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <Input
-                          type={row.sensitive ? "password" : "text"}
-                          value={row.value}
-                          disabled={!canEdit}
-                          placeholder={row.sensitive ? t("apps.config.secretPlaceholder") : t("apps.config.valuePlaceholder")}
-                          spellCheck={false}
-                          autoComplete="off"
-                          className="h-8 font-mono text-mini"
-                          onChange={(e) => updateRow(row.id, { value: e.target.value })}
-                        />
-                      )}
-                    </TableCell>
-                    <TableCell className="text-center align-middle">
-                      <div className="flex justify-center">
-                        <Switch
-                          checked={row.sensitive}
-                          disabled={!canEdit || row.existingSecret}
-                          aria-label={t("apps.config.sensitive")}
-                          onCheckedChange={(checked) => updateRow(row.id, { sensitive: checked })}
-                        />
-                      </div>
-                    </TableCell>
-                    {canEdit ? (
-                      <TableCell className="pr-5 text-right align-middle">
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="text-ink-4 opacity-70 transition-opacity hover:text-err group-hover:opacity-100"
-                          onClick={() => removeRow(row.id)}
-                          aria-label={t("common.delete")}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </Button>
-                      </TableCell>
-                    ) : null}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            <VarRowsTable rows={rows} canEdit={canEdit} onChange={setRows} />
           )}
         </CardContent>
       </Card>
@@ -496,7 +379,15 @@ export function ConfigModule({
               <div className="flex items-center gap-2.5">
                 <span className="text-body-lg font-semibold text-ink">{t("apps.config.runtimeParams")}</span>
                 <Tag>{`${runtime.replicas || 1}x`}</Tag>
-                {runtime.healthPath ? <Tag className="font-mono">{runtime.healthPath}</Tag> : null}
+                {runtime.health.type ? (
+                  <Tag className="font-mono">
+                    {runtime.health.type === "http"
+                      ? runtime.health.path || "/healthz"
+                      : runtime.health.type === "tcp"
+                        ? `tcp:${runtime.health.port || app.service_port}`
+                        : "exec"}
+                  </Tag>
+                ) : null}
               </div>
               <ChevronDown
                 className={cn("h-4 w-4 text-ink-3 transition-transform duration-200", runtimeOpen && "rotate-180")}
@@ -566,24 +457,47 @@ export function ConfigModule({
                 />
               </FormField>
 
-              <FormField label={t("apps.config.healthPath")} htmlFor="cfg-health-path">
-                <Input
-                  id="cfg-health-path"
-                  disabled={!canEdit}
-                  placeholder="/healthz"
-                  spellCheck={false}
-                  value={runtime.healthPath}
-                  onChange={(e) => setRuntime((r) => ({ ...r, healthPath: e.target.value }))}
+              <div className="sm:col-span-2 lg:col-span-3">
+                <HealthCheckFields
+                  idPrefix="cfg-health"
+                  value={runtime.health}
+                  defaultPort={app.service_port}
+                  canEdit={canEdit}
+                  onChange={(health) => setRuntime((r) => ({ ...r, health }))}
                 />
-              </FormField>
+              </div>
 
-              <FormField label={t("apps.config.command")} htmlFor="cfg-cmd" className="sm:col-span-2 lg:col-span-3">
+              <FormField label={t("apps.config.command")} htmlFor="cfg-cmd">
                 <Input
                   id="cfg-cmd"
                   disabled={!canEdit}
                   spellCheck={false}
+                  className="font-mono text-mini"
                   value={runtime.command}
                   onChange={(e) => setRuntime((r) => ({ ...r, command: e.target.value }))}
+                />
+              </FormField>
+
+              <FormField label={t("apps.config.args")} htmlFor="cfg-args">
+                <Input
+                  id="cfg-args"
+                  disabled={!canEdit}
+                  spellCheck={false}
+                  className="font-mono text-mini"
+                  value={runtime.args}
+                  onChange={(e) => setRuntime((r) => ({ ...r, args: e.target.value }))}
+                />
+              </FormField>
+
+              <FormField label={t("apps.config.preDeployCommand")} htmlFor="cfg-pre-deploy">
+                <Input
+                  id="cfg-pre-deploy"
+                  disabled={!canEdit}
+                  placeholder="/app/server migrate up"
+                  spellCheck={false}
+                  className="font-mono text-mini"
+                  value={runtime.preDeployCommand}
+                  onChange={(e) => setRuntime((r) => ({ ...r, preDeployCommand: e.target.value }))}
                 />
               </FormField>
 
