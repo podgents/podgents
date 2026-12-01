@@ -50,6 +50,10 @@ export interface ComposerProps {
   /** Compact mode for tiled topic cards: tighter shell padding and smaller minimum editor height. */
   compact?: boolean
   autoFocus?: boolean
+  /** Insert `@` and open the mention popover immediately on mount. */
+  autoMention?: boolean
+  /** Invoked after a message sends and the editor clears. */
+  onSubmitted?: () => void
 }
 
 /**
@@ -90,6 +94,8 @@ export function Composer({
   onOpenSubtopic,
   compact = false,
   autoFocus = false,
+  autoMention = false,
+  onSubmitted,
 }: ComposerProps) {
   const { t } = useI18n()
   const isMobile = useIsMobile()
@@ -118,6 +124,16 @@ export function Composer({
     onRestoreAttachments?.(draftAttachmentsOf(body))
     editorRef.current?.setMarkdown(body)
   }, [draftId])
+
+  const autoMentionAppliedRef = useRef(false)
+  useEffect(() => {
+    if (!autoMention || autoMentionAppliedRef.current) return
+    autoMentionAppliedRef.current = true
+    editorRef.current?.focus()
+    editorRef.current?.insertText("@")
+    setMentionQuery("")
+    setMentionOpen(true)
+  }, [autoMention])
 
   const candidates = useMemo(() => {
     const query = mentionQuery.trim().toLowerCase()
@@ -154,6 +170,8 @@ export function Composer({
     setValue("")
     setMentionOpen(false)
     setMentionQuery("")
+    setTall(false)
+    onSubmitted?.()
   }
 
   // With a run active and a stop handler, empty input shows only stop: IME composition
@@ -180,6 +198,14 @@ export function Composer({
           ? "px-2.5 pb-2.5 pt-1"
           : "px-4 pb-[calc(1rem+var(--safe-bottom))] pt-1 desk:px-6 desk:pb-5",
       )}
+      onBlur={(event) => {
+        if (!tall) return
+        const next = event.relatedTarget as Element | null
+        if (next && (event.currentTarget.contains(next) || next.closest("[data-radix-popper-content-wrapper], [role='listbox']"))) {
+          return
+        }
+        if (value.trim().length === 0 && attachments.length === 0) setTall(false)
+      }}
     >
       <Popover open={mentionOpen} onOpenChange={(open) => setMentionOpen(open)}>
         <PopoverAnchor asChild>

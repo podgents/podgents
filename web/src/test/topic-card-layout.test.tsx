@@ -19,6 +19,7 @@ import {
 import { ConversationPage } from "@/pages/ConversationPage";
 import { PreferencesProvider } from "@/providers/preferences";
 import { UnreadProvider } from "@/providers/unread";
+import { typeInto } from "./editor";
 
 const mockListTopics = vi.fn();
 const mockGetTopic = vi.fn();
@@ -406,5 +407,145 @@ describe("话题页卡片平铺视图与交互", () => {
     // Reset card sizes from toolbar
     fireEvent.click(screen.getByRole("button", { name: "重置尺寸" }));
     expect(readCardSizes("w1:u1")).toEqual({});
+  });
+
+  it("右侧卡片支持向左拖拽调整宽度，展开的输入框失焦或发送后自动折回", async () => {
+    const thirdTopic = makeTopic({
+      id: "t3",
+      title: "边缘节点健康巡检",
+      status: "todo",
+      updated_at: "2026-11-28T07:00:00Z",
+    });
+    const allTopics = [...SAMPLE_TOPICS, thirdTopic];
+    mockListTopics.mockResolvedValue({ items: allTopics, has_more: false });
+    mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
+      return allTopics.find((item) => item.id === id) ?? allTopics[0];
+    });
+
+    render(<Harness />);
+    const card3 = await screen.findByRole("article", { name: "边缘节点健康巡检" });
+    const leftHandle = within(card3).getByRole("button", { name: "向左侧拖动调整大小，双击恢复默认" });
+
+    // Drag leftward from the bottom-left corner of the rightmost card
+    fireEvent(
+      leftHandle,
+      new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 900, clientY: 350 }),
+    );
+    await waitFor(() => {
+      expect(card3.closest("[data-topic-tile='t3']")).toHaveAttribute("data-resizing", "true");
+    });
+    window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 600, clientY: 390 }));
+    window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+
+    await waitFor(() => {
+      expect(readCardSizes("w1:u1").t3?.colSpan).toBe(2);
+    });
+    expect(readCardSizes("w1:u1").t3?.height).toBeGreaterThan(310);
+
+    // Quick reply expands on focus and auto-collapses when clicking outside while empty
+    const quickInput = within(card3).getByPlaceholderText("回复或输入 @ 提及…");
+    fireEvent.focus(quickInput);
+    expect(within(card3).queryByPlaceholderText("回复或输入 @ 提及…")).not.toBeInTheDocument();
+
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => {
+      expect(within(card3).getByPlaceholderText("回复或输入 @ 提及…")).toBeInTheDocument();
+    });
+
+    // Re-expand, type, send -> collapses automatically after send
+    fireEvent.focus(within(card3).getByPlaceholderText("回复或输入 @ 提及…"));
+    const textbox = await within(card3).findByRole("textbox");
+    typeInto(textbox, "巡检脚本已就绪");
+    fireEvent.click(within(card3).getByRole("button", { name: "发送" }));
+
+    await waitFor(() => {
+      expect(mockPostMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "w1" }),
+        "t3",
+        expect.objectContaining({ body: "巡检脚本已就绪" }),
+      );
+    });
+    await waitFor(() => {
+      expect(within(card3).getByPlaceholderText("回复或输入 @ 提及…")).toBeInTheDocument();
+    });
+  });
+
+  it("点击话题详情弹出共用侧栏且不切回分栏，滚动下方收到新动态弹出顶部悬浮提醒", async () => {
+    const view = render(<Harness />);
+    const card1 = await screen.findByRole("article", { name: "集群网关限流改造" });
+    await waitFor(() => {
+      expect(within(card1).getByText("已完成限流阈值评估，建议开启自适应令牌桶。")).toBeInTheDocument();
+    });
+
+    // Open topic detail from card header -> opens right Sheet with shared TopicDetail without leaving tiled view
+    fireEvent.click(within(card1).getByRole("button", { name: "详情" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelector("[data-slot='topic-detail']")).toBeInTheDocument();
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Simulate user scrolling down in cards-canvas
+    const scroller = document.querySelector(".cards-canvas") as HTMLDivElement;
+    expect(scroller).toBeTruthy();
+    const scrollToSpy = vi.fn();
+    scroller.scrollTo = scrollToSpy;
+    Object.defineProperty(scroller, "scrollTop", { value: 650, writable: true, configurable: true });
+    fireEvent.scroll(scroller);
+
+    // Simulate an incoming message updating topic t1 while scrolled down
+    const updatedT1: Topic = {
+      ...SAMPLE_TOPICS[0]!,
+      watermark: 3,
+      updated_at: "2026-11-28T09:10:00Z",
+      last_message: {
+        kind: "agent",
+        author_id: "a1",
+        author_name: "Atlas",
+        body_format: "markdown",
+        excerpt: "已补充熔断降级方案",
+        attachments: 0,
+        sequence: 3,
+        created_at: "2026-11-28T09:10:00Z",
+      },
+    };
+    mockListTopics.mockResolvedValue({ items: [updatedT1, SAMPLE_TOPICS[1]!], has_more: false });
+
+    // Trigger reload via a status toggle on card2 or focus refresh; use pinning on card2 to trigger topicList.reload()
+    const card2 = screen.getByRole("article", { name: "日志采样成本优化" });
+    fireEvent.click(within(card2).getByRole("button", { name: "置顶" }));
+
+    const notice = await screen.findByRole("status");
+    expect(within(notice).getByText("「集群网关限流改造」有新消息")).toBeInTheDocument();
+
+    // Clicking "话题详情" on the floating notice opens the right detail sidebar directly
+    fireEvent.click(within(notice).getByRole("button", { name: "话题详情" }));
+    const detailSheet = await screen.findByRole("dialog");
+    expect(detailSheet.querySelector("[data-slot='topic-detail']")).toBeInTheDocument();
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+
+    fireEvent.keyDown(detailSheet, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Trigger another update and test "跳转查看"
+    const updatedT1Again: Topic = {
+      ...updatedT1,
+      watermark: 4,
+      updated_at: "2026-11-28T09:15:00Z",
+      last_message: { ...updatedT1.last_message!, sequence: 4 },
+    };
+    mockListTopics.mockResolvedValue({ items: [updatedT1Again, SAMPLE_TOPICS[1]!], has_more: false });
+    fireEvent.click(within(card2).getByRole("button", { name: "置顶" }));
+
+    const notice2 = await screen.findByRole("status");
+    fireEvent.click(within(notice2).getByRole("button", { name: "跳转查看" }));
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(screen.queryByText("「集群网关限流改造」有新消息")).not.toBeInTheDocument();
+    view.unmount();
   });
 });
