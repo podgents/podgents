@@ -6,6 +6,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import { useRoute } from "@/lib/router";
 import { PreferencesProvider } from "@/providers/preferences";
+import { writeTopicLayout } from "@/lib/topicLayout";
 import { ConversationPage } from "@/pages/ConversationPage";
 import type { Topic } from "@/lib/conversation";
 
@@ -148,6 +149,7 @@ function row(id: string) {
  */
 describe("归档当前话题", () => {
   beforeEach(() => {
+    writeTopicLayout("w1:u1", "split");
     topics = [topic("t1"), topic("t2")];
     UPDATE_TOPIC.mockClear();
     window.history.replaceState(null, "", "#/topics/t1");

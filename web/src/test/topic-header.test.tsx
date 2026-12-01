@@ -6,6 +6,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import { useRoute } from "@/lib/router";
 import { PreferencesProvider } from "@/providers/preferences";
+import { writeTopicLayout } from "@/lib/topicLayout";
 import { ConversationPage } from "@/pages/ConversationPage";
 import { updateTopic, type Topic } from "@/lib/conversation";
 
@@ -150,6 +151,7 @@ function Harness() {
 }
 
 beforeEach(() => {
+  writeTopicLayout("w1:u1", "split");
   window.history.replaceState(null, "", "#/topics/t1");
 });
 
