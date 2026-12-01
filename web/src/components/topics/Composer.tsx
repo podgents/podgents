@@ -47,6 +47,9 @@ export interface ComposerProps {
   /** Returns true when sent; false leaves the body and attachments in place. */
   onSend: (text: string, mentions: string[]) => void | Promise<boolean>
   onOpenSubtopic: () => void
+  /** Compact mode for tiled topic cards: tighter shell padding and smaller minimum editor height. */
+  compact?: boolean
+  autoFocus?: boolean
 }
 
 /**
@@ -85,6 +88,8 @@ export function Composer({
   onRestoreAttachments,
   onSend,
   onOpenSubtopic,
+  compact = false,
+  autoFocus = false,
 }: ComposerProps) {
   const { t } = useI18n()
   const isMobile = useIsMobile()
@@ -168,31 +173,48 @@ export function Composer({
   }
 
   return (
-    <div className="composer-shell bg-surface px-4 pb-[calc(1rem+var(--safe-bottom))] pt-1 desk:px-6 desk:pb-5">
+    <div
+      className={cn(
+        "composer-shell bg-surface",
+        compact
+          ? "px-2.5 pb-2.5 pt-1"
+          : "px-4 pb-[calc(1rem+var(--safe-bottom))] pt-1 desk:px-6 desk:pb-5",
+      )}
+    >
       <Popover open={mentionOpen} onOpenChange={(open) => setMentionOpen(open)}>
         <PopoverAnchor asChild>
-          <InputGroup className="composer-card mx-auto max-w-[780px] flex-col items-stretch gap-0 rounded-[22px] border-line-2 bg-surface-2/60 hover:border-ink-4/50 focus-within:border-ink-4/75 focus-within:bg-surface">
-            <button
-              type="button"
-              className={cn(
-                "absolute end-2.5 top-2.5 z-10 hidden size-7 place-items-center rounded-full desk:grid",
-                "text-ink-4 opacity-50 transition-[opacity,color,background-color] duration-150",
-                "hover:bg-surface-3 hover:text-ink-2 hover:opacity-100 focus-visible:text-ink-2 focus-visible:opacity-100 focus-visible:outline-none",
-              )}
-              aria-pressed={tall}
-              aria-label={t(tall ? "chat.composer.collapse" : "chat.composer.expand")}
-              title={t(tall ? "chat.composer.collapse" : "chat.composer.expand")}
-              onClick={() => setTall((current) => !current)}
-            >
-              {tall ? (
-                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
+          <InputGroup
+            className={cn(
+              "composer-card mx-auto flex-col items-stretch gap-0 border-line-2 hover:border-ink-4/50 focus-within:border-ink-4/75 focus-within:bg-surface",
+              compact
+                ? "w-full rounded-[15px] bg-surface-2/75"
+                : "max-w-[780px] rounded-[22px] bg-surface-2/60",
+            )}
+          >
+            {compact ? null : (
+              <button
+                type="button"
+                className={cn(
+                  "absolute end-2.5 top-2.5 z-10 hidden size-7 place-items-center rounded-full desk:grid",
+                  "text-ink-4 opacity-50 transition-[opacity,color,background-color] duration-150",
+                  "hover:bg-surface-3 hover:text-ink-2 hover:opacity-100 focus-visible:text-ink-2 focus-visible:opacity-100 focus-visible:outline-none",
+                )}
+                aria-pressed={tall}
+                aria-label={t(tall ? "chat.composer.collapse" : "chat.composer.expand")}
+                title={t(tall ? "chat.composer.collapse" : "chat.composer.expand")}
+                onClick={() => setTall((current) => !current)}
+              >
+                {tall ? (
+                  <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            )}
 
             <ComposerEditor
               ref={editorRef}
+              autoFocus={autoFocus}
               onChange={change}
               onMention={(query) => {
                 setMentionQuery(query ?? "")
@@ -215,15 +237,19 @@ export function Composer({
               }}
               ariaLabel={t("chat.composerPlaceholder")}
               placeholder={
-                isMobile
-                  ? t("chat.composerPlaceholder")
-                  : `${t("chat.composerPlaceholder")} · ${t("chat.composerPlaceholderKeys")}`
+                compact
+                  ? t("topics.cards.replyPlaceholder")
+                  : isMobile
+                    ? t("chat.composerPlaceholder")
+                    : `${t("chat.composerPlaceholder")} · ${t("chat.composerPlaceholderKeys")}`
               }
               className={cn(
-                "ps-4 pt-3 pb-2 text-[14.5px] leading-relaxed transition-[min-height] duration-200 ease-ease",
-                tall ? "min-h-[180px] pe-3.5 desk:pe-11" : "min-h-[60px] pe-3.5 desk:pe-11",
+                "leading-relaxed transition-[min-height] duration-200 ease-ease",
+                compact
+                  ? "min-h-[38px] pe-3 ps-3.5 pb-1 pt-2 text-[13.5px]"
+                  : cn("ps-4 pt-3 pb-2 text-[14.5px]", tall ? "min-h-[180px] pe-3.5 desk:pe-11" : "min-h-[60px] pe-3.5 desk:pe-11"),
               )}
-              maxHeight={tall ? "46dvh" : "220px"}
+              maxHeight={compact ? "136px" : tall ? "46dvh" : "220px"}
               onKeyDownCapture={(event) => {
                 // While the mention panel is open, arrows and Enter belong to it, not the body.
                 if (!mentionOpen || candidates.length === 0) return;

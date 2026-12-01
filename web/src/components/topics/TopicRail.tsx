@@ -6,6 +6,8 @@ import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { QuickFilters } from "@/components/topics/QuickFilters";
 import { TopicGroupMenu } from "@/components/topics/TopicGroupMenu";
+import { TopicLayoutSwitch } from "@/components/topics/TopicLayoutSwitch";
+import type { TopicLayoutMode } from "@/lib/topicLayout";
 import {
   EMPTY_TOPIC_FILTERS,
   TopicFilterMenu,
@@ -60,6 +62,8 @@ export interface TopicRailProps {
   orderScope?: string;
   /** Apps the viewer can see: the app grouping places a topic under every app linked to its project. */
   apps?: readonly TopicAppOption[];
+  layoutMode?: TopicLayoutMode;
+  onLayoutChange?: (next: TopicLayoutMode) => void;
 }
 
 interface DragState {
@@ -106,6 +110,8 @@ export function TopicRail({
   onFiltersChange,
   orderScope = "default",
   apps = [],
+  layoutMode = "split",
+  onLayoutChange,
 }: TopicRailProps) {
   const { t } = useI18n();
   const format = useFormat();
@@ -288,6 +294,9 @@ export function TopicRail({
       <div className="tl-head">
         <div className="row">
           <h2>{t("nav.topics")}</h2>
+          {onLayoutChange ? (
+            <TopicLayoutSwitch compact value={layoutMode} onChange={onLayoutChange} className="ml-1" />
+          ) : null}
           <span className="grow" />
           <TopicGroupMenu
             value={grouping}
