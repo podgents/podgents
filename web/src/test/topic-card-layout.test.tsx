@@ -560,6 +560,49 @@ describe("话题页卡片平铺视图与交互", () => {
     fireEvent.click(within(notice2).getByRole("button", { name: "跳转查看" }));
     expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
     expect(screen.queryByText("「集群网关限流改造」有新消息")).not.toBeInTheDocument();
+
+    // Newly loaded historical topics during pagination should not trigger false update reminders
+    const paginatedTopic: Topic = {
+      ...SAMPLE_TOPICS[1]!,
+      id: "t3",
+      title: "历史归档排查记录",
+      watermark: 5,
+      updated_at: "2026-11-27T10:00:00Z",
+    };
+    mockListTopics.mockResolvedValue({ items: [updatedT1Again, SAMPLE_TOPICS[1]!, paginatedTopic], has_more: false });
+    fireEvent.click(within(card2).getByRole("button", { name: "置顶" }));
+    await waitFor(() => {
+      expect(screen.getByRole("article", { name: "历史归档排查记录" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // When two existing topics update while scrolled down, jumping to lead keeps the second reminder
+    const bumpedT1: Topic = {
+      ...updatedT1Again,
+      watermark: 6,
+      last_message: { ...updatedT1Again.last_message!, sequence: 6 },
+    };
+    const bumpedT2: Topic = {
+      ...SAMPLE_TOPICS[1]!,
+      watermark: 2,
+      last_message: {
+        kind: "agent",
+        author_id: "a1",
+        author_name: "Atlas",
+        body_format: "markdown",
+        excerpt: "第二条更新",
+        attachments: 0,
+        sequence: 2,
+        created_at: "2026-11-28T09:20:00Z",
+      },
+    };
+    mockListTopics.mockResolvedValue({ items: [bumpedT1, bumpedT2, paginatedTopic], has_more: false });
+    fireEvent.click(within(card2).getByRole("button", { name: "置顶" }));
+
+    const multiNotice = await screen.findByRole("status");
+    expect(within(multiNotice).getByText("2 个话题有新消息")).toBeInTheDocument();
+    fireEvent.click(within(multiNotice).getByRole("button", { name: "跳转查看" }));
+    expect(await within(screen.getByRole("status")).findByText("「日志采样成本优化」有新消息")).toBeInTheDocument();
     view.unmount();
   });
 });

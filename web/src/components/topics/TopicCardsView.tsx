@@ -77,6 +77,21 @@ interface PendingCardUpdate {
   title: string;
 }
 
+/** Derive whether a masonry card can resize leftward or rightward within the current grid. */
+function cardEdgeResizeCapabilities(
+  rect: { x: number; colSpan: TopicCardSpan },
+  colWidth: number,
+  cols: number,
+  canSpanWide: boolean,
+): { canResizeLeft: boolean; canResizeRight: boolean } {
+  const stride = colWidth + CARD_GRID_GAP;
+  const colIndex = stride > 0 ? Math.round(rect.x / stride) : 0;
+  return {
+    canResizeLeft: canSpanWide && (colIndex > 0 || rect.colSpan === 2),
+    canResizeRight: canSpanWide && (colIndex + rect.colSpan < cols || rect.colSpan === 2),
+  };
+}
+
 export interface TopicCardsViewProps {
   topics: Topic[];
   loading: boolean;
@@ -270,8 +285,9 @@ export function TopicCardsView({
     const fresh: PendingCardUpdate[] = [];
     for (const topic of visibleTopics) {
       const prev = prevSnapshot.get(topic.id);
+      if (!prev) continue;
       const lastSeq = topic.last_message?.sequence ?? 0;
-      const grew = prev ? topic.watermark > prev.watermark || lastSeq > prev.lastSeq : true;
+      const grew = topic.watermark > prev.watermark || lastSeq > prev.lastSeq;
       if (!grew) continue;
       if (topic.last_message?.author_id === currentUserId) continue;
       if (sheetTopic?.id === topic.id) continue;
@@ -325,14 +341,15 @@ export function TopicCardsView({
 
   const jumpToLatestUpdate = useCallback(() => {
     const lead = pendingUpdates[0];
+    if (!lead) return;
     const scroller = scrollerRef.current;
-    if (lead && scroller) {
+    if (scroller) {
       const rect = masonry.rects[lead.id];
       const targetTop = rect ? Math.max(0, rect.y - 16) : 0;
       scroller.scrollTo?.({ top: targetTop, behavior: "smooth" });
       markRead(lead.id, topics.find((item) => item.id === lead.id)?.watermark ?? 0);
     }
-    setPendingUpdates([]);
+    setPendingUpdates((current) => current.filter((item) => item.id !== lead.id));
   }, [pendingUpdates, masonry.rects, markRead, topics]);
 
   const updateCardSize = useCallback(
@@ -371,10 +388,12 @@ export function TopicCardsView({
       if (!rect) return;
       event.preventDefault();
       event.stopPropagation();
-      const stride = masonry.colWidth + CARD_GRID_GAP;
-      const colIndex = stride > 0 ? Math.round(rect.x / stride) : 0;
-      const canResizeLeft = canSpanWide && (colIndex > 0 || rect.colSpan === 2);
-      const canResizeRight = canSpanWide && (colIndex + rect.colSpan < masonry.cols || rect.colSpan === 2);
+      const { canResizeLeft, canResizeRight } = cardEdgeResizeCapabilities(
+        rect,
+        masonry.colWidth,
+        masonry.cols,
+        canSpanWide,
+      );
       document.body.classList.add("tc-resizing");
       setActiveResize({
         id: topicId,
@@ -687,10 +706,12 @@ export function TopicCardsView({
                 {visibleTopics.map((topic, index) => {
                   const rect = masonry.rects[topic.id];
                   if (!rect) return null;
-                  const stride = masonry.colWidth + CARD_GRID_GAP;
-                  const colIndex = stride > 0 ? Math.round(rect.x / stride) : 0;
-                  const canResizeLeft = canSpanWide && (colIndex > 0 || rect.colSpan === 2);
-                  const canResizeRight = canSpanWide && (colIndex + rect.colSpan < masonry.cols || rect.colSpan === 2);
+                  const { canResizeLeft, canResizeRight } = cardEdgeResizeCapabilities(
+                    rect,
+                    masonry.colWidth,
+                    masonry.cols,
+                    canSpanWide,
+                  );
                   return (
                     <TopicCard
                       key={topic.id}
