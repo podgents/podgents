@@ -455,3 +455,93 @@ func TestStatefulSetAndClusterUnits(t *testing.T) {
 		t.Fatalf("unexpected network policy: %+v", np)
 	}
 }
+
+func TestProbeTypesAndComponentSecretsAndPullSecrets(t *testing.T) {
+	tcpUnit := workloadUnit{
+		ServicePort: 5432,
+		HealthCheck: app.HealthCheck{Type: app.HealthCheckTCP, PeriodSeconds: 5},
+	}
+	tcpProbe := tcpUnit.probe()
+	if tcpProbe["tcpSocket"].(map[string]any)["port"] != 5432 {
+		t.Fatalf("unexpected tcp probe: %+v", tcpProbe)
+	}
+	execUnit := workloadUnit{
+		ServicePort: 5432,
+		HealthCheck: app.HealthCheck{Type: app.HealthCheckExec, Command: []string{"pg_isready", "-U", "podgents"}},
+	}
+	execProbe := execUnit.probe()
+	if len(execProbe["exec"].(map[string]any)["command"].([]any)) != 3 {
+		t.Fatalf("unexpected exec probe: %+v", execProbe)
+	}
+
+	target := workloadTarget{
+		WorkspaceID: "ws-1", AppID: "11111111-2222-3333-4444-555555555555",
+		EnvironmentID: "env-1", Namespace: "prod", ReleaseID: "rel-1", ConfigVersion: 1,
+		Image: "ghcr.io/org/api@sha256:abc", Replicas: 1,
+		SecretKeys: []string{"DATABASE_URL"},
+		Spec: SnapshotSpec{
+			ServicePort:          8080,
+			ServiceName:          "api",
+			RegistryConnectionID: "reg-primary",
+			PreDeployCommand:     []string{"/app", "migrate"},
+			Components: []app.ComponentConfig{
+				{
+					Name:         "postgres",
+					WorkloadKind: app.WorkloadKindStatefulSet,
+					ImageRef:     "postgres:16-alpine",
+					ServicePort:  5432,
+					Replicas:     1,
+					Secrets:      []app.SecretRef{{Key: "POSTGRES_PASSWORD", SecretID: "s-pg", SecretVersion: 1}},
+				},
+				{
+					Name:         "worker",
+					WorkloadKind: app.WorkloadKindDeployment,
+					ServicePort:  9090,
+					Replicas:     1,
+				},
+			},
+		},
+	}
+	units := target.units(nil)
+	if len(units) != 3 {
+		t.Fatalf("expected 3 units, got %d", len(units))
+	}
+	pgUnit := units[0]
+	if pgUnit.ComponentName != "postgres" || pgUnit.SecretName == namesForApp(target.AppID).Secret {
+		t.Fatalf("component must use its own secret name: %+v", pgUnit)
+	}
+	if len(pgUnit.SecretKeys) != 1 || pgUnit.SecretKeys[0] != "POSTGRES_PASSWORD" {
+		t.Fatalf("component secret keys = %+v", pgUnit.SecretKeys)
+	}
+	if pgUnit.RegistryConnectionID != "" {
+		t.Fatalf("component with explicit public image must not inherit primary registry connection: %q", pgUnit.RegistryConnectionID)
+	}
+	workerUnit := units[1]
+	if workerUnit.RegistryConnectionID != "reg-primary" {
+		t.Fatalf("component inheriting primary image must inherit primary registry connection, got %q", workerUnit.RegistryConnectionID)
+	}
+	primaryUnit := units[2]
+	primaryUnit.PullSecretName = "podgents-pull-11111111"
+	depManifest := primaryUnit.deploymentObject("")
+	podSpec := depManifest["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	pullSecrets := podSpec["imagePullSecrets"].([]any)
+	if pullSecrets[0].(map[string]any)["name"] != "podgents-pull-11111111" {
+		t.Fatalf("unexpected imagePullSecrets: %+v", pullSecrets)
+	}
+	job := target.preDeployJobObjectWithSpec("job-1", primaryUnit.containerEnv(), primaryUnit.PullSecretName)
+	jobSpec := job["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	if len(jobSpec["imagePullSecrets"].([]any)) != 1 {
+		t.Fatalf("pre-deploy job must include imagePullSecrets: %+v", jobSpec)
+	}
+	jobContainer := jobSpec["containers"].([]any)[0].(map[string]any)
+	jobEnvJSON, _ := json.Marshal(jobContainer["env"])
+	if !strings.Contains(string(jobEnvJSON), "PODGENTS_COMPONENT_POSTGRES_HOST") {
+		t.Fatalf("pre-deploy job must receive component discovery env vars: %s", jobEnvJSON)
+	}
+	if got := dockerConfigServer("docker.io", "postgres:16"); got != "https://index.docker.io/v1/" {
+		t.Fatalf("docker.io server = %q", got)
+	}
+	if got := dockerConfigServer("https://ghcr.io/org", "ghcr.io/org/app:v1"); got != "ghcr.io" {
+		t.Fatalf("ghcr server = %q", got)
+	}
+}

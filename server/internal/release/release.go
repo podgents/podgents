@@ -282,7 +282,8 @@ func (s *Service) precheckDeploy(ctx context.Context, workspaceID string, appIte
 		ConfigVersion: config.ConfigVersion,
 		Config: SnapshotSpec{
 			ServicePort: config.ServicePort, ServiceName: serviceName, WorkloadKind: workloadKind,
-			Command: config.Command, Args: config.Args,
+			RegistryConnectionID: app.PrimaryRegistryConnectionID(appItem),
+			Command:              config.Command, Args: config.Args,
 			PreDeployCommand: config.PreDeployCommand,
 			Resources:        config.Resources, HealthCheck: config.HealthCheck,
 			Env: config.Env, Replicas: config.Replicas,
@@ -290,7 +291,7 @@ func (s *Service) precheckDeploy(ctx context.Context, workspaceID string, appIte
 			Components: config.Components, ServiceLinks: config.ServiceLinks,
 		},
 		SecretBindings: append([]app.SecretRef{}, config.Secrets...),
-		SecretRefs:     secretRefStrings(config.Secrets),
+		SecretRefs:     secretRefStrings(app.AllSecretRefs(config.Secrets, config.Components)),
 		ReplicaChoice:  "config",
 	}
 	if strings.TrimSpace(config.AppVersionID) == "" {
@@ -453,7 +454,7 @@ func (s *Service) precheckDeploy(ctx context.Context, workspaceID string, appIte
 	}
 
 	// Historical secret refs must be exactly available: if not, block explicitly rather than falling back to current values.
-	if missing := s.apps.SecretRefsAvailable(ctx, workspaceID, config.Secrets); len(missing) > 0 {
+	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, config.Secrets, config.Components); len(missing) > 0 {
 		for _, key := range missing {
 			result.reasons = append(result.reasons, Reason{
 				Code: "secret_ref_unavailable", Target: key,
@@ -466,7 +467,7 @@ func (s *Service) precheckDeploy(ctx context.Context, workspaceID string, appIte
 	snapshot.ExitedTargets = exit
 	snapshot.Scope = result.scope
 	snapshot.SnapshotDigest = app.SnapshotDigest(appID, in.EnvironmentID, snapshot.AppVersionID,
-		snapshot.ConfigVersion, snapshot.ImageDigest, snapshot.SecretBindings, desired)
+		snapshot.ConfigVersion, snapshot.ImageDigest, app.AllSecretRefs(snapshot.SecretBindings, snapshot.Config.Components), desired)
 	result.snapshot = snapshot
 	result.choice = choice
 	return result, nil
@@ -522,7 +523,7 @@ func (s *Service) precheckRollback(ctx context.Context, workspaceID, appID, envi
 			Code: "no_deploy_target", Detail: "历史发布没有目标集群，无法回滚",
 		})
 	}
-	if missing := s.apps.SecretRefsAvailable(ctx, workspaceID, snapshot.SecretBindings); len(missing) > 0 {
+	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, snapshot.SecretBindings, snapshot.Config.Components); len(missing) > 0 {
 		for _, key := range missing {
 			result.reasons = append(result.reasons, Reason{
 				Code: "secret_ref_unavailable", Target: key,
@@ -560,7 +561,7 @@ func (s *Service) precheckRollback(ctx context.Context, workspaceID, appID, envi
 	snapshot.Scope = result.scope
 	snapshot.ReplicaChoice = "snapshot"
 	snapshot.SnapshotDigest = app.SnapshotDigest(appID, environmentID, snapshot.AppVersionID,
-		snapshot.ConfigVersion, snapshot.ImageDigest, snapshot.SecretBindings, clusterIDsOf(snapshot.Targets))
+		snapshot.ConfigVersion, snapshot.ImageDigest, app.AllSecretRefs(snapshot.SecretBindings, snapshot.Config.Components), clusterIDsOf(snapshot.Targets))
 	result.snapshot = snapshot
 	return result, nil
 }

@@ -17,6 +17,8 @@ type fakeKubeDeployment struct {
 	Replicas             int
 	Image                string
 	Env                  []any
+	ReadinessProbe       map[string]any
+	ImagePullSecrets     []any
 	Annotations          map[string]string
 	ServiceName          string
 	VolumeClaimTemplates []any
@@ -89,9 +91,11 @@ func (f *fakeKube) handleDeployments(w http.ResponseWriter, r *http.Request) {
 						Annotations map[string]string `json:"annotations"`
 					} `json:"metadata"`
 					Spec struct {
-						Containers []struct {
-							Image string `json:"image"`
-							Env   []any  `json:"env"`
+						ImagePullSecrets []any `json:"imagePullSecrets"`
+						Containers       []struct {
+							Image          string         `json:"image"`
+							Env            []any          `json:"env"`
+							ReadinessProbe map[string]any `json:"readinessProbe"`
 						} `json:"containers"`
 					} `json:"spec"`
 				} `json:"template"`
@@ -119,7 +123,7 @@ func (f *fakeKube) handleDeployments(w http.ResponseWriter, r *http.Request) {
 			Annotations: map[string]string{}, ResourceVersion: 1, Generation: 1,
 		}
 		applyFakeDeploymentPayload(deployment, body.Spec.Replicas, body.Spec.Template.Metadata.Annotations,
-			body.Spec.Template.Spec.Containers)
+			body.Spec.Template.Spec.ImagePullSecrets, body.Spec.Template.Spec.Containers)
 		f.settleDeployment(deployment)
 		f.deployments[namespace+"/"+deployment.Name] = deployment
 		f.deploymentWrites++
@@ -149,9 +153,11 @@ func (f *fakeKube) handleDeployments(w http.ResponseWriter, r *http.Request) {
 						Annotations map[string]string `json:"annotations"`
 					} `json:"metadata"`
 					Spec struct {
-						Containers []struct {
-							Image string `json:"image"`
-							Env   []any  `json:"env"`
+						ImagePullSecrets []any `json:"imagePullSecrets"`
+						Containers       []struct {
+							Image          string         `json:"image"`
+							Env            []any          `json:"env"`
+							ReadinessProbe map[string]any `json:"readinessProbe"`
 						} `json:"containers"`
 					} `json:"spec"`
 				} `json:"template"`
@@ -172,7 +178,7 @@ func (f *fakeKube) handleDeployments(w http.ResponseWriter, r *http.Request) {
 		deployment.Generation++
 		deployment.ResourceVersion++
 		applyFakeDeploymentPayload(deployment, body.Spec.Replicas, body.Spec.Template.Metadata.Annotations,
-			body.Spec.Template.Spec.Containers)
+			body.Spec.Template.Spec.ImagePullSecrets, body.Spec.Template.Spec.Containers)
 		f.settleDeployment(deployment)
 		f.deploymentWrites++
 		writeTestJSON(w, deploymentObject(deployment))
@@ -198,17 +204,20 @@ func (f *fakeKube) handleDeployments(w http.ResponseWriter, r *http.Request) {
 }
 
 func applyFakeDeploymentPayload(deployment *fakeKubeDeployment, replicas int, annotations map[string]string,
-	containers []struct {
-		Image string `json:"image"`
-		Env   []any  `json:"env"`
+	pullSecrets []any, containers []struct {
+		Image          string         `json:"image"`
+		Env            []any          `json:"env"`
+		ReadinessProbe map[string]any `json:"readinessProbe"`
 	}) {
 	deployment.Replicas = replicas
 	if annotations != nil {
 		deployment.Annotations = annotations
 	}
+	deployment.ImagePullSecrets = pullSecrets
 	if len(containers) > 0 {
 		deployment.Image = containers[0].Image
 		deployment.Env = containers[0].Env
+		deployment.ReadinessProbe = containers[0].ReadinessProbe
 	}
 }
 
@@ -505,10 +514,12 @@ func (f *fakeKube) handleStatefulSets(w http.ResponseWriter, r *http.Request) {
 						Annotations map[string]string `json:"annotations"`
 					} `json:"metadata"`
 					Spec struct {
-						Affinity   map[string]any `json:"affinity"`
-						Containers []struct {
-							Image string `json:"image"`
-							Env   []any  `json:"env"`
+						Affinity         map[string]any `json:"affinity"`
+						ImagePullSecrets []any          `json:"imagePullSecrets"`
+						Containers       []struct {
+							Image          string         `json:"image"`
+							Env            []any          `json:"env"`
+							ReadinessProbe map[string]any `json:"readinessProbe"`
 						} `json:"containers"`
 					} `json:"spec"`
 				} `json:"template"`
@@ -524,7 +535,7 @@ func (f *fakeKube) handleStatefulSets(w http.ResponseWriter, r *http.Request) {
 			Annotations: map[string]string{}, ResourceVersion: 1, Generation: 1,
 		}
 		applyFakeDeploymentPayload(sts, body.Spec.Replicas, body.Spec.Template.Metadata.Annotations,
-			body.Spec.Template.Spec.Containers)
+			body.Spec.Template.Spec.ImagePullSecrets, body.Spec.Template.Spec.Containers)
 		f.settleDeployment(sts)
 		f.statefulsets[namespace+"/"+sts.Name] = sts
 		writeTestJSON(w, statefulsetObject(sts))
@@ -550,10 +561,12 @@ func (f *fakeKube) handleStatefulSets(w http.ResponseWriter, r *http.Request) {
 						Annotations map[string]string `json:"annotations"`
 					} `json:"metadata"`
 					Spec struct {
-						Affinity   map[string]any `json:"affinity"`
-						Containers []struct {
-							Image string `json:"image"`
-							Env   []any  `json:"env"`
+						Affinity         map[string]any `json:"affinity"`
+						ImagePullSecrets []any          `json:"imagePullSecrets"`
+						Containers       []struct {
+							Image          string         `json:"image"`
+							Env            []any          `json:"env"`
+							ReadinessProbe map[string]any `json:"readinessProbe"`
 						} `json:"containers"`
 					} `json:"spec"`
 				} `json:"template"`
@@ -579,7 +592,7 @@ func (f *fakeKube) handleStatefulSets(w http.ResponseWriter, r *http.Request) {
 			sts.Affinity = body.Spec.Template.Spec.Affinity
 		}
 		applyFakeDeploymentPayload(sts, body.Spec.Replicas, body.Spec.Template.Metadata.Annotations,
-			body.Spec.Template.Spec.Containers)
+			body.Spec.Template.Spec.ImagePullSecrets, body.Spec.Template.Spec.Containers)
 		f.settleDeployment(sts)
 		writeTestJSON(w, statefulsetObject(sts))
 	case strings.Contains(r.URL.Path, "/statefulsets/") && r.Method == http.MethodDelete:
@@ -687,16 +700,18 @@ func (f *fakeKube) handleJobs(w http.ResponseWriter, r *http.Request) {
 	failJob := f.failPreDeployJob
 	f.mu.Unlock()
 	if len(parts) == 2 && parts[1] == "jobs" && r.Method == http.MethodPost {
-		var body struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-		}
+		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		meta, _ := body["metadata"].(map[string]any)
+		jobName, _ := meta["name"].(string)
 		f.mu.Lock()
-		f.jobs[namespace+"/"+body.Metadata.Name] = true
+		f.jobs[namespace+"/"+jobName] = true
+		if f.jobSpecs == nil {
+			f.jobSpecs = map[string]map[string]any{}
+		}
+		f.jobSpecs[namespace+"/"+jobName] = body
 		f.mu.Unlock()
-		writeTestJSON(w, map[string]any{"kind": "Job", "metadata": map[string]any{"name": body.Metadata.Name}})
+		writeTestJSON(w, map[string]any{"kind": "Job", "metadata": map[string]any{"name": jobName}})
 		return
 	}
 	if len(parts) >= 3 {

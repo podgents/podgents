@@ -122,7 +122,7 @@ func (s *Service) SyncConfig(ctx context.Context, workspaceID, appID, targetEnvi
 		return ConfigSyncPlan{}, err
 	}
 	change, diff := DiffConfigs(previous, &candidate)
-	diff.Secrets.Unavailable = s.SecretRefsAvailable(ctx, workspaceID, candidate.Secrets)
+	diff.Secrets.Unavailable = s.AllSecretRefsAvailable(ctx, workspaceID, candidate.Secrets, candidate.Components)
 	candidate.ChangeSummary = change
 	candidate.Origin = ConfigOrigin{Kind: "sync", SourceEnvironmentID: sourceEnvironmentID,
 		SourceConfigVersion: source.ConfigVersion}
@@ -140,7 +140,7 @@ func (s *Service) SyncConfig(ctx context.Context, workspaceID, appID, targetEnvi
 		Blockers:            []ConfigSyncIssue{},
 	}
 	if sections["secrets"] {
-		missing := s.SecretRefsAvailable(ctx, workspaceID, source.Secrets)
+		missing := s.AllSecretRefsAvailable(ctx, workspaceID, source.Secrets, source.Components)
 		if len(missing) > 0 {
 			plan.Blockers = append(plan.Blockers, ConfigSyncIssue{Code: "secret_ref_unavailable", Keys: missing})
 		}
@@ -194,7 +194,7 @@ func (s *Service) SyncConfig(ctx context.Context, workspaceID, appID, targetEnvi
 		return plan, nil
 	}
 	if sections["secrets"] {
-		if missing := s.SecretRefsAvailableTx(ctx, tx, workspaceID, candidate.Secrets); len(missing) > 0 {
+		if missing := s.secretRefsAvailable(ctx, tx, workspaceID, AllSecretRefs(candidate.Secrets, candidate.Components)); len(missing) > 0 {
 			return ConfigSyncPlan{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
 				"reason": "secret_ref_unavailable", "keys": missing,
 			})
@@ -290,6 +290,7 @@ func buildSyncCandidate(app App, source ConfigView, previous *ConfigView, scopeC
 		candidate.ServicePort = source.ServicePort
 		candidate.Command = append([]string{}, source.Command...)
 		candidate.Args = append([]string{}, source.Args...)
+		candidate.PreDeployCommand = append([]string{}, source.PreDeployCommand...)
 		candidate.Resources = source.Resources
 		candidate.Replicas = source.Replicas
 		candidate.HealthCheck = source.HealthCheck
@@ -297,7 +298,27 @@ func buildSyncCandidate(app App, source ConfigView, previous *ConfigView, scopeC
 		candidate.Ports = append([]ServicePort{}, source.Ports...)
 		candidate.Cluster = source.Cluster
 		candidate.Volumes = append([]VolumeClaim{}, source.Volumes...)
-		candidate.Components = append([]ComponentConfig{}, source.Components...)
+		prevCompSecrets := map[string][]SecretRef{}
+		if previous != nil {
+			for _, comp := range previous.Components {
+				prevCompSecrets[comp.Name] = append([]SecretRef{}, comp.Secrets...)
+			}
+		}
+		syncedComps := make([]ComponentConfig, 0, len(source.Components))
+		for _, comp := range source.Components {
+			copied := comp
+			if !sections["secrets"] {
+				if kept, ok := prevCompSecrets[comp.Name]; ok {
+					copied.Secrets = kept
+				} else {
+					copied.Secrets = []SecretRef{}
+				}
+			} else {
+				copied.Secrets = append([]SecretRef{}, comp.Secrets...)
+			}
+			syncedComps = append(syncedComps, copied)
+		}
+		candidate.Components = syncedComps
 		candidate.ServiceLinks = append([]ServiceLink{}, source.ServiceLinks...)
 	}
 	if sections["env"] {
@@ -326,7 +347,7 @@ func syncWarnings(environment infra.Environment, previous *ConfigView, source Co
 	if releaseInFlight {
 		out = append(out, ConfigSyncIssue{Code: "target_release_in_flight"})
 	}
-	if !sections["secrets"] && len(source.Secrets) > 0 {
+	if !sections["secrets"] && (len(source.Secrets) > 0 || hasComponentSecrets(source.Components)) {
 		out = append(out, ConfigSyncIssue{Code: "secrets_kept_target"})
 	}
 	if !sections["image"] && previous != nil && previous.AppVersionID != source.AppVersionID {
@@ -358,6 +379,15 @@ func configChangeEmpty(change ConfigChange) bool {
 		len(change.Env.Added) == 0 && len(change.Env.Changed) == 0 && len(change.Env.Removed) == 0 &&
 		len(change.Secrets.Added) == 0 && len(change.Secrets.Changed) == 0 && len(change.Secrets.Removed) == 0 &&
 		len(change.Scope.Added) == 0 && len(change.Scope.Removed) == 0
+}
+
+func hasComponentSecrets(components []ComponentConfig) bool {
+	for _, comp := range components {
+		if len(comp.Secrets) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) requireEnvironment(ctx context.Context, workspaceID, environmentID string) error {
