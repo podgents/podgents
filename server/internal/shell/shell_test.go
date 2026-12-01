@@ -198,6 +198,31 @@ func TestCreateRejectsOfflineMachineAndLimit(t *testing.T) {
 	}
 }
 
+func TestPodSessionLimitPerCluster(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_pod_limit_it")
+	ctx := context.Background()
+	fixture.addAdoptedCluster(t, "hk-hongkong")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	fixture.service.opts.PodExec = func(context.Context, Session, ExecCredential) (int, string, string) {
+		<-release
+		return 0, "", ""
+	}
+	target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "pod/hk-hongkong/apps/api")
+	if err != nil {
+		t.Fatalf("resolve pod: %v", err)
+	}
+	for index := 0; index < 4; index++ {
+		if _, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID}); err != nil {
+			t.Fatalf("create %d: %v", index, err)
+		}
+	}
+	var apiErr v1.APIError
+	if err := fixture.createError(t, target); !asAPIError(err, &apiErr) || apiErr.Details["reason"] != "cluster_shell_limit" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestPodSessionConnectsDirectlyWithoutNodeMachine(t *testing.T) {
 	fixture := newShellFixture(t, "podgents_shell_pod_it")
 	ctx := context.Background()

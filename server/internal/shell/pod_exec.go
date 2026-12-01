@@ -37,8 +37,7 @@ func (s *Service) startPodSession(session Session, cred ExecCredential) {
 
 func (s *Service) runPodSession(session Session, cred ExecCredential) {
 	if s.opts.PodExec != nil {
-		claimed, err := s.claimPodSession(context.Background(), session.ID)
-		if err != nil || !claimed {
+		if !s.claimPodSessionOrExit(session.ID) {
 			return
 		}
 		code, errCode, errDetail := s.opts.PodExec(context.Background(), session, cred)
@@ -46,6 +45,18 @@ func (s *Service) runPodSession(session Session, cred ExecCredential) {
 		return
 	}
 	s.runKubePodExec(session, cred)
+}
+
+// claimPodSessionOrExit marks the session claimed, closing it with a visible error when the
+// claim cannot be recorded so the gateway does not wait for a runner that will never start.
+func (s *Service) claimPodSessionOrExit(sessionID string) bool {
+	claimed, err := s.claimPodSession(context.Background(), sessionID)
+	if err != nil {
+		s.opts.Logger.Warn("pod_exec_claim_failed", "session_id", sessionID, "error", err.Error())
+		_ = s.exitPodSession(context.Background(), sessionID, 1, "pod_exec_failed", err.Error())
+		return false
+	}
+	return claimed
 }
 
 func (s *Service) claimPodSession(ctx context.Context, sessionID string) (bool, error) {
@@ -107,8 +118,7 @@ func (s *Service) runKubePodExec(session Session, cred ExecCredential) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	claimed, err := s.claimPodSession(context.Background(), session.ID)
-	if err != nil || !claimed {
+	if !s.claimPodSessionOrExit(session.ID) {
 		return
 	}
 
@@ -158,18 +168,27 @@ func (s *Service) runKubePodExec(session Session, cred ExecCredential) {
 			case <-sessionCtx.Done():
 				return
 			case <-ticker.C:
-				s.touchPodSession(sessionCtx, session.ID)
 				writeMu.Lock()
-				_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+				err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
 				writeMu.Unlock()
+				if err != nil {
+					// A failed ping means the connection is half-open; closing it wakes the reader so
+					// the session ends instead of looking alive through heartbeats.
+					logger.Warn("pod_exec_ping_failed", "error", err.Error())
+					_ = conn.Close()
+					return
+				}
+				s.touchPodSession(sessionCtx, session.ID)
 			}
 		}
 	}()
 
 	exitCode, errCode, errDetail, readErr := readKubeExecOutput(conn, outputs)
-	cancel()
+	// Stop producing output, then let the writer store the frames still queued in the channel.
+	// Cancelling first would drop the tail of a command that exits immediately after printing.
 	close(outputs)
 	<-writerDone
+	cancel()
 	select {
 	case <-inputDone:
 	case <-time.After(2 * time.Second):

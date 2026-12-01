@@ -111,13 +111,14 @@ Rules:
 - The host key is derived from `secrets.encryption_key` with Ed25519, so it survives restarts;
   `GET /api/v1/shell/gateway` publishes the WebSocket path and public key.
 - A machine terminal starts the login shell of the daemon account (falling back to `/bin/sh`). A pod
-  terminal runs `kubectl exec` from the daemon on a cluster node; platform-created clusters use a
-  short-lived `podgents-shell` identity, adopted clusters use the operator's credential, which must
-  allow `pods/exec` and `pods get`.
+  terminal is proxied directly by the control plane over the Kubernetes `pods/exec` WebSocket;
+  platform-created clusters use a short-lived `podgents-shell` identity, adopted clusters use the
+  operator's credential, which must allow `pods/exec`.
 - Session records (who, target, start, exit code) are audited. Terminal output is short-lived frames,
   deleted once read and cleared when the session closes; the platform keeps no command output.
-- Each machine runs at most four concurrent terminals; a session with no daemon contact for 60 seconds
-  closes as `daemon_lost`. The official runtime is never a terminal target.
+- Each machine runs at most four concurrent terminals, and each cluster at most four concurrent pod
+  terminals. A claimed session with no runner contact for 60 seconds closes as `daemon_lost` for
+  machines and `pod_exec_lost` for pods. The official runtime is never a terminal target.
 
 ## 4. Contracts
 
@@ -294,7 +295,7 @@ agent run:     same workspace as the resource
   its own database named `<admin database>__<namespace>`, rebuilt on first use, so `go test ./...` can
   run repeatedly. The role must be able to create and drop databases.
 - Daemon tests cover the single-instance lock, directory permissions, path traversal, tool probing
-  ("unverified is unverified") and contract error decoding.
+  ("unconfirmed is unsupported") and contract error decoding.
 - Frontend tests cover contract consumption, presence derivation, SSE parsing, forms and keyboard
   behavior. Desktop tests cover packaging metadata and update paths.
 

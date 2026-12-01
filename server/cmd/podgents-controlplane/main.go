@@ -519,7 +519,8 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		return machineService.ProbeSkillContents(ctx, workspaceID, machineID, paths)
 	})
 	// Terminal sessions: machine shells and pod terminals. Pod terminal credentials are
-	// requested from the cluster at claim time and stay out of session rows.
+	// requested from the cluster when the control plane starts the terminal and stay out of
+	// session rows.
 	shellService := shell.New(store.Pool(), shell.Options{
 		Logger:       logger,
 		OfflineAfter: cfg.Machine.OfflineAfter,
