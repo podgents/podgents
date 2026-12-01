@@ -435,7 +435,7 @@ export function TopicCardsView({
             size="sm"
             variant="primary"
             onClick={onOpenNew}
-            className="h-8 gap-1.5 rounded-[9px] px-3 text-mini font-medium shadow-none"
+            className="h-8 gap-1.5 rounded-[9px] px-3 text-mini font-medium shadow-none desk:hidden"
           >
             <SquarePen className="size-3.5 flex-none" aria-hidden="true" />
             <span>{t("topics.new")}</span>

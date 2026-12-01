@@ -48,13 +48,13 @@ export interface MasonryLayoutResult {
 const LAYOUT_KEY_PREFIX = "podgents.topicLayout.";
 const CARD_SIZES_KEY_PREFIX = "podgents.topicCardSizes.";
 
-/** Reads the saved topic page layout mode for a workspace/user scope. */
+/** Reads the saved topic page layout mode for a workspace/user scope; defaults to tiled cards. */
 export function readTopicLayout(scope: string): TopicLayoutMode {
   try {
     const raw = window.localStorage.getItem(`${LAYOUT_KEY_PREFIX}${scope}`);
-    return raw === "cards" || raw === "split" ? raw : "split";
+    return raw === "cards" || raw === "split" ? raw : "cards";
   } catch {
-    return "split";
+    return "cards";
   }
 }
 

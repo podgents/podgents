@@ -7,6 +7,7 @@ import { I18nProvider } from "@/lib/i18n";
 import { ApiFailure } from "@/lib/errors";
 import { navigate, useRoute } from "@/lib/router";
 import { PreferencesProvider } from "@/providers/preferences";
+import { writeTopicLayout } from "@/lib/topicLayout";
 import { ConversationPage } from "@/pages/ConversationPage";
 import type { Topic } from "@/lib/conversation";
 
@@ -159,6 +160,7 @@ function Shell() {
  */
 describe("回到话题页", () => {
   beforeEach(() => {
+    writeTopicLayout("w1:u1", "split");
     topics = [topic("t1"), topic("t2")];
     details = topics;
     failed = new Set();
