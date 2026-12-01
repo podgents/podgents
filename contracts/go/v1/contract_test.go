@@ -528,13 +528,13 @@ func TestErrorCodeContract(t *testing.T) {
 		t.Errorf("environment-type unsupported must not require extra keys, got %v", envKeys)
 	}
 	reasons := v1.DetailsReasonValues(v1.ErrUnsupported)
-	if len(reasons) != 8 {
+	if len(reasons) != 7 {
 		t.Errorf("unsupported details_reason_values = %v", reasons)
 	}
 	for _, want := range []string{
 		v1.DetailsReasonEmailNotConfigured, v1.DetailsReasonProviderNotConfigured,
 		v1.DetailsReasonToolNotInstalled, v1.DetailsReasonToolVersionUnsupported,
-		v1.DetailsReasonToolCapabilityUnsupported, v1.DetailsReasonToolCapabilityUnverified,
+		v1.DetailsReasonToolCapabilityUnsupported,
 	} {
 		if !containsString(reasons, want) {
 			t.Errorf("unsupported must enumerate %s, got %v", want, reasons)
@@ -547,7 +547,7 @@ func TestErrorCodeContract(t *testing.T) {
 			if len(entry.DetailsKeys) != 1 || entry.DetailsKeys[0] != "operation_id" {
 				t.Errorf("codes.json entry for unsupported must expose details_keys [operation_id], got %v", entry.DetailsKeys)
 			}
-			if len(entry.DetailsReasonValues) != 8 {
+			if len(entry.DetailsReasonValues) != 7 {
 				t.Errorf("codes.json entry for unsupported must expose details_reason_values, got %v", entry.DetailsReasonValues)
 			}
 			if len(entry.DetailsReasonKeys[v1.DetailsReasonNotImplemented]) != 1 {

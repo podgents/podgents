@@ -129,7 +129,7 @@ export interface VariableWrite {
   value?: string;
 }
 
-export type CapabilityStatus = "supported" | "unsupported" | "unverified";
+export type CapabilityStatus = "supported" | "unsupported";
 
 export interface ToolCapability {
   name: string;

@@ -240,9 +240,6 @@ export function RuntimeDetailDialog({
         </span>
         {tool.version ? <span className="font-mono text-micro text-ink-3">{tool.version}</span> : null}
         {tool.authenticated === true ? <span className="text-micro text-ink-4">{t("infra.machine.tool.authenticated")}</span> : null}
-        {tool.installed && tool.version_supported === undefined && tool.version ? (
-          <span className="text-micro text-ink-4">{t("infra.machine.tool.versionCandidate")}</span>
-        ) : null}
         {tool.reason && locale === "zh-CN" ? <p className="w-full text-micro text-ink-3">{tool.reason}</p> : null}
       </div>
 
@@ -382,10 +379,10 @@ export function RuntimeDetailDialog({
                 key={capability.name}
                 className="inline-flex items-center gap-1.5 rounded-md bg-surface-2 px-2 py-[3px] text-micro text-ink-2"
               >
-                <StatusDot tone={capability.status === "supported" ? "ok" : capability.status === "unsupported" ? "err" : "warn"} />
+                <StatusDot tone={capability.status === "supported" ? "ok" : "err"} />
                 <span className="font-mono">{capability.name}</span>
                 {capability.status !== "supported" ? (
-                  <span className="text-ink-4">{t(`agent.capability.${capability.status}`)}</span>
+                  <span className="text-ink-4">{t("agent.capability.unsupported")}</span>
                 ) : null}
               </span>
             ))

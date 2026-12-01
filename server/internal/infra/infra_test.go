@@ -193,6 +193,9 @@ func TestSupportMatrixIncludesDistributionsAndDefaults(t *testing.T) {
 		t.Fatalf("default version = %q", service.Options().DefaultKubernetesVersion)
 	}
 	matrix := service.SupportMatrix()
+	if matrix.Kubernetes.Status != "supported" || matrix.Machines.Status != "supported" || matrix.Note != "" {
+		t.Fatalf("unexpected support matrix header: %+v", matrix)
+	}
 	if len(matrix.Distributions) != 2 {
 		t.Fatalf("distributions = %+v", matrix.Distributions)
 	}
@@ -203,7 +206,7 @@ func TestSupportMatrixIncludesDistributionsAndDefaults(t *testing.T) {
 		t.Fatalf("rke2 distro = %+v", matrix.Distributions[1])
 	}
 	for _, distro := range matrix.Distributions {
-		if !distro.SupportsMultiControlPlane || len(distro.Versions) < 3 {
+		if distro.Status != "supported" || !distro.SupportsMultiControlPlane || len(distro.Versions) < 3 {
 			t.Fatalf("distro %s incomplete: %+v", distro.ID, distro)
 		}
 	}

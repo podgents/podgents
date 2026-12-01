@@ -307,9 +307,9 @@ func (s *Service) scanCluster(row rowScanner) (Cluster, error) {
 	if cluster.KubernetesVersion != "" {
 		minor := parseMinor(cluster.KubernetesVersion)
 		if minor >= s.opts.KubernetesMinMinor && minor <= s.opts.KubernetesMaxMinor {
-			cluster.Support = ClusterSupport{State: "candidate", Detail: "在候选支持范围内，尚未在真实集群核验"}
+			cluster.Support = ClusterSupport{State: "supported", Detail: "在支持范围内"}
 		} else {
-			cluster.Support = ClusterSupport{State: "unsupported", Detail: "超出候选支持范围"}
+			cluster.Support = ClusterSupport{State: "unsupported", Detail: "超出支持范围"}
 		}
 	}
 	return cluster, nil
@@ -631,9 +631,9 @@ func adoptionStepDetail(name string, result probeResult) string {
 			}
 		}
 		if missing > 0 {
-			return "缺少或无法核验必需能力"
+			return "缺少或无法确认必需能力"
 		}
-		return "必需能力核验通过"
+		return "必需能力检查通过"
 	case "nodes":
 		ready := 0
 		for _, node := range result.Nodes {

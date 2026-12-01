@@ -47,10 +47,10 @@ var (
 		"append_input": true, "resume_session": true, "tool_events": true,
 		"usage_report": true, "model_select": true, "mcp": true, "skills": true,
 	}
-	knownCapabilityStatuses = map[string]bool{"supported": true, "unsupported": true, "unverified": true}
+	knownCapabilityStatuses = map[string]bool{"supported": true, "unsupported": true}
 )
 
-// Capability is the verification result for one capability. The UI must display unverified as "unverified".
+// Capability is the support verdict for one tool capability.
 type Capability struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
@@ -1466,6 +1466,7 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 			if item.Tools == nil {
 				item.Tools = []Tool{}
 			}
+			normalizeStoredCapabilityStatuses(item.Tools)
 		}
 		item.RuntimeSkills = []RuntimeSkill{}
 		item.RuntimeMCPServers = []RuntimeMCPServer{}
@@ -1915,6 +1916,10 @@ func normalizeTools(in []Tool) ([]Tool, error) {
 					"field": "tools.capabilities", "reason": "unknown_capability",
 				})
 			}
+			if capability.Status == "unverified" {
+				// Map legacy unverified capability statuses from older Daemons to unsupported.
+				capability.Status = "unsupported"
+			}
 			if !knownCapabilityStatuses[capability.Status] {
 				return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
 					"field": "tools.capabilities", "reason": "unknown_status",
@@ -2003,6 +2008,16 @@ func normalizeModels(in []ModelOption) ([]ModelOption, error) {
 		})
 	}
 	return out, nil
+}
+
+func normalizeStoredCapabilityStatuses(tools []Tool) {
+	for i := range tools {
+		for j := range tools[i].Capabilities {
+			if tools[i].Capabilities[j].Status == "unverified" {
+				tools[i].Capabilities[j].Status = "unsupported"
+			}
+		}
+	}
 }
 
 func hashToken(token string) []byte {

@@ -27,8 +27,8 @@ const (
 	KindPod     = "pod"
 )
 
-// Target is the resolved destination of a shell session. MachineID is the machine whose Daemon
-// must claim the session: the machine itself for a machine shell, a cluster node for a pod exec.
+// Target is the resolved destination of a shell session. MachineID is set for machine shells;
+// pod terminals are proxied directly by the control plane through the Kubernetes API.
 type Target struct {
 	Kind        string
 	WorkspaceID string

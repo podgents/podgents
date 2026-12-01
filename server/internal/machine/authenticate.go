@@ -74,7 +74,7 @@ func (s *Service) Authenticate(ctx context.Context, machineToken string) (Creden
 }
 
 // SupportsCapability reports whether a tool capability reported by the machine is supported.
-// unverified/missing both return false: without evidence it is not treated as supported (AG-01, EX-05).
+// Missing or unsupported entries both return false.
 func (c Credential) SupportsCapability(tool, capability string) bool {
 	for _, item := range c.Tools {
 		if item.Tool != tool {
