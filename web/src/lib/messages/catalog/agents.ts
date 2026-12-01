@@ -330,7 +330,6 @@ export const agentsMessages = {
     "agent.blocker.tool_version_unsupported": "工具版本低于支持下限",
     "agent.capability.supported": "支持",
     "agent.capability.unsupported": "不支持",
-    "agent.capability.unverified": "未验证",
   },
   en: {
     "create.agentEntry": "Let an agent fill this in",
@@ -660,6 +659,5 @@ export const agentsMessages = {
     "agent.blocker.tool_version_unsupported": "The tool version is below the minimum",
     "agent.capability.supported": "Supported",
     "agent.capability.unsupported": "Not supported",
-    "agent.capability.unverified": "Unverified",
   },
 };

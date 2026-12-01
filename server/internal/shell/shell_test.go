@@ -2,11 +2,17 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -193,37 +199,246 @@ func TestCreateRejectsOfflineMachineAndLimit(t *testing.T) {
 	}
 }
 
-func TestPodSessionPicksNodeAndCarriesCredential(t *testing.T) {
-	fixture := newShellFixture(t, "podgents_shell_pod_it")
+func TestPodSessionLimitPerCluster(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_pod_limit_it")
 	ctx := context.Background()
-	clusterID := fixture.addCluster(t, "prod")
-	nodeMachine := fixture.machineID
-	if _, err := fixture.pool.Exec(ctx, `
-		INSERT INTO cluster_nodes (id, workspace_id, cluster_id, machine_id, name, role, state, updated_at)
-		VALUES ($1,$2,$3,$4,'node-a','control_plane','ready',now())`,
-		uuid.NewString(), fixture.workspaceID, clusterID, nodeMachine); err != nil {
-		t.Fatalf("seed node: %v", err)
+	fixture.addAdoptedCluster(t, "hk-hongkong")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	fixture.service.opts.PodExec = func(context.Context, Session, ExecCredential) (int, string, string) {
+		<-release
+		return 0, "", ""
 	}
-	target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "pod/prod/apps/api:web")
+	target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "pod/hk-hongkong/apps/api")
 	if err != nil {
 		t.Fatalf("resolve pod: %v", err)
 	}
-	session, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID})
-	if err != nil {
-		t.Fatalf("create pod session: %v", err)
+	for index := 0; index < 4; index++ {
+		if _, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID}); err != nil {
+			t.Fatalf("create %d: %v", index, err)
+		}
 	}
-	if session.Target.MachineID != nodeMachine || session.Target.Namespace != "apps" || session.Target.Container != "web" {
+	var apiErr v1.APIError
+	if err := fixture.createError(t, target); !asAPIError(err, &apiErr) || apiErr.Details["reason"] != "cluster_shell_limit" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestPodSessionLimitPerClusterIsAtomic(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_pod_limit_atomic_it")
+	ctx := context.Background()
+	fixture.addAdoptedCluster(t, "hk-hongkong")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	fixture.service.opts.PodExec = func(context.Context, Session, ExecCredential) (int, string, string) {
+		<-release
+		return 0, "", ""
+	}
+	target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "pod/hk-hongkong/apps/api")
+	if err != nil {
+		t.Fatalf("resolve pod: %v", err)
+	}
+	const attempts = 12
+	var group sync.WaitGroup
+	var mu sync.Mutex
+	created, limited, other := 0, 0, 0
+	for index := 0; index < attempts; index++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			_, err := fixture.service.Create(ctx, CreateInput{Target: target, CreatedBy: fixture.userID})
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				created++
+				return
+			}
+			var apiErr v1.APIError
+			if asAPIError(err, &apiErr) && apiErr.Details["reason"] == "cluster_shell_limit" {
+				limited++
+				return
+			}
+			other++
+			t.Errorf("unexpected create error: %v", err)
+		}()
+	}
+	group.Wait()
+	if created != 4 || limited != attempts-4 || other != 0 {
+		t.Fatalf("created=%d limited=%d other=%d, want 4/%d/0", created, limited, other, attempts-4)
+	}
+}
+
+func TestPodSessionConnectsDirectlyWithoutNodeMachine(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_pod_it")
+	ctx := context.Background()
+	clusterID := fixture.addAdoptedCluster(t, "hk-hongkong")
+
+	type wsEvent struct {
+		resize string
+		stdin  string
+		query  string
+		auth   string
+	}
+	events := make(chan wsEvent, 4)
+	upgrader := websocket.Upgrader{Subprotocols: []string{kubeProtoV5, kubeProtoV4}}
+	kubeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/namespaces/apps/pods/api/exec" {
+			http.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		ev := wsEvent{query: r.URL.RawQuery, auth: r.Header.Get("Authorization")}
+		for {
+			_, payload, err := conn.ReadMessage()
+			if err != nil || len(payload) == 0 {
+				return
+			}
+			switch payload[0] {
+			case kubeChannelResize:
+				ev.resize = string(payload[1:])
+			case kubeChannelStdin:
+				ev.stdin = string(payload[1:])
+				events <- ev
+				_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{kubeChannelStdout}, []byte("out: "+ev.stdin)...))
+				_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{kubeChannelStderr}, []byte("err-line\n")...))
+				statusPayload, _ := json.Marshal(map[string]any{
+					"status": "Failure",
+					"reason": "NonZeroExitCode",
+					"details": map[string]any{
+						"causes": []map[string]any{{"reason": "ExitCode", "message": "42"}},
+					},
+				})
+				_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{kubeChannelError}, statusPayload...))
+				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+				return
+			}
+		}
+	}))
+	defer kubeServer.Close()
+
+	fixture.service.opts.ExecCredential = func(context.Context, string, string) (ExecCredential, error) {
+		return ExecCredential{APIServer: kubeServer.URL, Token: "adopted-token"}, nil
+	}
+
+	target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "pod/hk-hongkong/apps/api:web")
+	if err != nil {
+		t.Fatalf("resolve pod: %v", err)
+	}
+	session, err := fixture.service.Create(ctx, CreateInput{
+		Target: target, TTY: true, Cols: 120, Rows: 40, CreatedBy: fixture.userID,
+	})
+	if err != nil {
+		t.Fatalf("create pod session without node machine: %v", err)
+	}
+	if session.Target.MachineID != "" || session.Target.ClusterID != clusterID || session.Target.Container != "web" {
 		t.Fatalf("pod target = %+v", session.Target)
 	}
-	claim, err := fixture.service.Claim(ctx, nodeMachine, fixture.workspaceID, time.Second)
-	if err != nil || claim == nil {
-		t.Fatalf("claim: %v", err)
+
+	// Wait until the control-plane proxy claims the session.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		current, getErr := fixture.service.Get(ctx, session.ID)
+		if getErr == nil && current.State == stateClaimed {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if claim.Credential == nil || claim.Credential.APIServer == "" || claim.Credential.Token == "" {
-		t.Fatalf("pod claim must carry exec credentials: %+v", claim)
+
+	if _, err := fixture.service.AppendInput(ctx, session.ID, []InputFrame{
+		{Stream: streamStdin, Payload: []byte("id\n")},
+	}); err != nil {
+		t.Fatalf("append input: %v", err)
 	}
-	if claim.Credential.Token != "exec-token" {
-		t.Fatalf("token = %q", claim.Credential.Token)
+
+	select {
+	case got := <-events:
+		if got.auth != "Bearer adopted-token" {
+			t.Fatalf("auth header = %q", got.auth)
+		}
+		if !strings.Contains(got.query, "container=web") || !strings.Contains(got.query, "tty=1") || strings.Contains(got.query, "stderr=1") {
+			t.Fatalf("exec query = %q", got.query)
+		}
+		if got.resize != `{"Width":120,"Height":40}` {
+			t.Fatalf("resize = %q", got.resize)
+		}
+		if got.stdin != "id\n" {
+			t.Fatalf("stdin = %q", got.stdin)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for kube pods/exec websocket traffic")
+	}
+
+	var stdout, stderr strings.Builder
+	var after int64
+	var final OutputBatch
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		batch, readErr := fixture.service.ReadOutput(ctx, session.ID, after)
+		if readErr != nil {
+			t.Fatalf("read output: %v", readErr)
+		}
+		for _, frame := range batch.Frames {
+			if frame.Stream == streamStdout {
+				stdout.Write(frame.Payload)
+			} else if frame.Stream == streamStderr {
+				stderr.Write(frame.Payload)
+			}
+			after = frame.Seq
+		}
+		final = batch
+		if batch.State == stateClosed && len(batch.Frames) == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if final.State != stateClosed || final.ExitCode == nil || *final.ExitCode != 42 {
+		t.Fatalf("final batch = %+v", final)
+	}
+	if stdout.String() != "out: id\n" || stderr.String() != "err-line\n" {
+		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+func TestPodSessionSurfacesKubeDialError(t *testing.T) {
+	fixture := newShellFixture(t, "podgents_shell_pod_err_it")
+	ctx := context.Background()
+	fixture.addAdoptedCluster(t, "hk-hongkong")
+
+	kubeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"kind":"Status","status":"Failure","message":"pods \"api\" is forbidden: pods/exec denied"}`))
+	}))
+	defer kubeServer.Close()
+
+	fixture.service.opts.ExecCredential = func(context.Context, string, string) (ExecCredential, error) {
+		return ExecCredential{APIServer: kubeServer.URL, Token: "adopted-token"}, nil
+	}
+	target, err := fixture.service.ResolveTarget(ctx, []string{fixture.workspaceID}, "pod/hk-hongkong/apps/api")
+	if err != nil {
+		t.Fatalf("resolve pod: %v", err)
+	}
+	session, err := fixture.service.Create(ctx, CreateInput{Target: target, TTY: true, CreatedBy: fixture.userID})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var closed Session
+	for time.Now().Before(deadline) {
+		current, getErr := fixture.service.Get(ctx, session.ID)
+		if getErr == nil && current.State == stateClosed {
+			closed = current
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if closed.State != stateClosed || closed.ErrorCode != "pod_exec_failed" || !strings.Contains(closed.ErrorDetail, "pods/exec denied") {
+		t.Fatalf("closed session = %+v", closed)
 	}
 }
 
@@ -366,12 +581,12 @@ func (f *shellFixture) addMachine(t *testing.T, name string, seen time.Time) str
 	return id
 }
 
-func (f *shellFixture) addCluster(t *testing.T, name string) string {
+func (f *shellFixture) addAdoptedCluster(t *testing.T, name string) string {
 	t.Helper()
 	id := uuid.NewString()
 	if _, err := f.pool.Exec(context.Background(), `
 		INSERT INTO clusters (id, workspace_id, name, origin, state, api_server, created_by)
-		VALUES ($1,$2,$3,'created','ready','https://kube.example.test:6443',$4)`,
+		VALUES ($1,$2,$3,'adopted','ready','https://kube.example.test:6443',$4)`,
 		id, f.workspaceID, name, f.userID); err != nil {
 		t.Fatalf("seed cluster: %v", err)
 	}

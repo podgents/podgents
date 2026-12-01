@@ -1640,7 +1640,7 @@ func findTool(tools []machine.Tool, name string) (machine.Tool, bool) {
 }
 
 // requireCapability rejects config combinations the tool does not support and gives an actionable
-// reason. unverified is not supported: without real evidence, saving and silently ignoring is not allowed.
+// reason. Missing capability entries are treated as unsupported.
 // validateModelOptions validates thinking level and fast mode against the machine-reported model catalog.
 //
 // The rules match the capability matrix: no evidence means unsupported. If the catalog lacks the
@@ -1696,17 +1696,13 @@ func requireCapability(tool machine.Tool, capability, field string) error {
 		if item.Status == "supported" {
 			return nil
 		}
-		reason := "tool_capability_unsupported"
-		if item.Status == "unverified" {
-			reason = "tool_capability_unverified"
-		}
-		return unsupportedConfig(field, reason, capability,
-			firstNonEmpty(item.Note, "所选工具未确认支持该配置"), map[string]any{
+		return unsupportedConfig(field, "tool_capability_unsupported", capability,
+			firstNonEmpty(item.Note, "所选工具不支持该配置"), map[string]any{
 				"capability": capability, "status": item.Status, "tool": tool.Tool,
 			})
 	}
-	return unsupportedConfig(field, "tool_capability_unverified", capability,
-		"该工具未上报此能力的核验结果", map[string]any{"capability": capability, "status": "missing", "tool": tool.Tool})
+	return unsupportedConfig(field, "tool_capability_unsupported", capability,
+		"该工具未上报此能力支持信息", map[string]any{"capability": capability, "status": "missing", "tool": tool.Tool})
 }
 
 func unsupportedConfig(field, reason, capability, detail string, extra map[string]any) error {

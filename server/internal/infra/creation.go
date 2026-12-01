@@ -379,7 +379,7 @@ func (s *Service) CreateCluster(ctx context.Context, workspaceID, actorID string
 	if precheck.State != string(v1.InfraOpSucceeded) {
 		return Cluster{}, Operation{}, v1.NewAPIError(v1.ErrPrecheckFailed, map[string]any{
 			"reason": "precheck_not_succeeded", "state": precheck.State,
-			"detail": "预检未成功，不能在未核验的机器上开始安装",
+			"detail": "预检未成功，不能在未通过预检的机器上开始安装",
 		})
 	}
 	machines := make([]map[string]any, 0)

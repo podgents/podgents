@@ -173,12 +173,12 @@ func TestPiCapabilitiesRequireRPCForAppend(t *testing.T) {
 	}
 }
 
-func TestUnreadableHelpStaysUnverified(t *testing.T) {
+func TestUnreadableHelpStaysUnsupported(t *testing.T) {
 	detector := fakeToolDetector(ClaudeCode, "claude", "", `{"loggedIn":false}`)
 	detection := detector.Detect(context.Background(), ClaudeCode)
 	for _, capability := range detection.Capabilities {
-		if capability.Status != StatusUnverified {
-			t.Fatalf("unreadable help must keep %s unverified, got %q", capability.Name, capability.Status)
+		if capability.Status != StatusUnsupported {
+			t.Fatalf("unreadable help must keep %s unsupported, got %q", capability.Name, capability.Status)
 		}
 	}
 	if detection.Authenticated == nil || *detection.Authenticated {

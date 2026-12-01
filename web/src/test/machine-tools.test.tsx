@@ -55,9 +55,9 @@ describe("installedTools", () => {
     expect(installedTools(machine([claude, codex, pi])).map((tool) => tool.tool)).toEqual(["claude-code", "pi"]);
   });
 
-  it("版本未验证但已安装的工具仍然展示", () => {
-    const candidate: MachineTool = { tool: "pi", installed: true, version: "1.3.0", version_supported: false };
-    expect(installedTools(machine([candidate])).map((tool) => tool.tool)).toEqual(["pi"]);
+  it("版本不支持但已安装的工具仍然展示", () => {
+    const tool: MachineTool = { tool: "pi", installed: true, version: "1.3.0", version_supported: false };
+    expect(installedTools(machine([tool])).map((item) => item.tool)).toEqual(["pi"]);
   });
 
   it("没有已安装工具时为空，交给界面的空状态", () => {

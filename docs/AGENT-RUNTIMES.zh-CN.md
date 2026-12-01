@@ -161,7 +161,7 @@
 - 所有工具：`--version` 取版本。
 - Claude Code：`auth status`；Codex：`login status`；Pi：`auth check --provider <p> --json --no-refresh`；
   Qoder：`--list-models`；Cursor：`status`。
-- 能力矩阵只读 `--help` 中真实存在的参数；帮助缺失不等同于能力缺失，标为未验证。
+- 能力矩阵只读 `--help` 中真实存在的参数；无法读取帮助或无法确认机制时标为不支持。
 
 ## 3. 变更落点
 

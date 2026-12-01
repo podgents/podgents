@@ -85,6 +85,7 @@ var requiredCapabilities = []capabilityRequest{
 	{Name: "node_removal", Checks: []capabilityCheck{{Resource: "nodes", Verb: "delete"}}, CreatedOnly: true},
 	{Name: "pod_eviction", Checks: []capabilityCheck{{Resource: "pods", Subresource: "eviction", Verb: "create"}}, Required: true},
 	{Name: "pod_logs", Checks: []capabilityCheck{{Resource: "pods", Subresource: "log", Verb: "get"}}, CreatedOnly: true},
+	{Name: "pod_exec", Checks: []capabilityCheck{{Resource: "pods", Subresource: "exec", Verb: "create"}}, CreatedOnly: true},
 	{Name: "pod_metrics", Checks: []capabilityCheck{{Group: "metrics.k8s.io", Resource: "pods", Verb: "list"}}, CreatedOnly: true},
 	{
 		Name: "workload_cleanup",
@@ -194,7 +195,7 @@ func (p *kubeProber) probe(ctx context.Context, in probeInput, now time.Time) pr
 		return result
 	}
 	if result.Minor < in.MinMinor || result.Minor > in.MaxMinor {
-		message := fmt.Sprintf("集群版本 %s 不在候选支持范围 1.%d–1.%d", result.Version, in.MinMinor, in.MaxMinor)
+		message := fmt.Sprintf("集群版本 %s 不在支持范围 1.%d–1.%d", result.Version, in.MinMinor, in.MaxMinor)
 		result.Failure = &Failure{Stage: "version", Code: "version_unsupported", Message: message, Category: "version_unsupported", At: now}
 		result.Connectivity.Category = "version_unsupported"
 		result.Connectivity.Detail = message
@@ -221,10 +222,10 @@ func (p *kubeProber) probe(ctx context.Context, in probeInput, now time.Time) pr
 
 	// Capability check: submit a real SelfSubjectAccessReview with the current identity instead of inferring from the version.
 	missing := make([]string, 0)
-	unverified := make([]string, 0)
+	unknown := make([]string, 0)
 	for _, request := range requiredCapabilities {
 		required := request.Required || (request.CreatedOnly && in.Created)
-		check := p.checkCapability(ctx, client, base, in.Token, request, required, now)
+		check := p.checkCapabilityForInput(ctx, client, base, in, request, required, now)
 		result.Capabilities[request.Name] = check
 		switch check.State {
 		case "denied":
@@ -233,14 +234,14 @@ func (p *kubeProber) probe(ctx context.Context, in probeInput, now time.Time) pr
 			}
 		case "unknown":
 			if required {
-				unverified = append(unverified, request.Name)
+				unknown = append(unknown, request.Name)
 			}
 		}
 	}
-	if len(missing) > 0 || len(unverified) > 0 {
-		detail := "集群缺少必需能力：" + strings.Join(append(missing, unverified...), ", ")
-		if len(unverified) > 0 && len(missing) == 0 {
-			detail = "无法核验集群能力：" + strings.Join(unverified, ", ")
+	if len(missing) > 0 || len(unknown) > 0 {
+		detail := "集群缺少必需能力：" + strings.Join(append(missing, unknown...), ", ")
+		if len(unknown) > 0 && len(missing) == 0 {
+			detail = "无法确认集群能力：" + strings.Join(unknown, ", ")
 		}
 		result.Failure = &Failure{Stage: "capabilities", Code: "capability_missing", Message: detail, Category: "capability_missing", At: now}
 		result.Connectivity.Category = "capability_missing"
@@ -300,6 +301,56 @@ func classifyConnectError(err error, endpoint string) (string, string) {
 		detail = "没有更多错误信息"
 	}
 	return "connect_failed", "无法连接集群 API（" + endpoint + "）：" + detail
+}
+
+func (p *kubeProber) checkCapabilityForInput(ctx context.Context, client HTTPDoer, base string, in probeInput,
+	request capabilityRequest, required bool, now time.Time) CapabilityCheck {
+	token := in.Token
+	if request.Name == "pod_exec" && in.Created {
+		// Created clusters isolate pods/exec on podgents-shell rather than podgents-controlplane.
+		execToken, detail := p.requestShellToken(ctx, client, base, in.Token)
+		if execToken == "" {
+			checkedAt := now
+			return CapabilityCheck{Name: request.Name, Required: required, State: "denied", Detail: detail, CheckedAt: &checkedAt}
+		}
+		token = execToken
+	}
+	return p.checkCapability(ctx, client, base, token, request, required, now)
+}
+
+func (p *kubeProber) requestShellToken(ctx context.Context, client HTTPDoer, base, token string) (string, string) {
+	payload, _ := json.Marshal(map[string]any{
+		"apiVersion": "authentication.k8s.io/v1",
+		"kind":       "TokenRequest",
+		"spec":       map[string]any{"expirationSeconds": shellTokenTTLSeconds},
+	})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+shellServiceAccountPath, bytes.NewReader(payload))
+	if err != nil {
+		return "", "构造 podgents-shell 凭据请求失败"
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return "", "请求 podgents-shell 凭据失败"
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return "", fmt.Sprintf("签发 podgents-shell 凭据失败（%d）", response.StatusCode)
+	}
+	var decoded struct {
+		Status struct {
+			Token string `json:"token"`
+		} `json:"status"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&decoded); err != nil || strings.TrimSpace(decoded.Status.Token) == "" {
+		return "", "podgents-shell 凭据响应无效"
+	}
+	return strings.TrimSpace(decoded.Status.Token), ""
 }
 
 func (p *kubeProber) checkCapability(ctx context.Context, client HTTPDoer, base, token string,
@@ -374,18 +425,18 @@ func (p *kubeProber) checkAccess(ctx context.Context, client HTTPDoer, base, tok
 	}
 	response, err := client.Do(httpRequest)
 	if err != nil {
-		return "unknown", "能力核验请求失败"
+		return "unknown", "能力检查请求失败"
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		return "unknown", "集群未提供可用的权限核验接口"
+		return "unknown", "集群未提供可用的权限检查接口"
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "unknown", fmt.Sprintf("权限核验返回 %d", response.StatusCode)
+		return "unknown", fmt.Sprintf("权限检查返回 %d", response.StatusCode)
 	}
 	var decoded ssarResponse
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&decoded); err != nil {
-		return "unknown", "权限核验响应无法解析"
+		return "unknown", "权限检查响应无法解析"
 	}
 	if decoded.Status.Allowed {
 		return "granted", decoded.Status.Reason

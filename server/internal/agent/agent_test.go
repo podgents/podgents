@@ -123,7 +123,7 @@ func TestRequireCapabilityFailsClosed(t *testing.T) {
 		Tool: "codex", Installed: true,
 		Capabilities: []machine.Capability{
 			{Name: "skills", Status: "unsupported", Note: "旧版本 Codex 没有原生技能机制"},
-			{Name: "mcp", Status: "unverified", Note: "未验证"},
+			{Name: "mcp", Status: "unsupported", Note: "不支持 MCP"},
 			{Name: "model_select", Status: "supported"},
 		},
 	}
@@ -136,9 +136,9 @@ func TestRequireCapabilityFailsClosed(t *testing.T) {
 		t.Fatalf("unsupported details must name capability and status: %v", details)
 	}
 	err = requireCapability(tool, "mcp", "mcp_servers")
-	assertReason(t, err, v1.ErrUnsupported, "tool_capability_unverified")
+	assertReason(t, err, v1.ErrUnsupported, "tool_capability_unsupported")
 	err = requireCapability(tool, "usage_report", "usage")
-	assertReason(t, err, v1.ErrUnsupported, "tool_capability_unverified")
+	assertReason(t, err, v1.ErrUnsupported, "tool_capability_unsupported")
 }
 
 func TestDecisionHelpers(t *testing.T) {
@@ -200,4 +200,3 @@ func TestNormalizeDescription(t *testing.T) {
 		t.Fatal("over-long description must be rejected")
 	}
 }
-
