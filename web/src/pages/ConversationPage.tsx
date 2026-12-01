@@ -30,7 +30,9 @@ import { ResourceDialog } from "@/components/topics/ResourceDialog";
 import { RunDetailDialog } from "@/components/topics/RunDetailDialog";
 import { EMPTY_TOPIC_FILTERS, type TopicFilters } from "@/components/topics/TopicFilterMenu";
 import { TopicRail } from "@/components/topics/TopicRail";
+import { TopicCardsView } from "@/components/topics/TopicCardsView";
 import { RailSplitter, useRailWidth } from "@/components/topics/RailSplitter";
+import { readTopicLayout, writeTopicLayout, type TopicLayoutMode } from "@/lib/topicLayout";
 import { buildDirectory } from "@/components/topics/directory";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { useTopicResources } from "@/hooks/useTopicResources";
@@ -103,8 +105,21 @@ export function ConversationPage({
   });
   // Filter conditions are shared by both rail instances; the running filter also narrows the server list.
   const [topicFilters, setTopicFilters] = useState<TopicFilters>(EMPTY_TOPIC_FILTERS);
+  const layoutScope = `${session.config.workspaceId ?? ""}:${session.user?.id ?? ""}`;
+  const [layout, setLayout] = useState<TopicLayoutMode>(() => readTopicLayout(layoutScope));
+  useEffect(() => {
+    setLayout(readTopicLayout(layoutScope));
+  }, [layoutScope]);
+  const changeLayout = useCallback(
+    (next: TopicLayoutMode) => {
+      setLayout(next);
+      writeTopicLayout(layoutScope, next);
+    },
+    [layoutScope],
+  );
+  const activeSplitTopicId = layout === "split" ? topicId : null;
   const topicList = useTopicList(session.config, stream.events, stream.cursor, { running: topicFilters.runningOnly });
-  const conversation = useConversation(session.config, topicId, stream);
+  const conversation = useConversation(session.config, activeSplitTopicId, stream);
   const agentsState = useAgents(session.config);
   const machinesState = useMachines(session.config);
   const groupsState = useWorkGroups(session.config);
@@ -113,14 +128,14 @@ export function ConversationPage({
   const archivedProjectsState = useProjects(session.config, true);
   const appsState = useApps(session.config);
   const { members } = useMembers(session.config);
-  const runHistory = useTopicRunHistory(session.config, topicId, conversation.runs);
+  const runHistory = useTopicRunHistory(session.config, activeSplitTopicId, conversation.runs);
   const attachmentDraft = useAttachmentDraft(session.config);
-  const topicResources = useTopicResources(session.config, topicId, conversation.messages.at(-1)?.id);
+  const topicResources = useTopicResources(session.config, activeSplitTopicId, conversation.messages.at(-1)?.id);
 
   const [localCreating, setLocalCreating] = useState(false);
   const topic = conversation.topic;
   const isCreating = !topicId && (creating || localCreating);
-  usePageCrumb(isCreating ? [t("topics.new")] : topic ? [topic.title] : null);
+  usePageCrumb(isCreating ? [t("topics.new")] : layout === "split" && topic ? [topic.title] : null);
   const directory = useMemo(
     () => buildDirectory(topic, members, agentsState.data ?? []),
     [topic, members, agentsState.data],
@@ -278,6 +293,7 @@ export function ConversationPage({
   /** Topic opened from the remembered value; only that address falls back when it fails to load. */
   const restoredTopicRef = useRef<string | null>(null);
   useEffect(() => {
+    if (layout !== "split") return;
     if (topicId) {
       if (localCreating) setLocalCreating(false);
       if (keepUnselected) setKeepUnselected(false);
@@ -294,7 +310,7 @@ export function ConversationPage({
       restoredTopicRef.current = known ? target : null;
       replaceHash(`topics/${target}`);
     }
-  }, [topicId, creating, localCreating, keepUnselected, topicList.topics, topicList.hasMore, lastTopicScope]);
+  }, [layout, topicId, creating, localCreating, keepUnselected, topicList.topics, topicList.hasMore, lastTopicScope]);
 
   // Only a topic that actually loaded is remembered, and only in the workspace it belongs to:
   // a workspace switch keeps the previous topic in state for one render.
@@ -655,7 +671,85 @@ export function ConversationPage({
     onSetPinned: setTopicPinned,
     onSetArchived: setTopicArchived,
     orderScope: `${session.config.workspaceId ?? ""}:${currentUserId ?? ""}`,
+    layoutMode: layout,
+    onLayoutChange: changeLayout,
   };
+
+  if (layout === "cards") {
+    return (
+      <>
+        <TopicCardsView
+          topics={topicList.topics}
+          loading={topicList.loading}
+          failure={topicList.failure}
+          hasMore={topicList.hasMore}
+          loadingMore={topicList.loadingMore}
+          onLoadMore={() => void topicList.loadMore()}
+          onReload={topicList.reload}
+          config={session.config}
+          stream={stream}
+          currentUserId={currentUserId}
+          agents={agentsState.data ?? []}
+          members={members}
+          machines={machinesState.data ?? []}
+          groups={groupsState.data ?? []}
+          projects={projectsState.data ?? []}
+          projectName={projectName}
+          canManage={canManageTopic}
+          filters={topicFilters}
+          onFiltersChange={setTopicFilters}
+          onLayoutChange={changeLayout}
+          highlightedTopicId={topicId}
+          creating={isCreating}
+          onOpenNew={openNewTopic}
+          onCloseNew={() => {
+            setLocalCreating(false);
+            if (creating) replaceHash("topics");
+          }}
+          onCreatedTopic={(created) => {
+            setLocalCreating(false);
+            void topicList.reload();
+            toast({ message: t("topic.new.created") });
+            replaceHash(`topics/${created.id}`);
+          }}
+          onOpenFocusSplit={(id) => {
+            changeLayout("split");
+            openTopic(id);
+          }}
+          onOpenRun={(tId, rId) => navigate(`topics/${tId}/runs/${rId}`)}
+          onSetPinned={setTopicPinned}
+          onSetArchived={setTopicArchived}
+          onPreviewAttachment={openPreview}
+          onDownloadAttachment={(attachment) => void download(attachment)}
+          sizeScope={layoutScope}
+        />
+
+        <AttachmentPreviewDialog
+          attachment={previewAttachment}
+          gallery={previewGallery}
+          config={session.config}
+          onClose={closePreview}
+          onDownload={(attachment) => void download(attachment)}
+        />
+
+        {topicId && runId ? (
+          <RunDetailDialog
+            key={runId}
+            topicId={topicId}
+            runId={runId}
+            config={session.config}
+            onClose={() => navigate(`topics/${topicId}`)}
+          />
+        ) : null}
+
+        {agentsState.failure ? (
+          <span className="sr-only" role="status">
+            {t(agentsState.failure.messageKey)}
+          </span>
+        ) : null}
+      </>
+    );
+  }
 
   return (
     <>
@@ -1072,6 +1166,10 @@ export function ConversationPage({
           <div className="flex h-full min-h-0 w-full flex-col overflow-hidden pb-[var(--safe-bottom)]">
             <TopicRail
               {...railProps}
+              onLayoutChange={(next) => {
+                setRailOpen(false);
+                changeLayout(next);
+              }}
               onSelect={(id) => {
                 setRailOpen(false);
                 openTopic(id);
