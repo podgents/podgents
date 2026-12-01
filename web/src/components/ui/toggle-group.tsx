@@ -18,12 +18,15 @@ const ToggleGroup = React.forwardRef<
   React.ElementRef<typeof ToggleGroupPrimitive.Root>,
   React.ComponentPropsWithoutRef<typeof ToggleGroupPrimitive.Root> & VariantProps<typeof toggleVariants>
 >(({ className, variant, size, children, ...props }, ref) => (
-  <ToggleGroupPrimitive.Root
-    ref={ref}
-    data-slot="toggle-group"
-    className={cn("inline-flex items-center gap-0.5 rounded-[10px] border border-line-soft bg-surface-3 p-[3px]", className)}
-    {...props}
-  >
+    <ToggleGroupPrimitive.Root
+      ref={ref}
+      data-slot="toggle-group"
+      className={cn(
+        "inline-flex items-center gap-0.5 rounded-[10px] border border-line/80 bg-[var(--seg-track)] p-[3px]",
+        className,
+      )}
+      {...props}
+    >
     <ToggleGroupContext.Provider value={{ variant, size }}>{children}</ToggleGroupContext.Provider>
   </ToggleGroupPrimitive.Root>
 ))

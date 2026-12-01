@@ -5,6 +5,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import { parseRoute, useRoute } from "@/lib/router";
+import { writeTopicLayout } from "@/lib/topicLayout";
 import { PreferencesProvider } from "@/providers/preferences";
 import { ConversationPage } from "@/pages/ConversationPage";
 import type { Agent, Project, WorkGroup } from "@/lib/catalog";
@@ -167,6 +168,7 @@ beforeEach(() => {
   mocks.createTopic.mockReset();
   mocks.createTopic.mockResolvedValue({ id: "t-new" });
   window.localStorage.clear();
+  writeTopicLayout("w1:u1", "split");
   window.history.replaceState(null, "", "#/topics/t1");
 });
 

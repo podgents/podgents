@@ -1,0 +1,1078 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
+  Archive,
+  ArchiveRestore,
+  AtSign,
+  ChevronDown,
+  CornerDownRight,
+  GitBranch,
+  Lock,
+  Maximize2,
+  MoreHorizontal,
+  Paperclip,
+  Pencil,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Send,
+  SlidersHorizontal,
+  Square,
+} from "lucide-react";
+
+import { UserAvatar } from "@/components/avatars/UserAvatar";
+import { AgentPresence } from "@/components/gent/AgentPresence";
+import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
+import { Composer } from "@/components/topics/Composer";
+import { MessageStream } from "@/components/topics/MessageStream";
+import { TopicDetail } from "@/components/topics/TopicDetail";
+import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
+import { buildDirectory } from "@/components/topics/directory";
+import { badgeVariants } from "@/components/ui/badge";
+import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useToast } from "@/components/ui/toast";
+import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import { useConversation } from "@/hooks/useConversation";
+import { useSpotlight } from "@/hooks/useMotion";
+import { useTopicResources } from "@/hooks/useTopicResources";
+import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
+import { agentWho } from "@/lib/agentIdentity";
+import type { ClientConfig } from "@/lib/api";
+import type { Agent, Project } from "@/lib/catalog";
+import { cn } from "@/lib/cn";
+import { readDraft } from "@/lib/composerDraft";
+import {
+  cancelRun,
+  cancelTopicResponses,
+  isActiveRun,
+  postMessage,
+  retryRun,
+  updateTopic,
+  type MessageAttachment,
+  type ParticipantKind,
+  type Topic,
+  type TopicStatus,
+  type TopicUpdate,
+  type TopicVisibility,
+} from "@/lib/conversation";
+import { ApiFailure } from "@/lib/errors";
+import { useI18n } from "@/lib/i18n";
+import type { Member } from "@/lib/identity";
+import { errorReasonKey } from "@/lib/messages";
+import type { PresenceState } from "@/lib/presence";
+import { projectColor } from "@/lib/projectColor";
+import {
+  CARD_PRESETS,
+  matchingCardPreset,
+  type TopicCardPreset,
+  type TopicCardSize,
+  type TopicCardSpan,
+} from "@/lib/topicLayout";
+import { useFormat } from "@/lib/useFormat";
+import { applyWorkStates, describeWorkItems, type WorkProgress } from "@/lib/workQueue";
+import { useUnread } from "@/providers/unread";
+import type { EventEnvelope } from "@contracts/event-envelope";
+
+const CARD_AGENT_LIMIT = 4;
+const LIVE_PRESENCE = new Set<PresenceState>(["thinking", "working", "waiting", "error"]);
+const PRESET_ORDER: readonly TopicCardPreset[] = ["compact", "standard", "tall", "wide", "focus"];
+
+export interface TopicCardProps {
+  topic: Topic;
+  index: number;
+  config: ClientConfig;
+  stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null };
+  currentUserId: string | null;
+  agents: Agent[];
+  members: Member[];
+  machines: Parameters<typeof describeWorkItems>[3];
+  projects: Project[];
+  projectName: (id: string) => string | undefined;
+  canManage: boolean;
+  highlighted?: boolean;
+  rect: { x: number; y: number; width: number; height: number; colSpan: TopicCardSpan };
+  canSpanWide: boolean;
+  resizing: boolean;
+  liveResize?: { width: number; height: number; colSpan: TopicCardSpan } | null;
+  onResizePreset: (topicId: string, size: TopicCardSize) => void;
+  onResizeStart: (event: ReactPointerEvent<HTMLElement>, topicId: string, mode: "both" | "height" | "width") => void;
+  onResetSize: (topicId: string) => void;
+  onSetPinned: (topic: Topic, pinned: boolean) => Promise<void>;
+  onSetArchived: (topic: Topic, archived: boolean) => Promise<void>;
+  onOpenFocus: (topicId: string) => void;
+  onOpenSubtopic: (topicId: string) => void;
+  onOpenRun: (topicId: string, runId: string) => void;
+  onOpenSubtopicDialog: (topic: Topic) => void;
+  onOpenParticipantDialog: (topic: Topic) => void;
+  onOpenResourceDialog: (topic: Topic, state: ReturnType<typeof useTopicResources>) => void;
+  onOpenConclusionDialog: (topic: Topic) => void;
+  onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
+  onDownloadAttachment: (attachment: MessageAttachment) => void;
+  onTopicUpdated: () => void;
+}
+
+/**
+ * Self-contained interactive Topic Card rendered in the tiled waterfall layout.
+ * Hydrates live messages, presence, runs, and escalations on visibility and supports
+ * inline replies, status changes, management actions, and drag/preset resizing.
+ */
+export function TopicCard({
+  topic: listTopic,
+  index,
+  config,
+  stream,
+  currentUserId,
+  agents,
+  members,
+  machines,
+  projects,
+  projectName,
+  canManage,
+  highlighted = false,
+  rect,
+  canSpanWide,
+  resizing,
+  liveResize,
+  onResizePreset,
+  onResizeStart,
+  onResetSize,
+  onSetPinned,
+  onSetArchived,
+  onOpenFocus,
+  onOpenSubtopic,
+  onOpenRun,
+  onOpenSubtopicDialog,
+  onOpenParticipantDialog,
+  onOpenResourceDialog,
+  onOpenConclusionDialog,
+  onPreviewAttachment,
+  onDownloadAttachment,
+  onTopicUpdated,
+}: TopicCardProps) {
+  const { t } = useI18n();
+  const format = useFormat();
+  const { toast } = useToast();
+  const { isUnread, markRead } = useUnread();
+  const { spotlightStyle, onMouseMove, onMouseLeave } = useSpotlight();
+
+  const slotRef = useRef<HTMLDivElement | null>(null);
+  const [hydrated, setHydrated] = useState(
+    () => index < 12 || typeof IntersectionObserver === "undefined",
+  );
+
+  useEffect(() => {
+    if (hydrated) return;
+    const node = slotRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setHydrated(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setHydrated(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "320px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hydrated]);
+
+  const conversation = useConversation(config, hydrated ? listTopic.id : null, stream);
+  const topic = conversation.topic ?? listTopic;
+  const topicResources = useTopicResources(config, hydrated ? topic.id : null, conversation.messages.at(-1)?.id);
+  const runHistory = useTopicRunHistory(config, hydrated ? topic.id : null, conversation.runs);
+  const attachmentDraft = useAttachmentDraft(config);
+
+  const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopic.id)));
+  const [quickDraft, setQuickDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [cancellingAll, setCancellingAll] = useState(false);
+  const [stopPending, setStopPending] = useState(false);
+  const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [decideError, setDecideError] = useState<{ id: string; message: string } | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [busyAction, setBusyAction] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const titleCancelled = useRef(false);
+
+  const localizeFailure = useCallback(
+    (failure: ApiFailure | null, fallbackKey: string) => {
+      if (!failure) return t(fallbackKey);
+      const reason = errorReasonKey(failure.code, failure.details?.reason);
+      return t(reason ?? failure.messageKey);
+    },
+    [t],
+  );
+
+  const directory = useMemo(() => buildDirectory(topic, members, agents), [topic, members, agents]);
+  const workStates = useMemo<WorkProgress[]>(
+    () => describeWorkItems(conversation.workItems, conversation.runs, agents, machines),
+    [conversation.workItems, conversation.runs, agents, machines],
+  );
+  const presence = useMemo(() => applyWorkStates(conversation.presence, workStates), [conversation.presence, workStates]);
+
+  const people = useMemo(() => {
+    const list: Array<{ kind: ParticipantKind; id: string; name: string; avatar?: string }> = agents.map((agent) => ({
+      kind: "agent" as const,
+      id: agent.id,
+      name: agent.name,
+    }));
+    for (const member of members) {
+      list.push({
+        kind: "user",
+        id: member.user_id,
+        name: member.display_name || member.email || member.user_id.slice(0, 8),
+        avatar: member.avatar,
+      });
+    }
+    return list;
+  }, [agents, members]);
+
+  const activeRuns = useMemo(
+    () => conversation.runs.filter((run) => isActiveRun(run.state)),
+    [conversation.runs],
+  );
+  const latestRunByAgent = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const run of runHistory.runs) {
+      if (!map.has(run.agent_id)) map.set(run.agent_id, run.id);
+    }
+    return map;
+  }, [runHistory.runs]);
+
+  const runningSet = useMemo(() => {
+    const set = new Set(topic.running_agents ?? []);
+    for (const [id, entry] of presence.entries()) {
+      if (entry.state === "thinking" || entry.state === "working") set.add(id);
+    }
+    return set;
+  }, [topic.running_agents, presence]);
+
+  const isRunning = runningSet.size > 0 || activeRuns.length > 0;
+  const unread = isUnread(topic.id, topic.watermark);
+  const pinned = Boolean(topic.pinned_at);
+  const archived = Boolean(topic.archived_at);
+  const agentParticipants = topic.participants.filter((item) => item.kind === "agent");
+  const userParticipants = topic.participants.filter((item) => item.kind === "user");
+  const visibleAgents = agentParticipants.slice(0, CARD_AGENT_LIMIT);
+  const foldedAgentCount = Math.max(0, agentParticipants.length - visibleAgents.length);
+  const liveAgentId = visibleAgents.find((p) => LIVE_PRESENCE.has(presence.get(p.id)?.state ?? "idle"))?.id;
+  const projectLabel = topic.project_id ? projectName(topic.project_id) : undefined;
+  const progress = topic.subtopic_progress;
+  const pendingApprovalCount = useMemo(
+    () => conversation.operations.filter((op) => op.state === "requested").length,
+    [conversation.operations],
+  );
+  const currentSize: TopicCardSize = { colSpan: rect.colSpan, height: rect.height };
+  const activePreset = matchingCardPreset(currentSize);
+
+  const acknowledge = () => {
+    if (unread) markRead(topic.id, topic.watermark);
+  };
+
+  const patchTopic = async (body: TopicUpdate) => {
+    try {
+      await updateTopic(config, topic.id, body, topic.version);
+      await conversation.actions.sync("delta");
+      onTopicUpdated();
+    } catch (error) {
+      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unknown"), tone: "error" });
+    }
+  };
+
+  const changeStatus = async (status: TopicStatus) => {
+    if (topic.status === status) return;
+    await patchTopic({ status });
+  };
+
+  const changeVisibility = async (visibility: TopicVisibility) => {
+    if (topic.visibility === visibility) return;
+    try {
+      const updated = await updateTopic(config, topic.id, { visibility }, topic.version);
+      await conversation.actions.sync("delta");
+      onTopicUpdated();
+      toast({ message: t("chat.visibilityChanged", { value: t(`topic.visibility.${updated.visibility}`) }) });
+    } catch (error) {
+      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unknown"), tone: "error" });
+    }
+  };
+
+  const changeMode = async (mode: "directed" | "free") => {
+    if (topic.mode === mode) return;
+    try {
+      const updated = await updateTopic(config, topic.id, { mode }, topic.version);
+      await conversation.actions.sync("delta");
+      onTopicUpdated();
+      toast({ message: t("chat.modeSwitched", { mode: t(`topic.mode.${updated.mode}`) }) });
+    } catch (error) {
+      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.modeSwitchFailed"), tone: "error" });
+    }
+  };
+
+  const startRename = () => {
+    if (!canManage) return;
+    titleCancelled.current = false;
+    setTitleDraft(topic.title);
+    setRenaming(true);
+  };
+
+  const commitTitle = async () => {
+    if (titleCancelled.current) return;
+    titleCancelled.current = true;
+    const next = titleDraft.trim();
+    setRenaming(false);
+    if (!next || next === topic.title) return;
+    try {
+      await updateTopic(config, topic.id, { title: next }, topic.version);
+      await conversation.actions.sync("delta");
+      onTopicUpdated();
+    } catch (error) {
+      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "topic.renameFailed"), tone: "error" });
+    }
+  };
+
+  const sendMessage = async (text: string, mentions: string[]) => {
+    acknowledge();
+    setSending(true);
+    setSendError(null);
+    try {
+      await conversation.actions.send(text, {
+        mentions,
+        clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      });
+      attachmentDraft.reset();
+      onTopicUpdated();
+      return true;
+    } catch (error) {
+      setSendError(localizeFailure(error instanceof ApiFailure ? error : null, "chat.sendFailed"));
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const submitQuickReply = async () => {
+    const trimmed = quickDraft.trim();
+    if (!trimmed || sending) return;
+    acknowledge();
+    setSending(true);
+    setSendError(null);
+    try {
+      if (hydrated) {
+        await conversation.actions.send(trimmed, {
+          clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        });
+      } else {
+        await postMessage(config, topic.id, {
+          body_format: "markdown",
+          body: trimmed,
+          client_message_id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        });
+      }
+      setQuickDraft("");
+      onTopicUpdated();
+    } catch (error) {
+      setSendError(localizeFailure(error instanceof ApiFailure ? error : null, "chat.sendFailed"));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const stopRuns = async (runIds: string[]) => {
+    const targets = runIds.filter((id) => activeRuns.some((run) => run.id === id));
+    if (targets.length === 0 || stopPending) return;
+    setStopPending(true);
+    try {
+      const results = await Promise.allSettled(targets.map((id) => cancelRun(config, id)));
+      await conversation.actions.sync("delta");
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (rejected) {
+        toast({
+          message: localizeFailure(rejected.reason instanceof ApiFailure ? rejected.reason : null, "chat.stopFailed"),
+          tone: "error",
+        });
+      }
+    } finally {
+      setStopPending(false);
+    }
+  };
+
+  const cancelAll = async () => {
+    if (cancellingAll) return;
+    setCancellingAll(true);
+    try {
+      await cancelTopicResponses(config, topic.id);
+      await conversation.actions.sync("delta");
+      onTopicUpdated();
+    } catch (error) {
+      toast({
+        message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.cancelAllFailed"),
+        tone: "error",
+      });
+    } finally {
+      setCancellingAll(false);
+    }
+  };
+
+  const retryFailedRun = async (runId: string) => {
+    if (retryingRunId) return;
+    setRetryingRunId(runId);
+    try {
+      await retryRun(config, runId);
+      await conversation.actions.sync("delta");
+    } catch (error) {
+      toast({
+        message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.runNote.retryFailed"),
+        tone: "error",
+      });
+    } finally {
+      setRetryingRunId(null);
+    }
+  };
+
+  const decide = async (operationId: string, decision: "approved" | "rejected") => {
+    const operation = conversation.operations.find((item) => item.id === operationId);
+    if (!operation) return;
+    setDecidingId(operationId);
+    setDecideError(null);
+    try {
+      await conversation.actions.decide(operation, decision);
+      void conversation.actions.sync("delta");
+      onTopicUpdated();
+    } catch (error) {
+      setDecideError({
+        id: operationId,
+        message: localizeFailure(error instanceof ApiFailure ? error : null, "elev.decisionFailed"),
+      });
+      void conversation.actions.refreshOperations();
+    } finally {
+      setDecidingId(null);
+    }
+  };
+
+  const runPinnedToggle = async () => {
+    if (busyAction) return;
+    setBusyAction(true);
+    try {
+      await onSetPinned(topic, !pinned);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const runArchiveToggle = async () => {
+    if (busyAction) return;
+    setBusyAction(true);
+    try {
+      await onSetArchived(topic, !archived);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const slotWidth = resizing && liveResize ? liveResize.width : rect.width;
+  const slotHeight = resizing && liveResize ? liveResize.height : rect.height;
+
+  const slotStyle: CSSProperties = {
+    width: `${slotWidth}px`,
+    height: `${slotHeight}px`,
+    transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
+    ["--tc-i" as string]: Math.min(index, 12),
+  };
+
+  const hasCancelAll =
+    topic.mode === "free" &&
+    topic.participants.some((item) => item.kind === "user" && item.id === currentUserId) &&
+    (topic.pending_work > 0 || activeRuns.length > 0);
+
+  return (
+    <div
+      ref={slotRef}
+      data-topic-tile={topic.id}
+      data-col-span={rect.colSpan}
+      data-resizing={resizing ? "true" : undefined}
+      className="tc-slot"
+      style={slotStyle}
+    >
+      <article
+        aria-label={topic.title}
+        data-running={isRunning ? "true" : undefined}
+        data-pinned={pinned ? "true" : undefined}
+        data-highlighted={highlighted ? "true" : undefined}
+        data-pending-approval={pendingApprovalCount > 0 ? "true" : undefined}
+        style={spotlightStyle}
+        onMouseMove={onMouseMove}
+        onMouseLeave={onMouseLeave}
+        onPointerDown={acknowledge}
+        className="tc-card group/card"
+      >
+        {/* Header: status trigger, editable title, live signals, and card actions */}
+        <header className="tc-head">
+          <div className="tc-head-main">
+            <TopicStatusMenu
+              status={topic.status}
+              onSelect={(next) => void changeStatus(next)}
+              trigger={({ open }) => (
+                <button
+                  type="button"
+                  disabled={!canManage}
+                  aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
+                  aria-expanded={open}
+                  className={cn(
+                    badgeVariants({ variant: "outline" }),
+                    "tc-status-pill group/status",
+                    open && "border-line-2 bg-surface-3 text-ink",
+                  )}
+                >
+                  <TopicStatusIcon status={topic.status} />
+                  <span>{t(`topic.status.${topic.status}`)}</span>
+                  {canManage ? (
+                    <ChevronDown
+                      className="h-3 w-3 flex-none text-ink-4 transition-transform duration-150 group-data-[state=open]/status:rotate-180"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                </button>
+              )}
+            />
+
+            {renaming ? (
+              <input
+                className="tc-title-input"
+                value={titleDraft}
+                autoFocus
+                aria-label={t("topic.rename")}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void commitTitle();
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    titleCancelled.current = true;
+                    setRenaming(false);
+                  }
+                }}
+                onBlur={() => void commitTitle()}
+              />
+            ) : (
+              <h3
+                className="tc-title"
+                onDoubleClick={canManage ? startRename : undefined}
+                title={topic.title}
+              >
+                {topic.title}
+              </h3>
+            )}
+
+            {topic.visibility === "private" ? (
+              <Lock className="h-3 w-3 flex-none text-ink-4" aria-label={t("topic.visibility.private")} />
+            ) : null}
+            {unread ? <span className="tc-unread-dot" aria-label={t("topics.unread")} /> : null}
+          </div>
+
+          <div className="tc-head-actions">
+            {hasCancelAll ? (
+              <button
+                type="button"
+                className="tc-icon-btn is-danger"
+                disabled={cancellingAll}
+                title={t("chat.cancelAll")}
+                aria-label={t("chat.cancelAll")}
+                onClick={() => void cancelAll()}
+              >
+                {cancellingAll ? (
+                  <MosaicSpinner size={12} />
+                ) : (
+                  <Square className="size-2.5 fill-current" strokeWidth={0} aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
+
+            {canManage ? (
+              <button
+                type="button"
+                className={cn("tc-icon-btn tc-hover-act", pinned && "is-pinned")}
+                disabled={busyAction}
+                title={t(pinned ? "topics.unpin" : "topics.pin")}
+                aria-label={t(pinned ? "topics.unpin" : "topics.pin")}
+                aria-pressed={pinned}
+                onClick={() => void runPinnedToggle()}
+              >
+                {pinned ? <PinOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Pin className="h-3.5 w-3.5" aria-hidden="true" />}
+              </button>
+            ) : null}
+
+            <Popover open={detailOpen} onOpenChange={setDetailOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className={cn("tc-icon-btn tc-hover-act", detailOpen && "is-active")}
+                  title={t("chat.detail")}
+                  aria-label={t("chat.detail")}
+                  aria-expanded={detailOpen}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="tc-detail-pop w-[320px] max-h-[460px] overflow-auto p-0">
+                <TopicDetail
+                  className="is-inline"
+                  topic={topic}
+                  directory={directory}
+                  runs={runHistory.runs}
+                  runHistory={runHistory}
+                  onOpenRun={(runId) => {
+                    setDetailOpen(false);
+                    onOpenRun(topic.id, runId);
+                  }}
+                  projectName={projectLabel}
+                  resources={topicResources}
+                  config={config}
+                  onPreviewAttachment={onPreviewAttachment}
+                  onDownloadAttachment={onDownloadAttachment}
+                  onOpenResources={() => {
+                    setDetailOpen(false);
+                    onOpenResourceDialog(topic, topicResources);
+                  }}
+                  canConclude={
+                    currentUserId
+                      ? topic.participants.some((p) => p.kind === "user" && p.id === currentUserId)
+                      : undefined
+                  }
+                  canManage={canManage}
+                  people={people}
+                  projects={projects}
+                  onStatusChange={(next) => void changeStatus(next)}
+                  onOwnerChange={(nextOwner) => void patchTopic({ owner: nextOwner })}
+                  onVisibilityChange={(visibility) => void changeVisibility(visibility)}
+                  onModeChange={(mode) => void changeMode(mode)}
+                  onProjectChange={(projectId) => void patchTopic({ project_id: projectId })}
+                  onOpenSubtopic={(subId) => {
+                    setDetailOpen(false);
+                    onOpenSubtopic(subId);
+                  }}
+                  onInvite={() => {
+                    setDetailOpen(false);
+                    onOpenParticipantDialog(topic);
+                  }}
+                  onConclusion={() => {
+                    setDetailOpen(false);
+                    onOpenConclusionDialog(topic);
+                  }}
+                />
+              </PopoverContent>
+            </Popover>
+
+            <button
+              type="button"
+              className="tc-icon-btn tc-hover-act"
+              title={t("topics.cards.focusSplit")}
+              aria-label={t("topics.cards.focusSplit")}
+              onClick={() => onOpenFocus(topic.id)}
+            >
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+
+            <Menu
+              align="end"
+              trigger={({ open }) => (
+                <button
+                  type="button"
+                  className={cn("tc-icon-btn", open && "is-active")}
+                  aria-label={t("topics.cards.size")}
+                  title={t("topics.cards.size")}
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            >
+              {({ close }) => (
+                <>
+                  <MenuLabel>{t("topics.cards.size")}</MenuLabel>
+                  <div className="flex flex-wrap gap-1 px-2 pb-1.5 pt-0.5">
+                    {PRESET_ORDER.filter((preset) => canSpanWide || CARD_PRESETS[preset].colSpan === 1).map((preset) => {
+                      const presetSize = CARD_PRESETS[preset];
+                      const active = activePreset === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            onResizePreset(topic.id, presetSize);
+                            close();
+                          }}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors duration-150",
+                            active
+                              ? "border-brand bg-brand-solid text-on-brand"
+                              : "border-line bg-surface text-ink-2 hover:border-line-2 hover:bg-surface-2",
+                          )}
+                        >
+                          <CardSizeGlyph colSpan={presetSize.colSpan} height={presetSize.height} active={active} />
+                          <span>{t(`topics.cards.preset.${preset}`)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <MenuItem
+                    icon={<RotateCcw className="h-3.5 w-3.5" />}
+                    onSelect={() => {
+                      close();
+                      onResetSize(topic.id);
+                    }}
+                  >
+                    {t("topics.cards.resetSizes")}
+                  </MenuItem>
+
+                  <MenuSeparator />
+                  {canManage ? (
+                    <MenuItem
+                      icon={<Pencil className="h-3.5 w-3.5" />}
+                      onSelect={() => {
+                        close();
+                        startRename();
+                      }}
+                    >
+                      {t("topic.rename")}
+                    </MenuItem>
+                  ) : null}
+                  <MenuItem
+                    icon={<CornerDownRight className="h-3.5 w-3.5" />}
+                    onSelect={() => {
+                      close();
+                      onOpenSubtopicDialog(topic);
+                    }}
+                  >
+                    {t("subtopic.new")}
+                  </MenuItem>
+                  {canManage ? (
+                    <MenuItem
+                      icon={archived ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
+                      onSelect={() => {
+                        close();
+                        void runArchiveToggle();
+                      }}
+                    >
+                      {t(archived ? "topics.restore" : "topics.archive")}
+                    </MenuItem>
+                  ) : null}
+                </>
+              )}
+            </Menu>
+          </div>
+        </header>
+
+        {/* Live participant & telemetry strip */}
+        <div className="tc-strip">
+          <div className="tc-presence">
+            {userParticipants.slice(0, 2).map((participant) => {
+              const entry = directory.get("user", participant.id);
+              return (
+                <UserAvatar
+                  key={participant.id}
+                  name={entry.name}
+                  avatar={entry.avatar}
+                  size={22}
+                  className="pres-user"
+                />
+              );
+            })}
+            {userParticipants.length > 0 && agentParticipants.length > 0 ? <span className="pres-sep" /> : null}
+            {visibleAgents.map((participant) => {
+              const entry = presence.get(participant.id);
+              return (
+                <AgentPresence
+                  key={participant.id}
+                  who={agentWho(participant.id)}
+                  name={directory.get("agent", participant.id).name}
+                  state={entry?.state ?? "idle"}
+                  className={participant.id === liveAgentId ? undefined : "is-tight"}
+                  onActivate={
+                    latestRunByAgent.has(participant.id)
+                      ? () => onOpenRun(topic.id, latestRunByAgent.get(participant.id)!)
+                      : undefined
+                  }
+                  activateLabel={t("chat.run.open")}
+                />
+              );
+            })}
+            {foldedAgentCount > 0 ? (
+              <span className="pres-more">+{foldedAgentCount}</span>
+            ) : null}
+          </div>
+
+          <div className="tc-meta-chips">
+            {projectLabel && topic.project_id ? (
+              <span className="tc-chip" title={projectLabel}>
+                <span className="tc-chip-dot" style={{ background: projectColor(topic.project_id) }} aria-hidden="true" />
+                <span className="truncate max-w-[96px]">{projectLabel}</span>
+              </span>
+            ) : null}
+
+            {progress && progress.total > 0 ? (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className="tc-chip tc-chip-interactive"
+                    title={t("detail.subtopicsProgress", { done: progress.done, total: progress.total })}
+                  >
+                    <GitBranch className="h-3 w-3 text-ink-4" aria-hidden="true" />
+                    <span className="mono">{progress.done}/{progress.total}</span>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-[240px] p-2">
+                  <div className="mb-1.5 flex items-center justify-between px-1 text-tiny text-ink-3">
+                    <span>{t("detail.subtopics")}</span>
+                    <span className="mono">{progress.done}/{progress.total}</span>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {topic.subtopics.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => onOpenSubtopic(sub.id)}
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-mini text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
+                      >
+                        <TopicStatusIcon status={sub.status} />
+                        <span className="min-w-0 flex-1 truncate">{sub.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                </PopoverContent>
+              </Popover>
+            ) : null}
+
+            <time
+              className="tc-time"
+              dateTime={topic.updated_at}
+              title={format.dateTime(topic.updated_at)}
+            >
+              {format.relative(topic.updated_at)}
+            </time>
+          </div>
+        </div>
+
+        {/* Scrollable live conversation stream inside the card */}
+        <div className="tc-feed">
+          {!hydrated || (conversation.loading && conversation.messages.length === 0) ? (
+            <div className="tc-feed-skeleton">
+              <div className="tc-skel-line w-3/4" />
+              <div className="tc-skel-line w-1/2" />
+              <div className="tc-skel-line w-5/6" />
+            </div>
+          ) : (
+            <MessageStream
+              compact
+              topic={topic}
+              config={config}
+              messages={conversation.messages}
+              workStates={workStates}
+              runs={conversation.runs}
+              operations={conversation.operations}
+              directory={directory}
+              currentUserId={currentUserId}
+              decidingId={decidingId}
+              decideFailure={decideError?.message ?? null}
+              onDecide={(operation, decision) => void decide(operation.id, decision)}
+              onStopRun={(run) => void stopRuns([run.id])}
+              onRetryRun={(runId) => void retryFailedRun(runId)}
+              retryingRunId={retryingRunId}
+              onOpenRun={(runId) => onOpenRun(topic.id, runId)}
+              onOpenSubtopic={onOpenSubtopic}
+              onDownload={onDownloadAttachment}
+              onPreviewAttachment={onPreviewAttachment}
+              hasEarlier={conversation.hasEarlier}
+              loadingEarlier={conversation.loadingEarlier}
+              onLoadEarlier={() => void conversation.actions.loadEarlier()}
+            />
+          )}
+        </div>
+
+        {/* Direct inline composer (upgrades seamlessly to full rich Composer on interaction) */}
+        <div className="tc-composer-wrap">
+          {composerActive ? (
+            <Composer
+              compact
+              autoFocus
+              directory={directory}
+              presence={presence}
+              sending={sending}
+              failure={sendError}
+              activeRuns={activeRuns.length}
+              onStop={() => void stopRuns(activeRuns.map((run) => run.id))}
+              attachments={attachmentDraft.items}
+              onUpload={attachmentDraft.upload}
+              onRemoveAttachment={attachmentDraft.remove}
+              onPreviewAttachment={(att) => onPreviewAttachment(att)}
+              draftId={topic.id}
+              onRestoreAttachments={attachmentDraft.restore}
+              onSend={sendMessage}
+              onOpenSubtopic={() => onOpenSubtopicDialog(topic)}
+            />
+          ) : (
+            <div className="tc-quick-bar">
+              <div className="tc-quick-pill">
+                <button
+                  type="button"
+                  className="tc-quick-icon"
+                  title={t("chat.attach")}
+                  aria-label={t("chat.attach")}
+                  onClick={() => setComposerActive(true)}
+                >
+                  <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="tc-quick-icon"
+                  title={t("chat.mention")}
+                  aria-label={t("chat.mention")}
+                  onClick={() => setComposerActive(true)}
+                >
+                  <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <input
+                  type="text"
+                  className="tc-quick-input"
+                  value={quickDraft}
+                  placeholder={t("topics.cards.replyPlaceholder")}
+                  aria-label={t("chat.composerPlaceholder")}
+                  onFocus={() => {
+                    acknowledge();
+                    setComposerActive(true);
+                  }}
+                  onChange={(event) => setQuickDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void submitQuickReply();
+                    }
+                  }}
+                />
+                {activeRuns.length > 0 && !quickDraft.trim() ? (
+                  <button
+                    type="button"
+                    className="tc-quick-send is-stop"
+                    title={t("chat.stop")}
+                    aria-label={t("chat.stop")}
+                    onClick={() => void stopRuns(activeRuns.map((run) => run.id))}
+                  >
+                    <Square className="h-2.5 w-2.5 fill-current" strokeWidth={0} aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="tc-quick-send"
+                    disabled={!quickDraft.trim() || sending}
+                    title={t("chat.send")}
+                    aria-label={t("chat.send")}
+                    onClick={() => void submitQuickReply()}
+                  >
+                    <Send className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              {sendError ? (
+                <p className="m-0 mt-1 px-1 text-[11px] text-err" role="alert">
+                  {sendError}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </div>
+
+        {/* Precision corner & edge resize handles */}
+        {canSpanWide ? (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("topics.cards.resizeHandle")}
+            className="tc-resize-right"
+            onPointerDown={(event) => onResizeStart(event, topic.id, "width")}
+            onDoubleClick={() => onResetSize(topic.id)}
+          />
+        ) : null}
+
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t("topics.cards.resizeHandle")}
+          className="tc-resize-bottom"
+          onPointerDown={(event) => onResizeStart(event, topic.id, "height")}
+          onDoubleClick={() => onResetSize(topic.id)}
+        />
+
+        <button
+          type="button"
+          data-card-resize={topic.id}
+          aria-label={t("topics.cards.resizeHandle")}
+          title={t("topics.cards.resizeHandle")}
+          className="tc-resize-corner"
+          onPointerDown={(event) => onResizeStart(event, topic.id, "both")}
+          onDoubleClick={() => onResetSize(topic.id)}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height + 40 });
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height - 40 });
+            } else if (event.key === "ArrowRight" && canSpanWide) {
+              event.preventDefault();
+              onResizePreset(topic.id, { colSpan: 2, height: currentSize.height });
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              onResizePreset(topic.id, { colSpan: 1, height: currentSize.height });
+            }
+          }}
+        >
+          <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
+            <path d="M10.5 3.5L3.5 10.5M10.5 7.5L7.5 10.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </button>
+
+        {resizing && liveResize ? (
+          <div className="tc-resize-hud" aria-hidden="true">
+            <span>{t("topics.cards.cols", { cols: liveResize.colSpan })}</span>
+            <span>·</span>
+            <span>{Math.round(liveResize.height)}px</span>
+          </div>
+        ) : null}
+      </article>
+    </div>
+  );
+}
+
+/** Tiny proportional grid glyph for card size preset buttons. */
+function CardSizeGlyph({ colSpan, height, active }: { colSpan: TopicCardSpan; height: number; active: boolean }) {
+  const w = colSpan === 2 ? 16 : 9;
+  const h = height >= 520 ? 14 : height >= 400 ? 10 : 7;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "inline-block rounded-[2px] border",
+        active ? "border-on-brand/70 bg-on-brand/25" : "border-ink-4/70 bg-surface-3",
+      )}
+      style={{ width: w, height: h }}
+    />
+  );
+}

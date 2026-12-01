@@ -205,10 +205,11 @@
   position: relative;
   display: inline-grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
   padding: 3px;
   border-radius: 10px;
-  background: var(--sunken);
-  border: 1px solid var(--line-soft);
+  background: var(--seg-track);
+  border: 1px solid var(--line);
   flex: none;
 }
 
@@ -217,19 +218,14 @@
   top: 3px;
   bottom: 3px;
   left: 3px;
-  width: calc((100% - 6px) / 3);
+  width: calc((100% - 10px) / 3);
   border-radius: 7px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--sh);
-  transform: translateX(calc(var(--scope-idx, 0) * 100%));
+  background: var(--seg-thumb);
+  border: 1px solid var(--seg-thumb-border);
+  box-shadow: var(--seg-thumb-shadow);
+  transform: translateX(calc(var(--scope-idx, 0) * (100% + 2px)));
   transition: transform 0.34s var(--spring);
   pointer-events: none;
-}
-
-[data-theme="dark"] .plaza-scope-thumb {
-  background: var(--surface-3);
-  border-color: var(--line-2);
 }
 
 .plaza-scope-btn {
