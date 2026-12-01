@@ -6,6 +6,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import { useRoute } from "@/lib/router";
 import { PreferencesProvider } from "@/providers/preferences";
+import { writeTopicLayout } from "@/lib/topicLayout";
 import { ConversationPage } from "@/pages/ConversationPage";
 import type { Agent } from "@/lib/catalog";
 import type { PresenceEntry, PresenceState } from "@/lib/presence";
@@ -201,6 +202,7 @@ async function renderHeader() {
 }
 
 beforeEach(() => {
+  writeTopicLayout("w1:u1", "split");
   agentCount = 6;
   presence = presenceOf(6);
   window.history.replaceState(null, "", "#/topics/t1");

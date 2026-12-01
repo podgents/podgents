@@ -7,11 +7,11 @@ import { cn } from "@/lib/cn"
 /** shadcn Toggle: single-item look for the prototype `.seg button`; style base for ToggleGroup, where the group owns the track and the item shows the active highlight. */
 const toggleVariants = cva(
   [
-    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-sm text-mini text-ink-3",
-    "transition-all duration-200 ease-ease hover:text-ink",
+    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] text-mini font-medium text-ink-3",
+    "transition-[color,background-color,box-shadow] duration-200 ease-ease hover:text-ink",
     "focus-visible:outline-none focus-visible:shadow-ring",
     "disabled:pointer-events-none disabled:opacity-50",
-    "data-[state=on]:bg-surface data-[state=on]:font-semibold data-[state=on]:text-ink data-[state=on]:shadow-[0_0_0_1px_var(--line)]",
+    "data-[state=on]:bg-[var(--seg-thumb)] data-[state=on]:font-semibold data-[state=on]:text-ink data-[state=on]:shadow-[0_0_0_1px_var(--seg-thumb-border),var(--seg-thumb-shadow)]",
     "[&_svg]:pointer-events-none [&_svg]:shrink-0",
   ],
   {
