@@ -73,6 +73,14 @@ body.col-resizing * {
   grid-template-columns: min(var(--rail-w, 288px), 42vw) minmax(0, 1fr) 0px;
 }
 
+.chat-layout.no-rail {
+  grid-template-columns: minmax(0, 1fr) 304px;
+}
+
+.chat-layout.no-rail.no-detail {
+  grid-template-columns: minmax(0, 1fr) 0px;
+}
+
 .topic-list {
   border-right: 1px solid var(--line-soft);
   background: var(--surface-2);
@@ -1826,7 +1834,9 @@ button.detail-meta-item:hover .meta-ic {
 /* Narrow screens keep only the conversation; topic list and detail column move into drawers. */
 @media (max-width: 760px) {
   .chat-layout,
-  .chat-layout.no-detail {
+  .chat-layout.no-detail,
+  .chat-layout.no-rail,
+  .chat-layout.no-rail.no-detail {
     grid-template-columns: minmax(0, 1fr);
   }
 
