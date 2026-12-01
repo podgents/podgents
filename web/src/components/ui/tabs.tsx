@@ -64,13 +64,14 @@ const TabsTrigger = React.forwardRef<
         onKeyDown?.(event)
       }}
       className={cn(
-        "relative flex flex-none items-center gap-1.5 whitespace-nowrap rounded-[6px] py-3 text-body-lg text-ink-3 outline-none",
+        "relative flex flex-none items-center gap-1.5 whitespace-nowrap rounded-[6px] py-2.5 text-body-lg font-medium text-ink-3 outline-none",
         "transition-colors duration-150 hover:text-ink",
         "focus-visible:outline-none",
         "data-[focus-origin=pointer]:shadow-none",
         "data-[focus-origin=keyboard]:shadow-ring-inset",
         "data-[state=active]:font-semibold data-[state=active]:text-ink",
-        "data-[state=active]:after:absolute data-[state=active]:after:inset-x-0 data-[state=active]:after:-bottom-px data-[state=active]:after:h-0.5 data-[state=active]:after:rounded-[2px] data-[state=active]:after:bg-terra data-[state=active]:after:content-['']",
+        "after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:origin-center after:scale-x-0 after:rounded-[2px] after:bg-terra after:opacity-0 after:transition-[transform,opacity] after:duration-200 after:ease-ease after:content-['']",
+        "data-[state=active]:after:scale-x-100 data-[state=active]:after:opacity-100",
         "disabled:pointer-events-none disabled:opacity-50",
         className,
       )}

@@ -59,6 +59,9 @@ export interface MessageStreamProps {
   hasEarlier: boolean
   loadingEarlier: boolean
   onLoadEarlier: () => void
+  /** Compact mode for tiled topic cards: tighter spacing, scoped viewport id, and no side history rail. */
+  compact?: boolean
+  viewportId?: string
 }
 
 /**
@@ -91,6 +94,8 @@ export function MessageStream({
   hasEarlier,
   loadingEarlier,
   onLoadEarlier,
+  compact = false,
+  viewportId,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -197,6 +202,7 @@ export function MessageStream({
   }
 
   const streamLabel = t("chat.streamLabel", { title: topic.title })
+  const resolvedViewportId = viewportId ?? (compact ? `topic-stream-${topic.id}` : "topic-stream")
   const startedAt = topic.parent_topic_id ? topic.started_at : undefined
   const startIndex = startedAt && !searching
     ? messages.findIndex((message) => new Date(message.created_at).getTime() >= new Date(startedAt).getTime())
@@ -206,12 +212,23 @@ export function MessageStream({
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1" aria-label={streamLabel}>
         <FollowOwnMessage messages={messages} currentUserId={currentUserId} />
-        <MessageScrollerViewport id="topic-stream" aria-label={streamLabel} className="chat-stream bg-surface px-0 pb-6">
-          <MessageScrollerContent className="mx-auto w-full max-w-[780px] gap-0.5 pb-4 pt-4">
+        <MessageScrollerViewport
+          id={resolvedViewportId}
+          aria-label={streamLabel}
+          className={cn("chat-stream bg-surface px-0", compact ? "pb-3 tc-stream" : "pb-6")}
+        >
+          <MessageScrollerContent
+            className={cn(
+              "mx-auto w-full gap-0.5",
+              compact ? "max-w-none pb-2 pt-2" : "max-w-[780px] pb-4 pt-4",
+            )}
+          >
             {messages.length === 0 ? (
               <MessageScrollerItem messageId="empty">
                 {searching ? (
                   <EmptyHint title={t("chat.searchEmpty")} />
+                ) : compact ? (
+                  <EmptyHint title={t("chat.empty.title")} className="py-6" />
                 ) : (
                   <EmptyState title={t("chat.empty.title")} prop="bubble" />
                 )}
@@ -311,7 +328,7 @@ export function MessageStream({
 
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        <HistoryRail messages={messages} directory={directory} />
+        {compact ? null : <HistoryRail messages={messages} directory={directory} />}
         <MessageScrollerButton className="size-9 border border-line-2 bg-surface p-0 text-ink-2 shadow-none hover:bg-surface-2 hover:text-ink">
           <ChevronDown className="ic" aria-hidden="true" />
           <span className="sr-only">{t("chat.jumpToLatest")}</span>

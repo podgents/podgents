@@ -5,6 +5,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
+import { writeTopicLayout } from "@/lib/topicLayout";
 import { ConversationPage } from "@/pages/ConversationPage";
 
 vi.mock("@/lib/session", () => ({
@@ -111,6 +112,7 @@ function renderPage() {
 
 describe("话题加载失败时的详情栏", () => {
   beforeEach(() => {
+    writeTopicLayout("w1:u1", "split");
     Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
     conversationState.topic = null;
     conversationState.failure = null;

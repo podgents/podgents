@@ -1,0 +1,410 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { ToastProvider } from "@/components/ui/toast";
+import type { Message, Topic } from "@/lib/conversation";
+import { I18nProvider } from "@/lib/i18n";
+import { useRoute } from "@/lib/router";
+import {
+  CARD_MIN_HEIGHT,
+  CARD_MAX_HEIGHT,
+  clampCardSize,
+  packTopicMasonry,
+  readCardSizes,
+  readTopicLayout,
+  writeCardSizes,
+  writeTopicLayout,
+} from "@/lib/topicLayout";
+import { ConversationPage } from "@/pages/ConversationPage";
+import { PreferencesProvider } from "@/providers/preferences";
+import { UnreadProvider } from "@/providers/unread";
+
+const mockListTopics = vi.fn();
+const mockGetTopic = vi.fn();
+const mockListMessages = vi.fn();
+const mockListTopicWorkItems = vi.fn();
+const mockListTopicRuns = vi.fn();
+const mockUpdateTopic = vi.fn();
+const mockPostMessage = vi.fn();
+
+function makeTopic(overrides: Partial<Topic> & { id: string; title: string }): Topic {
+  return {
+    workspace_id: "w1",
+    visibility: "public",
+    status: "in_progress",
+    mode: "free",
+    owner: { kind: "user", id: "u1", name: "陈鹏" },
+    participants: [
+      { kind: "user", id: "u1", name: "陈鹏", role: "owner" },
+      { kind: "agent", id: "a1", name: "Atlas", role: "member" },
+    ],
+    subtopics: [],
+    watermark: 1,
+    pending_work: 0,
+    created_by: "u1",
+    created_at: "2026-11-28T04:00:00Z",
+    updated_at: "2026-11-28T06:00:00Z",
+    version: 1,
+    ...overrides,
+  };
+}
+
+const SAMPLE_TOPICS: Topic[] = [
+  makeTopic({
+    id: "t1",
+    title: "集群网关限流改造",
+    status: "in_progress",
+    project_id: "p1",
+    running_agents: ["a1"],
+    updated_at: "2026-11-28T09:00:00Z",
+    last_message: {
+      kind: "agent",
+      author_id: "a1",
+      author_name: "Atlas",
+      body_format: "markdown",
+      excerpt: "已完成限流阈值评估",
+      attachments: 0,
+      sequence: 2,
+      created_at: "2026-11-28T09:00:00Z",
+    },
+  }),
+  makeTopic({
+    id: "t2",
+    title: "日志采样成本优化",
+    status: "todo",
+    updated_at: "2026-11-28T08:00:00Z",
+    last_message: {
+      kind: "user",
+      author_id: "u1",
+      author_name: "陈鹏",
+      body_format: "markdown",
+      excerpt: "先按服务维度统计日增量",
+      attachments: 0,
+      sequence: 1,
+      created_at: "2026-11-28T08:00:00Z",
+    },
+  }),
+];
+
+const SAMPLE_MESSAGES: Record<string, Message[]> = {
+  t1: [
+    {
+      id: "m1",
+      topic_id: "t1",
+      sequence: 1,
+      author_kind: "user",
+      author_id: "u1",
+      body_format: "markdown",
+      body: "评估一下网关 QPS 峰值和限流策略",
+      mentions: [],
+      attachments: [],
+      state: "processed",
+      created_at: "2026-11-28T08:50:00Z",
+    },
+    {
+      id: "m2",
+      topic_id: "t1",
+      sequence: 2,
+      author_kind: "agent",
+      author_id: "a1",
+      body_format: "markdown",
+      body: "已完成限流阈值评估，建议开启自适应令牌桶。",
+      mentions: [],
+      attachments: [],
+      state: "processed",
+      created_at: "2026-11-28T09:00:00Z",
+    },
+  ],
+  t2: [
+    {
+      id: "m3",
+      topic_id: "t2",
+      sequence: 1,
+      author_kind: "user",
+      author_id: "u1",
+      body_format: "markdown",
+      body: "先按服务维度统计日增量",
+      mentions: [],
+      attachments: [],
+      state: "processed",
+      created_at: "2026-11-28T08:00:00Z",
+    },
+  ],
+};
+
+vi.mock("@/hooks/useControlPlane", () => ({
+  useMeta: () => ({ meta: null, loading: false, failure: null }),
+  useEventStream: () => ({
+    status: "open",
+    events: [],
+    cursor: 0,
+    heartbeatAt: null,
+    resetReason: null,
+    failure: null,
+    attempts: 0,
+    retry: () => undefined,
+  }),
+}));
+
+vi.mock("@/lib/conversation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/conversation")>();
+  return {
+    ...actual,
+    listTopics: (...args: unknown[]) => mockListTopics(...args),
+    getTopic: (...args: unknown[]) => mockGetTopic(...args),
+    listMessages: (...args: unknown[]) => mockListMessages(...args),
+    listTopicWorkItems: (...args: unknown[]) => mockListTopicWorkItems(...args),
+    listTopicRuns: (...args: unknown[]) => mockListTopicRuns(...args),
+    updateTopic: (...args: unknown[]) => mockUpdateTopic(...args),
+    postMessage: (...args: unknown[]) => mockPostMessage(...args),
+    listTopicResources: vi.fn(async () => []),
+    listOperations: vi.fn(async () => []),
+  };
+});
+
+vi.mock("@/hooks/useDelivery", () => ({
+  useApps: () => ({ data: [], loading: false, failure: null, reload: () => undefined }),
+}));
+
+vi.mock("@/hooks/useCatalog", () => ({
+  useAgents: () => ({
+    data: [{ id: "a1", name: "Atlas", created_by: "u1", enabled: true }],
+    loading: false,
+    failure: null,
+    reload: () => undefined,
+  }),
+  useMachines: () => ({ data: [], loading: false, failure: null, reload: () => undefined }),
+  useWorkGroups: () => ({ data: [], loading: false, failure: null, reload: () => undefined }),
+  useProjects: () => ({
+    data: [{ id: "p1", name: "边缘网关" }],
+    loading: false,
+    failure: null,
+    reload: () => undefined,
+  }),
+}));
+
+vi.mock("@/hooks/useMembers", () => ({
+  useMembers: () => ({
+    members: [{ user_id: "u1", display_name: "陈鹏", email: "u1@example.com", role: "admin" }],
+    loading: false,
+    failure: null,
+  }),
+}));
+
+vi.mock("@/lib/session", () => ({
+  useSession: () => ({
+    status: "authenticated",
+    user: { id: "u1", display_name: "陈鹏", email: "u1@example.com" },
+    workspace: { id: "w1", name: "PodGents", role: "admin" },
+    config: { baseUrl: "", workspaceId: "w1", token: "tok" },
+    can: () => true,
+  }),
+}));
+
+function Harness() {
+  const route = useRoute();
+  return (
+    <PreferencesProvider>
+      <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+        <ToastProvider>
+          <UnreadProvider
+            config={{ baseUrl: "", workspaceId: "w1", token: "tok" }}
+            scope="w1|u1"
+            currentTopicId={null}
+            stallTimeoutMs={null}
+            enabled={false}
+          >
+            <SidebarProvider>
+              <ConversationPage
+                topicId={route.name === "topics" ? route.id : null}
+                creating={route.name === "topics" ? Boolean(route.creating) : false}
+              />
+            </SidebarProvider>
+          </UnreadProvider>
+        </ToastProvider>
+      </I18nProvider>
+    </PreferencesProvider>
+  );
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.history.replaceState(null, "", "#/topics/t1");
+  mockListTopics.mockReset();
+  mockGetTopic.mockReset();
+  mockListMessages.mockReset();
+  mockListTopicWorkItems.mockReset();
+  mockListTopicRuns.mockReset();
+  mockUpdateTopic.mockReset();
+  mockPostMessage.mockReset();
+
+  mockListTopics.mockResolvedValue({ items: SAMPLE_TOPICS, has_more: false });
+  mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
+    return SAMPLE_TOPICS.find((item) => item.id === id) ?? SAMPLE_TOPICS[0];
+  });
+  mockListMessages.mockImplementation(async (_cfg: unknown, id: string) => ({
+    items: SAMPLE_MESSAGES[id] ?? [],
+    has_more: false,
+  }));
+  mockListTopicWorkItems.mockResolvedValue([]);
+  mockListTopicRuns.mockResolvedValue([]);
+  mockUpdateTopic.mockImplementation(async (_cfg: unknown, id: string, body: Record<string, unknown>) => {
+    const base = SAMPLE_TOPICS.find((item) => item.id === id) ?? SAMPLE_TOPICS[0]!;
+    return { ...base, ...body, version: base.version + 1 };
+  });
+  mockPostMessage.mockImplementation(async (_cfg: unknown, topicId: string, body: { body: string }) => ({
+    id: `m-${Date.now()}`,
+    topic_id: topicId,
+    sequence: 99,
+    author_kind: "user",
+    author_id: "u1",
+    body_format: "markdown",
+    body: body.body,
+    mentions: [],
+    attachments: [],
+    state: "processed",
+    created_at: "2026-11-28T09:05:00Z",
+  }));
+});
+
+describe("自适应瀑布流布局引擎与持久化", () => {
+  it("按最短列瀑布流排布，并支持双栏跨列自适应与窄屏降级", () => {
+    const narrow = packTopicMasonry(
+      [
+        { id: "a", colSpan: 2, height: 400 },
+        { id: "b", colSpan: 1, height: 320 },
+      ],
+      360,
+      16,
+      340,
+    );
+    expect(narrow.cols).toBe(1);
+    expect(narrow.rects.a?.colSpan).toBe(1);
+    expect(narrow.rects.b?.y).toBe(416);
+
+    const wide = packTopicMasonry(
+      [
+        { id: "a", colSpan: 1, height: 500 },
+        { id: "b", colSpan: 1, height: 300 },
+        { id: "c", colSpan: 1, height: 320 },
+        { id: "d", colSpan: 2, height: 440 },
+      ],
+      1100,
+      16,
+      340,
+    );
+    expect(wide.cols).toBe(3);
+    // Card d spans columns 1..2 because column 0 is at 516 and columns 1..2 are at 316 and 336.
+    expect(wide.rects.d?.colSpan).toBe(2);
+    expect(wide.rects.d?.x).toBeGreaterThan(0);
+    expect(wide.rects.d?.y).toBe(336);
+  });
+
+  it("持久化布局模式与卡片尺寸并限制合法边界", () => {
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+    writeTopicLayout("w1:u1", "split");
+    expect(readTopicLayout("w1:u1")).toBe("split");
+    writeTopicLayout("w1:u1", "cards");
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+
+    expect(clampCardSize({ colSpan: 2, height: 100 })).toEqual({ colSpan: 2, height: CARD_MIN_HEIGHT });
+    expect(clampCardSize({ colSpan: 1, height: 9999 })).toEqual({ colSpan: 1, height: CARD_MAX_HEIGHT });
+
+    writeCardSizes("w1:u1", { t1: { colSpan: 2, height: 520 } });
+    expect(readCardSizes("w1:u1")).toEqual({ t1: { colSpan: 2, height: 520 } });
+  });
+});
+
+describe("话题页卡片平铺视图与交互", () => {
+  it("默认以平铺卡片展示，并支持在平铺与分栏样式间切换及持久记忆", async () => {
+    const view = render(<Harness />);
+    const grid = await screen.findByRole("region", { name: "话题平铺视图" });
+    expect(within(grid).getByRole("article", { name: "集群网关限流改造" })).toBeInTheDocument();
+    expect(within(grid).getByRole("article", { name: "日志采样成本优化" })).toBeInTheDocument();
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+
+    await waitFor(() => {
+      expect(within(grid).getByText("已完成限流阈值评估，建议开启自适应令牌桶。")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "分栏" }));
+    expect(readTopicLayout("w1:u1")).toBe("split");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "集群网关限流改造" })).toBeInTheDocument());
+
+    view.unmount();
+
+    render(<Harness />);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "集群网关限流改造" })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "平铺" }));
+    expect(readTopicLayout("w1:u1")).toBe("cards");
+    expect(await screen.findByRole("region", { name: "话题平铺视图" })).toBeInTheDocument();
+  });
+
+  it("直接在卡片内完成回复、状态修改、置顶及调整卡片尺寸", async () => {
+    writeTopicLayout("w1:u1", "cards");
+    render(<Harness />);
+
+    const card1 = await screen.findByRole("article", { name: "集群网关限流改造" });
+    await waitFor(() => {
+      expect(within(card1).getByText("已完成限流阈值评估，建议开启自适应令牌桶。")).toBeInTheDocument();
+    });
+
+    // Direct quick reply inside card
+    const input = within(card1).getByPlaceholderText("回复或输入 @ 提及…");
+    fireEvent.change(input, { target: { value: "收到，按这个方案推进" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(mockPostMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "w1" }),
+        "t1",
+        expect.objectContaining({ body: "收到，按这个方案推进" }),
+      );
+    });
+    expect(await within(card1).findByText("收到，按这个方案推进")).toBeInTheDocument();
+
+    // Direct status switch inside card
+    const statusTrigger = within(card1).getByRole("button", { name: "状态 进行中" });
+    statusTrigger.focus();
+    fireEvent.keyDown(statusTrigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "已完成" }));
+    await waitFor(() => {
+      expect(mockUpdateTopic).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "w1" }),
+        "t1",
+        { status: "done" },
+        1,
+      );
+    });
+
+    // Direct pin action inside card
+    fireEvent.click(within(card1).getByRole("button", { name: "置顶" }));
+    await waitFor(() => {
+      expect(mockUpdateTopic).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "w1" }),
+        "t1",
+        { pinned: true },
+      );
+    });
+
+    // Resize card via preset menu and keyboard handle
+    const sizeMenuBtn = within(card1).getByRole("button", { name: "卡片尺寸" });
+    sizeMenuBtn.focus();
+    fireEvent.keyDown(sizeMenuBtn, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("button", { name: "宽幅" }));
+
+    const tile = card1.closest("[data-topic-tile='t1']") as HTMLElement;
+    expect(tile).toHaveAttribute("data-col-span", "2");
+    expect(readCardSizes("w1:u1").t1).toEqual({ colSpan: 2, height: 440 });
+
+    const resizeHandle = within(card1).getByRole("button", { name: "拖动调整大小，双击恢复默认" });
+    fireEvent.keyDown(resizeHandle, { key: "ArrowDown" });
+    expect(readCardSizes("w1:u1").t1?.height).toBe(480);
+
+    // Reset card sizes from toolbar
+    fireEvent.click(screen.getByRole("button", { name: "重置尺寸" }));
+    expect(readCardSizes("w1:u1")).toEqual({});
+  });
+});
