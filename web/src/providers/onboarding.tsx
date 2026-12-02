@@ -32,7 +32,6 @@ export interface ActiveGuideSession {
 export interface OnboardingContextValue {
   enabled: boolean;
   seenPages: GuidePageId[];
-  welcomedWorkspaces: string[];
   activeGuide: ActiveGuideSession | null;
   currentPageGuideId: GuidePageId | null;
   setEnabled: (enabled: boolean) => void;
@@ -41,10 +40,7 @@ export interface OnboardingContextValue {
   prevStep: () => void;
   dismissGuide: () => void;
   completeGuide: () => void;
-  resetPage: (pageId: GuidePageId) => void;
   resetAll: () => void;
-  markWorkspaceWelcomed: (workspaceId: string) => void;
-  isWorkspaceWelcomed: (workspaceId: string) => boolean;
 }
 
 const OnboardingContext = createContext<OnboardingContextValue | null>(null);
@@ -103,36 +99,33 @@ export function OnboardingProvider({
   const [activeGuide, setActiveGuide] = useState<ActiveGuideSession | null>(null);
   const [pendingManual, setPendingManual] = useState<GuidePageId | null>(null);
   const skipToastShownRef = useRef(false);
+  const loadedUserRef = useRef<string | null>(userId);
+  const activeGuideRef = useRef<ActiveGuideSession | null>(null);
+  activeGuideRef.current = activeGuide;
 
   // Reload state when switching accounts.
   useEffect(() => {
+    if (loadedUserRef.current === userId) return;
+    loadedUserRef.current = userId;
     setState(loadOnboardingState(userId));
     setActiveGuide(null);
     setPendingManual(null);
   }, [userId]);
 
-  const updateState = useCallback(
-    (updater: (current: OnboardingState) => OnboardingState) => {
-      setState((current) => {
-        const next = updater(current);
-        saveOnboardingState(userId, next);
-        return next;
-      });
-    },
-    [userId],
-  );
+  // Persist preference and progress changes after render instead of inside state updaters.
+  useEffect(() => {
+    if (loadedUserRef.current !== userId) return;
+    saveOnboardingState(userId, state);
+  }, [userId, state]);
 
   const currentPageGuideId = useMemo(() => guideIdForRoute(route), [route]);
 
-  const markSeen = useCallback(
-    (pageId: GuidePageId) => {
-      updateState((current) => {
-        if (current.seenPages.includes(pageId)) return current;
-        return { ...current, seenPages: [...current.seenPages, pageId] };
-      });
-    },
-    [updateState],
-  );
+  const markSeen = useCallback((pageId: GuidePageId) => {
+    setState((current) => {
+      if (current.seenPages.includes(pageId)) return current;
+      return { ...current, seenPages: [...current.seenPages, pageId] };
+    });
+  }, []);
 
   // Close an open guide when the user navigates to a different page.
   useEffect(() => {
@@ -209,15 +202,12 @@ export function OnboardingProvider({
     };
   }, [activeGuide, currentPageGuideId, pendingManual, settleMs, state.enabled, state.seenPages]);
 
-  const setEnabled = useCallback(
-    (enabled: boolean) => {
-      updateState((current) => ({ ...current, enabled }));
-      if (!enabled) {
-        setActiveGuide((current) => (current && !current.manual ? null : current));
-      }
-    },
-    [updateState],
-  );
+  const setEnabled = useCallback((enabled: boolean) => {
+    setState((current) => ({ ...current, enabled }));
+    if (!enabled) {
+      setActiveGuide((current) => (current && !current.manual ? null : current));
+    }
+  }, []);
 
   const startGuide = useCallback(
     (pageId: GuidePageId, options?: { navigateToPage?: boolean }) => {
@@ -240,14 +230,14 @@ export function OnboardingProvider({
   );
 
   const nextStep = useCallback(() => {
-    setActiveGuide((current) => {
-      if (!current) return null;
-      if (current.stepIndex + 1 >= current.steps.length) {
-        markSeen(current.pageId);
-        return null;
-      }
-      return { ...current, stepIndex: current.stepIndex + 1 };
-    });
+    const current = activeGuideRef.current;
+    if (!current) return;
+    if (current.stepIndex + 1 >= current.steps.length) {
+      setActiveGuide(null);
+      markSeen(current.pageId);
+      return;
+    }
+    setActiveGuide({ ...current, stepIndex: current.stepIndex + 1 });
   }, [markSeen]);
 
   const prevStep = useCallback(() => {
@@ -258,64 +248,34 @@ export function OnboardingProvider({
   }, []);
 
   const dismissGuide = useCallback(() => {
-    setActiveGuide((current) => {
-      if (!current) return null;
-      markSeen(current.pageId);
-      if (!current.manual && !skipToastShownRef.current) {
-        skipToastShownRef.current = true;
-        toast({ message: t("guide.skippedHint") });
-      }
-      return null;
-    });
+    const current = activeGuideRef.current;
+    if (!current) return;
+    setActiveGuide(null);
+    markSeen(current.pageId);
+    if (!current.manual && !skipToastShownRef.current) {
+      skipToastShownRef.current = true;
+      toast({ message: t("guide.skippedHint") });
+    }
   }, [markSeen, t, toast]);
 
   const completeGuide = useCallback(() => {
-    setActiveGuide((current) => {
-      if (!current) return null;
-      markSeen(current.pageId);
-      return null;
-    });
+    const current = activeGuideRef.current;
+    if (!current) return;
+    setActiveGuide(null);
+    markSeen(current.pageId);
   }, [markSeen]);
 
-  const resetPage = useCallback(
-    (pageId: GuidePageId) => {
-      updateState((current) => ({
-        ...current,
-        seenPages: current.seenPages.filter((item) => item !== pageId),
-      }));
-    },
-    [updateState],
-  );
-
   const resetAll = useCallback(() => {
-    updateState((current) => ({
-      ...current,
+    setState({
       enabled: true,
       seenPages: [],
-    }));
-  }, [updateState]);
-
-  const markWorkspaceWelcomed = useCallback(
-    (workspaceId: string) => {
-      if (!workspaceId) return;
-      updateState((current) => {
-        if (current.welcomedWorkspaces.includes(workspaceId)) return current;
-        return { ...current, welcomedWorkspaces: [...current.welcomedWorkspaces, workspaceId] };
-      });
-    },
-    [updateState],
-  );
-
-  const isWorkspaceWelcomed = useCallback(
-    (workspaceId: string) => state.welcomedWorkspaces.includes(workspaceId),
-    [state.welcomedWorkspaces],
-  );
+    });
+  }, []);
 
   const value = useMemo<OnboardingContextValue>(
     () => ({
       enabled: state.enabled,
       seenPages: state.seenPages,
-      welcomedWorkspaces: state.welcomedWorkspaces,
       activeGuide,
       currentPageGuideId,
       setEnabled,
@@ -324,15 +284,11 @@ export function OnboardingProvider({
       prevStep,
       dismissGuide,
       completeGuide,
-      resetPage,
       resetAll,
-      markWorkspaceWelcomed,
-      isWorkspaceWelcomed,
     }),
     [
       state.enabled,
       state.seenPages,
-      state.welcomedWorkspaces,
       activeGuide,
       currentPageGuideId,
       setEnabled,
@@ -341,10 +297,7 @@ export function OnboardingProvider({
       prevStep,
       dismissGuide,
       completeGuide,
-      resetPage,
       resetAll,
-      markWorkspaceWelcomed,
-      isWorkspaceWelcomed,
     ],
   );
 

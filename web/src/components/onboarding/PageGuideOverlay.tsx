@@ -95,9 +95,10 @@ function computeCardPosition(
     left = padded.left - cardWidth - CARD_GAP;
   }
 
+  const minLeft = vw >= 761 && rect.left >= 68 ? 76 : VIEWPORT_MARGIN;
   return {
     top: clamp(Math.round(top), VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vh - cardHeight - VIEWPORT_MARGIN)),
-    left: clamp(Math.round(left), VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - cardWidth - VIEWPORT_MARGIN)),
+    left: clamp(Math.round(left), minLeft, Math.max(minLeft, vw - cardWidth - VIEWPORT_MARGIN)),
     centered: false,
   };
 }
@@ -187,10 +188,27 @@ export function PageGuideOverlay() {
     }
   }, [step, active?.stepIndex]);
 
-  // Keyboard navigation while a guide is active.
+  // Focus the coachmark card when opening or changing steps unless another dialog is active.
+  useEffect(() => {
+    if (!active) return;
+    if (document.querySelector('[role="dialog"]:not([data-guide-overlay="true"])')) return;
+    cardRef.current?.focus({ preventScroll: true });
+  }, [active?.pageId, active?.stepIndex]);
+
+  // Keyboard navigation while a guide is active, yielding to text inputs and other dialogs.
   useEffect(() => {
     if (!active || !onboarding) return;
+    const isEditable = (node: EventTarget | null): boolean => {
+      if (!(node instanceof HTMLElement)) return false;
+      if (node.isContentEditable) return true;
+      const tag = node.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+      return Boolean(node.closest('[contenteditable="true"], .cm-editor'));
+    };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditable(event.target) || isEditable(document.activeElement)) return;
+      if (document.querySelector('[role="dialog"]:not([data-guide-overlay="true"])')) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onboarding.dismissGuide();
@@ -288,6 +306,8 @@ export function PageGuideOverlay() {
       <div
         ref={cardRef}
         role="dialog"
+        data-guide-overlay="true"
+        tabIndex={-1}
         aria-modal="false"
         aria-labelledby={titleId}
         style={{
@@ -296,7 +316,7 @@ export function PageGuideOverlay() {
           width: cardWidth,
         }}
         className={cn(
-          "pointer-events-auto fixed rounded-[16px] border border-line bg-surface p-4 shadow-lg",
+          "pointer-events-auto fixed rounded-[16px] border border-line bg-surface p-4 shadow-lg focus:outline-none",
           "transition-[top,left] duration-200 ease-ease motion-reduce:transition-none",
           "animate-rise",
         )}
@@ -331,6 +351,7 @@ export function PageGuideOverlay() {
 
         <div className="mt-4 flex items-center justify-between gap-2 pl-[42px]">
           <div
+            role="img"
             className="flex items-center gap-1.5"
             aria-label={t("guide.progress", { current: active.stepIndex + 1, total: active.steps.length })}
           >

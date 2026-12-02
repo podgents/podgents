@@ -855,6 +855,7 @@ export function TopicCardsView({
           <Button
             size="sm"
             variant="primary"
+            data-guide="topics-new"
             onClick={onOpenNew}
             className="h-8 gap-1.5 rounded-[9px] px-3 text-mini font-medium shadow-none desk:hidden"
           >
