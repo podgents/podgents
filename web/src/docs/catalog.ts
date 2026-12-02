@@ -3,6 +3,7 @@ import { COLLABORATION_DOCS } from "./collaboration";
 import { DELIVERY_AND_OPS_DOCS } from "./deliveryAndOps";
 import { GETTING_STARTED_DOCS } from "./gettingStarted";
 import { RUNTIMES_AND_SECURITY_DOCS } from "./runtimesAndSecurity";
+import { THIRD_PARTY_NOTICES_DOC } from "./thirdPartyNotices";
 import { pickLocale, type DocHeading, type DocPage, type DocSection } from "./types";
 
 export const DOC_SECTIONS: DocSection[] = [
@@ -34,7 +35,10 @@ export const DOC_SECTIONS: DocSection[] = [
   {
     id: "operations",
     title: { "zh-CN": "部署与参考", en: "Operations & Reference" },
-    pages: DELIVERY_AND_OPS_DOCS.filter((item) => item.sectionId === "operations"),
+    pages: [
+      ...DELIVERY_AND_OPS_DOCS.filter((item) => item.sectionId === "operations"),
+      THIRD_PARTY_NOTICES_DOC,
+    ],
   },
 ];
 
