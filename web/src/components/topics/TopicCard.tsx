@@ -1,6 +1,8 @@
 import {
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -103,7 +105,6 @@ export interface TopicCardProps {
   canResizeLeft: boolean;
   canResizeRight: boolean;
   resizing: boolean;
-  liveResize?: { x: number; y: number; width: number; height: number; colSpan: TopicCardSpan } | null;
   onResizePreset: (topicId: string, size: TopicCardSize) => void;
   onResizeStart: (event: ReactPointerEvent<HTMLElement>, topicId: string, edge: CardResizeEdge) => void;
   onResetSize: (topicId: string) => void;
@@ -124,7 +125,7 @@ export interface TopicCardProps {
  * Hydrates live messages, presence, runs, and escalations on visibility and supports
  * inline replies, status changes, management actions, and drag/preset resizing.
  */
-export function TopicCard({
+export const TopicCard = memo(function TopicCard({
   topic: listTopic,
   index,
   config,
@@ -143,7 +144,6 @@ export function TopicCard({
   canResizeLeft,
   canResizeRight,
   resizing,
-  liveResize,
   onResizePreset,
   onResizeStart,
   onResetSize,
@@ -593,15 +593,19 @@ export function TopicCard({
     }
   };
 
-  const slotX = resizing && liveResize ? liveResize.x : rect.x;
-  const slotY = resizing && liveResize ? liveResize.y : rect.y;
-  const slotWidth = resizing && liveResize ? liveResize.width : rect.width;
-  const slotHeight = resizing && liveResize ? liveResize.height : rect.height;
+  // Keep DOM geometry synced with the masonry rect once a direct-DOM drag resize finishes.
+  useLayoutEffect(() => {
+    const el = slotRef.current;
+    if (!el || resizing) return;
+    el.style.width = `${rect.width}px`;
+    el.style.height = `${rect.height}px`;
+    el.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
+  }, [resizing, rect.x, rect.y, rect.width, rect.height]);
 
   const slotStyle: CSSProperties = {
-    width: `${slotWidth}px`,
-    height: `${slotHeight}px`,
-    transform: `translate3d(${slotX}px, ${slotY}px, 0)`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
     ["--tc-i" as string]: Math.min(index, 12),
   };
 
@@ -624,8 +628,6 @@ export function TopicCard({
         data-running={isRunning ? "true" : undefined}
         data-pinned={pinned ? "true" : undefined}
         data-highlighted={highlighted ? "true" : undefined}
-        data-arrived={arrived ? "true" : undefined}
-        data-fresh={freshPulse ? "true" : undefined}
         data-drag-over={fileDragOver ? "true" : undefined}
         data-detail-open={detailOpen ? "true" : undefined}
         data-pending-approval={pendingApprovalCount > 0 ? "true" : undefined}
@@ -1034,34 +1036,6 @@ export function TopicCard({
           )}
         </div>
 
-        {/* Quiet live-activity whisper at the foot of free-mode running cards */}
-        {topic.mode === "free" && isRunning && liveAgentId ? (() => {
-          const liveName = directory.get("agent", liveAgentId).name;
-          const liveState = presence.get(liveAgentId)?.state ?? "working";
-          const liveRule = PRESENCE_RULES[liveState];
-          const liveRunId = latestRunByAgent.get(liveAgentId);
-          return (
-            <div className="tc-live-whisper">
-              {liveRunId ? (
-                <button
-                  type="button"
-                  className="tc-live-whisper-btn"
-                  onClick={() => onOpenRun(topic.id, liveRunId)}
-                  title={`${liveName} · ${t("chat.run.open")}`}
-                >
-                  <MosaicSpinner size={11} />
-                  <span className="truncate">{liveName} · {t(liveRule.labelKey)}</span>
-                </button>
-              ) : (
-                <span className="tc-live-whisper-btn">
-                  <MosaicSpinner size={11} />
-                  <span className="truncate">{liveName} · {t(liveRule.labelKey)}</span>
-                </span>
-              )}
-            </div>
-          );
-        })() : null}
-
         {/* Direct inline composer (upgrades seamlessly to full rich Composer on interaction) */}
         <div
           ref={composerWrapRef}
@@ -1307,18 +1281,10 @@ export function TopicCard({
             <path d="M10.5 3.5L3.5 10.5M10.5 7.5L7.5 10.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
           </svg>
         </button>
-
-        {resizing && liveResize ? (
-          <div className="tc-resize-hud" aria-hidden="true">
-            <span>{t("topics.cards.cols", { cols: liveResize.colSpan })}</span>
-            <span>·</span>
-            <span>{Math.round(liveResize.height)}px</span>
-          </div>
-        ) : null}
       </article>
     </div>
   );
-}
+});
 
 /** Tiny proportional grid glyph for card size preset buttons. */
 function CardSizeGlyph({ colSpan, height, active }: { colSpan: TopicCardSpan; height: number; active: boolean }) {
