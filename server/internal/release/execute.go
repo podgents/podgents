@@ -487,6 +487,7 @@ func (s *Service) waitUnitsRollout(ctx context.Context, client *infra.ClusterCli
 				if endpointState.Health == "ready" {
 					st.Evidence = mergeEvidence(st.Evidence, endpointState.Evidence)
 				} else {
+					endpointState.Evidence = mergeEvidence(st.Evidence, endpointState.Evidence)
 					st = endpointState
 				}
 			}
