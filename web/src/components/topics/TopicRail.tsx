@@ -293,9 +293,9 @@ export function TopicRail({
     <aside ref={setRail} className="topic-list" aria-label={t("nav.topics")}>
       <div className="tl-head">
         <div className="row">
-          <h2>{t("nav.topics")}</h2>
+          <h2 className="desk:sr-only">{t("nav.topics")}</h2>
           {onLayoutChange ? (
-            <TopicLayoutSwitch compact value={layoutMode} onChange={onLayoutChange} className="ml-1" />
+            <TopicLayoutSwitch value={layoutMode} onChange={onLayoutChange} />
           ) : null}
           <span className="grow" />
           <TopicGroupMenu

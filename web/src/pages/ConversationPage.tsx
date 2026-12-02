@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useEventStream, useMeta } from "@/hooks/useControlPlane";
 import { usePageCrumb } from "@/components/shell/AppShell";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -58,10 +59,27 @@ export function ConversationPage({
   }, [layoutScope]);
   const changeLayout = useCallback(
     (next: TopicLayoutMode) => {
-      setLayout(next);
-      writeTopicLayout(layoutScope, next);
+      if (next === layout) return;
+      const commit = () => {
+        setLayout(next);
+        writeTopicLayout(layoutScope, next);
+      };
+      const reduced =
+        typeof document !== "undefined" &&
+        document.documentElement.getAttribute("data-motion") === "reduced";
+      const startTransition =
+        typeof document !== "undefined"
+          ? (document as Document & { startViewTransition?: (cb: () => void) => unknown }).startViewTransition
+          : undefined;
+      if (!reduced && typeof startTransition === "function") {
+        startTransition.call(document, () => {
+          flushSync(commit);
+        });
+      } else {
+        commit();
+      }
     },
-    [layoutScope],
+    [layout, layoutScope],
   );
 
   const activeSplitTopicId = layout === "split" ? topicId : null;
