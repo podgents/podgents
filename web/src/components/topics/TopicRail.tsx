@@ -328,6 +328,7 @@ export function TopicRail({
           <Button
             size="sm"
             variant={creating ? "secondary" : "ghost"}
+            data-guide="topics-new"
             onClick={onNew}
             aria-label={t("topics.new")}
             aria-pressed={creating || undefined}

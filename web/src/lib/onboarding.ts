@@ -44,8 +44,6 @@ export interface OnboardingState {
   enabled: boolean;
   /** Page guides already completed or dismissed by this user. */
   seenPages: GuidePageId[];
-  /** Workspaces where the user has finished or skipped the welcome launchpad. */
-  welcomedWorkspaces: string[];
 }
 
 export const PAGE_GUIDES: readonly PageGuideDefinition[] = [
@@ -89,7 +87,7 @@ export const PAGE_GUIDES: readonly PageGuideDefinition[] = [
     steps: [
       {
         id: "topics-new",
-        target: '[data-guide="topbar-new-topic"]',
+        target: '[data-guide="topbar-new-topic"], [data-guide="topics-new"]',
         titleKey: "guide.page.topics.s1.title",
         bodyKey: "guide.page.topics.s1.body",
         who: "gent",
@@ -373,7 +371,6 @@ const STORAGE_PREFIX = "podgents.onboarding.v1";
 export const DEFAULT_ONBOARDING_STATE: OnboardingState = {
   enabled: true,
   seenPages: [],
-  welcomedWorkspaces: [],
 };
 
 /** Looks up the guide definition for a page ID. */
@@ -432,13 +429,9 @@ export function loadOnboardingState(userId: string | null): OnboardingState {
     const seenPages = Array.isArray(parsed.seenPages)
       ? parsed.seenPages.filter((item): item is GuidePageId => typeof item === "string" && VALID_GUIDE_IDS.has(item))
       : [];
-    const welcomedWorkspaces = Array.isArray(parsed.welcomedWorkspaces)
-      ? parsed.welcomedWorkspaces.filter((item): item is string => typeof item === "string" && item.length > 0)
-      : [];
     return {
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : true,
       seenPages: Array.from(new Set(seenPages)),
-      welcomedWorkspaces: Array.from(new Set(welcomedWorkspaces)),
     };
   } catch {
     return DEFAULT_ONBOARDING_STATE;

@@ -165,16 +165,14 @@ describe("onboarding core rules", () => {
   });
 
   it("persists state per user independently", () => {
-    saveOnboardingState("u-a", { enabled: false, seenPages: ["topics"], welcomedWorkspaces: ["w-1"] });
+    saveOnboardingState("u-a", { enabled: false, seenPages: ["topics"] });
     expect(loadOnboardingState("u-a")).toEqual({
       enabled: false,
       seenPages: ["topics"],
-      welcomedWorkspaces: ["w-1"],
     });
     expect(loadOnboardingState("u-b")).toEqual({
       enabled: true,
       seenPages: [],
-      welcomedWorkspaces: [],
     });
   });
 });
@@ -207,15 +205,51 @@ describe("first-visit page guide overlay", () => {
   });
 
   it("respects disabled auto-guide setting", () => {
-    saveOnboardingState("user-1", { enabled: false, seenPages: [], welcomedWorkspaces: [] });
+    saveOnboardingState("user-1", { enabled: false, seenPages: [] });
     render(wrap(parseRoute("#/agents"), <div data-page-scroll="">Agents list</div>));
     expect(screen.queryByText("管理你的智能体团队")).not.toBeInTheDocument();
+  });
+
+  it("ignores keyboard shortcuts when focused in an input or when another dialog is open", async () => {
+    const view = render(
+      wrap(
+        parseRoute("#/agents"),
+        <div>
+          <input aria-label="search-box" />
+          <div data-page-scroll="">Agents list</div>
+        </div>,
+      ),
+    );
+
+    expect(await screen.findByText("管理你的智能体团队")).toBeInTheDocument();
+
+    const input = screen.getByLabelText("search-box");
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getByText("管理你的智能体团队")).toBeInTheDocument();
+
+    const otherDialog = document.createElement("div");
+    otherDialog.setAttribute("role", "dialog");
+    document.body.appendChild(otherDialog);
+    try {
+      input.blur();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.getByText("管理你的智能体团队")).toBeInTheDocument();
+    } finally {
+      otherDialog.remove();
+    }
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByText("管理你的智能体团队")).not.toBeInTheDocument();
+    });
+    view.unmount();
   });
 });
 
 describe("Settings GuidesPane", () => {
   it("toggles auto-guide, resets progress, and replays a guide", async () => {
-    saveOnboardingState("user-1", { enabled: true, seenPages: ["agents", "topics"], welcomedWorkspaces: [] });
+    saveOnboardingState("user-1", { enabled: true, seenPages: ["agents", "topics"] });
     render(wrap(parseRoute("#/settings/guides"), <GuidesPane />));
 
     expect(screen.getByText("已完成 2 / 12")).toBeInTheDocument();

@@ -33,7 +33,6 @@ import { localRuntimeBridge } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
-import { useOptionalOnboarding } from "@/providers/onboarding";
 
 interface LaunchStepCardProps {
   index: number;
@@ -136,7 +135,6 @@ function QuickTile({ icon, label, onClick }: QuickTileProps) {
 export function WelcomePage() {
   const { t } = useI18n();
   const session = useSession();
-  const onboarding = useOptionalOnboarding();
 
   const canConnectMachine = session.can("infra.machine.connect");
   const canManageSettings = session.can("workspace.settings.update");
@@ -193,12 +191,10 @@ export function WelcomePage() {
   const allReady = completedSteps === 3;
   const currentStep = !runtimeDone ? 1 : !agentDone ? 2 : !topicDone ? 3 : 0;
 
-  const workspaceId = session.workspace?.id ?? "";
   const workspaceName = session.workspace?.name ?? t("app.name");
   const displayName = session.user?.display_name?.trim() || "";
 
   const enterWorkspace = () => {
-    if (workspaceId) onboarding?.markWorkspaceWelcomed(workspaceId);
     const entries = visibleNav(session.can);
     const target = entries.some((item) => item.key === "topics") ? "topics" : entries[0]?.key ?? "console";
     navigate(target);
@@ -216,19 +212,13 @@ export function WelcomePage() {
     quickTiles.push({
       icon: <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />,
       label: t("launchpad.more.plaza"),
-      onClick: () => {
-        if (workspaceId) onboarding?.markWorkspaceWelcomed(workspaceId);
-        navigate("topics/plaza");
-      },
+      onClick: () => navigate("topics/plaza"),
     });
   }
   quickTiles.push({
     icon: <LayoutDashboard className="h-3.5 w-3.5" aria-hidden="true" />,
     label: t("launchpad.more.console"),
-    onClick: () => {
-      if (workspaceId) onboarding?.markWorkspaceWelcomed(workspaceId);
-      navigate("console");
-    },
+    onClick: () => navigate("console"),
   });
   if (canManageConnections) {
     quickTiles.push({
