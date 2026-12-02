@@ -497,6 +497,7 @@ export function SiteFooter({
             <FooterExternal href={`${GITHUB_REPO_URL}/issues`}>Issues</FooterExternal>
             <FooterExternal href={`${GITHUB_REPO_URL}/blob/main/LICENSE`}>PodGents License (Source-Available)</FooterExternal>
             <FooterButton onClick={() => navigate("docs/licensing")}>{zh ? "许可协议与 FAQ" : "Licensing & FAQ"}</FooterButton>
+            <FooterButton onClick={() => navigate("docs/third-party-notices")}>{zh ? "第三方组件声明" : "Third-Party Notices"}</FooterButton>
             <FooterButton onClick={handleContactClick}>{zh ? "合作与联系" : "Contact & Partnerships"}</FooterButton>
           </FooterCol>
         </div>
