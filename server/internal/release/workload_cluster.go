@@ -684,7 +684,10 @@ func volumeClaimTemplatesEqual(left, right any) bool {
 		if fmt.Sprint(leftSpec["accessModes"]) != fmt.Sprint(rightSpec["accessModes"]) {
 			return false
 		}
-		if fmt.Sprint(leftSpec["storageClassName"]) != fmt.Sprint(rightSpec["storageClassName"]) {
+		leftSC, _ := leftSpec["storageClassName"].(string)
+		rightSC, _ := rightSpec["storageClassName"].(string)
+		// An empty desired class inherits the cluster default; compare only when it is set.
+		if rightSC != "" && leftSC != rightSC {
 			return false
 		}
 		leftStorage, _ := leftSpec["resources"].(map[string]any)
@@ -1074,12 +1077,15 @@ func observeUnitRollout(ctx context.Context, client *infra.ClusterClient, unit w
 	total := intFromMap(statusMap, "replicas")
 	generation := metadataInt64(object, "generation")
 	observed := int64(intFromMap(statusMap, "observedGeneration"))
+	currentRevision, _ := statusMap["currentRevision"].(string)
+	updateRevision, _ := statusMap["updateRevision"].(string)
 	evidence := map[string]any{
 		"observed_at": now.Format(time.RFC3339), "workload_kind": unit.WorkloadKind,
 		"desired_replicas": desired, "ready_replicas": ready,
 		"available_replicas": available, "current_replicas": current,
 		"updated_replicas": updated, "replicas": total,
 		"generation": generation, "observed_generation": observed,
+		"current_revision": currentRevision, "update_revision": updateRevision,
 	}
 	if generation > 0 && observed > 0 && observed < generation {
 		return rolloutState{
@@ -1101,6 +1107,12 @@ func observeUnitRollout(ctx context.Context, client *infra.ClusterClient, unit w
 		}
 	}
 	if isStateful {
+		if !statefulSetRevisionsConverged(statusMap) {
+			return rolloutState{
+				Health: "not_ready", Detail: "StatefulSet 滚动尚未收敛", Evidence: evidence,
+				Failure: &Failure{Stage: "verifying_health", Code: "rollout_not_converged", Message: "StatefulSet 的 currentRevision 与 updateRevision 不一致", At: now},
+			}
+		}
 		if ready >= desired && updated >= desired && current >= desired && total <= desired {
 			return rolloutState{Health: "ready", Detail: fmt.Sprintf("全部 %d 个有状态实例就绪", desired), Evidence: evidence}
 		}
@@ -1166,6 +1178,14 @@ func endpointAddressCount(object map[string]any) (ready, notReady int) {
 		}
 	}
 	return ready, notReady
+}
+
+// statefulSetRevisionsConverged reports whether the controller has finished rolling the current
+// template. Revisions are empty before the controller first observes a StatefulSet.
+func statefulSetRevisionsConverged(status map[string]any) bool {
+	current, _ := status["currentRevision"].(string)
+	updated, _ := status["updateRevision"].(string)
+	return current == "" || updated == "" || current == updated
 }
 
 // unitPodSelector matches the workloads of one unit and keeps one-shot pre-deploy Job pods out.
