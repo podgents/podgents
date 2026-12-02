@@ -13,6 +13,8 @@ import {
   packTopicMasonry,
   readCardSizes,
   readTopicLayout,
+  resolveResizeHeightSnap,
+  resolveResizeWidthSnap,
   writeCardSizes,
   writeTopicLayout,
 } from "@/lib/topicLayout";
@@ -314,6 +316,54 @@ describe("自适应瀑布流布局引擎与持久化", () => {
 
     writeCardSizes("w1:u1", { t1: { colSpan: 2, height: 520 } });
     expect(readCardSizes("w1:u1")).toEqual({ t1: { colSpan: 2, height: 520 } });
+  });
+
+  it("拖拽缩放时支持邻卡底边磁吸对齐、标准高度吸附与列宽滞回吸附", () => {
+    const siblings = [
+      { id: "b", x: 396, y: 0, width: 380, height: 460 },
+      { id: "c", x: 792, y: 40, width: 380, height: 420 },
+    ];
+    // Near sibling bottom edge (460): snaps to 460 and spans both aligned siblings b & c
+    const aligned = resolveResizeHeightSnap(451, 0, 0, 0, 380, siblings);
+    expect(aligned.height).toBe(460);
+    expect(aligned.snapped).toBe(true);
+    expect(aligned.guideY).toBe(460);
+    expect(aligned.guideMinX).toBe(0);
+    expect(aligned.guideMaxX).toBe(1172);
+    expect(aligned.alignedIds).toEqual(["b", "c"]);
+
+    // Alt bypasses magnetic snapping
+    const freehand = resolveResizeHeightSnap(451, 0, 0, 0, 380, siblings, true);
+    expect(freehand.height).toBe(451);
+    expect(freehand.snapped).toBe(false);
+    expect(freehand.guideY).toBeNull();
+
+    // Secondary preset height snap when away from sibling edges
+    const presetSnap = resolveResizeHeightSnap(556, 0, 0, 0, 380, siblings);
+    expect(presetSnap.height).toBe(560);
+    expect(presetSnap.snapped).toBe(true);
+    expect(presetSnap.guideY).toBeNull();
+
+    // Column width snap with hysteresis and magnetic lock near 1-col / 2-col boundaries
+    const colW = 380;
+    const gap = 16;
+    const wideW = colW * 2 + gap;
+    expect(resolveResizeWidthSnap(wideW - 10, colW, gap, wideW, true, 1)).toEqual({
+      width: wideW,
+      colSpan: 2,
+      snapped: true,
+    });
+    // Mid-zone hysteresis keeps current span 2 at 1.30x colWidth (above 1.24 shrink threshold)
+    expect(resolveResizeWidthSnap(colW * 1.3, colW, gap, wideW, true, 2)).toEqual({
+      width: colW * 1.3,
+      colSpan: 2,
+      snapped: false,
+    });
+    expect(resolveResizeWidthSnap(colW * 1.2, colW, gap, wideW, true, 2)).toEqual({
+      width: colW * 1.2,
+      colSpan: 1,
+      snapped: false,
+    });
   });
 });
 
@@ -644,8 +694,27 @@ describe("话题页卡片平铺视图与交互", () => {
     expect(window.location.hash).toBe("#/topics/plaza");
   });
 
-  it("支持点击卡片标题打开侧滑对话、点击空闲智能体直达 @提及回复、拖拽附件显示落区", async () => {
+  it("支持点击卡片标题打开侧滑对话、点击空闲智能体直达 @提及回复、拖拽附件显示落区且底部无重复状态条", async () => {
+    const runningTopic = makeTopic({
+      id: "t-run",
+      title: "实时发布巡检",
+      mode: "free",
+      running_agents: ["a1"],
+      pending_work: 1,
+      updated_at: "2026-11-28T09:10:00Z",
+    });
+    mockListTopics.mockResolvedValue({ items: [runningTopic, ...SAMPLE_TOPICS], has_more: false });
+    mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
+      if (id === "t-run") return runningTopic;
+      return SAMPLE_TOPICS.find((item) => item.id === id) ?? SAMPLE_TOPICS[0];
+    });
+
     render(<Harness />);
+    const runCard = await screen.findByRole("article", { name: "实时发布巡检" });
+    // Live status lives only in the header meta row; no duplicate bottom status whisper
+    expect(runCard.querySelector(".tc-head-meta")).toBeInTheDocument();
+    expect(runCard.querySelector(".tc-live-whisper")).toBeNull();
+
     const card2 = await screen.findByRole("article", { name: "日志采样成本优化" });
 
     // Clicking an idle agent avatar expands the composer with @Atlas prefilled, and re-clicking after clearing re-inserts it

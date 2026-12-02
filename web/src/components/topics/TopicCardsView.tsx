@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,15 +37,16 @@ import { useI18n } from "@/lib/i18n";
 import type { Member } from "@/lib/identity";
 import {
   CARD_GRID_GAP,
-  CARD_MAX_HEIGHT,
   CARD_MIN_COL_WIDTH,
-  CARD_MIN_HEIGHT,
   clampCardSize,
   defaultCardSize,
   filterAndSortCardTopics,
   packTopicMasonry,
   readCardSizes,
+  resolveResizeHeightSnap,
+  resolveResizeWidthSnap,
   writeCardSizes,
+  type ResizeSiblingRect,
   type TopicCardSize,
   type TopicCardSpan,
   type TopicLayoutMode,
@@ -65,11 +67,21 @@ interface ActiveResize {
   originSpan: TopicCardSpan;
   canResizeLeft: boolean;
   canResizeRight: boolean;
+  siblings: ResizeSiblingRect[];
   liveX: number;
   liveY: number;
   liveWidth: number;
   liveHeight: number;
+  ghostX: number;
+  ghostWidth: number;
   snapSize: TopicCardSize;
+  snappedHeight: boolean;
+  snappedWidth: boolean;
+  guideY: number | null;
+  guideMinX: number;
+  guideMaxX: number;
+  alignedIds: string[];
+  guideX: number | null;
 }
 
 interface PendingCardUpdate {
@@ -176,9 +188,15 @@ export function TopicCardsView({
   const { markRead } = useUnread();
   const [query, setQuery] = useState("");
   const [customSizes, setCustomSizes] = useState<Record<string, TopicCardSize>>(() => readCardSizes(sizeScope));
-  const [activeResize, setActiveResize] = useState<ActiveResize | null>(null);
+  const [resizingId, setResizingId] = useState<string | null>(null);
   const activeResizeRef = useRef<ActiveResize | null>(null);
-  activeResizeRef.current = activeResize;
+  const rafIdRef = useRef<number | null>(null);
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  const hGuideRef = useRef<HTMLDivElement | null>(null);
+  const vGuideRef = useRef<HTMLDivElement | null>(null);
+  const hudRef = useRef<HTMLDivElement | null>(null);
+  const alignedElsRef = useRef<HTMLElement[]>([]);
+  const lastHudTextRef = useRef<string>("");
   const [pendingUpdates, setPendingUpdates] = useState<PendingCardUpdate[]>([]);
   const [arrivedTopicId, setArrivedTopicId] = useState<string | null>(null);
   const arrivedTimerRef = useRef<number | null>(null);
@@ -254,15 +272,14 @@ export function TopicCardsView({
   const masonryItems = useMemo(
     () =>
       visibleTopics.map((topic) => {
-        const base = customSizes[topic.id] ?? defaultCardSize(topic);
-        const override = activeResize && activeResize.id === topic.id ? activeResize.snapSize : base;
+        const size = customSizes[topic.id] ?? defaultCardSize(topic);
         return {
           id: topic.id,
-          colSpan: override.colSpan,
-          height: override.height,
+          colSpan: size.colSpan,
+          height: size.height,
         };
       }),
-    [visibleTopics, customSizes, activeResize],
+    [visibleTopics, customSizes],
   );
 
   const masonry = useMemo(
@@ -435,8 +452,20 @@ export function TopicCardsView({
         masonry.cols,
         canSpanWide,
       );
+      const siblings: ResizeSiblingRect[] = [];
+      for (const [id, itemRect] of Object.entries(masonry.rects)) {
+        if (id === topicId) continue;
+        siblings.push({
+          id,
+          x: itemRect.x,
+          y: itemRect.y,
+          width: itemRect.width,
+          height: itemRect.height,
+        });
+      }
       document.body.classList.add("tc-resizing");
-      setActiveResize({
+      document.body.dataset.resizeEdge = edge;
+      activeResizeRef.current = {
         id: topicId,
         edge,
         startX: event.clientX,
@@ -448,94 +477,260 @@ export function TopicCardsView({
         originSpan: rect.colSpan,
         canResizeLeft,
         canResizeRight,
+        siblings,
         liveX: rect.x,
         liveY: rect.y,
         liveWidth: rect.width,
         liveHeight: rect.height,
+        ghostX: rect.x,
+        ghostWidth: rect.width,
         snapSize: { colSpan: rect.colSpan, height: rect.height },
-      });
+        snappedHeight: false,
+        snappedWidth: false,
+        guideY: null,
+        guideMinX: 0,
+        guideMaxX: 0,
+        alignedIds: [],
+        guideX: null,
+      };
+      lastHudTextRef.current = "";
+      setResizingId(topicId);
     },
     [masonry.rects, masonry.colWidth, masonry.cols, canSpanWide],
   );
 
-  useEffect(() => {
-    if (!activeResize) return;
+  // Direct DOM + rAF resize pipeline: avoids React re-renders and layout thrashing during pointermove.
+  useLayoutEffect(() => {
+    if (!resizingId) return;
     const colWidth = masonry.colWidth;
     const maxWidth = canSpanWide ? colWidth * 2 + CARD_GRID_GAP : colWidth;
+
+    const clearAlignedHighlights = () => {
+      for (const el of alignedElsRef.current) {
+        delete el.dataset.snapAligned;
+      }
+      alignedElsRef.current = [];
+    };
+
+    const paintFrame = () => {
+      rafIdRef.current = null;
+      const current = activeResizeRef.current;
+      if (!current || !gridNode) return;
+
+      const tileEl = gridNode.querySelector<HTMLElement>(`[data-topic-tile="${current.id}"]`);
+      if (tileEl) {
+        tileEl.style.transform = `translate3d(${current.liveX}px, ${current.liveY}px, 0)`;
+        tileEl.style.width = `${current.liveWidth}px`;
+        tileEl.style.height = `${current.liveHeight}px`;
+        if (current.snappedHeight || current.snappedWidth) {
+          tileEl.dataset.snap = "true";
+        } else {
+          delete tileEl.dataset.snap;
+        }
+      }
+
+      const ghostEl = ghostRef.current;
+      if (ghostEl) {
+        ghostEl.style.transform = `translate3d(${current.ghostX}px, ${current.originY}px, 0)`;
+        ghostEl.style.width = `${current.ghostWidth}px`;
+        ghostEl.style.height = `${current.snapSize.height}px`;
+      }
+
+      const hGuideEl = hGuideRef.current;
+      clearAlignedHighlights();
+      if (hGuideEl) {
+        if (current.guideY !== null) {
+          hGuideEl.style.transform = `translate3d(${current.guideMinX}px, ${current.guideY}px, 0)`;
+          hGuideEl.style.width = `${Math.max(0, current.guideMaxX - current.guideMinX)}px`;
+          hGuideEl.dataset.visible = "true";
+          const nextAligned: HTMLElement[] = [];
+          for (const id of current.alignedIds) {
+            const el = gridNode.querySelector<HTMLElement>(`[data-topic-tile="${id}"]`);
+            if (el) {
+              el.dataset.snapAligned = "true";
+              nextAligned.push(el);
+            }
+          }
+          alignedElsRef.current = nextAligned;
+        } else {
+          delete hGuideEl.dataset.visible;
+        }
+      }
+
+      const vGuideEl = vGuideRef.current;
+      if (vGuideEl) {
+        if (current.guideX !== null) {
+          vGuideEl.style.transform = `translate3d(${current.guideX}px, ${current.originY}px, 0)`;
+          vGuideEl.style.height = `${current.liveHeight}px`;
+          vGuideEl.dataset.visible = "true";
+        } else {
+          delete vGuideEl.dataset.visible;
+        }
+      }
+
+      const hudEl = hudRef.current;
+      if (hudEl) {
+        const hudX = current.liveX + current.liveWidth / 2;
+        const hudY = current.liveY + current.liveHeight - 10;
+        hudEl.style.transform = `translate3d(${hudX}px, ${hudY}px, 0) translate(-50%, -100%)`;
+        const nextText = `${t("topics.cards.cols", { cols: current.snapSize.colSpan })} · ${current.snapSize.height}px`;
+        if (nextText !== lastHudTextRef.current) {
+          hudEl.textContent = nextText;
+          lastHudTextRef.current = nextText;
+        }
+        if (current.snappedHeight || current.snappedWidth) {
+          hudEl.dataset.snapped = "true";
+        } else {
+          delete hudEl.dataset.snapped;
+        }
+      }
+    };
+
+    // Paint initial ghost & HUD frame right after pointerdown mounts them.
+    paintFrame();
 
     const handleMove = (event: PointerEvent) => {
       const current = activeResizeRef.current;
       if (!current) return;
+      const bypass = event.altKey;
       const resizesWidth = current.edge !== "bottom";
       const resizesHeight = current.edge !== "left" && current.edge !== "right";
       const fromLeft = current.edge === "left" || current.edge === "bottom-left";
-      const dy = resizesHeight ? event.clientY - current.startY : 0;
-      const nextHeight = Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, current.originHeight + dy));
 
       let nextWidth = current.originWidth;
       let nextX = current.originX;
       let nextSpan: TopicCardSpan = current.originSpan;
+      let snappedWidth = false;
+      let guideX: number | null = null;
+      let ghostWidth = current.originWidth;
+      let ghostX = current.originX;
 
       if (resizesWidth) {
         if (fromLeft) {
           const rightAnchor = current.originX + current.originWidth;
           const minLeft = current.canResizeLeft ? Math.max(0, rightAnchor - maxWidth) : current.originX;
           const maxLeftWidth = rightAnchor - minLeft;
-          const dx = current.startX - event.clientX;
-          nextWidth = Math.min(maxLeftWidth, Math.max(colWidth, current.originWidth + dx));
+          const rawWidth = current.originWidth + (current.startX - event.clientX);
+          const widthSnap = resolveResizeWidthSnap(
+            rawWidth,
+            colWidth,
+            CARD_GRID_GAP,
+            maxLeftWidth,
+            current.canResizeLeft && canSpanWide,
+            current.snapSize.colSpan,
+            bypass,
+          );
+          nextWidth = widthSnap.width;
           nextX = rightAnchor - nextWidth;
-          nextSpan =
-            current.canResizeLeft && canSpanWide
-              ? nextWidth > colWidth * 1.38
-                ? 2
-                : 1
-              : current.originSpan;
+          nextSpan = widthSnap.colSpan;
+          snappedWidth = widthSnap.snapped;
+          ghostWidth = nextSpan * colWidth + (nextSpan - 1) * CARD_GRID_GAP;
+          ghostX = Math.max(0, rightAnchor - ghostWidth);
+          if (snappedWidth) guideX = nextX;
         } else {
           const maxRightWidth = current.canResizeRight ? maxWidth : current.originWidth;
-          const dx = event.clientX - current.startX;
-          nextWidth = Math.min(maxRightWidth, Math.max(colWidth, current.originWidth + dx));
+          const rawWidth = current.originWidth + (event.clientX - current.startX);
+          const widthSnap = resolveResizeWidthSnap(
+            rawWidth,
+            colWidth,
+            CARD_GRID_GAP,
+            maxRightWidth,
+            current.canResizeRight && canSpanWide,
+            current.snapSize.colSpan,
+            bypass,
+          );
+          nextWidth = widthSnap.width;
           nextX = current.originX;
-          nextSpan =
-            current.canResizeRight && canSpanWide
-              ? nextWidth > colWidth * 1.38
-                ? 2
-                : 1
-              : current.originSpan;
+          nextSpan = widthSnap.colSpan;
+          snappedWidth = widthSnap.snapped;
+          ghostWidth = nextSpan * colWidth + (nextSpan - 1) * CARD_GRID_GAP;
+          ghostX = current.originX;
+          if (snappedWidth) guideX = nextX + nextWidth;
         }
       }
 
-      const next: ActiveResize = {
-        ...current,
-        liveX: nextX,
-        liveY: current.originY,
-        liveWidth: nextWidth,
-        liveHeight: nextHeight,
-        snapSize: { colSpan: nextSpan, height: Math.round(nextHeight) },
-      };
-      activeResizeRef.current = next;
-      setActiveResize(next);
+      let nextHeight = current.originHeight;
+      let snappedHeight = false;
+      let guideY: number | null = null;
+      let guideMinX = 0;
+      let guideMaxX = 0;
+      let alignedIds: string[] = [];
+
+      if (resizesHeight) {
+        const rawHeight = current.originHeight + (event.clientY - current.startY);
+        const heightSnap = resolveResizeHeightSnap(
+          rawHeight,
+          current.originX,
+          current.originY,
+          nextX,
+          nextWidth,
+          current.siblings,
+          bypass,
+        );
+        nextHeight = heightSnap.height;
+        snappedHeight = heightSnap.snapped;
+        guideY = heightSnap.guideY;
+        guideMinX = heightSnap.guideMinX;
+        guideMaxX = heightSnap.guideMaxX;
+        alignedIds = heightSnap.alignedIds;
+      }
+
+      current.liveX = nextX;
+      current.liveY = current.originY;
+      current.liveWidth = nextWidth;
+      current.liveHeight = nextHeight;
+      current.ghostX = ghostX;
+      current.ghostWidth = ghostWidth;
+      current.snapSize = { colSpan: nextSpan, height: Math.round(nextHeight) };
+      current.snappedHeight = snappedHeight;
+      current.snappedWidth = snappedWidth;
+      current.guideY = guideY;
+      current.guideMinX = guideMinX;
+      current.guideMaxX = guideMaxX;
+      current.alignedIds = alignedIds;
+      current.guideX = guideX;
+
+      if (rafIdRef.current === null) {
+        rafIdRef.current = window.requestAnimationFrame(paintFrame);
+      }
     };
 
     const handleUp = () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      clearAlignedHighlights();
       document.body.classList.remove("tc-resizing");
+      delete document.body.dataset.resizeEdge;
       const current = activeResizeRef.current;
       activeResizeRef.current = null;
-      setActiveResize(null);
+      if (current && gridNode) {
+        const tileEl = gridNode.querySelector<HTMLElement>(`[data-topic-tile="${current.id}"]`);
+        if (tileEl) delete tileEl.dataset.snap;
+      }
+      setResizingId(null);
       if (current) {
         updateCardSize(current.id, current.snapSize);
       }
     };
 
-    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointermove", handleMove, { passive: true });
     window.addEventListener("pointerup", handleUp);
     window.addEventListener("pointercancel", handleUp);
     return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      clearAlignedHighlights();
       document.body.classList.remove("tc-resizing");
+      delete document.body.dataset.resizeEdge;
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
       window.removeEventListener("pointercancel", handleUp);
     };
-  }, [Boolean(activeResize), masonry.colWidth, canSpanWide, updateCardSize]);
+  }, [resizingId, gridNode, masonry.colWidth, canSpanWide, updateCardSize, t]);
 
   const clearAll = () => {
     onFiltersChange({
@@ -551,7 +746,12 @@ export function TopicCardsView({
   };
 
   const hasCustomSizes = Object.keys(customSizes).length > 0;
-  const ghostRect = activeResize ? masonry.rects[activeResize.id] : undefined;
+  const openDetailCard = useCallback((item: Topic) => openTopicSidebar(item.id, true), [openTopicSidebar]);
+  const openFocusCard = useCallback((id: string) => openTopicSidebar(id, false), [openTopicSidebar]);
+  const openSubtopicCard = useCallback((subId: string) => openTopicSidebar(subId, false), [openTopicSidebar]);
+  const handleCardTopicUpdated = useCallback(() => {
+    void onReload();
+  }, [onReload]);
 
   return (
     <div
@@ -762,16 +962,13 @@ export function TopicCardsView({
                 className="cards-masonry"
                 style={{ height: `${masonry.totalHeight}px` }}
               >
-                {ghostRect ? (
-                  <div
-                    className="tc-resize-ghost"
-                    aria-hidden="true"
-                    style={{
-                      width: `${ghostRect.width}px`,
-                      height: `${ghostRect.height}px`,
-                      transform: `translate3d(${ghostRect.x}px, ${ghostRect.y}px, 0)`,
-                    }}
-                  />
+                {resizingId ? (
+                  <>
+                    <div ref={ghostRef} className="tc-resize-ghost" aria-hidden="true" />
+                    <div ref={hGuideRef} className="tc-snap-guide-h" aria-hidden="true" />
+                    <div ref={vGuideRef} className="tc-snap-guide-v" aria-hidden="true" />
+                    <div ref={hudRef} className="tc-resize-hud" aria-hidden="true" />
+                  </>
                 ) : null}
 
                 {visibleTopics.map((topic, index) => {
@@ -803,31 +1000,20 @@ export function TopicCardsView({
                       canSpanWide={canSpanWide}
                       canResizeLeft={canResizeLeft}
                       canResizeRight={canResizeRight}
-                      resizing={activeResize?.id === topic.id}
-                      liveResize={
-                        activeResize?.id === topic.id
-                          ? {
-                              x: activeResize.liveX,
-                              y: activeResize.liveY,
-                              width: activeResize.liveWidth,
-                              height: activeResize.liveHeight,
-                              colSpan: activeResize.snapSize.colSpan,
-                            }
-                          : null
-                      }
+                      resizing={resizingId === topic.id}
                       onResizePreset={updateCardSize}
                       onResizeStart={startResize}
                       onResetSize={resetCardSize}
                       onSetPinned={onSetPinned}
                       onSetArchived={onSetArchived}
-                      onOpenDetail={(item) => openTopicSidebar(item.id, true)}
-                      onOpenFocus={(id) => openTopicSidebar(id, false)}
-                      onOpenSubtopic={(subId) => openTopicSidebar(subId, false)}
+                      onOpenDetail={openDetailCard}
+                      onOpenFocus={openFocusCard}
+                      onOpenSubtopic={openSubtopicCard}
                       onOpenRun={onOpenRun}
                       onOpenSubtopicDialog={setSubtopicTarget}
                       onPreviewAttachment={onPreviewAttachment}
                       onDownloadAttachment={onDownloadAttachment}
-                      onTopicUpdated={() => void onReload()}
+                      onTopicUpdated={handleCardTopicUpdated}
                     />
                   );
                 })}
