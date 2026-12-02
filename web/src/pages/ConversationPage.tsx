@@ -54,13 +54,17 @@ export function ConversationPage({
   const [topicFilters, setTopicFilters] = useState<TopicFilters>(EMPTY_TOPIC_FILTERS);
   const layoutScope = `${session.config.workspaceId ?? ""}:${session.user?.id ?? ""}`;
   const [layout, setLayout] = useState<TopicLayoutMode>(() => readTopicLayout(layoutScope));
+  // Tracks whether the current layout mounted via the View Transition API so CSS entrance fades do not double-run.
+  const [layoutTransitioned, setLayoutTransitioned] = useState(false);
   useEffect(() => {
     setLayout(readTopicLayout(layoutScope));
+    setLayoutTransitioned(false);
   }, [layoutScope]);
   const changeLayout = useCallback(
     (next: TopicLayoutMode) => {
       if (next === layout) return;
-      const commit = () => {
+      const commit = (usedViewTransition: boolean) => {
+        setLayoutTransitioned(usedViewTransition);
         setLayout(next);
         writeTopicLayout(layoutScope, next);
       };
@@ -73,10 +77,10 @@ export function ConversationPage({
           : undefined;
       if (!reduced && typeof startTransition === "function") {
         startTransition.call(document, () => {
-          flushSync(commit);
+          flushSync(() => commit(true));
         });
       } else {
-        commit();
+        commit(false);
       }
     },
     [layout, layoutScope],
@@ -334,6 +338,7 @@ export function ConversationPage({
           onPreviewAttachment={openPreview}
           onDownloadAttachment={(attachment) => void download(attachment)}
           sizeScope={layoutScope}
+          skipEntrance={layoutTransitioned}
         />
 
         <AttachmentPreviewDialog
@@ -385,6 +390,7 @@ export function ConversationPage({
           </>
         }
         railWidth={rail.width}
+        skipEntrance={layoutTransitioned}
         creating={isCreating}
         allowEmptyNewStage={!topicList.loading && topicList.topics.length === 0}
         listLoading={topicList.loading}

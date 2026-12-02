@@ -127,6 +127,8 @@ export interface TopicCardsViewProps {
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
   onDownloadAttachment: (attachment: MessageAttachment) => void;
   sizeScope: string;
+  /** Suppress CSS entrance animations when mounted via the View Transition API. */
+  skipEntrance?: boolean;
 }
 
 /**
@@ -168,6 +170,7 @@ export function TopicCardsView({
   onPreviewAttachment,
   onDownloadAttachment,
   sizeScope,
+  skipEntrance = false,
 }: TopicCardsViewProps) {
   const { t } = useI18n();
   const { markRead } = useUnread();
@@ -551,7 +554,11 @@ export function TopicCardsView({
   const ghostRect = activeResize ? masonry.rects[activeResize.id] : undefined;
 
   return (
-    <div className="cards-page" data-stream-status={stream.status}>
+    <div
+      className="cards-page"
+      data-stream-status={stream.status}
+      data-layout-vt={skipEntrance ? "true" : undefined}
+    >
       <header className="cards-head">
         <div className="cards-head-left">
           <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} />

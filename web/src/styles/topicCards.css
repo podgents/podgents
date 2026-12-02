@@ -37,6 +37,13 @@
   animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* Suppress CSS entrance animations when the View Transition API handles the cross-fade. */
+.cards-page[data-layout-vt="true"],
+.chat-layout[data-layout-vt="true"],
+.cards-page[data-layout-vt="true"] .tc-card {
+  animation: none;
+}
+
 .topic-layout-switch.is-compact {
   gap: 2px;
   padding: 2px;
