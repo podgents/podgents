@@ -393,6 +393,31 @@ describe("话题页卡片平铺视图与交互", () => {
     expect(await screen.findByRole("region", { name: "话题平铺视图" })).toBeInTheDocument();
   });
 
+  it("活跃度变化只移动卡片视觉位置，不重排 DOM，避免消息流滚动回到顶部", async () => {
+    writeTopicLayout("w1:u1", "cards");
+    render(<Harness />);
+
+    const grid = await screen.findByRole("region", { name: "话题平铺视图" });
+    const card1 = await screen.findByRole("article", { name: "集群网关限流改造" });
+    await waitFor(() => {
+      expect(within(card1).getByText("已完成限流阈值评估，建议开启自适应令牌桶。")).toBeInTheDocument();
+    });
+    const domOrder = () =>
+      Array.from(grid.querySelectorAll<HTMLElement>("[data-topic-tile]")).map((node) => node.dataset.topicTile);
+    expect(domOrder()).toEqual(["t1", "t2"]);
+
+    // t2 receives the latest activity and now packs first, while t1 keeps its DOM node.
+    const bumpedT2: Topic = { ...SAMPLE_TOPICS[1]!, updated_at: "2026-11-28T09:30:00Z" };
+    mockListTopics.mockResolvedValue({ items: [bumpedT2, SAMPLE_TOPICS[0]!], has_more: false });
+    fireEvent.click(within(card1).getByRole("button", { name: "置顶" }));
+    await waitFor(() => expect(mockListTopics).toHaveBeenCalledTimes(2));
+
+    expect(domOrder()).toEqual(["t1", "t2"]);
+    const tile = (id: string) => grid.querySelector<HTMLElement>(`[data-topic-tile="${id}"]`);
+    expect(tile("t2")?.style.transform).toBe("translate3d(0px, 0px, 0)");
+    expect(tile("t1")?.style.transform).not.toBe("translate3d(0px, 0px, 0)");
+  });
+
   it("直接在卡片内完成回复、状态修改、置顶及调整卡片尺寸", async () => {
     writeTopicLayout("w1:u1", "cards");
     render(<Harness />);
