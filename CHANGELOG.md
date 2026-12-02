@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.0.0] - 2026-11-26 — controlplane
+## [0.1.0.0] - 2026-12-02 — controlplane
 
 ### Added
 
@@ -10,21 +10,21 @@
 - Git-to-Kubernetes delivery, environment config snapshots with AES-256 envelope encryption, Categraf monitoring, alerting, and Auto-Ops.
 - Built-in `agent-browser` and `agent-desktop` system skills and instance meta reporting.
 
-## [0.1.0.0] - 2026-11-26 — web
+## [0.1.0.0] - 2026-12-02 — web
 
 ### Added
 
 - Bilingual (`en` / `zh-CN`) web console, product documentation (`/docs`), and official homepage with light and dark themes.
 - Live topic workspace, approval cards, terminal, monitoring explorer, and Console Desktop.
 
-## [0.1.0.0] - 2026-11-26 — daemon
+## [0.1.0.0] - 2026-12-02 — daemon
 
 ### Added
 
 - Machine-level `podgents daemon` and unified `podgents` CLI with multi-workspace registration and 26 CLI runtime adapters.
 - Host Categraf metrics reporting, interactive terminal sessions, and controlled self-update.
 
-## [0.1.0-0] - 2026-11-26 — desktop
+## [0.1.0-0] - 2026-12-02 — desktop
 
 ### Added
 
