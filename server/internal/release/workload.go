@@ -696,6 +696,7 @@ func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target wo
 		poll = 2 * time.Second
 	}
 	deadline := time.Now().Add(timeout)
+	attempts := ""
 	for {
 		getCtx, getCancel := context.WithTimeout(ctx, client.Timeout())
 		obj, ok, getErr := getObject(getCtx, client, jobPath)
@@ -713,9 +714,12 @@ func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target wo
 				}
 				return jobName, fmt.Errorf("发布前迁移任务 %s 执行失败", jobName)
 			}
+			if failed := intFromMap(statusMap, "failed"); failed > 0 {
+				attempts = fmt.Sprintf("，已失败 %d 次", failed)
+			}
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			return jobName, fmt.Errorf("发布前迁移任务 %s 在等待时间内未完成", jobName)
+			return jobName, fmt.Errorf("发布前迁移任务 %s 在等待时间内未完成%s", jobName, attempts)
 		}
 		select {
 		case <-ctx.Done():
