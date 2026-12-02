@@ -600,7 +600,7 @@ export function ConsolePage() {
 
   return (
     <ConsoleDataProvider value={dataValue}>
-      <div className="console-desktop-canvas relative flex h-full min-h-0 flex-col">
+      <div className="console-desktop-canvas relative flex h-full min-h-0 flex-col" data-guide="console-canvas">
         <div
           id="console-desktop"
           ref={scrollRef}

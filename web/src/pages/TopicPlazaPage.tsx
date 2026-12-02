@@ -386,6 +386,7 @@ export function TopicPlazaPage() {
 
         <div
           className="plaza-scope"
+          data-guide="plaza-filters"
           role="group"
           aria-label={t("topics.plaza.scope.label")}
           style={{ "--scope-idx": scopeIndex } as CSSProperties}
@@ -528,7 +529,7 @@ export function TopicPlazaPage() {
           />
         </div>
       ) : (
-        <main className="plaza-canvas" aria-label={t("topics.plaza.lanes")}>
+        <main className="plaza-canvas" data-guide="plaza-board" aria-label={t("topics.plaza.lanes")}>
           <div className="plaza-board">
             <div className="plaza-primary-grid">
               {PLAZA_PRIMARY_LANES.map((status, laneIndex) => {
