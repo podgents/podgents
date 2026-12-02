@@ -85,17 +85,21 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	isRun := principal.Run != nil
 	canTopics := s.Topics != nil && s.can(r, v1.PermTopicMessage, "")
 	canAgents := s.Agents != nil
 	managesAnyAgents := s.can(r, v1.PermAgentManageAny, "")
 	canGroups := s.Topics != nil && s.can(r, v1.PermWorkGroupManage, "")
 	canAutomations := s.Workflows != nil && s.can(r, v1.PermAutomationManage, "")
 	canProjects := s.Topics != nil && s.can(r, v1.PermProjectRead, "")
-	canApps := s.App != nil && s.can(r, v1.PermAppRead, "")
+	canApps := s.App != nil
 	canInfra := s.can(r, v1.PermInfraRead, "")
+	canSkills := s.Skills != nil && (!isRun || s.can(r, v1.PermSkillManage, ""))
 	canRepos := s.Repositories != nil && s.can(r, v1.PermRepoRead, "")
+	canConnections := s.Connections != nil && (!isRun || s.can(r, v1.PermConnectionManage, ""))
 	canMembers := s.Team != nil && s.canAny(r, v1.PermMemberInvite, v1.PermMemberGrantApp, v1.PermMemberRole, v1.PermMemberRemove)
 	canRoles := s.Team != nil && s.canAny(r, v1.PermMemberRole, v1.PermMemberInvite, v1.PermRoleManage)
+	canFields := s.Fields != nil && (!isRun || s.can(r, v1.PermFieldDefine, ""))
 
 	var (
 		mu      sync.Mutex
@@ -226,6 +230,9 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			out := make([]scoredSearchItem, 0, len(items))
 			for _, item := range items {
+				if !s.can(r, v1.PermAppRead, item.ID) {
+					continue
+				}
 				var sourceRef string
 				if item.Git != nil {
 					sourceRef = item.Git.Repository + " " + item.Git.ImageRepository
@@ -529,7 +536,6 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		if s.Alerting != nil && canInfra {
 			collect("alert_rule", func(ctx context.Context) ([]scoredSearchItem, error) {
 				items, err := s.Alerting.ListRules(ctx, workspaceID, alerting.RuleFilter{
-					Query:  q,
 					UserID: principal.UserID,
 				})
 				if err != nil {
@@ -562,7 +568,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 				items, err := s.Alerting.ListEvents(ctx, workspaceID, alerting.EventFilter{
 					Status: "all",
 					Query:  q,
-					Limit:  60,
+					Limit:  200,
 				})
 				if err != nil {
 					return nil, err
@@ -596,7 +602,10 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 
 		if s.Ops != nil && canInfra {
 			collect("ops_incident", func(ctx context.Context) ([]scoredSearchItem, error) {
-				items, err := s.Ops.ListIncidents(ctx, workspaceID, ops.IncidentFilter{Limit: 100})
+				items, err := s.Ops.ListIncidents(ctx, workspaceID, ops.IncidentFilter{
+					Query: q,
+					Limit: 100,
+				})
 				if err != nil {
 					return nil, err
 				}
@@ -627,7 +636,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
-		if s.Skills != nil {
+		if canSkills {
 			collect("skill", func(ctx context.Context) ([]scoredSearchItem, error) {
 				items, err := s.Skills.List(ctx, workspaceID)
 				if err != nil {
@@ -685,7 +694,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
-		if s.Connections != nil {
+		if canConnections {
 			collect("connection", func(ctx context.Context) ([]scoredSearchItem, error) {
 				items, err := s.Connections.List(ctx, workspaceID)
 				if err != nil {
@@ -777,7 +786,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
-		if s.Fields != nil {
+		if canFields {
 			collect("field", func(ctx context.Context) ([]scoredSearchItem, error) {
 				items, err := s.Fields.List(ctx, workspaceID)
 				if err != nil {

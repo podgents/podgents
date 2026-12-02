@@ -532,31 +532,54 @@ function useWorkspaceSearchResults(open: boolean, query: string): {
   results: SearchResultItem[];
   resolvedQuery: string;
   loading: boolean;
+  failed: boolean;
+  retry: () => void;
 } {
   const { config } = useSession();
+  const baseUrl = config.baseUrl;
+  const token = config.token;
   const workspaceId = config.workspaceId ?? "";
-  const ready = Boolean(open && workspaceId && config.token);
-  const [state, setState] = useState<{ query: string; items: SearchResultItem[] }>({ query: "", items: [] });
+  const ready = Boolean(open && workspaceId && token);
+  const [state, setState] = useState<{ workspaceId: string; query: string; items: SearchResultItem[] }>({
+    workspaceId: "",
+    query: "",
+    items: [],
+  });
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+
+  const retry = useCallback(() => {
+    setRetryTick((tick) => tick + 1);
+  }, []);
 
   useEffect(() => {
     if (!ready) {
+      setState({ workspaceId: "", query: "", items: [] });
       setLoading(false);
+      setFailed(false);
       return;
     }
+    setState((current) =>
+      current.workspaceId === workspaceId ? current : { workspaceId, query: "", items: [] },
+    );
     const controller = new AbortController();
     const trimmed = query.trim();
     const delay = trimmed ? 150 : 0;
     setLoading(true);
+    setFailed(false);
     const timer = window.setTimeout(() => {
-      searchWorkspace(config, workspaceId, trimmed, controller.signal)
+      searchWorkspace({ baseUrl, workspaceId, token }, workspaceId, trimmed, controller.signal)
         .then((response) => {
           if (controller.signal.aborted) return;
-          setState({ query: trimmed, items: response.items ?? [] });
+          setState({ workspaceId, query: trimmed, items: response.items ?? [] });
+          setFailed(false);
           setLoading(false);
         })
         .catch(() => {
           if (controller.signal.aborted) return;
+          setState({ workspaceId, query: trimmed, items: [] });
+          setFailed(true);
           setLoading(false);
         });
     }, delay);
@@ -565,9 +588,11 @@ function useWorkspaceSearchResults(open: boolean, query: string): {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [ready, config, workspaceId, query]);
+  }, [ready, baseUrl, token, workspaceId, query, retryTick]);
 
-  return { results: state.items, resolvedQuery: state.query, loading };
+  const items = state.workspaceId === workspaceId ? state.items : [];
+  const resolvedQuery = state.workspaceId === workspaceId ? state.query : "";
+  return { results: items, resolvedQuery, loading, failed, retry };
 }
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -580,7 +605,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     if (!open) setQuery("");
   }, [open]);
 
-  const { results, resolvedQuery, loading } = useWorkspaceSearchResults(open, query);
+  const { results, resolvedQuery, loading, failed, retry } = useWorkspaceSearchResults(open, query);
   const groupLabel = useCallback((group: CommandGroup) => t(`cmdk.group.${group}`), [t]);
 
   const localItems = useMemo(
@@ -624,6 +649,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               <Loader2 className="ic animate-spin" aria-hidden="true" />
               <span>{t("state.loading.title")}</span>
             </div>
+          ) : failed ? (
+            <div className="flex items-center justify-center gap-3 py-6 text-mini text-ink-3">
+              <span>{t("state.error.title")}</span>
+              <button
+                type="button"
+                onClick={retry}
+                className="font-medium text-ink underline-offset-4 hover:underline"
+              >
+                {t("error.retry")}
+              </button>
+            </div>
           ) : (
             <EmptyHint className="py-6" title={t("cmdk.empty.title")} />
           )}
@@ -645,6 +681,18 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           </CommandGroup>
         ))}
       </CommandList>
+      {failed && grouped.length > 0 ? (
+        <div className="flex items-center justify-between border-t border-line-soft px-[18px] py-2 text-tiny text-ink-3">
+          <span>{t("state.error.title")}</span>
+          <button
+            type="button"
+            onClick={retry}
+            className="font-medium text-ink underline-offset-4 hover:underline"
+          >
+            {t("error.retry")}
+          </button>
+        </div>
+      ) : null}
       {/* Keyboard hints appear only with a physical keyboard. */}
       <div className="hidden items-center gap-2 border-t border-line-soft px-[18px] py-2.5 text-tiny text-ink-4 desk:flex">
         <kbd>↑</kbd>
