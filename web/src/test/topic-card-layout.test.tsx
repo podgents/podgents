@@ -620,4 +620,27 @@ describe("话题页卡片平铺视图与交互", () => {
       Object.defineProperty(window, "innerWidth", { value: prevWidth, writable: true, configurable: true });
     }
   });
+
+  it("支持 / 快捷键聚焦搜索、Escape 清空，并提供话题广场直达入口", async () => {
+    render(<Harness />);
+    await screen.findByRole("region", { name: "话题平铺视图" });
+
+    const searchInput = screen.getByLabelText("搜索名称、参与者…");
+    expect(document.activeElement).not.toBe(searchInput);
+
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(searchInput);
+
+    fireEvent.change(searchInput, { target: { value: "限流" } });
+    expect(screen.getByRole("article", { name: "集群网关限流改造" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "日志采样成本优化" })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput).toHaveValue("");
+    expect(screen.getByRole("article", { name: "日志采样成本优化" })).toBeInTheDocument();
+
+    const plazaBtn = screen.getByRole("button", { name: "话题广场" });
+    fireEvent.click(plazaBtn);
+    expect(window.location.hash).toBe("#/topics/plaza");
+  });
 });
