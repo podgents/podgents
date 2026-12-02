@@ -1117,6 +1117,57 @@ func observeUnitRollout(ctx context.Context, client *infra.ClusterClient, unit w
 	}
 }
 
+// observeUnitEndpoints reports whether the unit's Service has a ready endpoint. A workload can
+// report ready while the endpoints controller and kube-proxy are still converging; a pre-deploy
+// job that connects to the component would otherwise get connection refused.
+func observeUnitEndpoints(ctx context.Context, client *infra.ClusterClient, unit workloadUnit, now time.Time) rolloutState {
+	serviceName := unit.ServiceName
+	if serviceName == "" {
+		serviceName = unit.WorkloadName
+	}
+	path := "/api/v1/namespaces/" + unit.Namespace + "/endpoints/" + serviceName
+	object, found, err := getObject(ctx, client, path)
+	if err != nil {
+		return rolloutState{
+			Health: "unknown", Detail: fmt.Sprintf("读取 Service %s 端点失败，结果未知：%s", serviceName, err.Error()),
+			Failure: &Failure{Stage: "verifying_health", Code: "cluster_unreachable", Message: "读取 Service 端点失败", At: now},
+		}
+	}
+	evidence := map[string]any{"observed_at": now.Format(time.RFC3339), "service": serviceName}
+	if !found {
+		evidence["ready_addresses"] = 0
+		return rolloutState{
+			Health: "not_ready", Detail: fmt.Sprintf("Service %s 尚未创建", serviceName), Evidence: evidence,
+			Failure: &Failure{Stage: "verifying_health", Code: "service_not_ready", Message: "Service 尚未创建", At: now},
+		}
+	}
+	ready, notReady := endpointAddressCount(object)
+	evidence["ready_addresses"] = ready
+	evidence["not_ready_addresses"] = notReady
+	if ready > 0 {
+		return rolloutState{Health: "ready", Detail: fmt.Sprintf("Service %s 已有 %d 个就绪端点", serviceName, ready), Evidence: evidence}
+	}
+	return rolloutState{
+		Health: "not_ready", Detail: fmt.Sprintf("Service %s 还没有就绪端点（not ready %d）", serviceName, notReady), Evidence: evidence,
+		Failure: &Failure{Stage: "verifying_health", Code: "service_not_ready", Message: "Service 还没有就绪端点", At: now},
+	}
+}
+
+// endpointAddressCount counts ready and not-ready addresses across the Endpoints object's subsets.
+func endpointAddressCount(object map[string]any) (ready, notReady int) {
+	subsets, _ := object["subsets"].([]any)
+	for _, raw := range subsets {
+		subset, _ := raw.(map[string]any)
+		if addresses, ok := subset["addresses"].([]any); ok {
+			ready += len(addresses)
+		}
+		if addresses, ok := subset["notReadyAddresses"].([]any); ok {
+			notReady += len(addresses)
+		}
+	}
+	return ready, notReady
+}
+
 // unitPodSelector matches the workloads of one unit and keeps one-shot pre-deploy Job pods out.
 func unitPodSelector(workloadName string) string {
 	return appNameLabel + "=" + workloadName + "," + managedByLabel + "=" + managedByValue +

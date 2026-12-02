@@ -480,6 +480,16 @@ func (s *Service) waitUnitsRollout(ctx context.Context, client *infra.ClusterCli
 			callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
 			st := observeUnitRollout(callCtx, client, unit, "verifying_health", s.now())
 			cancel()
+			if st.Health == "ready" && !st.Stopped && unit.Replicas > 0 {
+				endpointCtx, endpointCancel := context.WithTimeout(ctx, client.Timeout())
+				endpointState := observeUnitEndpoints(endpointCtx, client, unit, s.now())
+				endpointCancel()
+				if endpointState.Health == "ready" {
+					st.Evidence = mergeEvidence(st.Evidence, endpointState.Evidence)
+				} else {
+					st = endpointState
+				}
+			}
 			unitStates = append(unitStates, map[string]any{
 				"component":     firstNonEmpty(unit.ComponentName, "app"),
 				"workload_kind": unit.WorkloadKind,
