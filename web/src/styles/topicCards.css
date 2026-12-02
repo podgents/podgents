@@ -16,6 +16,27 @@
   flex: none;
 }
 
+@media (min-width: 761px) {
+  .topic-layout-switch {
+    view-transition-name: topic-layout-switch;
+  }
+
+  .topic-drawer .topic-layout-switch {
+    view-transition-name: none;
+  }
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.22s;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+::view-transition-group(topic-layout-switch) {
+  animation-duration: 0.22s;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 .topic-layout-switch.is-compact {
   gap: 2px;
   padding: 2px;
@@ -102,7 +123,7 @@
   align-items: center;
   gap: 8px 12px;
   min-height: 48px;
-  padding: 8px 20px;
+  padding: 8px 20px 8px 16px;
   border-bottom: 1px solid var(--line-soft);
   background: color-mix(in srgb, var(--surface) 82%, var(--bg));
   backdrop-filter: blur(12px);
@@ -1622,6 +1643,7 @@ body.tc-resizing * {
 }
 
 [data-motion="reduced"] .cards-page,
+[data-motion="reduced"] .chat-layout,
 [data-motion="reduced"] .tc-card,
 [data-motion="reduced"] .tc-card::after,
 [data-motion="reduced"] .tc-slot,
