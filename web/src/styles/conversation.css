@@ -226,7 +226,21 @@ body.col-resizing * {
 .tl-filters .chip {
   height: 26px;
   padding: 0 10px;
+  border-radius: 8px;
   font-size: 12px;
+}
+
+.tl-filters .chip.on {
+  background: color-mix(in srgb, var(--brand) 10%, var(--surface));
+  border-color: color-mix(in srgb, var(--brand-400) 32%, var(--line));
+  color: var(--brand-soft-ink);
+  font-weight: 600;
+}
+
+[data-theme="dark"] .tl-filters .chip.on {
+  background: color-mix(in srgb, var(--brand-500) 24%, var(--surface-3));
+  border-color: color-mix(in srgb, var(--brand-400) 40%, var(--line));
+  color: var(--brand-soft-ink);
 }
 
 /* The filter entry is a funnel button beside the title (see TopicFilterMenu); active conditions show as one summary line,
@@ -380,11 +394,26 @@ body.col-resizing * {
 
 .tl-item.on {
   background: var(--surface);
-  border-color: var(--line);
+  border-color: color-mix(in srgb, var(--brand-400) 24%, var(--line));
+  box-shadow: 0 1px 3px rgba(19, 32, 28, 0.05);
 }
 
-.tl-item[data-running="true"]:not(.on) {
-  background: color-mix(in srgb, var(--terra-50) 40%, transparent);
+.tl-item.on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2.5px;
+  border-radius: 0 3px 3px 0;
+  background: var(--brand-solid);
+  pointer-events: none;
+}
+
+[data-theme="dark"] .tl-item.on {
+  background: var(--surface-3);
+  border-color: color-mix(in srgb, var(--brand-400) 32%, var(--line));
+  box-shadow: none;
 }
 
 .tl-item .t {
@@ -2159,4 +2188,15 @@ button.detail-meta-item:hover .meta-ic {
   height: 1px;
   background: var(--line-soft);
   margin: 14px 0;
+}
+
+/* Dark-mode tonal contrast for human message bubbles across split view and tiled cards. */
+[data-theme="dark"] [data-slot="message-card"][data-variant="mine"] {
+  background: color-mix(in srgb, var(--brand-500) 26%, var(--surface-3));
+  border-color: color-mix(in srgb, var(--brand-400) 30%, var(--line));
+}
+
+[data-theme="dark"] [data-slot="message-card"][data-variant="user"] {
+  background: var(--surface-3);
+  border-color: var(--line);
 }

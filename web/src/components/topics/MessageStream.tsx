@@ -329,8 +329,13 @@ export function MessageStream({
           </MessageScrollerContent>
         </MessageScrollerViewport>
         {compact ? null : <HistoryRail messages={messages} directory={directory} />}
-        <MessageScrollerButton className="size-9 border border-line-2 bg-surface p-0 text-ink-2 shadow-none hover:bg-surface-2 hover:text-ink">
-          <ChevronDown className="ic" aria-hidden="true" />
+        <MessageScrollerButton
+          className={cn(
+            "border border-line-2 bg-surface p-0 text-ink-2 hover:bg-surface-2 hover:text-ink",
+            compact ? "size-7 shadow-sm" : "size-9 shadow-none",
+          )}
+        >
+          <ChevronDown className={compact ? "size-3.5" : "ic"} aria-hidden="true" />
           <span className="sr-only">{t("chat.jumpToLatest")}</span>
         </MessageScrollerButton>
       </MessageScroller>

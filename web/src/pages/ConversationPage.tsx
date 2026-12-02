@@ -295,6 +295,7 @@ export function ConversationPage({
           filters={topicFilters}
           onFiltersChange={setTopicFilters}
           onLayoutChange={changeLayout}
+          onOpenPlaza={openPlaza}
           highlightedTopicId={topicId}
           creating={isCreating}
           onOpenNew={openNewTopic}

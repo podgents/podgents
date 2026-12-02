@@ -10,8 +10,8 @@ import {
 import {
   Archive,
   ArchiveRestore,
+  ArrowUp,
   AtSign,
-  ChevronDown,
   CornerDownRight,
   GitBranch,
   Lock,
@@ -23,19 +23,17 @@ import {
   Pin,
   PinOff,
   RotateCcw,
-  Send,
   Square,
 } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
-import { AgentPresence } from "@/components/gent/AgentPresence";
+import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { Composer } from "@/components/topics/Composer";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { buildDirectory } from "@/components/topics/directory";
-import { badgeVariants } from "@/components/ui/badge";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToast } from "@/components/ui/toast";
@@ -64,7 +62,7 @@ import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import type { Member } from "@/lib/identity";
 import { errorReasonKey } from "@/lib/messages";
-import type { PresenceState } from "@/lib/presence";
+import { PRESENCE_RULES, type PresenceState } from "@/lib/presence";
 import { projectColor } from "@/lib/projectColor";
 import {
   CARD_PRESETS,
@@ -523,308 +521,349 @@ export function TopicCard({
         onPointerDown={acknowledge}
         className="tc-card group/card"
       >
-        {/* Header: status trigger, editable title, live signals, and card actions */}
+        {/* Unified card header: compact status trigger, full-width title, actions, and quiet metadata */}
         <header className="tc-head">
-          <div className="tc-head-main">
-            <TopicStatusMenu
-              status={topic.status}
-              onSelect={(next) => void changeStatus(next)}
-              trigger={({ open }) => (
-                <button
-                  type="button"
-                  disabled={!canManage}
-                  aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
-                  aria-expanded={open}
-                  className={cn(
-                    badgeVariants({ variant: "outline" }),
-                    "tc-status-pill group/status",
-                    open && "border-line-2 bg-surface-3 text-ink",
-                  )}
-                >
-                  <TopicStatusIcon status={topic.status} />
-                  <span>{t(`topic.status.${topic.status}`)}</span>
-                  {canManage ? (
-                    <ChevronDown
-                      className="h-3 w-3 flex-none text-ink-4 transition-transform duration-150 group-data-[state=open]/status:rotate-180"
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                </button>
-              )}
-            />
-
-            {renaming ? (
-              <input
-                className="tc-title-input"
-                value={titleDraft}
-                autoFocus
-                aria-label={t("topic.rename")}
-                onChange={(event) => setTitleDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void commitTitle();
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    titleCancelled.current = true;
-                    setRenaming(false);
-                  }
-                }}
-                onBlur={() => void commitTitle()}
-              />
-            ) : (
-              <h3
-                className="tc-title"
-                onDoubleClick={canManage ? startRename : undefined}
-                title={topic.title}
-              >
-                {topic.title}
-              </h3>
-            )}
-
-            {topic.visibility === "private" ? (
-              <Lock className="h-3 w-3 flex-none text-ink-4" aria-label={t("topic.visibility.private")} />
-            ) : null}
-            {unread ? <span className="tc-unread-dot" aria-label={t("topics.unread")} /> : null}
-          </div>
-
-          <div className="tc-head-actions">
-            {hasCancelAll ? (
-              <button
-                type="button"
-                className="tc-icon-btn is-danger"
-                disabled={cancellingAll}
-                title={t("chat.cancelAll")}
-                aria-label={t("chat.cancelAll")}
-                onClick={() => void cancelAll()}
-              >
-                {cancellingAll ? (
-                  <MosaicSpinner size={12} />
-                ) : (
-                  <Square className="size-2.5 fill-current" strokeWidth={0} aria-hidden="true" />
-                )}
-              </button>
-            ) : null}
-
-            {canManage ? (
-              <button
-                type="button"
-                className={cn("tc-icon-btn tc-hover-act", pinned && "is-pinned")}
-                disabled={busyAction}
-                title={t(pinned ? "topics.unpin" : "topics.pin")}
-                aria-label={t(pinned ? "topics.unpin" : "topics.pin")}
-                aria-pressed={pinned}
-                onClick={() => void runPinnedToggle()}
-              >
-                {pinned ? <PinOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Pin className="h-3.5 w-3.5" aria-hidden="true" />}
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              className={cn("tc-icon-btn", detailOpen && "is-active")}
-              title={t("chat.detail")}
-              aria-label={t("chat.detail")}
-              aria-expanded={detailOpen}
-              onClick={() => {
-                acknowledge();
-                onOpenDetail(topic);
-              }}
-            >
-              <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              className="tc-icon-btn tc-hover-act"
-              title={t("topics.cards.focusSplit")}
-              aria-label={t("topics.cards.focusSplit")}
-              onClick={() => onOpenFocus(topic.id)}
-            >
-              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-
-            <Menu
-              align="end"
-              trigger={({ open }) => (
-                <button
-                  type="button"
-                  className={cn("tc-icon-btn", open && "is-active")}
-                  aria-label={t("topics.cards.size")}
-                  title={t("topics.cards.size")}
-                >
-                  <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              )}
-            >
-              {({ close }) => (
-                <>
-                  <MenuLabel>{t("topics.cards.size")}</MenuLabel>
-                  <div className="flex flex-wrap gap-1 px-2 pb-1.5 pt-0.5">
-                    {PRESET_ORDER.filter((preset) => canSpanWide || CARD_PRESETS[preset].colSpan === 1).map((preset) => {
-                      const presetSize = CARD_PRESETS[preset];
-                      const active = activePreset === preset;
-                      return (
-                        <button
-                          key={preset}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => {
-                            onResizePreset(topic.id, presetSize);
-                            close();
-                          }}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors duration-150",
-                            active
-                              ? "border-brand bg-brand-solid text-on-brand"
-                              : "border-line bg-surface text-ink-2 hover:border-line-2 hover:bg-surface-2",
-                          )}
-                        >
-                          <CardSizeGlyph colSpan={presetSize.colSpan} height={presetSize.height} active={active} />
-                          <span>{t(`topics.cards.preset.${preset}`)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <MenuItem
-                    icon={<RotateCcw className="h-3.5 w-3.5" />}
-                    onSelect={() => {
-                      close();
-                      onResetSize(topic.id);
-                    }}
-                  >
-                    {t("topics.cards.resetSizes")}
-                  </MenuItem>
-
-                  <MenuSeparator />
-                  {canManage ? (
-                    <MenuItem
-                      icon={<Pencil className="h-3.5 w-3.5" />}
-                      onSelect={() => {
-                        close();
-                        startRename();
-                      }}
-                    >
-                      {t("topic.rename")}
-                    </MenuItem>
-                  ) : null}
-                  <MenuItem
-                    icon={<CornerDownRight className="h-3.5 w-3.5" />}
-                    onSelect={() => {
-                      close();
-                      onOpenSubtopicDialog(topic);
-                    }}
-                  >
-                    {t("subtopic.new")}
-                  </MenuItem>
-                  {canManage ? (
-                    <MenuItem
-                      icon={archived ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
-                      onSelect={() => {
-                        close();
-                        void runArchiveToggle();
-                      }}
-                    >
-                      {t(archived ? "topics.restore" : "topics.archive")}
-                    </MenuItem>
-                  ) : null}
-                </>
-              )}
-            </Menu>
-          </div>
-        </header>
-
-        {/* Live participant & telemetry strip */}
-        <div className="tc-strip">
-          <div className="tc-presence">
-            {userParticipants.slice(0, 2).map((participant) => {
-              const entry = directory.get("user", participant.id);
-              return (
-                <UserAvatar
-                  key={participant.id}
-                  name={entry.name}
-                  avatar={entry.avatar}
-                  size={22}
-                  className="pres-user"
-                />
-              );
-            })}
-            {userParticipants.length > 0 && agentParticipants.length > 0 ? <span className="pres-sep" /> : null}
-            {visibleAgents.map((participant) => {
-              const entry = presence.get(participant.id);
-              return (
-                <AgentPresence
-                  key={participant.id}
-                  who={agentWho(participant.id)}
-                  name={directory.get("agent", participant.id).name}
-                  state={entry?.state ?? "idle"}
-                  className={participant.id === liveAgentId ? undefined : "is-tight"}
-                  onActivate={
-                    latestRunByAgent.has(participant.id)
-                      ? () => onOpenRun(topic.id, latestRunByAgent.get(participant.id)!)
-                      : undefined
-                  }
-                  activateLabel={t("chat.run.open")}
-                />
-              );
-            })}
-            {foldedAgentCount > 0 ? (
-              <span className="pres-more">+{foldedAgentCount}</span>
-            ) : null}
-          </div>
-
-          <div className="tc-meta-chips">
-            {projectLabel && topic.project_id ? (
-              <span className="tc-chip" title={projectLabel}>
-                <span className="tc-chip-dot" style={{ background: projectColor(topic.project_id) }} aria-hidden="true" />
-                <span className="truncate max-w-[96px]">{projectLabel}</span>
-              </span>
-            ) : null}
-
-            {progress && progress.total > 0 ? (
-              <Popover>
-                <PopoverTrigger asChild>
+          <div className="tc-head-top">
+            <div className="tc-head-main">
+              <TopicStatusMenu
+                status={topic.status}
+                onSelect={(next) => void changeStatus(next)}
+                trigger={({ open }) => (
                   <button
                     type="button"
-                    className="tc-chip tc-chip-interactive"
-                    title={t("detail.subtopicsProgress", { done: progress.done, total: progress.total })}
+                    disabled={!canManage}
+                    title={t(`topic.status.${topic.status}`)}
+                    aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
+                    aria-expanded={open}
+                    className={cn("tc-status-btn", open && "is-open")}
                   >
-                    <GitBranch className="h-3 w-3 text-ink-4" aria-hidden="true" />
-                    <span className="mono">{progress.done}/{progress.total}</span>
+                    <TopicStatusIcon status={topic.status} />
                   </button>
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-[240px] p-2">
-                  <div className="mb-1.5 flex items-center justify-between px-1 text-tiny text-ink-3">
-                    <span>{t("detail.subtopics")}</span>
-                    <span className="mono">{progress.done}/{progress.total}</span>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {topic.subtopics.map((sub) => (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        onClick={() => onOpenSubtopic(sub.id)}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-mini text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
-                      >
-                        <TopicStatusIcon status={sub.status} />
-                        <span className="min-w-0 flex-1 truncate">{sub.title}</span>
-                      </button>
-                    ))}
-                  </div>
-                </PopoverContent>
-              </Popover>
-            ) : null}
+                )}
+              />
 
-            <time
-              className="tc-time"
-              dateTime={topic.updated_at}
-              title={format.dateTime(topic.updated_at)}
-            >
-              {format.relative(topic.updated_at)}
-            </time>
+              {renaming ? (
+                <input
+                  className="tc-title-input"
+                  value={titleDraft}
+                  autoFocus
+                  aria-label={t("topic.rename")}
+                  onChange={(event) => setTitleDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void commitTitle();
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      titleCancelled.current = true;
+                      setRenaming(false);
+                    }
+                  }}
+                  onBlur={() => void commitTitle()}
+                />
+              ) : (
+                <h3
+                  className="tc-title"
+                  onDoubleClick={canManage ? startRename : undefined}
+                  title={topic.title}
+                >
+                  {topic.title}
+                </h3>
+              )}
+
+              {topic.visibility === "private" ? (
+                <Lock className="h-3 w-3 flex-none text-ink-4" aria-label={t("topic.visibility.private")} />
+              ) : null}
+              {unread ? <span className="tc-unread-dot" aria-label={t("topics.unread")} /> : null}
+            </div>
+
+            <div className="tc-head-actions">
+              {canManage ? (
+                <button
+                  type="button"
+                  className={cn("tc-icon-btn tc-hover-act group/pin", pinned && "is-pinned")}
+                  disabled={busyAction}
+                  title={t(pinned ? "topics.unpin" : "topics.pin")}
+                  aria-label={t(pinned ? "topics.unpin" : "topics.pin")}
+                  aria-pressed={pinned}
+                  onClick={() => void runPinnedToggle()}
+                >
+                  {pinned ? (
+                    <>
+                      <Pin className="h-3.5 w-3.5 group-hover/pin:hidden" aria-hidden="true" />
+                      <PinOff className="hidden h-3.5 w-3.5 group-hover/pin:block" aria-hidden="true" />
+                    </>
+                  ) : (
+                    <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                className="tc-icon-btn tc-hover-act"
+                title={t("topics.cards.focusSplit")}
+                aria-label={t("topics.cards.focusSplit")}
+                onClick={() => onOpenFocus(topic.id)}
+              >
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                className={cn("tc-icon-btn", detailOpen && "is-active")}
+                title={t("chat.detail")}
+                aria-label={t("chat.detail")}
+                aria-expanded={detailOpen}
+                onClick={() => {
+                  acknowledge();
+                  onOpenDetail(topic);
+                }}
+              >
+                <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              <Menu
+                align="end"
+                trigger={({ open }) => (
+                  <button
+                    type="button"
+                    className={cn("tc-icon-btn", open && "is-active")}
+                    aria-label={t("topics.cards.size")}
+                    title={t("topics.cards.size")}
+                  >
+                    <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              >
+                {({ close }) => (
+                  <>
+                    <MenuLabel>{t("topics.cards.size")}</MenuLabel>
+                    <div className="flex flex-wrap gap-1 px-2 pb-1.5 pt-0.5">
+                      {PRESET_ORDER.filter((preset) => canSpanWide || CARD_PRESETS[preset].colSpan === 1).map((preset) => {
+                        const presetSize = CARD_PRESETS[preset];
+                        const active = activePreset === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              onResizePreset(topic.id, presetSize);
+                              close();
+                            }}
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors duration-150",
+                              active
+                                ? "border-brand bg-brand-solid text-on-brand"
+                                : "border-line bg-surface text-ink-2 hover:border-line-2 hover:bg-surface-2",
+                            )}
+                          >
+                            <CardSizeGlyph colSpan={presetSize.colSpan} height={presetSize.height} active={active} />
+                            <span>{t(`topics.cards.preset.${preset}`)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <MenuItem
+                      icon={<RotateCcw className="h-3.5 w-3.5" />}
+                      onSelect={() => {
+                        close();
+                        onResetSize(topic.id);
+                      }}
+                    >
+                      {t("topics.cards.resetSizes")}
+                    </MenuItem>
+
+                    <MenuSeparator />
+                    {canManage ? (
+                      <MenuItem
+                        icon={<Pencil className="h-3.5 w-3.5" />}
+                        onSelect={() => {
+                          close();
+                          startRename();
+                        }}
+                      >
+                        {t("topic.rename")}
+                      </MenuItem>
+                    ) : null}
+                    <MenuItem
+                      icon={<CornerDownRight className="h-3.5 w-3.5" />}
+                      onSelect={() => {
+                        close();
+                        onOpenSubtopicDialog(topic);
+                      }}
+                    >
+                      {t("subtopic.new")}
+                    </MenuItem>
+                    {canManage ? (
+                      <MenuItem
+                        icon={archived ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
+                        onSelect={() => {
+                          close();
+                          void runArchiveToggle();
+                        }}
+                      >
+                        {t(archived ? "topics.restore" : "topics.archive")}
+                      </MenuItem>
+                    ) : null}
+                  </>
+                )}
+              </Menu>
+            </div>
           </div>
-        </div>
+
+          <div className="tc-head-meta">
+            <div className="tc-presence">
+              {userParticipants.length > 0 ? (
+                <div className="tc-avatar-stack">
+                  {userParticipants.slice(0, 2).map((participant) => {
+                    const entry = directory.get("user", participant.id);
+                    return (
+                      <UserAvatar
+                        key={participant.id}
+                        name={entry.name}
+                        avatar={entry.avatar}
+                        size={19}
+                        className="tc-stack-item"
+                      />
+                    );
+                  })}
+                </div>
+              ) : null}
+              {userParticipants.length > 0 && agentParticipants.length > 0 ? <span className="tc-meta-sep" aria-hidden="true" /> : null}
+              {visibleAgents.map((participant) => {
+                const entry = presence.get(participant.id);
+                const state = entry?.state ?? "idle";
+                const agentName = directory.get("agent", participant.id).name;
+                const runId = latestRunByAgent.get(participant.id);
+                const isLeadLive = participant.id === liveAgentId;
+                const rule = PRESENCE_RULES[state];
+
+                if (isLeadLive) {
+                  const content = (
+                    <>
+                      <AgentAvatar who={agentWho(participant.id)} size={18} state={state} name={agentName} showRing={false} />
+                      <span className="tc-live-agent-name">{agentName}</span>
+                      <span className="tc-live-agent-state">{t(rule.labelKey)}</span>
+                    </>
+                  );
+                  return runId ? (
+                    <button
+                      key={participant.id}
+                      type="button"
+                      className={cn("tc-live-agent is-link", `is-${state}`)}
+                      title={`${agentName} · ${t(rule.labelKey)} · ${t("chat.run.open")}`}
+                      aria-label={`${agentName} · ${t("chat.run.open")}`}
+                      onClick={() => onOpenRun(topic.id, runId)}
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <span key={participant.id} className={cn("tc-live-agent", `is-${state}`)} title={`${agentName} · ${t(rule.labelKey)}`}>
+                      {content}
+                    </span>
+                  );
+                }
+
+                const avatar = (
+                  <AgentAvatar
+                    who={agentWho(participant.id)}
+                    size={20}
+                    state={state}
+                    name={agentName}
+                    showRing={false}
+                  />
+                );
+                return runId ? (
+                  <button
+                    key={participant.id}
+                    type="button"
+                    className="tc-agent-dot-btn"
+                    title={`${agentName} · ${t("chat.run.open")}`}
+                    aria-label={`${agentName} · ${t("chat.run.open")}`}
+                    onClick={() => onOpenRun(topic.id, runId)}
+                  >
+                    {avatar}
+                  </button>
+                ) : (
+                  <span key={participant.id} className="tc-agent-dot">
+                    {avatar}
+                  </span>
+                );
+              })}
+              {foldedAgentCount > 0 ? <span className="tc-more-count">+{foldedAgentCount}</span> : null}
+              {hasCancelAll ? (
+                <button
+                  type="button"
+                  className="tc-stop-inline"
+                  disabled={cancellingAll}
+                  title={t("chat.cancelAll")}
+                  aria-label={t("chat.cancelAll")}
+                  onClick={() => void cancelAll()}
+                >
+                  {cancellingAll ? (
+                    <MosaicSpinner size={11} />
+                  ) : (
+                    <Square className="size-2 fill-current" strokeWidth={0} aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
+            </div>
+
+            <div className="tc-meta-chips">
+              {projectLabel && topic.project_id ? (
+                <span className="tc-meta-project" title={projectLabel}>
+                  <span className="tc-chip-dot" style={{ background: projectColor(topic.project_id) }} aria-hidden="true" />
+                  <span className="truncate max-w-[88px]">{projectLabel}</span>
+                </span>
+              ) : null}
+
+              {progress && progress.total > 0 ? (
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      className="tc-meta-sub"
+                      title={t("detail.subtopicsProgress", { done: progress.done, total: progress.total })}
+                    >
+                      <GitBranch className="h-3 w-3 text-ink-4" aria-hidden="true" />
+                      <span className="mono">{progress.done}/{progress.total}</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-[240px] p-2">
+                    <div className="mb-1.5 flex items-center justify-between px-1 text-tiny text-ink-3">
+                      <span>{t("detail.subtopics")}</span>
+                      <span className="mono">{progress.done}/{progress.total}</span>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      {topic.subtopics.map((sub) => (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => onOpenSubtopic(sub.id)}
+                          className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-mini text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
+                        >
+                          <TopicStatusIcon status={sub.status} />
+                          <span className="min-w-0 flex-1 truncate">{sub.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              ) : null}
+
+              <time
+                className="tc-time"
+                dateTime={topic.updated_at}
+                title={format.dateTime(topic.updated_at)}
+              >
+                {format.relative(topic.updated_at)}
+              </time>
+            </div>
+          </div>
+        </header>
 
         {/* Scrollable live conversation stream inside the card */}
         <div className="tc-feed">
@@ -975,7 +1014,7 @@ export function TopicCard({
                     aria-label={t("chat.send")}
                     onClick={() => void submitQuickReply()}
                   >
-                    <Send className="h-3 w-3" aria-hidden="true" />
+                    <ArrowUp className="h-3.5 w-3.5 stroke-[2.2]" aria-hidden="true" />
                   </button>
                 )}
               </div>
