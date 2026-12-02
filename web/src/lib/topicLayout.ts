@@ -111,15 +111,15 @@ export function writeCardSizes(scope: string, sizes: Record<string, TopicCardSiz
 export function defaultCardSize(topic: Topic): TopicCardSize {
   const isRunning = (topic.running_agents?.length ?? 0) > 0;
   if (isRunning || topic.pending_work > 0) {
-    return { colSpan: 1, height: 470 };
+    return { colSpan: 1, height: 460 };
   }
   if ((topic.subtopic_progress?.total ?? 0) > 0 && topic.last_message) {
-    return { colSpan: 1, height: 430 };
+    return { colSpan: 1, height: 420 };
   }
   if (topic.last_message) {
-    return { colSpan: 1, height: 375 };
+    return { colSpan: 1, height: 380 };
   }
-  return { colSpan: 1, height: 310 };
+  return { colSpan: 1, height: 296 };
 }
 
 /** Matches a preset name if the given dimensions sit close to one of the standard presets. */

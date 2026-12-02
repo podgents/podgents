@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useEventStream, useMeta } from "@/hooks/useControlPlane";
 import { usePageCrumb } from "@/components/shell/AppShell";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -53,15 +54,36 @@ export function ConversationPage({
   const [topicFilters, setTopicFilters] = useState<TopicFilters>(EMPTY_TOPIC_FILTERS);
   const layoutScope = `${session.config.workspaceId ?? ""}:${session.user?.id ?? ""}`;
   const [layout, setLayout] = useState<TopicLayoutMode>(() => readTopicLayout(layoutScope));
+  // Tracks whether the current layout mounted via the View Transition API so CSS entrance fades do not double-run.
+  const [layoutTransitioned, setLayoutTransitioned] = useState(false);
   useEffect(() => {
     setLayout(readTopicLayout(layoutScope));
+    setLayoutTransitioned(false);
   }, [layoutScope]);
   const changeLayout = useCallback(
     (next: TopicLayoutMode) => {
-      setLayout(next);
-      writeTopicLayout(layoutScope, next);
+      if (next === layout) return;
+      const commit = (usedViewTransition: boolean) => {
+        setLayoutTransitioned(usedViewTransition);
+        setLayout(next);
+        writeTopicLayout(layoutScope, next);
+      };
+      const reduced =
+        typeof document !== "undefined" &&
+        document.documentElement.getAttribute("data-motion") === "reduced";
+      const startTransition =
+        typeof document !== "undefined"
+          ? (document as Document & { startViewTransition?: (cb: () => void) => unknown }).startViewTransition
+          : undefined;
+      if (!reduced && typeof startTransition === "function") {
+        startTransition.call(document, () => {
+          flushSync(() => commit(true));
+        });
+      } else {
+        commit(false);
+      }
     },
-    [layoutScope],
+    [layout, layoutScope],
   );
 
   const activeSplitTopicId = layout === "split" ? topicId : null;
@@ -295,6 +317,7 @@ export function ConversationPage({
           filters={topicFilters}
           onFiltersChange={setTopicFilters}
           onLayoutChange={changeLayout}
+          onOpenPlaza={openPlaza}
           highlightedTopicId={topicId}
           creating={isCreating}
           onOpenNew={openNewTopic}
@@ -315,6 +338,7 @@ export function ConversationPage({
           onPreviewAttachment={openPreview}
           onDownloadAttachment={(attachment) => void download(attachment)}
           sizeScope={layoutScope}
+          skipEntrance={layoutTransitioned}
         />
 
         <AttachmentPreviewDialog
@@ -366,6 +390,7 @@ export function ConversationPage({
           </>
         }
         railWidth={rail.width}
+        skipEntrance={layoutTransitioned}
         creating={isCreating}
         allowEmptyNewStage={!topicList.loading && topicList.topics.length === 0}
         listLoading={topicList.loading}

@@ -6,7 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { ArrowUp, PanelRight, RotateCcw, Search, SquarePen, X } from "lucide-react";
+import { ArrowUp, Columns3, PanelRight, RotateCcw, Search, SquarePen, X } from "lucide-react";
 
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorNotice } from "@/components/ErrorNotice";
@@ -114,6 +114,7 @@ export interface TopicCardsViewProps {
   filters: TopicFilters;
   onFiltersChange: (next: TopicFilters) => void;
   onLayoutChange: (next: TopicLayoutMode) => void;
+  onOpenPlaza?: () => void;
   highlightedTopicId: string | null;
   creating: boolean;
   onOpenNew: () => void;
@@ -126,6 +127,8 @@ export interface TopicCardsViewProps {
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
   onDownloadAttachment: (attachment: MessageAttachment) => void;
   sizeScope: string;
+  /** Suppress CSS entrance animations when mounted via the View Transition API. */
+  skipEntrance?: boolean;
 }
 
 /**
@@ -154,6 +157,7 @@ export function TopicCardsView({
   filters,
   onFiltersChange,
   onLayoutChange,
+  onOpenPlaza,
   highlightedTopicId,
   creating,
   onOpenNew,
@@ -166,6 +170,7 @@ export function TopicCardsView({
   onPreviewAttachment,
   onDownloadAttachment,
   sizeScope,
+  skipEntrance = false,
 }: TopicCardsViewProps) {
   const { t } = useI18n();
   const { markRead } = useUnread();
@@ -175,10 +180,41 @@ export function TopicCardsView({
   const activeResizeRef = useRef<ActiveResize | null>(null);
   activeResizeRef.current = activeResize;
   const [pendingUpdates, setPendingUpdates] = useState<PendingCardUpdate[]>([]);
+  const [arrivedTopicId, setArrivedTopicId] = useState<string | null>(null);
+  const arrivedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (arrivedTimerRef.current !== null) window.clearTimeout(arrivedTimerRef.current);
+    };
+  }, []);
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [gridNode, setGridNode] = useState<HTMLDivElement | null>(null);
   const [canvasWidth, setCanvasWidth] = useState(1200);
+
+  // Pressing `/` outside text inputs focuses the wall search bar for fast keyboard filtering.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!searchInputRef.current) return;
+      event.preventDefault();
+      searchInputRef.current.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   // Shared slide-over conversation sheet & subtopic dialog state.
   const [subtopicTarget, setSubtopicTarget] = useState<Topic | null>(null);
@@ -349,6 +385,11 @@ export function TopicCardsView({
       scroller.scrollTo?.({ top: targetTop, behavior: "smooth" });
       markRead(lead.id, topics.find((item) => item.id === lead.id)?.watermark ?? 0);
     }
+    setArrivedTopicId(lead.id);
+    if (arrivedTimerRef.current !== null) window.clearTimeout(arrivedTimerRef.current);
+    arrivedTimerRef.current = window.setTimeout(() => {
+      setArrivedTopicId((current) => (current === lead.id ? null : current));
+    }, 1800);
     setPendingUpdates((current) => current.filter((item) => item.id !== lead.id));
   }, [pendingUpdates, masonry.rects, markRead, topics]);
 
@@ -513,20 +554,33 @@ export function TopicCardsView({
   const ghostRect = activeResize ? masonry.rects[activeResize.id] : undefined;
 
   return (
-    <div className="cards-page" data-stream-status={stream.status}>
+    <div
+      className="cards-page"
+      data-stream-status={stream.status}
+      data-layout-vt={skipEntrance ? "true" : undefined}
+    >
       <header className="cards-head">
         <div className="cards-head-left">
           <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} />
-          <h1 className="cards-title">{t("nav.topics")}</h1>
+          <h1 className="cards-title desk:sr-only">{t("nav.topics")}</h1>
           <TopicLayoutSwitch value="cards" onChange={onLayoutChange} />
+          <span className="cards-head-sep hidden md:block" aria-hidden="true" />
+          <div className="cards-quick-filters hidden md:flex">
+            <QuickFilters
+              value={filters}
+              onChange={onFiltersChange}
+              hasQuery={Boolean(query.trim())}
+              onClear={clearAll}
+            />
+          </div>
           {runningTopicCount > 0 || filters.runningOnly ? (
             <button
               type="button"
-              className="plaza-live-pill"
+              className="cards-live-pill"
               aria-pressed={filters.runningOnly}
               onClick={() => onFiltersChange({ ...filters, runningOnly: !filters.runningOnly })}
             >
-              <span className="plaza-live-dot" aria-hidden="true" />
+              <span className="cards-live-dot" aria-hidden="true" />
               <span>{t("topics.plaza.runningBadge", { count: runningTopicCount })}</span>
             </button>
           ) : null}
@@ -539,8 +593,19 @@ export function TopicCardsView({
           <div className="cards-search">
             <Search className="h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
             <input
+              ref={searchInputRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  if (query) {
+                    event.preventDefault();
+                    setQuery("");
+                  } else {
+                    event.currentTarget.blur();
+                  }
+                }
+              }}
               placeholder={t("topics.search")}
               aria-label={t("topics.search")}
             />
@@ -553,19 +618,25 @@ export function TopicCardsView({
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
-            ) : null}
-          </div>
-
-          <div className="cards-quick-filters hidden md:flex">
-            <QuickFilters
-              value={filters}
-              onChange={onFiltersChange}
-              hasQuery={Boolean(query.trim())}
-              onClear={clearAll}
-            />
+            ) : (
+              <kbd className="cards-search-kbd hidden desk:inline" aria-hidden="true">/</kbd>
+            )}
           </div>
 
           <TopicFilterMenu value={filters} onChange={onFiltersChange} projects={projectOptions} />
+
+          {onOpenPlaza ? (
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={t("topics.plaza.title")}
+              title={t("topics.plaza.title")}
+              onClick={onOpenPlaza}
+              className="text-ink-3 hover:text-ink"
+            >
+              <Columns3 className="ic" aria-hidden="true" />
+            </Button>
+          ) : null}
 
           {hasCustomSizes ? (
             <Button
@@ -726,6 +797,7 @@ export function TopicCardsView({
                       projectName={projectName}
                       canManage={canManage(topic)}
                       highlighted={highlightedTopicId === topic.id}
+                      arrived={arrivedTopicId === topic.id}
                       detailOpen={sheetTopic?.id === topic.id}
                       rect={rect}
                       canSpanWide={canSpanWide}
@@ -807,7 +879,7 @@ export function TopicCardsView({
         <SheetContent
           side="right"
           showClose={false}
-          className="flex w-[min(95vw,1100px)] max-w-none flex-col gap-0 overflow-hidden border-l border-line bg-surface p-0"
+          className="tc-sheet-content flex w-[min(95vw,1120px)] max-w-none flex-col gap-0 overflow-hidden border-l border-line bg-surface p-0"
         >
           <SheetHeader className="sr-only">
             <SheetTitle>

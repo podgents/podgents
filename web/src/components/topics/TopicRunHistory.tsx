@@ -44,12 +44,18 @@ export function TopicRunHistory({ history, directory, onOpenRun }: {
                 "transition-colors hover:bg-surface-3/70 focus-visible:shadow-ring",
               )}>
               <AgentMark agentId={agent.id} name={agent.name} size={20} />
-              <span className="max-w-12 shrink-0 truncate font-medium text-ink" title={agent.name}>{agent.name}</span>
+              <span
+                className={cn(
+                  "truncate font-medium text-ink",
+                  preview ? "max-w-12 shrink-0" : "min-w-0 flex-1",
+                )}
+                title={agent.name}
+              >
+                {agent.name}
+              </span>
               {preview ? (
                 <span data-slot="run-result-preview" className="min-w-0 max-w-48 flex-1 truncate text-ink-2" title={preview}>{preview}</span>
-              ) : (
-                <span className="min-w-0 flex-1" />
-              )}
+              ) : null}
               <RunStatus run={run} />
               <span className="flex-none truncate text-right font-mono text-micro tabular-nums text-ink-4">{duration > 0 ? formatDuration(duration) : "—"}</span>
               <time className="flex-none font-mono text-micro tabular-nums text-ink-4" dateTime={run.created_at} title={format.dateTime(run.created_at)}>{format.time(run.created_at)}</time>

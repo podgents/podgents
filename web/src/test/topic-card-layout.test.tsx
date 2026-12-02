@@ -620,4 +620,108 @@ describe("话题页卡片平铺视图与交互", () => {
       Object.defineProperty(window, "innerWidth", { value: prevWidth, writable: true, configurable: true });
     }
   });
+
+  it("支持 / 快捷键聚焦搜索、Escape 清空，并提供话题广场直达入口", async () => {
+    render(<Harness />);
+    await screen.findByRole("region", { name: "话题平铺视图" });
+
+    const searchInput = screen.getByLabelText("搜索名称、参与者…");
+    expect(document.activeElement).not.toBe(searchInput);
+
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(searchInput);
+
+    fireEvent.change(searchInput, { target: { value: "限流" } });
+    expect(screen.getByRole("article", { name: "集群网关限流改造" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "日志采样成本优化" })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchInput).toHaveValue("");
+    expect(screen.getByRole("article", { name: "日志采样成本优化" })).toBeInTheDocument();
+
+    const plazaBtn = screen.getByRole("button", { name: "话题广场" });
+    fireEvent.click(plazaBtn);
+    expect(window.location.hash).toBe("#/topics/plaza");
+  });
+
+  it("支持点击卡片标题打开侧滑对话、点击空闲智能体直达 @提及回复、拖拽附件显示落区", async () => {
+    render(<Harness />);
+    const card2 = await screen.findByRole("article", { name: "日志采样成本优化" });
+
+    // Clicking an idle agent avatar expands the composer with @Atlas prefilled, and re-clicking after clearing re-inserts it
+    const mentionBtn = within(card2).getByRole("button", { name: "回复 @Atlas" });
+    fireEvent.click(mentionBtn);
+    const textbox = await within(card2).findByRole("textbox");
+    await waitFor(() => {
+      expect(textbox.textContent).toContain("@Atlas");
+    });
+    typeInto(textbox, "");
+    fireEvent.click(mentionBtn);
+    await waitFor(() => {
+      expect(textbox.textContent).toContain("@Atlas");
+    });
+
+    // Clicking the card title opens the slide-over conversation sheet directly
+    fireEvent.click(within(card2).getByRole("button", { name: "日志采样成本优化" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("heading", { name: "日志采样成本优化", level: 1 })).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Dragging files over a card displays the drop overlay and clears cleanly on dragend
+    fireEvent.dragEnter(card2, { dataTransfer: { types: ["Files"] } });
+    expect(within(card2).getByText("松开添加附件")).toBeInTheDocument();
+    window.dispatchEvent(new Event("dragend"));
+    await waitFor(() => {
+      expect(within(card2).queryByText("松开添加附件")).not.toBeInTheDocument();
+    });
+  });
+
+  it("在支持 View Transition 时切换视图抑制重复 CSS 入场动画，降级环境保留淡入", async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, "startViewTransition");
+    const startViewTransition = vi.fn((cb: () => void) => {
+      cb();
+      return { finished: Promise.resolve() };
+    });
+
+    try {
+      Object.defineProperty(document, "startViewTransition", {
+        value: startViewTransition,
+        writable: true,
+        configurable: true,
+      });
+      const { container } = render(<Harness />);
+      await screen.findByRole("region", { name: "话题平铺视图" });
+
+      // Initial mount uses normal CSS entrance (not a view-transition switch)
+      expect(container.querySelector(".cards-page")).not.toHaveAttribute("data-layout-vt");
+
+      // Switch to split view via View Transition
+      fireEvent.click(screen.getByRole("button", { name: "分栏" }));
+      expect(startViewTransition).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".chat-layout")).toHaveAttribute("data-layout-vt", "true");
+
+      // Switch back to cards view via View Transition
+      fireEvent.click(screen.getByRole("button", { name: "平铺" }));
+      expect(startViewTransition).toHaveBeenCalledTimes(2);
+      expect(container.querySelector(".cards-page")).toHaveAttribute("data-layout-vt", "true");
+
+      // Fallback when View Transition API is unavailable keeps CSS entrance enabled
+      Object.defineProperty(document, "startViewTransition", {
+        value: undefined,
+        writable: true,
+        configurable: true,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "分栏" }));
+      expect(container.querySelector(".chat-layout")).not.toHaveAttribute("data-layout-vt");
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, "startViewTransition", originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, "startViewTransition");
+      }
+    }
+  });
 });
