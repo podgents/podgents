@@ -643,4 +643,34 @@ describe("话题页卡片平铺视图与交互", () => {
     fireEvent.click(plazaBtn);
     expect(window.location.hash).toBe("#/topics/plaza");
   });
+
+  it("支持点击卡片标题打开侧滑对话、点击空闲智能体直达 @提及回复、拖拽附件显示落区", async () => {
+    render(<Harness />);
+    const card2 = await screen.findByRole("article", { name: "日志采样成本优化" });
+
+    // Clicking an idle agent avatar expands the composer with @Atlas prefilled
+    const mentionBtn = within(card2).getByRole("button", { name: "回复 @Atlas" });
+    fireEvent.click(mentionBtn);
+    const textbox = await within(card2).findByRole("textbox");
+    await waitFor(() => {
+      expect(textbox.textContent).toContain("@Atlas");
+    });
+
+    // Clicking the card title opens the slide-over conversation sheet directly
+    fireEvent.click(within(card2).getByRole("button", { name: "日志采样成本优化" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("heading", { name: "日志采样成本优化", level: 1 })).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    // Dragging files over a card displays the drop overlay and leaves cleanly on dragLeave
+    fireEvent.dragEnter(card2, { dataTransfer: { types: ["Files"] } });
+    expect(within(card2).getByText("松开添加附件")).toBeInTheDocument();
+    fireEvent.dragLeave(card2, { dataTransfer: { types: ["Files"] } });
+    await waitFor(() => {
+      expect(within(card2).queryByText("松开添加附件")).not.toBeInTheDocument();
+    });
+  });
 });

@@ -177,6 +177,14 @@ export function TopicCardsView({
   const activeResizeRef = useRef<ActiveResize | null>(null);
   activeResizeRef.current = activeResize;
   const [pendingUpdates, setPendingUpdates] = useState<PendingCardUpdate[]>([]);
+  const [arrivedTopicId, setArrivedTopicId] = useState<string | null>(null);
+  const arrivedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (arrivedTimerRef.current !== null) window.clearTimeout(arrivedTimerRef.current);
+    };
+  }, []);
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -374,6 +382,11 @@ export function TopicCardsView({
       scroller.scrollTo?.({ top: targetTop, behavior: "smooth" });
       markRead(lead.id, topics.find((item) => item.id === lead.id)?.watermark ?? 0);
     }
+    setArrivedTopicId(lead.id);
+    if (arrivedTimerRef.current !== null) window.clearTimeout(arrivedTimerRef.current);
+    arrivedTimerRef.current = window.setTimeout(() => {
+      setArrivedTopicId((current) => (current === lead.id ? null : current));
+    }, 1800);
     setPendingUpdates((current) => current.filter((item) => item.id !== lead.id));
   }, [pendingUpdates, masonry.rects, markRead, topics]);
 
@@ -777,6 +790,7 @@ export function TopicCardsView({
                       projectName={projectName}
                       canManage={canManage(topic)}
                       highlighted={highlightedTopicId === topic.id}
+                      arrived={arrivedTopicId === topic.id}
                       detailOpen={sheetTopic?.id === topic.id}
                       rect={rect}
                       canSpanWide={canSpanWide}

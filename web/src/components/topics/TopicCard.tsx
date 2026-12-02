@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -24,6 +25,7 @@ import {
   PinOff,
   RotateCcw,
   Square,
+  Upload,
 } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -94,6 +96,7 @@ export interface TopicCardProps {
   projectName: (id: string) => string | undefined;
   canManage: boolean;
   highlighted?: boolean;
+  arrived?: boolean;
   detailOpen?: boolean;
   rect: { x: number; y: number; width: number; height: number; colSpan: TopicCardSpan };
   canSpanWide: boolean;
@@ -133,6 +136,7 @@ export function TopicCard({
   projectName,
   canManage,
   highlighted = false,
+  arrived = false,
   detailOpen = false,
   rect,
   canSpanWide,
@@ -192,6 +196,7 @@ export function TopicCard({
 
   const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopic.id)));
   const [autoMention, setAutoMention] = useState(false);
+  const [mentionTarget, setMentionTarget] = useState<string | null>(null);
   const [quickDraft, setQuickDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -203,10 +208,56 @@ export function TopicCard({
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [busyAction, setBusyAction] = useState(false);
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const [freshPulse, setFreshPulse] = useState(false);
+  const dragDepthRef = useRef(0);
+  const seenMsgIdRef = useRef<string | null>(null);
+  const freshTimerRef = useRef<number | null>(null);
   const titleCancelled = useRef(false);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const quickFileRef = useRef<HTMLInputElement | null>(null);
   const syncedVersionRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (freshTimerRef.current !== null) window.clearTimeout(freshTimerRef.current);
+    };
+  }, []);
+
+  // Emit a brief arrival glow when a new message from another participant lands in a hydrated card.
+  useEffect(() => {
+    const latest = conversation.messages[conversation.messages.length - 1];
+    if (!latest) return;
+    if (seenMsgIdRef.current === null) {
+      seenMsgIdRef.current = latest.id;
+      return;
+    }
+    if (seenMsgIdRef.current === latest.id) return;
+    seenMsgIdRef.current = latest.id;
+    if (latest.author_kind === "user" && latest.author_id === currentUserId) return;
+    setFreshPulse(true);
+    if (freshTimerRef.current !== null) window.clearTimeout(freshTimerRef.current);
+    freshTimerRef.current = window.setTimeout(() => setFreshPulse(false), 1500);
+  }, [conversation.messages, currentUserId]);
+
+  // Keep the latest message visible when the inline composer expands and reduces feed height.
+  const expandComposer = useCallback(
+    (opts: { mention?: boolean; targetName?: string | null } = {}) => {
+      const viewport = document.getElementById(`topic-stream-${topic.id}`);
+      const nearBottom = viewport
+        ? viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 56
+        : false;
+      setAutoMention(Boolean(opts.mention));
+      setMentionTarget(opts.targetName ?? null);
+      setComposerActive(true);
+      if (nearBottom && viewport) {
+        window.requestAnimationFrame(() => {
+          viewport.scrollTop = viewport.scrollHeight;
+        });
+      }
+    },
+    [topic.id],
+  );
 
   // Keep hydrated card state synced when mutated from the detail sidebar.
   useEffect(() => {
@@ -236,6 +287,7 @@ export function TopicCard({
       }
       if (readDraft(topic.id).trim().length > 0 || attachmentDraft.items.length > 0) return;
       setAutoMention(false);
+      setMentionTarget(null);
       setComposerActive(false);
     };
     const onPointerDown = (event: PointerEvent) => maybeCollapse(event.target);
@@ -247,6 +299,42 @@ export function TopicCard({
       document.removeEventListener("focusin", onFocusIn, true);
     };
   }, [composerActive, sending, topic.id, attachmentDraft.items.length]);
+
+  const hasDraggedFiles = (event: ReactDragEvent<HTMLElement>) =>
+    Array.from(event.dataTransfer?.types ?? []).includes("Files");
+
+  const handleCardDragEnter = (event: ReactDragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setFileDragOver(true);
+  };
+
+  const handleCardDragOver = (event: ReactDragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleCardDragLeave = (event: ReactDragEvent<HTMLElement>) => {
+    if (!fileDragOver) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setFileDragOver(false);
+  };
+
+  const handleCardDrop = (event: ReactDragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setFileDragOver(false);
+    const files = event.dataTransfer?.files;
+    if (files && files.length > 0) {
+      acknowledge();
+      expandComposer();
+      void attachmentDraft.upload(files);
+    }
+  };
 
   const localizeFailure = useCallback(
     (failure: ApiFailure | null, fallbackKey: string) => {
@@ -513,12 +601,19 @@ export function TopicCard({
         data-running={isRunning ? "true" : undefined}
         data-pinned={pinned ? "true" : undefined}
         data-highlighted={highlighted ? "true" : undefined}
+        data-arrived={arrived ? "true" : undefined}
+        data-fresh={freshPulse ? "true" : undefined}
+        data-drag-over={fileDragOver ? "true" : undefined}
         data-detail-open={detailOpen ? "true" : undefined}
         data-pending-approval={pendingApprovalCount > 0 ? "true" : undefined}
         style={spotlightStyle}
         onMouseMove={onMouseMove}
         onMouseLeave={onMouseLeave}
         onPointerDown={acknowledge}
+        onDragEnter={handleCardDragEnter}
+        onDragOver={handleCardDragOver}
+        onDragLeave={handleCardDragLeave}
+        onDrop={handleCardDrop}
         className="tc-card group/card"
       >
         {/* Unified card header: compact status trigger, full-width title, actions, and quiet metadata */}
@@ -563,12 +658,17 @@ export function TopicCard({
                   onBlur={() => void commitTitle()}
                 />
               ) : (
-                <h3
-                  className="tc-title"
-                  onDoubleClick={canManage ? startRename : undefined}
-                  title={topic.title}
-                >
-                  {topic.title}
+                <h3 className="tc-title" title={topic.title}>
+                  <button
+                    type="button"
+                    className="tc-title-btn"
+                    onClick={() => {
+                      acknowledge();
+                      onOpenFocus(topic.id);
+                    }}
+                  >
+                    {topic.title}
+                  </button>
                 </h3>
               )}
 
@@ -788,9 +888,19 @@ export function TopicCard({
                     {avatar}
                   </button>
                 ) : (
-                  <span key={participant.id} className="tc-agent-dot">
+                  <button
+                    key={participant.id}
+                    type="button"
+                    className="tc-agent-dot-btn"
+                    title={t("topics.cards.mentionAgent", { name: agentName })}
+                    aria-label={t("topics.cards.mentionAgent", { name: agentName })}
+                    onClick={() => {
+                      acknowledge();
+                      expandComposer({ targetName: agentName });
+                    }}
+                  >
                     {avatar}
-                  </span>
+                  </button>
                 );
               })}
               {foldedAgentCount > 0 ? <span className="tc-more-count">+{foldedAgentCount}</span> : null}
@@ -901,14 +1011,44 @@ export function TopicCard({
           )}
         </div>
 
+        {/* Quiet live-activity whisper at the foot of free-mode running cards */}
+        {topic.mode === "free" && isRunning && liveAgentId ? (() => {
+          const liveName = directory.get("agent", liveAgentId).name;
+          const liveState = presence.get(liveAgentId)?.state ?? "working";
+          const liveRule = PRESENCE_RULES[liveState];
+          const liveRunId = latestRunByAgent.get(liveAgentId);
+          return (
+            <div className="tc-live-whisper">
+              {liveRunId ? (
+                <button
+                  type="button"
+                  className="tc-live-whisper-btn"
+                  onClick={() => onOpenRun(topic.id, liveRunId)}
+                  title={`${liveName} · ${t("chat.run.open")}`}
+                >
+                  <MosaicSpinner size={11} />
+                  <span className="truncate">{liveName} · {t(liveRule.labelKey)}</span>
+                </button>
+              ) : (
+                <span className="tc-live-whisper-btn">
+                  <MosaicSpinner size={11} />
+                  <span className="truncate">{liveName} · {t(liveRule.labelKey)}</span>
+                </span>
+              )}
+            </div>
+          );
+        })() : null}
+
         {/* Direct inline composer (upgrades seamlessly to full rich Composer on interaction) */}
         <div
           ref={composerWrapRef}
           className="tc-composer-wrap"
+          data-expanded={composerActive ? "true" : undefined}
           onKeyDown={(event) => {
             if (!composerActive || event.key !== "Escape" || event.defaultPrevented || sending) return;
             if (readDraft(topic.id).trim().length > 0 || attachmentDraft.items.length > 0) return;
             setAutoMention(false);
+            setMentionTarget(null);
             setComposerActive(false);
           }}
         >
@@ -920,37 +1060,41 @@ export function TopicCard({
             onChange={(event) => {
               if (event.target.files && event.target.files.length > 0) {
                 acknowledge();
-                setComposerActive(true);
+                expandComposer();
                 void attachmentDraft.upload(event.target.files);
               }
               event.target.value = "";
             }}
           />
           {composerActive ? (
-            <Composer
-              compact
-              autoFocus
-              autoMention={autoMention}
-              directory={directory}
-              presence={presence}
-              sending={sending}
-              failure={sendError}
-              activeRuns={activeRuns.length}
-              onStop={() => void stopRuns(activeRuns.map((run) => run.id))}
-              attachments={attachmentDraft.items}
-              onUpload={attachmentDraft.upload}
-              onRemoveAttachment={attachmentDraft.remove}
-              onPreviewAttachment={(att) => onPreviewAttachment(att)}
-              draftId={topic.id}
-              onRestoreAttachments={attachmentDraft.restore}
-              onSend={sendMessage}
-              onSubmitted={() => {
-                setAutoMention(false);
-                setQuickDraft("");
-                setComposerActive(false);
-              }}
-              onOpenSubtopic={() => onOpenSubtopicDialog(topic)}
-            />
+            <div className="tc-composer-reveal">
+              <Composer
+                compact
+                autoFocus
+                autoMention={autoMention}
+                initialMentionName={mentionTarget}
+                directory={directory}
+                presence={presence}
+                sending={sending}
+                failure={sendError}
+                activeRuns={activeRuns.length}
+                onStop={() => void stopRuns(activeRuns.map((run) => run.id))}
+                attachments={attachmentDraft.items}
+                onUpload={attachmentDraft.upload}
+                onRemoveAttachment={attachmentDraft.remove}
+                onPreviewAttachment={(att) => onPreviewAttachment(att)}
+                draftId={topic.id}
+                onRestoreAttachments={attachmentDraft.restore}
+                onSend={sendMessage}
+                onSubmitted={() => {
+                  setAutoMention(false);
+                  setMentionTarget(null);
+                  setQuickDraft("");
+                  setComposerActive(false);
+                }}
+                onOpenSubtopic={() => onOpenSubtopicDialog(topic)}
+              />
+            </div>
           ) : (
             <div className="tc-quick-bar">
               <div className="tc-quick-pill">
@@ -970,8 +1114,7 @@ export function TopicCard({
                   aria-label={t("chat.mention")}
                   onClick={() => {
                     acknowledge();
-                    setAutoMention(true);
-                    setComposerActive(true);
+                    expandComposer({ mention: true });
                   }}
                 >
                   <AtSign className="h-3.5 w-3.5" aria-hidden="true" />
@@ -984,8 +1127,7 @@ export function TopicCard({
                   aria-label={t("chat.composerPlaceholder")}
                   onFocus={() => {
                     acknowledge();
-                    setAutoMention(false);
-                    setComposerActive(true);
+                    expandComposer();
                   }}
                   onChange={(event) => setQuickDraft(event.target.value)}
                   onKeyDown={(event) => {
@@ -1014,7 +1156,11 @@ export function TopicCard({
                     aria-label={t("chat.send")}
                     onClick={() => void submitQuickReply()}
                   >
-                    <ArrowUp className="h-3.5 w-3.5 stroke-[2.2]" aria-hidden="true" />
+                    {sending ? (
+                      <MosaicSpinner size={11} />
+                    ) : (
+                      <ArrowUp className="h-3.5 w-3.5 stroke-[2.2]" aria-hidden="true" />
+                    )}
                   </button>
                 )}
               </div>
@@ -1026,6 +1172,16 @@ export function TopicCard({
             </div>
           )}
         </div>
+
+        {/* Frosted file-drop overlay when dragging attachments onto this card */}
+        {fileDragOver ? (
+          <div className="tc-drop-overlay" aria-live="polite">
+            <div className="tc-drop-pill">
+              <Upload className="h-4 w-4 text-brand-500" aria-hidden="true" />
+              <span>{t("topics.cards.dropFiles")}</span>
+            </div>
+          </div>
+        ) : null}
 
         {/* Precision corner & edge resize handles (left, right, bottom, bottom-left, bottom-right) */}
         {canResizeLeft ? (

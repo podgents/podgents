@@ -15,6 +15,7 @@ import type { PresenceState } from "@/lib/presence"
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
 import { AgentAvatar } from "@/components/gent/AgentPresence"
+import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor"
 import { ComposerToolbar } from "./ComposerToolbar"
 import type { DirectoryEntry, Directory } from "./directory"
@@ -52,6 +53,8 @@ export interface ComposerProps {
   autoFocus?: boolean
   /** Insert `@` and open the mention popover immediately on mount. */
   autoMention?: boolean
+  /** Pre-insert `@name ` and focus when targeting a specific participant directly from a card. */
+  initialMentionName?: string | null
   /** Invoked after a message sends and the editor clears. */
   onSubmitted?: () => void
 }
@@ -95,6 +98,7 @@ export function Composer({
   compact = false,
   autoFocus = false,
   autoMention = false,
+  initialMentionName = null,
   onSubmitted,
 }: ComposerProps) {
   const { t } = useI18n()
@@ -134,6 +138,20 @@ export function Composer({
     setMentionQuery("")
     setMentionOpen(true)
   }, [autoMention])
+
+  const initialMentionAppliedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!initialMentionName || initialMentionAppliedRef.current === initialMentionName) return
+    initialMentionAppliedRef.current = initialMentionName
+    const token = `@${initialMentionName} `
+    const current = editorRef.current?.getMarkdown() ?? ""
+    if (!current.includes(`@${initialMentionName}`)) {
+      const next = current.trim().length === 0 ? token : `${current}${current.endsWith(" ") ? "" : " "}${token}`
+      editorRef.current?.setMarkdown(next, next.length)
+      change(next)
+    }
+    editorRef.current?.focus()
+  }, [initialMentionName, change])
 
   const candidates = useMemo(() => {
     const query = mentionQuery.trim().toLowerCase()
@@ -371,6 +389,11 @@ export function Composer({
                 <CornerDownRight className="ic" aria-hidden="true" />
               </Button>
               <div className="ms-auto flex items-center gap-2">
+                {compact && canSend && !sending ? (
+                  <kbd className="hidden border-0 bg-transparent p-0 text-[10.5px] text-ink-4 opacity-75 desk:inline" aria-hidden="true">
+                    ⌘↵
+                  </kbd>
+                ) : null}
                 {showStop ? (
                   <Button
                     size="icon"
@@ -402,7 +425,11 @@ export function Composer({
                       "disabled:bg-surface-3 disabled:text-ink-4",
                     )}
                   >
-                    <ArrowUp className="size-4 stroke-[2.2]" aria-hidden="true" />
+                    {sending ? (
+                      <MosaicSpinner size={12} />
+                    ) : (
+                      <ArrowUp className="size-4 stroke-[2.2]" aria-hidden="true" />
+                    )}
                   </Button>
                 )}
               </div>
