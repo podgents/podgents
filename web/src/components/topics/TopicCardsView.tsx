@@ -286,6 +286,24 @@ export function TopicCardsView({
     () => packTopicMasonry(masonryItems, canvasWidth, CARD_GRID_GAP, CARD_MIN_COL_WIDTH),
     [masonryItems, canvasWidth],
   );
+  const visualIndexById = useMemo(() => {
+    const indexes = new Map<string, number>();
+    visibleTopics.forEach((topic, index) => indexes.set(topic.id, index));
+    return indexes;
+  }, [visibleTopics]);
+  /**
+   * Keep DOM order stable while activity reorders the masonry: cards are absolutely
+   * positioned, so rendering them by creation sequence moves them visually without
+   * re-parenting their message streams, which would reset each stream's scroll.
+   */
+  const renderedTopics = useMemo(
+    () =>
+      [...visibleTopics].sort((left, right) => {
+        const createdAt = left.created_at.localeCompare(right.created_at);
+        return createdAt !== 0 ? createdAt : left.id.localeCompare(right.id);
+      }),
+    [visibleTopics],
+  );
   const canSpanWide = masonry.cols >= 2;
   const filterSig = useMemo(() => JSON.stringify({ filters, query }), [filters, query]);
 
@@ -973,9 +991,10 @@ export function TopicCardsView({
                   </>
                 ) : null}
 
-                {visibleTopics.map((topic, index) => {
+                {renderedTopics.map((topic) => {
                   const rect = masonry.rects[topic.id];
                   if (!rect) return null;
+                  const index = visualIndexById.get(topic.id) ?? 0;
                   const { canResizeLeft, canResizeRight } = cardEdgeResizeCapabilities(
                     rect,
                     masonry.colWidth,
