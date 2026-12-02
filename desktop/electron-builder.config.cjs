@@ -38,9 +38,12 @@ module.exports = {
     buildResources: "build",
   },
   files: ["dist/**/*", "setup/**/*", "build/icon.png", "package.json"],
-  // Daemon, Pi, the bundled tools, and the macOS installer live outside the asar so they stay executable.
+  // Daemon, Pi, the bundled tools, the license notices, and the macOS installer live outside the asar.
   extraResources: [
     { from: "runtime", to: "runtime", filter: ["**/*"] },
+    { from: "../LICENSE", to: "LICENSE" },
+    { from: "../NOTICE", to: "NOTICE" },
+    { from: "../THIRD_PARTY_NOTICES.md", to: "THIRD_PARTY_NOTICES.md" },
     { from: "../scripts/install-desktop.sh", to: "install-desktop.sh" },
   ],
   extraMetadata: {
