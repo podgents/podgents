@@ -1117,6 +1117,28 @@ paths:
             application/octet-stream:
               schema: { type: string, format: binary }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/search:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+    get:
+      tags: [workspace]
+      operationId: searchWorkspace
+      summary: 全局搜索工作空间内可访问的对象（按调用方权限与可见性过滤）
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+          description: 搜索关键词；为空时返回最近的核心对象建议。
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 20 }
+          description: 每类对象返回上限。
+      responses:
+        "200":
+          description: 匹配到的工作空间对象列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceSearchResponse" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/repos:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -9992,6 +10014,52 @@ components:
                   properties:
                     ts: { type: integer, format: int64 }
                     value: { type: number }
+
+    SearchResultItem:
+      type: object
+      required: [id, kind, title, path]
+      properties:
+        id: { type: string }
+        kind:
+          type: string
+          enum:
+            - topic
+            - agent
+            - project
+            - app
+            - work_group
+            - automation
+            - machine
+            - cluster
+            - environment
+            - ingress
+            - certificate
+            - dashboard
+            - alert_rule
+            - alert_event
+            - ops_incident
+            - monitoring_config
+            - skill
+            - repository
+            - connection
+            - member
+            - role
+            - field
+        title: { type: string }
+        subtitle: { type: string }
+        status: { type: string }
+        path: { type: string }
+        avatar: { type: string }
+        updated_at: { type: string, format: date-time }
+
+    WorkspaceSearchResponse:
+      type: object
+      required: [query, items]
+      properties:
+        query: { type: string }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SearchResultItem" }
 
     EventEnvelope:
       type: object
