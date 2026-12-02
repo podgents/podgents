@@ -962,9 +962,10 @@ func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter Eve
 		args = append(args, rid)
 		conds = append(conds, fmt.Sprintf("e.rule_id = $%d", len(args)))
 	}
-	if kw := strings.TrimSpace(filter.Query); kw != "" {
-		args = append(args, "%"+kw+"%")
-		conds = append(conds, fmt.Sprintf("(e.rule_name ILIKE $%d OR e.target_name ILIKE $%d OR e.metric_name ILIKE $%d)", len(args), len(args), len(args)))
+	for _, token := range strings.Fields(filter.Query) {
+		args = append(args, "%"+token+"%")
+		idx := len(args)
+		conds = append(conds, fmt.Sprintf("(e.rule_name ILIKE $%d OR e.target_name ILIKE $%d OR e.metric_name ILIKE $%d OR e.id::text ILIKE $%d)", idx, idx, idx, idx))
 	}
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {

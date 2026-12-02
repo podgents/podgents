@@ -1,8 +1,13 @@
 package httpapi
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/auth"
 )
 
 func TestScoreSearchMatch(t *testing.T) {
@@ -70,5 +75,28 @@ func TestRankAndCapSearch(t *testing.T) {
 		if got[i].ID != want {
 			t.Fatalf("index %d id = %s, want %s", i, got[i].ID, want)
 		}
+	}
+}
+
+func TestSearchAppPermissionRequiresPerAppCheckForMembers(t *testing.T) {
+	server := &Server{}
+	req := &http.Request{}
+	ctx := context.WithValue(req.Context(), contextKeyPrincipal, auth.Principal{UserID: "u-member"})
+	ctx = context.WithValue(ctx, contextKeyMembership, auth.Membership{
+		WorkspaceID: "ws-1",
+		Role:        v1.RoleMember,
+		Permissions: v1.PresetPermissionPoints(v1.RoleMember),
+		AppIDs:      []string{"app-granted"},
+	})
+	req = req.WithContext(ctx)
+
+	if server.can(req, v1.PermAppRead, "") {
+		t.Fatal("empty appID must be denied for member")
+	}
+	if !server.can(req, v1.PermAppRead, "app-granted") {
+		t.Fatal("granted appID must be allowed for member")
+	}
+	if server.can(req, v1.PermAppRead, "app-other") {
+		t.Fatal("ungranted appID must be denied for member")
 	}
 }

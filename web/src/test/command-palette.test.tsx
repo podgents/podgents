@@ -14,17 +14,18 @@ import { I18nProvider } from "@/lib/i18n";
 import { presetPermissionPoints } from "@/lib/permissions";
 import { PreferencesProvider } from "@/providers/preferences";
 
-const { mockSession, setPermissions } = vi.hoisted(() => {
+const { mockSession, setPermissions, setWorkspaceId } = vi.hoisted(() => {
   let perms = new Set<string>();
+  let wsId = "ws-1";
   const build = () => ({
     status: "authenticated" as const,
     user: { id: "u-1", email: "dev@example.dev", display_name: "Dev", locale: "zh-CN", timezone: "Asia/Shanghai" },
-    workspace: { id: "ws-1", name: "Main Workspace", role: "admin", permissions: [...perms], member_count: 3 },
+    workspace: { id: wsId, name: wsId === "ws-1" ? "Main Workspace" : "Lab Workspace", role: "admin", permissions: [...perms], member_count: 3 },
     workspaces: [
       { id: "ws-1", name: "Main Workspace", role: "admin", permissions: [...perms], member_count: 3 },
       { id: "ws-2", name: "Lab Workspace", role: "member", permissions: [], member_count: 1 },
     ],
-    config: { baseUrl: "", workspaceId: "ws-1", token: "tok-1" },
+    config: { baseUrl: "", workspaceId: wsId, token: "tok-1" },
     can: (point: string) => perms.has(point),
     selectWorkspace: vi.fn(),
     signOut: vi.fn(),
@@ -34,6 +35,9 @@ const { mockSession, setPermissions } = vi.hoisted(() => {
     mockSession: build,
     setPermissions: (next: Set<string>) => {
       perms = next;
+    },
+    setWorkspaceId: (next: string) => {
+      wsId = next;
     },
   };
 });
@@ -65,6 +69,7 @@ function renderPalette(open = true, onClose = vi.fn()) {
 describe("CommandPalette", () => {
   beforeEach(() => {
     setPermissions(new Set<string>(presetPermissionPoints("admin")));
+    setWorkspaceId("ws-1");
     window.location.hash = "#/console";
     searchWorkspaceMock.mockReset();
   });
@@ -174,5 +179,52 @@ describe("CommandPalette", () => {
     expect(screen.queryByText("基础设施")).not.toBeInTheDocument();
     expect(screen.queryByText("监控与告警")).not.toBeInTheDocument();
     expect(screen.queryByText("统计")).not.toBeInTheDocument();
+  });
+
+  it("clears previous results on workspace switch and offers retry on search failure", async () => {
+    let mode: "ws1" | "fail" | "ws2" = "ws1";
+    searchWorkspaceMock.mockImplementation(async (_cfg, ws) => {
+      if (mode === "fail") throw new Error("network");
+      if (ws === "ws-1") {
+        return {
+          query: "",
+          items: [{ id: "t-old", kind: "topic", title: "Old Workspace Topic", path: "topics/t-old" }],
+        };
+      }
+      return {
+        query: "",
+        items: [{ id: "t-new", kind: "topic", title: "New Workspace Topic", path: "topics/t-new" }],
+      };
+    });
+
+    const { rerender } = renderPalette(true);
+    await waitFor(() => {
+      expect(screen.getByText("Old Workspace Topic")).toBeInTheDocument();
+    });
+
+    setWorkspaceId("ws-2");
+    mode = "fail";
+    rerender(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <CommandRegistryProvider>
+            <CommandPalette open={true} onClose={vi.fn()} />
+          </CommandRegistryProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Old Workspace Topic")).not.toBeInTheDocument();
+      expect(screen.getByText("加载失败")).toBeInTheDocument();
+      expect(screen.getByText("重试")).toBeInTheDocument();
+    });
+
+    mode = "ws2";
+    fireEvent.click(screen.getByText("重试"));
+
+    await waitFor(() => {
+      expect(screen.getByText("New Workspace Topic")).toBeInTheDocument();
+    });
   });
 });

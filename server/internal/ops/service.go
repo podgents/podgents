@@ -478,6 +478,11 @@ func (s *Service) ListIncidents(ctx context.Context, workspaceID string, filter 
 			conds = append(conds, fmt.Sprintf("i.state = $%d", len(args)))
 		}
 	}
+	for _, token := range strings.Fields(filter.Query) {
+		args = append(args, "%"+token+"%")
+		idx := len(args)
+		conds = append(conds, fmt.Sprintf("(i.title ILIKE $%d OR i.object_name ILIKE $%d OR i.object_kind ILIKE $%d OR coalesce(ae.rule_name, '') ILIKE $%d OR coalesce(a.name, '') ILIKE $%d OR i.id::text ILIKE $%d)", idx, idx, idx, idx, idx, idx))
+	}
 	args = append(args, limit)
 
 	query := fmt.Sprintf(`
