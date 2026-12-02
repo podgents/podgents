@@ -142,10 +142,12 @@ Daemon 会自动探测本机已安装的 26+ 种 Agent CLI、登录状态、模�
 
 ## 3. 安装桌面客户端（可选）
 
-Windows 与 Linux 安装包可在 [GitHub Releases](https://github.com/podgents/podgents/releases) 获取；Apple Silicon macOS 执行以下命令可自动校验 \`SHA256SUMS\` 并清理系统隔离属性完成安装或升级：
+Windows 与 Linux 安装包可在 [GitHub Releases](https://github.com/podgents/podgents/releases) 获取；Apple Silicon macOS 可从源码本地构建并安装（需 Go 1.26+ 与 Node.js 22.12+，自动校验 \`SHA256SUMS\` 并清理系统隔离属性）：
 
 \`\`\`bash
-curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash
+git clone https://github.com/podgents/podgents.git
+cd podgents
+./scripts/update-desktop.sh --no-pull
 \`\`\`
 
 ## 4. 发起首个多 Agent 话题
@@ -208,10 +210,12 @@ The Daemon automatically probes installed Agent CLIs, auth status, available mod
 
 ## 3. Install PodGents Desktop (optional)
 
-Download Windows or Linux installers from [GitHub Releases](https://github.com/podgents/podgents/releases). On Apple Silicon macOS, install or upgrade with checksum verification and Gatekeeper quarantine cleanup:
+Download Windows or Linux installers from [GitHub Releases](https://github.com/podgents/podgents/releases). On Apple Silicon macOS, build and install locally from source (requires Go 1.26+ and Node.js 22.12+; verifies \`SHA256SUMS\` and clears quarantine):
 
 \`\`\`bash
-curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash
+git clone https://github.com/podgents/podgents.git
+cd podgents
+./scripts/update-desktop.sh --no-pull
 \`\`\`
 
 ## 4. Launch Your First Multi-Agent Topic

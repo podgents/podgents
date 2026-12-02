@@ -20,17 +20,6 @@ import { navigate } from "@/lib/router";
 type DeployTab = "compose" | "daemon" | "desktop";
 type ArchLayer = "clients" | "plane" | "execution";
 
-function desktopInstallFeedUrl(downloadUrl: string): string {
-  const trimmed = downloadUrl.trim().replace(/\/+$/, "");
-  if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/releases$/i.test(trimmed)) {
-    return `${trimmed}/latest/download`;
-  }
-  if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/latest$/i.test(trimmed)) {
-    return `${trimmed}/download`;
-  }
-  return trimmed || "https://github.com/podgents/podgents/releases/latest/download";
-}
-
 /** Full-width deep-forest self-hosting band with interactive topology and copy-ready commands. */
 export function ArchitectureShowcase({ downloadUrl }: { downloadUrl: string }) {
   const { locale } = useI18n();
@@ -65,11 +54,13 @@ podgents daemon tools --output=json`,
     },
     desktop: {
       title: "PodGents Desktop",
-      code: `# macOS (Apple Silicon) — verifies SHA256 and clears Gatekeeper quarantine
-curl -fsSL ${desktopInstallFeedUrl(downloadUrl)}/install-desktop.sh | bash
+      code: `# Windows / Linux installers:
+# ${downloadUrl}
 
-# Windows / Linux / all installers:
-# ${downloadUrl}`,
+# macOS (Apple Silicon) — build & install from source (Go 1.26+ & Node 22.12+)
+git clone https://github.com/podgents/podgents.git
+cd podgents
+./scripts/update-desktop.sh --no-pull`,
     },
   };
 

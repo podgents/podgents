@@ -129,10 +129,12 @@ podgents daemon tools --output=json         # inspect detected CLIs & quota supp
 
 ### Option C: Install PodGents Desktop
 
-Download Windows or Linux installers from [GitHub Releases](https://github.com/podgents/podgents/releases). On Apple Silicon macOS, install or upgrade with the signed-checksum installer (verifies `SHA256SUMS` and clears Gatekeeper quarantine):
+Download Windows or Linux installers from [GitHub Releases](https://github.com/podgents/podgents/releases). On Apple Silicon macOS, build and install locally from source (requires Go 1.26+ and Node.js 22.12+):
 
 ```bash
-curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash
+git clone https://github.com/podgents/podgents.git
+cd podgents
+./scripts/update-desktop.sh --no-pull
 ```
 
 ---
