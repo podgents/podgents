@@ -54,7 +54,7 @@ export interface ComposerProps {
   /** Insert `@` and open the mention popover immediately on mount. */
   autoMention?: boolean
   /** Pre-insert `@name ` and focus when targeting a specific participant directly from a card. */
-  initialMentionName?: string | null
+  mentionRequest?: { name: string; seq: number } | null
   /** Invoked after a message sends and the editor clears. */
   onSubmitted?: () => void
 }
@@ -98,7 +98,7 @@ export function Composer({
   compact = false,
   autoFocus = false,
   autoMention = false,
-  initialMentionName = null,
+  mentionRequest = null,
   onSubmitted,
 }: ComposerProps) {
   const { t } = useI18n()
@@ -139,19 +139,19 @@ export function Composer({
     setMentionOpen(true)
   }, [autoMention])
 
-  const initialMentionAppliedRef = useRef<string | null>(null)
+  const lastMentionSeqRef = useRef<number>(0)
   useEffect(() => {
-    if (!initialMentionName || initialMentionAppliedRef.current === initialMentionName) return
-    initialMentionAppliedRef.current = initialMentionName
-    const token = `@${initialMentionName} `
+    if (!mentionRequest || mentionRequest.seq === lastMentionSeqRef.current) return
+    lastMentionSeqRef.current = mentionRequest.seq
+    const token = `@${mentionRequest.name} `
     const current = editorRef.current?.getMarkdown() ?? ""
-    if (!current.includes(`@${initialMentionName}`)) {
+    if (!current.includes(`@${mentionRequest.name}`)) {
       const next = current.trim().length === 0 ? token : `${current}${current.endsWith(" ") ? "" : " "}${token}`
       editorRef.current?.setMarkdown(next, next.length)
       change(next)
     }
     editorRef.current?.focus()
-  }, [initialMentionName, change])
+  }, [mentionRequest, change])
 
   const candidates = useMemo(() => {
     const query = mentionQuery.trim().toLowerCase()

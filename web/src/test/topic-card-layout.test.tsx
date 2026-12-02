@@ -648,10 +648,15 @@ describe("话题页卡片平铺视图与交互", () => {
     render(<Harness />);
     const card2 = await screen.findByRole("article", { name: "日志采样成本优化" });
 
-    // Clicking an idle agent avatar expands the composer with @Atlas prefilled
+    // Clicking an idle agent avatar expands the composer with @Atlas prefilled, and re-clicking after clearing re-inserts it
     const mentionBtn = within(card2).getByRole("button", { name: "回复 @Atlas" });
     fireEvent.click(mentionBtn);
     const textbox = await within(card2).findByRole("textbox");
+    await waitFor(() => {
+      expect(textbox.textContent).toContain("@Atlas");
+    });
+    typeInto(textbox, "");
+    fireEvent.click(mentionBtn);
     await waitFor(() => {
       expect(textbox.textContent).toContain("@Atlas");
     });
@@ -665,10 +670,10 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    // Dragging files over a card displays the drop overlay and leaves cleanly on dragLeave
+    // Dragging files over a card displays the drop overlay and clears cleanly on dragend
     fireEvent.dragEnter(card2, { dataTransfer: { types: ["Files"] } });
     expect(within(card2).getByText("松开添加附件")).toBeInTheDocument();
-    fireEvent.dragLeave(card2, { dataTransfer: { types: ["Files"] } });
+    window.dispatchEvent(new Event("dragend"));
     await waitFor(() => {
       expect(within(card2).queryByText("松开添加附件")).not.toBeInTheDocument();
     });
