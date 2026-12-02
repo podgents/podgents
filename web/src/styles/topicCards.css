@@ -598,13 +598,20 @@
     0 14px 36px -12px rgba(0, 0, 0, 0.65);
 }
 
-/* Gentle peripheral arrival glow when a new message lands in a visible card */
-.tc-card[data-fresh="true"] {
+/* Dedicated pulse ring layer for fresh incoming messages and update jump arrivals */
+.tc-pulse-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.tc-pulse-ring[data-kind="fresh"] {
   animation: tc-fresh-glow 1.5s var(--ease) both;
 }
 
-/* Clear arrival spotlight halo when jumping to an updated card from the floating banner */
-.tc-card[data-arrived="true"] {
+.tc-pulse-ring[data-kind="arrived"] {
   animation: tc-arrive-spotlight 1.8s var(--ease) both;
 }
 
@@ -707,6 +714,10 @@
 
 .tc-title-btn:hover {
   color: var(--brand-soft-ink);
+}
+
+.tc-title-btn:focus-visible {
+  box-shadow: var(--ring-inset);
 }
 
 .tc-title-input {
@@ -1620,25 +1631,27 @@ body.tc-resizing * {
 
 @keyframes tc-fresh-glow {
   0% {
-    border-color: color-mix(in srgb, var(--jade) 65%, var(--line));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--jade) 22%, transparent), var(--sh);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--jade) 72%, transparent);
+    opacity: 1;
   }
   100% {
-    border-color: color-mix(in srgb, var(--line) 88%, transparent);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--jade) 0%, transparent);
+    opacity: 0;
   }
 }
 
 @keyframes tc-arrive-spotlight {
   0% {
-    border-color: var(--jade);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--jade) 30%, transparent), 0 14px 32px -12px rgba(19, 32, 28, 0.18);
+    box-shadow: inset 0 0 0 2px var(--jade);
+    opacity: 1;
   }
   65% {
-    border-color: color-mix(in srgb, var(--jade) 55%, var(--line));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--jade) 16%, transparent), var(--sh);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--jade) 65%, transparent);
+    opacity: 0.9;
   }
   100% {
-    border-color: color-mix(in srgb, var(--line) 88%, transparent);
+    box-shadow: inset 0 0 0 1.5px transparent;
+    opacity: 0;
   }
 }
 
@@ -1646,6 +1659,7 @@ body.tc-resizing * {
 [data-motion="reduced"] .chat-layout,
 [data-motion="reduced"] .tc-card,
 [data-motion="reduced"] .tc-card::after,
+[data-motion="reduced"] .tc-pulse-ring,
 [data-motion="reduced"] .tc-slot,
 [data-motion="reduced"] .tc-resize-ghost,
 [data-motion="reduced"] .tc-new-updates-bar,

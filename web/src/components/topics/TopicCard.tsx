@@ -196,7 +196,8 @@ export function TopicCard({
 
   const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopic.id)));
   const [autoMention, setAutoMention] = useState(false);
-  const [mentionTarget, setMentionTarget] = useState<string | null>(null);
+  const [mentionRequest, setMentionRequest] = useState<{ name: string; seq: number } | null>(null);
+  const mentionSeqRef = useRef(0);
   const [quickDraft, setQuickDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -248,7 +249,12 @@ export function TopicCard({
         ? viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 56
         : false;
       setAutoMention(Boolean(opts.mention));
-      setMentionTarget(opts.targetName ?? null);
+      if (opts.targetName) {
+        mentionSeqRef.current += 1;
+        setMentionRequest({ name: opts.targetName, seq: mentionSeqRef.current });
+      } else {
+        setMentionRequest(null);
+      }
       setComposerActive(true);
       if (nearBottom && viewport) {
         window.requestAnimationFrame(() => {
@@ -287,7 +293,7 @@ export function TopicCard({
       }
       if (readDraft(topic.id).trim().length > 0 || attachmentDraft.items.length > 0) return;
       setAutoMention(false);
-      setMentionTarget(null);
+      setMentionRequest(null);
       setComposerActive(false);
     };
     const onPointerDown = (event: PointerEvent) => maybeCollapse(event.target);
@@ -299,6 +305,23 @@ export function TopicCard({
       document.removeEventListener("focusin", onFocusIn, true);
     };
   }, [composerActive, sending, topic.id, attachmentDraft.items.length]);
+
+  // Reset the file drop overlay if a drag is cancelled or ends outside the card.
+  useEffect(() => {
+    if (!fileDragOver) return;
+    const clearDrag = () => {
+      dragDepthRef.current = 0;
+      setFileDragOver(false);
+    };
+    window.addEventListener("dragend", clearDrag);
+    window.addEventListener("drop", clearDrag);
+    window.addEventListener("blur", clearDrag);
+    return () => {
+      window.removeEventListener("dragend", clearDrag);
+      window.removeEventListener("drop", clearDrag);
+      window.removeEventListener("blur", clearDrag);
+    };
+  }, [fileDragOver]);
 
   const hasDraggedFiles = (event: ReactDragEvent<HTMLElement>) =>
     Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -1048,7 +1071,7 @@ export function TopicCard({
             if (!composerActive || event.key !== "Escape" || event.defaultPrevented || sending) return;
             if (readDraft(topic.id).trim().length > 0 || attachmentDraft.items.length > 0) return;
             setAutoMention(false);
-            setMentionTarget(null);
+            setMentionRequest(null);
             setComposerActive(false);
           }}
         >
@@ -1072,7 +1095,7 @@ export function TopicCard({
                 compact
                 autoFocus
                 autoMention={autoMention}
-                initialMentionName={mentionTarget}
+                mentionRequest={mentionRequest}
                 directory={directory}
                 presence={presence}
                 sending={sending}
@@ -1088,7 +1111,7 @@ export function TopicCard({
                 onSend={sendMessage}
                 onSubmitted={() => {
                   setAutoMention(false);
-                  setMentionTarget(null);
+                  setMentionRequest(null);
                   setQuickDraft("");
                   setComposerActive(false);
                 }}
@@ -1172,6 +1195,15 @@ export function TopicCard({
             </div>
           )}
         </div>
+
+        {/* Dedicated pulse ring layer so arrival/fresh glows never restart card entrance animation */}
+        {arrived || freshPulse ? (
+          <span
+            className="tc-pulse-ring"
+            data-kind={arrived ? "arrived" : "fresh"}
+            aria-hidden="true"
+          />
+        ) : null}
 
         {/* Frosted file-drop overlay when dragging attachments onto this card */}
         {fileDragOver ? (
