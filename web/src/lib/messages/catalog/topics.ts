@@ -214,6 +214,8 @@ export const topicsMessages = {
     "topics.cards.newUpdateMulti": "{count} 个话题有新消息",
     "topics.cards.jumpToUpdate": "跳转查看",
     "topics.cards.openDetail": "话题详情",
+    "topics.cards.dropFiles": "松开添加附件",
+    "topics.cards.mentionAgent": "回复 @{name}",
   },
   en: {
     "topics.empty.title": "No topics yet",
@@ -427,5 +429,7 @@ export const topicsMessages = {
     "topics.cards.newUpdateMulti": "{count} topics have new messages",
     "topics.cards.jumpToUpdate": "Jump to",
     "topics.cards.openDetail": "Details",
+    "topics.cards.dropFiles": "Drop to attach files",
+    "topics.cards.mentionAgent": "Reply to @{name}",
   },
 };

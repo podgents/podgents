@@ -425,24 +425,26 @@ export function TopicDetail({
               <i style={{ width: `${(progress.in_progress / progress.total) * 100}%`, background: "var(--terra)" }} />
               <i style={{ width: `${(progress.awaiting_feedback / progress.total) * 100}%`, background: "var(--amber)" }} />
             </div>
-            {topic.subtopics.map((subtopic) => (
-              <button key={subtopic.id} type="button" className="sub-it" onClick={() => onOpenSubtopic(subtopic.id)}>
-                {!subtopic.started_at && subtopic.status === "todo" ? (
-                  <span className="flex-none text-tiny text-ink-4">{t("subtopic.notStarted")}</span>
-                ) : (
+            {topic.subtopics.map((subtopic) => {
+              const dormant = !subtopic.started_at && subtopic.status === "todo";
+              return (
+                <button key={subtopic.id} type="button" className="sub-it" onClick={() => onOpenSubtopic(subtopic.id)}>
                   <TopicStatusIcon status={subtopic.status} />
-                )}
-                <span className="grow truncate text-left">{subtopic.title}</span>
-                {(() => {
-                  const ownerEntry = directory.get(subtopic.owner.kind, subtopic.owner.id);
-                  return ownerEntry.kind === "agent" && ownerEntry.who ? (
-                    <AgentAvatar who={ownerEntry.who} size={20} name={ownerEntry.name} />
-                  ) : (
-                    <UserAvatar name={ownerEntry.name} avatar={ownerEntry.avatar} size={20} />
-                  );
-                })()}
-              </button>
-            ))}
+                  <span className="grow truncate text-left">{subtopic.title}</span>
+                  {dormant ? (
+                    <span className="flex-none text-micro text-ink-4">{t("subtopic.notStarted")}</span>
+                  ) : null}
+                  {(() => {
+                    const ownerEntry = directory.get(subtopic.owner.kind, subtopic.owner.id);
+                    return ownerEntry.kind === "agent" && ownerEntry.who ? (
+                      <AgentAvatar who={ownerEntry.who} size={20} name={ownerEntry.name} />
+                    ) : (
+                      <UserAvatar name={ownerEntry.name} avatar={ownerEntry.avatar} size={20} />
+                    );
+                  })()}
+                </button>
+              );
+            })}
           </>
         ) : (
           <p className="m-0 text-small text-ink-3">{t("detail.subtopicsEmpty")}</p>
