@@ -23,6 +23,7 @@ export function TopicLayoutSwitch({ value, onChange, compact = false, className 
   return (
     <div
       role="group"
+      data-guide="topics-layout"
       aria-label={t("topics.layout.label")}
       className={cn("topic-layout-switch", compact && "is-compact", className)}
       style={{ "--layout-idx": activeIdx } as CSSProperties}

@@ -489,7 +489,11 @@ export function ConfigModule({
                 />
               </FormField>
 
-              <FormField label={t("apps.config.preDeployCommand")} htmlFor="cfg-pre-deploy">
+              <FormField
+                label={t("apps.config.preDeployCommand")}
+                hint={t("apps.config.preDeployHint")}
+                htmlFor="cfg-pre-deploy"
+              >
                 <Input
                   id="cfg-pre-deploy"
                   disabled={!canEdit}

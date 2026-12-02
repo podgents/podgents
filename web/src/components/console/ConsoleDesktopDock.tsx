@@ -56,6 +56,7 @@ export function ConsoleDesktopDock({
 
   return (
     <nav
+      data-guide="console-dock"
       aria-label={t("console.desktop.pan")}
       className="console-dock-glass pointer-events-auto flex max-w-[calc(100vw-24px)] animate-fade items-center gap-1.5 rounded-pill px-2 py-1.5 backdrop-blur-md transition-[box-shadow,transform] duration-200 hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0"
     >
@@ -155,6 +156,7 @@ export function ConsoleDesktopDock({
       <Button
         size="sm"
         variant="ghost"
+        data-guide="console-gallery"
         onClick={onOpenGallery}
         className="console-action-pill h-7 gap-1 rounded-pill px-2.5 text-tiny font-medium"
       >

@@ -29,6 +29,7 @@ import { appsMessages } from "./apps";
 import { appsConfigMessages } from "./apps-config";
 import { appsDeliveryMessages } from "./apps-delivery";
 import { appsBuildMessages } from "./apps-build";
+import { onboardingMessages } from "./onboarding";
 
 /** Every message key and its Chinese copy. */
 const zhCN = {
@@ -61,6 +62,7 @@ const zhCN = {
   ...appsConfigMessages.zh,
   ...appsDeliveryMessages.zh,
   ...appsBuildMessages.zh,
+  ...onboardingMessages.zh,
 };
 
 /** English copy, complete for every key in `zhCN`. */
@@ -94,6 +96,7 @@ const en: Record<MessageKey, string> = {
   ...appsConfigMessages.en,
   ...appsDeliveryMessages.en,
   ...appsBuildMessages.en,
+  ...onboardingMessages.en,
 };
 
 export type MessageKey =
@@ -125,6 +128,7 @@ export type MessageKey =
   | keyof typeof appsMessages.zh
   | keyof typeof appsConfigMessages.zh
   | keyof typeof appsDeliveryMessages.zh
-  | keyof typeof appsBuildMessages.zh;
+  | keyof typeof appsBuildMessages.zh
+  | keyof typeof onboardingMessages.zh;
 
 export const messages: Record<Locale, Record<MessageKey, string>> = { "zh-CN": zhCN, en };
