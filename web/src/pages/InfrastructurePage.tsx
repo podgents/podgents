@@ -331,12 +331,14 @@ export function InfrastructurePage({ tab, id }: { tab: InfraTab; id: string | nu
 
   const filters = (
     <div className="flex flex-wrap items-center gap-2 desk:flex-1">
-      <Segmented<InfraTab>
-        value={tab}
-        onValueChange={(next) => navigate(`infra/${next}`)}
-        label={t("infra.view.label")}
-        options={tabOptions}
-      />
+      <div data-guide="infra-tabs" className="inline-flex">
+        <Segmented<InfraTab>
+          value={tab}
+          onValueChange={(next) => navigate(`infra/${next}`)}
+          label={t("infra.view.label")}
+          options={tabOptions}
+        />
+      </div>
       {tab === "clusters" && (showArchivedClusters || clusters.length > activeClusters.length) ? (
         <button
           type="button"

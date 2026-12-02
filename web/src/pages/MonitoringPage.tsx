@@ -333,7 +333,7 @@ export function MonitoringPage({
   const header = (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <Tabs value={tab} onValueChange={(next) => replaceHash(`monitoring/${next}`)}>
-        <TabsList>
+        <TabsList data-guide="monitoring-tabs">
           <TabsTrigger value="overview">
             <Activity className="h-3.5 w-3.5" aria-hidden="true" />
             {t("monitoring.tab.overview")}

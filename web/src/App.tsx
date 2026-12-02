@@ -48,6 +48,8 @@ const WorkGroupsPage = lazy(() => import("@/pages/WorkGroupsPage").then((module)
 const ConversationPage = lazy(() => import("@/pages/ConversationPage").then((module) => ({ default: module.ConversationPage })));
 const TopicPlazaPage = lazy(() => import("@/pages/TopicPlazaPage").then((module) => ({ default: module.TopicPlazaPage })));
 import { PreferencesProvider, usePreferences } from "@/providers/preferences";
+import { OnboardingProvider } from "@/providers/onboarding";
+import { PageGuideOverlay } from "@/components/onboarding/PageGuideOverlay";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
 import { UnreadProvider } from "@/providers/unread";
 import { NotificationProvider } from "@/providers/notifications";
@@ -262,16 +264,19 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
         stallTimeoutMs={eventStreamStallTimeoutMs(plane.meta.meta)}
         enabled={!onTopics}
       >
-        <AppFrame
-          active={navKeyForRoute(route)}
-          crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
-          routeKey={routeKey(route)}
-          mobileHeader={route.name !== "topics" && route.name !== "run"}
-          desktopHeader={route.name !== "console"}
-          desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
-        >
-          {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route)}</PageBoundary>}
-        </AppFrame>
+        <OnboardingProvider userId={session.user?.id ?? null} route={route}>
+          <AppFrame
+            active={navKeyForRoute(route)}
+            crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
+            routeKey={routeKey(route)}
+            mobileHeader={route.name !== "topics" && route.name !== "run"}
+            desktopHeader={route.name !== "console"}
+            desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
+          >
+            {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route)}</PageBoundary>}
+          </AppFrame>
+          <PageGuideOverlay />
+        </OnboardingProvider>
       </UnreadProvider>
     </NotificationProvider>
   );
@@ -293,7 +298,7 @@ function PageBoundary({ children }: { children: ReactNode }) {
 function PageLoading() {
   const { t } = useI18n();
   return (
-    <div className="grid min-h-[60vh] place-items-center px-5 py-10">
+    <div className="grid min-h-[60vh] place-items-center px-5 py-10" data-page-loading="true">
       <StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[440px]" />
     </div>
   );

@@ -829,6 +829,7 @@ export function TopicCardsView({
             <Button
               size="icon"
               variant="ghost"
+              data-guide="topics-plaza"
               aria-label={t("topics.plaza.title")}
               title={t("topics.plaza.title")}
               onClick={onOpenPlaza}
