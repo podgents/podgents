@@ -8,6 +8,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/auth"
+	"github.com/podgents/podgents/server/internal/ops"
 )
 
 func TestScoreSearchMatch(t *testing.T) {
@@ -98,5 +99,39 @@ func TestSearchAppPermissionRequiresPerAppCheckForMembers(t *testing.T) {
 	}
 	if server.can(req, v1.PermAppRead, "app-other") {
 		t.Fatal("ungranted appID must be denied for member")
+	}
+}
+
+func TestScoreOpsIncidentMatchesTitleAndMultiTokens(t *testing.T) {
+	now := time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
+	incident := ops.Incident{
+		ID:            "inc-1",
+		Title:         "Memory saturation triage",
+		ObjectKind:    "app",
+		ObjectID:      "app-1",
+		ObjectName:    "checkout-api",
+		AlertRuleName: "High RSS",
+		AgentName:     "Ops Bot",
+		State:         "investigating",
+		UpdatedAt:     now,
+	}
+
+	got, ok := scoreOpsIncident("saturation", splitSearchTokens("saturation"), incident)
+	if !ok {
+		t.Fatal("expected incident title match")
+	}
+	if got.item.Title != "Memory saturation triage" {
+		t.Fatalf("title = %q, want Memory saturation triage", got.item.Title)
+	}
+
+	if _, ok := scoreOpsIncident("saturation checkout-api", splitSearchTokens("saturation checkout-api"), incident); !ok {
+		t.Fatal("expected multi-token match across incident title and object name")
+	}
+
+	fallback := incident
+	fallback.Title = ""
+	gotFallback, ok := scoreOpsIncident("High RSS", splitSearchTokens("High RSS"), fallback)
+	if !ok || gotFallback.item.Title != "High RSS · checkout-api" {
+		t.Fatalf("fallback title = %q (ok=%v), want High RSS · checkout-api", gotFallback.item.Title, ok)
 	}
 }
