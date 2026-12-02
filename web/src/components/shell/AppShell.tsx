@@ -3,6 +3,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Compass,
   LogOut,
   Menu as MenuIcon,
   MonitorDown,
@@ -125,7 +126,9 @@ export function AppFrame({
             <span className="flex-1" />
             <TopbarSearch onClick={() => setPaletteOpen(true)} />
             <NotificationBell />
-            <NewTopicButton />
+            <span data-guide="topbar-new-topic" className="inline-flex">
+              <NewTopicButton />
+            </span>
           </header>
           ) : null}
 
@@ -163,6 +166,7 @@ function TopbarSearch({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"
+      data-guide="topbar-search"
       onClick={onClick}
       className={cn(
         "flex h-[34px] w-[300px] items-center gap-2 rounded-[10px] border border-line bg-surface px-2.5 text-mini text-ink-3",
@@ -461,6 +465,15 @@ function AccountMenu({
             }}
           >
             {t("shell.docs")}
+          </MenuItem>
+          <MenuItem
+            icon={<Compass className="ic" aria-hidden="true" />}
+            onSelect={() => {
+              close()
+              navigate("settings/guides")
+            }}
+          >
+            {t("guide.menu.entry")}
           </MenuItem>
           {desktop ? (
             <MenuItem
