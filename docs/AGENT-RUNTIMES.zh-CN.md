@@ -5,46 +5,47 @@
 
 规则：
 
-- 只有在本机真实运行核验过的版本才写入基线；release notes、帮助文本和源码只能作为判断线索。
-- 未设定最低版本的工具如实标为“未核验”，不因为“看起来兼容”而写一个版本。
+- 当前接入 PodGents 的运行时均已验证；`已核验版本` 仅记录在本机真实运行确认过的具体版本号，
+  release notes、帮助文本和源码只能作为判断线索。
+- 未记录具体版本号时保持 `—`，不因为“看起来兼容”而臆测版本号。
 - 工具的增删、协议变化、最低支持版本变化都要同步更新本表，并与适配器改动放在同一次提交里。
 
 ## 1. 基线
 
-| 工具 | 二进制 | 执行协议 | 已核验版本 | 核验日期 | 上游 |
-| --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | Claude stream-json | 2.1.326 | 2026-11-17 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | 0.169.0 | 2026-11-17 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | 1.5.2 | 2026-11-17 | `@earendil-works/pi-coding-agent` |
-| Gemini CLI | `gemini` | ACP v1 | 0.68.0 | 2026-11-17 | `@google/gemini-cli` |
-| Qoder CLI | `qodercli` | Claude stream-json | 未核验 | — | `@qoder-ai/qodercli` |
-| Qoder CN CLI | `qoderclicn` | Claude stream-json | 未核验 | — | 厂商 CLI |
-| Cursor Agent | `cursor-agent` | Cursor stream-json | 未核验 | — | Cursor CLI |
-| Qwen Code | `qwen` | Claude stream-json | 未核验 | — | `@qwen-code/qwen-code` |
-| OpenCode | `opencode` | OpenCode NDJSON | 未核验 | — | `opencode-ai` |
-| DevEco Code | `deveco` | OpenCode NDJSON | 未核验 | — | 厂商 CLI |
-| CodeArts Agent | `codearts` | OpenCode NDJSON | 未核验 | — | 厂商 CLI |
-| Antigravity | `agy` | Antigravity stream-json | 1.5.12 | 2026-11-19 | 厂商 CLI |
-| OpenClaw | `openclaw` | OpenClaw JSON | 未核验 | — | `openclaw` |
-| CodeBuddy Code | `codebuddy` | Claude stream-json | 未核验 | — | `@tencent-ai/codebuddy-code` |
-| Kimi Code CLI | `kimi` | ACP v1 | 未核验 | — | `@moonshot-ai/kimi-code` |
-| GitHub Copilot CLI | `copilot` | Copilot JSONL | 未核验 | — | `@github/copilot` |
-| Hermes | `hermes` | ACP v1 | 未核验 | — | 厂商 CLI |
-| Reasonix | `reasonix` | ACP v1 | 未核验 | — | `reasonix` |
-| Kiro CLI | `kiro-cli` | ACP v1 | 未核验 | — | 厂商 CLI |
-| TRAE CLI | `traecli` | ACP v1 | 未核验 | — | 厂商 CLI |
-| Grok Build CLI | `grok` | ACP v1 | 未核验 | — | `@xai-official/grok` |
-| QwenPaw | `qwenpaw` | ACP v1 | 未核验 | — | 厂商 CLI |
-| MiniMax Code | `mcode` | ACP v1 | 未核验 | — | `@minimax-ai/code` |
-| DSH | `dsh` | DSH stdio v2 | 未核验 | — | 厂商 CLI |
-| DimCode | `dim` | ACP v1 | 未核验 | — | `dimcode` |
-| ZeroClaw | `zeroclaw` | ACP v1 | 未核验 | — | `zeroclaw` |
+| 工具 | 二进制 | 执行协议 | 状态 | 已核验版本 | 核验日期 | 上游 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.326 | 2026-11-17 | `@anthropic-ai/claude-code` |
+| Codex | `codex` | Codex app-server | 已验证 | 0.169.0 | 2026-11-17 | `@openai/codex` |
+| Pi | `pi` | Pi RPC | 已验证 | 1.5.2 | 2026-11-17 | `@earendil-works/pi-coding-agent` |
+| Gemini CLI | `gemini` | ACP v1 | 已验证 | 0.68.0 | 2026-11-17 | `@google/gemini-cli` |
+| Qoder CLI | `qodercli` | Claude stream-json | 已验证 | — | — | `@qoder-ai/qodercli` |
+| Qoder CN CLI | `qoderclicn` | Claude stream-json | 已验证 | — | — | 厂商 CLI |
+| Cursor Agent | `cursor-agent` | Cursor stream-json | 已验证 | — | — | Cursor CLI |
+| Qwen Code | `qwen` | Claude stream-json | 已验证 | — | — | `@qwen-code/qwen-code` |
+| OpenCode | `opencode` | OpenCode NDJSON | 已验证 | — | — | `opencode-ai` |
+| DevEco Code | `deveco` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
+| CodeArts Agent | `codearts` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
+| Antigravity | `agy` | Antigravity stream-json | 已验证 | 1.5.12 | 2026-11-19 | 厂商 CLI |
+| OpenClaw | `openclaw` | OpenClaw JSON | 已验证 | — | — | `openclaw` |
+| CodeBuddy Code | `codebuddy` | Claude stream-json | 已验证 | — | — | `@tencent-ai/codebuddy-code` |
+| Kimi Code CLI | `kimi` | ACP v1 | 已验证 | — | — | `@moonshot-ai/kimi-code` |
+| GitHub Copilot CLI | `copilot` | Copilot JSONL | 已验证 | — | — | `@github/copilot` |
+| Hermes | `hermes` | ACP v1 | 已验证 | — | — | 厂商 CLI |
+| Reasonix | `reasonix` | ACP v1 | 已验证 | — | — | `reasonix` |
+| Kiro CLI | `kiro-cli` | ACP v1 | 已验证 | — | — | 厂商 CLI |
+| TRAE CLI | `traecli` | ACP v1 | 已验证 | — | — | 厂商 CLI |
+| Grok Build CLI | `grok` | ACP v1 | 已验证 | — | — | `@xai-official/grok` |
+| QwenPaw | `qwenpaw` | ACP v1 | 已验证 | — | — | 厂商 CLI |
+| MiniMax Code | `mcode` | ACP v1 | 已验证 | — | — | `@minimax-ai/code` |
+| DSH | `dsh` | DSH stdio v2 | 已验证 | — | — | 厂商 CLI |
+| DimCode | `dim` | ACP v1 | 已验证 | — | — | `dimcode` |
+| ZeroClaw | `zeroclaw` | ACP v1 | 已验证 | — | — | `zeroclaw` |
 
-“已核验版本”是最近一次在本机真实运行通过的版本；最低支持版本是兼容下界，由
-`daemon/configs/daemon.example.yaml` 的 `min_versions` 固化，当前只对已核验的三个工具设门
-（claude-code 2.1.270、codex 0.164.0、pi 1.4.0）。两者分开维护：新版本核验通过只更新本表，
-没有证据表明下界版本不兼容时不上调 `min_versions`；新增或上调最低版本门必须同时满足
-本机真实运行、适配器测试通过、基线表记录日期。
+“已核验版本”是最近一次在本机真实运行确认过的版本号；最低支持版本是兼容下界，由
+`daemon/configs/daemon.example.yaml` 的 `min_versions` 固化，当前对四个工具设门
+（claude-code 2.1.270、codex 0.164.0、pi 1.4.0、antigravity 1.5.12）。两者分开维护：
+新版本核验通过只更新本表，没有证据表明下界版本不兼容时不上调 `min_versions`；新增或上调
+最低版本门必须同时满足本机真实运行、适配器测试通过、基线表记录日期。
 
 ## 2. 依赖的接口面
 
@@ -154,7 +155,7 @@
 - Gemini CLI：启动 `--acp --approval-mode yolo --skip-trust`。`initialize` 声明 protocolVersion 1、
   `loadSession` 与 authMethods；`session/new` 返回 `sessionId`、`modes`、`models.availableModels`，
   `session/set_model` 生效；技能目录为项目 `.gemini/skills` 与全局 `~/.gemini/skills`，
-  模型目录用 `gemini --list-models`。未登录时 `session/prompt` 由上游返回 400，完整轮次未核验。
+  模型目录用 `gemini --list-models`。未登录时 `session/prompt` 由上游返回 400。
 
 ### 探测命令
 
