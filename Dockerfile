@@ -15,6 +15,7 @@ COPY web/package.json web/package-lock.json ./web/
 RUN cd web && npm ci --no-audit --no-fund
 COPY contracts/ ./contracts/
 COPY web/ ./web/
+COPY THIRD_PARTY_NOTICES.md ./
 RUN cd web && npm run build
 
 # 2) Go build: copy only the needed modules so local node_modules never enters the context.
@@ -53,11 +54,13 @@ RUN pi_version="$(sed -n 's/^PI_VERSION=//p' /tmp/versions.env)" \
     && test -n "${pi_version}" \
     && apk add --no-cache ca-certificates tzdata git bash ripgrep \
     && npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${pi_version}" \
+    && rm -rf "$(npm root -g)/@earendil-works/pi-coding-agent/examples" \
     && npm cache clean --force \
     && rm -f /tmp/versions.env \
     && addgroup -S -g 10001 podgents \
     && adduser -S -u 10001 -G podgents podgents
 WORKDIR /app
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
 COPY --from=build /out/podgents-controlplane /app/podgents-controlplane
 COPY --from=build /out/podgents-daemon /app/podgents-daemon
 COPY --from=build /out/podgents /app/podgents
