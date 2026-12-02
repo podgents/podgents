@@ -87,6 +87,8 @@ export interface TopicConversationPaneProps {
   /** Optional left rail & splitter rendered inside the shared `.chat-layout` grid (split view). */
   rail?: ReactNode;
   railWidth?: number;
+  /** Suppress CSS entrance fade when mounted via the View Transition API. */
+  skipEntrance?: boolean;
   /** True when creating a new topic in split view. */
   creating?: boolean;
   /** Allow empty state to fall back to NewTopicStage when the workspace has no topics yet. */
@@ -135,6 +137,7 @@ export function TopicConversationPane({
   canManageTopic,
   rail,
   railWidth,
+  skipEntrance = false,
   creating = false,
   allowEmptyNewStage = false,
   embedded = false,
@@ -524,6 +527,7 @@ export function TopicConversationPane({
       <div
         className={cn("chat-layout", embedded && "no-rail", !showDetailColumn && "no-detail")}
         data-stream-status={stream.status}
+        data-layout-vt={skipEntrance ? "true" : undefined}
         style={railWidth !== undefined ? ({ "--rail-w": `${railWidth}px` } as React.CSSProperties) : undefined}
       >
         {rail}

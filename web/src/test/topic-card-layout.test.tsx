@@ -678,4 +678,50 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(within(card2).queryByText("松开添加附件")).not.toBeInTheDocument();
     });
   });
+
+  it("在支持 View Transition 时切换视图抑制重复 CSS 入场动画，降级环境保留淡入", async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, "startViewTransition");
+    const startViewTransition = vi.fn((cb: () => void) => {
+      cb();
+      return { finished: Promise.resolve() };
+    });
+
+    try {
+      Object.defineProperty(document, "startViewTransition", {
+        value: startViewTransition,
+        writable: true,
+        configurable: true,
+      });
+      const { container } = render(<Harness />);
+      await screen.findByRole("region", { name: "话题平铺视图" });
+
+      // Initial mount uses normal CSS entrance (not a view-transition switch)
+      expect(container.querySelector(".cards-page")).not.toHaveAttribute("data-layout-vt");
+
+      // Switch to split view via View Transition
+      fireEvent.click(screen.getByRole("button", { name: "分栏" }));
+      expect(startViewTransition).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".chat-layout")).toHaveAttribute("data-layout-vt", "true");
+
+      // Switch back to cards view via View Transition
+      fireEvent.click(screen.getByRole("button", { name: "平铺" }));
+      expect(startViewTransition).toHaveBeenCalledTimes(2);
+      expect(container.querySelector(".cards-page")).toHaveAttribute("data-layout-vt", "true");
+
+      // Fallback when View Transition API is unavailable keeps CSS entrance enabled
+      Object.defineProperty(document, "startViewTransition", {
+        value: undefined,
+        writable: true,
+        configurable: true,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "分栏" }));
+      expect(container.querySelector(".chat-layout")).not.toHaveAttribute("data-layout-vt");
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, "startViewTransition", originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, "startViewTransition");
+      }
+    }
+  });
 });
