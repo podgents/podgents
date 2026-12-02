@@ -589,3 +589,32 @@ func TestProbeTypesAndComponentSecretsAndPullSecrets(t *testing.T) {
 		t.Fatalf("ghcr server = %q", got)
 	}
 }
+
+// The pod template must only carry values derived from the release snapshot: a volatile
+// annotation would roll every workload on each apply, including retries of the same release.
+func TestPodTemplateAnnotationsAreSnapshotValues(t *testing.T) {
+	unit := workloadUnit{
+		Namespace: "prod", WorkloadName: "podgents-app-11111111", ReleaseID: "rel-1",
+		ConfigVersion: 7, WorkloadKind: app.WorkloadKindStatefulSet, Replicas: 1,
+		Volumes: []app.VolumeClaim{{Name: "data", MountPath: "/data", Size: "10Gi"}},
+	}
+	objects := map[string]map[string]any{
+		"deployment":  unit.deploymentObject(""),
+		"statefulset": unit.statefulsetObject(""),
+		"restarted":   unit.statefulsetObject("2026-01-01T00:00:00Z"),
+	}
+	for name, object := range objects {
+		template := object["spec"].(map[string]any)["template"].(map[string]any)
+		annotations := template["metadata"].(map[string]any)["annotations"].(map[string]any)
+		for key := range annotations {
+			switch key {
+			case configAnno, releaseAnno, restartedAnno:
+			default:
+				t.Fatalf("%s template carries a non-snapshot annotation %q", name, key)
+			}
+		}
+		if annotations[configAnno] != "7" || annotations[releaseAnno] != "rel-1" {
+			t.Fatalf("%s template annotations = %+v", name, annotations)
+		}
+	}
+}
