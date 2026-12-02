@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Bot, Gauge, GitBranch, KeyRound, Laptop, List, Plug, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Users } from "lucide-react";
+import { Bell, Bot, Compass, Gauge, GitBranch, KeyRound, Laptop, List, Plug, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Users } from "lucide-react";
 
 import { PageScaffold, PageToolbar } from "@/components/shell/AppShell";
 import { ConnectionsPane } from "@/components/settings/ConnectionsPane";
 import { CredentialsPane } from "@/components/settings/CredentialsPane";
 import { DesktopPane } from "@/components/settings/DesktopPane";
 import { FieldsPane } from "@/components/settings/FieldsPane";
+import { GuidesPane } from "@/components/settings/GuidesPane";
 import { MembersPane } from "@/components/settings/MembersPane";
 import { ModelServicePane } from "@/components/settings/ModelServicePane";
 import { ModelUsagePane } from "@/components/settings/ModelUsagePane";
@@ -44,6 +45,8 @@ const SECTIONS: { key: SettingsSection; icon: typeof Users; permissions?: string
   // Desktop cards only exist inside the shell; a browser cannot update or run a local runtime.
   { key: "desktop", icon: Laptop, desktopOnly: true },
   { key: "preferences", icon: SlidersHorizontal },
+  // Onboarding guides are personal and available to every member.
+  { key: "guides", icon: Compass },
   // Personal notification switches need no workspace permission.
   { key: "notifications", icon: Bell },
   // Automation credentials manage only yourself and need no workspace permission.
@@ -147,6 +150,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
         <div className="grid gap-6 desk:min-h-0 desk:flex-1 desk:grid-cols-[200px_minmax(0,1fr)]">
           <nav
             ref={navRef}
+            data-guide="settings-nav"
             aria-label={t("nav.settings")}
             className="strip-scroll -mx-4 flex gap-0.5 overflow-x-auto overscroll-x-contain px-4 pb-1 desk:mx-0 desk:min-h-0 desk:flex-col desk:overflow-y-auto desk:overscroll-contain desk:px-0 desk:pb-0 desk:pr-1"
           >
@@ -160,6 +164,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
                 <button
                   key={entry.key}
                   type="button"
+                  data-guide={entry.key === "guides" ? "settings-guides-nav" : undefined}
                   aria-current={active ? "page" : undefined}
                   onClick={() => navigate(`settings/${entry.key}`)}
                   className={cn(
@@ -187,6 +192,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
               )
             ) : null}
             {currentSection === "preferences" ? <PreferencesPane /> : null}
+            {currentSection === "guides" ? <GuidesPane /> : null}
             {currentSection === "notifications" ? <NotificationsPane /> : null}
             {currentSection === "credentials" ? <CredentialsPane /> : null}
             {currentSection === "members" ? <MembersPane /> : null}

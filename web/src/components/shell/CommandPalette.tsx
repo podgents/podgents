@@ -16,6 +16,7 @@ import {
   Bot,
   Boxes,
   Columns3,
+  Compass,
   Folder,
   Gauge,
   GitBranch,
@@ -64,6 +65,7 @@ import { LOCALE_LABEL } from "@/lib/messages";
 import { navigate, type SettingsSection } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { usePreferences } from "@/providers/preferences";
+import { useOptionalOnboarding } from "@/providers/onboarding";
 
 /**
  * Command palette (`⌘K` / `Ctrl+K`): searches workspace objects, pages, and actions
@@ -143,6 +145,7 @@ const SETTINGS_ENTRIES: {
 }[] = [
   { key: "desktop", icon: <Laptop className="ic" />, keywords: ["desktop", "runtime", "update"], desktopOnly: true },
   { key: "preferences", icon: <SlidersHorizontal className="ic" />, keywords: ["preferences", "theme", "language"] },
+  { key: "guides", icon: <Compass className="ic" />, keywords: ["guides", "onboarding", "tour", "help", "新手", "引导"] },
   { key: "notifications", icon: <Bell className="ic" />, keywords: ["notifications", "alerts"] },
   { key: "credentials", icon: <ShieldCheck className="ic" />, keywords: ["credentials", "tokens", "api key"] },
   {
@@ -172,6 +175,7 @@ function useBuiltinCommands(): CommandItem[] {
   const { locale, available, setLocale } = useLocalePreference();
   const { can, workspaces, workspace, selectWorkspace, signOut } = useSession();
   const { resolvedTheme, setTheme, reduceMotion, setReduceMotion } = usePreferences();
+  const onboarding = useOptionalOnboarding();
   const desktop = desktopBridge() !== null;
 
   return useMemo(() => {
@@ -397,6 +401,32 @@ function useBuiltinCommands(): CommandItem[] {
         run: () => setReduceMotion(!reduceMotion),
       },
       {
+        id: "pref.welcome",
+        group: "preferences",
+        label: t("guide.command.welcome"),
+        keywords: ["welcome", "onboarding", "setup", "launchpad", "欢迎", "启动", "引导"],
+        icon: <Compass className="ic" />,
+        searchOnly: true,
+        run: () => navigate("welcome"),
+      },
+      ...(onboarding?.currentPageGuideId
+        ? [
+            {
+              id: "pref.replayGuide",
+              group: "preferences" as const,
+              label: t("guide.command.replayCurrent"),
+              keywords: ["guide", "tour", "onboarding", "replay", "新手", "引导", "教程"],
+              icon: <Play className="ic" />,
+              searchOnly: true,
+              run: () => {
+                if (onboarding.currentPageGuideId) {
+                  onboarding.startGuide(onboarding.currentPageGuideId);
+                }
+              },
+            },
+          ]
+        : []),
+      {
         id: "session.signOut",
         group: "session",
         label: t("cmdk.command.signOut"),
@@ -437,6 +467,7 @@ function useBuiltinCommands(): CommandItem[] {
     setTheme,
     reduceMotion,
     setReduceMotion,
+    onboarding,
     desktop,
   ]);
 }
