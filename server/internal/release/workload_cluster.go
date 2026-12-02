@@ -989,8 +989,6 @@ func applyUnitWorkload(ctx context.Context, client *infra.ClusterClient, unit wo
 		if rv := metadataString(existing, "resourceVersion"); rv != "" {
 			desired["metadata"].(map[string]any)["resourceVersion"] = rv
 		}
-		annotations := desired["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
-		annotations["podgents.io/revision"] = strconv.FormatInt(time.Now().UTC().UnixNano(), 10)
 		status, err = client.Do(ctx, http.MethodPut, itemPath, desired, &out)
 		if err == nil && status == http.StatusConflict {
 			refetched, ok, refetchErr := getObject(ctx, client, itemPath)
