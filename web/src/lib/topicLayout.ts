@@ -15,6 +15,34 @@ export const CARD_MIN_HEIGHT = 280;
 export const CARD_MAX_HEIGHT = 760;
 export const CARD_GRID_GAP = 16;
 export const CARD_MIN_COL_WIDTH = 340;
+export const RESIZE_HEIGHT_SNAP_PX = 14;
+export const RESIZE_PRESET_SNAP_PX = 8;
+export const RESIZE_WIDTH_SNAP_PX = 18;
+
+const SNAP_PRESET_HEIGHTS = [300, 420, 560, 600] as const;
+
+export interface ResizeSiblingRect {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ResizeHeightSnap {
+  height: number;
+  snapped: boolean;
+  guideY: number | null;
+  guideMinX: number;
+  guideMaxX: number;
+  alignedIds: string[];
+}
+
+export interface ResizeWidthSnap {
+  width: number;
+  colSpan: TopicCardSpan;
+  snapped: boolean;
+}
 
 export const CARD_PRESETS: Record<TopicCardPreset, TopicCardSize> = {
   compact: { colSpan: 1, height: 300 },
@@ -180,6 +208,109 @@ export function packTopicMasonry(
   const maxPeak = colHeights.length > 0 ? Math.max(...colHeights) : 0;
   const totalHeight = Math.max(0, maxPeak - (items.length > 0 ? gap : 0));
   return { cols, colWidth, totalHeight, rects };
+}
+
+/**
+ * Magnetically snaps a card's height during drag-resize to sibling bottom edges
+ * (highest priority, returning an alignment guide) or standard preset heights.
+ */
+export function resolveResizeHeightSnap(
+  rawHeight: number,
+  originX: number,
+  originY: number,
+  liveX: number,
+  liveWidth: number,
+  siblings: readonly ResizeSiblingRect[],
+  bypass = false,
+): ResizeHeightSnap {
+  const clamped = Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, rawHeight));
+  if (bypass) {
+    return { height: Math.round(clamped), snapped: false, guideY: null, guideMinX: 0, guideMaxX: 0, alignedIds: [] };
+  }
+
+  const rawBottom = originY + clamped;
+  let bestBottom: number | null = null;
+  let bestDist = RESIZE_HEIGHT_SNAP_PX + 1;
+
+  for (const sibling of siblings) {
+    // Skip cards stacked directly beneath the active card in the same column.
+    if (Math.abs(sibling.x - originX) < 4 && sibling.y >= originY) continue;
+    const siblingBottom = sibling.y + sibling.height;
+    const candidateHeight = siblingBottom - originY;
+    if (candidateHeight < CARD_MIN_HEIGHT || candidateHeight > CARD_MAX_HEIGHT) continue;
+    const dist = Math.abs(rawBottom - siblingBottom);
+    if (dist <= RESIZE_HEIGHT_SNAP_PX && dist < bestDist) {
+      bestDist = dist;
+      bestBottom = siblingBottom;
+    }
+  }
+
+  if (bestBottom !== null) {
+    const snappedHeight = Math.round(bestBottom - originY);
+    const alignedIds: string[] = [];
+    let guideMinX = liveX;
+    let guideMaxX = liveX + liveWidth;
+    for (const sibling of siblings) {
+      if (Math.abs(sibling.x - originX) < 4 && sibling.y >= originY) continue;
+      if (Math.abs(sibling.y + sibling.height - bestBottom) <= 1.5) {
+        alignedIds.push(sibling.id);
+        guideMinX = Math.min(guideMinX, sibling.x);
+        guideMaxX = Math.max(guideMaxX, sibling.x + sibling.width);
+      }
+    }
+    return {
+      height: snappedHeight,
+      snapped: true,
+      guideY: originY + snappedHeight,
+      guideMinX,
+      guideMaxX,
+      alignedIds,
+    };
+  }
+
+  // Secondary gentle snap to standard preset heights.
+  for (const presetHeight of SNAP_PRESET_HEIGHTS) {
+    if (Math.abs(clamped - presetHeight) <= RESIZE_PRESET_SNAP_PX) {
+      return { height: presetHeight, snapped: true, guideY: null, guideMinX: 0, guideMaxX: 0, alignedIds: [] };
+    }
+  }
+
+  return { height: Math.round(clamped), snapped: false, guideY: null, guideMinX: 0, guideMaxX: 0, alignedIds: [] };
+}
+
+/**
+ * Resolves live width and target column span with hysteresis and magnetic column-edge snapping.
+ */
+export function resolveResizeWidthSnap(
+  rawWidth: number,
+  colWidth: number,
+  gap: number,
+  maxAllowedWidth: number,
+  canSpanWide: boolean,
+  currentSpan: TopicCardSpan,
+  bypass = false,
+): ResizeWidthSnap {
+  const clamped = Math.min(maxAllowedWidth, Math.max(colWidth, rawWidth));
+  if (!canSpanWide || maxAllowedWidth <= colWidth + 1) {
+    return { width: colWidth, colSpan: 1, snapped: false };
+  }
+
+  const wideWidth = Math.min(maxAllowedWidth, colWidth * 2 + gap);
+  const expandThreshold = colWidth * 1.36;
+  const shrinkThreshold = colWidth * 1.24;
+  const colSpan: TopicCardSpan =
+    currentSpan === 1 ? (clamped > expandThreshold ? 2 : 1) : clamped < shrinkThreshold ? 1 : 2;
+
+  if (!bypass) {
+    if (Math.abs(clamped - colWidth) <= RESIZE_WIDTH_SNAP_PX) {
+      return { width: colWidth, colSpan: 1, snapped: true };
+    }
+    if (Math.abs(clamped - wideWidth) <= RESIZE_WIDTH_SNAP_PX) {
+      return { width: wideWidth, colSpan: 2, snapped: true };
+    }
+  }
+
+  return { width: clamped, colSpan, snapped: false };
 }
 
 /** Filters and orders topics for the card wall: pinned first, then most recently updated. */

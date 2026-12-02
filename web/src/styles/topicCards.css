@@ -452,16 +452,16 @@
   position: absolute;
   top: 0;
   left: 0;
-  will-change: transform, width, height;
   transition:
-    transform 0.36s var(--spring),
-    width 0.26s var(--ease),
-    height 0.26s var(--ease);
+    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tc-slot[data-resizing="true"] {
-  z-index: 20;
+  z-index: 25;
   transition: none;
+  will-change: transform, width, height;
 }
 
 .tc-resize-ghost {
@@ -470,17 +470,74 @@
   left: 0;
   border-radius: 16px;
   border: 1.5px dashed color-mix(in srgb, var(--jade) 58%, var(--brand-400));
-  background: color-mix(in srgb, var(--sage-100) 42%, transparent);
+  background: color-mix(in srgb, var(--sage-100) 40%, transparent);
   pointer-events: none;
   z-index: 1;
+  will-change: transform, width, height;
   transition:
-    transform 0.24s var(--spring),
-    width 0.22s var(--ease),
-    height 0.22s var(--ease);
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="dark"] .tc-resize-ghost {
-  background: color-mix(in srgb, var(--brand-900) 48%, transparent);
+  background: color-mix(in srgb, var(--brand-900) 46%, transparent);
+}
+
+/* Magnetic alignment guides shown when a resized card snaps to a sibling edge or column grid */
+.tc-snap-guide-h,
+.tc-snap-guide-v {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 30;
+  opacity: 0;
+  will-change: transform;
+  transition: opacity 0.1s var(--ease);
+}
+
+.tc-snap-guide-h {
+  height: 1px;
+  background: var(--jade);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--jade) 45%, transparent);
+}
+
+.tc-snap-guide-h::before,
+.tc-snap-guide-h::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--jade);
+}
+
+.tc-snap-guide-h::before {
+  left: -2px;
+}
+
+.tc-snap-guide-h::after {
+  right: -2px;
+}
+
+.tc-snap-guide-v {
+  width: 1px;
+  background: color-mix(in srgb, var(--jade) 80%, transparent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--jade) 38%, transparent);
+}
+
+.tc-snap-guide-h[data-visible="true"],
+.tc-snap-guide-v[data-visible="true"] {
+  opacity: 1;
+}
+
+.tc-slot[data-snap-aligned="true"] .tc-card {
+  border-bottom-color: var(--jade);
+  box-shadow:
+    inset 0 -1.5px 0 var(--jade),
+    0 4px 14px -6px rgba(19, 32, 28, 0.08);
 }
 
 /* ============ Topic Card ============ */
@@ -491,6 +548,7 @@
   width: 100%;
   height: 100%;
   min-height: 0;
+  contain: layout style;
   border-radius: 16px;
   border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
   background: var(--tc-surface);
@@ -629,8 +687,12 @@
 }
 
 .tc-slot[data-resizing="true"] .tc-card {
+  border-color: color-mix(in srgb, var(--jade) 58%, var(--line));
+  box-shadow: 0 20px 44px -14px rgba(19, 32, 28, 0.22);
+}
+
+.tc-slot[data-resizing="true"][data-snap="true"] .tc-card {
   border-color: var(--jade);
-  box-shadow: 0 20px 44px -14px rgba(19, 32, 28, 0.24);
 }
 
 /* Unified single-zone Card Header */
@@ -1185,39 +1247,6 @@
   animation: tc-shimmer 1.4s ease-in-out infinite;
 }
 
-/* Quiet live-activity whisper anchored between feed and composer */
-.tc-live-whisper {
-  position: relative;
-  z-index: 3;
-  flex: none;
-  padding: 2px 13px 4px;
-  background: var(--tc-surface);
-}
-
-.tc-live-whisper-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 2px 6px 2px 2px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--ink-3);
-  transition: color 0.15s var(--ease), background-color 0.15s var(--ease);
-}
-
-button.tc-live-whisper-btn {
-  cursor: pointer;
-}
-
-button.tc-live-whisper-btn:hover {
-  background: var(--surface-3);
-  color: var(--ink);
-}
-
 /* Serene floating quick-reply bar & expanded inline composer */
 .tc-composer-wrap {
   position: relative;
@@ -1500,24 +1529,31 @@ button.tc-live-whisper-btn:hover {
 
 .tc-resize-hud {
   position: absolute;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
-  z-index: 10;
+  top: 0;
+  left: 0;
+  z-index: 32;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   padding: 3px 9px;
   border-radius: 9999px;
-  border: 1px solid color-mix(in srgb, var(--jade) 45%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(8px);
   font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 600;
-  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink-2);
   box-shadow: var(--sh);
   pointer-events: none;
+  will-change: transform;
+  transition: border-color 0.12s var(--ease), color 0.12s var(--ease);
+}
+
+.tc-resize-hud[data-snapped="true"] {
+  border-color: var(--jade);
+  color: var(--brand-soft-ink);
 }
 
 /* Elevated slide-over conversation sheet */
@@ -1532,6 +1568,27 @@ button.tc-live-whisper-btn:hover {
 body.tc-resizing,
 body.tc-resizing * {
   user-select: none !important;
+}
+
+body.tc-resizing .tc-card {
+  pointer-events: none !important;
+}
+
+body.tc-resizing[data-resize-edge="left"],
+body.tc-resizing[data-resize-edge="right"] {
+  cursor: ew-resize !important;
+}
+
+body.tc-resizing[data-resize-edge="bottom"] {
+  cursor: ns-resize !important;
+}
+
+body.tc-resizing[data-resize-edge="bottom-right"] {
+  cursor: nwse-resize !important;
+}
+
+body.tc-resizing[data-resize-edge="bottom-left"] {
+  cursor: nesw-resize !important;
 }
 
 @media (hover: none) {
@@ -1669,6 +1726,9 @@ body.tc-resizing * {
 [data-motion="reduced"] .tc-pulse-ring,
 [data-motion="reduced"] .tc-slot,
 [data-motion="reduced"] .tc-resize-ghost,
+[data-motion="reduced"] .tc-snap-guide-h,
+[data-motion="reduced"] .tc-snap-guide-v,
+[data-motion="reduced"] .tc-resize-hud,
 [data-motion="reduced"] .tc-new-updates-bar,
 [data-motion="reduced"] .tc-composer-reveal,
 [data-motion="reduced"] .tc-drop-overlay,
