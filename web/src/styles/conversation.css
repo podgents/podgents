@@ -394,25 +394,13 @@ body.col-resizing * {
 
 .tl-item.on {
   background: var(--surface);
-  border-color: color-mix(in srgb, var(--brand-400) 24%, var(--line));
-  box-shadow: 0 1px 3px rgba(19, 32, 28, 0.05);
-}
-
-.tl-item.on::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 2.5px;
-  border-radius: 0 3px 3px 0;
-  background: var(--brand-solid);
-  pointer-events: none;
+  border-color: var(--line);
+  box-shadow: 0 1px 3px rgba(19, 32, 28, 0.06);
 }
 
 [data-theme="dark"] .tl-item.on {
   background: var(--surface-3);
-  border-color: color-mix(in srgb, var(--brand-400) 32%, var(--line));
+  border-color: var(--line-2);
   box-shadow: none;
 }
 
