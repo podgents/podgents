@@ -639,7 +639,9 @@ func (w workloadTarget) preDeployJobObjectWithSpec(jobName string, env []any, pu
 			"labels":    labels,
 		},
 		"spec": map[string]any{
-			"backoffLimit":            0,
+			// The job may start while a dependency Service is still converging; a few container retries
+			// absorb a short connection-refused window instead of failing the whole release.
+			"backoffLimit":            3,
 			"ttlSecondsAfterFinished": 3600,
 			"template": map[string]any{
 				"metadata": map[string]any{"labels": labels},
@@ -703,7 +705,12 @@ func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target wo
 			if intFromMap(statusMap, "succeeded") >= 1 {
 				return jobName, nil
 			}
-			if intFromMap(statusMap, "failed") >= 1 {
+			// A failed Pod is retried until backoffLimit is exhausted, so only the Job's terminal
+			// Failed condition fails the release.
+			if message, failed := jobFailedCondition(statusMap); failed {
+				if message != "" {
+					return jobName, fmt.Errorf("发布前迁移任务 %s 执行失败：%s", jobName, message)
+				}
 				return jobName, fmt.Errorf("发布前迁移任务 %s 执行失败", jobName)
 			}
 		}
@@ -716,6 +723,21 @@ func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target wo
 		case <-time.After(poll):
 		}
 	}
+}
+
+// jobFailedCondition reports whether the Job reached its terminal Failed condition and returns
+// the condition message for diagnostics.
+func jobFailedCondition(status map[string]any) (string, bool) {
+	conditions, _ := status["conditions"].([]any)
+	for _, raw := range conditions {
+		condition, _ := raw.(map[string]any)
+		if fmt.Sprint(condition["type"]) != "Failed" || fmt.Sprint(condition["status"]) != "True" {
+			continue
+		}
+		message, _ := condition["message"].(string)
+		return message, true
+	}
+	return "", false
 }
 
 // deleteJobObject removes a Job left by an earlier run of the same attempt and waits until the object

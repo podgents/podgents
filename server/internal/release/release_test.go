@@ -618,3 +618,32 @@ func TestPodTemplateAnnotationsAreSnapshotValues(t *testing.T) {
 		}
 	}
 }
+
+// The pre-deploy job may hit a dependency that is still converging, so a failed Pod is retried
+// and only the Job's terminal Failed condition ends the wait.
+func TestPreDeployJobRetriesAndFailsOnTerminalCondition(t *testing.T) {
+	workload := sampleWorkload()
+	workload.Spec.PreDeployCommand = []string{"/bin/sh", "-c", "migrate up"}
+	job := workload.preDeployJobObjectWithSpec("job-1", workload.containerEnv(), "")
+	spec := job["spec"].(map[string]any)
+	if spec["backoffLimit"] != 3 {
+		t.Fatalf("pre-deploy job backoffLimit = %v, want 3", spec["backoffLimit"])
+	}
+	if _, failed := jobFailedCondition(map[string]any{"failed": 1}); failed {
+		t.Fatal("a single failed Pod must not be terminal")
+	}
+	message, failed := jobFailedCondition(map[string]any{
+		"failed": 4,
+		"conditions": []any{
+			map[string]any{"type": "Failed", "status": "True", "message": "Job has reached the specified backoff limit"},
+		},
+	})
+	if !failed || message == "" {
+		t.Fatalf("terminal Failed condition = %v, %q", failed, message)
+	}
+	if _, failed := jobFailedCondition(map[string]any{
+		"conditions": []any{map[string]any{"type": "Complete", "status": "True"}},
+	}); failed {
+		t.Fatal("a completed job must not be reported as failed")
+	}
+}
