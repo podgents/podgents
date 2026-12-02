@@ -173,6 +173,7 @@ type IncidentFilter struct {
 	AgentID      string
 	AlertEventID string
 	State        string
+	Query        string
 	Limit        int
 }
 
