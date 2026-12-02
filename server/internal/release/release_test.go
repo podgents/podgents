@@ -219,6 +219,27 @@ func TestPodFailureMapsClusterReasons(t *testing.T) {
 	}
 }
 
+func TestEndpointAddressCount(t *testing.T) {
+	object := map[string]any{
+		"subsets": []any{
+			map[string]any{
+				"addresses":         []any{map[string]any{"ip": "10.0.0.10"}},
+				"notReadyAddresses": []any{map[string]any{"ip": "10.0.0.11"}, map[string]any{"ip": "10.0.0.12"}},
+			},
+			map[string]any{
+				"addresses": []any{map[string]any{"ip": "10.0.0.13"}},
+			},
+		},
+	}
+	ready, notReady := endpointAddressCount(object)
+	if ready != 2 || notReady != 2 {
+		t.Fatalf("endpointAddressCount = %d ready, %d not ready; want 2 and 2", ready, notReady)
+	}
+	if ready, notReady := endpointAddressCount(map[string]any{}); ready != 0 || notReady != 0 {
+		t.Fatalf("empty endpoints = %d ready, %d not ready; want 0 and 0", ready, notReady)
+	}
+}
+
 func TestGatewayStateForTarget(t *testing.T) {
 	operation := infra.Operation{
 		ID: "op-1",
