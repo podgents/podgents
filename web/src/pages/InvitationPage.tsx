@@ -135,7 +135,7 @@ export function InvitationPage({ token }: { token: string | null }) {
       await session.refresh();
       session.selectWorkspace(invitation.workspace_id);
       setAccepted(true);
-      window.setTimeout(() => navigate("topics"), 700);
+      window.setTimeout(() => navigate("welcome"), 700);
     } catch (error) {
       setAcceptFailure(asAuthFailure(error, "unavailable"));
     } finally {

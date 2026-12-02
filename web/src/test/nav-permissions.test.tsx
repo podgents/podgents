@@ -37,7 +37,7 @@ describe("菜单按权限展示", () => {
 describe("设置分区按权限展示", () => {
   it("成员只看到个人分区与可读的连接、技能和字段", () => {
     const sections = visibleSettingsSections(canWith([]), { desktop: false });
-    expect(sections).toEqual(["preferences", "notifications", "credentials", "connections", "skills", "fields"]);
+    expect(sections).toEqual(["preferences", "guides", "notifications", "credentials", "connections", "skills", "fields"]);
   });
 
   it("管理角色按点看到成员、角色与仓库分区", () => {

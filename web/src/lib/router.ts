@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 export const SETTINGS_SECTIONS = [
   "desktop",
   "preferences",
+  "guides",
   "notifications",
   "credentials",
   "members",

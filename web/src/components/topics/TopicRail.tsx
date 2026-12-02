@@ -346,6 +346,7 @@ export function TopicRail({
         {onOpenPlaza ? (
           <button
             type="button"
+            data-guide="topics-plaza"
             className="tl-plaza-entry"
             onClick={onOpenPlaza}
           >
