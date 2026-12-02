@@ -181,6 +181,24 @@ const main = () => {
     PODGENTS_DESKTOP_TARGET_PLATFORM: platform,
     PODGENTS_DESKTOP_ARCH: arch,
   };
+  // Unset blank signing variables so unset CI secrets do not make electron-builder resolve "" as cwd.
+  for (const key of [
+    "CSC_LINK",
+    "CSC_KEY_PASSWORD",
+    "CSC_NAME",
+    "WIN_CSC_LINK",
+    "WIN_CSC_KEY_PASSWORD",
+    "APPLE_ID",
+    "APPLE_APP_SPECIFIC_PASSWORD",
+    "APPLE_TEAM_ID",
+    "APPLE_API_KEY",
+    "APPLE_API_KEY_ID",
+    "APPLE_API_ISSUER",
+  ]) {
+    if (!builderEnv[key]?.trim()) {
+      delete builderEnv[key];
+    }
+  }
 
   try {
     // electron-builder appends to release/; start clean so checksums and update metadata only
