@@ -129,10 +129,12 @@ podgents daemon tools --output=json         # 查看本机已识别的 CLI 与�
 
 ### 方式三：安装 PodGents Desktop 桌面端
 
-Windows 与 Linux 安装包可在 [GitHub Releases](https://github.com/podgents/podgents/releases) 下载；Apple Silicon macOS 可直接用校验脚本一键安装或升级（自动校验 `SHA256SUMS` 并清理 Gatekeeper 隔离属性）：
+Windows 与 Linux 安装包可在 [GitHub Releases](https://github.com/podgents/podgents/releases) 下载；Apple Silicon macOS 可从源码本地构建并安装（需 Go 1.26+ 与 Node.js 22.12+，脚本会自动校验 `SHA256SUMS` 并清理隔离属性）：
 
 ```bash
-curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash
+git clone https://github.com/podgents/podgents.git
+cd podgents
+./scripts/update-desktop.sh --no-pull
 ```
 
 ---
