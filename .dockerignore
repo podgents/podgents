@@ -17,3 +17,4 @@ docs/
 brand/
 *.md
 !deploy/self-hosted/controlplane.yaml
+!THIRD_PARTY_NOTICES.md
