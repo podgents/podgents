@@ -133,9 +133,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            platform: darwin
-            arch: arm64
           - os: ubuntu-latest
             platform: linux
             arch: x64
@@ -346,18 +343,14 @@ jobs:
 
           if os.environ["PUBLISH_DESKTOP"] == "true":
               repo = os.environ["GITHUB_REPO"]
-              tag = os.environ["TAG"]
-              if os.environ["PRERELEASE"] == "true":
-                  cmd = (
-                      f"curl -fsSL https://github.com/{repo}/releases/download/{tag}/install-desktop.sh"
-                      f" | bash -s -- --feed https://github.com/{repo}/releases/download/{tag}"
-                  )
-              else:
-                  cmd = f"curl -fsSL https://github.com/{repo}/releases/latest/download/install-desktop.sh | bash"
               out.append(
                   "## macOS Desktop\n\n"
-                  "Install or upgrade on Apple Silicon macOS (verifies `SHA256SUMS` and clears Gatekeeper quarantine):\n\n"
-                  f"```bash\n{cmd}\n```"
+                  "Build and install locally on Apple Silicon macOS (requires Go 1.26+ and Node.js 22.12+; installs `PodGents.app`, verifies `SHA256SUMS`, and clears quarantine):\n\n"
+                  "```bash\n"
+                  f"git clone https://github.com/{repo}.git\n"
+                  "cd podgents\n"
+                  "./scripts/update-desktop.sh --no-pull\n"
+                  "```"
               )
 
           images = []
