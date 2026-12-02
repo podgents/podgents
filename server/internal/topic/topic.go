@@ -568,8 +568,10 @@ type ListOptions struct {
 	// Running keeps only topics with an agent executing right now; queued and waiting runs do not count.
 	Running       bool
 	ParentTopicID string
-	Limit         int
-	Cursor        string
+	// IncludeSubtopics allows global search to include subtopics alongside root topics.
+	IncludeSubtopics bool
+	Limit            int
+	Cursor           string
 }
 
 // List returns topics visible to the caller: public topics or topics they participate in.
@@ -597,12 +599,15 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 		}
 		args = append(args, opts.ParentTopicID)
 		conditions = append(conditions, `t.parent_topic_id = $`+strconv.Itoa(len(args)))
-	} else {
+	} else if !opts.IncludeSubtopics {
 		conditions = append(conditions, `t.parent_topic_id IS NULL`)
 	}
-	if strings.TrimSpace(opts.Query) != "" {
-		args = append(args, "%"+strings.TrimSpace(opts.Query)+"%")
-		conditions = append(conditions, `t.title ILIKE $`+strconv.Itoa(len(args)))
+	if tokens := strings.Fields(opts.Query); len(tokens) > 0 {
+		for _, token := range tokens {
+			args = append(args, "%"+token+"%")
+			idx := strconv.Itoa(len(args))
+			conditions = append(conditions, `(t.title ILIKE $`+idx+` OR t.id::text ILIKE $`+idx+`)`)
+		}
 	}
 	if opts.Status != "" {
 		if !statusValues[opts.Status] {

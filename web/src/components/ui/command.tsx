@@ -44,8 +44,8 @@ const CommandDialog = ({ children, title, ...props }: DialogProps & { title: str
 
 const CommandInput = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive.Input>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input>
->(({ className, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input> & { trailing?: React.ReactNode }
+>(({ className, trailing, ...props }, ref) => (
   <div className="flex items-center gap-2.5 border-b border-line px-[18px] py-3.5" cmdk-input-wrapper="">
     <Search className="ic flex-none text-ink-3" aria-hidden="true" />
     <CommandPrimitive.Input
@@ -57,6 +57,7 @@ const CommandInput = React.forwardRef<
       )}
       {...props}
     />
+    {trailing}
     {/* Touch screens have no Esc key, so skip a hint that can't be pressed. */}
     <kbd className="hidden desk:inline">Esc</kbd>
   </div>

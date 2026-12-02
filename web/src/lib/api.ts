@@ -564,4 +564,58 @@ export async function streamWorkspaceEvents(
   }
 }
 
+export type SearchResultKind =
+  | "topic"
+  | "agent"
+  | "project"
+  | "app"
+  | "work_group"
+  | "automation"
+  | "machine"
+  | "cluster"
+  | "environment"
+  | "ingress"
+  | "certificate"
+  | "dashboard"
+  | "alert_rule"
+  | "alert_event"
+  | "ops_incident"
+  | "monitoring_config"
+  | "skill"
+  | "repository"
+  | "connection"
+  | "member"
+  | "role"
+  | "field";
+
+export interface SearchResultItem {
+  id: string;
+  kind: SearchResultKind;
+  title: string;
+  subtitle?: string;
+  status?: string;
+  path: string;
+  avatar?: string;
+  updated_at?: string;
+}
+
+export interface WorkspaceSearchResponse {
+  query: string;
+  items: SearchResultItem[];
+}
+
+export function searchWorkspace(
+  config: ClientConfig,
+  workspaceId: string,
+  query: string,
+  signal?: AbortSignal,
+  limit?: number,
+): Promise<WorkspaceSearchResponse> {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  if (limit && limit > 0) params.set("limit", String(limit));
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request<WorkspaceSearchResponse>(config, `/api/v1/workspaces/${workspaceId}/search${suffix}`, { signal });
+}
+
 export type { LoginProvider };
