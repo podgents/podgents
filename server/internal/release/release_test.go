@@ -345,6 +345,29 @@ func TestStatefulSetImmutableChangesRequireRecreate(t *testing.T) {
 	if !statefulSetRequiresRecreate(existing, renamed.statefulsetObject("")) {
 		t.Fatal("headless service changes must force a recreate")
 	}
+	withDefaultClass := unit.statefulsetObject("")
+	claims := withDefaultClass["spec"].(map[string]any)["volumeClaimTemplates"].([]any)
+	claims[0].(map[string]any)["spec"].(map[string]any)["storageClassName"] = "local-path"
+	if statefulSetRequiresRecreate(withDefaultClass, unit.statefulsetObject("")) {
+		t.Fatal("an omitted storage class must inherit the existing default")
+	}
+}
+
+func TestStatefulSetRevisionsConverged(t *testing.T) {
+	cases := []struct {
+		status map[string]any
+		want   bool
+	}{
+		{map[string]any{"currentRevision": "rev-1", "updateRevision": "rev-1"}, true},
+		{map[string]any{"currentRevision": "rev-1", "updateRevision": "rev-2"}, false},
+		{map[string]any{"currentRevision": "rev-1"}, true},
+		{map[string]any{}, true},
+	}
+	for _, item := range cases {
+		if got := statefulSetRevisionsConverged(item.status); got != item.want {
+			t.Fatalf("statefulSetRevisionsConverged(%v) = %v, want %v", item.status, got, item.want)
+		}
+	}
 }
 
 func TestServiceOwnershipGuard(t *testing.T) {
