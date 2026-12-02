@@ -611,26 +611,9 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 				}
 				out := make([]scoredSearchItem, 0, len(items))
 				for _, item := range items {
-					title := firstNonEmpty(item.ObjectName, item.ObjectID)
-					if item.AlertRuleName != "" {
-						title = item.AlertRuleName + " · " + title
+					if scored, ok := scoreOpsIncident(q, tokens, item); ok {
+						out = append(out, scored)
 					}
-					score := scoreSearchMatch(q, tokens, title, item.ObjectName, item.AlertRuleName, item.AgentName, item.ObjectKind, item.ID)
-					if score == 0 {
-						continue
-					}
-					out = append(out, scoredSearchItem{
-						item: searchResultItem{
-							ID:        item.ID,
-							Kind:      "ops_incident",
-							Title:     title,
-							Status:    item.State,
-							Path:      "monitoring/ops?incident=" + item.ID,
-							UpdatedAt: formatTimeUTC(item.UpdatedAt),
-						},
-						score:     score,
-						updatedAt: item.UpdatedAt,
-					})
 				}
 				return out, nil
 			})
@@ -829,6 +812,32 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		Query: q,
 		Items: items,
 	})
+}
+
+func scoreOpsIncident(q string, tokens []string, item ops.Incident) (scoredSearchItem, bool) {
+	title := strings.TrimSpace(item.Title)
+	if title == "" {
+		title = firstNonEmpty(item.ObjectName, item.ObjectID)
+		if item.AlertRuleName != "" {
+			title = item.AlertRuleName + " · " + title
+		}
+	}
+	score := scoreSearchMatch(q, tokens, title, item.Title, item.ObjectName, item.AlertRuleName, item.AgentName, item.ObjectKind, item.ID)
+	if score == 0 {
+		return scoredSearchItem{}, false
+	}
+	return scoredSearchItem{
+		item: searchResultItem{
+			ID:        item.ID,
+			Kind:      "ops_incident",
+			Title:     title,
+			Status:    item.State,
+			Path:      "monitoring/ops?incident=" + item.ID,
+			UpdatedAt: formatTimeUTC(item.UpdatedAt),
+		},
+		score:     score,
+		updatedAt: item.UpdatedAt,
+	}, true
 }
 
 func splitSearchTokens(query string) []string {
