@@ -93,6 +93,7 @@ interface GalleryEntry {
   name: string;
   icon: ReactNode;
   tone?: "ok" | "warn" | "err" | "run" | "off";
+  priority?: number;
   searchText: string;
 }
 
@@ -152,6 +153,14 @@ export function WidgetGallerySheet({
     // Single-object topics
     for (const topic of data.topics) {
       if (topic.archived_at) continue;
+      const running = (topic.running_agents?.length ?? 0) > 0;
+      const priority = running
+        ? 100
+        : topic.status === "awaiting_feedback"
+          ? 85
+          : topic.status === "in_progress"
+            ? 70
+            : 0;
       list.push({
         key: `topic:${topic.id}`,
         kind: "topic",
@@ -163,7 +172,8 @@ export function WidgetGallerySheet({
             <TopicStatusIcon status={topic.status} />
           </span>
         ),
-        tone: (topic.running_agents?.length ?? 0) > 0 ? "run" : undefined,
+        tone: running ? "run" : undefined,
+        priority,
         searchText: `${topic.title} ${t("console.kind.topic")}`,
       });
     }
@@ -175,6 +185,7 @@ export function WidgetGallerySheet({
         .filter((env) => perEnv?.has(env.id))
         .map((env) => targetToneOf(perEnv?.get(env.id)?.states ?? []));
       const tone = data.envIndex.data ? worstTone(tones) : undefined;
+      const priority = tone === "err" ? 95 : tone === "warn" ? 75 : tone === "run" ? 65 : 0;
       list.push({
         key: `app:${app.id}`,
         kind: "app",
@@ -183,6 +194,7 @@ export function WidgetGallerySheet({
         name: app.name,
         icon: <EntityAvatar value={app.avatar} name={app.name} size={32} fallback={<AppMark size={32} />} />,
         tone: tone === "off" ? "off" : tone,
+        priority,
         searchText: `${app.name} ${t("console.kind.app")}`,
       });
     }
@@ -221,6 +233,7 @@ export function WidgetGallerySheet({
           />
         ),
         tone: running ? "run" : agent.enabled ? "ok" : "off",
+        priority: running ? 90 : 0,
         searchText: `${agent.name} ${agent.model} ${agent.tool} ${t("console.kind.agent")}`,
       });
     }
@@ -406,9 +419,105 @@ export function WidgetGallerySheet({
     return entry.searchText.toLowerCase().includes(normalizedQuery);
   });
 
+  const recommendedEntries = useMemo(() => {
+    if (category !== "all" || normalizedQuery) return [];
+    return entries
+      .filter((entry) => (entry.priority ?? 0) > 0 && !pinnedKeys.has(entry.key))
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+      .slice(0, 3);
+  }, [category, entries, normalizedQuery, pinnedKeys]);
+
+  const recommendedKeySet = useMemo(
+    () => new Set(recommendedEntries.map((entry) => entry.key)),
+    [recommendedEntries],
+  );
+
+  const mainEntries =
+    recommendedEntries.length > 0
+      ? visibleEntries.filter((entry) => !recommendedKeySet.has(entry.key))
+      : visibleEntries;
+
   const activeZoneId = editableZones.some((z) => z.id === targetZoneId)
     ? targetZoneId
     : editableZones[0]?.id ?? "";
+
+  const renderEntry = (entry: GalleryEntry) => {
+    const spec = WIDGET_SPECS[entry.kind];
+    const pinned = pinnedKeys.has(entry.key);
+    return (
+      <div
+        key={entry.key}
+        className="flex flex-col gap-2 rounded-xl border border-line-soft bg-surface p-2.5 transition-colors duration-150 hover:border-sage-300"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() =>
+              onAdd(
+                activeZoneId,
+                entry.kind,
+                entry.targetId,
+                spec.defaultSize,
+                entry.name,
+                entry.options,
+                entry.openConfigurator,
+              )
+            }
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left transition-colors duration-150 hover:text-brand-soft focus-visible:outline-none focus-visible:shadow-ring"
+          >
+            <span className="flex-none">{entry.icon}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <b className="min-w-0 truncate text-body font-semibold text-ink">{entry.name}</b>
+                {entry.tone ? <StatusDot tone={entry.tone} /> : null}
+              </div>
+            </div>
+          </button>
+          {pinned ? (
+            <span
+              title={t("console.widget.pinned")}
+              className="inline-flex flex-none items-center gap-1 rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-medium text-brand-500"
+            >
+              <Check className="h-2.5 w-2.5" aria-hidden="true" />
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 pl-[42px]">
+          {spec.allowedSizes.map((size) => {
+            const isDefault = size === spec.defaultSize;
+            return (
+              <button
+                key={size}
+                type="button"
+                aria-label={`${entry.name} ${size}`}
+                onClick={() =>
+                  onAdd(
+                    activeZoneId,
+                    entry.kind,
+                    entry.targetId,
+                    size,
+                    entry.name,
+                    entry.options,
+                    entry.openConfigurator,
+                  )
+                }
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors duration-150 hover:border-brand hover:bg-brand-solid hover:text-on-brand active:scale-95",
+                  isDefault
+                    ? "border-brand-400/50 bg-sage-100/70 text-brand-soft"
+                    : "border-line bg-surface-2 text-ink-2",
+                )}
+              >
+                <SizeGlyph size={size} />
+                {size}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <Sheet open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
@@ -480,59 +589,18 @@ export function WidgetGallerySheet({
               {t("console.gallery.empty")}
             </div>
           ) : (
-            visibleEntries.map((entry) => {
-              const spec = WIDGET_SPECS[entry.kind];
-              const pinned = pinnedKeys.has(entry.key);
-              return (
-                <div
-                  key={entry.key}
-                  className="flex flex-col gap-2 rounded-xl border border-line-soft bg-surface p-2.5 transition-colors duration-150 hover:border-sage-300"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="flex-none">{entry.icon}</span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <b className="min-w-0 truncate text-body font-semibold text-ink">{entry.name}</b>
-                        {entry.tone ? <StatusDot tone={entry.tone} /> : null}
-                      </div>
-                    </div>
-                    {pinned ? (
-                      <span
-                        title={t("console.widget.pinned")}
-                        className="inline-flex flex-none items-center gap-1 rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-medium text-brand-500"
-                      >
-                        <Check className="h-2.5 w-2.5" aria-hidden="true" />
-                      </span>
-                    ) : null}
+            <>
+              {recommendedEntries.length > 0 ? (
+                <div className="mb-1 flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold text-ink-3">
+                    <Sparkles className="h-3 w-3 text-brand-500" aria-hidden="true" />
+                    <span>{t("console.gallery.recommended")}</span>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-1 pl-[42px]">
-                    {spec.allowedSizes.map((size) => (
-                      <button
-                        key={size}
-                        type="button"
-                        aria-label={`${entry.name} ${size}`}
-                        onClick={() =>
-                          onAdd(
-                            activeZoneId,
-                            entry.kind,
-                            entry.targetId,
-                            size,
-                            entry.name,
-                            entry.options,
-                            entry.openConfigurator,
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-md border border-line bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-ink-2 transition-colors duration-150 hover:border-brand hover:bg-brand-solid hover:text-on-brand active:scale-95"
-                      >
-                        <SizeGlyph size={size} />
-                        {size}
-                      </button>
-                    ))}
-                  </div>
+                  {recommendedEntries.map(renderEntry)}
                 </div>
-              );
-            })
+              ) : null}
+              {mainEntries.map(renderEntry)}
+            </>
           )}
         </div>
       </SheetContent>

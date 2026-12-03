@@ -3,6 +3,7 @@ import { Check, Globe, Network, Pencil, RefreshCw, ShieldCheck, Trash2, Upload, 
 
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Modal } from "@/components/ui/modal";
 import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";
@@ -191,17 +192,21 @@ export function IngressCard({
           <div className="flex flex-wrap items-center gap-1.5 text-micro">
             <span className="text-ink-4">{t("infra.ingress.gatewayTargets")}</span>
             {status.gateway_targets.map((target, index) => (
-              <span
+              <EntityLink
                 key={`${target.cluster_id ?? target.cluster ?? index}`}
+                kind="cluster"
+                id={target.cluster_id}
+                name={target.cluster ?? target.cluster_id?.slice(0, 8) ?? "—"}
                 title={[target.namespace, target.detail && locale === "zh-CN" ? target.detail : null].filter(Boolean).join(" · ") || undefined}
-                className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2 py-0.5 text-micro"
+                variant="plain"
+                className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2 py-0.5 text-micro hover:border-brand-400/50 hover:bg-surface-2"
               >
                 <StatusDot tone={target.state === "synced" ? "ok" : target.state === "failed" ? "err" : "warn"} />
                 <span className="font-mono text-ink-2">{target.cluster ?? target.cluster_id?.slice(0, 8) ?? "—"}</span>
                 <span className={target.state === "synced" ? "text-ink-3" : target.state === "failed" ? "text-err" : "text-warn"}>
                   {t(`infra.ingress.layer.${target.state}`)}
                 </span>
-              </span>
+              </EntityLink>
             ))}
           </div>
         ) : (

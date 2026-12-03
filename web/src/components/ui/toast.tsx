@@ -18,6 +18,11 @@ export interface ToastOptions {
   tone?: "default" | "error"
   /** Milliseconds; defaults to 2600. */
   duration?: number
+  /** Optional inline action button rendered inside the toast (e.g., Undo). */
+  action?: {
+    label: string
+    onClick: () => void
+  }
 }
 
 interface ToastContextValue {
@@ -32,7 +37,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const expression = value.expression ?? (value.tone === "error" ? "worried" : "happy")
 
     sonnerToast.custom(
-      () => (
+      (id) => (
         <div
           role="status"
           aria-live="polite"
@@ -46,9 +51,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <Gent expression={expression} />
           </span>
           <span>{value.message}</span>
+          {value.action ? (
+            <button
+              type="button"
+              onClick={() => {
+                sonnerToast.dismiss(id)
+                value.action?.onClick()
+              }}
+              className="ml-1 rounded-md bg-white/15 px-2 py-0.5 text-tiny font-semibold text-white transition-colors duration-150 hover:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+            >
+              {value.action.label}
+            </button>
+          ) : null}
         </div>
       ),
-      { duration: value.duration ?? 2600, position: "bottom-center" },
+      { duration: value.duration ?? (value.action ? 4200 : 2600), position: "bottom-center" },
     )
   }, [])
 

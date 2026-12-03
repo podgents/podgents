@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { GripVertical, Minus, MoreHorizontal, MoveRight, Trash2, Unlink } from "lucide-react";
+import { GripVertical, Minus, MoreHorizontal, MoveRight, Pin, Trash2, Unlink } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
@@ -21,6 +21,8 @@ export interface WidgetShellProps {
   editing: boolean;
   /** Locked widgets belong to non-editable preset zones and hide drag/resize/remove chrome. */
   locked?: boolean;
+  /** Optional one-click pin handler shown on hover for preset-zone widgets. */
+  onPin?: () => void;
   extraMenu?: (close: () => void) => ReactNode;
   onResize: (size: WidgetSize) => void;
   onMoveToZone: (targetZoneId: string) => void;
@@ -43,6 +45,7 @@ export function WidgetShell({
   label,
   editing,
   locked = false,
+  onPin,
   extraMenu,
   onResize,
   onMoveToZone,
@@ -215,6 +218,21 @@ export function WidgetShell({
               </>
             )}
           </Menu>
+        </div>
+      ) : onPin ? (
+        <div className="console-dock-glass pointer-events-none absolute right-2 top-2 z-30 flex items-center rounded-pill p-0.5 opacity-0 backdrop-blur-md transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/widget:pointer-events-auto group-hover/widget:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-95 motion-reduce:transition-none">
+          <button
+            type="button"
+            aria-label={t("console.widget.pin", { name: label })}
+            title={t("console.widget.pin", { name: label })}
+            onClick={(event) => {
+              event.stopPropagation();
+              onPin();
+            }}
+            className="grid size-5 place-items-center rounded-full text-ink-4 transition-colors duration-150 hover:bg-surface-3/80 hover:text-brand-500 focus-visible:outline-none focus-visible:shadow-ring"
+          >
+            <Pin className="h-3 w-3" aria-hidden="true" />
+          </button>
         </div>
       ) : null}
     </article>

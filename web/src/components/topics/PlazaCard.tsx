@@ -4,6 +4,7 @@ import { ArrowUpRight, Lock, MoreHorizontal, Pin } from "lucide-react";
 import { AgentAvatarStack } from "@/components/agents/AgentMark";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill } from "@/components/ui/pill";
 import { useSpotlight } from "@/hooks/useMotion";
 import { cn } from "@/lib/cn";
@@ -179,14 +180,20 @@ export function PlazaCard({
       {hasTopRow ? (
         <div className="plaza-card-top">
           {projectLabel && topic.project_id ? (
-            <span className="plaza-project-tag">
+            <EntityLink
+              kind="project"
+              id={topic.project_id}
+              name={projectLabel}
+              variant="plain"
+              className="plaza-project-tag hover:border-brand-400/50 hover:text-ink"
+            >
               <span
                 className="plaza-project-dot"
                 style={{ background: projectColor(topic.project_id) }}
                 aria-hidden="true"
               />
               <span className="truncate">{projectLabel}</span>
-            </span>
+            </EntityLink>
           ) : null}
           {isRunning ? (
             <span className="plaza-running-chip" aria-label={t("topics.filter.running")}>
@@ -258,7 +265,7 @@ export function PlazaCard({
               ) : null}
             </span>
           ) : null}
-          {visibleAgents.length > 0 ? <AgentAvatarStack agents={visibleAgents} size={20} /> : null}
+          {visibleAgents.length > 0 ? <AgentAvatarStack agents={visibleAgents} size={20} interactive /> : null}
         </div>
 
         {topic.pending_work > 0 ? (

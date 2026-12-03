@@ -17,6 +17,7 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Input } from "@/components/ui/input";
 import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -78,15 +79,8 @@ export function ResponsibleAgentCardPill({
   if (!assignment) return null;
   const active = isIncidentActive(assignment.active_incident?.state);
   const presence = active ? incidentPresence(assignment.active_incident?.state) : "idle";
-
-  return (
-    <span
-      role={onClick ? "button" : undefined}
-      tabIndex={onClick ? 0 : undefined}
-      onClick={onClick}
-      className={cn("ops-card-pill pointer-events-auto relative z-20", active && "is-live")}
-      title={`${t("ops.responsibleAgent")} · ${assignment.agent_name}`}
-    >
+  const content = (
+    <>
       <AgentAvatar
         who={agentWho(assignment.agent_id)}
         size={18}
@@ -96,7 +90,34 @@ export function ResponsibleAgentCardPill({
       />
       <span className="truncate">{assignment.agent_name}</span>
       {active ? <span className="size-1.5 flex-none animate-pulse-dot rounded-full bg-terra" /> : null}
-    </span>
+    </>
+  );
+
+  if (onClick) {
+    return (
+      <span
+        role="button"
+        tabIndex={0}
+        onClick={onClick}
+        className={cn("ops-card-pill pointer-events-auto relative z-20", active && "is-live")}
+        title={`${t("ops.responsibleAgent")} · ${assignment.agent_name}`}
+      >
+        {content}
+      </span>
+    );
+  }
+
+  return (
+    <EntityLink
+      kind="agent"
+      id={assignment.agent_id}
+      name={assignment.agent_name}
+      title={`${t("ops.responsibleAgent")} · ${assignment.agent_name}`}
+      variant="plain"
+      className={cn("ops-card-pill hover:border-brand-400/50 hover:text-ink", active && "is-live")}
+    >
+      {content}
+    </EntityLink>
   );
 }
 
@@ -395,13 +416,33 @@ function ResponsibleAgentSheet({
           {detail?.resolved.inherited && effectiveAssignment ? (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-info-line bg-info-bg/50 px-3.5 py-2.5 text-small">
               <div className="flex items-center gap-2.5">
-                <AgentAvatar who={agentWho(effectiveAssignment.agent_id)} size={24} name={effectiveAssignment.agent_name} />
-                <span className="font-medium text-ink">{effectiveAssignment.agent_name}</span>
-                <Tag>
-                  {t("ops.inheritedFrom", {
-                    scope: t(`ops.object.${detail.resolved.inherited_from_kind ?? objectKind}`),
-                  })}
-                </Tag>
+                <EntityLink
+                  kind="agent"
+                  id={effectiveAssignment.agent_id}
+                  name={effectiveAssignment.agent_name}
+                  onClick={onClose}
+                  className="gap-2 font-medium text-ink"
+                >
+                  <AgentAvatar who={agentWho(effectiveAssignment.agent_id)} size={24} name={effectiveAssignment.agent_name} />
+                  <span className="truncate">{effectiveAssignment.agent_name}</span>
+                </EntityLink>
+                {detail.resolved.inherited_from_kind && detail.resolved.inherited_from_id ? (
+                  <EntityLink
+                    kind={detail.resolved.inherited_from_kind}
+                    id={detail.resolved.inherited_from_id}
+                    name={t("ops.inheritedFrom", {
+                      scope: detail.resolved.inherited_from_name || t(`ops.object.${detail.resolved.inherited_from_kind}`),
+                    })}
+                    variant="chip"
+                    onClick={onClose}
+                  />
+                ) : (
+                  <Tag>
+                    {t("ops.inheritedFrom", {
+                      scope: t(`ops.object.${detail.resolved.inherited_from_kind ?? objectKind}`),
+                    })}
+                  </Tag>
+                )}
               </div>
               <Button size="sm" variant="outline" disabled={patrolling} onClick={() => void handlePatrol()}>
                 <Radar className={cn("ic", patrolling && "animate-spin")} aria-hidden="true" />

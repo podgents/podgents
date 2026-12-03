@@ -30,6 +30,7 @@ import { useConversation } from "@/hooks/useConversation";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { agentWho } from "@/lib/agentIdentity";
+import { entityHref } from "@/lib/entityRoutes";
 import type { ClientConfig } from "@/lib/api";
 import type { Agent, Machine, Project, WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
@@ -658,6 +659,10 @@ export function TopicConversationPane({
                     {userParticipants.length > 0 && agentParticipants.length > 0 ? <span className="pres-sep" /> : null}
                     {headerAgents.map((participant) => {
                       const entry = presence.get(participant.id);
+                      const openRun =
+                        topic.mode === "free" && latestRunByAgent.has(participant.id)
+                          ? () => onOpenRun(topic.id, latestRunByAgent.get(participant.id)!)
+                          : undefined;
                       return (
                         <AgentPresence
                           key={participant.id}
@@ -666,11 +671,8 @@ export function TopicConversationPane({
                           state={entry?.state ?? "idle"}
                           detail={entry?.state === "waiting" ? waitingDetail(participant.id) : undefined}
                           className={participant.id === liveAgentId ? undefined : "is-tight"}
-                          onActivate={
-                            topic.mode === "free" && latestRunByAgent.has(participant.id)
-                              ? () => onOpenRun(topic.id, latestRunByAgent.get(participant.id)!)
-                              : undefined
-                          }
+                          onActivate={openRun}
+                          href={openRun ? undefined : (entityHref("agent", participant.id) ?? undefined)}
                           activateLabel={t("chat.run.open")}
                         />
                       );

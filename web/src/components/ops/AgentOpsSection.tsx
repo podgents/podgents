@@ -1,7 +1,9 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Ban, CheckCircle2, ChevronRight, History, ShieldCheck, ShieldQuestion, XCircle } from "lucide-react";
 
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill } from "@/components/ui/pill";
+import type { EntityKind } from "@/lib/entityRoutes";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import {
@@ -163,7 +165,21 @@ export function AgentOpsSection({ agentId }: { agentId: string }) {
                         <span className="font-medium text-ink">
                           {permissionLabel(t, act.permission_point, act.action_label)}
                         </span>
-                        {act.object_name ? <span className="text-ink-4"> · {act.object_name}</span> : null}
+                        {act.object_name ? (
+                          act.object_kind && act.object_id ? (
+                            <>
+                              <span className="text-ink-4"> · </span>
+                              <EntityLink
+                                kind={act.object_kind as EntityKind}
+                                id={act.object_id}
+                                name={act.object_name}
+                                className="text-ink-3"
+                              />
+                            </>
+                          ) : (
+                            <span className="text-ink-4"> · {act.object_name}</span>
+                          )
+                        ) : null}
                       </span>
                       <span className="flex-none text-micro text-ink-4">{format.relative(act.created_at)}</span>
                     </div>

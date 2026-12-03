@@ -17,6 +17,7 @@ import { PagePad, PageScaffold, usePageCrumb } from "@/components/shell/AppShell
 import { NewTopicButton } from "@/components/shell/NewTopicButton";
 import { Button } from "@/components/ui/button";
 import { EmptyHint } from "@/components/ui/empty";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill } from "@/components/ui/pill";
 import { Segmented } from "@/components/ui/segmented";
 import { StatePanel } from "@/components/ui/state-panel";
@@ -67,10 +68,10 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
   );
 
   const appOwners = useMemo(() => {
-    const owners = new Map<string, string[]>();
+    const owners = new Map<string, Array<{ id: string; name: string }>>();
     for (const item of allProjects) {
       for (const appId of item.apps) {
-        owners.set(appId, [...(owners.get(appId) ?? []), item.name]);
+        owners.set(appId, [...(owners.get(appId) ?? []), { id: item.id, name: item.name }]);
       }
     }
     return owners;
@@ -320,28 +321,35 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
                 ) : (
                   <div className="flex flex-col gap-1.5">
                     {project.apps.map((appId) => {
-                      const others = (appOwners.get(appId) ?? []).filter((name) => name !== project.name);
+                      const others = (appOwners.get(appId) ?? []).filter((item) => item.id !== project.id);
                       const name = appNames.get(appId) ?? appId.slice(0, 8);
                       return (
                         <div
                           key={appId}
-                          className="group flex items-center gap-2.5 rounded-lg border border-line-soft bg-surface-2 p-2 transition-colors duration-150 hover:border-sage-300 hover:bg-surface"
+                          className="group relative flex items-center gap-2.5 rounded-lg border border-line-soft bg-surface-2 p-2 transition-colors duration-150 hover:border-sage-300 hover:bg-surface"
                         >
-                          <ProjectAppMonogram id={appId} name={name} size={30} />
                           <a
                             href={`#/apps/${appId}`}
-                            className="min-w-0 flex-1 rounded-xs focus-visible:outline-none focus-visible:shadow-ring"
-                          >
+                            aria-label={name}
+                            className="absolute inset-0 z-0 rounded-lg focus-visible:outline-none focus-visible:shadow-ring"
+                          />
+                          <ProjectAppMonogram id={appId} name={name} size={30} className="pointer-events-none relative z-10" />
+                          <div className="pointer-events-none relative z-10 min-w-0 flex-1">
                             <span className="block truncate text-mini font-medium text-ink">{name}</span>
                             {others.length > 0 ? (
-                              <span className="block truncate text-[10.5px] text-ink-4">
-                                {t("projects.alsoIn", { name: others[0] ?? "" })}
-                                {others.length > 1 ? ` +${others.length - 1}` : ""}
+                              <span className="flex items-center gap-1 truncate text-[10.5px] text-ink-4">
+                                <EntityLink
+                                  kind="project"
+                                  id={others[0]!.id}
+                                  name={t("projects.alsoIn", { name: others[0]!.name })}
+                                  className="text-ink-4"
+                                />
+                                {others.length > 1 ? <span>+{others.length - 1}</span> : null}
                               </span>
                             ) : null}
-                          </a>
+                          </div>
                           <ArrowUpRight
-                            className="ic h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                            className="ic pointer-events-none relative z-10 h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
                             aria-hidden="true"
                           />
                         </div>

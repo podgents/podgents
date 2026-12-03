@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { Check, CircleSlash, Clock, Copy, RefreshCw, Square, TriangleAlert, X } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
+import { EntityLink } from "@/components/ui/entity-link"
 import { Separator } from "@/components/ui/separator"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useI18n } from "@/lib/i18n"
@@ -54,9 +55,13 @@ export function RunDetail({
   return (
     <Tabs defaultValue="process" className="flex h-full min-h-0 flex-col bg-surface [--ink-3:var(--ink-2)] [--ink-4:var(--ink-2)]">
       <header className="flex flex-none items-center gap-2.5 px-4 pt-3 pb-2.5">
-        <AgentMark agentId={run.agent_id} name={agentName} size={24} />
+        <EntityLink kind="agent" id={run.agent_id} name={agentName} variant="avatar" onClick={onBack}>
+          <AgentMark agentId={run.agent_id} name={agentName} size={24} />
+        </EntityLink>
         <div className="min-w-0 flex-1">
-          <h2 className="m-0 truncate text-mini font-semibold text-ink">{agentName}</h2>
+          <h2 className="m-0 truncate text-mini font-semibold text-ink">
+            <EntityLink kind="agent" id={run.agent_id} name={agentName} onClick={onBack} />
+          </h2>
           <p className="m-0 mt-0.5 truncate text-micro text-ink-3">{meta}</p>
         </div>
         <Badge variant={stateVariant(run.state)} size="sm" className="gap-1">
@@ -136,9 +141,18 @@ function RunFacts({ run, agentName, machineName, elapsed, queue }: { run: Run; a
         <InfoRow label={t("run.triggerLabel")} value={t(`run.trigger.${run.trigger}`)} />
         <InfoRow
           label={t("run.agentConfig")}
-          value={agentName}
+          value={<EntityLink kind="agent" id={run.agent_id} name={agentName} />}
         />
-        <InfoRow label={t("run.machine")} value={machineName ?? attempt?.machine_id ?? "—"} />
+        <InfoRow
+          label={t("run.machine")}
+          value={
+            attempt?.machine_id ? (
+              <EntityLink kind="machine" id={attempt.machine_id} name={machineName ?? attempt.machine_id} />
+            ) : (
+              machineName ?? "—"
+            )
+          }
+        />
         <InfoRow
           label={t("run.tool")}
           value={attempt?.tool ? `${attempt.tool}${attempt.tool_version ? ` ${attempt.tool_version}` : ""}` : "—"}
@@ -223,7 +237,7 @@ function RunIdRow({ runId }: { runId: string }) {
   )
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
+function InfoRow({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex min-w-0 items-baseline gap-3">
       <span className="w-[92px] flex-none text-ink-3">{label}</span>

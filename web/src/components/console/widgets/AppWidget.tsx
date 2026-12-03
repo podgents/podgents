@@ -8,6 +8,7 @@ import { ResponsibleAgentCardPill } from "@/components/ops/ResponsibleAgentContr
 import { memberName } from "@/components/settings/shared";
 import { ModuleCard } from "@/components/shell/ModulePage";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
+import { EntityLink } from "@/components/ui/entity-link";
 import { StatusDot } from "@/components/ui/pill";
 import { cn } from "@/lib/cn";
 import type { WidgetSize } from "@/lib/console";
@@ -103,7 +104,13 @@ export function AppCard({
               size={20}
             />
           ) : projectName ? (
-            <span className="truncate text-ink-3">{projectName}</span>
+            <EntityLink
+              kind="project"
+              id={app.project_ids?.[0]}
+              name={projectName}
+              variant="inline"
+              className="text-ink-3"
+            />
           ) : null}
           <span className="min-w-0 flex-1 truncate text-ink-4">
             {app.latest_version ? format.relative(app.latest_version.created_at) : "—"}
@@ -305,9 +312,13 @@ export function AppEnvironmentGrid({
             ) : null}
           </button>
         ) : (
-          <div
+          <EntityLink
             key={row.environment.id}
-            className="flex min-w-0 items-center gap-2 rounded-xl bg-surface/75 px-2.5 py-1.5"
+            kind="environment"
+            id={row.environment.id}
+            name={row.environment.name}
+            variant="plain"
+            className="console-inset-tile-interactive flex min-w-0 items-center gap-2 rounded-xl bg-surface/75 px-2.5 py-1.5 text-left hover:bg-surface"
           >
             <StatusDot tone={row.tone === "off" ? "off" : row.tone} />
             <span className="min-w-0 flex-1 truncate text-tiny font-medium text-ink">
@@ -316,7 +327,7 @@ export function AppEnvironmentGrid({
             {row.failed && row.failed > 0 ? (
               <b className="flex-none font-medium text-micro text-err">{t("apps.card.failed", { count: row.failed })}</b>
             ) : null}
-          </div>
+          </EntityLink>
         ),
       )}
       {envRows.length > visible ? (

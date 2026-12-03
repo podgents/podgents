@@ -21,6 +21,7 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { EntityLink } from "@/components/ui/entity-link";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -315,13 +316,17 @@ function CompactIngressCard({
           {route.status.gateway_targets && route.status.gateway_targets.length > 0 ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
               {route.status.gateway_targets.map((target, idx) => (
-                <span
+                <EntityLink
                   key={`${target.cluster_id ?? idx}`}
-                  className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2 py-0.5 font-mono text-micro text-ink-2"
+                  kind="cluster"
+                  id={target.cluster_id}
+                  name={target.cluster ?? target.namespace ?? "—"}
+                  variant="plain"
+                  className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2 py-0.5 font-mono text-micro text-ink-2 hover:border-brand-400/50 hover:text-ink"
                 >
                   <StatusDot tone={target.state === "synced" ? "ok" : target.state === "failed" ? "err" : "warn"} />
                   <span>{target.cluster ?? target.namespace ?? "—"}</span>
-                </span>
+                </EntityLink>
               ))}
             </div>
           ) : null}

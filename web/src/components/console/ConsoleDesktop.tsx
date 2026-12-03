@@ -124,6 +124,7 @@ export function ConsoleDesktop({
   onUpdatePresetSettings,
   onOverviewRangeChange,
   onConfigureMonitoring,
+  onRemoveWidget,
 }: {
   desktop: ConsoleDesktopModel;
   visibleZones: DesktopZone[];
@@ -143,6 +144,7 @@ export function ConsoleDesktop({
   onUpdatePresetSettings: (updater: (curr: PresetZoneSettings) => PresetZoneSettings) => void;
   onOverviewRangeChange?: (range: OverviewZoneRange) => void;
   onConfigureMonitoring?: (zoneId: string, widget: DesktopWidget) => void;
+  onRemoveWidget?: (zoneId: string, widget: DesktopWidget) => void;
 }) {
   const { t } = useI18n();
   const compactScreen = useBelow(760);
@@ -463,7 +465,11 @@ export function ConsoleDesktop({
                       }
                       onResize={(nextSize) => onChange(resizeWidgetInZone(desktop, currentZone.id, widget.id, nextSize))}
                       onMoveToZone={(targetId) => onChange(moveWidget(desktop, widget.id, currentZone.id, targetId, 0, 0))}
-                      onRemove={() => onChange(removeWidgetFromZone(desktop, currentZone.id, widget.id))}
+                      onRemove={() =>
+                        onRemoveWidget
+                          ? onRemoveWidget(currentZone.id, widget)
+                          : onChange(removeWidgetFromZone(desktop, currentZone.id, widget.id))
+                      }
                       onPatchOptions={(patch: Partial<WidgetOptions>) =>
                         currentZone.presetId === "overview"
                           ? patchOverviewWidget(widget, patch)
@@ -542,20 +548,29 @@ export function ConsoleDesktop({
           (item) => !(activeInteraction?.kind === "move" && item.id === activeInteraction.widgetId),
         );
 
+        const isActive = zone.id === activeZoneId;
+
         return (
           <section
             key={zone.id}
             data-zone-id={zone.id}
             data-zone-preset={zone.presetId ?? undefined}
+            data-active={isActive ? "true" : undefined}
             aria-label={zone.name}
             className={cn(
-              "console-zone-surface flex flex-none flex-col rounded-[26px] transition-[border-color,box-shadow] duration-200",
+              "console-zone-surface flex flex-none flex-col rounded-[26px]",
               isDropTarget && "ring-2 ring-brand-400",
             )}
-            style={{ width: gridWidth + ZONE_PAD * 2 }}
+            style={
+              {
+                width: gridWidth + ZONE_PAD * 2,
+                "--zone-accent": ZONE_ACCENT_COLOR[zone.accent],
+              } as CSSProperties
+            }
           >
             <ZoneHeader
               zone={zone}
+              active={isActive}
               index={zoneIndex}
               total={displayZones.length}
               editing={editing}
@@ -667,7 +682,11 @@ export function ConsoleDesktop({
                       monitoringFilter={zone.presetId === "monitoring" ? presetSettings.monitoring.filters : undefined}
                       onResize={(nextSize) => onChange(resizeWidgetInZone(desktop, zone.id, widget.id, nextSize))}
                       onMoveToZone={(targetId) => onChange(moveWidget(desktop, widget.id, zone.id, targetId, 0, 0))}
-                      onRemove={() => onChange(removeWidgetFromZone(desktop, zone.id, widget.id))}
+                      onRemove={() =>
+                        onRemoveWidget
+                          ? onRemoveWidget(zone.id, widget)
+                          : onChange(removeWidgetFromZone(desktop, zone.id, widget.id))
+                      }
                       onPatchOptions={(patch) =>
                         zone.presetId === "overview"
                           ? patchOverviewWidget(widget, patch)
@@ -813,6 +832,7 @@ function PresetZoneEmpty({
 
 function ZoneHeader({
   zone,
+  active,
   index,
   total,
   editing,
@@ -827,6 +847,7 @@ function ZoneHeader({
   onOverviewRangeChange,
 }: {
   zone: DesktopZone;
+  active: boolean;
   index: number;
   total: number;
   editing: boolean;
@@ -888,7 +909,10 @@ function ZoneHeader({
                   setRenaming(true);
                 }
           }
-          className="m-0 min-w-0 truncate text-small font-semibold tracking-tight text-ink-2"
+          className={cn(
+            "m-0 min-w-0 truncate text-small font-semibold tracking-tight transition-colors duration-150",
+            active ? "text-ink" : "text-ink-2",
+          )}
         >
           {zone.name}
         </h2>
