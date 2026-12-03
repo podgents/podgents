@@ -13,6 +13,7 @@ import {
 } from "@/components/apps/configHelpers";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EntityLink } from "@/components/ui/entity-link";
 import {
   Dialog,
   DialogContent,
@@ -515,7 +516,7 @@ export function TopologyConfigSection({
                   return (
                     <Pill key={`${link.app_id}:${link.component_name ?? ""}`} tone="neutral" size="default" className="gap-2 pr-1.5">
                       <StatusDot tone={svc?.state === "ready" ? "ok" : "warn"} />
-                      <span className="font-mono">{label}</span>
+                      <EntityLink kind="app" id={link.app_id} name={label} className="font-mono" />
                       {link.alias ? <Tag className="font-mono">{link.alias}</Tag> : null}
                       {canEdit ? (
                         <button

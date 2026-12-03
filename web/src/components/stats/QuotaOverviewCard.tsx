@@ -1,6 +1,7 @@
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { QuotaWindowGrid } from "@/components/quota/QuotaSummary";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EntityLink } from "@/components/ui/entity-link";
 import { StatusDot } from "@/components/ui/pill";
 import { TOOL_META, type AgentTool } from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
@@ -72,18 +73,23 @@ export function QuotaOverviewCard({ quotas }: { quotas: StatsQuotasOverview }) {
                             </span>
                           ) : null}
                         </div>
-                        <span className="inline-flex items-center gap-1 truncate text-micro text-ink-3">
-                          <StatusDot
-                            tone={
-                              item.daemon_state === "online"
-                                ? "ok"
-                                : item.daemon_state === "offline"
-                                  ? "off"
-                                  : "warn"
-                            }
-                          />
-                          <span className="truncate">{item.machine_name}</span>
-                        </span>
+                        <EntityLink
+                          kind="machine"
+                          id={item.machine_id}
+                          name={item.machine_name}
+                          className="gap-1 text-micro text-ink-3"
+                          icon={
+                            <StatusDot
+                              tone={
+                                item.daemon_state === "online"
+                                  ? "ok"
+                                  : item.daemon_state === "offline"
+                                    ? "off"
+                                    : "warn"
+                              }
+                            />
+                          }
+                        />
                       </div>
                     </div>
                   </div>

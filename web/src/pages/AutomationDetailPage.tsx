@@ -10,6 +10,7 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { BackLink, DetailHeader, DetailSplit, SectionCard } from "@/components/shell/ModulePage";
 import { PagePad, PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, StatusDot } from "@/components/ui/pill";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
@@ -228,20 +229,13 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
               meta={
                 <>
                   {groupName ? (
-                    group ? (
-                      <a
-                        href={`#/groups/${group.id}`}
-                        className="inline-flex min-w-0 items-center gap-1.5 transition-colors duration-150 hover:text-ink"
-                      >
-                        <Boxes className="ic h-3.5 w-3.5 flex-none" aria-hidden="true" />
-                        <span className="truncate">{groupName}</span>
-                      </a>
-                    ) : (
-                      <span className="inline-flex min-w-0 items-center gap-1.5">
-                        <Boxes className="ic h-3.5 w-3.5 flex-none" aria-hidden="true" />
-                        <span className="truncate">{groupName}</span>
-                      </span>
-                    )
+                    <EntityLink
+                      kind="group"
+                      id={group?.id ?? current.work_group_id}
+                      name={groupName}
+                      className="gap-1.5"
+                      icon={<Boxes className="ic h-3.5 w-3.5 flex-none" aria-hidden="true" />}
+                    />
                   ) : null}
                   <span>{t("automation.updated", { time: format.relative(current.updated_at) })}</span>
                 </>

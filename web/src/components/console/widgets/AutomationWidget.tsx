@@ -8,6 +8,7 @@ import { useConsoleData } from "@/components/console/ConsoleDataContext";
 import { ModuleCard } from "@/components/shell/ModulePage";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, StatusDot } from "@/components/ui/pill";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
@@ -187,7 +188,7 @@ export function AutomationCard({
     <ModuleCard
       href={`#/automations/${workflow.id}`}
       label={workflow.name}
-      overlay={archived}
+      overlay
       embedded={embedded}
       actions={
         !archived && ((canManage && onEdit) || (canCopy && onDuplicate)) ? (
@@ -243,10 +244,13 @@ export function AutomationCard({
           {groupName ? (
             <>
               <span className="text-ink-4">·</span>
-              <span className="inline-flex min-w-0 items-center gap-1">
-                <Boxes className="ic h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
-                <span className="truncate">{groupName}</span>
-              </span>
+              <EntityLink
+                kind="group"
+                id={workflow.work_group_id}
+                name={groupName}
+                variant="inline"
+                icon={<Boxes className="ic h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />}
+              />
             </>
           ) : null}
           {!archived && workflow.next_run_at ? (

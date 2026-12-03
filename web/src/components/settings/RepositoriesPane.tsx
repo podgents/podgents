@@ -2,6 +2,7 @@ import { GitBranch } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill } from "@/components/ui/pill";
 import { StatePanel } from "@/components/ui/state-panel";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -75,9 +76,7 @@ export function RepositoriesPane() {
                 <TableCell>
                   <div className="flex flex-wrap items-center gap-1">
                     {repository.caches.slice(0, 2).map((cache) => (
-                      <Pill key={cache.machine_id} tone="outline">
-                        {cache.machine_name}
-                      </Pill>
+                      <EntityLink key={cache.machine_id} kind="machine" id={cache.machine_id} name={cache.machine_name} variant="chip" />
                     ))}
                     {repository.caches.length > 2 ? (
                       <Pill tone="outline">+{repository.caches.length - 2}</Pill>

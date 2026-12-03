@@ -71,7 +71,7 @@ export function WidgetRenderer({
       const topic = widget.targetId ? data.topicsById.get(widget.targetId) : undefined;
       if (topic) {
         label = topic.title;
-        body = <TopicWidget topic={topic} size={widget.size} />;
+        body = <TopicWidget topic={topic} size={widget.size} locked={locked} />;
       } else {
         body = <UnavailableWidgetBody onRemove={onRemove} />;
       }
@@ -257,6 +257,8 @@ export function WidgetRenderer({
           }
         : undefined;
 
+  const canPin = locked && (WIDGET_SPECS[widget.kind].singleObject || widget.kind === "monitoring");
+
   return (
     <WidgetShell
       widget={widget}
@@ -266,6 +268,7 @@ export function WidgetRenderer({
       editing={editing}
       locked={locked}
       extraMenu={extraMenu}
+      onPin={canPin ? () => data.pinToCustomZone(widget, label) : undefined}
       onResize={onResize}
       onMoveToZone={onMoveToZone}
       onRemove={onRemove}

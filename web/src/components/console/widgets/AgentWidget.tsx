@@ -7,6 +7,7 @@ import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { useConsoleData } from "@/components/console/ConsoleDataContext";
 import { ModuleCard } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, StatusDot } from "@/components/ui/pill";
 import { agentUsable, type Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
@@ -126,7 +127,7 @@ export function AgentCard({
     <ModuleCard
       href={`#/agents/${agent.id}`}
       label={agent.name}
-      overlay={archived || runningTopics.length > 0}
+      overlay
       embedded={embedded}
       actions={
         !archived && onDuplicate ? (
@@ -179,10 +180,21 @@ export function AgentCard({
         <>
           <RuntimeLogo tool={agent.tool} className="h-3.5 w-3.5 flex-none" />
           <span className="mono min-w-0 flex-1 truncate text-ink-3">{agent.model || t("agent.meta.defaultModel")}</span>
-          <span className="ml-auto inline-flex min-w-0 items-center gap-1.5">
-            <StatusDot tone={runtimeState === "online" ? "ok" : runtimeState === "offline" ? "off" : "warn"} />
-            <span className="truncate">{runtimeLabel}</span>
-          </span>
+          {agent.runtime_kind !== "official" && agent.machine_id ? (
+            <EntityLink
+              kind="machine"
+              id={agent.machine_id}
+              name={runtimeLabel}
+              variant="inline"
+              className="ml-auto gap-1.5 text-ink-2"
+              icon={<StatusDot tone={runtimeState === "online" ? "ok" : runtimeState === "offline" ? "off" : "warn"} />}
+            />
+          ) : (
+            <span className="ml-auto inline-flex min-w-0 items-center gap-1.5">
+              <StatusDot tone={runtimeState === "online" ? "ok" : runtimeState === "offline" ? "off" : "warn"} />
+              <span className="truncate">{runtimeLabel}</span>
+            </span>
+          )}
           {agent.runtime_pool && agent.runtime_pool.slots.length > 1 ? (
             <span className="rounded-pill bg-surface px-1.5 py-0.5 text-[11px] text-ink-3">
               {t("agent.pool.backupBadge", { count: agent.runtime_pool.slots.length - 1 })}

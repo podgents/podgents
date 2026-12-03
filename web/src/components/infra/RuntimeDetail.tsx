@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { QuotaWindowGrid } from "@/components/quota/QuotaSummary";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Modal } from "@/components/ui/modal";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { StatusDot } from "@/components/ui/pill";
@@ -344,7 +345,12 @@ export function RuntimeDetailDialog({
               </div>
               {agentRows.slice(0, 4).map((row) => (
                 <div key={row.key} className="flex items-center gap-3 text-micro">
-                  <span className="min-w-0 flex-1 truncate text-ink-2">{row.name || t("infra.machine.tool.statsUnknownAgent")}</span>
+                  <EntityLink
+                    kind="agent"
+                    id={row.key}
+                    name={row.name || t("infra.machine.tool.statsUnknownAgent")}
+                    className="min-w-0 flex-1 truncate text-ink-2"
+                  />
                   <span className="w-16 text-right tabular-nums text-ink-3">
                     {t("infra.machine.tool.statsRunsUnit", { count: format.number(row.runs) })}
                   </span>

@@ -15,6 +15,7 @@ import { AgentMark } from "@/components/agents/AgentMark";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { EmptyHint } from "@/components/ui/empty";
+import { EntityLink } from "@/components/ui/entity-link";
 import type { Agent } from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
 import type { WorkflowStep, WorkflowStepKind } from "@/lib/workflows";
@@ -179,30 +180,53 @@ function StepNode({
                   {step.kind === "handoff" ? (
                     <span className="inline-flex min-w-0 items-center gap-1 text-tiny text-ink-3">
                       <Boxes className="h-3 w-3 flex-none" aria-hidden="true" />
-                      <span className="truncate">
-                        {step.agent_id
-                          ? props.agents.find((item) => item.id === step.agent_id)?.name || t("automation.group")
-                          : t("automation.step.byRules")}
-                      </span>
+                      {props.readOnly && step.agent_id ? (
+                        <EntityLink
+                          kind="agent"
+                          id={step.agent_id}
+                          name={props.agents.find((item) => item.id === step.agent_id)?.name || t("automation.group")}
+                        />
+                      ) : (
+                        <span className="truncate">
+                          {step.agent_id
+                            ? props.agents.find((item) => item.id === step.agent_id)?.name || t("automation.group")
+                            : t("automation.step.byRules")}
+                        </span>
+                      )}
                     </span>
                   ) : step.kind === "agent" ? (
                     <span className="inline-flex min-w-0 items-center gap-1 text-tiny text-ink-3">
                       {props.groupScoped ? (
                         <>
                           <Boxes className="h-3 w-3 flex-none" aria-hidden="true" />
-                          <span className="truncate">
-                            {step.target === "fixed"
-                              ? props.agents.find((item) => item.id === step.agent_id)?.name || t("automation.group")
-                              : step.target === "rule"
-                                ? t("automation.step.byRules")
-                                : props.groupName || t("automation.group")}
-                          </span>
+                          {props.readOnly && step.target === "fixed" && step.agent_id ? (
+                            <EntityLink
+                              kind="agent"
+                              id={step.agent_id}
+                              name={props.agents.find((item) => item.id === step.agent_id)?.name || t("automation.group")}
+                            />
+                          ) : (
+                            <span className="truncate">
+                              {step.target === "fixed"
+                                ? props.agents.find((item) => item.id === step.agent_id)?.name || t("automation.group")
+                                : step.target === "rule"
+                                  ? t("automation.step.byRules")
+                                  : props.groupName || t("automation.group")}
+                            </span>
+                          )}
                         </>
                       ) : agent ? (
-                        <>
-                          <AgentMark agentId={agent.id} name={agent.name} size={16} showTitle={false} />
-                          <span className="truncate">{agent.name}</span>
-                        </>
+                        props.readOnly ? (
+                          <EntityLink kind="agent" id={agent.id} name={agent.name} className="gap-1">
+                            <AgentMark agentId={agent.id} name={agent.name} size={16} showTitle={false} />
+                            <span className="truncate">{agent.name}</span>
+                          </EntityLink>
+                        ) : (
+                          <>
+                            <AgentMark agentId={agent.id} name={agent.name} size={16} showTitle={false} />
+                            <span className="truncate">{agent.name}</span>
+                          </>
+                        )
                       ) : (
                         <>
                           <UserRound className="h-3 w-3 flex-none" aria-hidden="true" />

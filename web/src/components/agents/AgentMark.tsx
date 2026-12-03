@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { Gent } from "@/components/gent/Gent";
 import type { GentExpression } from "@/components/gent/geometry";
+import { EntityLink } from "@/components/ui/entity-link";
 import { agentTint, agentWho } from "@/lib/agentIdentity";
 import { TOOL_META, type AgentTool } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
@@ -67,24 +68,50 @@ export function ToolBadge({ tool, className }: { tool: AgentTool; className?: st
 export function AgentAvatarStack({
   agents,
   size = 24,
+  interactive = false,
 }: {
   agents: { id: string; name: string; running?: boolean }[];
   size?: number;
+  /** When true, each avatar navigates to the corresponding agent detail page. */
+  interactive?: boolean;
 }) {
   return (
     <span className="flex items-center">
-      {agents.map((agent, index) => (
-        <AgentMark
-          key={agent.id}
-          agentId={agent.id}
-          name={agent.name}
-          size={size}
-          expression={agent.running ? "working" : "idle"}
-          className={cn("-ml-1.5 first:ml-0 ring-2 ring-surface", agent.running && "is-running")}
-          // Earlier avatars sit above later ones, so executing agents lead the stack and keep their halos.
-          style={{ zIndex: agents.length - index }}
-        />
-      ))}
+      {agents.map((agent, index) => {
+        const mark = (
+          <AgentMark
+            agentId={agent.id}
+            name={agent.name}
+            size={size}
+            expression={agent.running ? "working" : "idle"}
+            className={cn(
+              interactive ? "ring-2 ring-surface" : "-ml-1.5 first:ml-0 ring-2 ring-surface",
+              agent.running && "is-running",
+            )}
+            // Earlier avatars sit above later ones, so executing agents lead the stack and keep their halos.
+            style={interactive ? undefined : { zIndex: agents.length - index }}
+          />
+        );
+        if (!interactive) {
+          return (
+            <span key={agent.id} className="contents">
+              {mark}
+            </span>
+          );
+        }
+        return (
+          <EntityLink
+            key={agent.id}
+            kind="agent"
+            id={agent.id}
+            name={agent.name}
+            variant="avatar"
+            className="-ml-1.5 first:ml-0 hover:z-30"
+          >
+            {mark}
+          </EntityLink>
+        );
+      })}
     </span>
   );
 }

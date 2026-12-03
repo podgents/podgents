@@ -16,6 +16,7 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { EntityLink } from "@/components/ui/entity-link";
 import {
   Dialog,
   DialogContent,
@@ -422,7 +423,9 @@ function ClusterCard({
         <div className="flex min-w-0 items-center gap-2">
           <StatusDot tone={tone} />
           <Server className="h-4 w-4 flex-none text-ink-4" aria-hidden="true" />
-          <CardTitle className="truncate">{clusterName}</CardTitle>
+          <CardTitle className="truncate">
+            <EntityLink kind="cluster" id={cluster.cluster_id} name={clusterName} />
+          </CardTitle>
           {cluster.namespace ? (
             <Tag className="font-mono text-micro">{cluster.namespace}</Tag>
           ) : null}

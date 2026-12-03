@@ -22,9 +22,9 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { EmptyHint } from "@/components/ui/empty";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
-import { Tag } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";
 import { useApps } from "@/hooks/useDelivery";
 import { updateMember } from "@/lib/api";
@@ -292,7 +292,7 @@ function AppsPane() {
                   ) : (
                     <span className="flex flex-wrap gap-1">
                       {member.app_ids.map((id) => (
-                        <Tag key={id}>{appNames.get(id) ?? id.slice(0, 8)}</Tag>
+                        <EntityLink key={id} kind="app" id={id} name={appNames.get(id) ?? id.slice(0, 8)} variant="chip" />
                       ))}
                     </span>
                   )}

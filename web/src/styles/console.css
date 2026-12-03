@@ -14,15 +14,38 @@
   background-image: radial-gradient(color-mix(in srgb, var(--ink) 5%, transparent) 1px, transparent 1px);
 }
 
-/* Desktop zones use calm matte token surfaces instead of heavy wireframes. */
+/* Desktop zones use calm matte token surfaces with a subtle active highlight. */
 .console-zone-surface {
-  background-color: color-mix(in srgb, var(--surface-3) 55%, var(--bg));
+  position: relative;
+  background-color: color-mix(in srgb, var(--surface-3) 48%, var(--bg));
   border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(20, 32, 27, 0.025);
+  transition:
+    border-color 0.22s var(--ease),
+    box-shadow 0.24s var(--ease),
+    background-color 0.22s var(--ease);
+}
+
+.console-zone-surface[data-active="true"] {
+  background-color: color-mix(in srgb, var(--surface-3) 62%, var(--bg));
+  border-color: color-mix(in srgb, var(--zone-accent, var(--brand-400)) 34%, var(--line));
+  box-shadow:
+    inset 0 2px 0 color-mix(in srgb, var(--zone-accent, var(--brand-500)) 48%, transparent),
+    0 12px 32px -18px rgba(20, 32, 27, 0.14);
 }
 
 [data-theme="dark"] .console-zone-surface {
-  background-color: var(--surface);
+  background-color: color-mix(in srgb, var(--surface) 88%, var(--bg));
   border: 1px solid var(--line-soft);
+  box-shadow: none;
+}
+
+[data-theme="dark"] .console-zone-surface[data-active="true"] {
+  background-color: var(--surface);
+  border-color: color-mix(in srgb, var(--zone-accent, var(--brand-400)) 38%, var(--line));
+  box-shadow:
+    inset 0 1.5px 0 color-mix(in srgb, var(--zone-accent, var(--brand-400)) 55%, transparent),
+    0 16px 40px -20px rgba(0, 0, 0, 0.58);
 }
 
 /*
@@ -31,8 +54,10 @@
  */
 .console-widget-card {
   background-color: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: 0 1px 2px rgba(20, 32, 27, 0.03);
+  border: 1px solid color-mix(in srgb, var(--line) 92%, transparent);
+  box-shadow:
+    0 1px 2px rgba(20, 32, 27, 0.03),
+    0 4px 12px -6px rgba(20, 32, 27, 0.05);
   transition:
     transform 0.22s var(--spring),
     border-color 0.18s var(--ease),
@@ -42,18 +67,20 @@
 
 .console-widget-card:hover {
   border-color: var(--line-2);
-  box-shadow: 0 8px 22px -10px rgba(20, 32, 27, 0.08), 0 2px 6px rgba(20, 32, 27, 0.04);
+  box-shadow: 0 10px 26px -12px rgba(20, 32, 27, 0.11), 0 2px 6px rgba(20, 32, 27, 0.04);
 }
 
 [data-theme="dark"] .console-widget-card {
   background-color: var(--surface-2);
   border: 1px solid var(--line-soft);
-  box-shadow: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
 }
 
 [data-theme="dark"] .console-widget-card:hover {
-  border-color: var(--line);
-  box-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.45);
+  border-color: color-mix(in srgb, var(--brand-400) 26%, var(--line));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 28px -12px rgba(0, 0, 0, 0.52);
 }
 
 /* Matte inset trays inside cards (chat bubbles, KPI cells, env chips, node trays). */
@@ -134,15 +161,67 @@
 
 /* Floating bottom dock surface. */
 .console-dock-glass {
-  background-color: color-mix(in srgb, var(--surface) 92%, transparent);
-  border: 1px solid var(--line);
-  box-shadow: 0 4px 14px -6px rgba(19, 32, 28, 0.1);
+  background-color: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 90%, transparent);
+  box-shadow:
+    0 10px 28px -10px rgba(19, 32, 28, 0.16),
+    0 2px 8px -2px rgba(19, 32, 28, 0.06);
 }
 
 [data-theme="dark"] .console-dock-glass {
-  background-color: color-mix(in srgb, var(--surface-2) 92%, transparent);
+  background-color: color-mix(in srgb, var(--surface-2) 90%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line-2) 60%, var(--line));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 32px -10px rgba(0, 0, 0, 0.62);
+}
+
+/* Subtle horizontal edge pan buttons on wide desktops. */
+.console-edge-pan {
+  background-color: color-mix(in srgb, var(--surface) 88%, transparent);
   border: 1px solid var(--line);
-  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.45);
+  color: var(--ink-3);
+  box-shadow: 0 6px 18px -6px rgba(19, 32, 28, 0.14);
+  transition:
+    opacity 0.2s var(--ease),
+    transform 0.2s var(--spring),
+    color 0.15s var(--ease),
+    background-color 0.15s var(--ease);
+}
+
+.console-edge-pan:hover {
+  background-color: var(--surface);
+  color: var(--ink);
+  transform: scale(1.06);
+}
+
+[data-theme="dark"] .console-edge-pan {
+  background-color: color-mix(in srgb, var(--surface-2) 92%, transparent);
+  border-color: var(--line);
+  box-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.55);
+}
+
+/* Live breathing indicator dot inside dock zone pills. */
+.console-dock-pulse {
+  animation: console-dock-breathe 2.1s var(--ease) infinite;
+}
+
+@keyframes console-dock-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-dock-pulse {
+    animation: none;
+  }
 }
 
 /* Hide native horizontal desktop scrollbar; the floating dock provides navigation. */
