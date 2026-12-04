@@ -14,9 +14,9 @@
 
 | 工具 | 二进制 | 执行协议 | 状态 | 已核验版本 | 核验日期 | 上游 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.326 | 2026-11-17 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | 已验证 | 0.169.0 | 2026-11-17 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | 已验证 | 1.7.0 | 2026-12-03 | `@earendil-works/pi-coding-agent` |
+| Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.336 | 2026-12-04 | `@anthropic-ai/claude-code` |
+| Codex | `codex` | Codex app-server | 已验证 | 0.174.0 | 2026-12-04 | `@openai/codex` |
+| Pi | `pi` | Pi RPC | 已验证 | 1.8.0 | 2026-12-04 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | 已验证 | 0.68.0 | 2026-11-17 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | 已验证 | — | — | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | 已验证 | — | — | 厂商 CLI |
