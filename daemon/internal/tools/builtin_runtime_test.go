@@ -78,7 +78,7 @@ func TestEnsureBuiltinCLIsDownloadsAndCaches(t *testing.T) {
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fetches++
 		switch r.URL.Path {
-		case "/@agent-browser/cli-linux-x64-gnu/0.43.0":
+		case "/@agent-browser/cli-linux-x64-gnu/0.45.0":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"dist": map[string]any{
 					"tarball":   server.URL + "/tar/cli.tgz",
@@ -86,7 +86,7 @@ func TestEnsureBuiltinCLIsDownloadsAndCaches(t *testing.T) {
 					"integrity": cliIntegrity,
 				},
 			})
-		case "/agent-browser/0.43.0":
+		case "/agent-browser/0.45.0":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"dist": map[string]any{
 					"tarball":   server.URL + "/tar/base.tgz",
@@ -94,7 +94,7 @@ func TestEnsureBuiltinCLIsDownloadsAndCaches(t *testing.T) {
 					"integrity": baseIntegrity,
 				},
 			})
-		case "/agent-desktop/1.3.1":
+		case "/agent-desktop/1.4.0":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"dist": map[string]any{
 					"tarball":   server.URL + "/tar/desktop.tgz",

@@ -18,10 +18,10 @@ Rules:
 
 | Tool | Binary | Protocol | Status | Verified Version | Date | Upstream |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | Claude stream-json | verified | 2.1.336 | 2026-12-04 | `@anthropic-ai/claude-code` |
+| Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-06 | `@anthropic-ai/claude-code` |
 | Codex | `codex` | Codex app-server | verified | 0.174.0 | 2026-12-04 | `@openai/codex` |
 | Pi | `pi` | Pi RPC | verified | 1.8.0 | 2026-12-04 | `@earendil-works/pi-coding-agent` |
-| Gemini CLI | `gemini` | ACP v1 | verified | 0.68.0 | 2026-11-17 | `@google/gemini-cli` |
+| Gemini CLI | `gemini` | ACP v1 | verified | 0.72.0 | 2026-12-06 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | verified | - | - | vendor CLI |
 | Cursor Agent | `cursor-agent` | Cursor stream-json | verified | - | - | Cursor CLI |
