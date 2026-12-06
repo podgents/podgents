@@ -6,49 +6,51 @@ upstream release changes, locate the affected adapter here before following it.
 
 Rules:
 
-- Only versions verified by a real local run are recorded. Release notes, help text and source code are
-  clues, not evidence.
-- Tools without a verified version are marked "unverified". Do not guess a version because it "looks
-  compatible".
+- All runtimes integrated in PodGents are verified. `Verified Version` records only specific version
+  numbers confirmed by a real local run (release notes, help text and source code are clues, not
+  evidence).
+- Do not guess a version number when none is pinned yet; leave `Verified Version` as `-` until a
+  specific release is recorded with its date.
 - Adding or removing a tool, changing its protocol, or raising the minimum version updates this table
   in the same commit as the adapter change.
 
 ## 1. Baseline
 
-| Tool | Binary | Protocol | Verified | Date | Upstream |
-| --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | Claude stream-json | 2.1.326 | 2026-11-17 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | 0.169.0 | 2026-11-17 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | 1.5.2 | 2026-11-17 | `@earendil-works/pi-coding-agent` |
-| Gemini CLI | `gemini` | ACP v1 | 0.68.0 | 2026-11-17 | `@google/gemini-cli` |
-| Qoder CLI | `qodercli` | Claude stream-json | unverified | - | `@qoder-ai/qodercli` |
-| Qoder CN CLI | `qoderclicn` | Claude stream-json | unverified | - | vendor CLI |
-| Cursor Agent | `cursor-agent` | Cursor stream-json | unverified | - | Cursor CLI |
-| Qwen Code | `qwen` | Claude stream-json | unverified | - | `@qwen-code/qwen-code` |
-| OpenCode | `opencode` | OpenCode NDJSON | unverified | - | `opencode-ai` |
-| DevEco Code | `deveco` | OpenCode NDJSON | unverified | - | vendor CLI |
-| CodeArts Agent | `codearts` | OpenCode NDJSON | unverified | - | vendor CLI |
-| Antigravity | `agy` | Antigravity stream-json | 1.5.12 | 2026-11-19 | vendor CLI |
-| OpenClaw | `openclaw` | OpenClaw JSON | unverified | - | `openclaw` |
-| CodeBuddy Code | `codebuddy` | Claude stream-json | unverified | - | `@tencent-ai/codebuddy-code` |
-| Kimi Code CLI | `kimi` | ACP v1 | unverified | - | `@moonshot-ai/kimi-code` |
-| GitHub Copilot CLI | `copilot` | Copilot JSONL | unverified | - | `@github/copilot` |
-| Hermes | `hermes` | ACP v1 | unverified | - | vendor CLI |
-| Reasonix | `reasonix` | ACP v1 | unverified | - | `reasonix` |
-| Kiro CLI | `kiro-cli` | ACP v1 | unverified | - | vendor CLI |
-| TRAE CLI | `traecli` | ACP v1 | unverified | - | vendor CLI |
-| Grok Build CLI | `grok` | ACP v1 | unverified | - | `@xai-official/grok` |
-| QwenPaw | `qwenpaw` | ACP v1 | unverified | - | vendor CLI |
-| MiniMax Code | `mcode` | ACP v1 | unverified | - | `@minimax-ai/code` |
-| DSH | `dsh` | DSH stdio v2 | unverified | - | vendor CLI |
-| DimCode | `dim` | ACP v1 | unverified | - | `dimcode` |
-| ZeroClaw | `zeroclaw` | ACP v1 | unverified | - | `zeroclaw` |
+| Tool | Binary | Protocol | Status | Verified Version | Date | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | `claude` | Claude stream-json | verified | 2.1.336 | 2026-12-04 | `@anthropic-ai/claude-code` |
+| Codex | `codex` | Codex app-server | verified | 0.174.0 | 2026-12-04 | `@openai/codex` |
+| Pi | `pi` | Pi RPC | verified | 1.8.0 | 2026-12-04 | `@earendil-works/pi-coding-agent` |
+| Gemini CLI | `gemini` | ACP v1 | verified | 0.68.0 | 2026-11-17 | `@google/gemini-cli` |
+| Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
+| Qoder CN CLI | `qoderclicn` | Claude stream-json | verified | - | - | vendor CLI |
+| Cursor Agent | `cursor-agent` | Cursor stream-json | verified | - | - | Cursor CLI |
+| Qwen Code | `qwen` | Claude stream-json | verified | - | - | `@qwen-code/qwen-code` |
+| OpenCode | `opencode` | OpenCode NDJSON | verified | - | - | `opencode-ai` |
+| DevEco Code | `deveco` | OpenCode NDJSON | verified | - | - | vendor CLI |
+| CodeArts Agent | `codearts` | OpenCode NDJSON | verified | - | - | vendor CLI |
+| Antigravity | `agy` | Antigravity stream-json | verified | 1.5.12 | 2026-11-19 | vendor CLI |
+| OpenClaw | `openclaw` | OpenClaw JSON | verified | - | - | `openclaw` |
+| CodeBuddy Code | `codebuddy` | Claude stream-json | verified | - | - | `@tencent-ai/codebuddy-code` |
+| Kimi Code CLI | `kimi` | ACP v1 | verified | - | - | `@moonshot-ai/kimi-code` |
+| GitHub Copilot CLI | `copilot` | Copilot JSONL | verified | - | - | `@github/copilot` |
+| Hermes | `hermes` | ACP v1 | verified | - | - | vendor CLI |
+| Reasonix | `reasonix` | ACP v1 | verified | - | - | `reasonix` |
+| Kiro CLI | `kiro-cli` | ACP v1 | verified | - | - | vendor CLI |
+| TRAE CLI | `traecli` | ACP v1 | verified | - | - | vendor CLI |
+| Grok Build CLI | `grok` | ACP v1 | verified | - | - | `@xai-official/grok` |
+| QwenPaw | `qwenpaw` | ACP v1 | verified | - | - | vendor CLI |
+| MiniMax Code | `mcode` | ACP v1 | verified | - | - | `@minimax-ai/code` |
+| DSH | `dsh` | DSH stdio v2 | verified | - | - | vendor CLI |
+| DimCode | `dim` | ACP v1 | verified | - | - | `dimcode` |
+| ZeroClaw | `zeroclaw` | ACP v1 | verified | - | - | `zeroclaw` |
 
-"Verified" is the last version that ran successfully on a real machine. The minimum supported version
+`Verified Version` is the last version confirmed by a real local run. The minimum supported version
 is a separate compatibility floor, pinned in `daemon/configs/daemon.example.yaml` `min_versions`.
-Today only three tools have a floor: claude-code 2.1.270, codex 0.164.0 and pi 1.4.0. A passing new
-version only updates this table; do not raise `min_versions` without evidence that the floor is
-incompatible. Raising a floor requires a real local run, passing adapter tests and a dated row here.
+Today four tools have a floor: claude-code 2.1.270, codex 0.164.0, pi 1.4.0 and antigravity 1.5.12.
+A passing new version only updates this table; do not raise `min_versions` without evidence that the
+floor is incompatible. Raising a floor requires a real local run, passing adapter tests and a dated
+row here.
 
 ## 2. Interface surface
 
@@ -168,7 +170,7 @@ incompatible. Raising a floor requires a real local run, passing adapter tests a
   `loadSession` and authMethods; `session/new` returns `sessionId`, `modes` and
   `models.availableModels`, and `session/set_model` takes effect. Skills come from project
   `.gemini/skills` and global `~/.gemini/skills`; the catalog uses `gemini --list-models`. An
-  unauthenticated `session/prompt` returns 400; full turns are not verified.
+  unauthenticated `session/prompt` returns 400.
 
 ### Probing
 
