@@ -39,10 +39,10 @@ const inputGroupAddonVariants = cva(
   {
     variants: {
       align: {
-        "inline-start": "order-first pl-2",
-        "inline-end": "order-last pr-2",
-        "block-start": "order-first w-full justify-start px-2.5 pt-2",
-        "block-end": "order-last w-full justify-start px-2.5 pb-2",
+        "inline-start": "order-first shrink-0 pl-2",
+        "inline-end": "order-last shrink-0 pr-2",
+        "block-start": "order-first w-full flex-wrap justify-start px-2.5 pt-2",
+        "block-end": "order-last w-full flex-wrap justify-start px-2.5 pb-2",
       },
     },
     defaultVariants: { align: "inline-start" },
@@ -77,8 +77,8 @@ const inputGroupButtonVariants = cva("flex items-center gap-2 shadow-none", {
     size: {
       xs: "h-6 gap-1 rounded-xs px-1.5 [&_svg]:size-3.5",
       sm: "",
-      "icon-xs": "size-6 rounded-xs p-0",
-      "icon-sm": "size-7 rounded-xs p-0",
+      "icon-xs": "size-7 rounded-xs p-0 desk:size-6",
+      "icon-sm": "size-8 rounded-xs p-0 desk:size-7",
     },
   },
   defaultVariants: { size: "xs" },
@@ -119,7 +119,7 @@ function InputGroupInput({ className, ...props }: React.ComponentProps<typeof In
         // `shadow-ring` is a custom shadow value that tailwind-merge does not treat
         // as conflicting with `shadow-none`, so important is used to explicitly
         // cancel the inner control's own focus ring (the outer frame handles it).
-        "flex-1 rounded-none border-0 bg-transparent px-2 shadow-none focus-visible:!shadow-none",
+        "min-w-0 flex-1 rounded-none border-0 bg-transparent px-2 shadow-none focus-visible:!shadow-none",
         className,
       )}
       {...props}
@@ -132,7 +132,7 @@ function InputGroupTextarea({ className, ...props }: React.ComponentProps<typeof
     <Textarea
       data-slot="input-group-control"
       className={cn(
-        "flex-1 resize-none rounded-none border-0 bg-transparent px-3.5 py-3 shadow-none focus-visible:!shadow-none",
+        "min-w-0 flex-1 resize-none rounded-none border-0 bg-transparent px-3.5 py-3 shadow-none focus-visible:!shadow-none",
         className,
       )}
       {...props}

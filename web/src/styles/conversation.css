@@ -491,6 +491,14 @@ body.col-resizing * {
   align-items: center;
   gap: 6px;
   margin-top: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tl-item .m .tag {
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-ic {
@@ -1873,18 +1881,32 @@ button.detail-meta-item:hover .meta-ic {
   }
 
   .chat-head {
-    padding: 10px 14px;
+    padding: calc(8px + var(--safe-top)) 12px 8px;
     gap: 8px;
+  }
+
+  .topic-drawer .tl-head {
+    padding: calc(10px + var(--safe-top)) 44px 10px 12px;
+  }
+
+  .topic-drawer .tl-head .row {
+    flex-wrap: wrap;
+    row-gap: 6px;
   }
 
   .chat-title {
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px 8px;
   }
 
   .chat-title-name {
     flex: 1 1 0;
     min-width: 0;
+  }
+
+  .chat-title-input {
+    flex: 1 1 0;
+    font-size: 16px;
   }
 
   .chat-title h1 {
@@ -1894,15 +1916,23 @@ button.detail-meta-item:hover .meta-ic {
   .chat-title .right {
     order: 2;
     margin-left: auto;
+    gap: 2px;
   }
 
   .chat-title > .presence {
     order: 3;
-    width: 100%;
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
     margin-left: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
+  }
+
+  .chat-title > .pres-stop {
+    order: 3;
+    margin-left: 0;
   }
 
   .pres {
@@ -1939,7 +1969,64 @@ button.detail-meta-item:hover .meta-ic {
   }
 }
 
-@media (min-width: 760px) {
+@media (hover: none) {
+  .tl-filters-nav {
+    display: none;
+  }
+
+  .tl-item .tl-grip {
+    display: none;
+  }
+
+  .tl-item .tl-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .tl-item:has(.tl-actions button) .t .time,
+  .tl-item:has(.tl-actions button) .t .vis-ic {
+    margin-right: 56px;
+  }
+
+  .tl-item:hover .t .time,
+  .tl-item:hover .t .vis-ic {
+    opacity: 1;
+  }
+
+  .chat-title-edit {
+    opacity: 0.72;
+    width: 28px;
+    height: 28px;
+  }
+
+  .detail-chip .chev {
+    opacity: 0.72;
+  }
+
+  .ppl-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 2px 9px 2px 2px;
+    border-radius: 9999px;
+    border: 1px solid var(--line-soft);
+    background: var(--surface);
+  }
+
+  .ppl-chip .ppl-name {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    max-width: 140px;
+  }
+}
+
+@media (min-width: 761px) {
   .mobile-only {
     display: none;
   }

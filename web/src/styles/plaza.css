@@ -828,8 +828,23 @@
 /* ============ Mobile responsive ============ */
 @media (max-width: 760px) {
   .plaza-head {
-    padding: 10px 14px;
+    padding: calc(8px + var(--safe-top)) 12px 8px;
     gap: 8px;
+  }
+
+  .plaza-title-group {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .plaza-scope {
+    width: 100%;
+  }
+
+  .plaza-scope-btn {
+    min-width: 0;
+    padding: 0 6px;
   }
 
   .plaza-controls {
@@ -839,12 +854,16 @@
 
   .plaza-search,
   .plaza-search:focus-within {
-    flex: 1 1 160px;
+    flex: 1 1 130px;
     width: auto;
   }
 
+  .plaza-search input {
+    font-size: 16px;
+  }
+
   .plaza-canvas {
-    padding: 8px 14px 16px;
+    padding: 8px 12px calc(16px + var(--safe-bottom));
     scroll-snap-type: x mandatory;
     -webkit-overflow-scrolling: touch;
   }
@@ -864,13 +883,18 @@
 
   .plaza-lane,
   .plaza-cancelled-expanded {
-    flex: 0 0 calc(100vw - 40px);
-    width: calc(100vw - 40px);
+    flex: 0 0 calc(100vw - 32px);
+    width: calc(100vw - 32px);
     scroll-snap-align: center;
   }
 
   .plaza-cancelled-rail {
     display: none;
+  }
+
+  .plaza-card-top,
+  .plaza-card-title {
+    padding-right: 60px;
   }
 
   .plaza-card-actions {

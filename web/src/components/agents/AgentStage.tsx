@@ -124,8 +124,8 @@ export function AgentStage({
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(90%_120%_at_12%_0%,var(--sage-100),transparent_62%)]"
       />
-      <div className="relative flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:gap-6 sm:p-6">
-        <div className="relative flex flex-none items-center gap-4 sm:w-[168px] sm:justify-center">
+      <div className="relative flex flex-col gap-4 p-4 desk:flex-row desk:items-center desk:gap-6 desk:p-6">
+        <div className="relative flex flex-none items-center gap-4 desk:w-[168px] desk:justify-center">
           <div className="relative">
             {agent.avatar ? (
               <EntityAvatar
@@ -157,7 +157,7 @@ export function AgentStage({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
-            <h1 className="m-0 text-heading font-bold tracking-[-0.01em] text-ink">{agent.name}</h1>
+            <h1 className="m-0 min-w-0 break-words text-heading-sm font-bold tracking-[-0.01em] text-ink desk:text-heading">{agent.name}</h1>
             <span className={cn("rounded-pill px-2 py-0.5 text-micro font-medium", agent.public ? "bg-sage-100 text-brand-500" : "bg-surface-3 text-ink-3")}>
               {t(agent.public ? "agents.public" : "agents.private")}
             </span>
@@ -205,7 +205,7 @@ export function AgentStage({
         </div>
 
         {canManage ? (
-          <div className="flex flex-none items-center gap-2 self-start sm:self-center">
+          <div className="flex w-full flex-none flex-wrap items-center gap-2 self-start desk:w-auto desk:self-center">
             {pendingChanges > 0 ? (
               <button
                 type="button"

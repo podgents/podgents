@@ -110,9 +110,9 @@ export function NotificationDrawer() {
 
   return (
     <Sheet open={open} onOpenChange={(next) => (next ? openCenter() : closeCenter())}>
-      <SheetContent side="right" showClose={false} className="w-[min(94vw,420px)] gap-0 p-0">
+      <SheetContent side="right" showClose={false} className="w-full gap-0 p-0 desk:w-[min(94vw,420px)]">
         <div className="flex h-full min-h-0 flex-col">
-          <header className="flex flex-none items-start gap-1.5 px-5 pb-3 pt-5">
+          <header className="flex flex-none items-start gap-1.5 px-4 pb-3 pt-[calc(1rem+var(--safe-top))] desk:px-5 desk:pt-5">
             <div className="min-w-0 flex-1">
               <SheetTitle className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span>{t("notifications.title")}</span>
@@ -143,7 +143,7 @@ export function NotificationDrawer() {
             </SheetClose>
           </header>
 
-          <div className="flex flex-none items-center gap-2 px-5 pb-3">
+          <div className="flex flex-none flex-wrap items-center gap-2 px-4 pb-3 desk:px-5">
             <Segmented
               size="sm"
               value={filter}
@@ -151,11 +151,10 @@ export function NotificationDrawer() {
               onValueChange={(value) => setFilter(value as NotificationFilter)}
               label={t("notifications.filter")}
             />
-            <span className="flex-1" />
             <Button
               size="sm"
               variant="ghost"
-              className="gap-1.5 text-ink-2 hover:text-ink"
+              className="ml-auto gap-1.5 text-ink-2 hover:text-ink"
               disabled={unread === 0}
               onClick={() => void markAllRead()}
             >
@@ -165,26 +164,28 @@ export function NotificationDrawer() {
           </div>
 
           {showPrompt ? (
-            <div className="mx-3 mb-2 flex items-center gap-2.5 rounded-[10px] border border-line bg-surface-2 px-3 py-2">
+            <div className="mx-3 mb-2 flex flex-wrap items-center gap-2 rounded-[10px] border border-line bg-surface-2 px-3 py-2">
               <BellRing className="ic h-4 w-4 flex-none text-brand-500" aria-hidden="true" />
               <span className="min-w-0 flex-1 text-small text-ink-2">
                 {t("notifications.system.promptBanner")}
               </span>
-              <Button size="sm" variant="primary" onClick={() => void enableBrowserNotifications()}>
-                {t("notifications.system.enableAction")}
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={t("common.close")}
-                onClick={() => setPromptDismissed(true)}
-              >
-                <X className="ic h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
+              <div className="ml-auto flex flex-none items-center gap-1.5">
+                <Button size="sm" variant="primary" onClick={() => void enableBrowserNotifications()}>
+                  {t("notifications.system.enableAction")}
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={t("common.close")}
+                  onClick={() => setPromptDismissed(true)}
+                >
+                  <X className="ic h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
             </div>
           ) : null}
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[calc(1rem+var(--safe-bottom))]">
             {loading ? (
               <div className="flex items-center justify-center gap-2 py-14 text-small text-ink-3">
                 <MosaicSpinner size={14} />

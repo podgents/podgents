@@ -32,14 +32,14 @@ const SheetOverlay = React.forwardRef<
 ))
 SheetOverlay.displayName = SheetPrimitive.Overlay.displayName
 
-const sheetVariants = cva("fixed z-50 flex flex-col bg-surface-2 text-ink shadow-lg outline-none", {
+const sheetVariants = cva("fixed z-50 flex max-w-full flex-col bg-surface-2 text-ink shadow-lg outline-none", {
   variants: {
     side: {
-      top: "inset-x-0 top-0 border-b border-line",
+      top: "inset-x-0 top-0 border-b border-line pt-[var(--safe-top)]",
       // Bottom drawer: capped at 85dvh so it fits above the keyboard; keeps a bottom safe area.
       bottom: "inset-x-0 bottom-0 max-h-[85dvh] rounded-t-[22px] pb-[var(--safe-bottom)]",
-      left: "inset-y-0 left-0 h-full w-[256px] border-r border-line",
-      right: "inset-y-0 right-0 h-full w-[min(88vw,360px)] border-l border-line",
+      left: "inset-y-0 left-0 h-full w-[min(86vw,272px)] border-r border-line",
+      right: "inset-y-0 right-0 h-full w-full border-l border-line desk:w-[min(88vw,360px)]",
     },
   },
   defaultVariants: { side: "right" },
@@ -70,7 +70,7 @@ const SheetContent = React.forwardRef<React.ElementRef<typeof SheetPrimitive.Con
           {showClose ? (
             <SheetPrimitive.Close
               className={cn(
-                "absolute right-3 top-3.5 grid size-8 place-items-center rounded-[9px] text-ink-3 transition-colors duration-150",
+                "absolute right-3 top-[calc(0.875rem+var(--safe-top))] grid size-8 place-items-center rounded-[9px] text-ink-3 transition-colors duration-150",
                 "hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring",
               )}
             >
@@ -91,7 +91,7 @@ const SheetHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
 SheetHeader.displayName = "SheetHeader"
 
 const SheetFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)} {...props} />
+  <div className={cn("flex flex-col-reverse gap-2 desk:flex-row desk:justify-end", className)} {...props} />
 )
 SheetFooter.displayName = "SheetFooter"
 

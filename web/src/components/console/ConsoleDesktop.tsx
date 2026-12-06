@@ -410,33 +410,33 @@ export function ConsoleDesktop({
     );
   }
 
-  // Mobile: crisp 2-column grid for the active zone, keeping preset controls accessible.
+  // Mobile: crisp 2-column grid for the active zone, keeping preset controls and custom zone management accessible.
   if (compactScreen) {
-    const currentZone = visibleZones.find((z) => z.id === activeZoneId) ?? visibleZones[0];
+    const currentIndex = Math.max(0, visibleZones.findIndex((z) => z.id === activeZoneId));
+    const currentZone = visibleZones[currentIndex] ?? visibleZones[0];
     const isPreset = currentZone ? isPresetZone(currentZone) : false;
     return (
-      <div className="flex flex-col gap-3 px-3 pb-24 pt-3">
+      <div className="flex flex-col gap-3 px-3 pb-[calc(5.5rem+var(--safe-bottom))] pt-2.5">
         {currentZone ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-              <div className="flex min-w-0 items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="size-2 flex-none rounded-full"
-                  style={{ background: ZONE_ACCENT_COLOR[currentZone.accent] }}
-                />
-                <h2 className="m-0 truncate text-small font-semibold text-ink">{currentZone.name}</h2>
-                <span className="font-mono text-[11px] tabular-nums text-ink-4">{currentZone.widgets.length}</span>
-              </div>
-              {isPreset && currentZone.presetId ? (
-                <PresetZoneControls
-                  presetId={currentZone.presetId}
-                  settings={presetSettings}
-                  onUpdateSettings={onUpdatePresetSettings}
-                  onOverviewRangeChange={onOverviewRangeChange}
-                />
-              ) : null}
-            </div>
+            <ZoneHeader
+              zone={currentZone}
+              active
+              index={currentIndex}
+              total={visibleZones.length}
+              editing={editing}
+              presetSettings={presetSettings}
+              onAddWidget={() => onOpenGalleryForZone(currentZone.id)}
+              onRename={(name) => onRenameZone(currentZone.id, name)}
+              onSetAccent={(accent) => onSetZoneAccent(currentZone.id, accent)}
+              onReorder={(dir) => onReorderZone(currentZone.id, dir)}
+              onRemove={() => onRemoveZone(currentZone.id)}
+              onHidePreset={() => {
+                if (currentZone.presetId) onHidePresetZone(currentZone.presetId);
+              }}
+              onUpdatePresetSettings={onUpdatePresetSettings}
+              onOverviewRangeChange={onOverviewRangeChange}
+            />
 
             <div className="grid grid-cols-2 gap-2.5">
               {[...currentZone.widgets]
@@ -444,12 +444,12 @@ export function ConsoleDesktop({
                 .map((widget) => {
                 const dim = widgetDimensions(widget.size);
                 const full = dim.w >= 2;
-                const minH = dim.h === 1 ? 104 : dim.h === 2 ? 196 : 360;
+                const minH = dim.h === 1 ? 104 : dim.h === 2 ? 220 : 360;
                 return (
                   <div
                     key={widget.id}
                     className={cn("min-w-0", full ? "col-span-2" : "col-span-1")}
-                    style={{ height: minH }}
+                    style={{ minHeight: minH }}
                   >
                     <WidgetRenderer
                       widget={widget}
@@ -874,8 +874,7 @@ function ZoneHeader({
 
   return (
     <header
-      className="flex flex-none items-center gap-2 px-4"
-      style={{ height: ZONE_HEADER_HEIGHT }}
+      className="flex min-h-[38px] flex-none flex-wrap items-center gap-x-2 gap-y-1.5 px-1 desk:h-[38px] desk:flex-nowrap desk:px-4"
     >
       <span
         aria-hidden="true"

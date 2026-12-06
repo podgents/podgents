@@ -110,7 +110,7 @@ export function MessageItem({
       align={mine ? "end" : "start"}
       className={cn(
         "animate-rise",
-        mine ? "py-2 ps-10" : isAgent ? "py-3.5" : "py-2.5",
+        mine ? "py-2 ps-6 desk:ps-10" : isAgent ? "py-3.5" : "py-2.5",
       )}
       data-message={message.id}
       data-sequence={message.sequence}
@@ -130,7 +130,7 @@ export function MessageItem({
         <MessageHeader
           className={cn(
             mine &&
-              "opacity-0 transition-opacity duration-150 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
+              "opacity-75 transition-opacity duration-150 group-focus-within/message:opacity-100 group-hover/message:opacity-100 desk:opacity-0",
           )}
         >
           {mine ? null : isAgent ? (
@@ -156,8 +156,8 @@ export function MessageItem({
               aria-label={copied ? t("common.copied") : t("common.copy")}
               title={copied ? t("common.copied") : t("common.copy")}
               className={cn(
-                "inline-grid size-6 flex-none place-items-center rounded-md text-ink-4",
-                "opacity-0 transition-[opacity,color,background-color] duration-150",
+                "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
+                "opacity-75 transition-[opacity,color,background-color] duration-150 desk:opacity-0",
                 "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100",
                 copied && "text-ok opacity-100",
               )}

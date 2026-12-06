@@ -141,7 +141,7 @@ export function CrewStudio({
           reveal.visible ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0",
         )}
       >
-        <div className="overflow-hidden rounded-[26px] border border-line bg-surface-2 p-6 sm:p-8 desk:p-10">
+        <div className="overflow-hidden rounded-[26px] border border-line bg-surface-2 p-4 sm:p-8 desk:p-10">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <h2 className="m-0 text-[24px] font-bold leading-[1.2] tracking-[-0.025em] text-ink desk:text-[32px]">
               {zh ? "认识你的 Gent 小队" : "Meet the Gent crew"}
@@ -206,13 +206,14 @@ export function CrewStudio({
                     {idx + 1}
                   </span>
 
-                  <div className="flex h-[98px] items-center justify-center">
+                  <div className="flex h-[98px] w-full items-center justify-center overflow-hidden">
                     <GentFigure
                       who={member.who}
                       expression={expression}
                       prop={isSelected || isRelayingHere ? member.prop : ""}
                       pose={isSelected ? "wave" : "idle"}
                       width={isSelected || isRelayingHere ? 116 : 84}
+                      className="h-auto max-w-full"
                     />
                   </div>
 
@@ -250,7 +251,7 @@ export function CrewStudio({
               </p>
             </div>
 
-            <span className="font-mono text-micro text-ink-4">
+            <span className="hidden font-mono text-micro text-ink-4 desk:inline">
               {zh ? "按 ⌘K 呼出快捷命令面板" : "Press ⌘K for command palette"}
             </span>
           </div>

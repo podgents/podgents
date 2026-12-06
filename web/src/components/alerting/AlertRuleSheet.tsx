@@ -366,13 +366,13 @@ export function AlertRuleSheet({
 
   return (
     <Sheet open onOpenChange={(isOpen) => { if (!isOpen && !saving) onClose(); }}>
-      <SheetContent className="w-full sm:w-[600px]" aria-describedby={undefined}>
+      <SheetContent className="w-full desk:w-[min(94vw,600px)]" aria-describedby={undefined}>
         <EditorSheetHeader
           parent={lockedScope?.name ?? t("alerting.title")}
           title={editing ? t("alerting.rules.edit") : t("alerting.rules.add")}
         />
         <form className="flex min-h-0 flex-1 flex-col" onSubmit={(e) => void handleSubmit(e)}>
-          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 desk:px-5 desk:py-5">
             {failure ? <ErrorNotice failure={failure} /> : null}
 
             {/* Scope & Target */}
@@ -665,7 +665,10 @@ export function AlertRuleSheet({
                     </Button>
                   </div>
                   {matchers.map((m, idx) => (
-                    <div key={idx} className="grid grid-cols-[minmax(0,1fr)_76px_minmax(0,1fr)_32px] items-center gap-2">
+                    <div
+                      key={idx}
+                      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-line-soft bg-surface-2/50 p-2 sm:grid-cols-[minmax(0,1fr)_76px_minmax(0,1fr)_32px] sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0"
+                    >
                       <Input
                         value={m.key}
                         placeholder={t("monitoring.config.labelKey")}
@@ -682,7 +685,7 @@ export function AlertRuleSheet({
                           )
                         }
                       >
-                        <SelectTrigger className="font-mono text-small">
+                        <SelectTrigger className="w-[76px] font-mono text-small sm:w-full">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -706,6 +709,7 @@ export function AlertRuleSheet({
                         type="button"
                         size="icon"
                         variant="ghost"
+                        className="justify-self-end"
                         onClick={() => setMatchers((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         <Trash2 className="ic" aria-hidden="true" />
@@ -884,7 +888,7 @@ export function AlertRuleSheet({
             </FieldGroup>
           </div>
 
-          <SheetFooter className="flex items-center justify-between gap-2 border-t border-line px-5 py-3">
+          <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))] desk:px-5">
             <div>
               {editing?.is_builtin ? (
                 <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handleResetBuiltin()}>

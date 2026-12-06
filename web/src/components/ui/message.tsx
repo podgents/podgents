@@ -23,7 +23,7 @@ function Message({
       data-slot="message"
       data-align={align}
       className={cn(
-        "group/message relative flex w-full min-w-0 gap-3 px-4 py-3 text-base desk:px-6",
+        "group/message relative flex w-full min-w-0 gap-2 px-3 py-3 text-base desk:gap-3 desk:px-6",
         "data-[align=end]:flex-row-reverse",
         className,
       )}
@@ -61,7 +61,7 @@ function MessageHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="message-header"
       className={cn(
-        "flex max-w-full min-w-0 items-center gap-2 text-tiny text-ink-3",
+        "flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-tiny text-ink-3",
         "group-data-[align=end]/message:justify-end",
         className,
       )}
@@ -75,7 +75,7 @@ function MessageFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="message-footer"
       className={cn(
-        "flex max-w-full min-w-0 items-center gap-2 text-tiny text-ink-4",
+        "flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-tiny text-ink-4",
         "group-data-[align=end]/message:justify-end",
         className,
       )}
@@ -101,12 +101,12 @@ function MessageCard({
       data-slot="message-card"
       data-variant={variant}
       className={cn(
-        "msg-card min-w-0 text-[14.5px] leading-[1.72] transition-colors duration-150",
+        "msg-card min-w-0 [overflow-wrap:anywhere] text-[14.5px] leading-[1.72] transition-colors duration-150",
         variant === "agent"
           ? "w-full max-w-full border-0 bg-transparent px-0 py-0"
           : variant === "mine"
-            ? "w-fit max-w-[min(560px,84%)] rounded-[18px] rounded-br-[6px] border border-line-soft bg-sage-50 px-4 py-2.5 leading-[1.65]"
-            : "w-fit max-w-[min(640px,100%)] rounded-[18px] rounded-tl-[6px] border border-line-soft bg-surface-2 px-4 py-2.5 leading-[1.65]",
+            ? "w-fit max-w-[min(560px,92%)] rounded-[18px] rounded-br-[6px] border border-line-soft bg-sage-50 px-3.5 py-2.5 leading-[1.65] desk:max-w-[min(560px,84%)] desk:px-4"
+            : "w-fit max-w-[min(640px,100%)] rounded-[18px] rounded-tl-[6px] border border-line-soft bg-surface-2 px-3.5 py-2.5 leading-[1.65] desk:px-4",
         className,
       )}
       {...props}

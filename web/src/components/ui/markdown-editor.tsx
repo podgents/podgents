@@ -51,7 +51,7 @@ export interface MarkdownEditorProps {
 const THEME = EditorView.theme({
   "&": { backgroundColor: "transparent", color: "inherit", fontSize: "inherit" },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflowY: "auto", maxHeight: "var(--md-max-h, 46vh)" },
+  ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflowY: "auto", maxHeight: "var(--md-max-h, 46dvh)" },
   ".cm-content": { padding: "0", caretColor: "var(--ink)", fontFamily: "inherit" },
   ".cm-line": { padding: "0" },
 });

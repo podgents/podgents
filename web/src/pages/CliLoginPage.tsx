@@ -146,7 +146,7 @@ export function CliLoginPage({ plane, route }: { plane: Plane; route: CliLoginRo
 
           {failure ? <ErrorNotice failure={failure} /> : null}
 
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <Button size="sm" variant="ghost" onClick={() => void session.signOut()}>
               {t("common.cancel")}
             </Button>

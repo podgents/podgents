@@ -107,7 +107,7 @@ export function DocsPage({ plane, slug }: { plane: Plane; slug: string | null })
           <PanelLeft className="size-4" />
         </Button>
       </SheetTrigger>
-      <SheetContent side="left" className="w-[290px] overflow-y-auto bg-surface p-5">
+      <SheetContent side="left" className="w-[min(85vw,290px)] overflow-y-auto bg-surface p-5 pt-[calc(1.25rem+var(--safe-top))] pb-[calc(1.25rem+var(--safe-bottom))]">
         <SheetHeader className="mb-4 text-left">
           <SheetTitle className="text-base font-bold text-ink">{zh ? "文档目录" : "Documentation"}</SheetTitle>
         </SheetHeader>
@@ -145,7 +145,31 @@ export function DocsPage({ plane, slug }: { plane: Plane; slug: string | null })
             {pickLocale(doc.summary, locale)}
           </p>
 
-          <div className="mt-8 border-t border-line pt-7">
+          {headings.length > 0 ? (
+            <details className="mt-5 rounded-xl border border-line bg-surface px-3.5 py-2.5 lg:hidden">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 text-small font-medium text-ink-2">
+                <List className="size-3.5 text-ink-3" aria-hidden="true" />
+                <span>{zh ? "本页目录" : "On this page"}</span>
+              </summary>
+              <div className="mt-2.5 flex flex-col gap-1 border-l border-line pl-3">
+                {headings.map((heading) => (
+                  <button
+                    key={heading.id}
+                    type="button"
+                    onClick={() => scrollToHeading(heading.id)}
+                    className={cn(
+                      "py-1 text-left text-small text-ink-3 transition-colors hover:text-ink",
+                      heading.level === 3 ? "pl-3" : "",
+                    )}
+                  >
+                    {heading.text}
+                  </button>
+                ))}
+              </div>
+            </details>
+          ) : null}
+
+          <div className="mt-6 border-t border-line pt-6 desk:mt-8 desk:pt-7">
             <DocsMarkdown content={markdown} />
           </div>
 
@@ -169,7 +193,7 @@ export function DocsPage({ plane, slug }: { plane: Plane; slug: string | null })
               {prevDoc ? (
                 <PagerCard direction="prev" page={prevDoc} onClick={() => openDoc(prevDoc.slug)} />
               ) : (
-                <div />
+                <div className="hidden sm:block" />
               )}
               {nextDoc ? (
                 <PagerCard direction="next" page={nextDoc} onClick={() => openDoc(nextDoc.slug)} />
@@ -314,15 +338,15 @@ function DocsMarkdown({ content }: { content: string }) {
                 href={href}
                 target={external ? "_blank" : undefined}
                 rel={external ? "noopener noreferrer" : undefined}
-                className="font-medium text-brand-500 underline decoration-brand-400/50 underline-offset-4 transition-colors hover:text-brand-600"
+                className="font-medium text-brand-500 underline decoration-brand-400/50 underline-offset-4 transition-colors hover:text-brand-600 [overflow-wrap:anywhere]"
               >
                 {children}
               </a>
             );
           },
           table: ({ children }) => (
-            <div className="my-1 overflow-x-auto rounded-lg border border-line bg-surface">
-              <table className="w-full border-collapse text-left text-body">{children}</table>
+            <div className="my-1 max-w-full overflow-x-auto rounded-lg border border-line bg-surface">
+              <table className="w-full min-w-[420px] border-collapse text-left text-body">{children}</table>
             </div>
           ),
           thead: ({ children }) => <thead className="border-b border-line bg-surface-2 text-small text-ink">{children}</thead>,
@@ -336,7 +360,7 @@ function DocsMarkdown({ content }: { content: string }) {
             const isBlock = Boolean(match) || raw.includes("\n");
             if (!isBlock) {
               return (
-                <code className="rounded-xs border border-line-soft bg-surface-3 px-1.5 py-0.5 font-mono text-[0.88em] text-ink">
+                <code className="rounded-xs border border-line-soft bg-surface-3 px-1.5 py-0.5 font-mono text-[0.88em] text-ink [overflow-wrap:anywhere]">
                   {children}
                 </code>
               );

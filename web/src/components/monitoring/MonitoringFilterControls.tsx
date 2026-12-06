@@ -473,7 +473,7 @@ export function MonitoringFilterBar({
               <span>{t("monitoring.filter.addLabel")}</span>
             </button>
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-[292px] p-0">
+          <PopoverContent align="start" className="w-[min(292px,calc(100vw-16px))] p-0">
             <LabelFilterBody
               facets={labelFacets}
               labels={value.labels}
@@ -554,7 +554,7 @@ function TabbedFilterPopoverContent({
   return (
     <div className="flex flex-col">
       {allowedTabs.length > 1 ? (
-        <div className="flex items-center gap-1 border-b border-line-soft px-2 py-1.5">
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-line-soft px-2 py-1.5 strip-scroll">
           {allowedTabs.map((key) => {
             const active = resolvedTab === key;
             const meta = tabMeta[key];
@@ -564,7 +564,7 @@ function TabbedFilterPopoverContent({
                 type="button"
                 onClick={() => setTab(key)}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors duration-150",
+                  "inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors duration-150",
                   active ? "bg-brand-solid text-on-brand" : "text-ink-3 hover:bg-surface-2 hover:text-ink",
                 )}
               >
@@ -674,7 +674,7 @@ export function MonitoringZoneFilterPopover({
         ) : null}
       </div>
 
-      <PopoverContent align="end" className="w-[310px] p-0">
+      <PopoverContent align="end" className="w-[min(310px,calc(100vw-16px))] p-0">
         <TabbedFilterPopoverContent
           allowedTabs={["cluster", "machine", "app", "label"]}
           targets={targets}
@@ -789,7 +789,7 @@ export function PanelFilterPopover({
           <Filter className="h-3 w-3" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[300px] p-0">
+      <PopoverContent align="end" className="w-[min(300px,calc(100vw-16px))] p-0">
         <TabbedFilterPopoverContent
           allowedTabs={allowedTabs}
           targets={targets}
@@ -936,7 +936,7 @@ export function PanelSheetTargetFilter({
               <span>{t("monitoring.filter.addLabel")}</span>
             </button>
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-[292px] p-0">
+          <PopoverContent align="start" className="w-[min(292px,calc(100vw-16px))] p-0">
             <LabelFilterBody facets={labelFacets} labels={labels} onChange={onChangeLabels} />
           </PopoverContent>
         </Popover>

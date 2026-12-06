@@ -22,7 +22,7 @@ const PR = 8;
 const PT = 12;
 const PB = 26;
 const HEIGHT = 230;
-const MIN_WIDTH = 360;
+const MIN_WIDTH = 200;
 
 const SERIES = [
   { key: "cacheRead", color: "var(--chart-1)", labelKey: "stats.chart.legend.cache" },
@@ -139,10 +139,10 @@ function StackPlot({
   const activeCenter = active === null ? 0 : (xCenter(active) / width) * 100;
 
   return (
-    <div ref={containerRef} className="relative min-w-0" data-testid="token-chart">
+    <div ref={containerRef} className="relative min-w-0 overflow-hidden" data-testid="token-chart">
       <svg
         viewBox={`0 0 ${width} ${HEIGHT}`}
-        style={{ height: HEIGHT, width: "100%", overflow: "visible" }}
+        style={{ height: HEIGHT, width: "100%" }}
         role="group"
         aria-label={withTime ? t("stats.chart.title.hour") : t("stats.chart.title.day")}
       >
@@ -237,6 +237,7 @@ function StackPlot({
             aria-label={chartAriaLabel(datum, locale, timeZone, (params) => t("stats.chart.aria", params))}
             onMouseEnter={() => setActive(index)}
             onMouseLeave={() => setActive((current) => (current === index ? null : current))}
+            onClick={() => setActive((current) => (current === index ? null : index))}
             onFocus={() => setActive(index)}
             onBlur={() => setActive((current) => (current === index ? null : current))}
           />

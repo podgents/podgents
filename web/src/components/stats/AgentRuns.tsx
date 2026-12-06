@@ -38,12 +38,12 @@ export function AgentRuns({ breakdown }: { breakdown: StatsBreakdown }) {
               const width = peak > 0 ? Math.max(2, (row.runs / peak) * 100) : 0;
               const displayName = row.name || (row.key === "unassigned" ? t("stats.agents.unassigned") : row.key);
               return (
-                <div key={row.key} className="flex items-center gap-2.5 py-1.5 text-mini">
+                <div key={row.key} className="flex items-center gap-2 py-1.5 text-mini sm:gap-2.5">
                   <EntityLink
                     kind="agent"
                     id={row.key}
                     name={displayName}
-                    className="w-24 flex-none gap-2 font-medium text-ink"
+                    className="w-20 flex-none gap-1.5 font-medium text-ink sm:w-24 sm:gap-2"
                   >
                     <AgentAvatar who={agentWho(row.key)} size={22} showRing={false} name={displayName} />
                     <span className="truncate">{displayName}</span>
@@ -54,7 +54,7 @@ export function AgentRuns({ breakdown }: { breakdown: StatsBreakdown }) {
                       style={{ width: `${width}%` }}
                     />
                   </span>
-                  <span className="w-16 flex-none text-right font-mono text-small text-ink-2">{formatStatsCount(row.runs, locale)}</span>
+                  <span className="w-12 flex-none text-right font-mono text-small text-ink-2 sm:w-16">{formatStatsCount(row.runs, locale)}</span>
                 </div>
               );
             })}

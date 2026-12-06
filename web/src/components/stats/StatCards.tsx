@@ -23,7 +23,7 @@ export function StatCards({ overview }: { overview: StatsOverview }) {
   const noAppAccess = scope.delivery === "no_app_access";
 
   return (
-    <div className="grid grid-cols-2 gap-4 desk:grid-cols-5">
+    <div className="grid grid-cols-2 gap-3 desk:grid-cols-5 desk:gap-4">
       <StatCard
         icon={<Activity className="ic" />}
         label={t("stats.card.runs")}
@@ -53,6 +53,7 @@ export function StatCards({ overview }: { overview: StatsOverview }) {
         detail={<TokenDetail overview={overview} />}
       />
       <StatCard
+        className="col-span-2 desk:col-span-1"
         icon={<Rocket className="ic" />}
         label={t("stats.card.releases")}
         value={
@@ -80,14 +81,26 @@ export function StatCards({ overview }: { overview: StatsOverview }) {
   );
 }
 
-function StatCard({ icon, label, value, detail }: { icon: ReactNode; label: string; value: ReactNode; detail: ReactNode }) {
+function StatCard({
+  icon,
+  label,
+  value,
+  detail,
+  className,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: ReactNode;
+  detail: ReactNode;
+  className?: string;
+}) {
   return (
-    <Card className="flex flex-col gap-1 px-[18px] py-4">
+    <Card className={cn("flex min-w-0 flex-col gap-1 px-3.5 py-3 desk:px-[18px] desk:py-4", className)}>
       <small className="flex items-center gap-1.5 text-mini text-ink-3">
         <span className="text-ink-3 [&_svg]:h-3.5 [&_svg]:w-3.5">{icon}</span>
-        {label}
+        <span className="truncate">{label}</span>
       </small>
-      <div className="flex items-baseline gap-0.5 text-[26px] font-bold leading-tight tracking-[-0.02em] text-ink">{value}</div>
+      <div className="flex items-baseline gap-0.5 text-[22px] font-bold leading-tight tracking-[-0.02em] text-ink desk:text-[26px]">{value}</div>
       <div className="text-small text-ink-3">{detail}</div>
     </Card>
   );

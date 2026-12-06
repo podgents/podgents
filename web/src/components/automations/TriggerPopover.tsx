@@ -170,7 +170,7 @@ export function TriggerPopover({
           </span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[360px] p-3" align="start">
+      <PopoverContent className="w-[min(360px,calc(100vw-24px))] p-3" align="start">
         <div className="mb-2.5 flex items-center gap-2">
           <CalendarClock className="ic text-ink-3" aria-hidden="true" />
           <b className="text-body font-semibold text-ink">{t("automation.schedule.title")}</b>
@@ -292,7 +292,7 @@ export function TriggerPopover({
                   aria-label={t("automation.schedule.intervalLabel")}
                 />
               </label>
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 {[15, 60, 360, 1440].map((minutes) => (
                   <button
                     key={minutes}

@@ -214,10 +214,10 @@ export function SkillsLibrary() {
                     : null;
               return (
                 <li key={skill.id} className="border-t border-line-soft first:border-t-0">
-                  <div className="flex items-center gap-3 px-4 py-3">
+                  <div className="flex flex-col gap-2.5 px-4 py-3 desk:flex-row desk:items-center desk:gap-3">
                     <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-2">
-                        <b className="truncate text-body font-semibold text-ink">{skill.name}</b>
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <b className="min-w-0 truncate text-body font-semibold text-ink">{skill.name}</b>
                         {skill.upstream_version ? (
                           <Tag className="font-mono">{skill.upstream_version}</Tag>
                         ) : null}
@@ -231,92 +231,94 @@ export function SkillsLibrary() {
                         <span className="block truncate text-tiny text-ink-3">{skill.description}</span>
                       ) : null}
                     </span>
-                    {canManage && skill.update_available ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={updatingId === skill.id}
-                        onClick={() => void applyOneUpdate(skill)}
-                      >
-                        <ArrowUpCircle className="ic" aria-hidden="true" />
-                        {t("settings.skills.updateNow")}
-                      </Button>
-                    ) : null}
-                    {canManage && !skill.is_builtin && skill.source !== "manual" && skill.source !== "builtin" ? (
-                      <span
-                        className="flex shrink-0 items-center gap-2 text-tiny text-ink-3"
-                        title={
-                          skill.auto_update
-                            ? skill.last_synced_at
-                              ? t("settings.skills.lastSynced", { time: format.relative(skill.last_synced_at) })
-                              : t("settings.skills.awaitingSync")
-                            : undefined
-                        }
-                      >
-                        <Switch
-                          checked={skill.auto_update}
-                          disabled={toggling === skill.id}
-                          aria-label={t("settings.skills.autoUpdate")}
-                          onCheckedChange={(next) => void toggleAutoUpdate(skill, next)}
-                        />
-                        <span>{t("settings.skills.autoUpdate")}</span>
-                      </span>
-                    ) : null}
-                    {failLabel ? (
-                      <Pill tone="warn" size="sm" title={syncFailureLabel(t, failReason)}>
-                        {failLabel}
-                      </Pill>
-                    ) : null}
-                    <Pill tone={SOURCE_TONE[skill.source] ?? "neutral"} size="sm" title={skill.origin?.url}>
-                      {t(`settings.skills.source.${skill.source}`)}
-                    </Pill>
-                    {canManage ? (
-                      <>
-                        {hasSource ? (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            aria-label={t("settings.skills.checkOne")}
-                            title={t("settings.skills.checkOne")}
-                            disabled={checkingId === skill.id}
-                            onClick={() => void checkOneUpdate(skill)}
-                          >
-                            <RefreshCw className={cn("ic", checkingId === skill.id && "animate-spin")} aria-hidden="true" />
-                          </Button>
-                        ) : null}
-                        {!skill.is_builtin ? (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            aria-label={t("settings.skills.linkSource")}
-                            title={skill.origin?.url ?? t("settings.skills.linkSource")}
-                            onClick={() => setLinking(skill)}
-                          >
-                            <Link2 className="ic" aria-hidden="true" />
-                          </Button>
-                        ) : null}
+                    <div className="flex flex-wrap items-center gap-2 desk:flex-none">
+                      {canManage && skill.update_available ? (
                         <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={t("common.edit")}
-                          title={t("common.edit")}
-                          onClick={() => setEditing(skill)}
+                          size="sm"
+                          variant="primary"
+                          disabled={updatingId === skill.id}
+                          onClick={() => void applyOneUpdate(skill)}
                         >
-                          <Pencil className="ic" aria-hidden="true" />
+                          <ArrowUpCircle className="ic" aria-hidden="true" />
+                          {t("settings.skills.updateNow")}
                         </Button>
-                        {!skill.is_builtin ? (
+                      ) : null}
+                      {canManage && !skill.is_builtin && skill.source !== "manual" && skill.source !== "builtin" ? (
+                        <span
+                          className="flex shrink-0 items-center gap-2 text-tiny text-ink-3"
+                          title={
+                            skill.auto_update
+                              ? skill.last_synced_at
+                                ? t("settings.skills.lastSynced", { time: format.relative(skill.last_synced_at) })
+                                : t("settings.skills.awaitingSync")
+                              : undefined
+                          }
+                        >
+                          <Switch
+                            checked={skill.auto_update}
+                            disabled={toggling === skill.id}
+                            aria-label={t("settings.skills.autoUpdate")}
+                            onCheckedChange={(next) => void toggleAutoUpdate(skill, next)}
+                          />
+                          <span>{t("settings.skills.autoUpdate")}</span>
+                        </span>
+                      ) : null}
+                      {failLabel ? (
+                        <Pill tone="warn" size="sm" title={syncFailureLabel(t, failReason)}>
+                          {failLabel}
+                        </Pill>
+                      ) : null}
+                      <Pill tone={SOURCE_TONE[skill.source] ?? "neutral"} size="sm" title={skill.origin?.url}>
+                        {t(`settings.skills.source.${skill.source}`)}
+                      </Pill>
+                      {canManage ? (
+                        <div className="ml-auto flex items-center gap-0.5 desk:ml-0">
+                          {hasSource ? (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={t("settings.skills.checkOne")}
+                              title={t("settings.skills.checkOne")}
+                              disabled={checkingId === skill.id}
+                              onClick={() => void checkOneUpdate(skill)}
+                            >
+                              <RefreshCw className={cn("ic", checkingId === skill.id && "animate-spin")} aria-hidden="true" />
+                            </Button>
+                          ) : null}
+                          {!skill.is_builtin ? (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={t("settings.skills.linkSource")}
+                              title={skill.origin?.url ?? t("settings.skills.linkSource")}
+                              onClick={() => setLinking(skill)}
+                            >
+                              <Link2 className="ic" aria-hidden="true" />
+                            </Button>
+                          ) : null}
                           <Button
                             size="icon"
                             variant="ghost"
-                            aria-label={t("common.delete")}
-                            title={t("common.delete")}
-                            onClick={() => setDeleting(skill)}
+                            aria-label={t("common.edit")}
+                            title={t("common.edit")}
+                            onClick={() => setEditing(skill)}
                           >
-                            <Trash2 className="ic" aria-hidden="true" />
+                            <Pencil className="ic" aria-hidden="true" />
                           </Button>
-                        ) : null}
-                      </>
-                    ) : null}
+                          {!skill.is_builtin ? (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={t("common.delete")}
+                              title={t("common.delete")}
+                              onClick={() => setDeleting(skill)}
+                            >
+                              <Trash2 className="ic" aria-hidden="true" />
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                 </li>
               );

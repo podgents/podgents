@@ -366,7 +366,7 @@ export function Composer({
                     <Text className="ic" aria-hidden="true" />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent side="top" align="start" className="w-auto p-1" onOpenAutoFocus={(event) => event.preventDefault()}>
+                <PopoverContent side="top" align="start" className="w-auto max-w-[calc(100vw-24px)] p-1" onOpenAutoFocus={(event) => event.preventDefault()}>
                   <ComposerToolbar
                     onAction={(action) => {
                       const editor = editorRef.current
@@ -440,7 +440,7 @@ export function Composer({
           side="top"
           align="start"
           sideOffset={8}
-          className="w-[320px] p-1.5"
+          className="w-[min(320px,calc(100vw-24px))] p-1.5"
           onOpenAutoFocus={(event) => event.preventDefault()}
           aria-label={t("chat.mention")}
         >
@@ -448,7 +448,7 @@ export function Composer({
           {candidates.length === 0 ? (
             <div className="px-2 py-1.5 text-mini text-ink-3">{t("topics.filter.emptyTitle")}</div>
           ) : null}
-          <div role="listbox" aria-label={t("chat.mention")}>
+          <div role="listbox" aria-label={t("chat.mention")} className="max-h-[min(260px,40dvh)] overflow-y-auto overscroll-contain">
             {candidates.map((entry, index) => (
               <button
                 key={`${entry.kind}:${entry.id}`}
@@ -456,10 +456,15 @@ export function Composer({
                 role="option"
                 aria-selected={index === activeIndex}
                 className={cn(
-                  "flex w-full items-center gap-2.5 rounded-[9px] px-2 py-1.5 text-left text-body",
+                  "flex min-h-10 w-full items-center gap-2.5 rounded-[9px] px-2 py-1.5 text-left text-body desk:min-h-0",
                   index === activeIndex ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3",
                 )}
                 onMouseDown={(event) => {
+                  event.preventDefault()
+                  insertMention(entry)
+                }}
+                onPointerDown={(event) => {
+                  if (event.pointerType === "mouse") return
                   event.preventDefault()
                   insertMention(entry)
                 }}

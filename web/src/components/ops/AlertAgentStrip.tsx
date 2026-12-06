@@ -108,7 +108,7 @@ export function AlertAgentStrip({ event }: { event: AlertEvent }) {
               : "border-line bg-surface-2/50",
         )}
       >
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <EntityLink kind="agent" id={agentId} name={agentName} variant="avatar">
               <AgentAvatar

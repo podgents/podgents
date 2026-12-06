@@ -25,7 +25,7 @@ const DropdownMenuSubTrigger = React.forwardRef<
     ref={ref}
     data-slot="dropdown-menu-sub-trigger"
     className={cn(
-      "flex h-8 cursor-pointer select-none items-center gap-2 px-3.5 text-body text-ink-2 outline-none",
+      "flex min-h-10 cursor-pointer select-none items-center gap-2 px-3.5 py-1.5 text-body text-ink-2 outline-none desk:min-h-8 desk:py-1",
       "data-[highlighted]:bg-surface-3 data-[highlighted]:text-ink data-[state=open]:bg-surface-3 data-[state=open]:text-ink",
       inset && "pl-9",
       className,
@@ -41,12 +41,13 @@ DropdownMenuSubTrigger.displayName = DropdownMenuPrimitive.SubTrigger.displayNam
 const DropdownMenuSubContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.SubContent>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.SubContent>
->(({ className, ...props }, ref) => (
+>(({ className, collisionPadding = 8, ...props }, ref) => (
   <DropdownMenuPrimitive.SubContent
     ref={ref}
     data-slot="dropdown-menu-sub-content"
+    collisionPadding={collisionPadding}
     className={cn(
-      "z-50 min-w-[180px] overflow-hidden rounded-[var(--r)] border border-line bg-surface p-0 text-ink shadow-lg",
+      "z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[180px] max-w-[calc(100vw-16px)] overflow-y-auto overflow-x-hidden rounded-[var(--r)] border border-line bg-surface p-0 text-ink shadow-lg",
       className,
     )}
     {...props}
@@ -57,14 +58,15 @@ DropdownMenuSubContent.displayName = DropdownMenuPrimitive.SubContent.displayNam
 const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
->(({ className, sideOffset = 6, ...props }, ref) => (
+>(({ className, sideOffset = 6, collisionPadding = 8, ...props }, ref) => (
   <DropdownMenuPrimitive.Portal>
     <DropdownMenuPrimitive.Content
       ref={ref}
       data-slot="dropdown-menu-content"
       sideOffset={sideOffset}
+      collisionPadding={collisionPadding}
       className={cn(
-        "z-50 min-w-[220px] overflow-hidden rounded-[var(--r)] border border-line bg-surface p-0 text-ink shadow-lg",
+        "z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[220px] max-w-[calc(100vw-16px)] overflow-y-auto overflow-x-hidden rounded-[var(--r)] border border-line bg-surface p-0 text-ink shadow-lg",
         className,
       )}
       {...props}
@@ -81,7 +83,7 @@ const DropdownMenuItem = React.forwardRef<
     ref={ref}
     data-slot="dropdown-menu-item"
     className={cn(
-      "relative flex h-8 cursor-pointer select-none items-center gap-2.5 px-3.5 text-body text-ink-2 outline-none",
+      "relative flex min-h-10 cursor-pointer select-none items-center gap-2.5 px-3.5 py-1.5 text-body text-ink-2 outline-none desk:min-h-8 desk:py-1",
       "transition-colors duration-150 data-[highlighted]:bg-surface-3 data-[highlighted]:text-ink",
       "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       inset && "pl-8",
@@ -99,7 +101,7 @@ const DropdownMenuCheckboxItem = React.forwardRef<
   <DropdownMenuPrimitive.CheckboxItem
     ref={ref}
     className={cn(
-      "relative flex h-8 cursor-pointer select-none items-center py-1.5 pl-9 pr-3.5 text-body text-ink-2 outline-none",
+      "relative flex min-h-10 cursor-pointer select-none items-center py-1.5 pl-9 pr-3.5 text-body text-ink-2 outline-none desk:min-h-8",
       "transition-colors duration-150 data-[highlighted]:bg-surface-3 data-[highlighted]:text-ink",
       "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       className,
@@ -124,7 +126,7 @@ const DropdownMenuRadioItem = React.forwardRef<
   <DropdownMenuPrimitive.RadioItem
     ref={ref}
     className={cn(
-      "relative flex h-8 cursor-pointer select-none items-center py-1.5 pl-9 pr-3.5 text-body text-ink-2 outline-none",
+      "relative flex min-h-10 cursor-pointer select-none items-center py-1.5 pl-9 pr-3.5 text-body text-ink-2 outline-none desk:min-h-8",
       "transition-colors duration-150 data-[highlighted]:bg-surface-3 data-[highlighted]:text-ink",
       "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       className,

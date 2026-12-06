@@ -26,7 +26,7 @@ const SelectTrigger = React.forwardRef<
     ref={ref}
     data-slot="select-trigger"
     className={cn(
-      "flex h-9 w-full items-center justify-between gap-2 rounded-[10px] border border-line-2 bg-surface px-3",
+      "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-[10px] border border-line-2 bg-surface px-3",
       "text-base text-ink outline-none transition-[border-color,box-shadow] duration-150",
       "data-[placeholder]:text-ink-4",
       "focus-visible:border-brand-400 focus-visible:shadow-ring",
@@ -47,15 +47,16 @@ SelectTrigger.displayName = SelectPrimitive.Trigger.displayName
 const SelectContent = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(({ className, children, position = "popper", ...props }, ref) => (
+>(({ className, children, position = "popper", collisionPadding = 8, ...props }, ref) => (
   <SelectPrimitive.Portal>
     <SelectPrimitive.Content
       ref={ref}
       data-slot="select-content"
       position={position}
       sideOffset={6}
+      collisionPadding={collisionPadding}
       className={cn(
-        "relative z-50 max-h-[--radix-select-content-available-height] min-w-[8rem] overflow-hidden",
+        "relative z-50 max-h-[--radix-select-content-available-height] min-w-[8rem] max-w-[calc(100vw-16px)] overflow-hidden",
         "rounded-[var(--r)] border border-line bg-surface p-0 text-ink shadow-lg",
         position === "popper" && "w-[var(--radix-select-trigger-width)]",
         className,
@@ -63,7 +64,10 @@ const SelectContent = React.forwardRef<
       {...props}
     >
       <SelectPrimitive.Viewport
-        className={cn("max-h-[280px] overflow-y-auto", position === "popper" && "w-full min-w-[var(--radix-select-trigger-width)]")}
+        className={cn(
+          "max-h-[min(280px,var(--radix-select-content-available-height))] overflow-y-auto",
+          position === "popper" && "w-full min-w-[var(--radix-select-trigger-width)]",
+        )}
       >
         {children}
       </SelectPrimitive.Viewport>
@@ -92,7 +96,7 @@ const SelectItem = React.forwardRef<
     ref={ref}
     data-slot="select-item"
     className={cn(
-      "relative flex h-8 w-full cursor-pointer select-none items-center gap-2 px-3.5 pr-9 text-body text-ink-2 outline-none",
+      "relative flex min-h-10 w-full cursor-pointer select-none items-center gap-2 px-3.5 py-1.5 pr-9 text-body text-ink-2 outline-none desk:min-h-8 desk:py-1 [&>span:first-child]:min-w-0 [&>span:first-child]:truncate",
       "transition-colors duration-150",
       "data-[highlighted]:bg-surface-3 data-[highlighted]:text-ink",
       "data-[state=checked]:bg-surface-3 data-[state=checked]:font-semibold data-[state=checked]:text-ink",

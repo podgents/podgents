@@ -53,9 +53,10 @@ export function FleetStatus({ facts }: { facts: FleetStatusFacts }) {
           title={t("infra.overview.status")}
           onMouseEnter={show}
           onMouseLeave={hide}
-          onFocus={show}
-          onBlur={hide}
-          onClick={show}
+          onClick={() => {
+            window.clearTimeout(closeTimer.current);
+            setOpen((current) => !current);
+          }}
           className={cn(
             "grid size-[30px] flex-none place-items-center rounded-sm border border-line bg-surface transition-colors duration-150 hover:border-line-2 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring",
             degraded ? "text-warn" : "text-ink-3 hover:text-ink",

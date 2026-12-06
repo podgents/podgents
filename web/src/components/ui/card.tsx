@@ -11,7 +11,7 @@ const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElemen
     <div
       ref={ref}
       data-slot="card"
-      className={cn("rounded-lg border border-line bg-surface", className)}
+      className={cn("min-w-0 rounded-lg border border-line bg-surface", className)}
       {...props}
     />
   ),
@@ -23,7 +23,7 @@ const CardHeader = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDiv
     <div
       ref={ref}
       data-slot="card-header"
-      className={cn("flex flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-line-soft px-[18px] py-3.5", className)}
+      className={cn("flex flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-line-soft px-4 py-3.5 desk:px-[18px]", className)}
       {...props}
     />
   ),
@@ -51,7 +51,7 @@ CardDescription.displayName = "CardDescription"
 
 const CardContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
-    <div ref={ref} data-slot="card-content" className={cn("px-[18px] py-4", className)} {...props} />
+    <div ref={ref} data-slot="card-content" className={cn("px-4 py-3.5 desk:px-[18px] desk:py-4", className)} {...props} />
   ),
 )
 CardContent.displayName = "CardContent"
@@ -61,7 +61,7 @@ const CardFooter = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDiv
     <div
       ref={ref}
       data-slot="card-footer"
-      className={cn("flex items-center gap-2 border-t border-line-soft px-[18px] py-3.5", className)}
+      className={cn("flex flex-wrap items-center gap-2 border-t border-line-soft px-4 py-3.5 desk:px-[18px]", className)}
       {...props}
     />
   ),

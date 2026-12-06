@@ -78,15 +78,15 @@ export function TerminalSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" showClose={false} className="w-[min(960px,94vw)] max-w-none gap-0 p-0">
-        <div className="flex h-12 min-w-0 items-center gap-2 border-b border-line pl-4 pr-2">
+      <SheetContent side="right" showClose={false} className="w-full max-w-none gap-0 p-0 desk:w-[min(960px,94vw)]">
+        <div className="flex min-h-12 min-w-0 items-center gap-2 border-b border-line pl-4 pr-2 pt-[var(--safe-top)]">
           <TerminalSquare className="ic flex-none text-ink-3" aria-hidden="true" />
           <SheetTitle className="min-w-0 truncate font-mono text-mini font-medium text-ink">{label}</SheetTitle>
           <span className="ml-auto flex flex-none items-center gap-1.5 pl-2 text-micro text-ink-3">
             <StatusDot tone={STATUS_TONE[status]} />
             {t(STATUS_KEY[status])}
           </span>
-          <SheetClose className="grid size-8 flex-none place-items-center rounded-[9px] text-ink-3 transition-colors duration-150 hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring">
+          <SheetClose className="grid size-9 flex-none place-items-center rounded-[9px] text-ink-3 transition-colors duration-150 hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring desk:size-8">
             <X className="ic" aria-hidden="true" />
             <span className="sr-only">{t("common.close")}</span>
           </SheetClose>
@@ -106,6 +106,7 @@ function TerminalView({ target, onStatus }: { target: string; onStatus: (status:
   const { t } = useI18n();
   const session = useSession();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const sendKeyRef = useRef<(seq: string) => void>(() => {});
   const translateRef = useRef(t);
   translateRef.current = t;
   const statusRef = useRef(onStatus);
@@ -120,6 +121,7 @@ function TerminalView({ target, onStatus }: { target: string; onStatus: (status:
     let fitAddon: FitAddon | null = null;
     let socket: WebSocket | null = null;
     let observer: ResizeObserver | null = null;
+    let removeViewportListener: (() => void) | null = null;
     let resizeTimer: number | undefined;
     let connectTimer: number | undefined;
     let finished = false;
@@ -137,11 +139,12 @@ function TerminalView({ target, onStatus }: { target: string; onStatus: (status:
           import("@xterm/addon-fit"),
         ]);
         if (disposed) return;
+        const compactViewport = window.innerWidth < 640;
         terminal = new XTerm({
           cursorBlink: true,
           convertEol: false,
           fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-          fontSize: 13,
+          fontSize: compactViewport ? 11 : 13,
           lineHeight: 1.35,
           scrollback: 5000,
           theme: TERMINAL_THEME,
@@ -156,12 +159,18 @@ function TerminalView({ target, onStatus }: { target: string; onStatus: (status:
             // A hidden or zero-size sheet cannot be measured yet; the observer retries.
           }
         };
-        requestAnimationFrame(fit);
-        observer = new ResizeObserver(() => {
+        const scheduleFit = () => {
           window.clearTimeout(resizeTimer);
           resizeTimer = window.setTimeout(fit, 40);
-        });
+        };
+        requestAnimationFrame(fit);
+        observer = new ResizeObserver(scheduleFit);
         observer.observe(container);
+        const vv = window.visualViewport;
+        if (vv) {
+          vv.addEventListener("resize", scheduleFit);
+          removeViewportListener = () => vv.removeEventListener("resize", scheduleFit);
+        }
         await new Promise((resolve) => window.setTimeout(resolve, 40));
         fit();
         if (disposed || !terminal) return;
@@ -237,6 +246,12 @@ function TerminalView({ target, onStatus }: { target: string; onStatus: (status:
         terminal.onData((data) => {
           if (current.readyState === WebSocket.OPEN) current.send(encoder.encode(data));
         });
+        sendKeyRef.current = (seq: string) => {
+          if (current.readyState === WebSocket.OPEN) {
+            current.send(encoder.encode(seq));
+          }
+          terminal?.focus();
+        };
         terminal.onResize(({ cols, rows }) => {
           if (current.readyState === WebSocket.OPEN) {
             current.send(JSON.stringify({ type: "resize", cols, rows }));
@@ -254,13 +269,50 @@ function TerminalView({ target, onStatus }: { target: string; onStatus: (status:
     void start();
     return () => {
       disposed = true;
+      sendKeyRef.current = () => {};
       window.clearTimeout(resizeTimer);
       window.clearTimeout(connectTimer);
+      removeViewportListener?.();
       observer?.disconnect();
       socket?.close();
       terminal?.dispose();
     };
   }, [target, baseUrl, token, workspaceId]);
 
-  return <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden bg-[#0B1714] px-3 pb-3 pt-2" />;
+  const sendShortcut = (seq: string) => {
+    sendKeyRef.current(seq);
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-[#0B1714]">
+      <div
+        ref={containerRef}
+        className="min-h-0 flex-1 overflow-hidden px-1.5 pb-2 pt-2 desk:px-3 desk:pb-3"
+      />
+      <div className="flex flex-none items-center gap-1 overflow-x-auto border-t border-white/10 bg-[#0F1F1B] px-2 py-1.5 pb-[calc(0.375rem+var(--safe-bottom))] strip-scroll desk:hidden">
+        {[
+          { label: "Esc", seq: "\x1b" },
+          { label: "Tab", seq: "\t" },
+          { label: "^C", seq: "\x03" },
+          { label: "^D", seq: "\x04" },
+          { label: "↑", seq: "\x1b[A" },
+          { label: "↓", seq: "\x1b[B" },
+          { label: "←", seq: "\x1b[D" },
+          { label: "→", seq: "\x1b[C" },
+        ].map((key) => (
+          <button
+            key={key.label}
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              sendShortcut(key.seq);
+            }}
+            className="inline-flex h-8 min-w-[38px] shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 px-2 font-mono text-micro font-medium text-[#C8D7CF] active:bg-white/15"
+          >
+            {key.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }

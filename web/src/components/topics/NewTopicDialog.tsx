@@ -346,7 +346,7 @@ export function NewTopicDialog({
               defaultValue={restored}
               autoFocus
               maxHeight="40dvh"
-              className="min-h-[126px] px-0.5 pt-1 text-[15px] leading-relaxed"
+              className="min-h-[126px] px-0.5 pt-1 text-[16px] leading-relaxed desk:text-[15px]"
             />
           </FormField>
 
@@ -400,7 +400,7 @@ export function NewTopicDialog({
                       ) : null}
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent align="start" sideOffset={8} className="w-[272px] p-1.5">
+                  <PopoverContent align="start" sideOffset={8} className="w-[min(272px,calc(100vw-24px))] p-1.5">
                     <div className="mb-1.5 flex items-center gap-2 rounded-lg bg-surface-2 px-2.5 py-1.5 text-mini text-ink-3">
                       <Search className="size-3.5 flex-none text-ink-4" aria-hidden="true" />
                       <input
@@ -408,7 +408,7 @@ export function NewTopicDialog({
                         onChange={(event) => setPeopleQuery(event.target.value)}
                         placeholder={t("topic.new.addParticipant")}
                         aria-label={t("topic.new.addParticipants")}
-                        className="min-w-0 flex-1 border-0 bg-transparent text-mini text-ink outline-none placeholder:text-ink-4 focus-visible:shadow-none"
+                        className="min-w-0 flex-1 border-0 bg-transparent text-[16px] text-ink outline-none placeholder:text-ink-4 focus-visible:shadow-none desk:text-mini"
                       />
                     </div>
                     <div className="flex max-h-[248px] flex-col gap-0.5 overflow-auto">

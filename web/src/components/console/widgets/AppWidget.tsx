@@ -291,7 +291,7 @@ export function AppEnvironmentGrid({
   }
 
   return (
-    <div className={cn("grid gap-1.5", wide ? "grid-cols-3" : "grid-cols-2")}>
+    <div className={cn("grid gap-1.5", wide ? "grid-cols-2 desk:grid-cols-3" : "grid-cols-2")}>
       {envRows.slice(0, visible).map((row) =>
         canManage ? (
           <button

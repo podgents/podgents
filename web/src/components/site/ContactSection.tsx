@@ -138,7 +138,7 @@ export function ContactSection({
           reveal.visible ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0",
         )}
       >
-        <div className="grid gap-8 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-8 desk:grid-cols-[0.86fr_1.14fr] desk:gap-12 desk:p-11">
+        <div className="grid gap-6 rounded-[26px] border border-line bg-surface-2 p-4 sm:gap-8 sm:p-8 desk:grid-cols-[0.86fr_1.14fr] desk:gap-12 desk:p-11">
           {/* Left: Direct Channels & Copyable Email */}
           <div className="flex flex-col justify-between gap-8">
             <div className="flex flex-col gap-4">
@@ -191,7 +191,7 @@ export function ContactSection({
           {/* Right: Structured Cooperation Form */}
           <form
             onSubmit={handleSubmit}
-            className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-5 sm:p-6"
+            className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 sm:p-6"
             noValidate
           >
             <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={zh ? "咨询类型" : "Inquiry type"}>

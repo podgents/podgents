@@ -127,36 +127,32 @@ export function StatsPage() {
       header={
         <PageToolbar
           filters={
-            <div className="flex w-full min-w-0 flex-col gap-2 desk:flex-row desk:flex-wrap desk:items-center">
-              <div className="strip-scroll flex min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain desk:overflow-visible">
-                {/* Timezone and the resolved absolute range are shown on hover instead of as a separate caption. */}
-                <span className="shrink-0" title={`${t("stats.timezone")} ${zoneLabel} · ${rangeLabel}`}>
-                  <StatsRangeSwitch
-                    preset={preset}
-                    custom={custom}
-                    onPresetChange={setPreset}
-                    onCustomChange={setCustom}
-                  />
-                </span>
-                {/* Scope is read-only: show it as an icon with the full text on hover instead of a pill. */}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button size="icon" variant="ghost" aria-label={t("stats.scope")}>
-                      <Eye className="ic" aria-hidden="true" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    <span className="block">{t("stats.scope")}</span>
-                    {overview ? (
-                      <span className="mt-0.5 block opacity-75">{t(scopeKey(overview.scope.delivery))}</span>
-                    ) : null}
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-              <div className="strip-scroll flex min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain desk:flex-wrap desk:overflow-visible">
-                <StatsFilterBar filters={filters} onFiltersChange={setFilters} catalog={catalog} />
-              </div>
-            </div>
+            <>
+              {/* Timezone and the resolved absolute range are shown on hover instead of as a separate caption. */}
+              <span className="shrink-0" title={`${t("stats.timezone")} ${zoneLabel} · ${rangeLabel}`}>
+                <StatsRangeSwitch
+                  preset={preset}
+                  custom={custom}
+                  onPresetChange={setPreset}
+                  onCustomChange={setCustom}
+                />
+              </span>
+              {/* Scope is read-only: show it as an icon with the full text on hover instead of a pill. */}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button size="icon" variant="ghost" className="shrink-0" aria-label={t("stats.scope")}>
+                    <Eye className="ic" aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <span className="block">{t("stats.scope")}</span>
+                  {overview ? (
+                    <span className="mt-0.5 block opacity-75">{t(scopeKey(overview.scope.delivery))}</span>
+                  ) : null}
+                </TooltipContent>
+              </Tooltip>
+              <StatsFilterBar filters={filters} onFiltersChange={setFilters} catalog={catalog} />
+            </>
           }
           actions={
             <Button onClick={() => void onExport()} disabled={exporting} aria-busy={exporting}>

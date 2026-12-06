@@ -579,7 +579,7 @@ function NodeTopologyCard({
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface-2/60 p-3.5 transition-colors hover:border-line-2">
       {/* Node header */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <StatusDot tone={node.ready ? "ok" : "err"} />
         <button
           type="button"
@@ -618,7 +618,7 @@ function NodeTopologyCard({
       </div>
 
       {/* Resource bars */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <GaugePill
           label="CPU"
           value={

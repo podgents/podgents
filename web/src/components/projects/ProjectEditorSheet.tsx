@@ -221,7 +221,7 @@ export function ProjectEditorSheet({
           if (!next) close();
         }}
       >
-        <SheetContent side="right" aria-describedby={undefined} className="w-[min(96vw,760px)] gap-0 p-0">
+        <SheetContent side="right" aria-describedby={undefined} className="w-full gap-0 p-0 desk:w-[min(96vw,760px)]">
           <EditorSheetHeader
             parent={t("nav.projects")}
             title={t(project ? "projects.edit.title" : "projects.new.title")}
@@ -316,7 +316,7 @@ export function ProjectEditorSheet({
                       title={t("projects.apps")}
                       count={apps.length}
                       action={
-                        <div className="relative w-[220px]">
+                        <div className="relative w-full sm:w-[220px]">
                           <Search
                             className="ic pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3"
                             aria-hidden="true"
@@ -343,7 +343,7 @@ export function ProjectEditorSheet({
                         <div
                           role="group"
                           aria-label={t("projects.apps")}
-                          className="sheet-pair grid max-h-[248px] gap-2 overflow-y-auto pr-0.5"
+                          className="sheet-pair grid gap-2 desk:max-h-[248px] desk:overflow-y-auto desk:pr-0.5"
                         >
                           {appOptions.map((app) => {
                             const included = apps.includes(app.id);
@@ -389,7 +389,7 @@ export function ProjectEditorSheet({
             </div>
           </div>
 
-          <div className="flex flex-none items-center gap-2 border-t border-line bg-surface px-5 py-3">
+          <div className="flex flex-none flex-wrap items-center gap-2 border-t border-line bg-surface px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))] desk:px-5">
             {project ? (
               <Button
                 variant="ghost"

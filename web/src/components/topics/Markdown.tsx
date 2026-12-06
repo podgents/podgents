@@ -225,7 +225,7 @@ export function Markdown({ source, variant = "message", attachments, mentionName
     [variant, mentionNames],
   );
   return (
-    <div className={cn("md", variant === "doc" && "md-doc")}>
+    <div className={cn("md min-w-0 [overflow-wrap:anywhere]", variant === "doc" && "md-doc")}>
       <AttachmentContext.Provider value={attachments}>
         <ReactMarkdown
           remarkPlugins={plugins}

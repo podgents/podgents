@@ -158,7 +158,7 @@ export function AlertSilenceDialog({
           </Field>
 
           {!event ? (
-            <div className={lockedScope ? "grid grid-cols-1 gap-3" : "grid grid-cols-2 gap-3"}>
+            <div className={lockedScope ? "grid grid-cols-1 gap-3" : "grid grid-cols-1 gap-3 sm:grid-cols-2"}>
               {!lockedScope ? (
                 <Field>
                   <FieldLabel>{t("alerting.rule.scope")}</FieldLabel>

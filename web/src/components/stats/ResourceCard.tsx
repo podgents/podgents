@@ -51,7 +51,7 @@ export function ResourceCard({
 
         <UsageRow
           label={
-            <span className="flex items-center gap-1.5">
+            <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               {t("stats.resources.instances")}
               {instances.observed_at ? (
                 <span className="text-tiny text-ink-4">{t("stats.resources.observedAt", { time: time(instances.observed_at) })}</span>
@@ -62,7 +62,7 @@ export function ResourceCard({
             instances.healthy === null || instances.total === null ? (
               <ReasonTag reason={instances.reason} />
             ) : (
-              <span className="flex items-center gap-1.5">
+              <span className="flex flex-wrap items-center justify-end gap-1.5">
                 {`${number(instances.healthy)} / ${number(instances.total)}`}
                 {instances.stale ? <Tag className="text-warn" title={dateTime(instances.observed_at ?? "")}>{t("stats.resources.stale")}</Tag> : null}
               </span>
@@ -135,7 +135,7 @@ function SampleLabel({ label, sampledAt }: { label: string; sampledAt?: string |
   const t = useStatsT();
   const { time } = useFormat();
   return (
-    <span className="flex items-center gap-1.5">
+    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
       {label}
       {sampledAt ? <span className="text-tiny text-ink-4">{t("stats.resources.observedAt", { time: time(sampledAt) })}</span> : null}
     </span>
@@ -163,7 +163,7 @@ function SampleValue({
   // Stale wins: the sampled count is necessarily 0 then, so "0/15 partial" would only mislead.
   const partial = !resources.sample_stale && resources.sample_targets_sampled < resources.sample_targets_total;
   return (
-    <span className="flex items-center gap-1.5">
+    <span className="flex flex-wrap items-center justify-end gap-1.5">
       <span title={exact}>
         {text}
         <span className="ml-1 text-tiny font-normal text-ink-3">{unit}</span>
@@ -205,7 +205,7 @@ function formatSampleBytes(bytes: number, inBytes: boolean): string {
 
 function UsageRow({ label, value }: { label: ReactNode; value: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 py-1.5 text-body">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5 text-body">
       <span className="min-w-0 text-ink">{label}</span>
       <b className="flex flex-none items-center gap-1.5 font-mono text-small font-semibold text-ink">{value}</b>
     </div>

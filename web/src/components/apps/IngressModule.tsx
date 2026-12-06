@@ -225,7 +225,7 @@ function CompactIngressCard({
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="truncate font-mono text-body font-semibold text-ink">
+                  <span className="max-w-full truncate font-mono text-body font-semibold text-ink">
                     {route.tls ? "https://" : "http://"}
                     {route.host}
                     {route.path === "/" ? "" : route.path}
@@ -313,6 +313,17 @@ function CompactIngressCard({
               );
             })}
           </div>
+          {layers.some((layer) => layer.detail && layer.state !== "ok" && layer.state !== "valid" && layer.state !== "synced" && layer.state !== "ready" && layer.state !== "not_required") ? (
+            <div className="mt-2.5 flex flex-col gap-1">
+              {layers
+                .filter((layer) => layer.detail && layer.state !== "ok" && layer.state !== "valid" && layer.state !== "synced" && layer.state !== "ready" && layer.state !== "not_required")
+                .map((layer) => (
+                  <p key={`${layer.key}-detail`} className="m-0 break-words text-micro text-ink-3">
+                    <span className="font-medium text-ink-2">{layer.label}:</span> {layer.detail}
+                  </p>
+                ))}
+            </div>
+          ) : null}
           {route.status.gateway_targets && route.status.gateway_targets.length > 0 ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
               {route.status.gateway_targets.map((target, idx) => (

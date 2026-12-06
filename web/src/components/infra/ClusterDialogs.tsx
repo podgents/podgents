@@ -681,10 +681,10 @@ export function CreateClusterDialog({
                   return (
                     <div
                       key={target.machine_id}
-                      className="flex items-center gap-2 rounded-[10px] border border-line bg-surface px-2.5 py-2 transition-colors duration-150"
+                      className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line bg-surface px-2.5 py-2 transition-colors duration-150 sm:flex-nowrap"
                     >
                       <StatusDot tone={machine?.daemon_state === "online" ? "ok" : "warn"} />
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 basis-[140px]">
                         <div className="truncate text-mini font-medium text-ink">
                           {machine?.name ?? target.machine_id.slice(0, 8)}
                         </div>
@@ -703,7 +703,7 @@ export function CreateClusterDialog({
                           invalidatePrecheck();
                         }}
                       >
-                        <SelectTrigger aria-label={t("infra.precheck.role")} className="h-8 w-[132px] text-small">
+                        <SelectTrigger aria-label={t("infra.precheck.role")} className="h-8 min-w-0 flex-1 text-small sm:w-[132px] sm:flex-none">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -753,7 +753,7 @@ export function CreateClusterDialog({
           </div>
 
           <FormDisclosure label={t("infra.precheck.advanced")} summary={advancedSummary}>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField label={t("infra.precheck.podCidr")} htmlFor="precheck-pod">
                 <Input
                   id="precheck-pod"

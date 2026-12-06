@@ -515,7 +515,7 @@ export function MonitoringDashboardsView({
         <>
           {/* Grafana-style Dashboard Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] border border-line bg-surface px-3.5 py-2.5">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:flex-initial">
               <Select
                 value={activeDashboard?.id ?? ""}
                 onValueChange={(nextId) => {
@@ -525,7 +525,7 @@ export function MonitoringDashboardsView({
                   if (found) onSyncRange?.(found.time_range);
                 }}
               >
-                <SelectTrigger className="h-8 w-auto min-w-[180px] max-w-[280px] font-medium" aria-label={t("monitoring.dashboards.select")}>
+                <SelectTrigger className="h-8 min-w-0 flex-1 font-medium sm:w-auto sm:flex-initial sm:min-w-[180px] sm:max-w-[280px]" aria-label={t("monitoring.dashboards.select")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -703,7 +703,12 @@ export function MonitoringDashboardsView({
               {panels.map((panel, index) => (
                 <div
                   key={panel.id}
-                  draggable={canEdit}
+                  draggable={
+                    canEdit &&
+                    (typeof window === "undefined" ||
+                      typeof window.matchMedia !== "function" ||
+                      !window.matchMedia("(pointer: coarse)").matches)
+                  }
                   onDragStart={() => setDragPanelId(panel.id)}
                   onDragOver={(e) => {
                     if (dragPanelId && dragPanelId !== panel.id) e.preventDefault();
@@ -917,7 +922,7 @@ export function MonitoringDashboardsView({
           </Field>
           <Field>
             <FieldLabel>{t("monitoring.dashboards.template")}</FieldLabel>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {MONITORING_DASHBOARD_TEMPLATES.map((tmpl) => (
                 <button
                   key={tmpl.id}

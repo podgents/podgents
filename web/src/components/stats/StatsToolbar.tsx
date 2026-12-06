@@ -123,7 +123,7 @@ export function StatsRangeSwitch({
           />
         </div>
       </PopoverAnchor>
-      <PopoverContent align="end" className="w-[304px] p-3">
+      <PopoverContent align="end" className="w-[min(304px,calc(100vw-16px))] p-3">
         <div className="mb-2.5 flex items-center gap-2 text-mini font-semibold text-ink">
           <CalendarClock className="ic h-3.5 w-3.5 text-ink-3" aria-hidden="true" />
           {t("stats.range.customTitle")}

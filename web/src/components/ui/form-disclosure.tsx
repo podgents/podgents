@@ -48,7 +48,7 @@ export function FormDisclosure({
         aria-controls={regionId}
         onClick={() => setOpen(!open)}
         className={cn(
-          "flex w-full items-center gap-2 rounded-[10px] px-4 py-3 text-left",
+          "flex w-full items-center gap-2 rounded-[10px] px-3 py-2.5 text-left desk:px-4 desk:py-3",
           "transition-colors duration-150 hover:bg-sunken",
           "focus-visible:outline-none focus-visible:shadow-ring",
         )}
@@ -60,9 +60,9 @@ export function FormDisclosure({
           )}
           aria-hidden="true"
         />
-        <span className="flex-none text-small font-medium text-ink-2">{label}</span>
+        <span className="min-w-0 shrink text-small font-medium text-ink-2">{label}</span>
         {summary && !open ? (
-          <span className="ml-auto min-w-0 truncate pl-2 text-small text-ink-3">{summary}</span>
+          <span className="ml-auto min-w-0 max-w-[55%] truncate pl-2 text-small text-ink-3">{summary}</span>
         ) : null}
       </button>
 
@@ -74,7 +74,7 @@ export function FormDisclosure({
         style={{ gridTemplateRows: open ? "1fr" : "0fr", opacity: open ? 1 : 0 }}
       >
         <div className="min-h-0 overflow-hidden">
-          <div className="flex flex-col gap-4 px-4 pb-4 pt-1">{children}</div>
+          <div className="flex flex-col gap-4 px-3 pb-3.5 pt-1 desk:px-4 desk:pb-4">{children}</div>
         </div>
       </div>
     </div>

@@ -145,7 +145,7 @@ export function SiteHeader({
   return (
     <header
       className={cn(
-        "sticky top-0 z-30 border-b backdrop-blur-md transition-[border-color,background-color] duration-200",
+        "sticky top-0 z-30 border-b pt-[var(--safe-top)] backdrop-blur-md transition-[border-color,background-color] duration-200",
         showBorder ? "border-line" : "border-transparent",
       )}
       style={{
@@ -154,16 +154,16 @@ export function SiteHeader({
           : "color-mix(in srgb, var(--bg) 78%, transparent)",
       }}
     >
-      <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-3 px-4 desk:px-6">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-2 px-3 desk:h-16 desk:gap-3 desk:px-6">
+        <div className="flex min-w-0 items-center gap-1.5 desk:gap-2.5">
           {mobileDocsTrigger}
           <button
             type="button"
             onClick={() => navigate("")}
-            className="group flex items-center gap-2.5 rounded-sm focus-visible:outline-none focus-visible:shadow-ring"
+            className="group flex min-w-0 items-center gap-2 rounded-sm focus-visible:outline-none focus-visible:shadow-ring desk:gap-2.5"
           >
-            <LogoMark className="size-7 transition-transform duration-200 ease-spring group-hover:scale-105" />
-            <span className="text-[17px] font-bold tracking-[-0.02em] text-ink">PodGents</span>
+            <LogoMark className="size-7 shrink-0 transition-transform duration-200 ease-spring group-hover:scale-105" />
+            <span className="truncate text-[16px] font-bold tracking-[-0.02em] text-ink desk:text-[17px]">PodGents</span>
           </button>
           {mode === "docs" ? (
             <span className="hidden items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-0.5 text-tiny font-medium text-ink-3 desk:inline-flex">
@@ -184,12 +184,13 @@ export function SiteHeader({
           </NavLink>
         </nav>
 
-        <div className="flex items-center gap-1.5 desk:gap-2">
+        <div className="flex shrink-0 items-center gap-1 desk:gap-2">
           {mode === "docs" && onOpenSearch ? (
             <button
               type="button"
               onClick={onOpenSearch}
-              className="flex h-8 items-center gap-2 rounded-pill border border-line-2 bg-surface px-3 text-small text-ink-3 transition-colors hover:border-ink-4 hover:text-ink"
+              aria-label={zh ? "搜索文档" : "Search docs"}
+              className="flex size-8 items-center justify-center gap-2 rounded-pill border border-line-2 bg-surface text-small text-ink-3 transition-colors hover:border-ink-4 hover:text-ink desk:w-auto desk:px-3"
             >
               <Search className="size-3.5" aria-hidden="true" />
               <span className="hidden desk:inline">{zh ? "搜索文档" : "Search docs"}</span>
@@ -240,7 +241,7 @@ export function SiteHeader({
             <Button
               variant="ghost"
               size="sm"
-              className="rounded-pill px-2.5 font-mono text-tiny text-ink-2"
+              className="rounded-pill px-2 font-mono text-tiny text-ink-2 desk:px-2.5"
               onClick={() => void setLocale(nextLocale)}
             >
               {zh ? "EN" : "中文"}
@@ -279,7 +280,7 @@ export function SiteHeader({
                 <Menu className="size-4" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="right" className="w-[280px] bg-surface p-5">
+            <SheetContent side="right" className="w-[min(85vw,280px)] overflow-y-auto bg-surface p-5 pt-[calc(1.25rem+var(--safe-top))] pb-[calc(1.25rem+var(--safe-bottom))]">
               <SheetHeader className="text-left">
                 <SheetTitle className="flex items-center gap-2 text-base font-bold text-ink">
                   <LogoMark className="size-5" />

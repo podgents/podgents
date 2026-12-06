@@ -298,7 +298,7 @@ function RoleEditorDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-4 px-5 py-4">
+      <div className="flex flex-col gap-4">
         {readOnly ? null : (
           <>
             <FormField label={t("settings.roles.name")} htmlFor="role-name">

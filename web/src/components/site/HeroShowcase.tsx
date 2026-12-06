@@ -468,7 +468,7 @@ export function HeroShowcase({
           {/* Right Main Application Frame (Top Breadcrumb Header + Active Workspace Surface) */}
           <div className="flex min-w-0 flex-col">
             {/* Authentic AppFrame Top Bar */}
-            <div className="flex h-12 items-center justify-between gap-3 border-b border-line bg-surface px-4">
+            <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2 desk:flex-nowrap desk:gap-3 desk:px-4 desk:py-0">
               <div className="flex min-w-0 items-center gap-2 text-small text-ink-3">
                 <LogoMark className="size-4.5 shrink-0 desk:hidden" />
                 <span className="hidden font-medium text-ink-2 sm:inline">acme-core</span>
@@ -476,14 +476,15 @@ export function HeroShowcase({
                 <span className="truncate font-semibold text-ink">{crumbSection[view]}</span>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex max-w-full shrink-0 items-center gap-2">
                 {/* Mobile view switcher */}
-                <div className="flex items-center gap-1 rounded-pill border border-line bg-surface-2 p-0.5 desk:hidden">
+                <div className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-pill border border-line bg-surface-2 p-0.5 strip-scroll desk:hidden">
                   {(
                     [
                       { id: "topics", label: zh ? "话题" : "Topics" },
                       { id: "console", label: zh ? "控制台" : "Console" },
                       { id: "apps", label: zh ? "发布" : "Apps" },
+                      { id: "monitoring", label: zh ? "监控" : "Ops" },
                     ] as const
                   ).map((tab) => (
                     <button
@@ -491,7 +492,7 @@ export function HeroShowcase({
                       type="button"
                       onClick={() => setView(tab.id)}
                       className={cn(
-                        "rounded-pill px-2.5 py-0.5 text-micro font-medium transition-colors",
+                        "shrink-0 rounded-pill px-2 py-0.5 text-micro font-medium transition-colors",
                         view === tab.id ? "bg-brand-solid text-on-brand" : "text-ink-3",
                       )}
                     >
@@ -709,7 +710,7 @@ export function HeroShowcase({
                           value={draft}
                           onChange={(e) => setDraft(e.target.value)}
                           placeholder={zh ? "试着发一句话给小队，回车触发自由讨论…" : "Message the room and press Enter…"}
-                          className="w-full bg-transparent text-small text-ink outline-none placeholder:text-ink-4"
+                          className="w-full bg-transparent text-[16px] text-ink outline-none placeholder:text-ink-4 desk:text-small"
                         />
                         <button
                           type="submit"
@@ -828,7 +829,7 @@ export function HeroShowcase({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="console-widget-card rounded-xl p-3.5">
                             <div className="flex items-center justify-between">
                               <span className="font-mono text-small font-semibold text-ink">payment-api</span>
@@ -911,13 +912,13 @@ export function HeroShowcase({
                             {cl.pods.map((pod) => (
                               <div
                                 key={pod}
-                                className="flex items-center justify-between rounded-lg border border-line-soft bg-surface px-3 py-2 font-mono text-tiny text-ink"
+                                className="flex items-center justify-between gap-2 rounded-lg border border-line-soft bg-surface px-3 py-2 font-mono text-tiny text-ink"
                               >
-                                <span className="inline-flex items-center gap-2">
+                                <span className="inline-flex min-w-0 items-center gap-2">
                                   <StatusDot tone="ok" />
-                                  {pod}
+                                  <span className="truncate">{pod}</span>
                                 </span>
-                                <span className="text-ink-3">140m · 368Mi</span>
+                                <span className="shrink-0 text-ink-3">140m · 368Mi</span>
                               </div>
                             ))}
                           </div>
@@ -926,7 +927,7 @@ export function HeroShowcase({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between border-t border-line-soft pt-3 text-small text-ink-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3 text-small text-ink-3">
                     <span>{zh ? "镜像摘要与加密配置锁定在同一不可变快照，支持秒级原子回滚。" : "Image digest & encrypted env locked in one immutable snapshot."}</span>
                     <button
                       type="button"

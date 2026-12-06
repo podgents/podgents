@@ -59,7 +59,7 @@ export function TopicRunHistory({ history, directory, onOpenRun }: {
               <RunStatus run={run} />
               <span className="flex-none truncate text-right font-mono text-micro tabular-nums text-ink-4">{duration > 0 ? formatDuration(duration) : "—"}</span>
               <time className="flex-none font-mono text-micro tabular-nums text-ink-4" dateTime={run.created_at} title={format.dateTime(run.created_at)}>{format.time(run.created_at)}</time>
-              <ChevronRight className="size-3 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover/run:opacity-100" aria-hidden="true" />
+              <ChevronRight className="size-3 flex-none text-ink-4 opacity-60 transition-opacity duration-150 desk:opacity-0 desk:group-hover/run:opacity-100" aria-hidden="true" />
             </button>
           );
         })}

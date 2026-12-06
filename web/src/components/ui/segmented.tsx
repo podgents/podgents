@@ -39,7 +39,7 @@ export function Segmented<T extends string>({
       value={value}
       aria-label={label}
       disabled={disabled}
-      className={cn("w-fit shrink-0", className)}
+      className={cn("w-fit max-w-full", className)}
       onValueChange={(next) => {
         if (next) onValueChange(next as T)
       }}

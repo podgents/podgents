@@ -52,7 +52,7 @@ export function AgentConfigSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-[min(96vw,860px)] gap-0 p-0">
+      <SheetContent side="right" className="w-full gap-0 p-0 desk:w-[min(96vw,860px)]">
         <EditorSheetHeader parent={t("nav.agents")} title={agent.name} />
 
         <div className="flex min-h-0 flex-1 flex-col desk:flex-row">
@@ -82,7 +82,7 @@ export function AgentConfigSheet({
           </nav>
 
           <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="p-4 desk:p-5" data-config-section={section}>
+            <div className="p-3.5 pb-[calc(1rem+var(--safe-bottom))] desk:p-5" data-config-section={section}>
               {children}
             </div>
           </div>

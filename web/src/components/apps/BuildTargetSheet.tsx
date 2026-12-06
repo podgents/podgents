@@ -123,12 +123,12 @@ export function BuildTargetSheet({
 
   return (
     <Sheet open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <SheetContent className="flex w-[min(94vw,460px)] flex-col gap-0 p-0">
-        <SheetHeader className="border-b border-line px-5 py-4">
+      <SheetContent className="flex w-full flex-col gap-0 p-0 desk:w-[min(94vw,460px)]">
+        <SheetHeader className="border-b border-line px-4 pb-3.5 pt-[calc(1rem+var(--safe-top))] desk:px-5 desk:py-4">
           <SheetTitle>{t("apps.buildTarget.title")}</SheetTitle>
         </SheetHeader>
 
-        <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+        <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-4 py-4 pb-[calc(1rem+var(--safe-bottom))] desk:px-5">
           <Segmented<BuildStrategy>
             value={strategy}
             onValueChange={setStrategy}

@@ -37,14 +37,14 @@ const DialogContent = React.forwardRef<
   const closeLabel = i18n?.t("common.close") ?? translate(DEFAULT_LOCALE, "common.close");
   return (
     <DialogPortal>
-      {/* Centering is handled by the overlay's grid; the panel no longer positions itself with transform, so the enter animation (pop) can safely use transform. */}
-      <DialogOverlay className="grid place-items-center overflow-y-auto p-4">
+      {/* Centering is handled by the overlay's grid; minmax(0,1fr) constrains every dialog to the viewport width even when callers pass a fixed max-w. */}
+      <DialogOverlay className="grid grid-cols-[minmax(0,1fr)] place-items-center justify-items-center overflow-y-auto p-3 desk:p-4">
         <DialogPrimitive.Content
           ref={ref}
           data-slot="dialog-content"
           className={cn(
-            "relative grid w-full max-w-[calc(100vw-32px)] gap-4",
-            "rounded-[14px] border border-line bg-surface p-5 text-ink shadow-lg outline-none",
+            "relative grid w-full min-w-0 max-w-full gap-4",
+            "rounded-[14px] border border-line bg-surface p-4 text-ink shadow-lg outline-none desk:p-5",
             className,
           )}
           {...props}
@@ -74,7 +74,7 @@ const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivEleme
 DialogHeader.displayName = "DialogHeader"
 
 const DialogFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)} {...props} />
+  <div className={cn("flex flex-col-reverse gap-2 desk:flex-row desk:justify-end", className)} {...props} />
 )
 DialogFooter.displayName = "DialogFooter"
 

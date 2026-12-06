@@ -38,7 +38,7 @@ function ExpandButton({ label, onClick, disabled }: { label: string; onClick: ()
       type="button"
       variant="ghost"
       size="icon"
-      className="size-7 text-ink-3 hover:text-ink"
+      className="size-8 text-ink-3 hover:text-ink desk:size-7"
       aria-label={label}
       title={label}
       disabled={disabled}
@@ -113,9 +113,9 @@ function EditorField({
             onChange={(event) => onChange(event.target.value)}
             className={cn(
               // Height is adjusted via "expand editor"; no native resize handle.
-              "w-full resize-none border-0 bg-transparent px-3 py-2.5 pb-8 font-mono text-mini leading-normal text-ink outline-none",
+              "w-full min-w-0 resize-none border-0 bg-transparent px-3 py-2.5 pb-8 font-mono text-[16px] leading-normal text-ink outline-none desk:text-mini",
               "placeholder:text-ink-4 disabled:cursor-not-allowed disabled:opacity-60",
-              "max-h-[46vh] min-h-[72px]",
+              "max-h-[46dvh] min-h-[72px]",
               textareaClassName,
             )}
           />
@@ -133,7 +133,7 @@ function EditorField({
             spellCheck={spellCheck}
             style={{ minHeight }}
             className={cn(
-              "px-3 py-2.5 text-base leading-relaxed",
+              "px-3 py-2.5 text-[16px] leading-relaxed desk:text-base",
               "text-ink placeholder:text-ink-4",
               textareaClassName,
             )}
@@ -143,14 +143,14 @@ function EditorField({
       </div>
 
       {showBar ? (
-        <div className={cn("flex flex-wrap items-center gap-1 px-1.5 py-1", frame !== "none" && "border-t border-line-soft")}>
+        <div className={cn("flex items-center gap-1 px-1.5 py-1", frame !== "none" && "border-t border-line-soft")}>
           {plain ? null : (
             <ComposerToolbar
               onAction={apply}
-              className={cn(disabled && "pointer-events-none opacity-50")}
+              className={cn("min-w-0 flex-1", disabled && "pointer-events-none opacity-50")}
             />
           )}
-          <div className="ml-auto flex items-center gap-0.5">{actions}</div>
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">{actions}</div>
         </div>
       ) : null}
     </div>
@@ -206,7 +206,7 @@ export function RichTextExpandDialog({ open, value, title, plain, onCancel, onCo
       onClose={onCancel}
       title={title}
       size="wide"
-      className="w-[min(1040px,calc(100vw-48px))]"
+      className="max-w-[1040px]"
       footer={
         <>
           <Button onClick={onCancel}>{t("common.cancel")}</Button>
@@ -219,12 +219,12 @@ export function RichTextExpandDialog({ open, value, title, plain, onCancel, onCo
       <EditorField
         value={draft}
         onChange={setDraft}
-        rows={18}
+        rows={10}
         plain={plain}
         autoFocus
         ariaLabel={title}
         className="min-h-0 flex-1"
-        textareaClassName={plain ? "h-[min(62vh,640px)] max-h-none" : undefined}
+        textareaClassName={plain ? "h-[min(56dvh,640px)] max-h-none" : undefined}
       />
     </Modal>
   );

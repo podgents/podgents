@@ -452,7 +452,7 @@ export function FeatureShowcases({
         )}
       >
         {/* STAGE 1: Full-Width Real AppDetailPage Delivery Workbench */}
-        <div className="flex flex-col gap-5 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7">
+        <div className="flex flex-col gap-5 rounded-[26px] border border-line bg-surface-2 p-4 sm:p-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[26px]">
               {zh ? "傻瓜式构建发布，一键多集群滚动与回滚" : "One-click multi-cluster deploy and atomic rollback."}
@@ -513,7 +513,7 @@ export function FeatureShowcases({
             </div>
 
             {/* Real App Module Tabs Bar */}
-            <div className="flex items-center gap-1 border-b border-line-soft bg-surface-2 px-4 py-2 sm:px-5">
+            <div className="flex items-center gap-1 overflow-x-auto border-b border-line-soft bg-surface-2 px-4 py-2 strip-scroll sm:px-5">
               {(
                 [
                   { id: "deploy", label: zh ? "构建与发布" : "Deploy", icon: <Rocket className="size-3.5" /> },
@@ -526,7 +526,7 @@ export function FeatureShowcases({
                   type="button"
                   onClick={() => setAppTab(tab.id)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-small font-medium transition-colors",
+                    "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-small font-medium transition-colors",
                     appTab === tab.id
                       ? "border border-line bg-surface text-ink shadow-xs"
                       : "border border-transparent text-ink-3 hover:text-ink",
@@ -618,11 +618,11 @@ export function FeatureShowcases({
                     { k: "DB_POOL_MAX_CONNS", v: releaseVer === "v16" ? "64" : "20", secret: false },
                     { k: "READINESS_PROBE_PATH", v: "/readyz (async pool init)", secret: false },
                   ].map((row) => (
-                    <div key={row.k} className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-2 px-3.5 py-3">
-                      <span className="font-semibold text-ink">{row.k}</span>
-                      <span className={row.secret ? "inline-flex items-center gap-1 text-brand-soft" : "text-ink-2"}>
-                        {row.secret ? <Lock className="size-3" aria-hidden="true" /> : null}
-                        {row.v}
+                    <div key={row.k} className="flex flex-col gap-1 rounded-xl border border-line bg-surface-2 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                      <span className="truncate font-semibold text-ink">{row.k}</span>
+                      <span className={cn("truncate", row.secret ? "inline-flex items-center gap-1 text-brand-soft" : "text-ink-2")}>
+                        {row.secret ? <Lock className="size-3 shrink-0" aria-hidden="true" /> : null}
+                        <span className="truncate">{row.v}</span>
                       </span>
                     </div>
                   ))}
@@ -630,7 +630,7 @@ export function FeatureShowcases({
               ) : null}
 
               {appTab === "logs" ? (
-                <div className="rounded-xl border border-code-line bg-code-bg p-4 font-mono text-tiny leading-[1.75] text-code-fg">
+                <div className="overflow-x-auto rounded-xl border border-code-line bg-code-bg p-4 font-mono text-tiny leading-[1.75] text-code-fg">
                   <div className="text-code-muted">14:24:01 [cn-hangzhou/payment-api-a1] starting release {releaseVer} (commit a4d91c7)</div>
                   <div className="text-jade">14:24:02 [cn-hangzhou/payment-api-a1] db pool async warm-up ready (max_conns=64, 18ms)</div>
                   <div className="text-jade">14:24:02 [sg-prod/payment-api-c3] readinessProbe /readyz 200 OK · traffic shifted 100%</div>
@@ -644,8 +644,8 @@ export function FeatureShowcases({
         {/* STAGE 2 & 3: Real Auto-Ops Workbench (6 cols) + Real Agent Capability Matrix (6 cols) */}
         <div className="grid gap-6 desk:grid-cols-12">
           {/* Real AutoOpsView Workbench */}
-          <div className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-6">
-            <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-4 sm:p-7 desk:col-span-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[24px]">
                 {zh ? "7×24 自动运维工作台" : "24/7 Auto-Ops Workbench"}
               </h2>
@@ -656,7 +656,7 @@ export function FeatureShowcases({
             </div>
 
             {/* Real AutoOpsView 4-KPI Strip */}
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {[
                 { label: zh ? "守护对象" : "Guarded", val: "12", tone: "text-ink" },
                 { label: zh ? "活跃事件" : "Active", val: opsActive ? "1" : "0", tone: opsActive ? "text-terra" : "text-ink" },
@@ -732,7 +732,7 @@ export function FeatureShowcases({
 
           {/* End-to-End Agent Platform Control Showcase */}
           <div
-            className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7 desk:col-span-6"
+            className="flex flex-col justify-between gap-4 rounded-[26px] border border-line bg-surface-2 p-4 sm:p-7 desk:col-span-6"
             onMouseEnter={() => setControlPaused(true)}
             onMouseLeave={() => setControlPaused(false)}
           >
@@ -839,7 +839,7 @@ export function FeatureShowcases({
         </div>
 
         {/* STAGE 4: Full-Width Real GroupFlow + 3-Slot Quota-Aware Failover Pool */}
-        <div className="flex flex-col gap-5 rounded-[26px] border border-line bg-surface-2 p-6 sm:p-7">
+        <div className="flex flex-col gap-5 rounded-[26px] border border-line bg-surface-2 p-4 sm:p-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="m-0 text-[22px] font-bold leading-[1.24] tracking-[-0.02em] text-ink desk:text-[26px]">
               {zh ? "工作群自动交接与配额容灾池" : "Work group auto-routing & quota-aware failover."}
@@ -868,7 +868,7 @@ export function FeatureShowcases({
                 <div
                   key={slot.id}
                   className={cn(
-                    "flex h-[68px] items-center justify-between gap-2 rounded-xl border px-3.5 transition-colors duration-300",
+                    "flex min-h-[68px] flex-col justify-between gap-2 rounded-xl border px-3.5 py-2.5 transition-colors duration-300 sm:h-[68px] sm:flex-row sm:items-center sm:py-0",
                     isServing
                       ? "border-brand-400 bg-surface shadow-xs"
                       : isCooling

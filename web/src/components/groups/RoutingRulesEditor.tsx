@@ -164,8 +164,8 @@ export function RoutingRulesEditor({
               issue ? "border-err/40" : "border-line",
             )}
           >
-            <div className="flex items-start gap-2">
-              <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+            <div className="flex flex-col gap-2 desk:flex-row desk:items-start">
+              <div className="grid min-w-0 flex-1 gap-2 desk:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <Select
                     value={rule.when.kind}
@@ -216,8 +216,8 @@ export function RoutingRulesEditor({
                   </datalist>
                 </div>
 
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <ArrowRight className="ic h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:flex-nowrap">
+                  <ArrowRight className="ic hidden h-3.5 w-3.5 flex-none text-ink-4 sm:inline-block" aria-hidden="true" />
                   <Select
                     value={rule.then.action}
                     disabled={disabled}
@@ -225,7 +225,7 @@ export function RoutingRulesEditor({
                       update(rule.id, { then: { action: action as RoutingAction, agent_ids: rule.then.agent_ids } })
                     }
                   >
-                    <SelectTrigger className="h-8 w-[180px] flex-none" aria-label={t("groups.rule.action")}>
+                    <SelectTrigger className="h-8 w-full min-w-0 sm:w-[164px] sm:flex-none" aria-label={t("groups.rule.action")}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent className="min-w-[210px]">
@@ -294,13 +294,13 @@ export function RoutingRulesEditor({
                 </div>
               </div>
 
-              <div className="flex flex-none items-start gap-0.5">
+              <div className="flex flex-none items-center justify-end gap-1 desk:items-start desk:gap-0.5">
                 <button
                   type="button"
                   aria-label={t("groups.rule.moveUp")}
                   disabled={disabled || !canMoveUp}
                   onClick={() => move(index, -1)}
-                  className="grid size-6 place-items-center rounded-[6px] text-ink-4 transition-colors duration-150 hover:bg-surface-2 hover:text-ink disabled:pointer-events-none disabled:opacity-30"
+                  className="grid size-8 place-items-center rounded-[6px] text-ink-4 transition-colors duration-150 hover:bg-surface-2 hover:text-ink disabled:pointer-events-none disabled:opacity-30 desk:size-6"
                 >
                   <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -309,7 +309,7 @@ export function RoutingRulesEditor({
                   aria-label={t("groups.rule.moveDown")}
                   disabled={disabled || !canMoveDown}
                   onClick={() => move(index, 1)}
-                  className="grid size-6 place-items-center rounded-[6px] text-ink-4 transition-colors duration-150 hover:bg-surface-2 hover:text-ink disabled:pointer-events-none disabled:opacity-30"
+                  className="grid size-8 place-items-center rounded-[6px] text-ink-4 transition-colors duration-150 hover:bg-surface-2 hover:text-ink disabled:pointer-events-none disabled:opacity-30 desk:size-6"
                 >
                   <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -318,7 +318,7 @@ export function RoutingRulesEditor({
                   aria-label={t("groups.rule.remove")}
                   disabled={disabled}
                   onClick={() => remove(rule.id)}
-                  className="grid size-6 place-items-center rounded-[6px] text-ink-4 transition-colors duration-150 hover:bg-err-bg hover:text-err disabled:pointer-events-none disabled:opacity-30"
+                  className="grid size-8 place-items-center rounded-[6px] text-ink-4 transition-colors duration-150 hover:bg-err-bg hover:text-err disabled:pointer-events-none disabled:opacity-30 desk:size-6"
                 >
                   <Trash2 className="h-3 w-3" aria-hidden="true" />
                 </button>

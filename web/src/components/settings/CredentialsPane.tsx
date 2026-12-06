@@ -269,12 +269,12 @@ function CreatedTokenBody({ token }: { token: string }) {
   };
 
   return (
-    <div className="flex flex-col gap-3 px-5 py-4">
+    <div className="flex flex-col gap-3">
       <p className="m-0 text-small text-ink-2">{t("settings.credentials.createdBody")}</p>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <code
           className={cn(
-            "min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-[10px] border border-line bg-surface-2 px-3 py-2 font-mono text-tiny",
+            "min-w-0 flex-1 basis-full overflow-x-auto whitespace-nowrap rounded-[10px] border border-line bg-surface-2 px-3 py-2 font-mono text-tiny sm:basis-auto",
             !revealed && "select-none blur-[3px]",
           )}
           aria-label={t("settings.credentials.copy")}
@@ -390,7 +390,7 @@ function CreateCredentialDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-4 px-5 py-4">
+      <div className="flex flex-col gap-4">
         <FormField label={t("settings.credentials.label")} htmlFor="credential-label">
           <Input
             id="credential-label"
@@ -411,7 +411,7 @@ function CreateCredentialDialog({
             <span className="text-body font-medium text-ink">{t("settings.credentials.scopes")}</span>
             <span className="text-tiny text-ink-3">{t("settings.credentials.scopeHint")}</span>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
             {AUTOMATION_SCOPES.map((scope) => {
               const checked = effective.has(scope);
               const explicit = scopes.includes(scope);
@@ -432,9 +432,9 @@ function CreateCredentialDialog({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-body font-medium text-ink">{t("settings.credentials.expiry")}</span>
-          <div className="ml-auto w-[160px]">
+          <div className="w-full sm:ml-auto sm:w-[160px]">
             <Select value={expiry} onValueChange={(value) => setExpiry(value as ExpiryOption)}>
               <SelectTrigger aria-label={t("settings.credentials.expiry")}>
                 <SelectValue />

@@ -303,8 +303,8 @@ export function ConfigModule({
   return (
     <div className="flex flex-col gap-4 animate-rise">
       <Card>
-        <CardHeader className="flex-row items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <CardTitle>{t("apps.config.vars")}</CardTitle>
             {config?.pending ? (
               <Pill tone="warn" size="sm">
@@ -374,13 +374,13 @@ export function ConfigModule({
           <CollapsibleTrigger asChild>
             <button
               type="button"
-              className="flex w-full items-center justify-between px-[18px] py-3.5 text-left transition-colors hover:bg-surface-2/40"
+              className="flex w-full items-center justify-between gap-2 px-4 py-3.5 text-left transition-colors hover:bg-surface-2/40 desk:px-[18px]"
             >
-              <div className="flex items-center gap-2.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-body-lg font-semibold text-ink">{t("apps.config.runtimeParams")}</span>
                 <Tag>{`${runtime.replicas || 1}x`}</Tag>
                 {runtime.health.type ? (
-                  <Tag className="font-mono">
+                  <Tag className="max-w-full truncate font-mono">
                     {runtime.health.type === "http"
                       ? runtime.health.path || "/healthz"
                       : runtime.health.type === "tcp"
@@ -572,11 +572,11 @@ export function ConfigModule({
       ) : null}
 
       <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-        <SheetContent className="flex w-[min(94vw,480px)] flex-col gap-0 p-0">
-          <SheetHeader className="border-b border-line px-5 py-4">
+        <SheetContent className="flex w-full flex-col gap-0 p-0 desk:w-[min(94vw,480px)]">
+          <SheetHeader className="border-b border-line px-4 pb-3.5 pt-[calc(1rem+var(--safe-top))] desk:px-5 desk:py-4">
             <SheetTitle>{t("apps.config.history")}</SheetTitle>
           </SheetHeader>
-          <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto px-5 py-4">
+          <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-4 pb-[calc(1rem+var(--safe-bottom))] desk:px-5">
             {(versionsState.data ?? []).length === 0 ? (
               <div className="py-10 text-center text-small text-ink-3">{t("apps.config.noHistory")}</div>
             ) : (
