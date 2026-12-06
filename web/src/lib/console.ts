@@ -583,9 +583,14 @@ export function seedConsoleDesktop(labels: SeedLabels): ConsoleDesktop {
   };
 }
 
-export function addZone(desktop: ConsoleDesktop, name: string, accent?: ZoneAccent): { desktop: ConsoleDesktop; zoneId: string } {
+export function addZone(
+  desktop: ConsoleDesktop,
+  name: string,
+  accent?: ZoneAccent,
+  id?: string,
+): { desktop: ConsoleDesktop; zoneId: string } {
   const nextAccent = accent ?? ZONE_ACCENTS[desktop.zones.length % ZONE_ACCENTS.length]!;
-  const zoneId = createConsoleId("zone");
+  const zoneId = id ?? createConsoleId("zone");
   return {
     zoneId,
     desktop: {

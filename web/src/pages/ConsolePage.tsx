@@ -27,6 +27,7 @@ import {
   addWidgetToZone,
   addZone,
   clearConsoleDesktop,
+  createConsoleId,
   defaultPresetSettings,
   isPresetZone,
   loadConsoleDesktop,
@@ -711,33 +712,23 @@ export function ConsolePage() {
         return;
       }
 
-      let resolvedZoneId = "";
-      let resolvedZoneName = t("console.zone.customDefault");
-      let createdDuplicate = false;
+      const existingCustom = desktop.zones.find((z) => !isPresetZone(z) && !z.hidden);
+      const targetZoneId = existingCustom?.id ?? createConsoleId("zone");
+      const targetZoneName = existingCustom?.name ?? t("console.zone.customDefault");
 
       setDesktop((curr) => {
-        if (key) {
-          for (const zone of curr.zones) {
-            if (isPresetZone(zone) || zone.hidden) continue;
-            if (zone.widgets.some((item) => pinKeyOf(item) === key)) {
-              resolvedZoneId = zone.id;
-              createdDuplicate = true;
-              return curr;
-            }
-          }
+        if (
+          key &&
+          curr.zones.some(
+            (zone) => !isPresetZone(zone) && !zone.hidden && zone.widgets.some((item) => pinKeyOf(item) === key),
+          )
+        ) {
+          return curr;
         }
-        let baseDesktop = curr;
-        const existingCustom = baseDesktop.zones.find((z) => !isPresetZone(z) && !z.hidden);
-        resolvedZoneId = existingCustom?.id ?? "";
-        resolvedZoneName = existingCustom?.name ?? t("console.zone.customDefault");
-
-        if (!resolvedZoneId) {
-          const created = addZone(baseDesktop, resolvedZoneName);
-          baseDesktop = created.desktop;
-          resolvedZoneId = created.zoneId;
-        }
-
-        return addWidgetToZone(baseDesktop, resolvedZoneId, {
+        const currentCustom = curr.zones.find((z) => !isPresetZone(z) && !z.hidden);
+        const zoneId = currentCustom?.id ?? targetZoneId;
+        const baseDesktop = currentCustom ? curr : addZone(curr, targetZoneName, undefined, zoneId).desktop;
+        return addWidgetToZone(baseDesktop, zoneId, {
           kind: widget.kind,
           targetId: widget.targetId,
           size: widget.size,
@@ -745,14 +736,10 @@ export function ConsolePage() {
         }).desktop;
       });
 
-      if (!createdDuplicate) {
-        toast({ message: t("console.widget.pinnedTo", { name: label, zone: resolvedZoneName }) });
-      }
-      if (resolvedZoneId) {
-        window.requestAnimationFrame(() => scrollToZone(resolvedZoneId));
-      }
+      toast({ message: t("console.widget.pinnedTo", { name: label, zone: targetZoneName }) });
+      window.requestAnimationFrame(() => scrollToZone(targetZoneId));
     },
-    [customPinnedZoneByKey, pinKeyOf, scrollToZone, setDesktop, t, toast],
+    [customPinnedZoneByKey, desktop.zones, pinKeyOf, scrollToZone, setDesktop, t, toast],
   );
 
   const labelForWidget = useCallback(
