@@ -783,11 +783,15 @@ describe("控制台桌面与组件引擎", () => {
     const focusPill = within(dock).getByRole("button", { name: /焦点/ });
     expect(focusPill.getAttribute("data-zone-pulse")).toBe("err");
 
-    // One-click pin from Focus preset zone creates a custom zone and pins the card.
+    // One-click pin from Focus preset zone creates a custom zone and pins the card without duplicates.
     const pinButton = within(leadTopicWidget).getByRole("button", { name: "固定「沙箱对账差异定位」到自定义分区" });
     fireEvent.click(pinButton);
     const customZone = await screen.findByRole("region", { name: "我的分区" });
     expect(within(customZone).getByText("沙箱对账差异定位")).toBeTruthy();
+    const pinnedButton = within(leadTopicWidget).getByRole("button", { name: "已在桌面" });
+    expect(pinnedButton.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(pinnedButton);
+    expect(within(customZone).getAllByText("沙箱对账差异定位")).toHaveLength(1);
 
     // Remove pinned card in arrange mode and restore via Undo toast action.
     fireEvent.click(screen.getByRole("button", { name: "整理" }));

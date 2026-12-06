@@ -96,8 +96,8 @@ export function EntityLink({
   children,
 }: EntityLinkProps) {
   const href = entityHref(kind, id, routeOptions);
-  const Icon = ENTITY_ICONS[kind];
-  const leading = icon ?? (showIcon ? <Icon className="h-3 w-3 flex-none text-ink-4" aria-hidden="true" /> : null);
+  const Icon = showIcon ? ENTITY_ICONS[kind] : undefined;
+  const leading = icon ?? (Icon ? <Icon className="h-3 w-3 flex-none text-ink-4" aria-hidden="true" /> : null);
   const content = (
     <>
       {leading}

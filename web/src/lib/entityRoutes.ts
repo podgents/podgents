@@ -3,16 +3,26 @@ import type { AppTab, InfraTab } from "@/lib/router";
 /**
  * First-class workspace entities that own a dedicated detail route.
  */
-export type EntityKind =
-  | "topic"
-  | "agent"
-  | "app"
-  | "project"
-  | "group"
-  | "automation"
-  | "machine"
-  | "cluster"
-  | "environment";
+export const ENTITY_KINDS = [
+  "topic",
+  "agent",
+  "app",
+  "project",
+  "group",
+  "automation",
+  "machine",
+  "cluster",
+  "environment",
+] as const;
+
+export type EntityKind = (typeof ENTITY_KINDS)[number];
+
+const ENTITY_KIND_SET: ReadonlySet<string> = new Set(ENTITY_KINDS);
+
+/** Type guard confirming a runtime string is a navigable first-class entity kind. */
+export function isEntityKind(value: string | null | undefined): value is EntityKind {
+  return Boolean(value && ENTITY_KIND_SET.has(value));
+}
 
 export interface EntityRouteOptions {
   /** Optional app detail tab (e.g. "deploy", "logs", "config"). */
@@ -36,6 +46,7 @@ export function entityPath(
   id: string | null | undefined,
   options?: EntityRouteOptions,
 ): string | null {
+  if (!isEntityKind(kind)) return null;
   const trimmed = id?.trim();
   if (!trimmed || trimmed === "unassigned") return null;
   const encoded = encodeURIComponent(trimmed);

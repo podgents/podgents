@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { GripVertical, Minus, MoreHorizontal, MoveRight, Pin, Trash2, Unlink } from "lucide-react";
+import { Check, GripVertical, Minus, MoreHorizontal, MoveRight, Pin, Trash2, Unlink } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
@@ -21,6 +21,8 @@ export interface WidgetShellProps {
   editing: boolean;
   /** Locked widgets belong to non-editable preset zones and hide drag/resize/remove chrome. */
   locked?: boolean;
+  /** Whether a preset-zone widget is already pinned in a custom zone. */
+  pinned?: boolean;
   /** Optional one-click pin handler shown on hover for preset-zone widgets. */
   onPin?: () => void;
   extraMenu?: (close: () => void) => ReactNode;
@@ -45,6 +47,7 @@ export function WidgetShell({
   label,
   editing,
   locked = false,
+  pinned = false,
   onPin,
   extraMenu,
   onResize,
@@ -220,18 +223,27 @@ export function WidgetShell({
           </Menu>
         </div>
       ) : onPin ? (
-        <div className="console-dock-glass pointer-events-none absolute right-2 top-2 z-30 flex items-center rounded-pill p-0.5 opacity-0 backdrop-blur-md transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/widget:pointer-events-auto group-hover/widget:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-95 motion-reduce:transition-none">
+        <div
+          className={cn(
+            "console-dock-glass absolute right-2 top-2 z-30 flex items-center rounded-pill p-0.5 backdrop-blur-md transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/widget:pointer-events-auto group-hover/widget:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-95 motion-reduce:transition-none",
+            pinned ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0",
+          )}
+        >
           <button
             type="button"
-            aria-label={t("console.widget.pin", { name: label })}
-            title={t("console.widget.pin", { name: label })}
+            aria-pressed={pinned}
+            aria-label={pinned ? t("console.widget.pinned") : t("console.widget.pin", { name: label })}
+            title={pinned ? t("console.widget.pinned") : t("console.widget.pin", { name: label })}
             onClick={(event) => {
               event.stopPropagation();
               onPin();
             }}
-            className="grid size-5 place-items-center rounded-full text-ink-4 transition-colors duration-150 hover:bg-surface-3/80 hover:text-brand-500 focus-visible:outline-none focus-visible:shadow-ring"
+            className={cn(
+              "grid size-5 place-items-center rounded-full transition-colors duration-150 hover:bg-surface-3/80 focus-visible:outline-none focus-visible:shadow-ring",
+              pinned ? "text-brand-500" : "text-ink-4 hover:text-brand-500",
+            )}
           >
-            <Pin className="h-3 w-3" aria-hidden="true" />
+            {pinned ? <Check className="h-3 w-3" aria-hidden="true" /> : <Pin className="h-3 w-3" aria-hidden="true" />}
           </button>
         </div>
       ) : null}

@@ -82,6 +82,7 @@ export interface ConsoleDataValue {
   downloadAttachment: (attachment: MessageAttachment) => void;
   setTopicPinned: (topic: Topic, pinned: boolean) => Promise<void>;
   setTopicArchived: (topic: Topic, archived: boolean) => Promise<void>;
+  isPinnedInCustomZone: (widget: DesktopWidget) => boolean;
   pinToCustomZone: (widget: DesktopWidget, label: string) => void;
   openDeploy: (app: App, environment: Environment) => void;
   openNewTopic: (intent?: NewTopicIntent) => void;

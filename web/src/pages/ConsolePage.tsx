@@ -674,30 +674,85 @@ export function ConsolePage() {
     [session.config, toast, localizeFailure],
   );
 
+  const pinKeyOf = useCallback((widget: Pick<DesktopWidget, "kind" | "targetId" | "options">) => {
+    if (widget.kind === "monitoring") {
+      const panelId = widget.options?.monitoring?.id ?? widget.options?.monitoring?.title;
+      return panelId ? `monitoring:${panelId}` : null;
+    }
+    return widget.targetId ? `${widget.kind}:${widget.targetId}` : null;
+  }, []);
+
+  const customPinnedZoneByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const zone of desktop.zones) {
+      if (isPresetZone(zone) || zone.hidden) continue;
+      for (const item of zone.widgets) {
+        const key = pinKeyOf(item);
+        if (key && !map.has(key)) map.set(key, zone.id);
+      }
+    }
+    return map;
+  }, [desktop.zones, pinKeyOf]);
+
+  const isPinnedInCustomZone = useCallback(
+    (widget: DesktopWidget) => {
+      const key = pinKeyOf(widget);
+      return Boolean(key && customPinnedZoneByKey.has(key));
+    },
+    [customPinnedZoneByKey, pinKeyOf],
+  );
+
   const pinToCustomZone = useCallback(
     (widget: DesktopWidget, label: string) => {
-      let baseDesktop = desktop;
-      const existingCustom = baseDesktop.zones.find((z) => !isPresetZone(z) && !z.hidden);
-      let targetZoneId = existingCustom?.id;
-      let targetZoneName = existingCustom?.name ?? t("console.zone.customDefault");
-
-      if (!targetZoneId) {
-        const created = addZone(baseDesktop, targetZoneName);
-        baseDesktop = created.desktop;
-        targetZoneId = created.zoneId;
+      const key = pinKeyOf(widget);
+      const existingZoneId = key ? customPinnedZoneByKey.get(key) : undefined;
+      if (existingZoneId) {
+        window.requestAnimationFrame(() => scrollToZone(existingZoneId));
+        return;
       }
 
-      const result = addWidgetToZone(baseDesktop, targetZoneId, {
-        kind: widget.kind,
-        targetId: widget.targetId,
-        size: widget.size,
-        options: widget.options,
+      let resolvedZoneId = "";
+      let resolvedZoneName = t("console.zone.customDefault");
+      let createdDuplicate = false;
+
+      setDesktop((curr) => {
+        if (key) {
+          for (const zone of curr.zones) {
+            if (isPresetZone(zone) || zone.hidden) continue;
+            if (zone.widgets.some((item) => pinKeyOf(item) === key)) {
+              resolvedZoneId = zone.id;
+              createdDuplicate = true;
+              return curr;
+            }
+          }
+        }
+        let baseDesktop = curr;
+        const existingCustom = baseDesktop.zones.find((z) => !isPresetZone(z) && !z.hidden);
+        resolvedZoneId = existingCustom?.id ?? "";
+        resolvedZoneName = existingCustom?.name ?? t("console.zone.customDefault");
+
+        if (!resolvedZoneId) {
+          const created = addZone(baseDesktop, resolvedZoneName);
+          baseDesktop = created.desktop;
+          resolvedZoneId = created.zoneId;
+        }
+
+        return addWidgetToZone(baseDesktop, resolvedZoneId, {
+          kind: widget.kind,
+          targetId: widget.targetId,
+          size: widget.size,
+          options: widget.options,
+        }).desktop;
       });
-      setDesktop(() => result.desktop);
-      toast({ message: t("console.widget.pinnedTo", { name: label, zone: targetZoneName }) });
-      window.requestAnimationFrame(() => scrollToZone(targetZoneId));
+
+      if (!createdDuplicate) {
+        toast({ message: t("console.widget.pinnedTo", { name: label, zone: resolvedZoneName }) });
+      }
+      if (resolvedZoneId) {
+        window.requestAnimationFrame(() => scrollToZone(resolvedZoneId));
+      }
     },
-    [desktop, scrollToZone, setDesktop, t, toast],
+    [customPinnedZoneByKey, pinKeyOf, scrollToZone, setDesktop, t, toast],
   );
 
   const labelForWidget = useCallback(
@@ -804,6 +859,7 @@ export function ConsolePage() {
       downloadAttachment,
       setTopicPinned,
       setTopicArchived,
+      isPinnedInCustomZone,
       pinToCustomZone,
       openDeploy: (app, environment) => setDeployTarget({ app, environment }),
       openNewTopic: (intent) => setNewTopicIntent(intent ?? {}),
@@ -824,6 +880,7 @@ export function ConsolePage() {
     environmentsState,
     groups,
     groupsState,
+    isPinnedInCustomZone,
     machines,
     machinesState,
     members,

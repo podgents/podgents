@@ -78,25 +78,18 @@ export function AgentAvatarStack({
   return (
     <span className="flex items-center">
       {agents.map((agent, index) => {
-        const mark = (
-          <AgentMark
-            agentId={agent.id}
-            name={agent.name}
-            size={size}
-            expression={agent.running ? "working" : "idle"}
-            className={cn(
-              interactive ? "ring-2 ring-surface" : "-ml-1.5 first:ml-0 ring-2 ring-surface",
-              agent.running && "is-running",
-            )}
-            // Earlier avatars sit above later ones, so executing agents lead the stack and keep their halos.
-            style={interactive ? undefined : { zIndex: agents.length - index }}
-          />
-        );
         if (!interactive) {
           return (
-            <span key={agent.id} className="contents">
-              {mark}
-            </span>
+            <AgentMark
+              key={agent.id}
+              agentId={agent.id}
+              name={agent.name}
+              size={size}
+              expression={agent.running ? "working" : "idle"}
+              className={cn("-ml-1.5 first:ml-0 ring-2 ring-surface", agent.running && "is-running")}
+              // Earlier avatars sit above later ones, so executing agents lead the stack and keep their halos.
+              style={{ zIndex: agents.length - index }}
+            />
           );
         }
         return (
@@ -108,7 +101,13 @@ export function AgentAvatarStack({
             variant="avatar"
             className="-ml-1.5 first:ml-0 hover:z-30"
           >
-            {mark}
+            <AgentMark
+              agentId={agent.id}
+              name={agent.name}
+              size={size}
+              expression={agent.running ? "working" : "idle"}
+              className={cn("ring-2 ring-surface", agent.running && "is-running")}
+            />
           </EntityLink>
         );
       })}

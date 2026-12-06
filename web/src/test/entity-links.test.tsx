@@ -44,6 +44,7 @@ describe("Unified entity navigation routes and EntityLink", () => {
           Settlement
         </EntityLink>
         <EntityLink kind="agent" id="unassigned" name="Unassigned" />
+        <EntityLink kind={"workspace" as never} id="w1" name="UnknownKind" showIcon />
       </div>,
     );
 
@@ -57,6 +58,8 @@ describe("Unified entity navigation routes and EntityLink", () => {
 
     expect(screen.queryByRole("link", { name: "Unassigned" })).toBeNull();
     expect(screen.getByText("Unassigned").tagName).toBe("SPAN");
+    expect(screen.queryByRole("link", { name: "UnknownKind" })).toBeNull();
+    expect(screen.getByText("UnknownKind").tagName).toBe("SPAN");
   });
 
   it("wraps avatars in clickable agent links when AgentAvatarStack is interactive", () => {

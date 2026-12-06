@@ -258,6 +258,7 @@ export function WidgetRenderer({
         : undefined;
 
   const canPin = locked && (WIDGET_SPECS[widget.kind].singleObject || widget.kind === "monitoring");
+  const pinnedInCustom = canPin ? (data.isPinnedInCustomZone?.(widget) ?? false) : false;
 
   return (
     <WidgetShell
@@ -267,6 +268,7 @@ export function WidgetRenderer({
       label={label}
       editing={editing}
       locked={locked}
+      pinned={pinnedInCustom}
       extraMenu={extraMenu}
       onPin={canPin ? () => data.pinToCustomZone(widget, label) : undefined}
       onResize={onResize}
