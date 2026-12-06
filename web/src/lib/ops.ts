@@ -1,4 +1,5 @@
 import { request, type ClientConfig } from "./api";
+import { entityPath, type EntityKind } from "./entityRoutes";
 
 export type OpsObjectKind = "machine" | "cluster" | "environment" | "app" | "project";
 export type OpsAutonomyMode = "auto" | "observe";
@@ -320,20 +321,9 @@ export function listOpsActions(
 
 export function objectDetailRoute(kind: string | undefined, id: string | undefined): string | null {
   if (!kind || !id) return null;
-  switch (kind) {
-    case "machine":
-      return `infra/machines/${id}`;
-    case "cluster":
-      return `infra/clusters/${id}`;
-    case "environment":
-      return `infra/environments/${id}`;
-    case "app":
-      return `apps/${id}`;
-    case "project":
-      return `projects/${id}`;
-    default:
-      return null;
-  }
+  const supported: readonly string[] = ["machine", "cluster", "environment", "app", "project", "agent", "topic", "group", "automation"];
+  if (!supported.includes(kind)) return null;
+  return entityPath(kind as EntityKind, id);
 }
 
 export function isIncidentActive(state?: OpsIncidentState | string): boolean {

@@ -16,6 +16,7 @@ import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, Tag } from "@/components/ui/pill";
 import { Segmented } from "@/components/ui/segmented";
 import { useToast } from "@/components/ui/toast";
@@ -333,7 +334,9 @@ export function AutoOpsView({
                     ) : (
                       <XCircle className="h-4 w-4 flex-none text-err" aria-hidden="true" />
                     )}
-                    <AgentAvatar who={agentWho(act.agent_id)} size={26} name={act.agent_name} showRing={false} />
+                    <EntityLink kind="agent" id={act.agent_id} name={act.agent_name} variant="avatar">
+                      <AgentAvatar who={agentWho(act.agent_id)} size={26} name={act.agent_name} showRing={false} />
+                    </EntityLink>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-small font-medium text-ink">
@@ -351,7 +354,7 @@ export function AutoOpsView({
                         ) : null}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-micro text-ink-4">
-                        <span>{act.agent_name}</span>
+                        <EntityLink kind="agent" id={act.agent_id} name={act.agent_name} />
                         {act.duration_ms > 0 ? <span className="font-mono tabular-nums">{act.duration_ms}ms</span> : null}
                       </div>
                     </div>
@@ -397,13 +400,15 @@ export function AutoOpsView({
                   )}
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <AgentAvatar
-                      who={agentWho(assign.agent_id)}
-                      size={34}
-                      state={active ? incidentPresence(assign.active_incident?.state) : "done"}
-                      name={assign.agent_name}
-                      showRing={active}
-                    />
+                    <EntityLink kind="agent" id={assign.agent_id} name={assign.agent_name} variant="avatar">
+                      <AgentAvatar
+                        who={agentWho(assign.agent_id)}
+                        size={34}
+                        state={active ? incidentPresence(assign.active_incident?.state) : "done"}
+                        name={assign.agent_name}
+                        showRing={active}
+                      />
+                    </EntityLink>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <Tag>{t(`ops.object.${assign.object_kind}`)}</Tag>
@@ -416,7 +421,7 @@ export function AutoOpsView({
                         </button>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-micro text-ink-3">
-                        <span>{assign.agent_name}</span>
+                        <EntityLink kind="agent" id={assign.agent_id} name={assign.agent_name} />
                         <span>·</span>
                         <span>{t(`ops.mode.${assign.autonomy_mode}`)}</span>
                         <span>·</span>

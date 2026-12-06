@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { toast as sonnerToast } from "sonner";
 
 import { ConsolePage } from "@/pages/ConsolePage";
 import { ToastProvider } from "@/components/ui/toast";
@@ -456,6 +457,7 @@ function wrap(node: React.ReactNode) {
 
 describe("控制台桌面与组件引擎", () => {
   beforeEach(() => {
+    sonnerToast.dismiss();
     window.localStorage.clear();
     window.location.hash = "";
     postMessageMock.mockClear();
@@ -762,5 +764,43 @@ describe("控制台桌面与组件引擎", () => {
       { kind: "agent", targetId: "a1" },
     );
     expect(added.desktop.zones[0]?.widgets[0]?.size).toBe("2x1");
+  });
+
+  it("在控制台内嵌平铺话题卡片、支持预设卡片一键固定、移除撤销与 Dock 实时脉冲", async () => {
+    wrap(<ConsolePage />);
+
+    const focusZone = await screen.findByRole("region", { name: "焦点" });
+
+    // Lead topic in Focus uses the 3x4 tiled TopicCard with clickable project link.
+    const leadTopicWidget = within(focusZone).getByText("沙箱对账差异定位").closest("article")!;
+    expect(leadTopicWidget.getAttribute("data-widget-size")).toBe("3x4");
+    expect(leadTopicWidget.querySelector('[data-embedded="true"]')).toBeTruthy();
+    const projectLink = within(leadTopicWidget).getByRole("link", { name: "结算中心" });
+    expect(projectLink.getAttribute("href")).toBe("#/projects/p1");
+
+    // Dock surfaces live activity pulse on Focus zone pill.
+    const dock = screen.getByRole("navigation", { name: "桌面分区导航" });
+    const focusPill = within(dock).getByRole("button", { name: /焦点/ });
+    expect(focusPill.getAttribute("data-zone-pulse")).toBe("err");
+
+    // One-click pin from Focus preset zone creates a custom zone and pins the card without duplicates.
+    const pinButton = within(leadTopicWidget).getByRole("button", { name: "固定「沙箱对账差异定位」到自定义分区" });
+    fireEvent.click(pinButton);
+    const customZone = await screen.findByRole("region", { name: "我的分区" });
+    expect(within(customZone).getByText("沙箱对账差异定位")).toBeTruthy();
+    const pinnedButton = within(leadTopicWidget).getByRole("button", { name: "已在桌面" });
+    expect(pinnedButton.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(pinnedButton);
+    expect(within(customZone).getAllByText("沙箱对账差异定位")).toHaveLength(1);
+
+    // Remove pinned card in arrange mode and restore via Undo toast action.
+    fireEvent.click(screen.getByRole("button", { name: "整理" }));
+    const customCard = within(customZone).getByText("沙箱对账差异定位").closest("article")!;
+    fireEvent.click(within(customCard).getByRole("button", { name: "移除组件" }));
+    await waitFor(() => expect(within(customZone).queryByText("沙箱对账差异定位")).toBeNull());
+
+    const undoButton = await screen.findByRole("button", { name: "撤销" });
+    fireEvent.click(undoButton);
+    await waitFor(() => expect(within(customZone).getByText("沙箱对账差异定位")).toBeTruthy());
   });
 });

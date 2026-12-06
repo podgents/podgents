@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  ArrowUpRight,
   Bell,
   Container,
   FileText,
@@ -37,6 +38,7 @@ import { memberName } from "@/components/settings/shared";
 import { PagePad, PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
 import { BackLink } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { StatusDot } from "@/components/ui/pill";
 import {
   Select,
@@ -48,7 +50,7 @@ import {
 } from "@/components/ui/select";
 import { StatePanel } from "@/components/ui/state-panel";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useAgents } from "@/hooks/useCatalog";
+import { useAgents, useProjects } from "@/hooks/useCatalog";
 import { useApp, useAppEnvironmentIndex, useReleasesPaged } from "@/hooks/useDelivery";
 import { useClusters, useEnvironments } from "@/hooks/useInfra";
 import { useMembers } from "@/hooks/useMembers";
@@ -85,6 +87,11 @@ export function AppDetailPage({
   const releasesState = useReleasesPaged(session.config, appId);
   const { members } = useMembers(session.config);
   const agentsState = useAgents(session.config);
+  const projectsState = useProjects(session.config);
+  const projectMap = useMemo(
+    () => new Map((projectsState.data ?? []).map((project) => [project.id, project.name])),
+    [projectsState.data],
+  );
 
   const app = appState.data?.id === appId ? appState.data : undefined;
   const environments = environmentsState.data ?? [];
@@ -275,6 +282,11 @@ export function AppDetailPage({
                   ) : null}
                 </span>
               ) : null}
+              {(app.project_ids ?? []).map((pid) => {
+                const pname = projectMap.get(pid);
+                if (!pname) return null;
+                return <EntityLink key={pid} kind="project" id={pid} name={pname} variant="pill" showIcon />;
+              })}
             </div>
           </div>
         </div>
@@ -300,32 +312,46 @@ export function AppDetailPage({
             )}
           >
             {environmentsForApp.length > 0 ? (
-              <Select value={environmentId ?? ""} onValueChange={selectEnvironment}>
-                <SelectTrigger
-                  aria-label={t("apps.env.switch")}
-                  className="h-9 w-full rounded-lg border-line bg-surface-2/70 font-medium text-ink transition-colors hover:bg-surface-2 sm:w-auto sm:min-w-[168px]"
-                >
-                  <div className="flex items-center gap-2 truncate">
-                    <Layers className="h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
-                    <SelectValue placeholder={t("apps.env.select")} />
-                  </div>
-                </SelectTrigger>
-                <SelectContent align="end">
-                  <SelectGroup>
-                    {environmentsForApp.map((env) => {
-                      const tone = envTones.get(env.id) ?? "off";
-                      return (
-                        <SelectItem key={env.id} value={env.id}>
-                          <span className="inline-flex items-center gap-2">
-                            <StatusDot tone={tone === "off" ? "off" : tone} />
-                            <span>{env.name}</span>
-                          </span>
-                        </SelectItem>
-                      );
-                    })}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              <div className="flex w-full items-center gap-1 sm:w-auto">
+                <Select value={environmentId ?? ""} onValueChange={selectEnvironment}>
+                  <SelectTrigger
+                    aria-label={t("apps.env.switch")}
+                    className="h-9 min-w-0 flex-1 rounded-lg border-line bg-surface-2/70 font-medium text-ink transition-colors hover:bg-surface-2 sm:w-auto sm:flex-none sm:min-w-[168px]"
+                  >
+                    <div className="flex items-center gap-2 truncate">
+                      <Layers className="h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
+                      <SelectValue placeholder={t("apps.env.select")} />
+                    </div>
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    <SelectGroup>
+                      {environmentsForApp.map((env) => {
+                        const tone = envTones.get(env.id) ?? "off";
+                        return (
+                          <SelectItem key={env.id} value={env.id}>
+                            <span className="inline-flex items-center gap-2">
+                              <StatusDot tone={tone === "off" ? "off" : tone} />
+                              <span>{env.name}</span>
+                            </span>
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {selectedEnvironment ? (
+                  <EntityLink
+                    kind="environment"
+                    id={selectedEnvironment.id}
+                    name={selectedEnvironment.name}
+                    label={t("infra.env.open", { name: selectedEnvironment.name })}
+                    variant="plain"
+                    className="grid size-9 flex-none place-items-center rounded-lg border border-line bg-surface-2/70 text-ink-3 hover:border-line-2 hover:bg-surface-2 hover:text-ink"
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </EntityLink>
+                ) : null}
+              </div>
             ) : (
               <Button size="sm" variant="ghost" onClick={() => navigate("infra/environments")}>
                 <Layers className="ic" aria-hidden="true" />

@@ -25,6 +25,8 @@ import { SectionCard } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { EntityLink } from "@/components/ui/entity-link";
+import type { EntityKind } from "@/lib/entityRoutes";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
 import { Pill, StatusDot, Tag } from "@/components/ui/pill";
@@ -552,7 +554,16 @@ export function AlertsView({
                         <TableCell>
                           <div className="flex items-center gap-1.5">
                             <Tag>{t(`alerting.scope.${ev.scope_kind}`)}</Tag>
-                            <span className="truncate text-small text-ink-2">{ev.target_name || "PodGents"}</span>
+                            {ev.scope_kind !== "system" && ev.scope_id ? (
+                              <EntityLink
+                                kind={ev.scope_kind as EntityKind}
+                                id={ev.scope_id}
+                                name={ev.target_name || ev.scope_id.slice(0, 8)}
+                                className="truncate text-small text-ink-2"
+                              />
+                            ) : (
+                              <span className="truncate text-small text-ink-2">{ev.target_name || "PodGents"}</span>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell className="font-mono text-small">
@@ -727,9 +738,18 @@ export function AlertsView({
                         <TableCell>
                           <div className="flex items-center gap-1.5">
                             <Tag>{t(`alerting.scope.${rule.scope_kind}`)}</Tag>
-                            <span className="truncate text-small text-ink-2">
-                              {rule.target_name || (rule.scope_kind === "system" ? "PodGents" : t("alerting.rule.allTargets"))}
-                            </span>
+                            {rule.scope_kind !== "system" && rule.scope_id ? (
+                              <EntityLink
+                                kind={rule.scope_kind as EntityKind}
+                                id={rule.scope_id}
+                                name={rule.target_name || rule.scope_id.slice(0, 8)}
+                                className="truncate text-small text-ink-2"
+                              />
+                            ) : (
+                              <span className="truncate text-small text-ink-2">
+                                {rule.target_name || (rule.scope_kind === "system" ? "PodGents" : t("alerting.rule.allTargets"))}
+                              </span>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell>
@@ -806,7 +826,13 @@ export function AlertsView({
                     </Pill>
                     <span className="truncate font-medium text-ink">{sl.name}</span>
                     {sl.scope_kind ? <Tag>{t(`alerting.scope.${sl.scope_kind}`)}</Tag> : null}
-                    {sl.target_name ? <Tag>{sl.target_name}</Tag> : null}
+                    {sl.target_name ? (
+                      sl.scope_kind && sl.scope_kind !== "system" && sl.scope_id ? (
+                        <EntityLink kind={sl.scope_kind as EntityKind} id={sl.scope_id} name={sl.target_name} variant="chip" />
+                      ) : (
+                        <Tag>{sl.target_name}</Tag>
+                      )
+                    ) : null}
                     {sl.severity ? (
                       <Pill tone={severityTone(sl.severity as AlertSeverity)} size="sm">
                         {t(`alerting.severity.${sl.severity}`)}
@@ -895,13 +921,22 @@ export function AlertsView({
                     <div className="flex min-w-0 items-center gap-2">
                       <Tag>{t(`alerting.subType.${sub.target_type}`)}</Tag>
                       {sub.scope_kind ? <Tag>{t(`alerting.scope.${sub.scope_kind}`)}</Tag> : null}
-                      <span className="truncate text-small font-medium text-ink">
-                        {sub.target_type === "rule"
-                          ? sub.rule_name || sub.rule_id?.slice(0, 8)
-                          : sub.target_type === "object"
-                            ? sub.target_name || sub.scope_id?.slice(0, 8)
-                            : t("alerting.rule.allTargets")}
-                      </span>
+                      {sub.target_type === "object" && sub.scope_kind && sub.scope_kind !== "system" && sub.scope_id ? (
+                        <EntityLink
+                          kind={sub.scope_kind as EntityKind}
+                          id={sub.scope_id}
+                          name={sub.target_name || sub.scope_id.slice(0, 8)}
+                          className="truncate text-small font-medium text-ink"
+                        />
+                      ) : (
+                        <span className="truncate text-small font-medium text-ink">
+                          {sub.target_type === "rule"
+                            ? sub.rule_name || sub.rule_id?.slice(0, 8)
+                            : sub.target_type === "object"
+                              ? sub.target_name || sub.scope_id?.slice(0, 8)
+                              : t("alerting.rule.allTargets")}
+                        </span>
+                      )}
                     </div>
                     <Button
                       size="icon-sm"

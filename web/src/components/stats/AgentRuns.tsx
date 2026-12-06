@@ -1,4 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EntityLink } from "@/components/ui/entity-link";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { agentWho } from "@/lib/agentIdentity";
 import { useStatsT } from "@/lib/statsMessages";
@@ -35,14 +36,18 @@ export function AgentRuns({ breakdown }: { breakdown: StatsBreakdown }) {
           <div className="flex flex-col">
             {rows.map((row) => {
               const width = peak > 0 ? Math.max(2, (row.runs / peak) * 100) : 0;
+              const displayName = row.name || (row.key === "unassigned" ? t("stats.agents.unassigned") : row.key);
               return (
                 <div key={row.key} className="flex items-center gap-2 py-1.5 text-mini sm:gap-2.5">
-                  <span className="flex w-20 flex-none items-center gap-1.5 sm:w-24 sm:gap-2">
-                    <AgentAvatar who={agentWho(row.key)} size={22} showRing={false} name={row.name || row.key} />
-                    <span className="truncate font-medium text-ink" title={row.name || row.key}>
-                      {row.name || (row.key === "unassigned" ? t("stats.agents.unassigned") : row.key)}
-                    </span>
-                  </span>
+                  <EntityLink
+                    kind="agent"
+                    id={row.key}
+                    name={displayName}
+                    className="w-20 flex-none gap-1.5 font-medium text-ink sm:w-24 sm:gap-2"
+                  >
+                    <AgentAvatar who={agentWho(row.key)} size={22} showRing={false} name={displayName} />
+                    <span className="truncate">{displayName}</span>
+                  </EntityLink>
                   <span className="relative h-3.5 flex-1">
                     <i
                       className="absolute inset-y-0 left-0 max-w-full rounded-r-[4px] bg-chart-1 motion-safe:animate-grow-w"

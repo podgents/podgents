@@ -3,6 +3,7 @@ import { ChevronRight, Sparkles, Zap } from "lucide-react";
 
 import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";
 import { agentWho } from "@/lib/agentIdentity";
@@ -109,16 +110,18 @@ export function AlertAgentStrip({ event }: { event: AlertEvent }) {
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
-            <AgentAvatar
-              who={agentWho(agentId)}
-              size={30}
-              state={incident ? incidentPresence(incident.state) : "idle"}
-              name={agentName}
-              showRing={active}
-            />
+            <EntityLink kind="agent" id={agentId} name={agentName} variant="avatar">
+              <AgentAvatar
+                who={agentWho(agentId)}
+                size={30}
+                state={incident ? incidentPresence(incident.state) : "idle"}
+                name={agentName}
+                showRing={active}
+              />
+            </EntityLink>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="truncate text-small font-semibold text-ink">{agentName}</span>
+                <EntityLink kind="agent" id={agentId} name={agentName} className="truncate text-small font-semibold text-ink" />
                 {incident ? (
                   <Pill tone={incidentTone(incident.state)} size="sm">
                     {t(`ops.state.${incident.state}`)}

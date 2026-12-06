@@ -18,13 +18,14 @@ import {
 export const ZONE_ROWS = 6;
 export const ZONE_MIN_COLS = 4;
 
-export type WidgetSize = "1x1" | "2x1" | "2x2" | "3x2" | "4x2" | "4x4" | "6x4";
+export type WidgetSize = "1x1" | "2x1" | "2x2" | "3x2" | "3x4" | "4x2" | "4x4" | "6x4";
 
 export const WIDGET_SIZE_DIM: Record<WidgetSize, { w: number; h: number }> = {
   "1x1": { w: 1, h: 1 },
   "2x1": { w: 2, h: 1 },
   "2x2": { w: 2, h: 2 },
   "3x2": { w: 3, h: 2 },
+  "3x4": { w: 3, h: 4 },
   "4x2": { w: 4, h: 2 },
   "4x4": { w: 4, h: 4 },
   "6x4": { w: 6, h: 4 },
@@ -72,8 +73,8 @@ export const WIDGET_SPECS: Record<WidgetKind, WidgetSpec> = {
     kind: "topic",
     category: "topics",
     singleObject: true,
-    allowedSizes: ["1x1", "2x1", "2x2", "3x2", "4x2", "4x4"],
-    defaultSize: "2x2",
+    allowedSizes: ["1x1", "2x1", "2x2", "3x2", "3x4", "4x2", "4x4"],
+    defaultSize: "3x4",
     labelKey: "console.kind.topic",
   },
   app: {
@@ -582,9 +583,14 @@ export function seedConsoleDesktop(labels: SeedLabels): ConsoleDesktop {
   };
 }
 
-export function addZone(desktop: ConsoleDesktop, name: string, accent?: ZoneAccent): { desktop: ConsoleDesktop; zoneId: string } {
+export function addZone(
+  desktop: ConsoleDesktop,
+  name: string,
+  accent?: ZoneAccent,
+  id?: string,
+): { desktop: ConsoleDesktop; zoneId: string } {
   const nextAccent = accent ?? ZONE_ACCENTS[desktop.zones.length % ZONE_ACCENTS.length]!;
-  const zoneId = createConsoleId("zone");
+  const zoneId = id ?? createConsoleId("zone");
   return {
     zoneId,
     desktop: {

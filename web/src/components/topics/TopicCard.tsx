@@ -38,6 +38,7 @@ import { Composer } from "@/components/topics/Composer";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { buildDirectory } from "@/components/topics/directory";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToast } from "@/components/ui/toast";
@@ -57,6 +58,7 @@ import {
   postMessage,
   retryRun,
   updateTopic,
+  type Message,
   type MessageAttachment,
   type Topic,
   type TopicStatus,
@@ -100,14 +102,28 @@ export interface TopicCardProps {
   highlighted?: boolean;
   arrived?: boolean;
   detailOpen?: boolean;
-  rect: { x: number; y: number; width: number; height: number; colSpan: TopicCardSpan };
-  canSpanWide: boolean;
-  canResizeLeft: boolean;
-  canResizeRight: boolean;
-  resizing: boolean;
-  onResizePreset: (topicId: string, size: TopicCardSize) => void;
-  onResizeStart: (event: ReactPointerEvent<HTMLElement>, topicId: string, edge: CardResizeEdge) => void;
-  onResetSize: (topicId: string) => void;
+  /** Render inside an existing Console WidgetShell without outer masonry slot positioning or resize handles. */
+  embedded?: boolean;
+  /** Compact header/feed density for shorter embedded Console widgets (e.g. 2x2, 3x2). */
+  compact?: boolean;
+  /** Reserve right padding in the header for WidgetShell hover controls in console zones. */
+  reserveWidgetChrome?: boolean | "compact" | "full";
+  /** Optional fallback messages shown while live conversation hydration is pending. */
+  fallbackMessages?: Message[];
+  /** Optional accessible label overrides when hosted inside the Console desktop. */
+  statusAriaLabel?: string;
+  quickReplyAriaLabel?: string;
+  sendAriaLabel?: string;
+  /** Optional status mutation handler overriding the default versioned patch. */
+  onStatusChange?: (status: TopicStatus) => Promise<void>;
+  rect?: { x: number; y: number; width: number; height: number; colSpan: TopicCardSpan };
+  canSpanWide?: boolean;
+  canResizeLeft?: boolean;
+  canResizeRight?: boolean;
+  resizing?: boolean;
+  onResizePreset?: (topicId: string, size: TopicCardSize) => void;
+  onResizeStart?: (event: ReactPointerEvent<HTMLElement>, topicId: string, edge: CardResizeEdge) => void;
+  onResetSize?: (topicId: string) => void;
   onSetPinned: (topic: Topic, pinned: boolean) => Promise<void>;
   onSetArchived: (topic: Topic, archived: boolean) => Promise<void>;
   onOpenDetail: (topic: Topic) => void;
@@ -139,11 +155,19 @@ export const TopicCard = memo(function TopicCard({
   highlighted = false,
   arrived = false,
   detailOpen = false,
+  embedded = false,
+  compact = false,
+  reserveWidgetChrome = false,
+  fallbackMessages,
+  statusAriaLabel,
+  quickReplyAriaLabel,
+  sendAriaLabel,
+  onStatusChange,
   rect,
-  canSpanWide,
-  canResizeLeft,
-  canResizeRight,
-  resizing,
+  canSpanWide = false,
+  canResizeLeft = false,
+  canResizeRight = false,
+  resizing = false,
   onResizePreset,
   onResizeStart,
   onResetSize,
@@ -410,8 +434,10 @@ export const TopicCard = memo(function TopicCard({
     () => conversation.operations.filter((op) => op.state === "requested").length,
     [conversation.operations],
   );
-  const currentSize: TopicCardSize = { colSpan: rect.colSpan, height: rect.height };
-  const activePreset = matchingCardPreset(currentSize);
+  const currentSize: TopicCardSize | null = rect ? { colSpan: rect.colSpan, height: rect.height } : null;
+  const activePreset = currentSize ? matchingCardPreset(currentSize) : null;
+  const effectiveMessages =
+    conversation.messages.length > 0 ? conversation.messages : (fallbackMessages ?? []);
 
   const acknowledge = () => {
     if (unread) markRead(topic.id, topic.watermark);
@@ -429,6 +455,10 @@ export const TopicCard = memo(function TopicCard({
 
   const changeStatus = async (status: TopicStatus) => {
     if (topic.status === status) return;
+    if (onStatusChange) {
+      await onStatusChange(status);
+      return;
+    }
     await patchTopic({ status });
   };
 
@@ -481,7 +511,7 @@ export const TopicCard = memo(function TopicCard({
     setSending(true);
     setSendError(null);
     try {
-      if (hydrated) {
+      if (hydrated && conversation.topic) {
         await conversation.actions.send(trimmed, {
           clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         });
@@ -595,42 +625,40 @@ export const TopicCard = memo(function TopicCard({
 
   // Keep DOM geometry synced with the masonry rect once a direct-DOM drag resize finishes.
   useLayoutEffect(() => {
+    if (embedded || !rect) return;
     const el = slotRef.current;
     if (!el || resizing) return;
     el.style.width = `${rect.width}px`;
     el.style.height = `${rect.height}px`;
     el.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
-  }, [resizing, rect.x, rect.y, rect.width, rect.height]);
+  }, [embedded, resizing, rect?.x, rect?.y, rect?.width, rect?.height]);
 
-  const slotStyle: CSSProperties = {
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-    transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
-    ["--tc-i" as string]: Math.min(index, 12),
-  };
+  const slotStyle: CSSProperties | undefined = !embedded && rect
+    ? {
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+        transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
+        ["--tc-i" as string]: Math.min(index, 12),
+      }
+    : undefined;
 
   const hasCancelAll =
     topic.mode === "free" &&
     topic.participants.some((item) => item.kind === "user" && item.id === currentUserId) &&
     (topic.pending_work > 0 || activeRuns.length > 0);
 
-  return (
-    <div
-      ref={slotRef}
-      data-topic-tile={topic.id}
-      data-col-span={rect.colSpan}
-      data-resizing={resizing ? "true" : undefined}
-      className="tc-slot"
-      style={slotStyle}
-    >
-      <article
-        aria-label={topic.title}
+  const CardTag = embedded ? "div" : "article";
+
+  const cardBody = (
+      <CardTag
+        aria-label={embedded ? undefined : topic.title}
         data-running={isRunning ? "true" : undefined}
         data-pinned={pinned ? "true" : undefined}
         data-highlighted={highlighted ? "true" : undefined}
         data-drag-over={fileDragOver ? "true" : undefined}
         data-detail-open={detailOpen ? "true" : undefined}
         data-pending-approval={pendingApprovalCount > 0 ? "true" : undefined}
+        data-embedded={embedded ? "true" : undefined}
         style={spotlightStyle}
         onMouseMove={onMouseMove}
         onMouseLeave={onMouseLeave}
@@ -639,11 +667,17 @@ export const TopicCard = memo(function TopicCard({
         onDragOver={handleCardDragOver}
         onDragLeave={handleCardDragLeave}
         onDrop={handleCardDrop}
-        className="tc-card group/card"
+        className={cn("tc-card group/card", embedded && "tc-card-embedded", compact && "is-compact")}
       >
         {/* Unified card header: compact status trigger, full-width title, actions, and quiet metadata */}
         <header className="tc-head">
-          <div className="tc-head-top">
+          <div
+            className={cn(
+              "tc-head-top",
+              (reserveWidgetChrome === true || reserveWidgetChrome === "full") && "pr-14",
+              reserveWidgetChrome === "compact" && "pr-8",
+            )}
+          >
             <div className="tc-head-main">
               <TopicStatusMenu
                 status={topic.status}
@@ -653,7 +687,7 @@ export const TopicCard = memo(function TopicCard({
                     type="button"
                     disabled={!canManage}
                     title={t(`topic.status.${topic.status}`)}
-                    aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
+                    aria-label={statusAriaLabel ?? `${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
                     aria-expanded={open}
                     className={cn("tc-status-btn", open && "is-open")}
                   >
@@ -704,7 +738,7 @@ export const TopicCard = memo(function TopicCard({
             </div>
 
             <div className="tc-head-actions">
-              {canManage ? (
+              {!embedded && canManage ? (
                 <button
                   type="button"
                   className={cn("tc-icon-btn tc-hover-act group/pin", pinned && "is-pinned")}
@@ -764,44 +798,58 @@ export const TopicCard = memo(function TopicCard({
               >
                 {({ close }) => (
                   <>
-                    <MenuLabel>{t("topics.cards.size")}</MenuLabel>
-                    <div className="flex flex-wrap gap-1 px-2 pb-1.5 pt-0.5">
-                      {PRESET_ORDER.filter((preset) => canSpanWide || CARD_PRESETS[preset].colSpan === 1).map((preset) => {
-                        const presetSize = CARD_PRESETS[preset];
-                        const active = activePreset === preset;
-                        return (
-                          <button
-                            key={preset}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() => {
-                              onResizePreset(topic.id, presetSize);
-                              close();
-                            }}
-                            className={cn(
-                              "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors duration-150",
-                              active
-                                ? "border-brand bg-brand-solid text-on-brand"
-                                : "border-line bg-surface text-ink-2 hover:border-line-2 hover:bg-surface-2",
-                            )}
-                          >
-                            <CardSizeGlyph colSpan={presetSize.colSpan} height={presetSize.height} active={active} />
-                            <span>{t(`topics.cards.preset.${preset}`)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <MenuItem
-                      icon={<RotateCcw className="h-3.5 w-3.5" />}
-                      onSelect={() => {
-                        close();
-                        onResetSize(topic.id);
-                      }}
-                    >
-                      {t("topics.cards.resetSizes")}
-                    </MenuItem>
-
-                    <MenuSeparator />
+                    {!embedded && onResizePreset && onResetSize ? (
+                      <>
+                        <MenuLabel>{t("topics.cards.size")}</MenuLabel>
+                        <div className="flex flex-wrap gap-1 px-2 pb-1.5 pt-0.5">
+                          {PRESET_ORDER.filter((preset) => canSpanWide || CARD_PRESETS[preset].colSpan === 1).map((preset) => {
+                            const presetSize = CARD_PRESETS[preset];
+                            const active = activePreset === preset;
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => {
+                                  onResizePreset(topic.id, presetSize);
+                                  close();
+                                }}
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors duration-150",
+                                  active
+                                    ? "border-brand bg-brand-solid text-on-brand"
+                                    : "border-line bg-surface text-ink-2 hover:border-line-2 hover:bg-surface-2",
+                                )}
+                              >
+                                <CardSizeGlyph colSpan={presetSize.colSpan} height={presetSize.height} active={active} />
+                                <span>{t(`topics.cards.preset.${preset}`)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <MenuItem
+                          icon={<RotateCcw className="h-3.5 w-3.5" />}
+                          onSelect={() => {
+                            close();
+                            onResetSize(topic.id);
+                          }}
+                        >
+                          {t("topics.cards.resetSizes")}
+                        </MenuItem>
+                        <MenuSeparator />
+                      </>
+                    ) : null}
+                    {embedded && canManage ? (
+                      <MenuItem
+                        icon={pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                        onSelect={() => {
+                          close();
+                          void runPinnedToggle();
+                        }}
+                      >
+                        {t(pinned ? "topics.unpin" : "topics.pin")}
+                      </MenuItem>
+                    ) : null}
                     {canManage ? (
                       <MenuItem
                         icon={<Pencil className="h-3.5 w-3.5" />}
@@ -886,9 +934,17 @@ export const TopicCard = memo(function TopicCard({
                       {content}
                     </button>
                   ) : (
-                    <span key={participant.id} className={cn("tc-live-agent", `is-${state}`)} title={`${agentName} · ${t(rule.labelKey)}`}>
+                    <EntityLink
+                      key={participant.id}
+                      kind="agent"
+                      id={participant.id}
+                      name={agentName}
+                      title={`${agentName} · ${t(rule.labelKey)}`}
+                      variant="plain"
+                      className={cn("tc-live-agent is-link", `is-${state}`)}
+                    >
                       {content}
-                    </span>
+                    </EntityLink>
                   );
                 }
 
@@ -949,10 +1005,16 @@ export const TopicCard = memo(function TopicCard({
 
             <div className="tc-meta-chips">
               {projectLabel && topic.project_id ? (
-                <span className="tc-meta-project" title={projectLabel}>
+                <EntityLink
+                  kind="project"
+                  id={topic.project_id}
+                  name={projectLabel}
+                  variant="plain"
+                  className="tc-meta-project hover:border-brand-400/50 hover:text-ink"
+                >
                   <span className="tc-chip-dot" style={{ background: projectColor(topic.project_id) }} aria-hidden="true" />
                   <span className="truncate max-w-[88px]">{projectLabel}</span>
-                </span>
+                </EntityLink>
               ) : null}
 
               {progress && progress.total > 0 ? (
@@ -1002,7 +1064,7 @@ export const TopicCard = memo(function TopicCard({
 
         {/* Scrollable live conversation stream inside the card */}
         <div className="tc-feed">
-          {!hydrated || (conversation.loading && conversation.messages.length === 0) ? (
+          {!hydrated || (conversation.loading && effectiveMessages.length === 0) ? (
             <div className="tc-feed-skeleton">
               <div className="tc-skel-line w-3/4" />
               <div className="tc-skel-line w-1/2" />
@@ -1013,7 +1075,7 @@ export const TopicCard = memo(function TopicCard({
               compact
               topic={topic}
               config={config}
-              messages={conversation.messages}
+              messages={effectiveMessages}
               workStates={workStates}
               runs={conversation.runs}
               operations={conversation.operations}
@@ -1121,7 +1183,7 @@ export const TopicCard = memo(function TopicCard({
                   className="tc-quick-input"
                   value={quickDraft}
                   placeholder={t("topics.cards.replyPlaceholder")}
-                  aria-label={t("chat.composerPlaceholder")}
+                  aria-label={quickReplyAriaLabel ?? t("chat.composerPlaceholder")}
                   onFocus={() => {
                     acknowledge();
                     expandComposer();
@@ -1149,8 +1211,8 @@ export const TopicCard = memo(function TopicCard({
                     type="button"
                     className="tc-quick-send"
                     disabled={!quickDraft.trim() || sending}
-                    title={t("chat.send")}
-                    aria-label={t("chat.send")}
+                    title={sendAriaLabel ?? t("chat.send")}
+                    aria-label={sendAriaLabel ?? t("chat.send")}
                     onClick={() => void submitQuickReply()}
                   >
                     {sending ? (
@@ -1189,99 +1251,125 @@ export const TopicCard = memo(function TopicCard({
           </div>
         ) : null}
 
-        {/* Precision corner & edge resize handles (left, right, bottom, bottom-left, bottom-right) */}
-        {canResizeLeft ? (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t("topics.cards.resizeHandleLeft")}
-            className="tc-resize-left"
-            onPointerDown={(event) => onResizeStart(event, topic.id, "left")}
-            onDoubleClick={() => onResetSize(topic.id)}
-          />
+        {/* Precision corner & edge resize handles (masonry mode only) */}
+        {!embedded && onResizeStart && onResetSize && currentSize ? (
+          <>
+            {canResizeLeft ? (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t("topics.cards.resizeHandleLeft")}
+                className="tc-resize-left"
+                onPointerDown={(event) => onResizeStart(event, topic.id, "left")}
+                onDoubleClick={() => onResetSize(topic.id)}
+              />
+            ) : null}
+
+            {canResizeRight ? (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t("topics.cards.resizeHandle")}
+                className="tc-resize-right"
+                onPointerDown={(event) => onResizeStart(event, topic.id, "right")}
+                onDoubleClick={() => onResetSize(topic.id)}
+              />
+            ) : null}
+
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label={t("topics.cards.resizeHandle")}
+              className="tc-resize-bottom"
+              onPointerDown={(event) => onResizeStart(event, topic.id, "bottom")}
+              onDoubleClick={() => onResetSize(topic.id)}
+            />
+
+            {canResizeLeft ? (
+              <button
+                type="button"
+                data-card-resize-left={topic.id}
+                aria-label={t("topics.cards.resizeHandleLeft")}
+                title={t("topics.cards.resizeHandleLeft")}
+                className="tc-resize-corner is-left"
+                onPointerDown={(event) => onResizeStart(event, topic.id, "bottom-left")}
+                onDoubleClick={() => onResetSize(topic.id)}
+                onKeyDown={(event) => {
+                  if (!onResizePreset) return;
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height + 40 });
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height - 40 });
+                  } else if (event.key === "ArrowLeft" && canSpanWide) {
+                    event.preventDefault();
+                    onResizePreset(topic.id, { colSpan: 2, height: currentSize.height });
+                  } else if (event.key === "ArrowRight") {
+                    event.preventDefault();
+                    onResizePreset(topic.id, { colSpan: 1, height: currentSize.height });
+                  }
+                }}
+              >
+                <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
+                  <path d="M1.5 3.5L8.5 10.5M1.5 7.5L4.5 10.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              data-card-resize={topic.id}
+              data-height-only={!canResizeRight ? "true" : undefined}
+              aria-label={t("topics.cards.resizeHandle")}
+              title={t("topics.cards.resizeHandle")}
+              className="tc-resize-corner"
+              onPointerDown={(event) => onResizeStart(event, topic.id, "bottom-right")}
+              onDoubleClick={() => onResetSize(topic.id)}
+              onKeyDown={(event) => {
+                if (!onResizePreset) return;
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height + 40 });
+                } else if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height - 40 });
+                } else if (event.key === "ArrowRight" && canSpanWide) {
+                  event.preventDefault();
+                  onResizePreset(topic.id, { colSpan: 2, height: currentSize.height });
+                } else if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  onResizePreset(topic.id, { colSpan: 1, height: currentSize.height });
+                }
+              }}
+            >
+              <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
+                <path d="M10.5 3.5L3.5 10.5M10.5 7.5L7.5 10.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+            </button>
+          </>
         ) : null}
+      </CardTag>
+  );
 
-        {canResizeRight ? (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t("topics.cards.resizeHandle")}
-            className="tc-resize-right"
-            onPointerDown={(event) => onResizeStart(event, topic.id, "right")}
-            onDoubleClick={() => onResetSize(topic.id)}
-          />
-        ) : null}
+  if (embedded) {
+    return (
+      <div ref={slotRef} className="h-full w-full min-h-0 min-w-0">
+        {cardBody}
+      </div>
+    );
+  }
 
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label={t("topics.cards.resizeHandle")}
-          className="tc-resize-bottom"
-          onPointerDown={(event) => onResizeStart(event, topic.id, "bottom")}
-          onDoubleClick={() => onResetSize(topic.id)}
-        />
-
-        {canResizeLeft ? (
-          <button
-            type="button"
-            data-card-resize-left={topic.id}
-            aria-label={t("topics.cards.resizeHandleLeft")}
-            title={t("topics.cards.resizeHandleLeft")}
-            className="tc-resize-corner is-left"
-            onPointerDown={(event) => onResizeStart(event, topic.id, "bottom-left")}
-            onDoubleClick={() => onResetSize(topic.id)}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height + 40 });
-              } else if (event.key === "ArrowUp") {
-                event.preventDefault();
-                onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height - 40 });
-              } else if (event.key === "ArrowLeft" && canSpanWide) {
-                event.preventDefault();
-                onResizePreset(topic.id, { colSpan: 2, height: currentSize.height });
-              } else if (event.key === "ArrowRight") {
-                event.preventDefault();
-                onResizePreset(topic.id, { colSpan: 1, height: currentSize.height });
-              }
-            }}
-          >
-            <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
-              <path d="M1.5 3.5L8.5 10.5M1.5 7.5L4.5 10.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-            </svg>
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          data-card-resize={topic.id}
-          data-height-only={!canResizeRight ? "true" : undefined}
-          aria-label={t("topics.cards.resizeHandle")}
-          title={t("topics.cards.resizeHandle")}
-          className="tc-resize-corner"
-          onPointerDown={(event) => onResizeStart(event, topic.id, "bottom-right")}
-          onDoubleClick={() => onResetSize(topic.id)}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height + 40 });
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height - 40 });
-            } else if (event.key === "ArrowRight" && canSpanWide) {
-              event.preventDefault();
-              onResizePreset(topic.id, { colSpan: 2, height: currentSize.height });
-            } else if (event.key === "ArrowLeft") {
-              event.preventDefault();
-              onResizePreset(topic.id, { colSpan: 1, height: currentSize.height });
-            }
-          }}
-        >
-          <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden="true">
-            <path d="M10.5 3.5L3.5 10.5M10.5 7.5L7.5 10.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-          </svg>
-        </button>
-      </article>
+  return (
+    <div
+      ref={slotRef}
+      data-topic-tile={topic.id}
+      data-col-span={rect?.colSpan}
+      data-resizing={resizing ? "true" : undefined}
+      className="tc-slot"
+      style={slotStyle}
+    >
+      {cardBody}
     </div>
   );
 });

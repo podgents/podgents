@@ -3,6 +3,7 @@ import { Check, Copy } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
+import { EntityLink } from "@/components/ui/entity-link"
 import { Message, MessageAvatar, MessageCard, MessageContent, MessageHeader } from "@/components/ui/message"
 import type { ClientConfig } from "@/lib/api"
 import { cn } from "@/lib/cn"
@@ -117,7 +118,9 @@ export function MessageItem({
       {mine ? null : (
         <MessageAvatar>
           {isAgent ? (
-            <AgentMark agentId={author.id} name={author.name} size={26} />
+            <EntityLink kind="agent" id={author.id} name={author.name} variant="avatar">
+              <AgentMark agentId={author.id} name={author.name} size={26} />
+            </EntityLink>
           ) : (
             <UserAvatar name={author.name} avatar={author.avatar} size={26} />
           )}
@@ -130,7 +133,13 @@ export function MessageItem({
               "opacity-75 transition-opacity duration-150 group-focus-within/message:opacity-100 group-hover/message:opacity-100 desk:opacity-0",
           )}
         >
-          {mine ? null : <b className="truncate text-body font-semibold text-ink">{author.name}</b>}
+          {mine ? null : isAgent ? (
+            <EntityLink kind="agent" id={author.id} name={author.name} className="truncate text-body font-semibold text-ink">
+              <b className="truncate font-semibold">{author.name}</b>
+            </EntityLink>
+          ) : (
+            <b className="truncate text-body font-semibold text-ink">{author.name}</b>
+          )}
           <time
             className="flex-none text-micro tabular-nums text-ink-4 transition-colors duration-150 group-hover/message:text-ink-3"
             dateTime={message.created_at}

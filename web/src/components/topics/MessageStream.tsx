@@ -5,6 +5,7 @@ import { EmptyState } from "@/components/EmptyState"
 import { cn } from "@/lib/cn"
 import { AutoLoadMore } from "@/components/ui/auto-load-more"
 import { EmptyHint } from "@/components/ui/empty"
+import { EntityLink } from "@/components/ui/entity-link"
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
 import {
   MessageScroller,
@@ -444,9 +445,15 @@ function SystemNote({
         {heading || mentionEntries.length > 0 ? (
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
             {heading ? <b>{heading}</b> : null}
-            {mentionEntries.map((entry) => (
-              <span key={entry.id} className="mention">@{entry.name}</span>
-            ))}
+            {mentionEntries.map((entry) =>
+              entry.kind === "agent" ? (
+                <EntityLink key={entry.id} kind="agent" id={entry.id} name={entry.name} variant="plain" className="mention hover:underline">
+                  @{entry.name}
+                </EntityLink>
+              ) : (
+                <span key={entry.id} className="mention">@{entry.name}</span>
+              ),
+            )}
             {type === "subtopic_event" && child ? (
               <button
                 type="button"

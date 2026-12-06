@@ -153,13 +153,15 @@ export function buildFocusPresetWidgets(
     const scoreTopic = (topic: Topic): number => {
       const running = (topic.running_agents?.length ?? 0) > 0 ? 10000 : 0;
       const unreadBonus = isUnread(topic.id, topic.watermark) ? 3000 : 0;
+      const pendingBonus = (topic.pending_work ?? 0) > 0 ? 2200 : 0;
+      const awaitingBonus = topic.status === "awaiting_feedback" ? 1200 : 0;
       const statusBonus = topicStatusRank(topic.status) * 800;
       const pinnedBonus = topic.pinned_at ? 1200 : 0;
       const mineBonus = isMyTopic(topic) ? 400 : 0;
       const recency = parseTs(topic.updated_at) / 1e11;
       if (settings.sort === "recent") return parseTs(topic.updated_at);
-      if (settings.sort === "status") return running + statusBonus * 10 + unreadBonus + recency;
-      return running + unreadBonus + statusBonus + pinnedBonus + mineBonus + recency;
+      if (settings.sort === "status") return running + statusBonus * 10 + awaitingBonus + unreadBonus + recency;
+      return running + unreadBonus + pendingBonus + awaitingBonus + statusBonus + pinnedBonus + mineBonus + recency;
     };
 
     selectedTopics = [...filteredTopics]
@@ -334,7 +336,7 @@ export function buildFocusPresetWidgets(
       id: `preset_focus_topic_${topic.id}`,
       kind: "topic",
       targetId: topic.id,
-      size: idx < 2 ? "2x2" : "2x1",
+      size: idx === 0 ? "3x4" : idx < 3 ? "3x2" : "2x1",
     });
   });
 

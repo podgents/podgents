@@ -1,6 +1,7 @@
 import { Clock } from "lucide-react";
 
 import { AgentAvatar } from "@/components/gent/AgentPresence";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Message, MessageAvatar, MessageContent, MessageHeader } from "@/components/ui/message";
 import type { ClientConfig } from "@/lib/api";
 import type { Run } from "@/lib/conversation";
@@ -51,11 +52,15 @@ export function PendingReplyItem({
   return (
     <Message align="start" className="py-3 animate-rise" data-pending={pending.key} data-phase={pending.phase}>
       <MessageAvatar>
-        <AgentAvatar who={agent.who ?? agentWho(pending.agentId)} name={agent.name} size={26} state={state} />
+        <EntityLink kind="agent" id={pending.agentId} name={agent.name} variant="avatar">
+          <AgentAvatar who={agent.who ?? agentWho(pending.agentId)} name={agent.name} size={26} state={state} />
+        </EntityLink>
       </MessageAvatar>
       <MessageContent>
         <MessageHeader>
-          <b className="truncate text-body font-semibold text-ink">{agent.name}</b>
+          <EntityLink kind="agent" id={pending.agentId} name={agent.name} className="truncate text-body font-semibold text-ink">
+            <b className="truncate font-semibold">{agent.name}</b>
+          </EntityLink>
         </MessageHeader>
 
         {/* Announce state changes to screen readers; the visible line stays out of the live region so elapsed time is not re-read every second. */}

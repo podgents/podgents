@@ -2,6 +2,7 @@ import { Check, KeyRound, Shield, X } from "lucide-react";
 
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill } from "@/components/ui/pill";
 import { useI18n } from "@/lib/i18n";
 import { useFormat } from "@/lib/useFormat";
@@ -106,7 +107,9 @@ export function ElevationCard({ operation, agentName, decidedByName, onDecide, b
               <dt>{t("elev.target")}</dt>
               <dd>
                 <span className="tag mono">{operation.target_resource}</span>
-                {operation.app_id ? <span className="muted small">{operation.app_id}</span> : null}
+                {operation.app_id ? (
+                  <EntityLink kind="app" id={operation.app_id} name={operation.app_id} className="muted small" />
+                ) : null}
               </dd>
             </>
           ) : null}

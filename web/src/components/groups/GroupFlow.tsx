@@ -3,6 +3,7 @@ import { Flag, MessageSquare, Sparkles } from "lucide-react";
 
 import { AgentMark } from "@/components/agents/AgentMark";
 import { EmptyHint } from "@/components/ui/empty";
+import { EntityLink } from "@/components/ui/entity-link";
 import { useI18n } from "@/lib/i18n";
 import type { RoutingRule, WorkGroup } from "@/lib/catalog";
 
@@ -201,14 +202,18 @@ export function GroupFlow({ group }: { group: WorkGroup }) {
           {first ? (
             <div
               ref={register("first")}
-              className="relative flex items-center gap-2.5 rounded-[10px] border border-terra bg-surface px-3 py-2.5"
+              className="relative flex items-center gap-2.5 rounded-[10px] border border-terra bg-surface px-3 py-2.5 transition-colors hover:bg-surface-2"
             >
               <span className="absolute -top-2.5 left-3 rounded-pill bg-terra px-2 py-px text-[10.5px] font-semibold text-white">
                 {t("groups.flow.first")}
               </span>
-              <AgentMark agentId={first.id} name={first.name} size={34} />
+              <EntityLink kind="agent" id={first.id} name={first.name} variant="avatar">
+                <AgentMark agentId={first.id} name={first.name} size={34} />
+              </EntityLink>
               <span className="min-w-0">
-                <b className="block truncate text-body font-semibold text-ink">{first.name}</b>
+                <EntityLink kind="agent" id={first.id} name={first.name} className="block truncate text-body font-semibold text-ink">
+                  <b className="block truncate font-semibold">{first.name}</b>
+                </EntityLink>
                 <small className="block text-tiny text-ink-3">{t("groups.flow.firstHint")}</small>
               </span>
             </div>
@@ -222,11 +227,15 @@ export function GroupFlow({ group }: { group: WorkGroup }) {
             <div
               key={member.id}
               ref={register(`member-${member.id}`)}
-              className="flex items-center gap-2.5 rounded-[10px] border border-line bg-surface px-3 py-2.5"
+              className="flex items-center gap-2.5 rounded-[10px] border border-line bg-surface px-3 py-2.5 transition-colors hover:border-line-2 hover:bg-surface-2"
             >
-              <AgentMark agentId={member.id} name={member.name} size={34} />
+              <EntityLink kind="agent" id={member.id} name={member.name} variant="avatar">
+                <AgentMark agentId={member.id} name={member.name} size={34} />
+              </EntityLink>
               <span className="min-w-0">
-                <b className="block truncate text-body font-semibold text-ink">{member.name}</b>
+                <EntityLink kind="agent" id={member.id} name={member.name} className="block truncate text-body font-semibold text-ink">
+                  <b className="block truncate font-semibold">{member.name}</b>
+                </EntityLink>
                 <span className="mt-0.5 flex flex-wrap gap-1">
                   {(targets.get(member.id) ?? []).map((label) => (
                     <small key={label} className="rounded-pill bg-surface-3 px-1.5 py-px text-[10.5px] text-ink-3">
