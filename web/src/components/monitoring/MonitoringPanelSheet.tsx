@@ -197,14 +197,14 @@ export function MonitoringPanelSheet({
 
   return (
     <Sheet open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <SheetContent side="right" className="flex w-[min(94vw,560px)] flex-col gap-0 p-0">
+      <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 desk:w-[min(94vw,560px)]">
         <EditorSheetHeader
           parent={t("monitoring.title")}
           title={initialPanel ? t("monitoring.panel.edit") : t("monitoring.panel.add")}
         />
 
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <div className="console-board-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+          <div className="console-board-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4 desk:px-5">
             {/* Live Preview */}
             <div className="h-[192px] flex-none">
               <MonitoringPanelCard
@@ -612,7 +612,7 @@ export function MonitoringPanelSheet({
             </FieldGroup>
           </div>
 
-          <SheetFooter className="flex flex-none items-center justify-end gap-2 border-t border-line px-5 py-3">
+          <SheetFooter className="flex-row flex-wrap flex-none items-center justify-end gap-2 border-t border-line px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))] desk:px-5">
             <Button type="button" variant="ghost" onClick={onClose}>
               {t("common.cancel")}
             </Button>

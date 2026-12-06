@@ -204,16 +204,20 @@ export function ResourceInspectorSheet({
 
   return (
     <Sheet open={Boolean(target)} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <SheetContent side="right" showClose={false} className="flex w-[min(860px,95vw)] max-w-none flex-col gap-0 p-0">
-        {/* Top bar */}
-        <div className="flex min-w-0 items-center gap-2 border-b border-line px-4 py-3">
-          {target ? <Tag className="flex-none font-mono text-micro">{t(`infra.k8s.kind.${target.kind}`)}</Tag> : null}
-          <div className="min-w-0 flex-1">
-            <SheetTitle className="truncate font-mono text-body font-semibold text-ink">
+      <SheetContent side="right" showClose={false} className="flex w-full max-w-none flex-col gap-0 p-0 desk:w-[min(860px,95vw)]">
+        {/* Top bar: keep identity and close on row one, wrap resource actions below on narrow screens. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-line px-4 pb-3 pt-[calc(0.75rem+var(--safe-top))] desk:flex-nowrap desk:py-3">
+          <div className="order-1 flex min-w-0 flex-1 items-center gap-2">
+            {target ? <Tag className="flex-none font-mono text-micro">{t(`infra.k8s.kind.${target.kind}`)}</Tag> : null}
+            <SheetTitle className="min-w-0 flex-1 truncate font-mono text-body font-semibold text-ink">
               {target?.namespace ? `${target.namespace}/${target.name}` : target?.name}
             </SheetTitle>
           </div>
-          <div className="flex flex-none items-center gap-1.5">
+          <SheetClose className="order-2 grid size-8 flex-none place-items-center rounded-[9px] text-ink-3 transition-colors duration-150 hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring desk:order-3">
+            <X className="ic" aria-hidden="true" />
+            <span className="sr-only">{t("common.close")}</span>
+          </SheetClose>
+          <div className="order-3 flex w-full flex-none flex-wrap items-center gap-1.5 desk:order-2 desk:w-auto desk:flex-nowrap">
             {isPod && canPodExec && target?.namespace ? (
               <Button
                 size="sm"
@@ -271,10 +275,6 @@ export function ResourceInspectorSheet({
             <Button size="icon-sm" variant="ghost" onClick={() => void load()} aria-label={t("common.refresh")}>
               <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} aria-hidden="true" />
             </Button>
-            <SheetClose className="grid size-8 flex-none place-items-center rounded-[9px] text-ink-3 transition-colors duration-150 hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring">
-              <X className="ic" aria-hidden="true" />
-              <span className="sr-only">{t("common.close")}</span>
-            </SheetClose>
           </div>
         </div>
 

@@ -383,18 +383,18 @@ function ResponsibleAgentSheet({
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent className="w-full sm:w-[560px]" aria-describedby={undefined}>
+      <SheetContent className="w-full desk:w-[min(94vw,560px)]" aria-describedby={undefined}>
         <EditorSheetHeader
           parent={`${t(`ops.object.${objectKind}`)}${objectName ? ` · ${objectName}` : ""}`}
           title={t("ops.responsibleAgent")}
         />
 
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 desk:px-5 desk:py-5">
           {failure ? <ErrorNotice failure={failure} /> : null}
 
           {detail?.resolved.inherited && effectiveAssignment ? (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-info-line bg-info-bg/50 px-3.5 py-2.5 text-small">
-              <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-info-line bg-info-bg/50 px-3.5 py-2.5 text-small">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <AgentAvatar who={agentWho(effectiveAssignment.agent_id)} size={24} name={effectiveAssignment.agent_name} />
                 <span className="font-medium text-ink">{effectiveAssignment.agent_name}</span>
                 <Tag>
@@ -431,7 +431,7 @@ function ResponsibleAgentSheet({
                 {t("ops.noAgents")}
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {agents.map((ag) => {
                   const selected = selectedAgentId === ag.id;
                   return (
@@ -484,7 +484,7 @@ function ResponsibleAgentSheet({
           {/* Autonomy & alert routing controls */}
           {selectedAgentId ? (
             <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface-2/40 p-3.5">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-small font-medium text-ink">{t("ops.autonomyMode")}</span>
                 <ToggleGroup
                   type="single"
@@ -505,9 +505,9 @@ function ResponsibleAgentSheet({
                 </ToggleGroup>
               </div>
 
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-small font-medium text-ink">{t("ops.alertTrigger")}</span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {(["critical", "warning", "info"] as const).map((sev) => {
                     const on = severities.includes(sev);
                     return (
@@ -571,7 +571,7 @@ function ResponsibleAgentSheet({
                   const meta = permissionItemByPoint(point);
                   const friendlyName = permissionLabel(t, point);
                   return (
-                    <div key={point} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                    <div key={point} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <span className="truncate text-small font-medium text-ink">{friendlyName}</span>
                         {meta?.risky ? (
@@ -642,7 +642,7 @@ function ResponsibleAgentSheet({
 
         {/* Footer actions */}
         {canManage ? (
-          <div className="flex items-center justify-between gap-2 border-t border-line bg-surface px-5 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))] desk:px-5 desk:py-3.5">
             {directAssignment ? (
               <Button size="sm" variant="ghost" className="text-err hover:bg-err-bg" disabled={saving} onClick={() => void handleUnassign()}>
                 <Trash2 className="ic" aria-hidden="true" />

@@ -503,7 +503,7 @@ export function ClusterDetailPage({
             {/* Workbench navigation bar + global namespace scope */}
             {!closed ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Tabs value={tab} onValueChange={(next) => setTab(next as WorkbenchTab)}>
+                <Tabs value={tab} onValueChange={(next) => setTab(next as WorkbenchTab)} className="min-w-0 max-w-full flex-1">
                   <TabsList>
                     <TabsTrigger value="overview">
                       <LayoutDashboard className="h-3.5 w-3.5" aria-hidden="true" />
@@ -549,7 +549,7 @@ export function ClusterDetailPage({
                   <Select value={namespace} onValueChange={setNamespace}>
                     <SelectTrigger
                       aria-label={t("infra.k8s.namespace")}
-                      className="h-8 w-[184px] rounded-lg border-line bg-surface text-mini"
+                      className="h-8 w-full rounded-lg border-line bg-surface text-mini sm:w-[184px]"
                     >
                       <div className="flex items-center gap-1.5 truncate">
                         <Layers className="h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
@@ -841,7 +841,7 @@ export function ClusterDetailPage({
           </>
         }
       >
-        <div className="flex flex-col gap-3 px-5 py-4">
+        <div className="flex flex-col gap-3">
           <p className="m-0 text-small text-ink-2">{t("infra.cluster.reconcileBody")}</p>
           {actionFailure ? <InfraError failure={actionFailure} /> : null}
         </div>

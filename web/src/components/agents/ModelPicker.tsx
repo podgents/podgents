@@ -65,7 +65,7 @@ export function ModelPicker({
       <PopoverContent
         align="start"
         sideOffset={6}
-        className="w-[var(--radix-popover-trigger-width)] min-w-[260px] p-0"
+        className="w-[var(--radix-popover-trigger-width)] min-w-[min(260px,calc(100vw-24px))] max-w-[calc(100vw-24px)] p-0"
         onCloseAutoFocus={(event) => event.preventDefault()}
       >
         <Command loop>

@@ -223,7 +223,7 @@ export function ExtensionsPane({
                     value={variable.key}
                     onChange={(event) => updateVariable(index, { key: event.target.value })}
                     placeholder={t("agent.vars.keyPlaceholder")}
-                    className="h-8 w-[200px] font-mono text-mini"
+                    className="h-8 w-full font-mono text-mini sm:w-[200px]"
                     disabled={variable.configured}
                   />
                   <label className="flex items-center gap-2 text-small text-ink-2">
@@ -236,25 +236,26 @@ export function ExtensionsPane({
                     />
                     {t("agent.vars.secret")}
                   </label>
-                  <span className="flex-1" />
-                  {variable.configured ? (
-                    <Tag className="gap-1">
-                      <KeyRound className="ic h-3 w-3" aria-hidden="true" />
-                      {t("agent.vars.configured")}
-                    </Tag>
-                  ) : (
-                    // Sensitive values are write-only: restored ciphertext may be unusable, so prompt for a value.
-                    <Pill tone="warn" size="sm">{t("agent.vars.needsValue")}</Pill>
-                  )}
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label={t("agent.vars.remove")}
-                    title={t("agent.vars.remove")}
-                    onClick={() => onVariablesChange(variables.filter((_, current) => current !== index))}
-                  >
-                    <Trash2 className="ic" aria-hidden="true" />
-                  </Button>
+                  <div className="ml-auto flex flex-none items-center gap-1.5">
+                    {variable.configured ? (
+                      <Tag className="gap-1">
+                        <KeyRound className="ic h-3 w-3" aria-hidden="true" />
+                        {t("agent.vars.configured")}
+                      </Tag>
+                    ) : (
+                      // Sensitive values are write-only: restored ciphertext may be unusable, so prompt for a value.
+                      <Pill tone="warn" size="sm">{t("agent.vars.needsValue")}</Pill>
+                    )}
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={t("agent.vars.remove")}
+                      title={t("agent.vars.remove")}
+                      onClick={() => onVariablesChange(variables.filter((_, current) => current !== index))}
+                    >
+                      <Trash2 className="ic" aria-hidden="true" />
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="mt-2 flex flex-wrap items-center gap-2 pl-0">
@@ -292,7 +293,7 @@ export function ExtensionsPane({
                         value={variable.value}
                         onChange={(value) => updateVariable(index, { value })}
                         placeholder={t("agent.vars.valuePlaceholder")}
-                        className="min-w-[240px] flex-1"
+                        className="w-full min-w-0 flex-1"
                         textareaClassName="text-mini"
                       />
                       {variable.configured ? (

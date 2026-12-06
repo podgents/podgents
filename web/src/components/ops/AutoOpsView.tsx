@@ -383,7 +383,7 @@ export function AutoOpsView({
             <span className="text-small font-medium text-ink-2">{t("ops.empty.coverage")}</span>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 desk:grid-cols-2">
             {assignments.map((assign) => {
               const active = isIncidentActive(assign.active_incident?.state);
               const href = objectDetailRoute(assign.object_kind, assign.object_id);
@@ -392,7 +392,7 @@ export function AutoOpsView({
                 <div
                   key={assign.id}
                   className={cn(
-                    "flex items-center justify-between gap-3 rounded-xl border p-3.5 transition-all hover:border-brand/35",
+                    "flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 transition-all hover:border-brand/35",
                     active ? "border-terra-200 bg-terra-50/40" : "border-line bg-surface",
                   )}
                 >

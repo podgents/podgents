@@ -261,7 +261,11 @@ export function LoginPage({
             <div
               className={cn(
                 "grid gap-2.5",
-                oauthProviders.length >= 3 ? "grid-cols-3" : oauthProviders.length === 2 ? "grid-cols-2" : "grid-cols-1",
+                oauthProviders.length >= 3
+                  ? "grid-cols-1 sm:grid-cols-3"
+                  : oauthProviders.length === 2
+                    ? "grid-cols-1 sm:grid-cols-2"
+                    : "grid-cols-1",
               )}
             >
               {oauthProviders.map((provider) => (

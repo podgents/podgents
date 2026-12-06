@@ -269,7 +269,7 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
             active={navKeyForRoute(route)}
             crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
             routeKey={routeKey(route)}
-            mobileHeader={route.name !== "topics" && route.name !== "run"}
+            mobileHeader={route.name !== "topics" && route.name !== "run" && route.name !== "topic-plaza"}
             desktopHeader={route.name !== "console"}
             desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
           >

@@ -30,12 +30,11 @@ export function FormField({ label, hint, error, htmlFor, required, labelHidden, 
   return (
     <Field data-invalid={error ? true : undefined} className={cn("gap-1.5", className)}>
       {label ? (
-        // The aside action floats on the label line: a taller button must not push the
-        // control down and break alignment with fields that have no action.
+        // Keep label and aside in normal flow so narrow viewports wrap instead of overlapping.
         // A hidden label keeps `sr-only` alone: mixing it with `relative` cancels its absolute
         // position, leaving a one-pixel strip of text inside the field.
-        <div className={cn(labelHidden ? "sr-only" : "relative flex items-center gap-2")}>
-          <FieldLabel htmlFor={htmlFor}>
+        <div className={cn(labelHidden ? "sr-only" : "flex flex-wrap items-center justify-between gap-x-2 gap-y-1")}>
+          <FieldLabel htmlFor={htmlFor} className="min-w-0">
             {label}
             {required ? (
               <span className="ml-0.5 text-err" aria-hidden="true">
@@ -44,9 +43,7 @@ export function FormField({ label, hint, error, htmlFor, required, labelHidden, 
             ) : null}
             {required ? <span className="sr-only"> {t("common.required")}</span> : null}
           </FieldLabel>
-          {aside ? (
-            <span className="absolute right-0 top-1/2 flex -translate-y-1/2 items-center">{aside}</span>
-          ) : null}
+          {aside ? <span className="ml-auto flex shrink-0 items-center">{aside}</span> : null}
         </div>
       ) : null}
       {children}

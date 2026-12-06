@@ -169,7 +169,7 @@ export function RunPanel({
         if (!next) onClose();
       }}
     >
-      <SheetContent side="right" aria-describedby={undefined} className="w-[min(96vw,1000px)] gap-0 p-0">
+      <SheetContent side="right" aria-describedby={undefined} className="w-full gap-0 p-0 desk:w-[min(96vw,1000px)]">
         <EditorSheetHeader
           parent={t("nav.automations")}
           title={`${workflowName} · ${t("automation.run.title")}`}
@@ -188,7 +188,7 @@ export function RunPanel({
               {runs.length === 0 && !loading ? (
                 <EmptyHint className="rounded-[12px] border border-dashed border-line-2 py-8" title={t("automation.run.empty")} />
               ) : null}
-              <div className="flex max-h-[300px] min-h-0 flex-col gap-3 overflow-y-auto desk:max-h-none desk:flex-1">
+              <div className="flex max-h-[240px] min-h-0 flex-col gap-3 overflow-y-auto desk:max-h-none desk:flex-1">
                 {groups.map((group) => (
                   <div key={group.key}>
                     <div className="px-2 pb-1.5 text-micro font-medium text-ink-4">{group.label}</div>

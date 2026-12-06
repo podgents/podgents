@@ -654,9 +654,9 @@ export function AlertsView({
               />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {selectedRuleIds.size > 0 ? (
-                <div className="flex items-center gap-1.5 rounded-lg border border-brand/40 bg-brand/5 px-2.5 py-1">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-brand/40 bg-brand/5 px-2.5 py-1">
                   <span className="font-mono text-tiny font-medium text-ink">{selectedRuleIds.size}</span>
                   <Button size="sm" variant="primary" onClick={() => void handleBatchSubscribe("subscribe")}>
                     <BellRing className="ic" aria-hidden="true" />
@@ -952,7 +952,7 @@ export function AlertsView({
             </div>
 
             {/* Extensible Channel Catalog */}
-            <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2 desk:grid-cols-3">
               {channelCatalog
                 .filter((desc) => !desc.built_in)
                 .map((desc) => (

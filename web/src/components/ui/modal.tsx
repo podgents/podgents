@@ -92,16 +92,16 @@ export function Modal({
         }}
         aria-describedby={undefined}
         className={cn(
-          "flex max-h-[calc(100dvh-24px)] w-[560px] flex-col gap-0 overflow-hidden rounded-[14px] border-line p-0 shadow-lg desk:max-h-[calc(100dvh-48px)]",
-          size === "wide" && "w-[720px]",
-          size === "command" && "w-[620px]",
+          "flex max-h-[calc(100dvh-24px)] w-full max-w-[560px] flex-col gap-0 overflow-hidden rounded-[14px] border-line p-0 shadow-lg desk:max-h-[calc(100dvh-48px)]",
+          size === "wide" && "max-w-[720px]",
+          size === "command" && "max-w-[620px]",
           className,
         )}
       >
         {hideHeader ? (
           <DialogTitle className="sr-only">{title}</DialogTitle>
         ) : (
-          <DialogHeader className="flex flex-none flex-row items-center gap-2 px-5 pb-1 pt-4">
+          <DialogHeader className="flex flex-none flex-row items-center gap-2 px-4 pb-1 pt-3.5 desk:px-5 desk:pt-4">
             <DialogTitle className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden text-small font-normal text-ink-2">
               {parent ? (
                 <>
@@ -130,12 +130,12 @@ export function Modal({
           </DialogHeader>
         )}
 
-        <div className={cn("flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto", hideHeader ? "" : "px-5 pb-[18px] pt-2")}>
+        <div className={cn("flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto", hideHeader ? "" : "px-4 pb-4 pt-2 desk:px-5 desk:pb-[18px]")}>
           {children}
         </div>
 
         {footer ? (
-          <DialogFooter className="flex flex-none flex-row items-center justify-end gap-2 border-t border-line-soft bg-surface-2 px-5 py-3.5">
+          <DialogFooter className="flex flex-none flex-row flex-wrap items-center justify-end gap-2 border-t border-line-soft bg-surface-2 px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))] desk:px-5 desk:py-3.5">
             {footer}
           </DialogFooter>
         ) : null}

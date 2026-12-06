@@ -280,7 +280,7 @@ export function LogsModule({
 
         <div
           ref={scrollerRef}
-          className="h-[540px] overflow-auto bg-surface font-mono text-micro leading-[1.6]"
+          className="h-[55dvh] min-h-[300px] overflow-auto bg-surface font-mono text-micro leading-[1.6] desk:h-[540px]"
         >
           {logsState.loading && entries.length === 0 ? (
             <div className="grid h-full place-items-center">
@@ -296,33 +296,35 @@ export function LogsModule({
                 <div
                   key={`${entry.id}-${entry.ts}-${idx}`}
                   className={cn(
-                    "flex items-start gap-2.5 border-l-2 px-3 py-1 transition-colors hover:bg-surface-2/50",
+                    "flex flex-col gap-1 border-l-2 px-3 py-1.5 transition-colors hover:bg-surface-2/50 desk:flex-row desk:items-start desk:gap-2.5 desk:py-1",
                     entry.level === "error" && "border-l-err bg-err-bg/25",
                     entry.level === "warn" && "border-l-warn bg-warn-bg/25",
                     entry.level === "debug" && "border-l-line-2 text-ink-3",
                     entry.level === "info" && "border-l-transparent",
                   )}
                 >
-                  <span className="flex-none select-none text-ink-4">
-                    {formatLogTime(entry.ts)}
-                  </span>
-                  <span
-                    className={cn(
-                      "w-[42px] flex-none text-center uppercase",
-                      entry.level === "error" && "font-semibold text-err",
-                      entry.level === "warn" && "font-semibold text-warn",
-                      entry.level === "info" && "text-ink-3",
-                      entry.level === "debug" && "text-ink-4",
-                    )}
-                  >
-                    {entry.level}
-                  </span>
-                  {entry.scope?.pod ? (
-                    <span className="max-w-[140px] flex-none truncate rounded-xs bg-surface-2 px-1.5 text-ink-3" title={entry.scope.pod}>
-                      {entry.scope.pod}
+                  <div className="flex flex-wrap items-center gap-2 desk:contents">
+                    <span className="flex-none select-none text-ink-4">
+                      {formatLogTime(entry.ts)}
                     </span>
-                  ) : null}
-                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-all text-ink">
+                    <span
+                      className={cn(
+                        "flex-none text-center uppercase desk:w-[42px]",
+                        entry.level === "error" && "font-semibold text-err",
+                        entry.level === "warn" && "font-semibold text-warn",
+                        entry.level === "info" && "text-ink-3",
+                        entry.level === "debug" && "text-ink-4",
+                      )}
+                    >
+                      {entry.level}
+                    </span>
+                    {entry.scope?.pod ? (
+                      <span className="max-w-[160px] flex-none truncate rounded-xs bg-surface-2 px-1.5 text-ink-3 desk:max-w-[140px]" title={entry.scope.pod}>
+                        {entry.scope.pod}
+                      </span>
+                    ) : null}
+                  </div>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-ink">
                     {highlightText(entry.message, keyword)}
                   </span>
                 </div>

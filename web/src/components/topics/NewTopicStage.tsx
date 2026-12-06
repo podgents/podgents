@@ -219,9 +219,9 @@ export function NewTopicStage({
   return (
     <div
       data-slot="new-topic-stage"
-      className="flex flex-1 flex-col items-center justify-center overflow-y-auto bg-surface px-4 py-10 desk:px-8"
+      className="flex flex-1 flex-col items-center overflow-y-auto bg-surface px-4 pb-[calc(2rem+var(--safe-bottom))] pt-6 desk:px-8 desk:py-10"
     >
-      <div className="flex w-full max-w-[680px] -translate-y-[4vh] flex-col items-center gap-6 animate-stage-in">
+      <div className="my-auto flex w-full max-w-[680px] flex-col items-center gap-5 animate-stage-in desk:-translate-y-[4vh] desk:gap-6">
         <h1 className="m-0 text-center text-[26px] font-semibold leading-tight tracking-[-0.025em] text-ink desk:text-[31px]">
           {greeting}
         </h1>
@@ -290,7 +290,7 @@ export function NewTopicStage({
               defaultValue={first}
               autoFocus
               maxHeight="36dvh"
-              className="min-h-[88px] px-4 pb-2 pt-3.5 text-[15px] leading-relaxed"
+              className="min-h-[88px] px-4 pb-2 pt-3.5 text-[16px] leading-relaxed desk:text-[15px]"
             />
 
             <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-1">
@@ -342,7 +342,7 @@ export function NewTopicStage({
                     ) : null}
                   </button>
                 </PopoverTrigger>
-                <PopoverContent align="start" sideOffset={8} className="w-[280px] p-1.5">
+                <PopoverContent align="start" sideOffset={8} className="w-[min(280px,calc(100vw-24px))] p-1.5">
                   <div className="mb-1.5 flex items-center gap-2 rounded-lg bg-surface-2 px-2.5 py-1.5 text-mini text-ink-3">
                     <Search className="size-3.5 flex-none text-ink-4" aria-hidden="true" />
                     <input

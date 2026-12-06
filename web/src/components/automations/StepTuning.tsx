@@ -67,7 +67,7 @@ export function StepTuning({
                   })
                 }
               >
-                <SelectTrigger className="h-8 w-[168px]" aria-label={t("automation.step.target")}>
+                <SelectTrigger className="h-8 w-full min-w-0 sm:w-[168px]" aria-label={t("automation.step.target")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent className="min-w-[200px]">
@@ -102,7 +102,7 @@ export function StepTuning({
               {(step.target ?? "first") === "rule" ? (
                 <>
                   <Input
-                    className="h-8 min-w-[140px] flex-1"
+                    className="h-8 w-full min-w-0 flex-1 sm:min-w-[140px]"
                     value={step.outcome ?? ""}
                     maxLength={40}
                     onChange={(event) => onChange({ outcome: event.target.value })}
@@ -190,9 +190,9 @@ export function StepTuning({
 
       {step.kind === "handoff" ? (
         <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
             <Input
-              className="h-8 min-w-[140px] flex-1"
+              className="h-8 min-w-0"
               value={step.outcome ?? ""}
               maxLength={40}
               onChange={(event) => onChange({ outcome: event.target.value })}
@@ -203,7 +203,7 @@ export function StepTuning({
               value={step.agent_id || "__none__"}
               onValueChange={(agentID) => onChange({ agent_id: agentID === "__none__" ? "" : agentID })}
             >
-              <SelectTrigger className="h-8 min-w-0 flex-1" aria-label={t("automation.step.chooseTarget")}>
+              <SelectTrigger className="h-8 min-w-0" aria-label={t("automation.step.chooseTarget")}>
                 <SelectValue placeholder={t("automation.step.chooseTarget")} />
               </SelectTrigger>
               <SelectContent>

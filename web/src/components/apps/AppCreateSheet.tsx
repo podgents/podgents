@@ -150,12 +150,12 @@ export function AppCreateSheet({
 
   return (
     <Sheet open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <SheetContent className="flex w-[min(96vw,540px)] flex-col gap-0 p-0">
-        <SheetHeader className="border-b border-line px-5 py-4">
+      <SheetContent className="flex w-full flex-col gap-0 p-0 desk:w-[min(96vw,540px)]">
+        <SheetHeader className="border-b border-line px-4 pb-3.5 pt-[calc(1rem+var(--safe-top))] desk:px-5 desk:py-4">
           <SheetTitle>{t("apps.new")}</SheetTitle>
         </SheetHeader>
 
-        <form onSubmit={submit} className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+        <form onSubmit={submit} className="flex flex-1 flex-col gap-4 overflow-y-auto px-4 py-4 pb-[calc(1rem+var(--safe-bottom))] desk:px-5">
           <div className="grid gap-3 sm:grid-cols-2">
             <FormField label={t("apps.form.name")} htmlFor="app-new-name" className="sm:col-span-2">
               <Input

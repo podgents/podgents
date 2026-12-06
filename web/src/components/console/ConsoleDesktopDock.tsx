@@ -58,10 +58,10 @@ export function ConsoleDesktopDock({
     <nav
       data-guide="console-dock"
       aria-label={t("console.desktop.pan")}
-      className="console-dock-glass pointer-events-auto flex max-w-[calc(100vw-24px)] animate-fade items-center gap-1.5 rounded-pill px-2 py-1.5 backdrop-blur-md transition-[box-shadow,transform] duration-200 hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0"
+      className="console-dock-glass pointer-events-auto flex w-full max-w-[calc(100vw-20px)] animate-fade items-center gap-1 rounded-pill px-2 py-1.5 backdrop-blur-md transition-[box-shadow,transform] duration-200 hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0 desk:w-auto desk:max-w-[calc(100vw-24px)] desk:gap-1.5"
     >
       {/* Zone switcher pills */}
-      <div className="console-scroll flex max-w-[34vw] items-center gap-1 overflow-x-auto px-0.5 sm:max-w-[44vw]">
+      <div className="console-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5 desk:flex-initial desk:max-w-[44vw]">
         {zones.map((zone) => {
           const active = zone.id === activeZoneId;
           return (
@@ -97,7 +97,7 @@ export function ConsoleDesktopDock({
         aria-label={t("console.zone.new")}
         title={t("console.zone.new")}
         onClick={onAddZone}
-        className="flex-none rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+        className="hidden flex-none rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink desk:inline-flex"
       >
         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
       </Button>
@@ -157,8 +157,10 @@ export function ConsoleDesktopDock({
         size="sm"
         variant="ghost"
         data-guide="console-gallery"
+        aria-label={t("console.widget.add")}
+        title={t("console.widget.add")}
         onClick={onOpenGallery}
-        className="console-action-pill h-7 gap-1 rounded-pill px-2.5 text-tiny font-medium"
+        className="console-action-pill h-7 flex-none gap-1 rounded-pill px-2 text-tiny font-medium desk:px-2.5"
       >
         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
         <span className="hidden desk:inline">{t("console.widget.add")}</span>
@@ -168,14 +170,16 @@ export function ConsoleDesktopDock({
         <Button
           size="sm"
           variant={editing ? "primary" : "ghost"}
+          aria-label={editing ? t("console.desktop.done") : t("console.customize")}
+          title={editing ? t("console.desktop.done") : t("console.customize")}
           onClick={onToggleEdit}
           aria-pressed={editing}
-          className="h-7 gap-1 rounded-pill px-2.5 text-tiny font-medium"
+          className="h-7 flex-none gap-1 rounded-pill px-2 text-tiny font-medium desk:px-2.5"
         >
           {editing ? (
             <>
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("console.desktop.done")}</span>
+              <span className="hidden sm:inline">{t("console.desktop.done")}</span>
             </>
           ) : (
             <>
@@ -192,7 +196,7 @@ export function ConsoleDesktopDock({
         aria-label={t("console.refresh")}
         title={t("console.refresh")}
         onClick={onRefresh}
-        className="rounded-full"
+        className="hidden flex-none rounded-full desk:inline-flex"
       >
         <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
       </Button>
@@ -205,22 +209,44 @@ export function ConsoleDesktopDock({
             variant="ghost"
             aria-label={t("console.desktop.more")}
             title={t("console.desktop.more")}
-            className="rounded-full text-ink-3"
+            className="flex-none rounded-full text-ink-3"
           >
             <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         )}
       >
         {({ close }) => (
-          <MenuItem
-            icon={<RotateCcw className="h-3.5 w-3.5" />}
-            onSelect={() => {
-              close();
-              onReset();
-            }}
-          >
-            {t("console.desktop.reset")}
-          </MenuItem>
+          <>
+            <MenuItem
+              className="desk:hidden"
+              icon={<Plus className="h-3.5 w-3.5" />}
+              onSelect={() => {
+                close();
+                onAddZone();
+              }}
+            >
+              {t("console.zone.new")}
+            </MenuItem>
+            <MenuItem
+              className="desk:hidden"
+              icon={<RefreshCw className="h-3.5 w-3.5" />}
+              onSelect={() => {
+                close();
+                onRefresh();
+              }}
+            >
+              {t("console.refresh")}
+            </MenuItem>
+            <MenuItem
+              icon={<RotateCcw className="h-3.5 w-3.5" />}
+              onSelect={() => {
+                close();
+                onReset();
+              }}
+            >
+              {t("console.desktop.reset")}
+            </MenuItem>
+          </>
         )}
       </Menu>
     </nav>

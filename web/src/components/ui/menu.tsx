@@ -76,15 +76,16 @@ export interface MenuItemProps {
   active?: boolean
   trailing?: ReactNode
   title?: string
+  className?: string
 }
 
-export function MenuItem({ icon, children, onSelect, disabled, active, trailing, title }: MenuItemProps) {
+export function MenuItem({ icon, children, onSelect, disabled, active, trailing, title, className }: MenuItemProps) {
   return (
     <DropdownMenuItem
       disabled={disabled}
       title={title}
       onSelect={() => onSelect?.()}
-      className={cn("gap-2.5", active && "bg-surface-3 font-semibold text-ink")}
+      className={cn("gap-2.5", active && "bg-surface-3 font-semibold text-ink", className)}
     >
       {icon ? <span className="flex-none text-ink-3">{icon}</span> : null}
       <span className="min-w-0 flex-1 truncate">{children}</span>

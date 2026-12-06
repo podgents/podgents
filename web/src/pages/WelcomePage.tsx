@@ -246,7 +246,7 @@ export function WelcomePage() {
     <PagePad className="max-w-[980px] py-6 desk:py-10">
       <div className="flex flex-col gap-7 animate-rise">
         {/* Greeting header with live readiness strip */}
-        <header className="relative overflow-hidden rounded-[20px] border border-line bg-surface px-6 py-6 desk:px-8 desk:py-7">
+        <header className="relative overflow-hidden rounded-[20px] border border-line bg-surface px-4 py-5 desk:px-8 desk:py-7">
           <div
             aria-hidden="true"
             className="pointer-events-none absolute -right-14 -top-16 h-48 w-48 rounded-full bg-sage-100/70 blur-3xl"
@@ -263,7 +263,9 @@ export function WelcomePage() {
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="neutral">{workspaceName}</Badge>
+                  <Badge variant="neutral" className="max-w-full truncate">
+                    {workspaceName}
+                  </Badge>
                   {allReady ? (
                     <Badge variant="ok">
                       <Check className="h-3 w-3" aria-hidden="true" />
@@ -275,7 +277,7 @@ export function WelcomePage() {
                   {displayName ? t("launchpad.greeting", { name: displayName }) : t("launchpad.greetingDefault")}
                 </h1>
 
-                <div className="mt-3 flex items-center gap-3">
+                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
                   <div className="flex items-center gap-1.5" aria-hidden="true">
                     {[runtimeDone, agentDone, topicDone].map((done, idx) => (
                       <span

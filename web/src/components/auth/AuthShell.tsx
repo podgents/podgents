@@ -112,11 +112,12 @@ function AuthTopBar({ showBrand = true }: { showBrand?: boolean }) {
   const desktop = desktopBridge();
   const zh = locale === "zh-CN";
   const isMacDesktop = desktop?.platform === "darwin";
+  const nextLocale = available.find((value) => value !== locale) ?? (zh ? "en" : "zh-CN");
 
   return (
     <header
       className={cn(
-        "relative z-20 mx-auto flex w-full max-w-[1180px] items-center justify-between gap-2 px-4 pb-2 pt-4 sm:gap-3 sm:px-5 sm:pt-5 desk:px-10",
+        "relative z-20 mx-auto flex w-full max-w-[1180px] items-center justify-between gap-2 px-4 pb-2 pt-[calc(1rem+var(--safe-top))] sm:gap-3 sm:px-5 sm:pt-5 desk:px-10",
         isMacDesktop && "pt-9",
       )}
     >
@@ -169,13 +170,26 @@ function AuthTopBar({ showBrand = true }: { showBrand?: boolean }) {
         >
           {resolvedTheme === "dark" ? <Sun className="ic text-amber" /> : <Moon className="ic text-ink-2" />}
         </Button>
-        <Segmented
-          size="sm"
-          value={locale}
-          options={available.map((value) => ({ value, label: LOCALE_LABEL[value] }))}
-          onValueChange={(value) => void setLocale(value)}
-          label={t("settings.language.title")}
-        />
+        {available.length > 1 ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="rounded-pill border border-line-soft bg-surface-2 px-2.5 font-mono text-tiny text-ink-2 sm:hidden"
+            aria-label={t("settings.language.title")}
+            onClick={() => void setLocale(nextLocale)}
+          >
+            {zh ? "EN" : "中文"}
+          </Button>
+        ) : null}
+        <div className="hidden sm:block">
+          <Segmented
+            size="sm"
+            value={locale}
+            options={available.map((value) => ({ value, label: LOCALE_LABEL[value] }))}
+            onValueChange={(value) => void setLocale(value)}
+            label={t("settings.language.title")}
+          />
+        </div>
       </div>
     </header>
   );
@@ -309,7 +323,7 @@ export function AuthSplitShell({
     <div className="relative flex h-full flex-col overflow-y-auto bg-bg text-ink">
       <AuthBackdrop />
       <AuthTopBar />
-      <main className="relative z-10 mx-auto flex w-full max-w-[1180px] flex-1 items-center justify-center px-4 pb-10 pt-4 sm:px-5 desk:px-10 desk:py-8">
+      <main className="relative z-10 mx-auto flex w-full max-w-[1180px] flex-1 items-center justify-center px-4 pb-[calc(2.5rem+var(--safe-bottom))] pt-4 sm:px-5 desk:px-10 desk:py-8">
         <div className="grid w-full min-w-0 grid-cols-1 items-center gap-10 desk:grid-cols-[1.05fr_432px] desk:gap-14">
           <AuthSquadStage mode={mode} />
           <div className="mx-auto flex w-full min-w-0 max-w-[432px] flex-col items-center gap-4">
@@ -341,7 +355,7 @@ export function AuthCenteredShell({
     <div className="relative flex h-full flex-col overflow-y-auto bg-bg text-ink">
       <AuthBackdrop />
       <AuthTopBar />
-      <main className="relative z-10 mx-auto flex w-full flex-1 flex-col items-center justify-center px-4 pb-10 pt-4 sm:px-5">
+      <main className="relative z-10 mx-auto flex w-full flex-1 flex-col items-center justify-center px-4 pb-[calc(2.5rem+var(--safe-bottom))] pt-4 sm:px-5">
         <div className={cn("flex w-full min-w-0 flex-col items-center gap-4", maxWidthClass)}>
           {plainCard ? (
             <div className="w-full min-w-0 animate-rise">{children}</div>
@@ -377,7 +391,7 @@ export function AuthCardHeader({
       </div>
       <div className="min-w-0 flex-1">
         {badge ? <div className="mb-1">{badge}</div> : null}
-        <Heading className="m-0 text-heading font-bold tracking-[-0.015em] text-ink">{title}</Heading>
+        <Heading className="m-0 text-heading font-bold tracking-[-0.015em] text-ink [overflow-wrap:anywhere]">{title}</Heading>
       </div>
     </div>
   );

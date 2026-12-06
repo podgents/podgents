@@ -22,7 +22,7 @@ const ToggleGroup = React.forwardRef<
       ref={ref}
       data-slot="toggle-group"
       className={cn(
-        "inline-flex items-center gap-0.5 rounded-[10px] border border-line/80 bg-[var(--seg-track)] p-[3px]",
+        "strip-scroll inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-[10px] border border-line/80 bg-[var(--seg-track)] p-[3px]",
         className,
       )}
       {...props}

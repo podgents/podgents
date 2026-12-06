@@ -253,7 +253,7 @@ export function AgentCreateSheet({ open, onClose }: { open: boolean; onClose: ()
           if (!next) close();
         }}
       >
-        <SheetContent side="right" aria-describedby={undefined} className="w-[min(96vw,760px)] gap-0 p-0">
+        <SheetContent side="right" aria-describedby={undefined} className="w-full gap-0 p-0 desk:w-[min(96vw,760px)]">
           <EditorSheetHeader
             parent={t("nav.agents")}
             title={t("agent.create.title")}
@@ -267,7 +267,7 @@ export function AgentCreateSheet({ open, onClose }: { open: boolean; onClose: ()
           />
 
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="flex flex-col gap-5 px-5 py-5">
+            <div className="flex flex-col gap-5 px-4 py-4 desk:px-5 desk:py-5">
               {delegation.stage !== "manual" ? (
                 <AgentDelegationStage state={delegation} />
               ) : machinesState.loading ? (

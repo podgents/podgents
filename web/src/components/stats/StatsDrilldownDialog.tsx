@@ -195,7 +195,7 @@ export function StatsDrilldownDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-3 px-5 py-3">
+      <div className="flex flex-col gap-3">
         <Tabs value={kind} onValueChange={(value) => onKindChange(value as DrilldownKind)}>
           <TabsList aria-label={t("stats.drilldown.hint")}>
             <TabsTrigger value="runs">{t("stats.drilldown.runs")}</TabsTrigger>
@@ -236,7 +236,7 @@ function RunRows({
 }) {
   const { t } = useI18n();
   return (
-    <div className="max-h-[52vh] overflow-y-auto rounded-lg border border-line">
+    <div className="overflow-hidden rounded-lg border border-line">
       <Table>
         <TableHeader>
           <TableRow>
@@ -282,7 +282,7 @@ function ReleaseRows({
 }) {
   const { t } = useI18n();
   return (
-    <div className="max-h-[52vh] overflow-y-auto rounded-lg border border-line">
+    <div className="overflow-hidden rounded-lg border border-line">
       <Table>
         <TableHeader>
           <TableRow>

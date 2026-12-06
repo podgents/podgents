@@ -62,7 +62,7 @@ export function WidgetShell({
       data-widget-size={widget.size}
       className={cn(
         "console-widget-card group/widget relative flex h-full w-full min-w-0 flex-col overflow-hidden rounded-[20px]",
-        isEditing && "console-widget-editing cursor-grab ring-1 ring-brand-400 active:cursor-grabbing",
+        isEditing && "console-widget-editing ring-1 ring-brand-400 desk:cursor-grab desk:active:cursor-grabbing",
         className,
       )}
     >
@@ -77,7 +77,7 @@ export function WidgetShell({
             role="button"
             tabIndex={0}
             aria-label={t("console.widget.move", { name: label })}
-            className="absolute inset-0 z-20 cursor-grab rounded-[20px] active:cursor-grabbing focus-visible:outline-none focus-visible:shadow-ring"
+            className="absolute inset-0 z-20 rounded-[20px] focus-visible:outline-none focus-visible:shadow-ring desk:cursor-grab desk:active:cursor-grabbing"
           />
           <button
             type="button"
@@ -87,9 +87,9 @@ export function WidgetShell({
               event.stopPropagation();
               onRemove();
             }}
-            className="absolute left-2 top-2 z-30 grid size-5 place-items-center rounded-full bg-surface-3/95 text-ink-2 shadow-sm transition-[transform,background-color,color] duration-150 hover:scale-110 hover:bg-err hover:text-white focus-visible:outline-none focus-visible:shadow-ring"
+            className="absolute left-2 top-2 z-30 grid size-7 place-items-center rounded-full bg-surface-3/95 text-ink-2 shadow-sm transition-[transform,background-color,color] duration-150 hover:scale-110 hover:bg-err hover:text-white focus-visible:outline-none focus-visible:shadow-ring desk:size-5"
           >
-            <Minus className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
+            <Minus className="h-3.5 w-3.5 stroke-[2.5] desk:h-3 desk:w-3" aria-hidden="true" />
           </button>
           {sizes.length > 1 ? (
             <div className="absolute inset-x-2 bottom-2 z-30 flex justify-center">
@@ -105,7 +105,7 @@ export function WidgetShell({
                         onResize(size);
                       }}
                       className={cn(
-                        "h-5 rounded-pill px-1.5 font-mono text-[10px] font-medium transition-colors duration-150",
+                        "h-7 rounded-pill px-2 font-mono text-[11px] font-medium transition-colors duration-150 desk:h-5 desk:px-1.5 desk:text-[10px]",
                         active ? "bg-brand-solid text-on-brand" : "text-ink-3 hover:bg-surface-3 hover:text-ink",
                       )}
                     >
@@ -137,7 +137,7 @@ export function WidgetShell({
                 variant="ghost"
                 aria-label={t("console.widget.menu", { name: label })}
                 title={t("console.widget.menu", { name: label })}
-                className="size-5 rounded-full text-ink-4 hover:text-ink"
+                className="size-7 rounded-full text-ink-4 hover:text-ink desk:size-5"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>

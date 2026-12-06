@@ -260,18 +260,18 @@ export function DeploymentModule({
             <Tag className="font-mono">{configState.data?.workload_kind ?? app.workload_kind ?? "deployment"}</Tag>
             <button
               type="button"
-              className="inline-flex items-center gap-1.5 rounded-sm border border-line bg-surface-2 px-2 py-0.5 font-mono text-micro text-ink hover:border-line-2"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-sm border border-line bg-surface-2 px-2 py-0.5 font-mono text-micro text-ink hover:border-line-2"
               onClick={() => {
                 const port = configState.data?.service_port ?? app.service_port;
                 void navigator.clipboard?.writeText(`${app.service_name}:${port}`);
                 toast({ message: `${app.service_name}:${port}` });
               }}
             >
-              <span>{`${app.service_name}:${configState.data?.service_port ?? app.service_port}`}</span>
-              <Copy className="h-3 w-3 text-ink-4" aria-hidden="true" />
+              <span className="truncate">{`${app.service_name}:${configState.data?.service_port ?? app.service_port}`}</span>
+              <Copy className="h-3 w-3 flex-none text-ink-4" aria-hidden="true" />
             </button>
             {environment.namespace ? (
-              <span className="font-mono text-micro text-ink-3">
+              <span className="break-all font-mono text-micro text-ink-3">
                 {`${app.service_name}.${environment.namespace}.svc.cluster.local`}
               </span>
             ) : null}
@@ -419,7 +419,7 @@ function ClusterCard({
   return (
     <Card>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 py-3">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <StatusDot tone={tone} />
           <Server className="h-4 w-4 flex-none text-ink-4" aria-hidden="true" />
           <CardTitle className="truncate">{clusterName}</CardTitle>

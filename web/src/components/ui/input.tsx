@@ -15,7 +15,7 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
         type={type}
         data-slot="input"
         className={cn(
-          "flex h-9 w-full rounded-[10px] border border-line-2 bg-surface px-3 text-base text-ink outline-none",
+          "flex h-9 w-full min-w-0 rounded-[10px] border border-line-2 bg-surface px-3 text-[16px] text-ink outline-none desk:text-base",
           "transition-[border-color,box-shadow] duration-150",
           "placeholder:text-ink-4 selection:bg-terra-200",
           "file:border-0 file:bg-transparent file:text-mini file:font-medium file:text-ink-2",

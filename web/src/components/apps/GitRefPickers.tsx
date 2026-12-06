@@ -119,7 +119,7 @@ export function BranchPicker({
           <ChevronDown className="ic flex-none text-ink-3" aria-hidden="true" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={6} className="w-[var(--radix-popover-trigger-width)] min-w-[280px] p-0">
+      <PopoverContent align="start" sideOffset={6} className="w-[var(--radix-popover-trigger-width)] min-w-[min(280px,calc(100vw-24px))] max-w-[calc(100vw-24px)] p-0">
         <Command shouldFilter={false} loop>
           <SearchRow value={query} onChange={setQuery} placeholder={t("apps.deploy.searchBranch")} />
           <CommandList className="max-h-[260px] overflow-y-auto overscroll-contain p-1.5">
@@ -223,7 +223,7 @@ export function CommitPicker({
           <ChevronDown className="ic flex-none text-ink-3" aria-hidden="true" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={6} className="w-[var(--radix-popover-trigger-width)] min-w-[340px] p-0">
+      <PopoverContent align="start" sideOffset={6} className="w-[var(--radix-popover-trigger-width)] min-w-[min(340px,calc(100vw-24px))] max-w-[calc(100vw-24px)] p-0">
         <Command shouldFilter={false} loop>
           <SearchRow value={query} onChange={setQuery} placeholder={t("apps.deploy.searchCommit")} />
           <CommandList className="max-h-[280px] overflow-y-auto overscroll-contain p-1.5">

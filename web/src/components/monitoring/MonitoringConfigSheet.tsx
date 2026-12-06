@@ -248,13 +248,13 @@ export function MonitoringConfigSheet({
 
   return (
     <Sheet open onOpenChange={(isOpen) => { if (!isOpen && !saving) onClose(); }}>
-      <SheetContent className="w-full sm:w-[560px]" aria-describedby={undefined}>
+      <SheetContent className="w-full desk:w-[min(94vw,560px)]" aria-describedby={undefined}>
         <EditorSheetHeader
           parent={lockedScope?.name ?? t("monitoring.title")}
           title={editing ? t("monitoring.configs.edit") : t("monitoring.configs.add")}
         />
         <form className="flex min-h-0 flex-1 flex-col" onSubmit={(e) => void handleSubmit(e)}>
-          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
+          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 desk:px-5 desk:py-5">
             {failure ? <ErrorNotice failure={failure} /> : null}
 
             <FieldGroup className="gap-4">
@@ -340,7 +340,7 @@ export function MonitoringConfigSheet({
               ) : null}
 
               <Field>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <FieldLabel>{t("monitoring.config.plugin")}</FieldLabel>
                   <div className="flex flex-wrap items-center gap-1">
                     {categories.map((cat) => (
@@ -513,7 +513,7 @@ export function MonitoringConfigSheet({
             </div>
           </div>
 
-          <SheetFooter className="flex items-center justify-between gap-2 border-t border-line px-5 py-3">
+          <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))] desk:px-5">
             <Button
               type="button"
               size="sm"

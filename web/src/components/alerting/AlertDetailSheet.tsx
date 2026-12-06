@@ -171,13 +171,13 @@ export function AlertDetailSheet({
 
   return (
     <Sheet open onOpenChange={(isOpen) => { if (!isOpen) onClose(); }}>
-      <SheetContent className="w-full sm:w-[680px]" aria-describedby={undefined}>
+      <SheetContent className="w-full desk:w-[min(94vw,680px)]" aria-describedby={undefined}>
         <EditorSheetHeader
           parent={ev ? `${t(`alerting.scope.${ev.scope_kind}`)}${ev.target_name ? ` · ${ev.target_name}` : ""}` : t("alerting.title")}
           title={ev?.rule_name ?? t("common.loading")}
         />
 
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 pb-[calc(1.25rem+var(--safe-bottom))] desk:px-5 desk:py-5">
           {failure ? <ErrorNotice failure={failure} onRetry={() => void loadDetail()} /> : null}
 
           {loading && !ev ? (
@@ -280,7 +280,7 @@ export function AlertDetailSheet({
                     <TrendingUp className="size-4 text-ink-3" aria-hidden="true" />
                     <span>{t("alerting.detail.drilldown")}</span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Segmented
                       size="sm"
                       value={padMinutes}

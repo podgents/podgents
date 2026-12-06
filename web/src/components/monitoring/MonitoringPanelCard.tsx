@@ -211,7 +211,7 @@ export function MonitoringPanelCard({
           <span className={cn("size-1.5 flex-none rounded-full", TONE_DOT[tone])} aria-hidden="true" />
           <h3 className="m-0 min-w-0 truncate text-body font-semibold text-ink">{panel.title}</h3>
           {targetBadge ? (
-            <span className="hidden max-w-[110px] flex-none truncate rounded-pill bg-surface-3 px-2 py-0.5 text-[10px] font-medium text-ink-3 sm:inline-block">
+            <span className="hidden max-w-[110px] flex-none truncate rounded-pill bg-surface-3 px-2 py-0.5 text-[10px] font-medium text-ink-3 desk:inline-block">
               {targetBadge}
             </span>
           ) : null}
@@ -337,7 +337,7 @@ function StatBody({
   const { t } = useI18n();
   return (
     <div className="console-inset-tile flex min-h-0 flex-1 flex-col justify-between rounded-2xl p-3">
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div
           className={cn(
             "truncate font-mono font-semibold tabular-nums leading-none tracking-tight",
@@ -413,8 +413,8 @@ function GaugeBody({
   const valuePath = ratio > 0.005 ? describeArc(cx, cy, radius, startAngle, endAngle) : "";
 
   return (
-    <div ref={boxRef} className="relative flex min-h-0 flex-1 items-center justify-center">
-      <svg width={size.w} height={size.h} className="block overflow-visible">
+    <div ref={boxRef} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+      <svg viewBox={`0 0 ${size.w} ${size.h}`} width="100%" height={size.h} className="block max-w-full">
         <path
           d={trackPath}
           fill="none"
@@ -729,33 +729,44 @@ function TimeSeriesPlot({
     return <TableBody panel={panel} series={series} color={palette[0]!} />;
   }
 
+  const inspectClientX = (clientX: number, rect: DOMRect) => {
+    const relX = clientX - rect.left;
+    if (relX < pl || relX > box.width - pr || timestamps.length === 0) {
+      setHoverIndex(null);
+      return;
+    }
+    const targetTS = minTS + ((relX - pl) / plotW) * tsSpan;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < timestamps.length; i += 1) {
+      const ts = timestamps[i];
+      if (ts === undefined) continue;
+      const dist = Math.abs(ts - targetTS);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    setHoverIndex(bestIdx);
+  };
+
   return (
-    <div ref={containerRef} className="relative min-h-0 flex-1 select-none">
+    <div ref={containerRef} className="relative min-h-0 flex-1 select-none overflow-hidden">
       <svg
-        width={box.width}
+        viewBox={`0 0 ${box.width} ${box.height}`}
+        width="100%"
         height={box.height}
-        className="block overflow-visible"
-        onMouseLeave={() => setHoverIndex(null)}
-        onMouseMove={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          const relX = event.clientX - rect.left;
-          if (relX < pl || relX > box.width - pr || timestamps.length === 0) {
-            setHoverIndex(null);
-            return;
+        className="block max-w-full touch-pan-y"
+        onPointerLeave={(event) => {
+          if (event.pointerType === "mouse") setHoverIndex(null);
+        }}
+        onPointerDown={(event) => {
+          inspectClientX(event.clientX, event.currentTarget.getBoundingClientRect());
+        }}
+        onPointerMove={(event) => {
+          if (event.pointerType === "mouse" || event.buttons > 0) {
+            inspectClientX(event.clientX, event.currentTarget.getBoundingClientRect());
           }
-          const targetTS = minTS + ((relX - pl) / plotW) * tsSpan;
-          let bestIdx = 0;
-          let bestDist = Infinity;
-          for (let i = 0; i < timestamps.length; i += 1) {
-            const ts = timestamps[i];
-            if (ts === undefined) continue;
-            const dist = Math.abs(ts - targetTS);
-            if (dist < bestDist) {
-              bestDist = dist;
-              bestIdx = i;
-            }
-          }
-          setHoverIndex(bestIdx);
         }}
       >
         <defs>

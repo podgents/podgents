@@ -278,8 +278,8 @@ function AttachmentThumb({
 
   if (missing || failed) {
     return (
-      <div ref={ref} className={cn("inline-flex", className)}>
-        <Attachment state="error" size="sm" className="mt-2 min-w-[240px]">
+      <div ref={ref} className={cn("inline-flex max-w-full", className)}>
+        <Attachment state="error" size="sm" className="mt-2 min-w-[min(240px,100%)] max-w-full">
           <AttachmentMedia>
             {missing ? <FileQuestion className="ic" /> : <Paperclip className="ic" />}
           </AttachmentMedia>
@@ -371,7 +371,7 @@ export function MessageAttachments({ attachments, gallery, config, onPreview, on
             key={attachment.file_id}
             state={usable ? "done" : "error"}
             size="sm"
-            className="mt-2 min-w-[240px]"
+            className="mt-2 min-w-[min(240px,100%)] max-w-full"
             data-kind={kind ?? "file"}
           >
             <AttachmentMedia className={opensPreview ? "bg-sage-100 text-brand-500" : "bg-terra-50 text-terra"}>

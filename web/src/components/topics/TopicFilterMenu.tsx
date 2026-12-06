@@ -121,7 +121,7 @@ export function TopicFilterMenu({ value, onChange, projects, boundary, reordered
         align="end"
         collisionBoundary={boundary ?? undefined}
         collisionPadding={14}
-        className="tl-filter-pop w-[260px] p-3"
+        className="tl-filter-pop max-h-[min(460px,70dvh)] w-[min(260px,calc(100vw-24px))] overflow-y-auto p-3"
       >
         <div className="mb-2 flex items-center gap-2">
           <span className="text-body font-semibold text-ink">{t("topics.filter.title")}</span>

@@ -266,7 +266,7 @@ export function SitePlaygroundPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[14vh] backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start justify-center px-3 pt-[max(1rem,calc(8vh+var(--safe-top)))] backdrop-blur-sm sm:px-4 sm:pt-[14vh]"
       style={{ backgroundColor: "color-mix(in srgb, var(--brand-950) 45%, transparent)" }}
       onClick={onClose}
       role="dialog"
@@ -297,7 +297,7 @@ export function SitePlaygroundPalette({
           </button>
         </div>
 
-        <div className="flex flex-col gap-0.5 p-2">
+        <div className="flex max-h-[min(60dvh,380px)] flex-col gap-0.5 overflow-y-auto p-2">
           {filtered.map((item) => (
             <button
               key={item.id}
@@ -305,11 +305,11 @@ export function SitePlaygroundPalette({
               onClick={() => void item.run()}
               className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-surface-3"
             >
-              <span className="flex items-center gap-2.5 text-body font-medium text-ink">
-                {item.icon}
-                {item.label}
+              <span className="flex min-w-0 items-center gap-2.5 text-body font-medium text-ink">
+                <span className="shrink-0">{item.icon}</span>
+                <span className="truncate">{item.label}</span>
               </span>
-              <span className="font-mono text-micro text-ink-3">{item.cmd}</span>
+              <span className="hidden shrink-0 font-mono text-micro text-ink-3 sm:inline">{item.cmd}</span>
             </button>
           ))}
         </div>

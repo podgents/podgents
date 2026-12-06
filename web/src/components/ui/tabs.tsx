@@ -8,7 +8,13 @@ import { lastInputModality } from "@/lib/inputModality"
  * shadcn Tabs (Radix): arrow-key navigation, roving focus and aria-selected are handled by Radix.
  * Styling follows the `.tabs` prototype: 1px bottom divider, 22px gap, 2px terracotta underline on the active tab.
  */
-const Tabs = TabsPrimitive.Root
+const Tabs = React.forwardRef<
+  React.ElementRef<typeof TabsPrimitive.Root>,
+  React.ComponentPropsWithoutRef<typeof TabsPrimitive.Root>
+>(({ className, ...props }, ref) => (
+  <TabsPrimitive.Root ref={ref} data-slot="tabs" className={cn("min-w-0 max-w-full", className)} {...props} />
+))
+Tabs.displayName = TabsPrimitive.Root.displayName
 
 const TabsList = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.List>,
@@ -17,7 +23,7 @@ const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     data-slot="tabs-list"
-    className={cn("strip-scroll flex gap-[22px] overflow-x-auto overscroll-x-contain border-b border-line px-0.5", className)}
+    className={cn("strip-scroll flex max-w-full gap-4 overflow-x-auto overscroll-x-contain border-b border-line px-0.5 desk:gap-[22px]", className)}
     {...props}
   />
 ))

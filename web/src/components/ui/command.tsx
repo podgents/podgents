@@ -3,10 +3,12 @@
 import * as React from "react"
 import { type DialogProps } from "@radix-ui/react-dialog"
 import { Command as CommandPrimitive } from "cmdk"
-import { Search } from "lucide-react"
+import { Search, X } from "lucide-react"
 
 import { cn } from "@/lib/cn"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { translate, useI18nOptional } from "@/lib/i18n"
+import { DEFAULT_LOCALE } from "@/lib/messages"
 
 /**
  * shadcn Command (cmdk): filtering, arrow keys, Enter execution, and combobox
@@ -25,18 +27,22 @@ const Command = React.forwardRef<
 ))
 Command.displayName = CommandPrimitive.displayName
 
+const CommandDialogContext = React.createContext(false)
+
 const CommandDialog = ({ children, title, ...props }: DialogProps & { title: string }) => {
   return (
     <Dialog {...props}>
       <DialogContent
         showClose={false}
-        className="w-[620px] gap-0 overflow-hidden rounded-[14px] border-line p-0 shadow-lg"
+        className="w-full max-w-[620px] self-start mt-[max(0.5rem,var(--safe-top))] gap-0 overflow-hidden rounded-[14px] border-line p-0 shadow-lg desk:mt-0 desk:self-center"
         data-command="true"
       >
         <DialogTitle className="sr-only">{title}</DialogTitle>
-        <Command shouldFilter={false} loop>
-          {children}
-        </Command>
+        <CommandDialogContext.Provider value={true}>
+          <Command shouldFilter={false} loop>
+            {children}
+          </Command>
+        </CommandDialogContext.Provider>
       </DialogContent>
     </Dialog>
   )
@@ -45,23 +51,38 @@ const CommandDialog = ({ children, title, ...props }: DialogProps & { title: str
 const CommandInput = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive.Input>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input> & { trailing?: React.ReactNode }
->(({ className, trailing, ...props }, ref) => (
-  <div className="flex items-center gap-2.5 border-b border-line px-[18px] py-3.5" cmdk-input-wrapper="">
-    <Search className="ic flex-none text-ink-3" aria-hidden="true" />
-    <CommandPrimitive.Input
-      ref={ref}
-      className={cn(
-        "flex h-6 w-full flex-1 rounded-none border-0 bg-transparent p-0 text-[15px] text-ink outline-none",
-        "placeholder:text-ink-4 focus-visible:shadow-none disabled:cursor-not-allowed disabled:opacity-50",
-        className,
-      )}
-      {...props}
-    />
-    {trailing}
-    {/* Touch screens have no Esc key, so skip a hint that can't be pressed. */}
-    <kbd className="hidden desk:inline">Esc</kbd>
-  </div>
-))
+>(({ className, trailing, ...props }, ref) => {
+  const inDialog = React.useContext(CommandDialogContext)
+  const i18n = useI18nOptional()
+  const closeLabel = i18n?.t("common.close") ?? translate(DEFAULT_LOCALE, "common.close")
+  return (
+    <div className="flex items-center gap-2.5 border-b border-line px-4 py-3 desk:px-[18px] desk:py-3.5" cmdk-input-wrapper="">
+      <Search className="ic flex-none text-ink-3" aria-hidden="true" />
+      <CommandPrimitive.Input
+        ref={ref}
+        className={cn(
+          "flex h-6 w-full min-w-0 flex-1 rounded-none border-0 bg-transparent p-0 text-[16px] text-ink outline-none desk:text-[15px]",
+          "placeholder:text-ink-4 focus-visible:shadow-none disabled:cursor-not-allowed disabled:opacity-50",
+          className,
+        )}
+        {...props}
+      />
+      {trailing}
+      {inDialog ? (
+        <>
+          {/* Touch screens have no Esc key, so show a close button on narrow viewports. */}
+          <kbd className="hidden desk:inline">Esc</kbd>
+          <DialogClose
+            className="grid size-8 flex-none place-items-center rounded-[9px] text-ink-3 transition-colors duration-150 hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring desk:hidden"
+            aria-label={closeLabel}
+          >
+            <X className="ic" aria-hidden="true" />
+          </DialogClose>
+        </>
+      ) : null}
+    </div>
+  )
+})
 CommandInput.displayName = CommandPrimitive.Input.displayName
 
 const CommandList = React.forwardRef<
@@ -126,7 +147,7 @@ const CommandItem = React.forwardRef<
 CommandItem.displayName = CommandPrimitive.Item.displayName
 
 const CommandShortcut = ({ className, ...props }: React.HTMLAttributes<HTMLSpanElement>) => (
-  <span className={cn("ml-auto text-tiny tracking-widest text-ink-4", className)} {...props} />
+  <span className={cn("ml-auto hidden max-w-[35%] truncate text-tiny tracking-widest text-ink-4 desk:inline", className)} {...props} />
 )
 CommandShortcut.displayName = "CommandShortcut"
 

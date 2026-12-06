@@ -75,7 +75,7 @@ export function ProjectLinkInput({
         <PopoverContent
           align="start"
           sideOffset={4}
-          className="w-[var(--radix-popover-trigger-width)] min-w-[260px] p-1"
+          className="w-[var(--radix-popover-trigger-width)] min-w-[min(260px,calc(100vw-24px))] max-w-[calc(100vw-24px)] p-1"
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
         >
@@ -93,7 +93,7 @@ export function ProjectLinkInput({
                   }}
                   className="flex w-full items-center gap-1.5 rounded-sm px-2 py-1.5 text-left transition-colors duration-150 hover:bg-surface-3 focus-visible:bg-surface-3 focus-visible:outline-none"
                 >
-                  <span className="flex-none text-tiny text-ink-3">{linkHost(option)}</span>
+                  <span className="max-w-[50%] flex-none truncate text-tiny text-ink-3">{linkHost(option)}</span>
                   <span className="truncate font-mono text-mini text-ink-2">{linkPath(option) || "/"}</span>
                 </button>
               </li>

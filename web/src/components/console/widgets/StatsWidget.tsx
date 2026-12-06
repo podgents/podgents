@@ -154,7 +154,7 @@ export function StatsWidget({
 
   return (
     <div className="relative flex h-full min-h-0 flex-col p-3.5">
-      <div className="flex flex-none items-center gap-2 pr-12">
+      <div className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1.5 pr-8 desk:pr-12">
         <a
           href="#/stats"
           className="inline-flex items-center gap-1.5 text-body font-semibold text-ink transition-colors duration-150 hover:text-brand-500"

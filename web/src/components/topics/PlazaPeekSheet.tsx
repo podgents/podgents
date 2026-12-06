@@ -158,7 +158,7 @@ export function PlazaPeekSheet({
     <Sheet open={Boolean(topic)} onOpenChange={(open) => { if (!open) onClose(); }}>
       <SheetContent
         side="right"
-        className="flex w-[min(94vw,480px)] flex-col gap-0 border-l border-line bg-surface p-0"
+        className="flex w-full flex-col gap-0 border-l border-line bg-surface p-0 desk:w-[min(94vw,480px)]"
       >
         <SheetHeader className="sr-only">
           <SheetTitle>{activeTopic?.title ?? t("topics.plaza.title")}</SheetTitle>
@@ -167,7 +167,7 @@ export function PlazaPeekSheet({
 
         {activeTopic ? (
           <>
-            <div className="flex flex-none flex-col gap-3 border-b border-line-soft px-5 pb-4 pt-5 pr-12">
+            <div className="flex flex-none flex-col gap-3 border-b border-line-soft px-4 pb-4 pt-[calc(1rem+var(--safe-top))] pr-12 desk:px-5 desk:pt-5">
               <div className="flex flex-wrap items-center gap-2">
                 {canManage ? (
                   <TopicStatusMenu
@@ -330,7 +330,7 @@ export function PlazaPeekSheet({
                             {format.relative(message.created_at)}
                           </span>
                         </div>
-                        <div className="text-body text-ink-2">
+                        <div className="min-w-0 [overflow-wrap:anywhere] text-body text-ink-2">
                           {message.body ? (
                             <Markdown source={message.body} mentionNames={mentionNames} />
                           ) : (
@@ -359,7 +359,7 @@ export function PlazaPeekSheet({
                     placeholder={t("topics.plaza.quickReplyPlaceholder")}
                     aria-label={t("topics.plaza.quickReplyPlaceholder")}
                     disabled={sending}
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-body text-ink placeholder:text-ink-4 focus:border-brand-400 focus:outline-none focus:shadow-ring"
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-[16px] text-ink placeholder:text-ink-4 focus:border-brand-400 focus:outline-none focus:shadow-ring desk:text-body"
                   />
                   <Button
                     type="submit"

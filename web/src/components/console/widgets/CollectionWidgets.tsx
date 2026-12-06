@@ -122,7 +122,7 @@ export function TopicsCollectionWidget({
 
   return (
     <div className="flex h-full min-h-0 flex-col p-3.5">
-      <header className="flex flex-none items-center gap-2 pb-2.5 pr-12">
+      <header className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1.5 pb-2.5 pr-8 desk:pr-12">
         <MessageSquare className="h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" />
         <a href="#/topics" className="truncate text-body font-semibold text-ink hover:text-brand-500">
           {t("console.module.topics")}
@@ -130,8 +130,8 @@ export function TopicsCollectionWidget({
         <span className="console-inset-tile rounded-pill px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-4">
           {filtered.length}
         </span>
-        <div className="ml-auto flex items-center gap-1">
-          <div className="console-inset-tile flex items-center gap-0.5 rounded-pill p-0.5">
+        <div className="ml-auto flex max-w-full items-center gap-1">
+          <div className="console-inset-tile strip-scroll flex max-w-full items-center gap-0.5 overflow-x-auto rounded-pill p-0.5">
             {(["all", "mine", "unread"] as const).map((item) => (
               <button
                 key={item}
@@ -317,7 +317,7 @@ export function AppsCollectionWidget({
 
   return (
     <div className="flex h-full min-h-0 flex-col p-3.5">
-      <header className="flex flex-none items-center gap-2 pb-2.5 pr-12">
+      <header className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1.5 pb-2.5 pr-8 desk:pr-12">
         <Package className="h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" />
         <a href="#/apps" className="truncate text-body font-semibold text-ink hover:text-brand-500">
           {t("console.module.apps")}
@@ -325,7 +325,7 @@ export function AppsCollectionWidget({
         <span className="console-inset-tile rounded-pill px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-4">
           {filtered.length}
         </span>
-        <div className="console-inset-tile ml-auto flex items-center gap-0.5 rounded-pill p-0.5">
+        <div className="console-inset-tile strip-scroll ml-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-pill p-0.5">
           {(["all", "attention", "healthy"] as const).map((item) => (
             <button
               key={item}
@@ -455,7 +455,7 @@ export function AutomationsCollectionWidget({
 
   return (
     <div className="flex h-full min-h-0 flex-col p-3.5">
-      <header className="flex flex-none items-center gap-2 pb-2.5 pr-12">
+      <header className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1.5 pb-2.5 pr-8 desk:pr-12">
         <Sparkles className="h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" />
         <a href="#/automations" className="truncate text-body font-semibold text-ink hover:text-brand-500">
           {t("console.module.automations")}
@@ -463,7 +463,7 @@ export function AutomationsCollectionWidget({
         <span className="console-inset-tile rounded-pill px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-4">
           {filtered.length}
         </span>
-        <div className="console-inset-tile ml-auto flex items-center gap-0.5 rounded-pill p-0.5">
+        <div className="console-inset-tile strip-scroll ml-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-pill p-0.5">
           {(["all", "enabled", "scheduled"] as const).map((item) => (
             <button
               key={item}
@@ -612,7 +612,7 @@ export function InfraCollectionWidget({
 
   return (
     <div className="flex h-full min-h-0 flex-col p-3.5">
-      <header className="flex flex-none items-center gap-2 pb-2.5 pr-12">
+      <header className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1.5 pb-2.5 pr-8 desk:pr-12">
         <Server className="h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" />
         <a href="#/infra" className="truncate text-body font-semibold text-ink hover:text-brand-500">
           {t("console.module.infra")}
@@ -620,7 +620,7 @@ export function InfraCollectionWidget({
         <span className="console-inset-tile rounded-pill px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-4">
           {rows.length}
         </span>
-        <div className="console-inset-tile ml-auto flex items-center gap-0.5 rounded-pill p-0.5">
+        <div className="console-inset-tile strip-scroll ml-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-pill p-0.5">
           {(["all", "machines", "clusters", "environments"] as const).map((item) => (
             <button
               key={item}
@@ -698,7 +698,7 @@ export function AgentsCollectionWidget() {
         </span>
       </header>
 
-      <div className="console-board-scroll grid min-h-0 flex-1 grid-cols-2 content-start gap-2 overflow-y-auto">
+      <div className="console-board-scroll grid min-h-0 flex-1 grid-cols-1 content-start gap-2 overflow-y-auto desk:grid-cols-2">
         {activeAgents.length === 0 ? (
           <div className="col-span-2 grid h-full place-items-center text-tiny text-ink-4">{t("console.agent.empty")}</div>
         ) : (

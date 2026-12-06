@@ -335,21 +335,21 @@ export function RuntimeDetailDialog({
           ) : agentRows.length === 0 ? (
             <p className="mt-1 text-micro text-ink-4">{t("infra.machine.tool.statsNoRuns")}</p>
           ) : (
-            <div className="mt-1 flex flex-col gap-0.5">
-              <div className="flex items-center gap-3 pb-0.5 text-[10px] text-ink-4">
+            <div className="mt-1 flex flex-col gap-1.5 sm:gap-0.5">
+              <div className="hidden items-center gap-3 pb-0.5 text-[10px] text-ink-4 sm:flex">
                 <span className="min-w-0 flex-1" />
                 <span className="w-16 text-right">{t("infra.machine.tool.statsRuns")}</span>
                 <span className="w-14 text-right">{t("infra.machine.tool.statsSuccess")}</span>
                 <span className="w-16 text-right">{t("infra.machine.tool.statsTokens")}</span>
               </div>
               {agentRows.slice(0, 4).map((row) => (
-                <div key={row.key} className="flex items-center gap-3 text-micro">
-                  <span className="min-w-0 flex-1 truncate text-ink-2">{row.name || t("infra.machine.tool.statsUnknownAgent")}</span>
-                  <span className="w-16 text-right tabular-nums text-ink-3">
+                <div key={row.key} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-micro sm:flex-nowrap">
+                  <span className="min-w-0 flex-1 basis-full truncate font-medium text-ink-2 sm:basis-auto sm:font-normal">{row.name || t("infra.machine.tool.statsUnknownAgent")}</span>
+                  <span className="tabular-nums text-ink-3 sm:w-16 sm:text-right">
                     {t("infra.machine.tool.statsRunsUnit", { count: format.number(row.runs) })}
                   </span>
-                  <span className="w-14 text-right tabular-nums text-ink-3">{formatStatsPercent(row.success_rate, locale)}</span>
-                  <span className="w-16 text-right font-mono tabular-nums text-ink-4">{formatTokenAmount(row.tokens.total, locale)}</span>
+                  <span className="tabular-nums text-ink-3 sm:w-14 sm:text-right">{formatStatsPercent(row.success_rate, locale)}</span>
+                  <span className="ml-auto font-mono tabular-nums text-ink-4 sm:ml-0 sm:w-16 sm:text-right">{formatTokenAmount(row.tokens.total, locale)}</span>
                 </div>
               ))}
             </div>

@@ -632,7 +632,7 @@ export function ConsolePage() {
           />
         </div>
 
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center">
+        <div className="pointer-events-none absolute inset-x-0 bottom-[calc(0.75rem+var(--safe-bottom))] z-30 flex justify-center px-2.5">
           <ConsoleDesktopDock
             zones={visibleZones}
             presetZones={allPresetZones}

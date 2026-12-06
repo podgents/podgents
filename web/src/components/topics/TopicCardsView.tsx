@@ -210,7 +210,9 @@ export function TopicCardsView({
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [gridNode, setGridNode] = useState<HTMLDivElement | null>(null);
-  const [canvasWidth, setCanvasWidth] = useState(1200);
+  const [canvasWidth, setCanvasWidth] = useState(() =>
+    typeof window === "undefined" ? 1200 : Math.min(1200, Math.max(280, window.innerWidth - 28)),
+  );
 
   // Pressing `/` outside text inputs focuses the wall search bar for fast keyboard filtering.
   useEffect(() => {
@@ -782,8 +784,8 @@ export function TopicCardsView({
           <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} />
           <h1 className="cards-title desk:sr-only">{t("nav.topics")}</h1>
           <TopicLayoutSwitch value="cards" onChange={onLayoutChange} />
-          <span className="cards-head-sep hidden md:block" aria-hidden="true" />
-          <div className="cards-quick-filters hidden md:flex">
+          <span className="cards-head-sep hidden desk:block" aria-hidden="true" />
+          <div className="cards-quick-filters hidden desk:flex">
             <QuickFilters
               value={filters}
               onChange={onFiltersChange}
@@ -874,11 +876,13 @@ export function TopicCardsView({
             size="sm"
             variant="primary"
             data-guide="topics-new"
+            aria-label={t("topics.new")}
+            title={t("topics.new")}
             onClick={onOpenNew}
-            className="h-8 gap-1.5 rounded-[9px] px-3 text-mini font-medium shadow-none desk:hidden"
+            className="h-8 gap-1.5 rounded-[9px] px-2.5 text-mini font-medium shadow-none sm:px-3 desk:hidden"
           >
             <SquarePen className="size-3.5 flex-none" aria-hidden="true" />
-            <span>{t("topics.new")}</span>
+            <span className="hidden sm:inline">{t("topics.new")}</span>
           </Button>
         </div>
       </header>
@@ -919,7 +923,7 @@ export function TopicCardsView({
                 </button>
                 <button
                   type="button"
-                  className="tc-new-updates-btn"
+                  className="tc-new-updates-btn hidden desk:inline-flex"
                   onClick={() => openTopicSidebar(pendingUpdates[0]!.id, true)}
                 >
                   <PanelRight className="h-3 w-3 flex-none" aria-hidden="true" />
@@ -1086,7 +1090,7 @@ export function TopicCardsView({
         <SheetContent
           side="right"
           showClose={false}
-          className="tc-sheet-content flex w-[min(95vw,1120px)] max-w-none flex-col gap-0 overflow-hidden border-l border-line bg-surface p-0"
+          className="tc-sheet-content flex w-full max-w-none flex-col gap-0 overflow-hidden border-l border-line bg-surface p-0 desk:w-[min(95vw,1120px)]"
         >
           <SheetHeader className="sr-only">
             <SheetTitle>

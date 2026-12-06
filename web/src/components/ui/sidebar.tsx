@@ -263,14 +263,14 @@ const Sidebar = React.forwardRef<
             // Narrow-screen drawer: the top workspace switcher and bottom account are fixed and
             // only the middle nav scrolls; the top-right is reserved for the close button, so the
             // switcher row stops offsetting and the two never overlap.
-            className="w-[--sidebar-width] gap-0 border-r border-line bg-surface-2 p-0"
+            className="w-[min(84vw,272px)] gap-0 border-r border-line bg-surface-2 p-0"
             style={{ "--sidebar-width": SIDEBAR_WIDTH_MOBILE } as React.CSSProperties}
           >
             <SheetHeader className="sr-only">
               <SheetTitle>{t("shell.navigation")}</SheetTitle>
               <SheetDescription>{t("shell.navigationDescription")}</SheetDescription>
             </SheetHeader>
-            <div className="flex h-full min-h-0 w-full flex-col overflow-hidden pb-[var(--safe-bottom)] [&>[data-sidebar=header]]:pr-14">
+            <div className="flex h-full min-h-0 w-full flex-col overflow-hidden pt-[var(--safe-top)] pb-[var(--safe-bottom)] [&>[data-sidebar=header]]:pr-14">
               {children}
             </div>
           </SheetContent>
@@ -334,8 +334,9 @@ Sidebar.displayName = "Sidebar"
 
 const SidebarTrigger = React.forwardRef<React.ElementRef<typeof Button>, React.ComponentProps<typeof Button>>(
   ({ className, onClick, ...props }, ref) => {
-    const { toggleSidebar } = useSidebar()
+    const sidebar = React.useContext(SidebarContext)
     const i18n = useI18nOptional()
+    if (!sidebar) return null
     const openLabel = i18n?.t("shell.openNavigation") ?? translate(DEFAULT_LOCALE, "shell.openNavigation")
 
     return (
@@ -347,7 +348,7 @@ const SidebarTrigger = React.forwardRef<React.ElementRef<typeof Button>, React.C
         className={className}
         onClick={(event) => {
           onClick?.(event)
-          toggleSidebar()
+          sidebar.toggleSidebar()
         }}
         {...props}
       >
@@ -605,7 +606,7 @@ const SidebarMenuAction = React.forwardRef<
         "absolute right-1.5 top-2.5 flex aspect-square w-5 items-center justify-center rounded-[6px] p-0 text-ink-3 outline-none",
         "transition-colors duration-150 hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring",
         "[&>svg]:size-3.5 [&>svg]:shrink-0",
-        showOnHover && "group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 data-[state=open]:opacity-100 md:opacity-0",
+        showOnHover && "group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 data-[state=open]:opacity-100 desk:opacity-0",
         className,
       )}
       {...props}

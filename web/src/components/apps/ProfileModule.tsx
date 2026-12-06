@@ -480,7 +480,7 @@ export function ProfileModule({
       {failure ? <ErrorNotice failure={failure} /> : null}
 
       {canEdit && dirty ? (
-        <div className="sticky bottom-4 z-10 flex items-center justify-end gap-2 rounded-xl border border-line bg-surface/95 px-4 py-3 shadow-sm backdrop-blur animate-rise">
+        <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-end gap-2 rounded-xl border border-line bg-surface/95 px-4 py-3 shadow-sm backdrop-blur animate-rise">
           <Button type="button" variant="ghost" size="sm" onClick={() => setDraft(initial)} disabled={saving}>
             <RotateCcw className="ic h-3.5 w-3.5" aria-hidden="true" />
             {t("common.cancel")}

@@ -100,7 +100,7 @@ cd podgents
         </div>
 
         {/* Interactive Live System Topology with dedicated inline SVG connector columns */}
-        <div className="rounded-2xl border border-code-line bg-code-bg p-5 desk:p-7">
+        <div className="rounded-2xl border border-code-line bg-code-bg p-4 desk:p-7">
           <div className="grid items-center gap-4 desk:grid-cols-[minmax(0,1fr)_52px_minmax(0,1.22fr)_52px_minmax(0,1fr)] desk:gap-0">
             <button
               type="button"
@@ -112,7 +112,7 @@ cd podgents
                   : "border-code-line bg-code-head hover:border-brand-500",
               )}
             >
-              <div className="flex items-center justify-between font-mono text-[10.5px] uppercase tracking-wider text-jade">
+              <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10.5px] uppercase tracking-wider text-jade">
                 <span>{zh ? "客户端入口" : "Clients"}</span>
                 <span>REST · SSE · WSS</span>
               </div>
@@ -149,7 +149,7 @@ cd podgents
                   : "border-code-line bg-code-head hover:border-brand-500",
               )}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="inline-flex items-center gap-2 text-small font-bold text-on-brand">
                   <LogoMark className="size-4.5" />
                   podgents-controlplane
@@ -162,7 +162,7 @@ cd podgents
                 <span className="rounded-xs bg-code-bg px-2 py-1">K8s · Automations</span>
                 <span className="rounded-xs bg-code-bg px-2 py-1">Vault · WSS SSH</span>
               </div>
-              <div className="flex items-center justify-between rounded-sm border border-code-line bg-code-bg px-2.5 py-1.5 font-mono text-[11px] text-on-brand">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-sm border border-code-line bg-code-bg px-2.5 py-1.5 font-mono text-[11px] text-on-brand">
                 <span className="inline-flex items-center gap-1.5">
                   <Database className="size-3.5 text-jade" aria-hidden="true" />
                   PostgreSQL 16
@@ -198,7 +198,7 @@ cd podgents
                   : "border-code-line bg-code-head hover:border-brand-500",
               )}
             >
-              <div className="flex items-center justify-between font-mono text-[10.5px] uppercase tracking-wider text-terra">
+              <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10.5px] uppercase tracking-wider text-terra">
                 <span>{zh ? "执行与集群" : "Execution"}</span>
                 <span>Heartbeat &amp; Lease</span>
               </div>

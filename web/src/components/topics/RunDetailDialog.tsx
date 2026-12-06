@@ -54,7 +54,7 @@ export function RunDetailDialog({ topicId, runId, config, onClose }: {
       <DialogContent ref={contentRef} showClose={false} aria-describedby={undefined}
         onOpenAutoFocus={(event) => { event.preventDefault(); contentRef.current?.focus() }}
         onCloseAutoFocus={(event) => { event.preventDefault(); returnFocus.current?.focus() }}
-        className="flex h-[min(560px,calc(100dvh-32px))] w-full max-w-[800px] flex-col gap-0 overflow-hidden rounded-xl p-0">
+        className="flex h-[calc(100dvh-24px)] w-full max-w-[800px] flex-col gap-0 overflow-hidden rounded-xl p-0 desk:h-[min(560px,calc(100dvh-48px))]">
         <DialogTitle className="sr-only">{t("chat.run.debugTitle", { name: agentName })}</DialogTitle>
         {run ? (
           <RunDetail run={run} config={config} agentName={agentName} machineName={machineName}

@@ -92,7 +92,7 @@ export function PermissionMatrix({ selected, onChange, disabledPoints, defaultOp
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-[240px] flex-1 desk:max-w-[280px]">
+        <div className="relative w-full min-w-0 flex-1 sm:min-w-[200px] desk:max-w-[280px]">
           <Search className="ic pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden="true" />
           <Input
             value={query}
@@ -115,22 +115,23 @@ export function PermissionMatrix({ selected, onChange, disabledPoints, defaultOp
         <span className="text-mini text-ink-3" aria-live="polite">
           {t("agent.perm.summary", { selected: selectedEnabled, total: enabledCount || PERMISSION_TOTAL })}
         </span>
-        <span className="flex-1" />
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => setOpen(new Set(PERMISSION_CATEGORIES.map((category) => category.key)))}
-        >
-          {t("agent.perm.expandAll")}
-        </Button>
-        <Button
-          size="sm"
-          disabled={readOnly || selectedSet.size === 0}
-          onClick={() => onChange([])}
-        >
-          <X className="ic" aria-hidden="true" />
-          {t("agent.perm.clear")}
-        </Button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpen(new Set(PERMISSION_CATEGORIES.map((category) => category.key)))}
+          >
+            {t("agent.perm.expandAll")}
+          </Button>
+          <Button
+            size="sm"
+            disabled={readOnly || selectedSet.size === 0}
+            onClick={() => onChange([])}
+          >
+            <X className="ic" aria-hidden="true" />
+            {t("agent.perm.clear")}
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-col gap-2.5">
@@ -183,7 +184,7 @@ export function PermissionMatrix({ selected, onChange, disabledPoints, defaultOp
               </div>
 
               {expanded ? (
-                <div className="grid animate-rise grid-cols-1 gap-x-4 gap-y-0.5 px-4 pb-3.5 pl-[60px] desk:grid-cols-2">
+                <div className="grid animate-rise grid-cols-1 gap-x-4 gap-y-0.5 px-3 pb-3.5 desk:grid-cols-2 desk:px-4 desk:pl-[60px]">
                   {items.map((item) => {
                     const checked = selectedSet.has(item.point);
                     const disabled = disabledPoints?.has(item.point) ?? false;

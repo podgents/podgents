@@ -134,7 +134,7 @@ export function AppFrame({
 
           <header
             className={cn(
-              "flex h-12 flex-none items-center gap-2 border-b border-line bg-surface px-3 desk:hidden",
+              "flex min-h-12 flex-none items-center gap-2 border-b border-line bg-surface px-3 pt-[var(--safe-top)] desk:hidden",
               !mobileHeader && "hidden",
             )}
           >
@@ -189,7 +189,7 @@ function AppSidebar({ active, desktopDownloadUrl }: { active?: string; desktopDo
   const showUnread = unreadTopics > 0 && active !== "topics"
   const { locale, available, setLocale } = useLocalePreference()
   const { resolvedTheme, setTheme, motion, reduceMotion, setReduceMotion } = usePreferences()
-  const { pinSidebar, isMobile } = useSidebar()
+  const { pinSidebar, isMobile, setOpenMobile } = useSidebar()
   const otherLocale = available.find((candidate) => candidate !== locale)
 
   const workspace = session?.workspace ?? null
@@ -221,7 +221,13 @@ function AppSidebar({ active, desktopDownloadUrl }: { active?: string; desktopDo
                     tooltip={t(item.labelKey)}
                     className="gap-0 p-0"
                   >
-                    <a href={`#/${item.key}`} aria-current={active === item.key ? "page" : undefined}>
+                    <a
+                      href={`#/${item.key}`}
+                      aria-current={active === item.key ? "page" : undefined}
+                      onClick={() => {
+                        if (isMobile) setOpenMobile(false)
+                      }}
+                    >
                       <SidebarIconSlot className={cn("text-ink-3", active === item.key && "text-terra")}>
                         <span className="relative grid place-items-center">
                           {item.icon}
@@ -318,7 +324,7 @@ function WorkspaceMenu({
   const session = useOptionalSession()
   const workspaces = session?.workspaces ?? []
   const menuWidth = useSidebarMenuWidth()
-  const { isMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
 
   return (
     <Menu
@@ -370,6 +376,7 @@ function WorkspaceMenu({
               onSelect={() => {
                 session?.selectWorkspace(item.id)
                 close()
+                if (isMobile) setOpenMobile(false)
               }}
             >
               {item.name}
@@ -380,6 +387,7 @@ function WorkspaceMenu({
             icon={<Plus className="ic" aria-hidden="true" />}
             onSelect={() => {
               close()
+              if (isMobile) setOpenMobile(false)
               navigate("new-workspace")
             }}
           >
@@ -421,6 +429,10 @@ function AccountMenu({
   const { t } = useI18n()
   const menuWidth = useSidebarMenuWidth()
   const desktop = desktopBridge()
+  const { isMobile, setOpenMobile } = useSidebar()
+  const closeDrawer = () => {
+    if (isMobile) setOpenMobile(false)
+  }
 
   return (
     <Menu
@@ -452,6 +464,7 @@ function AccountMenu({
             icon={<Settings className="ic" aria-hidden="true" />}
             onSelect={() => {
               close()
+              closeDrawer()
               navigate("settings/preferences")
             }}
           >
@@ -461,6 +474,7 @@ function AccountMenu({
             icon={<BookOpen className="ic" aria-hidden="true" />}
             onSelect={() => {
               close()
+              closeDrawer()
               navigate("docs")
             }}
           >
@@ -470,6 +484,7 @@ function AccountMenu({
             icon={<Compass className="ic" aria-hidden="true" />}
             onSelect={() => {
               close()
+              closeDrawer()
               navigate("settings/guides")
             }}
           >
@@ -564,7 +579,7 @@ export function PageScaffold({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const framed = Boolean(header || tabs)
   const width = bleed ? "w-full" : wide ? "max-w-[1360px]" : "max-w-[1180px]"
-  const gutter = bleed ? "px-4 desk:px-5" : "px-4 desk:px-7"
+  const gutter = bleed ? "px-3.5 desk:px-5" : "px-3.5 desk:px-7"
   const margin = bleed ? undefined : "mx-auto"
 
   useLayoutEffect(() => {
@@ -593,7 +608,7 @@ export function PageScaffold({
       >
         <div
           className={cn(
-            "pb-10 desk:pb-12",
+            "pb-[calc(2.5rem+var(--safe-bottom))] desk:pb-12",
             margin,
             gutter,
             width,
@@ -610,7 +625,7 @@ export function PageScaffold({
 /** Page padding container (prototype `.page-pad`). Used by full pages without a declared header (onboarding, status). */
 export function PagePad({ children, className, wide = false }: { children: ReactNode; className?: string; wide?: boolean }) {
   return (
-    <div className={cn("mx-auto px-4 pb-10 pt-4 desk:px-7 desk:pb-12 desk:pt-6", wide ? "max-w-[1360px]" : "max-w-[1180px]", className)}>
+    <div className={cn("mx-auto px-3.5 pb-[calc(2.5rem+var(--safe-bottom))] pt-4 desk:px-7 desk:pb-12 desk:pt-6", wide ? "max-w-[1360px]" : "max-w-[1180px]", className)}>
       {children}
     </div>
   )
@@ -659,7 +674,7 @@ export function PageToolbar({
       {hasFilters ? (
         <div
           data-page-toolbar-filters=""
-          className="strip-scroll order-3 -mx-4 flex w-full min-w-0 items-center gap-2 overflow-x-auto px-4 desk:order-none desk:mx-0 desk:w-auto desk:flex-1 desk:flex-wrap desk:overflow-visible desk:px-0"
+          className="strip-scroll order-3 -mx-3.5 flex w-[calc(100%+1.75rem)] min-w-0 flex-nowrap items-center gap-2 overflow-x-auto px-3.5 [&>*]:max-w-none [&>*]:shrink-0 desk:order-none desk:mx-0 desk:w-auto desk:flex-1 desk:flex-wrap desk:overflow-visible desk:px-0 desk:[&>*]:max-w-full"
         >
           {filters}
         </div>

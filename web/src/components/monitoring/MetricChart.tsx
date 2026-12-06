@@ -22,7 +22,7 @@ const PR = 12;
 const PT = 12;
 const PB = 24;
 const HEIGHT = 188;
-const MIN_WIDTH = 280;
+const MIN_WIDTH = 160;
 
 export function formatMetricValue(value: number, unit: MetricUnit = "number"): string {
   if (!Number.isFinite(value)) return "—";
@@ -174,7 +174,7 @@ export function MetricChart({
           </div>
         ) : null}
 
-        <div ref={containerRef} className="relative min-w-0 flex-1 select-none">
+        <div ref={containerRef} className="relative min-w-0 flex-1 select-none overflow-hidden">
           {loading && visibleSeries.length === 0 ? (
             <div className="grid place-items-center" style={{ height }}>
               <MosaicSpinner size={18} label={t("common.loading")} />
@@ -189,13 +189,36 @@ export function MetricChart({
           ) : (
             <>
               <svg
-                width={width}
+                width="100%"
                 height={height}
-                className="block overflow-visible"
-                onMouseLeave={() => setHoverIndex(null)}
-                onMouseMove={(event) => {
+                viewBox={`0 0 ${width} ${height}`}
+                className="block max-w-full"
+                onPointerLeave={() => setHoverIndex(null)}
+                onPointerDown={(event) => {
                   const rect = event.currentTarget.getBoundingClientRect();
-                  const relX = event.clientX - rect.left;
+                  const relX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * width;
+                  if (relX < PL || relX > width - PR || timestamps.length === 0) {
+                    setHoverIndex(null);
+                    return;
+                  }
+                  const ratio = (relX - PL) / plotW;
+                  const targetTS = minTS + ratio * tsSpan;
+                  let bestIdx = 0;
+                  let bestDist = Infinity;
+                  for (let i = 0; i < timestamps.length; i++) {
+                    const ts = timestamps[i];
+                    if (ts === undefined) continue;
+                    const dist = Math.abs(ts - targetTS);
+                    if (dist < bestDist) {
+                      bestDist = dist;
+                      bestIdx = i;
+                    }
+                  }
+                  setHoverIndex(bestIdx);
+                }}
+                onPointerMove={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const relX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * width;
                   if (relX < PL || relX > width - PR || timestamps.length === 0) {
                     setHoverIndex(null);
                     return;

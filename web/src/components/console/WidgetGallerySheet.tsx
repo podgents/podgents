@@ -412,13 +412,13 @@ export function WidgetGallerySheet({
 
   return (
     <Sheet open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <SheetContent side="right" className="flex w-[min(92vw,440px)] flex-col gap-0 p-0">
-        <SheetHeader className="flex-none border-b border-line px-5 pb-3.5 pt-4">
-          <div className="flex items-center gap-3 pr-8">
-            <SheetTitle className="flex-1 truncate text-title">{t("console.gallery.title")}</SheetTitle>
+      <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 desk:w-[min(92vw,440px)]">
+        <SheetHeader className="flex-none border-b border-line px-4 pb-3.5 pt-[calc(1rem+var(--safe-top))] desk:px-5 desk:pt-4">
+          <div className="flex flex-wrap items-center gap-2 pr-9 desk:flex-nowrap desk:gap-3 desk:pr-8">
+            <SheetTitle className="min-w-0 flex-1 truncate text-title">{t("console.gallery.title")}</SheetTitle>
             {editableZones.length > 1 ? (
               <Select value={activeZoneId} onValueChange={onSelectZone}>
-                <SelectTrigger className="h-7 w-[132px] text-micro" aria-label={t("console.gallery.targetZone")}>
+                <SelectTrigger className="h-7 w-[124px] text-micro desk:w-[132px]" aria-label={t("console.gallery.targetZone")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -452,7 +452,7 @@ export function WidgetGallerySheet({
             />
           </div>
 
-          <div className="mt-2.5 flex flex-wrap gap-1">
+          <div className="strip-scroll -mx-4 mt-2.5 flex flex-nowrap gap-1 overflow-x-auto px-4 desk:mx-0 desk:flex-wrap desk:overflow-visible desk:px-0">
             {CATEGORIES.map((cat) => {
               const active = category === cat;
               return (
@@ -461,7 +461,7 @@ export function WidgetGallerySheet({
                   type="button"
                   onClick={() => setCategory(cat)}
                   className={cn(
-                    "h-6 rounded-pill border px-2.5 text-micro font-medium transition-colors duration-150",
+                    "h-7 flex-none whitespace-nowrap rounded-pill border px-2.5 text-micro font-medium transition-colors duration-150 desk:h-6",
                     active
                       ? "border-brand bg-brand-solid text-on-brand"
                       : "border-line bg-surface text-ink-2 hover:border-line-2 hover:text-ink",
@@ -474,7 +474,7 @@ export function WidgetGallerySheet({
           </div>
         </SheetHeader>
 
-        <div className="console-board-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-3.5">
+        <div className="console-board-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pb-[calc(1rem+var(--safe-bottom))] pt-3.5">
           {visibleEntries.length === 0 ? (
             <div className="grid flex-1 place-items-center py-12 text-small text-ink-4">
               {t("console.gallery.empty")}
@@ -506,7 +506,7 @@ export function WidgetGallerySheet({
                     ) : null}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1 pl-[42px]">
+                  <div className="flex flex-wrap items-center gap-1 pl-0 desk:pl-[42px]">
                     {spec.allowedSizes.map((size) => (
                       <button
                         key={size}

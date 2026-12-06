@@ -246,10 +246,10 @@ export function AppDetailPage({
 
   const header = (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <BackLink label={t("apps.back")} onClick={() => navigate("apps")} />
         <span className="text-small text-ink-4">·</span>
-        <span className="text-small text-ink-4">{t("apps.updated", { time: format.relative(app.updated_at) })}</span>
+        <span className="min-w-0 truncate text-small text-ink-4">{t("apps.updated", { time: format.relative(app.updated_at) })}</span>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface px-4 py-3.5 shadow-sm transition-colors">
@@ -259,7 +259,7 @@ export function AppDetailPage({
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="m-0 truncate text-h2 font-semibold tracking-tight text-ink">{app.name}</h1>
               {sourceLabel ? (
-                <span className="inline-flex max-w-[300px] items-center gap-1.5 rounded-pill border border-line bg-surface-2 px-2.5 py-0.5 text-micro text-ink-2">
+                <span className="inline-flex max-w-full items-center gap-1.5 rounded-pill border border-line bg-surface-2 px-2.5 py-0.5 text-micro text-ink-2 sm:max-w-[300px]">
                   {app.source === "git" ? (
                     <GitBranch className="h-3 w-3 flex-none text-ink-4" aria-hidden="true" />
                   ) : (
@@ -303,7 +303,7 @@ export function AppDetailPage({
               <Select value={environmentId ?? ""} onValueChange={selectEnvironment}>
                 <SelectTrigger
                   aria-label={t("apps.env.switch")}
-                  className="h-9 min-w-[168px] rounded-lg border-line bg-surface-2/70 font-medium text-ink transition-colors hover:bg-surface-2"
+                  className="h-9 w-full rounded-lg border-line bg-surface-2/70 font-medium text-ink transition-colors hover:bg-surface-2 sm:w-auto sm:min-w-[168px]"
                 >
                   <div className="flex items-center gap-2 truncate">
                     <Layers className="h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />

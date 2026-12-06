@@ -21,12 +21,12 @@ export function EditorSheetHeader({
   action?: ReactNode;
 }) {
   return (
-    <header className="flex flex-none items-center gap-2 border-b border-line px-5 py-3.5 pr-14">
+    <header className="flex flex-none items-center gap-2 border-b border-line px-4 pb-3.5 pt-[calc(0.875rem+var(--safe-top))] pr-12 desk:px-5 desk:pr-14">
       <SheetTitle className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden text-small font-normal text-ink-2">
         {parent ? (
           <>
-            <span className="truncate text-ink-4">{parent}</span>
-            <span aria-hidden="true" className="text-ink-4">
+            <span className={action ? "hidden truncate text-ink-4 desk:inline" : "truncate text-ink-4"}>{parent}</span>
+            <span aria-hidden="true" className={action ? "hidden text-ink-4 desk:inline" : "text-ink-4"}>
               /
             </span>
           </>

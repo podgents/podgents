@@ -186,7 +186,7 @@ export function PageGuideOverlay() {
           : { width: rect.width, height: rect.height },
       );
     }
-  }, [step, active?.stepIndex]);
+  }, [step, active?.stepIndex, viewport.width]);
 
   // Focus the coachmark card when opening or changing steps unless another dialog is active.
   useEffect(() => {
@@ -254,7 +254,7 @@ export function PageGuideOverlay() {
       {cutout ? (
         <svg
           aria-hidden="true"
-          className="pointer-events-auto fixed inset-0 h-full w-full"
+          className="pointer-events-auto fixed inset-0 h-full w-full touch-none"
           width={viewport.width}
           height={viewport.height}
         >
@@ -284,7 +284,7 @@ export function PageGuideOverlay() {
       ) : (
         <div
           aria-hidden="true"
-          className="pointer-events-auto fixed inset-0 bg-[#0b201b]/35 backdrop-blur-[1.5px] transition-opacity duration-200"
+          className="pointer-events-auto fixed inset-0 touch-none bg-[#0b201b]/35 backdrop-blur-[1.5px] transition-opacity duration-200"
         />
       )}
 
@@ -316,7 +316,7 @@ export function PageGuideOverlay() {
           width: cardWidth,
         }}
         className={cn(
-          "pointer-events-auto fixed rounded-[16px] border border-line bg-surface p-4 shadow-lg focus:outline-none",
+          "pointer-events-auto fixed max-h-[calc(100dvh-24px-var(--safe-top)-var(--safe-bottom))] overflow-y-auto rounded-[16px] border border-line bg-surface p-4 shadow-lg focus:outline-none",
           "transition-[top,left] duration-200 ease-ease motion-reduce:transition-none",
           "animate-rise",
         )}
@@ -335,7 +335,7 @@ export function PageGuideOverlay() {
           </div>
           <Button
             type="button"
-            size="icon-xs"
+            size="icon-sm"
             variant="ghost"
             aria-label={t("guide.action.close")}
             onClick={onboarding.dismissGuide}
@@ -345,11 +345,11 @@ export function PageGuideOverlay() {
           </Button>
         </div>
 
-        <p className="m-0 mt-2.5 pl-[42px] text-small leading-[1.6] text-ink-2">
+        <p className="m-0 mt-2.5 pl-0 text-small leading-[1.6] text-ink-2 sm:pl-[42px]">
           {t(step.bodyKey)}
         </p>
 
-        <div className="mt-4 flex items-center justify-between gap-2 pl-[42px]">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pl-0 sm:pl-[42px]">
           <div
             role="img"
             className="flex items-center gap-1.5"

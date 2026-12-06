@@ -168,7 +168,7 @@ export function OpsIncidentDrawer({
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent className="w-full sm:w-[640px]" aria-describedby={undefined}>
+      <SheetContent className="w-full desk:w-[min(94vw,640px)]" aria-describedby={undefined}>
         <EditorSheetHeader
           parent={
             incident
@@ -178,7 +178,7 @@ export function OpsIncidentDrawer({
           title={incident?.title || t("common.loading")}
         />
 
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 pb-[calc(1.25rem+var(--safe-bottom))] desk:px-5 desk:py-5">
           {failure ? <ErrorNotice failure={failure} onRetry={() => void load()} /> : null}
 
           {loading && !incident ? (
@@ -201,7 +201,7 @@ export function OpsIncidentDrawer({
                         : "border-line bg-surface-2/60",
                 )}
               >
-                <div className="flex items-center gap-4">
+                <div className="flex flex-wrap items-center gap-4">
                   <div className="flex-none">
                     <GentFigure
                       who={agentWho(incident.agent_id)}
@@ -347,7 +347,7 @@ export function OpsIncidentDrawer({
                             )}
                             aria-hidden="true"
                           />
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-2">
                               <ActionOutcomeIcon outcome={act.outcome} />
                               <span className="truncate text-small font-medium text-ink">{actionTitle}</span>
@@ -374,7 +374,7 @@ export function OpsIncidentDrawer({
                 )}
               </div>
 
-              <div className="mt-auto flex items-center justify-between border-t border-line pt-3 text-micro text-ink-4">
+              <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-micro text-ink-4">
                 <span className="inline-flex items-center gap-2">
                   <AgentAvatar
                     who={agentWho(incident.agent_id)}

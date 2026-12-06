@@ -16,15 +16,16 @@ const PopoverAnchor = PopoverPrimitive.Anchor
 const PopoverContent = React.forwardRef<
   React.ElementRef<typeof PopoverPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
->(({ className, align = "start", sideOffset = 8, ...props }, ref) => (
+>(({ className, align = "start", sideOffset = 8, collisionPadding = 8, ...props }, ref) => (
   <PopoverPrimitive.Portal>
     <PopoverPrimitive.Content
       ref={ref}
       data-slot="popover-content"
       align={align}
       sideOffset={sideOffset}
+      collisionPadding={collisionPadding}
       className={cn(
-        "z-50 w-[320px] rounded-[14px] border border-line bg-surface p-1.5 text-ink shadow-lg outline-none",
+        "z-50 max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-16px))] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[14px] border border-line bg-surface p-1.5 text-ink shadow-lg outline-none",
         className,
       )}
       {...props}

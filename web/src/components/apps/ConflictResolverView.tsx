@@ -167,7 +167,7 @@ export function ConflictResolverView({
             <ArrowLeft className="ic h-3.5 w-3.5" aria-hidden="true" />
             {t("apps.conflict.back")}
           </Button>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <GitMerge className="h-4 w-4 text-warn" aria-hidden="true" />
             <span className="font-semibold text-ink">{t("apps.conflict.title")}</span>
             <Tag className="font-mono">{conflict.branch}</Tag>
@@ -179,7 +179,7 @@ export function ConflictResolverView({
           </Pill>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void handleCancelDeploy()}>
             <X className="ic h-3.5 w-3.5" aria-hidden="true" />
             {t("apps.conflict.cancelDeploy")}
@@ -198,7 +198,7 @@ export function ConflictResolverView({
           <div className="border-b border-line px-3.5 py-2.5 text-mini font-medium text-ink-2">
             {files.length}
           </div>
-          <div className="flex flex-col divide-y divide-line-soft overflow-y-auto">
+          <div className="flex max-h-[220px] flex-col divide-y divide-line-soft overflow-y-auto lg:max-h-none">
             {files.map((file) => {
               const isSelected = activeFile?.path === file.path;
               const isDone = Boolean(resolvedFiles[file.path]) && !containsConflictMarkers(drafts[file.path] ?? "");

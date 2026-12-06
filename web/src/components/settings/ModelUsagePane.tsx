@@ -357,7 +357,7 @@ function MembersTable({
     <Table>
       <TableHeader>
         <TableRow>
-          <TableHead>{t("settings.modelUsage.col.member")}</TableHead>
+          <TableHead className="min-w-[160px]">{t("settings.modelUsage.col.member")}</TableHead>
           <TableHead className="w-[46%]">{t("settings.modelUsage.col.usage")}</TableHead>
           <TableHead className="w-[92px] text-right">
             {t(shared ? "settings.modelUsage.col.share" : "settings.modelUsage.col.limit")}

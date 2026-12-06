@@ -323,7 +323,7 @@ export function AutomationEditorSheet({
           if (!next) close();
         }}
       >
-        <SheetContent side="right" aria-describedby={undefined} className="w-[min(96vw,900px)] gap-0 p-0">
+        <SheetContent side="right" aria-describedby={undefined} className="w-full gap-0 p-0 desk:w-[min(96vw,900px)]">
           <EditorSheetHeader
             parent={t("nav.automations")}
             title={t(workflow ? "automation.edit.title" : "automation.new.title")}
@@ -473,7 +473,7 @@ export function AutomationEditorSheet({
             </div>
           </div>
 
-          <div className="flex flex-none items-center gap-2 border-t border-line bg-surface px-5 py-3">
+          <div className="flex flex-none flex-wrap items-center gap-2 border-t border-line bg-surface px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))] desk:px-5">
             {workflow && canManage ? (
               <Button
                 variant="ghost"

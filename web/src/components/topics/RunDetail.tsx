@@ -53,19 +53,19 @@ export function RunDetail({
 
   return (
     <Tabs defaultValue="process" className="flex h-full min-h-0 flex-col bg-surface [--ink-3:var(--ink-2)] [--ink-4:var(--ink-2)]">
-      <header className="flex flex-none items-center gap-2.5 px-4 pt-3 pb-2.5">
+      <header className="flex flex-none flex-wrap items-center gap-2 px-3 pb-2.5 pt-3 desk:flex-nowrap desk:gap-2.5 desk:px-4">
         <AgentMark agentId={run.agent_id} name={agentName} size={24} />
         <div className="min-w-0 flex-1">
           <h2 className="m-0 truncate text-mini font-semibold text-ink">{agentName}</h2>
           <p className="m-0 mt-0.5 truncate text-micro text-ink-3">{meta}</p>
         </div>
-        <Badge variant={stateVariant(run.state)} size="sm" className="gap-1">
+        <Badge variant={stateVariant(run.state)} size="sm" className="order-3 gap-1 desk:order-none">
           <span className="flex size-3 items-center justify-center [&_svg]:size-3" aria-hidden="true">
             {active ? <span className="size-1.5 animate-pulse rounded-full bg-current" /> : <StateGlyph state={run.state} />}
           </span>
           {stopping ? t("chat.run.stopping") : t(`run.state.${run.state}`)}
         </Badge>
-        <div className="flex flex-none items-center gap-0.5">
+        <div className="order-2 ml-auto flex flex-none items-center gap-0.5 desk:order-none desk:ml-0">
           {active ? (
             <Button
               size="icon-sm"
@@ -98,7 +98,7 @@ export function RunDetail({
       <TabsContent value="details" className="min-h-0 flex-1 overflow-y-auto p-4">
         <div className="flex flex-col gap-3">
           <RunIdRow runId={run.id} />
-          <div className="grid items-start gap-3 sm:grid-cols-2 [&_[data-slot=card]]:rounded-md [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-surface-2 [&_[data-slot=card]]:shadow-none [&_[data-slot=card-header]]:px-3.5 [&_[data-slot=card-header]]:py-2.5 [&_[data-slot=card-title]]:text-mini [&_[data-slot=card-content]]:px-3.5 [&_[data-slot=card-content]]:py-3">
+          <div className="grid items-start gap-3 desk:grid-cols-2 [&_[data-slot=card]]:rounded-md [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-surface-2 [&_[data-slot=card]]:shadow-none [&_[data-slot=card-header]]:px-3.5 [&_[data-slot=card-header]]:py-2.5 [&_[data-slot=card-title]]:text-mini [&_[data-slot=card-content]]:px-3.5 [&_[data-slot=card-content]]:py-3">
             <RunFacts run={run} agentName={agentName} machineName={machineName} elapsed={active ? elapsed : duration} queue={queue} />
             <div className="flex min-w-0 flex-col gap-3"><UsageCard run={run} /><AttemptsCard run={run} /></div>
           </div>

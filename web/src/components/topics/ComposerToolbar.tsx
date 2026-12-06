@@ -23,14 +23,18 @@ const ACTIONS: Array<{ action: RichTextAction; icon: typeof Bold; label: string 
 export function ComposerToolbar({ onAction, className }: { onAction: (action: RichTextAction) => void; className?: string }) {
   const { t } = useI18n();
   return (
-    <div className={cn("flex flex-wrap items-center gap-0.5", className)} role="toolbar" aria-label={t("richText.format")}>
+    <div
+      className={cn("strip-scroll flex max-w-full flex-nowrap items-center gap-0.5 overflow-x-auto desk:flex-wrap", className)}
+      role="toolbar"
+      aria-label={t("richText.format")}
+    >
       {ACTIONS.map(({ action, icon: Icon, label }) => (
         <Button
           key={action}
           type="button"
           variant="ghost"
           size="icon"
-          className="size-7 text-ink-3 hover:text-ink"
+          className="size-8 shrink-0 text-ink-3 hover:text-ink desk:size-7"
           aria-label={t(label as Parameters<typeof t>[0])}
           title={t(label as Parameters<typeof t>[0])}
           onClick={() => onAction(action)}

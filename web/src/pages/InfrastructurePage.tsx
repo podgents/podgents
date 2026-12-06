@@ -330,7 +330,7 @@ export function InfrastructurePage({ tab, id }: { tab: InfraTab; id: string | nu
   };
 
   const filters = (
-    <div className="flex flex-wrap items-center gap-2 desk:flex-1">
+    <div className="flex flex-nowrap shrink-0 items-center gap-2 desk:flex-1 desk:flex-wrap">
       <div data-guide="infra-tabs" className="inline-flex">
         <Segmented<InfraTab>
           value={tab}

@@ -36,8 +36,8 @@ export function AgentRuns({ breakdown }: { breakdown: StatsBreakdown }) {
             {rows.map((row) => {
               const width = peak > 0 ? Math.max(2, (row.runs / peak) * 100) : 0;
               return (
-                <div key={row.key} className="flex items-center gap-2.5 py-1.5 text-mini">
-                  <span className="flex w-24 flex-none items-center gap-2">
+                <div key={row.key} className="flex items-center gap-2 py-1.5 text-mini sm:gap-2.5">
+                  <span className="flex w-20 flex-none items-center gap-1.5 sm:w-24 sm:gap-2">
                     <AgentAvatar who={agentWho(row.key)} size={22} showRing={false} name={row.name || row.key} />
                     <span className="truncate font-medium text-ink" title={row.name || row.key}>
                       {row.name || (row.key === "unassigned" ? t("stats.agents.unassigned") : row.key)}
@@ -49,7 +49,7 @@ export function AgentRuns({ breakdown }: { breakdown: StatsBreakdown }) {
                       style={{ width: `${width}%` }}
                     />
                   </span>
-                  <span className="w-16 flex-none text-right font-mono text-small text-ink-2">{formatStatsCount(row.runs, locale)}</span>
+                  <span className="w-12 flex-none text-right font-mono text-small text-ink-2 sm:w-16">{formatStatsCount(row.runs, locale)}</span>
                 </div>
               );
             })}

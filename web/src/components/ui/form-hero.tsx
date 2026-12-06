@@ -16,7 +16,7 @@ export function FormHero({ children, className }: FormHeroProps) {
   return (
     <div
       className={cn(
-        "rounded-xl bg-surface-2 px-4 py-3.5",
+        "min-w-0 rounded-xl bg-surface-2 px-3.5 py-3 desk:px-4 desk:py-3.5",
         "transition-[box-shadow,background-color] duration-200",
         "focus-within:bg-surface focus-within:shadow-ring",
         className,

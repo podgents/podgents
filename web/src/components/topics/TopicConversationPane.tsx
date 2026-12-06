@@ -630,14 +630,14 @@ export function TopicConversationPane({
                         aria-expanded={open}
                         className={cn(
                           badgeVariants({ variant: "outline" }),
-                          "chat-status group/status hidden h-7 cursor-pointer gap-1.5 rounded-full border-transparent bg-transparent px-2.5 text-mini font-medium text-ink-2 transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-ring hover:border-line hover:bg-surface-2 hover:text-ink desk:inline-flex",
+                          "chat-status group/status inline-flex h-7 cursor-pointer gap-1 rounded-full border-transparent bg-transparent px-1.5 text-mini font-medium text-ink-2 transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-ring hover:border-line hover:bg-surface-2 hover:text-ink desk:gap-1.5 desk:px-2.5",
                           open && "border-line bg-surface-2 text-ink",
                         )}
                       >
                         <TopicStatusIcon status={topic.status} />
-                        {t(`topic.status.${topic.status}`)}
+                        <span className="hidden desk:inline">{t(`topic.status.${topic.status}`)}</span>
                         <ChevronDown
-                          className="h-3 w-3 flex-none text-ink-4 transition-transform duration-150 group-data-[state=open]/status:rotate-180"
+                          className="hidden h-3 w-3 flex-none text-ink-4 transition-transform duration-150 group-data-[state=open]/status:rotate-180 desk:inline"
                           aria-hidden="true"
                         />
                       </button>
@@ -713,21 +713,19 @@ export function TopicConversationPane({
                     </span>
                   ) : null}
                   {topic ? (
-                    <span className="hidden desk:inline-grid">
-                      <button
-                        type="button"
-                        className={cn("icon-btn", searching && "is-on")}
-                        title={t("chat.search")}
-                        aria-label={t("chat.search")}
-                        aria-pressed={searching}
-                        onClick={() => {
-                          setSearching((value) => !value);
-                          setQuery("");
-                        }}
-                      >
-                        <Search className="ic" aria-hidden="true" />
-                      </button>
-                    </span>
+                    <button
+                      type="button"
+                      className={cn("icon-btn", searching && "is-on")}
+                      title={t("chat.search")}
+                      aria-label={t("chat.search")}
+                      aria-pressed={searching}
+                      onClick={() => {
+                        setSearching((value) => !value);
+                        setQuery("");
+                      }}
+                    >
+                      <Search className="ic" aria-hidden="true" />
+                    </button>
                   ) : null}
                   <button
                     type="button"

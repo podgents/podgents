@@ -332,7 +332,11 @@ export function MonitoringPage({
 
   const header = (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <Tabs value={tab} onValueChange={(next) => replaceHash(`monitoring/${next}`)}>
+      <Tabs
+        value={tab}
+        onValueChange={(next) => replaceHash(`monitoring/${next}`)}
+        className="min-w-0 max-w-full flex-1"
+      >
         <TabsList data-guide="monitoring-tabs">
           <TabsTrigger value="overview">
             <Activity className="h-3.5 w-3.5" aria-hidden="true" />
@@ -450,7 +454,7 @@ export function MonitoringPage({
             <KpiTile icon={<Activity className="size-4 text-ink-3" />} label={t("monitoring.kpi.series")} value={overview?.active_series ?? 0} />
             <button
               type="button"
-              className="text-left"
+              className="col-span-2 text-left desk:col-span-1"
               onClick={() => replaceHash("monitoring/alerts")}
             >
               <KpiTile

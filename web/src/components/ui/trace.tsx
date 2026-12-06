@@ -57,7 +57,7 @@ function TraceDescription({ className, ...props }: React.ComponentProps<"span">)
   return (
     <span
       data-slot="trace-description"
-      className={cn("shrink-0 tabular-nums text-ink-4", className)}
+      className={cn("max-w-[45%] shrink-0 truncate tabular-nums text-ink-4", className)}
       {...props}
     />
   )
@@ -76,7 +76,7 @@ function TraceCollapsibleTrigger({ className, children, ...props }: React.Compon
     <CollapsibleTrigger
       data-slot="trace-collapsible-trigger"
       className={cn(
-        "group/trace-trigger flex w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-xs text-left outline-none",
+        "group/trace-trigger flex min-h-8 w-fit max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-xs py-1 text-left outline-none desk:min-h-0 desk:py-0.5",
         "transition-colors duration-150 hover:text-ink-2 focus-visible:shadow-ring",
         className,
       )}
@@ -98,7 +98,7 @@ function TraceCollapsibleContent({ className, children, ...props }: React.Compon
       className={cn("min-w-0 overflow-hidden data-[state=open]:animate-rise", className)}
       {...props}
     >
-      <div className="mt-1.5 ms-1.5 min-w-0 border-s border-line-soft ps-3">{children}</div>
+      <div className="mt-1.5 ms-1 min-w-0 border-s border-line-soft ps-2.5 desk:ms-1.5 desk:ps-3">{children}</div>
     </CollapsibleContent>
   )
 }

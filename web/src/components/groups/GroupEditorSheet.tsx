@@ -241,7 +241,7 @@ export function GroupEditorSheet({
           if (!next) close();
         }}
       >
-        <SheetContent side="right" aria-describedby={undefined} className="w-[min(96vw,780px)] gap-0 p-0">
+        <SheetContent side="right" aria-describedby={undefined} className="w-full gap-0 p-0 desk:w-[min(96vw,780px)]">
           <EditorSheetHeader
             parent={t("nav.groups")}
             title={t(group ? "groups.edit.title" : "groups.new.title")}
@@ -259,7 +259,7 @@ export function GroupEditorSheet({
           />
 
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="sheet-form flex flex-col gap-6 px-5 py-5">
+            <div className="sheet-form flex flex-col gap-5 px-4 py-4 desk:gap-6 desk:px-5 desk:py-5">
               {delegation.stage !== "manual" ? (
                 <AgentDelegationStage state={delegation} />
               ) : (
@@ -309,7 +309,7 @@ export function GroupEditorSheet({
                     title={t("groups.field.members")}
                     count={draft.members.length}
                     action={
-                      <div className="relative w-[220px]">
+                      <div className="relative w-full sm:w-[220px]">
                         <Search
                           className="ic pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3"
                           aria-hidden="true"
@@ -427,7 +427,7 @@ export function GroupEditorSheet({
             </div>
           </div>
 
-          <div className="flex flex-none items-center gap-2 border-t border-line bg-surface px-5 py-3">
+          <div className="flex flex-none flex-wrap items-center gap-2 border-t border-line bg-surface px-4 py-3 pb-[calc(0.75rem+var(--safe-bottom))] desk:px-5 desk:py-3">
             {group && canManage ? (
               <Button
                 variant="ghost"

@@ -195,10 +195,10 @@ export function SkillsPane({
                         const behind = Boolean(checked && !isFollowing && boundRef && boundRef.version < skill.version);
                         return (
                           <li key={skill.id} className="border-b border-line-soft last:border-b-0">
-                            <div className="flex items-center gap-3 px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 desk:flex-nowrap desk:px-4">
                               <label
                                 className={cn(
-                                  "flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xs text-left focus-within:shadow-ring",
+                                  "flex min-w-0 flex-1 basis-[200px] cursor-pointer items-center gap-3 rounded-xs text-left focus-within:shadow-ring",
                                   (disabled || readOnly) && "cursor-not-allowed opacity-60",
                                 )}
                               >
@@ -209,8 +209,8 @@ export function SkillsPane({
                                   disabled={disabled || readOnly}
                                 />
                                 <span className="min-w-0 flex-1">
-                                  <span className="flex items-center gap-2">
-                                    <b className="truncate text-body font-semibold text-ink">{skill.name}</b>
+                                  <span className="flex flex-wrap items-center gap-1.5">
+                                    <b className="min-w-0 truncate text-body font-semibold text-ink">{skill.name}</b>
                                     {skill.upstream_version ? (
                                       <Tag className="font-mono">{skill.upstream_version}</Tag>
                                     ) : null}
@@ -257,7 +257,7 @@ export function SkillsPane({
                 })}
                 {missing.map((ref) => (
                   <li key={ref.id} className="border-b border-line-soft last:border-b-0">
-                    <div className="flex items-center gap-3 bg-err-bg/40 px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 bg-err-bg/40 px-3.5 py-3 desk:px-4">
                       <span className="min-w-0 flex-1">
                         <b className="block truncate text-body font-semibold text-ink">{ref.name || ref.id}</b>
                         <span className="block text-tiny text-err">{t("agent.skills.unavailable")}</span>

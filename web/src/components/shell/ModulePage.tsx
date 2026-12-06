@@ -443,10 +443,10 @@ export function ModuleCard({
       ) : null}
 
       {hasBottom ? (
-        <div className="mt-auto flex min-h-[28px] items-center justify-between gap-2 text-micro text-ink-3">
+        <div className="mt-auto flex min-h-[28px] flex-wrap items-center justify-between gap-2 text-micro text-ink-3">
           <div className="flex min-w-0 flex-1 items-center gap-2">{footer}</div>
           {footerActions ? (
-            <div className="pointer-events-auto relative z-30 flex flex-none items-center gap-1.5">
+            <div className="pointer-events-auto relative z-30 ml-auto flex flex-none flex-wrap items-center gap-1.5">
               {footerActions}
             </div>
           ) : null}
@@ -710,24 +710,24 @@ export function DetailHeader({ media, title, badges, subtitle, meta, actions, fo
   return (
     <section className="relative overflow-hidden rounded-xl border border-line bg-surface">
       {wash ? <div className="hero-wash pointer-events-none absolute inset-0" aria-hidden="true" /> : null}
-      <div className="relative flex flex-wrap items-center gap-4 p-5">
-        <div className="flex flex-none items-center gap-4">{media}</div>
+      <div className="relative flex flex-wrap items-center gap-3.5 p-4 desk:gap-4 desk:p-5">
+        <div className="flex flex-none items-center gap-3.5 desk:gap-4">{media}</div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
-            <h1 className="m-0 max-w-full truncate text-heading font-bold tracking-[-0.01em] text-ink">{title}</h1>
+            <h1 className="m-0 max-w-full break-words text-heading-sm font-bold tracking-[-0.01em] text-ink desk:truncate desk:text-heading">{title}</h1>
             {badges}
           </div>
           {subtitle ? <div className="mt-1 line-clamp-2 max-w-[720px] text-body text-ink-2">{subtitle}</div> : null}
           {meta ? <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-mini text-ink-3">{meta}</div> : null}
         </div>
         {actions ? (
-          <div className="flex w-full flex-none flex-wrap items-center justify-end gap-1.5 gap-y-1.5 self-start sm:w-auto sm:self-center">
+          <div className="flex w-full flex-none flex-wrap items-center justify-end gap-1.5 gap-y-1.5 self-start desk:w-auto desk:self-center">
             {actions}
           </div>
         ) : null}
       </div>
       {footer ? (
-        <div className="relative flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line-soft px-5 py-2.5">{footer}</div>
+        <div className="relative flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line-soft px-4 py-2.5 desk:px-5">{footer}</div>
       ) : null}
       {tabs ? <div className="relative border-t border-line-soft px-3 py-1.5">{tabs}</div> : null}
     </section>
@@ -807,11 +807,11 @@ export function SectionCard({
 }: SectionCardProps) {
   return (
     <Card className={cn("flex min-w-0 flex-col overflow-hidden rounded-xl", className)} {...rest}>
-      <div className="flex flex-none items-center gap-2 border-b border-line-soft px-[18px] py-3">
+      <div className="flex flex-none flex-wrap items-center gap-x-2 gap-y-2 border-b border-line-soft px-4 py-3 desk:px-[18px]">
         {icon}
-        <h2 className="m-0 truncate text-base-lg font-semibold text-ink">{title}</h2>
+        <h2 className="m-0 min-w-0 truncate text-base-lg font-semibold text-ink">{title}</h2>
         {typeof count === "number" ? <span className="text-mini tabular-nums text-ink-4">{count}</span> : null}
-        {action ? <div className="ml-auto flex flex-none items-center gap-1.5">{action}</div> : null}
+        {action ? <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">{action}</div> : null}
       </div>
       <div
         data-section-body=""

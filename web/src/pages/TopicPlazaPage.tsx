@@ -17,6 +17,7 @@ import { memberName } from "@/components/settings/shared";
 import { PlazaCard, type PlazaMemberMeta } from "@/components/topics/PlazaCard";
 import { PlazaPeekSheet } from "@/components/topics/PlazaPeekSheet";
 import { Button } from "@/components/ui/button";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
@@ -342,9 +343,29 @@ export function TopicPlazaPage() {
 
   const closeCancelledLane = () => {
     setCancelledOpen(false);
+    setMobileLane("todo");
     window.requestAnimationFrame(() => {
       laneRefs.current.todo?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
     });
+  };
+
+  const handleCanvasScroll = (event: React.UIEvent<HTMLElement>) => {
+    const container = event.currentTarget;
+    if (container.clientWidth > 760) return;
+    const center = container.scrollLeft + container.clientWidth / 2;
+    let closest: TopicStatus = mobileLane;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const status of PLAZA_ALL_LANES) {
+      const node = laneRefs.current[status];
+      if (!node) continue;
+      const laneCenter = node.offsetLeft + node.offsetWidth / 2;
+      const dist = Math.abs(laneCenter - center);
+      if (dist < bestDist) {
+        bestDist = dist;
+        closest = status;
+      }
+    }
+    if (closest !== mobileLane) setMobileLane(closest);
   };
 
   const scrollToMobileLane = (status: TopicStatus) => {
@@ -360,6 +381,7 @@ export function TopicPlazaPage() {
     <div className="plaza-page">
       <header className="plaza-head">
         <div className="plaza-title-group">
+          <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} />
           <button
             type="button"
             className="plaza-back"
@@ -367,7 +389,7 @@ export function TopicPlazaPage() {
             aria-label={t("topics.plaza.back")}
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("topics.plaza.back")}</span>
+            <span className="hidden sm:inline">{t("topics.plaza.back")}</span>
           </button>
           <span className="h-4 w-px bg-line" aria-hidden="true" />
           <h1 className="plaza-title">{t("topics.plaza.title")}</h1>
@@ -529,7 +551,7 @@ export function TopicPlazaPage() {
           />
         </div>
       ) : (
-        <main className="plaza-canvas" data-guide="plaza-board" aria-label={t("topics.plaza.lanes")}>
+        <main className="plaza-canvas" data-guide="plaza-board" aria-label={t("topics.plaza.lanes")} onScroll={handleCanvasScroll}>
           <div className="plaza-board">
             <div className="plaza-primary-grid">
               {PLAZA_PRIMARY_LANES.map((status, laneIndex) => {

@@ -5,7 +5,7 @@ import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { cn } from "@/lib/cn";
 import type { AppHealthCheck, HealthCheckType, SecretRef, SecretWrite } from "@/lib/delivery";
 import { useI18n } from "@/lib/i18n";
 
@@ -152,72 +152,84 @@ export function VarRowsTable({
     onChange(rows.filter((row) => row.id !== id));
   };
 
+  const gridCols = canEdit
+    ? "desk:grid-cols-[minmax(0,34%)_minmax(0,1fr)_84px_40px]"
+    : "desk:grid-cols-[minmax(0,34%)_minmax(0,1fr)_84px]";
+
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead className={compact ? "w-[36%]" : "w-[34%] pl-5"}>Key</TableHead>
-          <TableHead>Value</TableHead>
-          <TableHead className="w-[84px] text-center">{t("apps.config.sensitive")}</TableHead>
-          {canEdit ? <TableHead className={compact ? "w-[44px]" : "w-[56px] pr-5"} /> : null}
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => (
-          <TableRow key={row.id} className="group transition-colors">
-            <TableCell className={compact ? "align-middle" : "pl-5 align-middle"}>
-              <Input
-                value={row.key}
+    <div className="flex flex-col gap-2.5 p-3 desk:gap-0 desk:p-0">
+      <div
+        className={cn(
+          "hidden items-center gap-3 border-b border-line py-2 text-left text-tiny font-medium text-ink-3 desk:grid",
+          compact ? "px-3" : "px-5",
+          gridCols,
+        )}
+      >
+        <span>Key</span>
+        <span>Value</span>
+        <span className="text-center">{t("apps.config.sensitive")}</span>
+        {canEdit ? <span /> : null}
+      </div>
+
+      {rows.map((row) => (
+        <div
+          key={row.id}
+          className={cn(
+            "group flex flex-col gap-2 rounded-lg border border-line bg-surface-2/60 p-3 transition-colors",
+            "desk:grid desk:items-center desk:gap-3 desk:rounded-none desk:border-0 desk:border-b desk:border-line-soft desk:bg-transparent desk:py-2.5 desk:last:border-b-0 desk:hover:bg-surface-2/40",
+            compact ? "desk:px-3" : "desk:px-5",
+            gridCols,
+          )}
+        >
+          <Input
+            value={row.key}
+            disabled={!canEdit || row.existingSecret}
+            placeholder={t("apps.config.keyPlaceholder")}
+            spellCheck={false}
+            className="h-9 font-mono text-mini desk:h-8"
+            onChange={(e) => updateRow(row.id, { key: e.target.value })}
+          />
+          {row.sensitive && row.existingSecret && !row.rotating ? (
+            <div className="flex h-9 items-center justify-between gap-2 rounded-sm border border-line bg-surface px-2.5 desk:h-8 desk:bg-surface-2">
+              <span className="inline-flex items-center gap-1.5 font-mono text-mini text-ink-3">
+                <KeyRound className="h-3 w-3 text-ink-4" aria-hidden="true" />
+                ••••••••
+              </span>
+              {canEdit ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-micro desk:h-6"
+                  onClick={() => updateRow(row.id, { rotating: true, value: "" })}
+                >
+                  {t("common.edit")}
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <Input
+              type={row.sensitive ? "password" : "text"}
+              value={row.value}
+              disabled={!canEdit}
+              placeholder={row.sensitive ? t("apps.config.secretPlaceholder") : t("apps.config.valuePlaceholder")}
+              spellCheck={false}
+              autoComplete="off"
+              className="h-9 font-mono text-mini desk:h-8"
+              onChange={(e) => updateRow(row.id, { value: e.target.value })}
+            />
+          )}
+          <div className="flex items-center justify-between gap-2 pt-0.5 desk:contents">
+            <label className="inline-flex items-center gap-2 text-small text-ink-2 desk:justify-center">
+              <Switch
+                checked={row.sensitive}
                 disabled={!canEdit || row.existingSecret}
-                placeholder={t("apps.config.keyPlaceholder")}
-                spellCheck={false}
-                className="h-8 font-mono text-mini"
-                onChange={(e) => updateRow(row.id, { key: e.target.value })}
+                aria-label={t("apps.config.sensitive")}
+                onCheckedChange={(checked) => updateRow(row.id, { sensitive: checked })}
               />
-            </TableCell>
-            <TableCell className="align-middle">
-              {row.sensitive && row.existingSecret && !row.rotating ? (
-                <div className="flex h-8 items-center justify-between gap-2 rounded-sm border border-line bg-surface-2 px-2.5">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-mini text-ink-3">
-                    <KeyRound className="h-3 w-3 text-ink-4" aria-hidden="true" />
-                    ••••••••
-                  </span>
-                  {canEdit ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-micro"
-                      onClick={() => updateRow(row.id, { rotating: true, value: "" })}
-                    >
-                      {t("common.edit")}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : (
-                <Input
-                  type={row.sensitive ? "password" : "text"}
-                  value={row.value}
-                  disabled={!canEdit}
-                  placeholder={row.sensitive ? t("apps.config.secretPlaceholder") : t("apps.config.valuePlaceholder")}
-                  spellCheck={false}
-                  autoComplete="off"
-                  className="h-8 font-mono text-mini"
-                  onChange={(e) => updateRow(row.id, { value: e.target.value })}
-                />
-              )}
-            </TableCell>
-            <TableCell className="text-center align-middle">
-              <div className="flex justify-center">
-                <Switch
-                  checked={row.sensitive}
-                  disabled={!canEdit || row.existingSecret}
-                  aria-label={t("apps.config.sensitive")}
-                  onCheckedChange={(checked) => updateRow(row.id, { sensitive: checked })}
-                />
-              </div>
-            </TableCell>
+              <span className="desk:hidden">{t("apps.config.sensitive")}</span>
+            </label>
             {canEdit ? (
-              <TableCell className={compact ? "text-right align-middle" : "pr-5 text-right align-middle"}>
+              <div className="flex justify-end">
                 <Button
                   size="icon-xs"
                   variant="ghost"
@@ -227,12 +239,12 @@ export function VarRowsTable({
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
-              </TableCell>
+              </div>
             ) : null}
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 
