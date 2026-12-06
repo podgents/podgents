@@ -31,9 +31,9 @@ import (
 
 var (
 	// DefaultAgentBrowserVersion matches versions.env AGENT_BROWSER_VERSION.
-	DefaultAgentBrowserVersion = "0.43.0"
+	DefaultAgentBrowserVersion = "0.45.0"
 	// DefaultAgentDesktopVersion matches versions.env AGENT_DESKTOP_VERSION.
-	DefaultAgentDesktopVersion = "1.3.1"
+	DefaultAgentDesktopVersion = "1.4.0"
 )
 
 const (

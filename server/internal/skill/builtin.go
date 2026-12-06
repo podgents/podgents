@@ -21,8 +21,8 @@ const (
 
 // Versions of the runtime tools the built-in skills belong to; they must match versions.env.
 var (
-	builtinAgentBrowserVersion = "0.43.0"
-	builtinAgentDesktopVersion = "1.3.1"
+	builtinAgentBrowserVersion = "0.45.0"
+	builtinAgentDesktopVersion = "1.4.0"
 )
 
 //go:embed builtin/*/SKILL.md
