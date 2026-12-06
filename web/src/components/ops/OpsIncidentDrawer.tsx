@@ -18,6 +18,7 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, Tag } from "@/components/ui/pill";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { agentWho } from "@/lib/agentIdentity";
@@ -214,7 +215,13 @@ export function OpsIncidentDrawer({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-body font-semibold text-ink">{incident.agent_name}</span>
+                      <EntityLink
+                        kind="agent"
+                        id={incident.agent_id}
+                        name={incident.agent_name}
+                        onClick={onClose}
+                        className="text-body font-semibold text-ink"
+                      />
                       <Pill tone={incidentTone(incident.state)} size="sm">
                         {t(`ops.state.${incident.state}`)}
                       </Pill>

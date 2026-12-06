@@ -74,6 +74,8 @@ export interface AgentPresenceProps {
   onActivate?: () => void;
   /** Accessible name for the action; only used with `onActivate`. */
   activateLabel?: string;
+  /** Navigates to the agent's detail route when `onActivate` is not supplied. */
+  href?: string;
   className?: string;
 }
 
@@ -81,7 +83,7 @@ export interface AgentPresenceProps {
  * Presence chip (`.pres`).
  * Text comes from the presence-map label_key; thinking also shows typing dots.
  */
-export function AgentPresence({ who, state, name, detail, onActivate, activateLabel, className }: AgentPresenceProps) {
+export function AgentPresence({ who, state, name, detail, onActivate, activateLabel, href, className }: AgentPresenceProps) {
   const { t } = useI18n();
   const rule = PRESENCE_RULES[state];
   const content = (
@@ -118,6 +120,22 @@ export function AgentPresence({ who, state, name, detail, onActivate, activateLa
       >
         {content}
       </button>
+    );
+  }
+
+  if (href) {
+    const label = name ?? FAMILY[who].name;
+    return (
+      <a
+        href={href}
+        className={cn("pres is-link", state, className)}
+        data-agent={who}
+        data-state={state}
+        title={label}
+        aria-label={label}
+      >
+        {content}
+      </a>
     );
   }
 

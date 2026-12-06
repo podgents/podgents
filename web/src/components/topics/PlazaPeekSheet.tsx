@@ -10,6 +10,7 @@ import { Markdown } from "@/components/topics/Markdown";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
 import type { ClientConfig } from "@/lib/api";
@@ -201,14 +202,21 @@ export function PlazaPeekSheet({
                 )}
 
                 {projectLabel && activeTopic.project_id ? (
-                  <span className="plaza-project-tag h-6">
+                  <EntityLink
+                    kind="project"
+                    id={activeTopic.project_id}
+                    name={projectLabel}
+                    variant="plain"
+                    onClick={onClose}
+                    className="plaza-project-tag h-6 hover:border-brand-400/50 hover:text-ink"
+                  >
                     <span
                       className="plaza-project-dot"
                       style={{ background: projectColor(activeTopic.project_id) }}
                       aria-hidden="true"
                     />
                     <span className="truncate">{projectLabel}</span>
-                  </span>
+                  </EntityLink>
                 ) : null}
 
                 {activeTopic.visibility === "private" ? (
@@ -229,9 +237,14 @@ export function PlazaPeekSheet({
                     const name = participant.name || agentLookup(participant.id) || participant.id.slice(0, 6);
                     const active = runningSet.has(participant.id);
                     return (
-                      <span
+                      <EntityLink
                         key={`agent:${participant.id}`}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-line-soft bg-surface-2 py-0.5 pl-1 pr-2 text-tiny text-ink-2"
+                        kind="agent"
+                        id={participant.id}
+                        name={name}
+                        variant="plain"
+                        onClick={onClose}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-line-soft bg-surface-2 py-0.5 pl-1 pr-2 text-tiny text-ink-2 hover:border-brand-400/50 hover:text-ink"
                       >
                         <AgentMark
                           agentId={participant.id}
@@ -242,7 +255,7 @@ export function PlazaPeekSheet({
                           showTitle={false}
                         />
                         <span className="max-w-[110px] truncate">{name}</span>
-                      </span>
+                      </EntityLink>
                     );
                   }
                   const meta = memberLookup(participant.id);
@@ -316,16 +329,30 @@ export function PlazaPeekSheet({
                       >
                         <div className="mb-1.5 flex items-center gap-2">
                           {isAgent ? (
-                            <AgentMark agentId={message.author_id} name={authorName} size={20} showTitle={false} />
-                          ) : !isSystem ? (
-                            <UserAvatar
+                            <EntityLink
+                              kind="agent"
+                              id={message.author_id}
                               name={authorName}
-                              avatar={member?.avatar}
-                              color={member?.color}
-                              size={20}
-                            />
-                          ) : null}
-                          <span className="truncate text-mini font-medium text-ink">{authorName}</span>
+                              variant="inline"
+                              onClick={onClose}
+                              className="gap-2 text-mini font-medium text-ink"
+                            >
+                              <AgentMark agentId={message.author_id} name={authorName} size={20} showTitle={false} />
+                              <span className="truncate">{authorName}</span>
+                            </EntityLink>
+                          ) : (
+                            <>
+                              {!isSystem ? (
+                                <UserAvatar
+                                  name={authorName}
+                                  avatar={member?.avatar}
+                                  color={member?.color}
+                                  size={20}
+                                />
+                              ) : null}
+                              <span className="truncate text-mini font-medium text-ink">{authorName}</span>
+                            </>
+                          )}
                           <span className="ml-auto font-mono text-micro text-ink-4">
                             {format.relative(message.created_at)}
                           </span>

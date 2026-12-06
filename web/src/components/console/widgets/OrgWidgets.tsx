@@ -9,6 +9,7 @@ import { ProjectAppMonogram } from "@/components/projects/ProjectAppMonogram";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { ModuleCard } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, StatusDot } from "@/components/ui/pill";
 import type { Project, ProjectTopic, WorkGroup } from "@/lib/catalog";
 import type { WidgetSize } from "@/lib/console";
@@ -267,7 +268,7 @@ export function WorkGroupCard({
     <ModuleCard
       href={`#/groups/${group.id}`}
       label={group.name}
-      overlay={archived}
+      overlay
       embedded={embedded}
       actions={
         archived || (!onEdit && !onDuplicate) ? undefined : (
@@ -315,12 +316,14 @@ export function WorkGroupCard({
       subtitle={group.description || undefined}
       meta={
         <>
-          <AgentAvatarStack agents={group.members.slice(0, 5)} size={24} />
-          <span className="min-w-0 truncate text-ink-3">
-            {first
-              ? t("groups.card.first", { name: first.name })
-              : group.members.map((m) => m.name).slice(0, 3).join(" · ") || "—"}
-          </span>
+          <AgentAvatarStack agents={group.members.slice(0, 5)} size={24} interactive />
+          {first ? (
+            <EntityLink kind="agent" id={first.id} name={t("groups.card.first", { name: first.name })} className="text-ink-3" />
+          ) : (
+            <span className="min-w-0 truncate text-ink-3">
+              {group.members.map((m) => m.name).slice(0, 3).join(" · ") || "—"}
+            </span>
+          )}
         </>
       }
       footer={
@@ -488,7 +491,7 @@ export function WorkGroupWidget({ group, size }: { group: WorkGroup; size: Widge
         <div className="pointer-events-none relative z-10 min-w-0 flex-1">
           <b className="block truncate text-body font-semibold text-ink">{group.name}</b>
           <div className="mt-1 flex items-center gap-1.5">
-            {roster.length > 0 ? <AgentAvatarStack agents={roster.slice(0, 4)} size={20} /> : null}
+            {roster.length > 0 ? <AgentAvatarStack agents={roster.slice(0, 4)} size={20} interactive /> : null}
           </div>
         </div>
         {topicReady ? (

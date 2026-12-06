@@ -26,6 +26,8 @@ import { SectionCard } from "@/components/shell/ModulePage";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { EntityLink } from "@/components/ui/entity-link";
+import type { EntityKind } from "@/lib/entityRoutes";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
 import { StatusDot, Tag } from "@/components/ui/pill";
@@ -611,10 +613,19 @@ export function MonitoringPage({
                         <StatusDot tone={item.enabled ? "ok" : "off"} />
                         <span className="truncate text-body font-medium text-ink">{item.name}</span>
                         <Tag>{pluginLabel(item.plugin)}</Tag>
-                        <Tag>
-                          {t(`monitoring.target.${item.scope_kind}`)}
-                          {scopeTargetName ? ` · ${scopeTargetName}` : ""}
-                        </Tag>
+                        {item.scope_kind !== "workspace" && item.scope_id && scopeTargetName ? (
+                          <EntityLink
+                            kind={item.scope_kind as EntityKind}
+                            id={item.scope_id}
+                            name={`${t(`monitoring.target.${item.scope_kind}`)} · ${scopeTargetName}`}
+                            variant="chip"
+                          />
+                        ) : (
+                          <Tag>
+                            {t(`monitoring.target.${item.scope_kind}`)}
+                            {scopeTargetName ? ` · ${scopeTargetName}` : ""}
+                          </Tag>
+                        )}
                         <Tag className="font-mono">{item.interval_seconds}s</Tag>
                       </div>
 

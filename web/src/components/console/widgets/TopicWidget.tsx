@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from "react";
-import { ChevronDown, Crown, GitBranch, SendHorizontal } from "lucide-react";
+import { ChevronDown, Crown, SendHorizontal } from "lucide-react";
 
 import { AgentAvatarStack, AgentMark } from "@/components/agents/AgentMark";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { useConsoleData } from "@/components/console/ConsoleDataContext";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
+import { TopicCard } from "@/components/topics/TopicCard";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Input } from "@/components/ui/input";
 import { Menu, MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
@@ -15,9 +17,18 @@ import type { WidgetSize } from "@/lib/console";
 import { postMessage, updateTopic, type Message, type Topic, type TopicOwner, type TopicStatus } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
+import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { useFormat } from "@/lib/useFormat";
 import { useUnread } from "@/providers/unread";
+
+const EMPTY_STREAM = {
+  events: [],
+  cursor: 0,
+  status: "idle",
+  attempts: 0,
+  resetReason: null,
+};
 
 export const TOPIC_STATUSES: { status: TopicStatus; color: string }[] = [
   { status: "todo", color: "var(--ink-4)" },
@@ -50,20 +61,47 @@ function joinNames(names: string[], locale: string): string {
 }
 
 /**
- * Single-topic desktop widget across 1x1, 2x1, 2x2, 4x2 and 4x4 proportions.
- * Features clickable status pills, chat-bubble message tails and an inline pill composer.
+ * Single-topic desktop widget across compact mini-tiles (1x1, 2x1) and the full
+ * interactive tiled TopicCard (2x2, 3x2, 3x4, 4x2, 4x4) with live conversation
+ * streaming, presence indicators, inline replies, and direct detail access.
  */
-export function TopicWidget({ topic, size }: { topic: Topic; size: WidgetSize }) {
+export function TopicWidget({
+  topic,
+  size,
+  locked = false,
+}: {
+  topic: Topic;
+  size: WidgetSize;
+  locked?: boolean;
+}) {
   const { t } = useI18n();
   const session = useSession();
-  const format = useFormat();
   const { toast } = useToast();
   const unread = useUnread();
-  const { threads, topicsState, refreshThreads } = useConsoleData();
+  const {
+    agents,
+    members,
+    machines,
+    projectsById,
+    stream,
+    threads,
+    topicsState,
+    refreshThreads,
+    activeTopicSheetId,
+    canManageTopic,
+    openTopicSheet,
+    openRunDialog,
+    openSubtopicDialog,
+    previewAttachment,
+    downloadAttachment,
+    setTopicPinned,
+    setTopicArchived,
+  } = useConsoleData();
   const [optimisticStatus, setOptimisticStatus] = useState<TopicStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
   const status = optimisticStatus ?? topic.status;
+  const effectiveTopic = optimisticStatus ? { ...topic, status: optimisticStatus } : topic;
   const isUnread = unread.isUnread(topic.id, topic.watermark);
   const runningAgents = runningAgentsOf(topic, t("nav.agents"));
   const thread = threads[topic.id];
@@ -84,7 +122,7 @@ export function TopicWidget({ topic, size }: { topic: Topic; size: WidgetSize })
     }
   };
 
-  const onSent = () => {
+  const onTopicUpdated = () => {
     topicsState.reload();
     refreshThreads();
   };
@@ -140,75 +178,40 @@ export function TopicWidget({ topic, size }: { topic: Topic; size: WidgetSize })
     );
   }
 
-  const tailLimit = size === "4x4" ? 6 : size === "4x2" ? 3 : 2;
-  const spacious = size === "4x2" || size === "4x4";
+  const compact = size === "2x2" || size === "3x2";
 
   return (
-    <TooltipProvider delayDuration={200}>
-      <div className="relative flex h-full min-h-0 flex-col p-3.5">
-        <a
-          href={`#/topics/${topic.id}`}
-          aria-label={t("console.topics.open", { title: topic.title })}
-          className="absolute inset-0 z-0 rounded-[20px] focus-visible:outline-none focus-visible:shadow-ring"
-        />
-
-        {/* Header: title + interactive status pill */}
-        <div className="pointer-events-none relative z-10 flex min-w-0 flex-col gap-1.5 pr-8">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {isUnread ? <UnreadDot /> : null}
-            <h3 className="m-0 min-w-0 flex-1 truncate text-body-lg font-semibold leading-snug text-ink">
-              {topic.title}
-            </h3>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="pointer-events-auto relative z-20">
-              <TopicStatusTrigger
-                topic={topic}
-                status={status}
-                disabled={busy}
-                pill
-                onChangeStatus={(s) => void changeStatus(s)}
-              />
-            </div>
-            {topic.subtopic_progress && topic.subtopic_progress.total > 0 ? (
-              <span
-                className="console-inset-tile inline-flex items-center gap-1 rounded-pill px-2 py-0.5 font-mono text-[10px] tabular-nums text-ink-3"
-                title={t("detail.subtopicsProgress", {
-                  done: topic.subtopic_progress.done,
-                  total: topic.subtopic_progress.total,
-                })}
-              >
-                <GitBranch className="h-2.5 w-2.5 text-ink-4" aria-hidden="true" />
-                {topic.subtopic_progress.done}/{topic.subtopic_progress.total}
-              </span>
-            ) : null}
-            <time
-              className="ml-auto flex-none text-[11px] text-ink-4"
-              dateTime={topic.updated_at}
-              title={format.dateTime(topic.updated_at)}
-            >
-              {format.relative(topic.updated_at)}
-            </time>
-          </div>
-        </div>
-
-        {/* Message bubbles */}
-        <div className="pointer-events-none relative z-10 mt-2.5 flex min-h-0 flex-1 flex-col justify-start overflow-hidden">
-          <TopicMessageTail topic={topic} thread={thread} limit={tailLimit} spacious={spacious} />
-        </div>
-
-        {/* Bottom bar: owner/running avatars + integrated pill reply */}
-        <div className="pointer-events-none relative z-20 mt-2.5 flex items-center gap-2">
-          <div className="flex flex-none items-center gap-1.5">
-            <OwnerMark owner={topic.owner} compact />
-            {runningAgents.length > 0 ? <RunningMarks agents={runningAgents} compact /> : null}
-          </div>
-          <div className="console-inset-tile pointer-events-auto flex min-w-0 flex-1 items-center rounded-pill pl-2.5 pr-1 py-0.5 transition-shadow duration-150 focus-within:bg-surface focus-within:shadow-ring">
-            <InlineTopicReply topic={topic} onSent={onSent} />
-          </div>
-        </div>
-      </div>
-    </TooltipProvider>
+    <TopicCard
+      embedded
+      compact={compact}
+      reserveWidgetChrome={locked ? "compact" : "full"}
+      topic={effectiveTopic}
+      index={0}
+      config={session.config}
+      stream={stream ?? EMPTY_STREAM}
+      currentUserId={session.user?.id ?? null}
+      agents={agents ?? []}
+      members={members ?? []}
+      machines={machines ?? []}
+      projectName={(id) => projectsById?.get(id)?.name}
+      canManage={canManageTopic ? canManageTopic(topic) : true}
+      detailOpen={activeTopicSheetId === topic.id}
+      fallbackMessages={thread?.messages}
+      statusAriaLabel={t("console.topics.changeStatusFor", { title: topic.title })}
+      quickReplyAriaLabel={t("console.topics.reply")}
+      sendAriaLabel={t("console.topics.send")}
+      onStatusChange={changeStatus}
+      onSetPinned={setTopicPinned ?? (async () => {})}
+      onSetArchived={setTopicArchived ?? (async () => {})}
+      onOpenDetail={(item) => openTopicSheet?.(item.id, true)}
+      onOpenFocus={(topicId) => navigate(`topics/${topicId}`)}
+      onOpenSubtopic={(subId) => openTopicSheet?.(subId, false)}
+      onOpenRun={(tId, rId) => openRunDialog?.(tId, rId)}
+      onOpenSubtopicDialog={(item) => openSubtopicDialog?.(item)}
+      onPreviewAttachment={(att, gallery) => previewAttachment?.(att, gallery)}
+      onDownloadAttachment={(att) => downloadAttachment?.(att)}
+      onTopicUpdated={onTopicUpdated}
+    />
   );
 }
 
@@ -412,18 +415,32 @@ export function OwnerMark({ owner, compact = false }: { owner: TopicOwner; compa
   const current = owner.kind === "user" && owner.id === session.user?.id;
   const label = t("console.topics.owner", { name });
 
+  if (owner.kind === "agent") {
+    return (
+      <EntityLink
+        kind="agent"
+        id={owner.id}
+        name={name}
+        title={label}
+        variant="avatar"
+        className="relative inline-flex flex-none"
+      >
+        <AgentMark agentId={owner.id} name={name} size={size} />
+        <span className="absolute -bottom-0.5 -right-0.5 grid size-3 place-items-center rounded-full bg-surface">
+          <Crown className="h-2 w-2 text-amber" aria-hidden="true" />
+        </span>
+      </EntityLink>
+    );
+  }
+
   return (
     <span role="img" aria-label={label} title={label} className="relative inline-flex flex-none">
-      {owner.kind === "agent" ? (
-        <AgentMark agentId={owner.id} name={name} size={size} />
-      ) : (
-        <UserAvatar
-          name={name}
-          avatar={current ? session.user?.avatar : undefined}
-          color={current ? session.user?.avatar_color : undefined}
-          size={size}
-        />
-      )}
+      <UserAvatar
+        name={name}
+        avatar={current ? session.user?.avatar : undefined}
+        color={current ? session.user?.avatar_color : undefined}
+        size={size}
+      />
       <span className="absolute -bottom-0.5 -right-0.5 grid size-3 place-items-center rounded-full bg-surface">
         <Crown className="h-2 w-2 text-amber" aria-hidden="true" />
       </span>
@@ -438,8 +455,8 @@ export function RunningMarks({ agents, compact = false }: { agents: RunningAgent
   const title = t("console.topics.runningAgents", { names: label || t("console.topics.running") });
 
   return (
-    <span role="img" aria-label={title} title={title} className="inline-flex flex-none items-center">
-      <AgentAvatarStack agents={agents.map((agent) => ({ ...agent, running: true }))} size={compact ? 20 : 22} />
+    <span title={title} className="pointer-events-auto relative z-20 inline-flex flex-none items-center">
+      <AgentAvatarStack interactive agents={agents.map((agent) => ({ ...agent, running: true }))} size={compact ? 20 : 22} />
     </span>
   );
 }

@@ -4,6 +4,7 @@ import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { AgentMark, ToolBadge } from "@/components/agents/AgentMark";
 import { GentFigure } from "@/components/gent/GentFigure";
 import type { GentAnimation, GentExpression } from "@/components/gent/geometry";
+import { EntityLink } from "@/components/ui/entity-link";
 import { StatusDot } from "@/components/ui/pill";
 import { Button } from "@/components/ui/button";
 import { useNow } from "@/hooks/useNow";
@@ -177,10 +178,21 @@ export function AgentStage({
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-mini text-ink-3">
             <ToolBadge tool={agent.tool} />
             <span className="mono truncate">{agent.model || t("agent.meta.defaultModel")}</span>
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <StatusDot tone={runtimeState === "online" ? "ok" : runtimeState === "offline" ? "off" : "warn"} />
-              <span className="truncate">{runtimeLabel}</span>
-            </span>
+            {agent.runtime_kind !== "official" && (machine?.id || agent.machine_id) ? (
+              <EntityLink
+                kind="machine"
+                id={machine?.id ?? agent.machine_id}
+                name={runtimeLabel}
+                variant="inline"
+                className="gap-1.5 text-ink-3"
+                icon={<StatusDot tone={runtimeState === "online" ? "ok" : runtimeState === "offline" ? "off" : "warn"} />}
+              />
+            ) : (
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <StatusDot tone={runtimeState === "online" ? "ok" : runtimeState === "offline" ? "off" : "warn"} />
+                <span className="truncate">{runtimeLabel}</span>
+              </span>
+            )}
             {agent.runtime_pool && agent.runtime_pool.slots.length > 1 ? (
               <span className="rounded-pill bg-surface-2 px-2 py-0.5 font-mono text-micro text-ink-2 ring-1 ring-line-soft">
                 {t("agent.pool.backupBadge", { count: agent.runtime_pool.slots.length - 1 })}

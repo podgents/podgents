@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowDownToLine, ArrowUpRight, Boxes, Trash2 } from "luc
 import { ModuleCard, useModuleViewMode } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
 import { EmptyHint } from "@/components/ui/empty";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Modal } from "@/components/ui/modal";
 import { FormField } from "@/components/ui/form-field";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -197,9 +198,15 @@ export function NodeTable({
                         </>
                       }
                       subtitle={
-                        node.machine_id
-                          ? machineName(node.machine_id) ?? t("infra.node.machineUnknown")
-                          : t("infra.node.notRegistered")
+                        node.machine_id ? (
+                          <EntityLink
+                            kind="machine"
+                            id={node.machine_id}
+                            name={machineName(node.machine_id) ?? t("infra.node.machineUnknown")}
+                          />
+                        ) : (
+                          t("infra.node.notRegistered")
+                        )
                       }
                       meta={
                         view === "list" ? (

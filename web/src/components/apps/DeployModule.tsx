@@ -22,6 +22,7 @@ import { buildReleaseTimeline } from "@/components/apps/timeline";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EntityLink } from "@/components/ui/entity-link";
 import {
   Dialog,
   DialogContent,
@@ -667,17 +668,20 @@ function TargetPills({
       {targets.map((target) => {
         const ok = target.state === "succeeded";
         const err = target.state === "failed";
+        const label = target.cluster_name || clusterNames.get(target.cluster_id) || target.namespace;
         return (
-          <span
+          <EntityLink
             key={target.target_id}
-            className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-1 text-micro"
+            kind="cluster"
+            id={target.cluster_id}
+            name={label}
+            variant="plain"
+            className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-1 text-micro hover:border-brand-400/50 hover:bg-surface-2"
           >
             <StatusDot tone={ok ? "ok" : err ? "err" : "run"} />
-            <span className="font-medium text-ink">
-              {target.cluster_name || clusterNames.get(target.cluster_id) || target.namespace}
-            </span>
+            <span className="font-medium text-ink">{label}</span>
             {target.detail ? <span className="text-ink-3">· {target.detail}</span> : null}
-          </span>
+          </EntityLink>
         );
       })}
     </div>

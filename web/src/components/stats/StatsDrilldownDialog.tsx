@@ -4,6 +4,7 @@ import { Download } from "lucide-react";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { AutoLoadMore } from "@/components/ui/auto-load-more";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Modal } from "@/components/ui/modal";
 import { StatePanel } from "@/components/ui/state-panel";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -254,7 +255,9 @@ function RunRows({
               <TableCell className="max-w-[280px]">
                 <span className="block truncate text-body text-ink">{row.topic_title}</span>
               </TableCell>
-              <TableCell className="text-small text-ink-2">{row.agent_name}</TableCell>
+              <TableCell className="text-small text-ink-2">
+                <EntityLink kind="agent" id={row.agent_id} name={row.agent_name} />
+              </TableCell>
               <TableCell className={cn("text-small", row.state === "failed" ? "text-err" : "text-ink-2")}>
                 {t(`run.state.${row.state in STATE_KEYS ? row.state : "unknown"}`)}
                 {row.result_outcome === "no_reply" ? <span className="ml-1 text-ink-4">· {t("run.step.noReply")}</span> : null}
@@ -298,7 +301,9 @@ function ReleaseRows({
             <TableRow key={row.id} className="cursor-pointer" tabIndex={0} onClick={() => onOpen(row.app_id)}
               onKeyDown={(event) => { if (event.key === "Enter") onOpen(row.app_id); }}>
               <TableCell className="text-body text-ink">{row.app_name}</TableCell>
-              <TableCell className="text-small text-ink-2">{row.environment_name}</TableCell>
+              <TableCell className="text-small text-ink-2">
+                <EntityLink kind="environment" id={row.environment_id} name={row.environment_name} />
+              </TableCell>
               <TableCell className="text-small text-ink-2">{t(`apps.release.intent.${row.intent}`)}</TableCell>
               <TableCell className={cn("text-small", row.state === "failed" ? "text-err" : row.state === "partial" ? "text-warn" : "text-ink-2")}>
                 {t(`apps.release.state.${row.state}`)}

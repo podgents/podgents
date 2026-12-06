@@ -1,12 +1,15 @@
 import { useMemo } from "react";
-import { ChevronDown, CornerDownRight, Folder, Globe, Lock, MessagesSquare, ShieldCheck, UserPlus } from "lucide-react";
+import { ArrowUpRight, ChevronDown, CornerDownRight, Folder, Globe, Lock, MessagesSquare, ShieldCheck, UserPlus } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
+import { entityPath } from "@/lib/entityRoutes";
 import { useI18n } from "@/lib/i18n";
+import { navigate } from "@/lib/router";
 import { agentWho } from "@/lib/agentIdentity";
 import { formatTokens, usageShares, usageTotal } from "@/lib/conversationFormat";
 import type { ParticipantKind, Run, Topic, TopicMode, TopicStatus, TopicVisibility } from "@/lib/conversation";
@@ -180,6 +183,18 @@ export function TopicDetail({
                     ),
                   )}
                   <MenuSeparator />
+                  {topic.owner.kind === "agent" ? (
+                    <MenuItem
+                      icon={<ArrowUpRight className="ic" aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        const path = entityPath("agent", owner.id);
+                        if (path) navigate(path);
+                      }}
+                    >
+                      {owner.name}
+                    </MenuItem>
+                  ) : null}
                   <MenuItem
                     icon={<UserPlus className="ic" aria-hidden="true" />}
                     onSelect={() => {
@@ -192,6 +207,11 @@ export function TopicDetail({
                 </>
               )}
             </Menu>
+          ) : topic.owner.kind === "agent" ? (
+            <EntityLink kind="agent" id={owner.id} name={owner.name} variant="plain" className="detail-chip hover:border-brand-400/50">
+              <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={owner.avatar} size={20} />
+              <span className="truncate">{owner.name}</span>
+            </EntityLink>
           ) : (
             <span className="detail-chip">
               <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={owner.avatar} size={20} />
@@ -243,9 +263,29 @@ export function TopicDetail({
                         {project.name}
                       </MenuItem>
                     ))}
+                    {topic.project_id && projectName ? (
+                      <>
+                        <MenuSeparator />
+                        <MenuItem
+                          icon={<ArrowUpRight className="ic" aria-hidden="true" />}
+                          onSelect={() => {
+                            close();
+                            const path = entityPath("project", topic.project_id);
+                            if (path) navigate(path);
+                          }}
+                        >
+                          {projectName}
+                        </MenuItem>
+                      </>
+                    ) : null}
                   </>
                 )}
               </Menu>
+            ) : topic.project_id && projectName ? (
+              <EntityLink kind="project" id={topic.project_id} name={projectName} variant="plain" className="detail-meta-item hover:text-brand-soft-ink">
+                <Folder className="meta-ic" aria-hidden="true" />
+                <span className="truncate">{projectName}</span>
+              </EntityLink>
             ) : (
               <span className="detail-meta-item" title={t("detail.project")}>
                 <Folder className="meta-ic" aria-hidden="true" />
@@ -390,12 +430,8 @@ export function TopicDetail({
                 : entry.kind === "agent"
                   ? "Agent"
                   : t("detail.role.member");
-            return (
-              <div
-                key={`${participant.kind}:${participant.id}`}
-                className="ppl-chip"
-                data-owner={isOwner ? "true" : undefined}
-              >
+            const body = (
+              <>
                 {entry.kind === "agent" && entry.who ? (
                   <AgentAvatar who={entry.who} size={28} name={entry.name} />
                 ) : (
@@ -403,6 +439,29 @@ export function TopicDetail({
                 )}
                 <span className="ppl-name">{entry.name}</span>
                 <span className="sr-only">{roleName}</span>
+              </>
+            );
+            if (entry.kind === "agent") {
+              return (
+                <EntityLink
+                  key={`${participant.kind}:${participant.id}`}
+                  kind="agent"
+                  id={participant.id}
+                  name={entry.name}
+                  variant="plain"
+                  className="ppl-chip hover:border-brand-400/50 hover:bg-surface-2"
+                >
+                  {body}
+                </EntityLink>
+              );
+            }
+            return (
+              <div
+                key={`${participant.kind}:${participant.id}`}
+                className="ppl-chip"
+                data-owner={isOwner ? "true" : undefined}
+              >
+                {body}
               </div>
             );
           })}

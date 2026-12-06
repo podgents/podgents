@@ -8,11 +8,12 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { BackLink, DetailHeader, SectionCard } from "@/components/shell/ModulePage";
 import { PageScaffold } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
+import { EntityLink } from "@/components/ui/entity-link";
 import { Modal } from "@/components/ui/modal";
 import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
-import { useEnvironmentServices } from "@/hooks/useDelivery";
+import { useApps, useEnvironmentServices } from "@/hooks/useDelivery";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -85,6 +86,9 @@ export function EnvironmentDetailPage({
     () => scopes.filter((scope) => scope.environment_id === environment.id),
     [scopes, environment.id],
   );
+  const appsState = useApps(session.config);
+  const appNames = useMemo(() => new Map((appsState.data ?? []).map((app) => [app.id, app.name])), [appsState.data]);
+  const appName = (id: string) => appNames.get(id) ?? id.slice(0, 8);
   const envIngresses = useMemo(
     () => ingresses.filter((route) => route.environment_id === environment.id),
     [ingresses, environment.id],
@@ -280,7 +284,13 @@ export function EnvironmentDetailPage({
                   {envScopes.map((scope) => (
                     <div key={`${scope.app_id}-${scope.environment_id}`} className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-surface p-3">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate font-mono text-mini font-semibold text-ink">{scope.app_id.slice(0, 8)}</span>
+                        <EntityLink
+                          kind="app"
+                          id={scope.app_id}
+                          name={appName(scope.app_id)}
+                          routeOptions={{ environment: environment.id }}
+                          className="truncate text-mini font-semibold text-ink"
+                        />
                         <Pill tone="outline" size="sm">{t(`infra.env.scopeMode.${scope.mode}`)}</Pill>
                         {scope.pending ? <Pill tone="info" size="sm">{t("infra.env.scopePending")}</Pill> : null}
                         {canManage ? (
@@ -295,7 +305,7 @@ export function EnvironmentDetailPage({
                         <span className="flex-none text-micro text-ink-3">{t("infra.env.scopeEffective")}</span>
                         {scope.effective ? (
                           scope.effective.cluster_ids.map((id) => (
-                            <Tag key={id} className="font-mono">{clusterName(id)}</Tag>
+                            <EntityLink key={id} kind="cluster" id={id} name={clusterName(id)} variant="chip" className="font-mono" />
                           ))
                         ) : (
                           <span className="text-micro text-ink-4">{t("infra.env.scopeNotDeployed")}</span>
@@ -304,7 +314,7 @@ export function EnvironmentDetailPage({
                           <>
                             <span className="ml-2 flex-none text-micro text-ink-3">{t("infra.env.scopePending")}</span>
                             {scope.pending.cluster_ids.map((id) => (
-                              <Tag key={id} className="border border-info-line font-mono">{clusterName(id)}</Tag>
+                              <EntityLink key={id} kind="cluster" id={id} name={clusterName(id)} variant="chip" className="border-info-line font-mono" />
                             ))}
                           </>
                         ) : null}
@@ -324,10 +334,21 @@ export function EnvironmentDetailPage({
                 <div className="mt-3 flex flex-wrap items-center gap-1.5 text-micro text-ink-3">
                   <span>{t("infra.env.targets")}</span>
                   {envTargets.map((target) => (
-                    <Tag key={target.id} className="h-[20px] gap-1.5 font-mono">
-                      {target.app_id.slice(0, 6)} · {clusterName(target.cluster_id)}
+                    <span
+                      key={target.id}
+                      className="inline-flex h-[22px] items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2 font-mono text-micro"
+                    >
+                      <EntityLink
+                        kind="app"
+                        id={target.app_id}
+                        name={appName(target.app_id)}
+                        routeOptions={{ environment: environment.id }}
+                        className="text-ink"
+                      />
+                      <span className="text-ink-4">·</span>
+                      <EntityLink kind="cluster" id={target.cluster_id} name={clusterName(target.cluster_id)} className="text-ink-2" />
                       <span className="text-ink-3">{target.state}</span>
-                    </Tag>
+                    </span>
                   ))}
                 </div>
               ) : null}
@@ -364,17 +385,25 @@ export function EnvironmentDetailPage({
                           <span title={t(`apps.registry.state.${svc.state}`)}>
                             <StatusDot tone={svc.state === "ready" ? "ok" : svc.state === "stopped" ? "off" : "warn"} />
                           </span>
+                          <EntityLink
+                            kind="app"
+                            id={svc.app_id}
+                            name={svc.service_name}
+                            routeOptions={{ environment: environment.id }}
+                            className="font-mono text-mini font-medium text-ink"
+                          />
                           <button
                             type="button"
-                            className="inline-flex items-center gap-1 font-mono text-mini font-medium text-ink hover:text-ink-2"
+                            className="inline-grid size-5 place-items-center rounded-xs text-ink-4 hover:bg-surface-3 hover:text-ink"
+                            aria-label={t("common.copy")}
+                            title={`${svc.short_dns}:${svc.ports[0]?.port ?? ""}`}
                             onClick={() => {
                               const address = `${svc.short_dns}:${svc.ports[0]?.port ?? ""}`;
                               void navigator.clipboard?.writeText(address);
                               toast({ message: address });
                             }}
                           >
-                            <span>{svc.service_name}</span>
-                            <Copy className="h-3 w-3 text-ink-4" aria-hidden="true" />
+                            <Copy className="h-3 w-3" aria-hidden="true" />
                           </button>
                         </div>
                       </TableCell>

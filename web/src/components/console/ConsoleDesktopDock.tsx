@@ -1,4 +1,4 @@
-import { Check, Layers, LayoutGrid, MoreHorizontal, Plus, RefreshCw, RotateCcw } from "lucide-react";
+import { Check, Layers, LayoutGrid, MoreHorizontal, Plus, RefreshCw, RotateCcw, SquarePen } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Menu, MenuItem } from "@/components/ui/menu";
@@ -17,15 +17,24 @@ export const ZONE_ACCENT_COLOR: Record<ZoneAccent, string> = {
   jade: "var(--jade)",
 };
 
+export type ZonePulseTone = "run" | "err" | "unread";
+
+const ZONE_PULSE_COLOR: Record<ZonePulseTone, string> = {
+  run: "var(--terra)",
+  err: "var(--err)",
+  unread: "var(--jade)",
+};
+
 /**
  * Floating frosted-glass bottom dock for the console desktop.
- * Provides instant zone jumping, preset visibility toggles, new-zone creation,
- * widget gallery access, arrange-mode toggling and live refresh.
+ * Provides instant zone jumping with live activity pulses, preset visibility toggles,
+ * quick topic creation, new-zone creation, widget gallery access, arrange-mode toggling and live refresh.
  */
 export function ConsoleDesktopDock({
   zones,
   presetZones,
   activeZoneId,
+  zonePulseById,
   editing,
   refreshing,
   hasEditableZones,
@@ -33,6 +42,7 @@ export function ConsoleDesktopDock({
   onAddZone,
   onTogglePresetZone,
   onOpenGallery,
+  onNewTopic,
   onToggleEdit,
   onRefresh,
   onReset,
@@ -40,6 +50,7 @@ export function ConsoleDesktopDock({
   zones: DesktopZone[];
   presetZones: DesktopZone[];
   activeZoneId: string;
+  zonePulseById?: Map<string, ZonePulseTone>;
   editing: boolean;
   refreshing: boolean;
   hasEditableZones: boolean;
@@ -47,6 +58,7 @@ export function ConsoleDesktopDock({
   onAddZone: () => void;
   onTogglePresetZone: (presetId: PresetZoneId, hidden: boolean) => void;
   onOpenGallery: () => void;
+  onNewTopic?: () => void;
   onToggleEdit: () => void;
   onRefresh: () => void;
   onReset: () => void;
@@ -64,11 +76,13 @@ export function ConsoleDesktopDock({
       <div className="console-scroll flex max-w-[34vw] items-center gap-1 overflow-x-auto px-0.5 sm:max-w-[44vw]">
         {zones.map((zone) => {
           const active = zone.id === activeZoneId;
+          const pulse = zonePulseById?.get(zone.id);
           return (
             <button
               key={zone.id}
               type="button"
               aria-current={active ? "true" : undefined}
+              data-zone-pulse={pulse ?? undefined}
               onClick={() => onSelectZone(zone.id)}
               className={cn(
                 "inline-flex h-7 flex-none items-center gap-1.5 rounded-pill px-2.5 text-tiny font-medium transition-all duration-150 focus-visible:outline-none focus-visible:shadow-ring",
@@ -79,8 +93,19 @@ export function ConsoleDesktopDock({
             >
               <span
                 aria-hidden="true"
-                className="size-1.5 flex-none rounded-full"
-                style={{ background: active ? "currentColor" : ZONE_ACCENT_COLOR[zone.accent] }}
+                className={cn(
+                  "size-1.5 flex-none rounded-full",
+                  pulse === "run" && "console-dock-pulse",
+                )}
+                style={{
+                  background: pulse
+                    ? active && pulse === "unread"
+                      ? "currentColor"
+                      : ZONE_PULSE_COLOR[pulse]
+                    : active
+                      ? "currentColor"
+                      : ZONE_ACCENT_COLOR[zone.accent],
+                }}
               />
               <span className="max-w-[96px] truncate">{zone.name}</span>
               <span className={cn("font-mono text-[10px] tabular-nums", active ? "opacity-80" : "text-ink-4")}>
@@ -152,6 +177,19 @@ export function ConsoleDesktopDock({
       ) : null}
 
       <span aria-hidden="true" className="h-4 w-px flex-none bg-line-soft" />
+
+      {onNewTopic ? (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={t("topics.new")}
+          title={t("topics.new")}
+          onClick={onNewTopic}
+          className="flex-none rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+        >
+          <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      ) : null}
 
       <Button
         size="sm"
