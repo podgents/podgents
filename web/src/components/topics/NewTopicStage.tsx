@@ -350,7 +350,7 @@ export function NewTopicStage({
                       onChange={(event) => setPeopleQuery(event.target.value)}
                       placeholder={t("topic.new.addParticipant")}
                       aria-label={t("topic.new.addParticipants")}
-                      className="min-w-0 flex-1 border-0 bg-transparent text-mini text-ink outline-none placeholder:text-ink-4 focus-visible:shadow-none"
+                      className="min-w-0 flex-1 border-0 bg-transparent text-[16px] text-ink outline-none placeholder:text-ink-4 focus-visible:shadow-none desk:text-mini"
                     />
                   </div>
                   <div className="flex max-h-[260px] flex-col gap-0.5 overflow-auto">

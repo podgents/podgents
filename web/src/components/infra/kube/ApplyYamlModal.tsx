@@ -220,7 +220,7 @@ export function ApplyYamlModal({
         placeholder={t("infra.k8s.applyPlaceholder")}
         spellCheck={false}
         rows={16}
-        className="w-full resize-y rounded-xl border border-code-line bg-code-bg p-3.5 font-mono text-[12.5px] leading-[1.6] text-code-fg placeholder:text-code-muted/60 focus-visible:outline-none focus-visible:shadow-ring"
+        className="w-full resize-y rounded-xl border border-code-line bg-code-bg p-3.5 font-mono text-[16px] leading-[1.6] text-code-fg placeholder:text-code-muted/60 focus-visible:outline-none focus-visible:shadow-ring desk:text-[12.5px]"
       />
 
       {failure ? <InfraError failure={failure} /> : null}

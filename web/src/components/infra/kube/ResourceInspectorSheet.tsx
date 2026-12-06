@@ -343,7 +343,7 @@ export function ResourceInspectorSheet({
                     value={yamlDraft}
                     onChange={(event) => setYamlDraft(event.target.value)}
                     spellCheck={false}
-                    className="min-h-[480px] flex-1 resize-none rounded-xl border border-code-line bg-code-bg p-3.5 font-mono text-[12.5px] leading-[1.6] text-code-fg focus-visible:outline-none focus-visible:shadow-ring"
+                    className="min-h-[480px] flex-1 resize-none rounded-xl border border-code-line bg-code-bg p-3.5 font-mono text-[16px] leading-[1.6] text-code-fg focus-visible:outline-none focus-visible:shadow-ring desk:text-[12.5px]"
                   />
                 </>
               ) : (

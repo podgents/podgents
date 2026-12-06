@@ -29,7 +29,6 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
  * Panel width and label opacity use `--ease`; reduced-motion rules disable the transition globally.
  */
 const SIDEBAR_WIDTH = "232px"
-const SIDEBAR_WIDTH_MOBILE = "256px"
 const SIDEBAR_WIDTH_ICON = "68px"
 const SIDEBAR_KEYBOARD_SHORTCUT = "b"
 
@@ -264,7 +263,6 @@ const Sidebar = React.forwardRef<
             // only the middle nav scrolls; the top-right is reserved for the close button, so the
             // switcher row stops offsetting and the two never overlap.
             className="w-[min(84vw,272px)] gap-0 border-r border-line bg-surface-2 p-0"
-            style={{ "--sidebar-width": SIDEBAR_WIDTH_MOBILE } as React.CSSProperties}
           >
             <SheetHeader className="sr-only">
               <SheetTitle>{t("shell.navigation")}</SheetTitle>
@@ -691,7 +689,6 @@ export {
   SidebarTrigger,
   SIDEBAR_WIDTH,
   SIDEBAR_WIDTH_ICON,
-  SIDEBAR_WIDTH_MOBILE,
   SidebarIconSlot,
   useSidebar,
 }

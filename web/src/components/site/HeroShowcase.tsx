@@ -710,7 +710,7 @@ export function HeroShowcase({
                           value={draft}
                           onChange={(e) => setDraft(e.target.value)}
                           placeholder={zh ? "试着发一句话给小队，回车触发自由讨论…" : "Message the room and press Enter…"}
-                          className="w-full bg-transparent text-small text-ink outline-none placeholder:text-ink-4"
+                          className="w-full bg-transparent text-[16px] text-ink outline-none placeholder:text-ink-4 desk:text-small"
                         />
                         <button
                           type="submit"

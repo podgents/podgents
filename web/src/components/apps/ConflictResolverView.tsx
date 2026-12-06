@@ -286,7 +286,7 @@ export function ConflictResolverView({
                 value={activeContent}
                 onChange={(e) => setFileDraft(activeFile.path, e.target.value, false)}
                 spellCheck={false}
-                className="min-h-[460px] w-full flex-1 resize-y bg-surface p-4 font-mono text-mini leading-relaxed text-ink outline-none"
+                className="min-h-[460px] w-full flex-1 resize-y bg-surface p-4 font-mono text-[16px] leading-relaxed text-ink outline-none desk:text-mini"
               />
             ) : (
               <div className="grid min-h-[460px] divide-y divide-line md:grid-cols-2 md:divide-x md:divide-y-0">

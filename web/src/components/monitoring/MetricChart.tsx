@@ -193,7 +193,9 @@ export function MetricChart({
                 height={height}
                 viewBox={`0 0 ${width} ${height}`}
                 className="block max-w-full"
-                onPointerLeave={() => setHoverIndex(null)}
+                onPointerLeave={(event) => {
+                  if (event.pointerType === "mouse") setHoverIndex(null);
+                }}
                 onPointerDown={(event) => {
                   const rect = event.currentTarget.getBoundingClientRect();
                   const relX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * width;
