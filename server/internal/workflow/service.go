@@ -48,10 +48,10 @@ const (
 
 // BotHook bridges bot routine guardrails, slot fallback, and wakeup tracking into workflow execution.
 type BotHook interface {
-	BeforeScheduledRoutine(ctx context.Context, workspaceID, workflowID, agentID, prompt string, now time.Time) (delegatedBy string, allowed bool, deferUntil *time.Time, err error)
+	BeforeScheduledRoutine(ctx context.Context, workspaceID, workflowID, agentID, originUserID, prompt string, now time.Time) (effectiveUserID string, allowed bool, deferUntil *time.Time, err error)
 	ResolveRoutineSlot(ctx context.Context, workspaceID, agentID, workflowSlotID string) string
 	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string) (topic.WorkItem, error)
-	RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, workflowID, prompt, slotID, workItemID string) error
+	RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, originUserID, workflowID, prompt, slotID, workItemID string) error
 }
 
 // Service owns automation definitions, their schedules and execution history.
@@ -1110,7 +1110,7 @@ func (s *Service) scanDue(ctx context.Context) error {
 			if prompt == "" {
 				prompt = item.name
 			}
-			delegatedBy, allowed, deferUntil, gateErr := s.botHook.BeforeScheduledRoutine(ctx, item.workspaceID, item.id, item.botAgentID, prompt, now)
+			effectiveUser, allowed, deferUntil, gateErr := s.botHook.BeforeScheduledRoutine(ctx, item.workspaceID, item.id, item.botAgentID, item.createdBy, prompt, now)
 			if gateErr != nil {
 				s.logger().Warn("workflow_bot_gate_failed", "workflow_id", item.id, "agent_id", item.botAgentID, "error", gateErr)
 				continue
@@ -1129,8 +1129,8 @@ func (s *Service) scanDue(ctx context.Context) error {
 				}
 				continue
 			}
-			if delegatedBy != "" {
-				runUser = delegatedBy
+			if effectiveUser != "" {
+				runUser = effectiveUser
 			}
 		}
 		enabled := next != nil

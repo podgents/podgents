@@ -278,17 +278,36 @@ func (e *botTestEnv) createDualSlotAgent(token, workspaceID, machineID, name, vi
 	return str(resp.body, "id")
 }
 
-// TestBotMigration0007Reversible checks that migration 0007 rolls back cleanly and reapplies.
+// TestBotMigration0007Reversible checks that migrations 0008 and 0007 roll back cleanly and reapply.
 func TestBotMigration0007Reversible(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_mig_it")
 	ctx := context.Background()
 
-	rolled, err := env.store.MigrateDown(ctx)
+	rolled8, err := env.store.MigrateDown(ctx)
 	if err != nil {
-		t.Fatalf("MigrateDown failed: %v", err)
+		t.Fatalf("MigrateDown 8 failed: %v", err)
 	}
-	if rolled != 7 {
-		t.Fatalf("expected rollback of migration 7, got %d", rolled)
+	if rolled8 != 8 {
+		t.Fatalf("expected rollback of migration 8, got %d", rolled8)
+	}
+	var hasOriginCol bool
+	if err := env.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'agent_bot_wakeups' AND column_name = 'origin_user_id'
+		)`).Scan(&hasOriginCol); err != nil {
+		t.Fatalf("check origin_user_id column: %v", err)
+	}
+	if hasOriginCol {
+		t.Fatal("origin_user_id column should be dropped after rolling back migration 8")
+	}
+
+	rolled7, err := env.store.MigrateDown(ctx)
+	if err != nil {
+		t.Fatalf("MigrateDown 7 failed: %v", err)
+	}
+	if rolled7 != 7 {
+		t.Fatalf("expected rollback of migration 7, got %d", rolled7)
 	}
 	var reg *string
 	if err := env.pool.QueryRow(ctx, `SELECT to_regclass('agent_bots')::text`).Scan(&reg); err != nil {
@@ -302,8 +321,8 @@ func TestBotMigration0007Reversible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateUp after rollback failed: %v", err)
 	}
-	if len(applied) != 1 || applied[0] != 7 {
-		t.Fatalf("expected re-applying migration 7, got %+v", applied)
+	if len(applied) != 2 || applied[0] != 7 || applied[1] != 8 {
+		t.Fatalf("expected re-applying migrations [7 8], got %+v", applied)
 	}
 }
 
@@ -623,7 +642,7 @@ func TestBotGuardrailsQuietHoursBudgetCooldownAndHeartbeat(t *testing.T) {
 	expectStatus(t, en, http.StatusOK, "enable with guardrails")
 	homeTopicID := str(en.body, "home_topic_id")
 
-	// 1. Quiet hours skips autonomous followup, while manual wake still bypasses quiet hours.
+	// 1. Quiet hours defers one-shot followup until window end (08:00), while manual wake still bypasses quiet hours.
 	qhFup := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/followups", token, map[string]any{
 		"prompt": "night check", "in_seconds": 30,
 	})
@@ -631,12 +650,18 @@ func TestBotGuardrailsQuietHoursBudgetCooldownAndHeartbeat(t *testing.T) {
 	env.advance(60 * time.Second)
 	env.bots.ScanDue(context.Background())
 
-	var st string
-	if err := env.pool.QueryRow(context.Background(), `SELECT status FROM agent_bot_wakeups WHERE id = $1`, str(qhFup.body, "id")).Scan(&st); err != nil {
+	var st, qhReason string
+	var deferredAt time.Time
+	var qhFinished *time.Time
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT status, reason, scheduled_at, finished_at FROM agent_bot_wakeups WHERE id = $1`,
+		str(qhFup.body, "id")).Scan(&st, &qhReason, &deferredAt, &qhFinished); err != nil {
 		t.Fatal(err)
 	}
-	if st != bot.WakeupSkippedQuietHours {
-		t.Fatalf("night followup status = %q, want skipped_quiet_hours", st)
+	wantQuietEnd := time.Date(2026, 6, 2, 8, 0, 0, 0, shanghai).UTC()
+	if st != bot.WakeupScheduled || qhReason != "quiet_hours_deferred" || !deferredAt.UTC().Equal(wantQuietEnd) || qhFinished != nil {
+		t.Fatalf("night followup = (%q, %q, %s, %v), want (scheduled, quiet_hours_deferred, %s, nil)",
+			st, qhReason, deferredAt.UTC(), qhFinished, wantQuietEnd)
 	}
 
 	manualWake := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/wake", token, map[string]any{"prompt": "urgent"})
@@ -650,8 +675,26 @@ func TestBotGuardrailsQuietHoursBudgetCooldownAndHeartbeat(t *testing.T) {
 		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
 	})
 
+	// Once quiet hours end at 08:00 Asia/Shanghai, the deferred followup dispatches instead of being lost.
+	env.setNow(wantQuietEnd.Add(time.Minute))
+	env.bots.ScanDue(context.Background())
+	if err := env.pool.QueryRow(context.Background(), `SELECT status FROM agent_bot_wakeups WHERE id = $1`, str(qhFup.body, "id")).Scan(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st != bot.WakeupQueued {
+		t.Fatalf("deferred followup after quiet hours = %q, want queued", st)
+	}
+	qhLease := leaseOf(t, env.claim(machineToken), "claim deferred followup")
+	_ = env.startRun(machineToken, str(qhLease, "run_id"), str(qhLease, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
+	})
+	_ = env.reportResult(machineToken, str(qhLease, "run_id"), map[string]any{
+		"attempt_id": str(qhLease, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
+	})
+
 	// Move to next day 10:00 Asia/Shanghai (outside quiet hours, fresh daily window).
-	env.setNow(time.Date(2026, 6, 2, 10, 0, 0, 0, shanghai).UTC())
+	env.setNow(time.Date(2026, 6, 3, 10, 0, 0, 0, shanghai).UTC())
 
 	// 2. Completed linked todo -> skipped_done with zero work queued.
 	todo := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/todos", token, map[string]any{"title": "already fixed"})
@@ -1221,4 +1264,423 @@ func TestBotStaleSlotFallsBackToPool(t *testing.T) {
 		"attempt_id": str(l2, "attempt_id"), "daemon_instance": "daemon-test-1",
 		"state": "succeeded", "outcome": "no_reply", "duration_ms": 15,
 	}), http.StatusOK, "settle wake 2")
+}
+
+// TestBotPublicMemberAttributionAndMemoryRestriction verifies that on a public Bot:
+//   - Followups scheduled by a regular member (directly or via an agent run originated by that member)
+//     execute under the member's own origin_user_id rather than elevating to delegated_by.
+//   - Removing the member fails closed with origin_user_unavailable instead of falling back to delegated_by.
+//   - Regular members cannot cancel another user's followup or mutate shared MEMORY.md, whereas the
+//     creator, admins, and active delegator can.
+//   - Prompt dynamic context includes provenance attribution and reference-data guidance.
+//   - Scheduled workflows bound to a public Bot by a non-owner member run under the workflow creator.
+func TestBotPublicMemberAttributionAndMemoryRestriction(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_bot_authz_it")
+	env.setNow(time.Date(2026, 6, 5, 10, 0, 0, 0, time.UTC))
+
+	ownerToken, ownerID := env.registerUser("owner@example.dev", "Owner")
+	memberToken, memberID := env.registerUser("member@example.dev", "Member")
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Public Bot Space"})
+	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
+	wsID := str(wsResp.body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	if _, err := env.pool.Exec(context.Background(),
+		`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'member')`,
+		wsID, memberID); err != nil {
+		t.Fatalf("add workspace member: %v", err)
+	}
+
+	machineID, machineToken := env.enrollMachine(ownerToken, wsID, 4)
+	botID := env.createRunAgent(ownerToken, wsID, machineID, "SharedBot")
+	en := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{
+		"min_wake_interval_seconds": 0,
+		"daily_wake_limit":          50,
+	})
+	expectStatus(t, en, http.StatusOK, "enable public bot")
+	homeTopicID := str(en.body, "home_topic_id")
+
+	// Owner writes shared memory; regular member can read but cannot mutate it.
+	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/bot/memory", ownerToken,
+		map[string]any{"content": "Owner baseline note"}), http.StatusOK, "owner sets memory")
+	expectStatus(t, env.request(http.MethodGet, base+"/agents/"+botID+"/bot/memory", memberToken, nil),
+		http.StatusOK, "member reads memory")
+	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/bot/memory", memberToken,
+		map[string]any{"content": "Poisoned"}), http.StatusForbidden, "member blocked from set memory")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/memory/append", memberToken,
+		map[string]any{"content": "Poisoned"}), http.StatusForbidden, "member blocked from append memory")
+	expectStatus(t, env.request(http.MethodDelete, base+"/agents/"+botID+"/bot/memory", memberToken, nil),
+		http.StatusForbidden, "member blocked from clear memory")
+
+	// Owner's scheduled followup cannot be cancelled by another regular member.
+	ownerFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", ownerToken, map[string]any{
+		"prompt": "owner task", "in_seconds": 3600,
+	})
+	expectStatus(t, ownerFup, http.StatusCreated, "owner creates followup")
+	expectStatus(t, env.request(http.MethodDelete, base+"/agents/"+botID+"/bot/followups/"+str(ownerFup.body, "id"), memberToken, nil),
+		http.StatusForbidden, "member blocked from cancelling owner followup")
+
+	// Member creates a followup directly: attributed to member and executed under memberID.
+	memberFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", memberToken, map[string]any{
+		"prompt": "member followup task", "in_seconds": 30,
+	})
+	expectStatus(t, memberFup, http.StatusCreated, "member creates followup")
+	if str(memberFup.body, "created_by_kind") != "user" || str(memberFup.body, "origin_user_id") != memberID {
+		t.Fatalf("unexpected followup attribution: %s", memberFup.raw)
+	}
+
+	// Member grants collab.topic.message so the agent run token initiated by member can call bot routes.
+	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/permissions", memberToken, map[string]any{
+		"permission_points": []string{string(v1.PermTopicMessage)},
+	}), http.StatusOK, "member grants topic.message")
+
+	env.advance(60 * time.Second)
+	env.bots.ScanDue(context.Background())
+
+	l1 := leaseOf(t, env.claim(machineToken), "claim member followup")
+	var runOrigin string
+	if err := env.pool.QueryRow(context.Background(), `SELECT origin_user_id::text FROM runs WHERE id = $1`, str(l1, "run_id")).Scan(&runOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if runOrigin != memberID {
+		t.Fatalf("member followup executed as %s, want member %s (not owner %s)", runOrigin, memberID, ownerID)
+	}
+	dyn := str(l1, "dynamic_context")
+	for _, want := range []string{"共享参考记录", "最后更新 user:Owner", "发起：user:Member"} {
+		if !strings.Contains(dyn, want) {
+			t.Fatalf("dynamic_context missing provenance marker %q:\n%s", want, dyn)
+		}
+	}
+
+	// During member's run, agent run token still cannot mutate shared memory, and any followup it creates
+	// stays bound to memberID rather than ownerID.
+	memberRunToken := str(l1, "run_token")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/memory/append", memberRunToken,
+		map[string]any{"content": "indirect poison"}), http.StatusForbidden, "agent on member run blocked from mutating memory")
+	agentFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", memberRunToken, map[string]any{
+		"prompt": "agent chained followup", "in_seconds": 30,
+	})
+	expectStatus(t, agentFup, http.StatusCreated, "agent schedules followup on member behalf")
+	if str(agentFup.body, "created_by_kind") != "agent" || str(agentFup.body, "origin_user_id") != memberID {
+		t.Fatalf("agent followup lost member attribution: %s", agentFup.raw)
+	}
+	_ = env.startRun(machineToken, str(l1, "run_id"), str(l1, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	expectStatus(t, env.reportResult(machineToken, str(l1, "run_id"), map[string]any{
+		"attempt_id": str(l1, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
+	}), http.StatusOK, "finish member followup run")
+
+	env.advance(60 * time.Second)
+	env.bots.ScanDue(context.Background())
+	l2 := leaseOf(t, env.claim(machineToken), "claim agent chained followup")
+	if err := env.pool.QueryRow(context.Background(), `SELECT origin_user_id::text FROM runs WHERE id = $1`, str(l2, "run_id")).Scan(&runOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if runOrigin != memberID {
+		t.Fatalf("agent chained followup executed as %s, want member %s", runOrigin, memberID)
+	}
+	_ = env.startRun(machineToken, str(l2, "run_id"), str(l2, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	expectStatus(t, env.reportResult(machineToken, str(l2, "run_id"), map[string]any{
+		"attempt_id": str(l2, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
+	}), http.StatusOK, "finish agent chained followup")
+
+	// Scheduled routine created by member runs under memberID, never owner's delegated_by.
+	memberRoutine := env.request(http.MethodPost, base+"/automations", memberToken, map[string]any{
+		"name":         "Member sweep",
+		"enabled":      true,
+		"bot_agent_id": botID,
+		"trigger": map[string]any{
+			"kind": "schedule", "mode": "interval", "interval_minutes": 60,
+		},
+		"steps": []map[string]any{
+			{"id": "s1", "kind": "agent", "instruction": "Check queue."},
+		},
+	})
+	expectStatus(t, memberRoutine, http.StatusCreated, "member creates bot routine")
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE workflows SET next_run_at = $1 WHERE id = $2`, env.now().Add(-time.Minute), str(memberRoutine.body, "id")); err != nil {
+		t.Fatal(err)
+	}
+	env.workflows.ScanDue(context.Background())
+	var lRoutine map[string]any
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		claimed := env.claim(machineToken)
+		if l, ok := claimed["lease"].(map[string]any); ok && l != nil {
+			lRoutine = l
+			break
+		}
+		if str(claimed, "run_id") != "" {
+			lRoutine = claimed
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if lRoutine == nil {
+		t.Fatal("expected routine lease for member routine")
+	}
+	if err := env.pool.QueryRow(context.Background(), `SELECT origin_user_id::text FROM runs WHERE id = $1`, str(lRoutine, "run_id")).Scan(&runOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if runOrigin != memberID {
+		t.Fatalf("member routine executed as %s, want member %s (not owner %s)", runOrigin, memberID, ownerID)
+	}
+	_ = env.startRun(machineToken, str(lRoutine, "run_id"), str(lRoutine, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	_ = env.reportResult(machineToken, str(lRoutine, "run_id"), map[string]any{
+		"attempt_id": str(lRoutine, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
+	})
+
+	// Removing member fails any pending followup closed without elevating to delegated_by.
+	orphanFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", memberToken, map[string]any{
+		"prompt": "after removal", "in_seconds": 30,
+	})
+	expectStatus(t, orphanFup, http.StatusCreated, "schedule followup before removal")
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE workspace_members SET removed_at = now() WHERE workspace_id = $1 AND user_id = $2`,
+		wsID, memberID); err != nil {
+		t.Fatal(err)
+	}
+	env.advance(60 * time.Second)
+	env.bots.ScanDue(context.Background())
+	var fStatus, fReason string
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT status, reason FROM agent_bot_wakeups WHERE id = $1`, str(orphanFup.body, "id")).Scan(&fStatus, &fReason); err != nil {
+		t.Fatal(err)
+	}
+	if fStatus != bot.WakeupFailed || fReason != "origin_user_unavailable" {
+		t.Fatalf("removed member followup = (%q, %q), want (failed, origin_user_unavailable)", fStatus, fReason)
+	}
+}
+
+// TestBotWakeupReconciliationAndUniqueness verifies that ScanDue reconciles wakeups stuck in
+// queued/running after missed events (unblocking heartbeats) and that work_item_id uniqueness
+// deduplicates retried routine wakeup inserts while allowing multiple runs of the same workflow.
+func TestBotWakeupReconciliationAndUniqueness(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_bot_reconcile_it")
+	env.setNow(time.Date(2026, 6, 6, 10, 0, 0, 0, time.UTC))
+
+	token, ownerID := env.registerUser("owner@example.dev", "Owner")
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", token, map[string]any{"name": "Reconcile Space"})
+	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
+	wsID := str(wsResp.body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	machineID, machineToken := env.enrollMachine(token, wsID, 4)
+	botID := env.createRunAgent(token, wsID, machineID, "ReconcileBot")
+	en := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", token, map[string]any{
+		"heartbeat_enabled":          true,
+		"heartbeat_interval_minutes": 10,
+		"min_wake_interval_seconds":  0,
+	})
+	expectStatus(t, en, http.StatusOK, "enable bot")
+	homeTopicID := str(en.body, "home_topic_id")
+
+	// Trigger a heartbeat, complete its run, then simulate a dropped terminal event by resetting the wakeup to running.
+	env.advance(11 * time.Minute)
+	env.bots.ScanDue(context.Background())
+	hbLease := leaseOf(t, env.claim(machineToken), "claim heartbeat")
+	_ = env.startRun(machineToken, str(hbLease, "run_id"), str(hbLease, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	expectStatus(t, env.reportResult(machineToken, str(hbLease, "run_id"), map[string]any{
+		"attempt_id": str(hbLease, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
+	}), http.StatusOK, "finish heartbeat")
+
+	var firstHBID string
+	if err := env.pool.QueryRow(context.Background(),
+		`UPDATE agent_bot_wakeups SET status = 'running', finished_at = NULL
+		 WHERE workspace_id = $1 AND agent_id = $2 AND source = 'heartbeat'
+		 RETURNING id::text`, wsID, botID).Scan(&firstHBID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also insert an orphaned queued wakeup older than StaleWakeupOrphanGrace (neither run nor work item).
+	var orphanID string
+	if err := env.pool.QueryRow(context.Background(), `
+		INSERT INTO agent_bot_wakeups (
+			workspace_id, agent_id, source, prompt, scheduled_at, status, created_at
+		) VALUES ($1, $2, 'followup', 'lost', $3, 'queued', $3)
+		RETURNING id::text`, wsID, botID, env.now().Add(-10*time.Minute)).Scan(&orphanID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next ScanDue past heartbeat interval reconciles both stale rows AND unblocks the next heartbeat.
+	env.advance(11 * time.Minute)
+	if err := env.bots.ScanDue(context.Background()); err != nil {
+		t.Fatalf("ScanDue: %v", err)
+	}
+
+	var hbStatus string
+	var hbFinished *time.Time
+	_ = env.pool.QueryRow(context.Background(),
+		`SELECT status, finished_at FROM agent_bot_wakeups WHERE id = $1`, firstHBID).Scan(&hbStatus, &hbFinished)
+	if hbStatus != bot.WakeupSilent || hbFinished == nil {
+		t.Fatalf("reconciled heartbeat = (%q, %v), want (silent, non-nil)", hbStatus, hbFinished)
+	}
+	var orphanStatus, orphanReason string
+	_ = env.pool.QueryRow(context.Background(),
+		`SELECT status, reason FROM agent_bot_wakeups WHERE id = $1`, orphanID).Scan(&orphanStatus, &orphanReason)
+	if orphanStatus != bot.WakeupFailed || orphanReason != "orphaned_wakeup" {
+		t.Fatalf("reconciled orphan = (%q, %q), want (failed, orphaned_wakeup)", orphanStatus, orphanReason)
+	}
+	var newHBCount int
+	_ = env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM agent_bot_wakeups WHERE workspace_id = $1 AND agent_id = $2 AND source = 'heartbeat' AND status = 'queued'`,
+		wsID, botID).Scan(&newHBCount)
+	if newHBCount != 1 {
+		t.Fatalf("expected next heartbeat unblocked after reconciliation, got %d queued", newHBCount)
+	}
+
+	// Duplicate RecordRoutineWakeup on the same work_item_id is idempotent, while distinct work items for
+	// the same workflow ID both insert cleanly.
+	tx, err := env.pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wi1, err := env.topics.EnqueueSilentWorkTx(context.Background(), tx, wsID, homeTopicID, botID, ownerID, "routine:dedupe:1", []string{topic.TriggerAutomation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wi2, err := env.topics.EnqueueSilentWorkTx(context.Background(), tx, wsID, homeTopicID, botID, ownerID, "routine:dedupe:2", []string{topic.TriggerAutomation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wfID := uuid.NewString()
+	if err := env.bots.RecordRoutineWakeup(context.Background(), wsID, botID, ownerID, wfID, "p1", "", wi1.ID); err != nil {
+		t.Fatalf("first RecordRoutineWakeup: %v", err)
+	}
+	if err := env.bots.RecordRoutineWakeup(context.Background(), wsID, botID, ownerID, wfID, "p1", "", wi1.ID); err != nil {
+		t.Fatalf("duplicate RecordRoutineWakeup should be idempotent: %v", err)
+	}
+	if err := env.bots.RecordRoutineWakeup(context.Background(), wsID, botID, ownerID, wfID, "p2", "", wi2.ID); err != nil {
+		t.Fatalf("second run RecordRoutineWakeup same workflow: %v", err)
+	}
+	var routineRows int
+	_ = env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM agent_bot_wakeups WHERE workspace_id = $1 AND source = 'routine' AND source_id = $2`,
+		wsID, wfID).Scan(&routineRows)
+	if routineRows != 2 {
+		t.Fatalf("routine rows = %d, want 2 (1 per distinct work_item_id)", routineRows)
+	}
+}
+
+// TestBotWakeGuardrailsAndAgentSelfWake verifies that duplicate queued manual wakes are rejected
+// and that agent-initiated wake calls obey pause, quiet hours, cooldown, and daily wake budget.
+func TestBotWakeGuardrailsAndAgentSelfWake(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_bot_wake_guard_it")
+	env.setNow(time.Date(2026, 6, 7, 10, 0, 0, 0, time.UTC))
+
+	token, ownerID := env.registerUser("owner@example.dev", "Owner")
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", token, map[string]any{"name": "Wake Guard Space"})
+	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
+	wsID := str(wsResp.body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	machineID, machineToken := env.enrollMachine(token, wsID, 4)
+	botID := env.createRunAgent(token, wsID, machineID, "WakeBot")
+	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/permissions", token, map[string]any{
+		"permission_points": []string{string(v1.PermTopicMessage)},
+	}), http.StatusOK, "grant WakeBot topic.message")
+	en := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", token, map[string]any{
+		"daily_wake_limit":          2,
+		"min_wake_interval_seconds": 300,
+		"quiet_hours": map[string]any{
+			"enabled": true, "start": "22:00", "end": "08:00", "timezone": "UTC",
+		},
+	})
+	expectStatus(t, en, http.StatusOK, "enable bot")
+	homeTopicID := str(en.body, "home_topic_id")
+
+	// Human wake succeeds; a second stacked wake while still queued is rejected.
+	w1 := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", token, map[string]any{"prompt": "first"})
+	expectStatus(t, w1, http.StatusAccepted, "first human wake")
+	dup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", token, map[string]any{"prompt": "second"})
+	expectStatus(t, dup, http.StatusConflict, "duplicate queued manual wake rejected")
+
+	// Claim and start human wake to obtain an agent run token.
+	l1 := leaseOf(t, env.claim(machineToken), "claim human wake")
+	_ = env.startRun(machineToken, str(l1, "run_id"), str(l1, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	runToken := str(l1, "run_token")
+
+	// Agent self-wake fails when autonomy is paused.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/pause", token, nil), http.StatusOK, "pause")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", runToken, map[string]any{"prompt": "loop"}),
+		http.StatusConflict, "agent wake blocked while paused")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/resume", token, nil), http.StatusOK, "resume")
+
+	// Agent self-wake fails inside quiet hours.
+	env.setNow(time.Date(2026, 6, 7, 23, 0, 0, 0, time.UTC))
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", runToken, map[string]any{"prompt": "night loop"}),
+		http.StatusConflict, "agent wake blocked in quiet hours")
+
+	// Outside quiet hours: first agent self-wake succeeds and counts against daily_wake_limit=1.
+	env.setNow(time.Date(2026, 6, 8, 10, 0, 0, 0, time.UTC))
+	agentW1 := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", runToken, map[string]any{"prompt": "self once"})
+	expectStatus(t, agentW1, http.StatusAccepted, "agent wake allowed within budget")
+	if str(agentW1.body, "created_by_kind") != "agent" || str(agentW1.body, "origin_user_id") != ownerID {
+		t.Fatalf("unexpected agent wake attribution: %s", agentW1.raw)
+	}
+
+	view := env.request(http.MethodGet, base+"/agents/"+botID+"/bot", token, nil)
+	if stMap, _ := view.body["status"].(map[string]any); stMap["today_wake_count"] != float64(1) {
+		t.Fatalf("expected agent manual_wake counted in today_wake_count=1, got %v", stMap["today_wake_count"])
+	}
+
+	// Finish human wake and claim+finish agent self-wake, then check cooldown and daily_wake_limit=2.
+	_ = env.reportResult(machineToken, str(l1, "run_id"), map[string]any{
+		"attempt_id": str(l1, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
+	})
+	l2 := leaseOf(t, env.claim(machineToken), "claim agent wake")
+	_ = env.startRun(machineToken, str(l2, "run_id"), str(l2, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	runToken2 := str(l2, "run_token")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", runToken2, map[string]any{"prompt": "inside cooldown"}),
+		http.StatusConflict, "agent wake blocked by cooldown")
+
+	// Past cooldown: 2nd agent self-wake succeeds (hits daily_wake_limit=2).
+	env.advance(310 * time.Second)
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", runToken2, map[string]any{"prompt": "self twice"}),
+		http.StatusAccepted, "second agent wake allowed after cooldown")
+	_ = env.reportResult(machineToken, str(l2, "run_id"), map[string]any{
+		"attempt_id": str(l2, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
+	})
+	l3 := leaseOf(t, env.claim(machineToken), "claim second agent wake")
+	_ = env.startRun(machineToken, str(l3, "run_id"), str(l3, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	runToken3 := str(l3, "run_token")
+	env.advance(310 * time.Second)
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", runToken3, map[string]any{"prompt": "over limit"}),
+		http.StatusConflict, "third agent wake blocked by daily_wake_limit")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", runToken3, map[string]any{"prompt": "over limit again"}),
+		http.StatusConflict, "fourth agent wake blocked by daily_wake_limit")
+
+	var notifCount int
+	_ = env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM notifications WHERE workspace_id = $1 AND recipient_user_id = $2 AND type = $3`,
+		wsID, ownerID, notification.TypeBotBudgetReached).Scan(&notifCount)
+	if notifCount != 1 {
+		t.Fatalf("expected 1 budget notification across repeated agent wakes, got %d", notifCount)
+	}
+
+	// Human wake still succeeds as escape hatch even when daily autonomous limit is reached.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", token, map[string]any{"prompt": "human override"}),
+		http.StatusAccepted, "human wake still overrides budget_reached")
 }

@@ -78,6 +78,7 @@ const (
 	MaxHeartbeatPromptRunes         = 4000
 	MaxSlotIDLength                 = 64
 	DefaultSchedulerInterval        = 15 * time.Second
+	StaleWakeupOrphanGrace          = 5 * time.Minute
 	DefaultQuietStart               = "22:00"
 	DefaultQuietEnd                 = "08:00"
 	DefaultQuietTimezone            = "UTC"
@@ -451,21 +452,24 @@ type TodoUpdateInput struct {
 
 // Wakeup is one scheduled, active, silent, skipped, or completed bot activation.
 type Wakeup struct {
-	ID          string     `json:"id"`
-	WorkspaceID string     `json:"workspace_id"`
-	AgentID     string     `json:"agent_id"`
-	Source      string     `json:"source"`
-	SourceID    string     `json:"source_id,omitempty"`
-	TodoID      string     `json:"todo_id,omitempty"`
-	Prompt      string     `json:"prompt"`
-	SlotID      string     `json:"slot_id,omitempty"`
-	ScheduledAt time.Time  `json:"scheduled_at"`
-	Status      string     `json:"status"`
-	RunID       string     `json:"run_id,omitempty"`
-	WorkItemID  string     `json:"work_item_id,omitempty"`
-	Reason      string     `json:"reason,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	ID            string     `json:"id"`
+	WorkspaceID   string     `json:"workspace_id"`
+	AgentID       string     `json:"agent_id"`
+	Source        string     `json:"source"`
+	SourceID      string     `json:"source_id,omitempty"`
+	CreatedByKind string     `json:"created_by_kind,omitempty"`
+	CreatedByID   string     `json:"created_by_id,omitempty"`
+	OriginUserID  string     `json:"origin_user_id,omitempty"`
+	TodoID        string     `json:"todo_id,omitempty"`
+	Prompt        string     `json:"prompt"`
+	SlotID        string     `json:"slot_id,omitempty"`
+	ScheduledAt   time.Time  `json:"scheduled_at"`
+	Status        string     `json:"status"`
+	RunID         string     `json:"run_id,omitempty"`
+	WorkItemID    string     `json:"work_item_id,omitempty"`
+	Reason        string     `json:"reason,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 }
 
 // FollowupCreateInput schedules a delayed one-time followup wakeup.

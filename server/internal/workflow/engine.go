@@ -478,11 +478,12 @@ func (ex *execution) enqueueSilentRoutine(agentID, prompt, sourceKey string) (to
 	}
 	if _, err := tx.Exec(ex.ctx, `
 		INSERT INTO agent_bot_wakeups (
-			workspace_id, agent_id, source, source_id, prompt, slot_id,
-			scheduled_at, status, work_item_id, created_at
-		) VALUES ($1,$2,'routine',$3,$4,$5,$6,'queued',$7,$6)`,
-		ex.workflow.WorkspaceID, agentID, ex.workflow.ID, strings.TrimSpace(prompt),
-		effectiveSlot, ex.service.now().UTC(), work.ID); err != nil {
+			workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+			origin_user_id, prompt, slot_id, scheduled_at, status, work_item_id, created_at
+		) VALUES ($1,$2,'routine',$3,'system','workflow',NULLIF($4,'')::uuid,$5,$6,$7,'queued',$8,$7)
+		ON CONFLICT (workspace_id, work_item_id) WHERE work_item_id IS NOT NULL DO NOTHING`,
+		ex.workflow.WorkspaceID, agentID, ex.workflow.ID, strings.TrimSpace(ex.actorID),
+		strings.TrimSpace(prompt), effectiveSlot, ex.service.now().UTC(), work.ID); err != nil {
 		return topic.WorkItem{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if err := tx.Commit(ex.ctx); err != nil {
@@ -494,7 +495,7 @@ func (ex *execution) enqueueSilentRoutine(agentID, prompt, sourceKey string) (to
 func (ex *execution) recordBotRoutineWakeup(agentID, prompt, workItemID string) {
 	if ex.service.botHook != nil {
 		if err := ex.service.botHook.RecordRoutineWakeup(ex.ctx, ex.workflow.WorkspaceID, agentID,
-			ex.workflow.ID, prompt, ex.workflow.SlotID, workItemID); err != nil {
+			ex.actorID, ex.workflow.ID, prompt, ex.workflow.SlotID, workItemID); err != nil {
 			ex.service.logger().Warn("workflow_bot_wakeup_record_failed",
 				"workflow_id", ex.workflow.ID, "agent_id", agentID, "error", err)
 		}
@@ -504,11 +505,12 @@ func (ex *execution) recordBotRoutineWakeup(agentID, prompt, workItemID string) 
 	// and dynamic wakeup prompt injection still resolve cleanly.
 	_, _ = ex.service.pool.Exec(ex.ctx, `
 		INSERT INTO agent_bot_wakeups (
-			workspace_id, agent_id, source, source_id, prompt, slot_id,
-			scheduled_at, status, work_item_id, created_at
-		) VALUES ($1,$2,'routine',$3,$4,$5,$6,'queued',NULLIF($7,'')::uuid,$6)`,
-		ex.workflow.WorkspaceID, agentID, ex.workflow.ID, strings.TrimSpace(prompt),
-		strings.TrimSpace(ex.workflow.SlotID), ex.service.now().UTC(), workItemID)
+			workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+			origin_user_id, prompt, slot_id, scheduled_at, status, work_item_id, created_at
+		) VALUES ($1,$2,'routine',$3,'system','workflow',NULLIF($4,'')::uuid,$5,$6,$7,'queued',NULLIF($8,'')::uuid,$7)
+		ON CONFLICT (workspace_id, work_item_id) WHERE work_item_id IS NOT NULL DO NOTHING`,
+		ex.workflow.WorkspaceID, agentID, ex.workflow.ID, strings.TrimSpace(ex.actorID),
+		strings.TrimSpace(prompt), strings.TrimSpace(ex.workflow.SlotID), ex.service.now().UTC(), workItemID)
 }
 
 func (ex *execution) keep(output string) string {
