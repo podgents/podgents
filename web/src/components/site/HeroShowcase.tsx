@@ -1,74 +1,67 @@
 import { useState } from "react";
 import { Activity, Columns3, LayoutGrid, MessageSquare, Rocket } from "lucide-react";
 
-import { ShowcaseFrame, ShowcaseLightbox, type ShowcaseViewId } from "@/components/site/ShowcaseMedia";
+import { LiveConsoleDemo } from "@/components/site/LiveConsoleDemo";
+import { LiveAutoOpsDemo, LiveDeliveryDemo } from "@/components/site/LiveDeliveryOpsDemo";
+import { LiveTopicsDemo } from "@/components/site/LiveTopicsDemo";
+import type { LiveDemoSurface } from "@/components/site/LiveWorkspaceChrome";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
+type HeroChapterId = "console" | "topics-cards" | "topics-split" | "delivery" | "autoops";
+
 interface HeroChapter {
-  id: ShowcaseViewId;
+  id: HeroChapterId;
   index: string;
   label: string;
-  alt: string;
   icon: React.ReactNode;
 }
 
-/** Flagship product showcase presenting real PodGents workspaces across five core surfaces. */
+/** Interactive 1:1 live vector PodGents workspace showcase with five core surfaces. */
 export function HeroShowcase() {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
-  const [active, setActive] = useState<ShowcaseViewId>("console");
-  const [inspecting, setInspecting] = useState<{ view: ShowcaseViewId; alt: string } | null>(null);
+  const [active, setActive] = useState<HeroChapterId>("console");
 
   const chapters: readonly [HeroChapter, ...HeroChapter[]] = [
     {
       id: "console",
       index: "01",
       label: zh ? "空间控制台" : "Spatial Console",
-      alt: zh
-        ? "PodGents 空间控制台：多区画布实时汇聚活跃话题、应用发布、自动化规则、在线智能体与集群监控"
-        : "PodGents Spatial Console combining live topics, app releases, automations, agents, and cluster telemetry",
       icon: <LayoutGrid className="size-3.5" aria-hidden="true" />,
     },
     {
       id: "topics-cards",
       index: "02",
       label: zh ? "话题卡片墙" : "Topic Card Wall",
-      alt: zh
-        ? "PodGents 话题卡片墙：多个多 Agent 研发线程并行推进，每张卡片可直接回复与查看 diff"
-        : "PodGents Topic Card Wall running parallel multi-agent engineering threads side by side",
       icon: <Columns3 className="size-3.5" aria-hidden="true" />,
     },
     {
       id: "topics-split",
       index: "03",
       label: zh ? "深度协作线程" : "Deep Thread",
-      alt: zh
-        ? "PodGents 深度协作线程：左栏切换话题，右侧多 Agent 自由排查日志、输出代码 diff 与回放压测"
-        : "PodGents split topic workspace with multi-agent log triage, code diffs, and replay verification",
       icon: <MessageSquare className="size-3.5" aria-hidden="true" />,
     },
     {
       id: "delivery",
       index: "04",
       label: zh ? "多集群发布" : "Multi-Cluster Deploy",
-      alt: zh
-        ? "PodGents 应用交付页：不可变快照同步发布多集群、值守 Agent 绑定与一键回滚"
-        : "PodGents multi-cluster app delivery with immutable snapshots, on-duty agent, and one-click rollback",
       icon: <Rocket className="size-3.5" aria-hidden="true" />,
     },
     {
       id: "autoops",
       index: "05",
       label: zh ? "7×24 自动运维" : "24/7 Auto-Ops",
-      alt: zh
-        ? "PodGents 自动运维中心：值守 Agent 自动响应告警、诊断根因并留存完整操作审计明细"
-        : "PodGents 24/7 Auto-Ops console with autonomous incident remediation and audited action logs",
       icon: <Activity className="size-3.5" aria-hidden="true" />,
     },
   ];
 
-  const current = chapters.find((item) => item.id === active) ?? chapters[0];
+  const handleSelectNav = (nav: LiveDemoSurface) => {
+    if (nav === "console") setActive("console");
+    else if (nav === "topics") setActive("topics-cards");
+    else if (nav === "apps") setActive("delivery");
+    else if (nav === "monitoring") setActive("autoops");
+  };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const idx = chapters.findIndex((item) => item.id === active);
@@ -87,16 +80,19 @@ export function HeroShowcase() {
 
   return (
     <div id="hero-stage" data-testid="hero-showcase" className="mx-auto w-full max-w-[1240px] scroll-mt-20">
-      <ShowcaseFrame
-        view={current.id}
-        alt={current.alt}
-        panelId={panelId}
-        priority
-        onInspect={(view, alt) => setInspecting({ view, alt })}
-        className="ring-1 ring-line"
-      />
+      <div id={panelId} role="tabpanel">
+        {active === "console" ? <LiveConsoleDemo onSelectNav={handleSelectNav} /> : null}
+        {active === "topics-cards" ? (
+          <LiveTopicsDemo key="hero-cards" initialLayout="cards" onSelectNav={handleSelectNav} />
+        ) : null}
+        {active === "topics-split" ? (
+          <LiveTopicsDemo key="hero-split" initialLayout="split" onSelectNav={handleSelectNav} />
+        ) : null}
+        {active === "delivery" ? <LiveDeliveryDemo onSelectNav={handleSelectNav} /> : null}
+        {active === "autoops" ? <LiveAutoOpsDemo onSelectNav={handleSelectNav} /> : null}
+      </div>
 
-      {/* Unified segmented chapter switcher with concentric geometry below the product frame */}
+      {/* Unified segmented chapter switcher with concentric geometry below the live workspace */}
       <div
         role="tablist"
         aria-label={zh ? "核心界面视图" : "Workspace views"}
@@ -137,8 +133,6 @@ export function HeroShowcase() {
           );
         })}
       </div>
-
-      <ShowcaseLightbox item={inspecting} onClose={() => setInspecting(null)} />
     </div>
   );
 }

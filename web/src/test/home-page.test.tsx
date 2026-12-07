@@ -43,57 +43,59 @@ function renderHome() {
 }
 
 describe("Official website HomePage", () => {
-  it("renders the unified slogan and switches real workspace captures in the hero showcase", () => {
+  it("renders live interactive vector PodGents workspaces in the hero showcase", () => {
     renderHome();
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("把 AI 助手，变成并肩交付的团队。");
     const hero = screen.getByTestId("hero-showcase");
     expect(hero.id).toBe("hero-stage");
-    const heroImg = within(hero).getByRole("img");
-    expect(heroImg.getAttribute("src")).toContain("/showcase/console-zh-");
 
+    // Default Spatial Console view renders live telemetry and working inline reply
+    expect(within(hero).getByText("主机 CPU 使用率")).toBeTruthy();
+    const consoleInput = within(hero).getByPlaceholderText("回复或输入 @ 提及...");
+    fireEvent.change(consoleInput, { target: { value: "确认华东节点状态" } });
+    fireEvent.submit(consoleInput.closest("form")!);
+    expect(within(hero).getByText("确认华东节点状态")).toBeTruthy();
+
+    // Switch across all five live workspace views
     fireEvent.click(within(hero).getByRole("tab", { name: /话题卡片墙/ }));
-    expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/topics-cards-zh-");
+    expect(within(hero).getByText("2 运行中")).toBeTruthy();
 
     fireEvent.click(within(hero).getByRole("tab", { name: /深度协作线程/ }));
-    expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/topics-split-zh-");
+    expect(within(hero).getByText("话题广场")).toBeTruthy();
 
     fireEvent.click(within(hero).getByRole("tab", { name: /多集群发布/ }));
-    expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/delivery-zh-");
+    expect(within(hero).getByText("发布记录")).toBeTruthy();
+    expect(within(hero).getByText("cn-hangzhou")).toBeTruthy();
 
     fireEvent.click(within(hero).getByRole("tab", { name: /自动运维/ }));
-    expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/autoops-zh-");
-
-    // Inspect lightbox moves focus in, exposes the original image link, and restores focus on close
-    const inspectBtn = within(hero).getByRole("button", { name: /放大查看/ });
-    inspectBtn.focus();
-    fireEvent.click(inspectBtn);
-    const dialog = screen.getByRole("dialog");
-    const closeBtn = within(dialog).getByRole("button", { name: "关闭预览" });
-    expect(document.activeElement).toBe(closeBtn);
-    expect(within(dialog).getByRole("link", { name: "原图" }).getAttribute("href")).toContain(
-      "/showcase/autoops-zh-",
-    );
-    fireEvent.click(closeBtn);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(inspectBtn);
+    expect(within(hero).getByText("执行操作明细")).toBeTruthy();
   });
 
-  it("switches real product views across capability bands", () => {
+  it("supports interactive capability bands including real GroupFlow and runtime pool failover", () => {
     renderHome();
 
     const features = document.getElementById("features");
     expect(features).toBeTruthy();
     if (!features) return;
 
+    // Band 1: switch to split thread and send a reply
     fireEvent.click(within(features).getByRole("tab", { name: "分栏深挖" }));
-    expect(within(features).getAllByRole("img")[0]?.getAttribute("src")).toContain("/showcase/topics-split-zh-");
+    const composer = within(features).getByPlaceholderText(/发一句话给小队/);
+    fireEvent.change(composer, { target: { value: "帮我看下 sg-prod 延迟" } });
+    fireEvent.submit(composer.closest("form")!);
+    expect(within(features).getByText("帮我看下 sg-prod 延迟")).toBeTruthy();
 
+    // Band 2: switch to Auto-Ops and replay autonomous actions
     fireEvent.click(within(features).getByRole("tab", { name: "自动运维值守" }));
-    expect(within(features).getAllByRole("img")[1]?.getAttribute("src")).toContain("/showcase/autoops-zh-");
+    expect(within(features).getByText("诊断与处置结论")).toBeTruthy();
 
+    // Band 3: verify GroupFlow renders and switch to Agents runtime pool failover
+    expect(within(features).getAllByText("核心研发交付群").length).toBeGreaterThanOrEqual(1);
     fireEvent.click(within(features).getByRole("tab", { name: "智能体与运行时池" }));
-    expect(within(features).getAllByRole("img")[2]?.getAttribute("src")).toContain("/showcase/agents-zh-");
+    expect(within(features).getByText("claude-opus-4-6")).toBeTruthy();
+    fireEvent.click(within(features).getByRole("button", { name: /\+2 备选/ }));
+    expect(within(features).getAllByText("gpt-5.3-codex")).toHaveLength(2);
   });
 
   it("validates the cooperation form and provides copyable official email buttons", () => {
