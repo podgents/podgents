@@ -32,6 +32,7 @@ export function AgentConfigSheet({
   section,
   onOpenChange,
   onSectionChange,
+  dirtySections,
   footer,
   children,
 }: {
@@ -40,6 +41,8 @@ export function AgentConfigSheet({
   section: ConfigSection;
   onOpenChange: (open: boolean) => void;
   onSectionChange: (section: ConfigSection) => void;
+  /** Optional map of sections currently holding unsaved edits. */
+  dirtySections?: Partial<Record<ConfigSection, boolean>>;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -76,7 +79,10 @@ export function AgentConfigSheet({
                   )}
                 >
                   <span className={cn("text-ink-4", active && "text-terra")}>{entry.icon}</span>
-                  {t(entry.labelKey)}
+                  <span>{t(entry.labelKey)}</span>
+                  {dirtySections?.[entry.key] ? (
+                    <span className="ml-auto size-1.5 rounded-full bg-terra" aria-hidden="true" />
+                  ) : null}
                 </button>
               );
             })}

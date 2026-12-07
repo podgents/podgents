@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
-import { BotConfigPane } from "@/components/agents/BotConfigPane";
+import { BotConfigPane, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { AgentStage } from "@/components/agents/AgentStage";
 import { BotDesktopTab } from "@/components/bot/BotDesktopTab";
-import { BotMemoryTab } from "@/components/bot/BotMemoryTab";
+import { BotMemoryTab, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
 import { BotPanel, type BotPanelTab } from "@/components/bot/BotPanel";
 import { BotRoutinesTab } from "@/components/bot/BotRoutinesTab";
 import { BotTodosTab } from "@/components/bot/BotTodosTab";
@@ -17,6 +17,7 @@ import type { Agent, Machine } from "@/lib/catalog";
 import { ApiFailure } from "@/lib/errors";
 import { I18nProvider } from "@/lib/i18n";
 import type { Member } from "@/lib/identity";
+import { errorReasonKey } from "@/lib/messages";
 import type { Workflow } from "@/lib/workflows";
 import { PreferencesProvider } from "@/providers/preferences";
 
@@ -120,6 +121,7 @@ const MACHINE: Machine = {
 const MEMBERS: Member[] = [
   { user_id: "u1", email: "alice@example.com", display_name: "陈鹏", role: "superadmin", app_ids: [] } as Member,
   { user_id: "u2", email: "bob@example.com", display_name: "林深", role: "member", app_ids: [] } as Member,
+  { user_id: "u3", email: "carol@example.com", display_name: "周岚", role: "member", app_ids: [] } as Member,
 ];
 
 function sampleBotView(overrides: Partial<BotView> = {}): BotView {
@@ -264,6 +266,28 @@ describe("Bot entries on Agent card and detail stage", () => {
     expect(screen.getByText(/下次/)).toBeInTheDocument();
   });
 
+  it("routes unusable private Bot card to #/agents/{id} without redundant detail link", () => {
+    const privateBot: Agent = {
+      ...BOT_AGENT,
+      visibility: "private",
+      public: false,
+      can_use: false,
+      created_by: "u2",
+    };
+    wrap(
+      <AgentCard
+        agent={privateBot}
+        machineName="mac-studio"
+        machineState="online"
+        onStartTopic={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: "值班助手" })).toHaveAttribute("href", "#/agents/bot-1");
+    expect(screen.queryByRole("link", { name: "工作台" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "智能体详情" })).toBeNull();
+  });
+
   it("shows direct Bot workbench action on AgentStage even for non-managing members", () => {
     const onOpenBot = vi.fn();
     wrap(
@@ -342,6 +366,74 @@ describe("BotConfigPane", () => {
 
     fireEvent.change(screen.getByLabelText("结束"), { target: { value: "22:00" } });
     expect(screen.getByText("开始与结束时间不能相同")).toBeInTheDocument();
+  });
+
+  it("restricts delegated_by picker to current delegator and signed-in user and maps server reason", () => {
+    expect(errorReasonKey("forbidden", "delegated_by_must_be_self")).toBe(
+      "error.reason.forbidden.delegated_by_must_be_self",
+    );
+
+    const selfDelegated = sampleBotView({ delegated_by: "u1", delegated_by_name: "陈鹏" });
+    const { unmount } = wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={selfDelegated} />);
+    expect(screen.getByRole("combobox", { name: "授权委托人" })).toBeDisabled();
+    unmount();
+
+    const otherDelegated = sampleBotView({ delegated_by: "u2", delegated_by_name: "林深" });
+    wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={otherDelegated} />);
+    const trigger = screen.getByRole("combobox", { name: "授权委托人" });
+    expect(trigger).not.toBeDisabled();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("option", { name: "林深" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "陈鹏" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "周岚" })).toBeNull();
+  });
+
+  it("preserves unsaved config draft on external version change and overwrites with latest If-Match", async () => {
+    const v3 = sampleBotView({ version: 3, daily_wake_limit: 48 });
+    const v4 = sampleBotView({ version: 4, daily_wake_limit: 60 });
+    const v5 = sampleBotView({ version: 5, daily_wake_limit: 72 });
+
+    const fetchSpy = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect((init?.headers as Record<string, string>)["If-Match"]).toBe("4");
+      expect(JSON.parse(String(init?.body))).toEqual({ daily_wake_limit: 72 });
+      return new Response(JSON.stringify(v5), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    function Harness({ view }: { view: BotView }) {
+      const [draft, setDraft] = useState<BotConfigDraftSession | null>(null);
+      return (
+        <BotConfigPane
+          agent={BOT_AGENT}
+          members={MEMBERS}
+          canManage
+          botView={view}
+          draftSession={draft}
+          onDraftSessionChange={setDraft}
+        />
+      );
+    }
+
+    const { rerender } = wrap(<Harness view={v3} />);
+    const wakeLimit = screen.getByLabelText("唤醒上限");
+    fireEvent.change(wakeLimit, { target: { value: "72" } });
+    expect(wakeLimit).toHaveValue(72);
+
+    rerender(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>
+            <Harness view={v4} />
+          </ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    expect(await screen.findByText("配置已在别处更新")).toBeInTheDocument();
+    expect(screen.getByLabelText("唤醒上限")).toHaveValue(72);
+
+    fireEvent.click(screen.getByRole("button", { name: "覆盖保存" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
   });
 });
 
@@ -670,6 +762,83 @@ describe("BotMemoryTab", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "覆盖保存" }));
     await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ version: 4 })));
+  });
+
+  it("preserves unsaved memory draft when switching BotPanel tabs", () => {
+    const initial: BotMemory = {
+      workspace_id: "ws-1",
+      agent_id: "bot-1",
+      content: "# Notes\n- initial",
+      size_bytes: 17,
+      max_bytes: 512,
+      remaining_bytes: 495,
+      version: 2,
+    };
+
+    function PanelHarness() {
+      const [tab, setTab] = useState<BotPanelTab>("memory");
+      const [open, setOpen] = useState(true);
+      const [memoryDraft, setMemoryDraft] = useState<BotMemoryDraftSession | null>(null);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen((value) => !value)}>
+            toggle-panel
+          </button>
+          {open ? (
+            <BotPanel
+              tab={tab}
+              onTabChange={setTab}
+              config={CONFIG}
+              agent={BOT_AGENT}
+              machine={MACHINE}
+              bot={sampleBotView()}
+              canManageAutomation
+              routines={[]}
+              routinesLoading={false}
+              routinesFailure={null}
+              onReloadRoutines={vi.fn()}
+              wakeups={[]}
+              wakeupsLoading={false}
+              wakeupsFailure={null}
+              onReloadWakeups={vi.fn()}
+              todos={[]}
+              todosLoading={false}
+              todosFailure={null}
+              onReloadTodos={vi.fn()}
+              followups={[]}
+              followupsLoading={false}
+              followupsFailure={null}
+              onReloadFollowups={vi.fn()}
+              memory={initial}
+              memoryLoading={false}
+              memoryFailure={null}
+              memoryDraft={memoryDraft}
+              onMemoryDraftChange={setMemoryDraft}
+              onReloadMemory={vi.fn()}
+              onMemoryUpdated={vi.fn()}
+              liveStage={makeStage()}
+              onBotMutated={vi.fn()}
+            />
+          ) : null}
+        </div>
+      );
+    }
+
+    wrap(<PanelHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getByLabelText("MEMORY.md"), { target: { value: "# Notes\n- unsaved" } });
+
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /例行/ }), { button: 0 });
+    expect(screen.queryByLabelText("MEMORY.md")).toBeNull();
+
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /记忆/ }), { button: 0 });
+    expect(screen.getByLabelText("MEMORY.md")).toHaveValue("# Notes\n- unsaved");
+
+    // Also survives unmounting and remounting the entire panel (collapse / drawer close).
+    fireEvent.click(screen.getByRole("button", { name: "toggle-panel" }));
+    expect(screen.queryByLabelText("MEMORY.md")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "toggle-panel" }));
+    expect(screen.getByLabelText("MEMORY.md")).toHaveValue("# Notes\n- unsaved");
   });
 });
 

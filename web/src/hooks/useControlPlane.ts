@@ -134,6 +134,7 @@ interface StreamState {
   cursor: number;
   heartbeatAt: number | null;
   resetReason: string | null;
+  resetCount: number;
   failure: ApiFailure | null;
   attempts: number;
 }
@@ -152,6 +153,7 @@ const initialState: StreamState = {
   cursor: 0,
   heartbeatAt: null,
   resetReason: null,
+  resetCount: 0,
   failure: null,
   attempts: 0,
 };
@@ -175,7 +177,14 @@ function reducer(state: StreamState, action: Action): StreamState {
       }
       if (frame.kind === "reset") {
         // Cursor invalid: rebuild the whole page instead of mixing old state with new events.
-        return { ...state, events: [], cursor: frame.latestSequence, resetReason: frame.reason, heartbeatAt: Date.now() };
+        return {
+          ...state,
+          events: [],
+          cursor: frame.latestSequence,
+          resetReason: frame.reason,
+          resetCount: state.resetCount + 1,
+          heartbeatAt: Date.now(),
+        };
       }
       const envelope = frame.envelope;
       if (envelope.sequence <= state.cursor) {
@@ -190,7 +199,13 @@ function reducer(state: StreamState, action: Action): StreamState {
       };
     }
     case "reset":
-      return { ...state, events: [], cursor: action.latestSequence, resetReason: action.reason };
+      return {
+        ...state,
+        events: [],
+        cursor: action.latestSequence,
+        resetReason: action.reason,
+        resetCount: state.resetCount + 1,
+      };
     case "offline":
       return { ...state, status: "error", failure: action.failure };
     case "stalled":

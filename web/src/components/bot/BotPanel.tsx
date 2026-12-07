@@ -1,5 +1,5 @@
 import { BotDesktopTab } from "@/components/bot/BotDesktopTab";
-import { BotMemoryTab } from "@/components/bot/BotMemoryTab";
+import { BotMemoryTab, isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
 import { BotRoutinesTab } from "@/components/bot/BotRoutinesTab";
 import { BotTodosTab } from "@/components/bot/BotTodosTab";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -41,6 +41,8 @@ export interface BotPanelProps {
   memory: BotMemory | null;
   memoryLoading: boolean;
   memoryFailure: ApiFailure | null;
+  memoryDraft?: BotMemoryDraftSession | null;
+  onMemoryDraftChange?: (next: BotMemoryDraftSession | null) => void;
   onReloadMemory: () => void;
   onMemoryUpdated: (next: BotMemory) => void;
   liveStage: LiveStageController;
@@ -83,6 +85,8 @@ export function BotPanel({
   memory,
   memoryLoading,
   memoryFailure,
+  memoryDraft,
+  onMemoryDraftChange,
   onReloadMemory,
   onMemoryUpdated,
   liveStage,
@@ -99,6 +103,7 @@ export function BotPanel({
       : openTodoCount + (followupsLoading && followups.length === 0 ? bot.status.pending_followup_count : followups.length);
   const routineTabCount = routinesLoading && routines.length === 0 ? bot.status.routine_count : routines.length;
   const desktopTabCount = liveStage.status?.sessionCount ?? 0;
+  const memoryDirty = isBotMemoryDraftDirty(memoryDraft ?? null, agent.id);
 
   return (
     <Tabs
@@ -117,7 +122,7 @@ export function BotPanel({
       >
         <TabHeader value="routines" label={t("bot.workbench.tab.routines")} count={routineTabCount} />
         <TabHeader value="todos" label={t("bot.workbench.tab.todos")} count={todoTabCount} />
-        <TabHeader value="memory" label={t("bot.workbench.tab.memory")} count={0} />
+        <TabHeader value="memory" label={t("bot.workbench.tab.memory")} count={0} dirty={memoryDirty} />
         <TabHeader value="desktop" label={t("bot.workbench.tab.desktop")} count={desktopTabCount} />
       </TabsList>
 
@@ -164,6 +169,8 @@ export function BotPanel({
             memory={memory}
             loading={memoryLoading}
             failure={memoryFailure}
+            draftSession={memoryDraft}
+            onDraftSessionChange={onMemoryDraftChange}
             onReload={onReloadMemory}
             onUpdated={(next) => {
               onMemoryUpdated(next);
@@ -186,7 +193,7 @@ export function BotPanel({
   );
 }
 
-function TabHeader({ value, label, count }: { value: BotPanelTab; label: string; count: number }) {
+function TabHeader({ value, label, count, dirty = false }: { value: BotPanelTab; label: string; count: number; dirty?: boolean }) {
   return (
     <TabsTrigger value={value} className="flex-1 justify-center gap-1 px-2 py-2.5 text-small">
       <span>{label}</span>
@@ -194,6 +201,8 @@ function TabHeader({ value, label, count }: { value: BotPanelTab; label: string;
         <span className="rounded-pill bg-surface-3 px-1.5 py-0.2 font-mono text-[10px] leading-4 text-ink-2 tabular-nums">
           {count}
         </span>
+      ) : dirty ? (
+        <span className="size-1.5 rounded-full bg-terra" aria-hidden="true" />
       ) : null}
     </TabsTrigger>
   );

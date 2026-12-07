@@ -129,17 +129,19 @@ function useLiveFetch<T>(
   return { data, loading, failure, reload, setData: setDataGuarded };
 }
 
-/** Triggers `onMatch` when unseen workspace SSE events satisfy `predicate`, or when the stream resets. */
+/** Triggers `onMatch` when unseen workspace SSE events satisfy `predicate`, or on every stream reset. */
 function useEventRefresh(
   events: EventEnvelope[] | undefined,
   cursor: number | undefined,
   resetReason: string | null | undefined,
+  resetCount: number | undefined,
   enabled: boolean,
   predicate: (envelope: EventEnvelope) => boolean,
   onMatch: () => void,
 ) {
   const lastSeqRef = useRef(events && events.length > 0 ? events[events.length - 1]!.sequence : 0);
-  const lastResetRef = useRef<string | null>(resetReason ?? null);
+  const lastResetCountRef = useRef(resetCount ?? 0);
+  const lastResetReasonRef = useRef<string | null>(resetReason ?? null);
   const predicateRef = useRef(predicate);
   predicateRef.current = predicate;
   const onMatchRef = useRef(onMatch);
@@ -147,12 +149,21 @@ function useEventRefresh(
 
   useEffect(() => {
     if (!enabled) return;
-    if (resetReason && resetReason !== lastResetRef.current) {
-      lastResetRef.current = resetReason;
+    if (resetCount !== undefined) {
+      if (resetCount > lastResetCountRef.current) {
+        lastResetCountRef.current = resetCount;
+        lastResetReasonRef.current = resetReason ?? null;
+        lastSeqRef.current = cursor ?? 0;
+        onMatchRef.current();
+      }
+      return;
+    }
+    if (resetReason && resetReason !== lastResetReasonRef.current) {
+      lastResetReasonRef.current = resetReason;
       lastSeqRef.current = cursor ?? 0;
       onMatchRef.current();
     }
-  }, [resetReason, cursor, enabled]);
+  }, [resetCount, resetReason, cursor, enabled]);
 
   useEffect(() => {
     if (!enabled || !events || events.length === 0) return;
@@ -174,6 +185,7 @@ export interface BotStreamSource {
   events: EventEnvelope[];
   cursor?: number;
   resetReason?: string | null;
+  resetCount?: number;
 }
 
 function isReady(config: ClientConfig, agentId: string): config is ClientConfig & { workspaceId: string; token: string } {
@@ -201,6 +213,7 @@ export function useBot(
     options?.stream?.events,
     options?.stream?.cursor,
     options?.stream?.resetReason,
+    options?.stream?.resetCount,
     ready,
     (envelope) => {
       if (!BOT_STATUS_EVENT_TYPES.has(envelope.type)) return false;
@@ -230,6 +243,7 @@ export function useBotMemory(
     options?.stream?.events,
     options?.stream?.cursor,
     options?.stream?.resetReason,
+    options?.stream?.resetCount,
     ready,
     (envelope) => envelope.type === "bot.memory.updated" && envelope.subject?.agent_id === agentId,
     state.reload,
@@ -254,6 +268,7 @@ export function useBotTodos(
     options?.stream?.events,
     options?.stream?.cursor,
     options?.stream?.resetReason,
+    options?.stream?.resetCount,
     ready,
     (envelope) => envelope.type === "bot.todo.updated" && envelope.subject?.agent_id === agentId,
     state.reload,
@@ -279,6 +294,7 @@ export function useBotFollowups(
     options?.stream?.events,
     options?.stream?.cursor,
     options?.stream?.resetReason,
+    options?.stream?.resetCount,
     ready,
     (envelope) =>
       (envelope.type === "bot.wakeup.updated" || envelope.type === "bot.todo.updated") &&
@@ -306,6 +322,7 @@ export function useBotWakeups(
     options?.stream?.events,
     options?.stream?.cursor,
     options?.stream?.resetReason,
+    options?.stream?.resetCount,
     ready,
     (envelope) => envelope.type === "bot.wakeup.updated" && envelope.subject?.agent_id === agentId,
     state.reload,
@@ -330,6 +347,7 @@ export function useBotRoutines(
     options?.stream?.events,
     options?.stream?.cursor,
     options?.stream?.resetReason,
+    options?.stream?.resetCount,
     ready,
     (envelope) => {
       if (envelope.subject?.agent_id !== agentId) return false;

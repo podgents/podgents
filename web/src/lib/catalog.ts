@@ -647,17 +647,8 @@ function workspacePath(workspaceId: string, suffix = ""): string {
 // —— Agent ——
 
 /** `archived` selects the set-aside list; the default list only carries agents in use. */
-export function listAgents(
-  config: ClientConfig,
-  workspaceId: string,
-  signal?: AbortSignal,
-  archived = false,
-  botOnly = false,
-) {
-  const query = new URLSearchParams();
-  if (archived) query.set("archived", "true");
-  if (botOnly) query.set("bot", "true");
-  const suffix = query.toString() ? `?${query.toString()}` : "";
+export function listAgents(config: ClientConfig, workspaceId: string, signal?: AbortSignal, archived = false) {
+  const suffix = archived ? "?archived=true" : "";
   return request<Agent[]>(config, workspacePath(workspaceId, `/agents${suffix}`), { signal });
 }
 
@@ -668,13 +659,11 @@ export function listAgentsPage(
   window: { limit?: number; cursor?: string },
   signal?: AbortSignal,
   archived = false,
-  botOnly = false,
 ) {
   const query = new URLSearchParams();
   if (window.limit !== undefined) query.set("limit", String(window.limit));
   if (window.cursor) query.set("cursor", window.cursor);
   if (archived) query.set("archived", "true");
-  if (botOnly) query.set("bot", "true");
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return requestPage<Agent[]>(config, workspacePath(workspaceId, `/agents${suffix}`), { signal });
 }

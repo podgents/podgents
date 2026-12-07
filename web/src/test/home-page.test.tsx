@@ -18,6 +18,7 @@ function makePlane(): Plane {
       cursor: 0,
       heartbeatAt: null,
       resetReason: null,
+      resetCount: 0,
       failure: null,
       attempts: 0,
       retry: vi.fn(),

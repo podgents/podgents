@@ -18,8 +18,9 @@ import {
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { AgentMark } from "@/components/agents/AgentMark";
-import { BotConfigPane } from "@/components/agents/BotConfigPane";
+import { BotConfigPane, botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
+import { isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
 import { BotPanel, type BotPanelTab } from "@/components/bot/BotPanel";
 import { BotStateBadge } from "@/components/bot/BotStateBadge";
 import { GentFigure } from "@/components/gent/GentFigure";
@@ -137,6 +138,8 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<BotPanelTab>("routines");
   const [configOpen, setConfigOpen] = useState(false);
+  const [memoryDraft, setMemoryDraft] = useState<BotMemoryDraftSession | null>(null);
+  const [botConfigDraft, setBotConfigDraft] = useState<BotConfigDraftSession | null>(null);
   const [subtopicOpen, setSubtopicOpen] = useState(false);
   const [openRunId, setOpenRunId] = useState<string | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<MessageAttachment | null>(null);
@@ -183,6 +186,20 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
     clearedTopicRef.current = openTopicId;
     void markNotificationsForTopic?.(`topics/${openTopicId}`, RUN_NOTIFICATION_TYPES);
   }, [openTopicId, openWatermark, markTopicRead, markNotificationsForTopic]);
+
+  const memoryDirty = isBotMemoryDraftDirty(memoryDraft, agentId);
+  const botConfigDirty = botConfigDraftChanges(botConfigDraft, agentId) > 0;
+  const hasUnsavedDrafts = memoryDirty || botConfigDirty;
+
+  useEffect(() => {
+    if (!hasUnsavedDrafts) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [hasUnsavedDrafts]);
 
   const currentUserId = session.user?.id ?? null;
   const canManage = Boolean(
@@ -507,6 +524,8 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
     memory: memoryState.data,
     memoryLoading: memoryState.loading,
     memoryFailure: memoryState.failure,
+    memoryDraft,
+    onMemoryDraftChange: setMemoryDraft,
     onReloadMemory: memoryState.reload,
     onMemoryUpdated: (next: typeof memoryState.data) => memoryState.setData(next),
     liveStage,
@@ -652,9 +671,12 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
                   aria-label={t("bot.action.config")}
                   title={t("bot.action.config")}
                   onClick={() => setConfigOpen(true)}
-                  className="size-7 text-ink-2 hover:text-ink sm:size-8"
+                  className="relative size-7 text-ink-2 hover:text-ink sm:size-8"
                 >
                   <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                  {botConfigDirty ? (
+                    <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-terra" aria-hidden="true" />
+                  ) : null}
                 </Button>
               ) : null}
 
@@ -812,6 +834,9 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
               members={members}
               canManage={canManage}
               botView={bot}
+              draftSession={botConfigDraft}
+              onDraftSessionChange={setBotConfigDraft}
+              onReloadBot={botState.reload}
               showOpenWorkbench={false}
               onChanged={(next) => {
                 botState.setData(next);

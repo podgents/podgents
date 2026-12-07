@@ -129,16 +129,18 @@ export function AgentCard({
             : "ok";
   const botStateLabel = botSummary ? t(`bot.state.${botSummary.state}`) : undefined;
 
+  const usable = agentUsable(agent);
+
   return (
     <ModuleCard
-      href={botSummary ? `#/agents/${agent.id}/bot` : `#/agents/${agent.id}`}
+      href={botSummary && usable ? `#/agents/${agent.id}/bot` : `#/agents/${agent.id}`}
       label={agent.name}
       overlay
       embedded={embedded}
       actions={
-        !archived && (botSummary || onDuplicate) ? (
+        !archived && ((botSummary && usable) || onDuplicate) ? (
           <>
-            {botSummary ? (
+            {botSummary && usable ? (
               <a
                 href={`#/agents/${agent.id}`}
                 aria-label={t("bot.openAgentDetail")}

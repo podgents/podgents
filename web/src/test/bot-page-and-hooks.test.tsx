@@ -141,6 +141,7 @@ vi.mock("@/hooks/useControlPlane", async (importOriginal) => {
       cursor: 0,
       heartbeatAt: null,
       resetReason: null,
+      resetCount: 0,
       failure: null,
       attempts: 1,
       retry: vi.fn(),
@@ -407,5 +408,36 @@ describe("useBot SSE updates", () => {
       events: [makeEvent(1, "bot.updated", "other-agent"), makeEvent(2, "bot.wakeup.updated", "a1")],
     });
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+  });
+
+  it("reloads on repeated stream resets with the same reason and ignores heartbeat cursor ticks", async () => {
+    const fetchSpy = vi.fn(async () =>
+      new Response(JSON.stringify({ agent_id: "a1", enabled: true, version: 1, status: { state: "sleeping" } }), {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const config = { baseUrl: "http://api.test", workspaceId: "ws-1", token: "tok-1" };
+    const { rerender } = renderHook(
+      ({ cursor, resetReason, resetCount }: { cursor: number; resetReason: string | null; resetCount: number }) =>
+        useBot(config, "a1", { stream: { events: [], cursor, resetReason, resetCount } }),
+      { initialProps: { cursor: 10, resetReason: null as string | null, resetCount: 0 } },
+    );
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+    // First reset triggers reload.
+    rerender({ cursor: 20, resetReason: "subscriber_overflow", resetCount: 1 });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+
+    // Heartbeat cursor advance without a new reset should not reload.
+    rerender({ cursor: 25, resetReason: "subscriber_overflow", resetCount: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // Second reset with the exact same reason still triggers reload.
+    rerender({ cursor: 40, resetReason: "subscriber_overflow", resetCount: 2 });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3));
   });
 });

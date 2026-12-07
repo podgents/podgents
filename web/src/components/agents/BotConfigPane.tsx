@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Bot, Lock } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, ArrowUpRight, Bot, Lock } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { AgentSaveBar } from "@/components/agents/AgentSaveBar";
@@ -112,12 +112,31 @@ function parseNonNegInt(raw: string): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
+export interface BotConfigDraftSession {
+  agentId: string;
+  base: BotDraft;
+  draft: BotDraft;
+  baseVersion: number;
+  conflictVersion: number | null;
+}
+
+/** Reports how many Bot configuration fields differ from the saved base snapshot. */
+export function botConfigDraftChanges(session: BotConfigDraftSession | null, agentId: string): number {
+  if (!session || session.agentId !== agentId) return 0;
+  return countDraftChanges(session.base, session.draft);
+}
+
 export interface BotConfigPaneProps {
   agent: Agent;
   members: Member[];
   canManage: boolean;
   /** Optional preloaded BotView when hosted inside the Bot workbench. */
   botView?: BotView | null;
+  /** Optional parent-held draft so unsaved edits survive switching sections and closing the drawer. */
+  draftSession?: BotConfigDraftSession | null;
+  onDraftSessionChange?: (next: BotConfigDraftSession | null) => void;
+  /** Invoked to refresh a parent-managed `botView` after an optimistic-lock conflict. */
+  onReloadBot?: () => void;
   /** Show a quick button to jump directly to the Bot workbench. */
   showOpenWorkbench?: boolean;
   /** Invoked after enabling, disabling, or saving Bot configuration. */
@@ -126,13 +145,17 @@ export interface BotConfigPaneProps {
 
 /**
  * Self-contained Bot configuration pane shared by `AgentConfigSheet` and the Bot workbench drawer.
- * Toggling Bot mode applies immediately; guardrail edits stage locally and submit with optimistic locking.
+ * Toggling Bot mode applies immediately; guardrail edits stage locally (or in a parent-held draft)
+ * and submit with optimistic locking without discarding unsaved input on external updates.
  */
 export function BotConfigPane({
   agent,
   members,
   canManage,
   botView,
+  draftSession,
+  onDraftSessionChange,
+  onReloadBot,
   showOpenWorkbench = true,
   onChanged,
 }: BotConfigPaneProps) {
@@ -141,6 +164,7 @@ export function BotConfigPane({
   const { toast } = useToast();
   const { timeZone: profileZone } = usePreferences();
   const workspaceId = session.config.workspaceId ?? "";
+  const currentUserId = session.user?.id ?? "";
 
   const fetched = useBot(session.config, agent.id, { enabled: !botView });
   const [localView, setLocalView] = useState<BotView | null>(botView ?? null);
@@ -158,24 +182,61 @@ export function BotConfigPane({
     }
   }, [fetched.data, agent.id]);
 
-  const [base, setBase] = useState<BotDraft | null>(null);
-  const [draft, setDraft] = useState<BotDraft | null>(null);
+  const controlled = onDraftSessionChange !== undefined;
+  const [internalSession, setInternalSession] = useState<BotConfigDraftSession | null>(null);
+  const rawSession = controlled ? (draftSession ?? null) : internalSession;
+  const activeSession = rawSession?.agentId === agent.id ? rawSession : null;
+  const setSession = useCallback(
+    (next: BotConfigDraftSession | null) => {
+      if (controlled) onDraftSessionChange(next);
+      else setInternalSession(next);
+    },
+    [controlled, onDraftSessionChange],
+  );
+
   const [toggling, setToggling] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
-  const keepDraftRef = useRef(false);
 
+  const reloadServer = useCallback(() => {
+    if (onReloadBot) onReloadBot();
+    else fetched.reload();
+  }, [onReloadBot, fetched.reload]);
+
+  // Reconcile incoming Bot view snapshots without discarding unsaved local edits.
   useEffect(() => {
     if (!view || view.agent_id !== agent.id) return;
-    const next = draftFromView(view, profileZone, agent);
-    if (keepDraftRef.current) {
-      keepDraftRef.current = false;
-      setBase(next);
+    const fresh = draftFromView(view, profileZone, agent);
+    if (!activeSession) {
+      setSession({
+        agentId: agent.id,
+        base: fresh,
+        draft: fresh,
+        baseVersion: view.version,
+        conflictVersion: null,
+      });
       return;
     }
-    setBase(next);
-    setDraft(next);
-  }, [view?.agent_id, view?.version, view?.enabled, view?.configured, profileZone, agent.created_by]);
+    if (view.version === activeSession.baseVersion) return;
+    const dirty = countDraftChanges(activeSession.base, activeSession.draft) > 0;
+    if (dirty) {
+      if (activeSession.conflictVersion !== view.version) {
+        setSession({ ...activeSession, conflictVersion: view.version });
+      }
+      return;
+    }
+    setSession({
+      agentId: agent.id,
+      base: fresh,
+      draft: fresh,
+      baseVersion: view.version,
+      conflictVersion: null,
+    });
+  }, [view?.agent_id, view?.version, view?.enabled, view?.configured, profileZone, agent.id, agent.created_by, activeSession, setSession]);
+
+  const base = activeSession?.base ?? null;
+  const draft = activeSession?.draft ?? null;
+  const conflictVersion = activeSession?.conflictVersion ?? null;
 
   const slots = agent.runtime_pool?.slots ?? [];
   const zones = useMemo(() => listTimeZones(draft?.quietTimezone || profileZone || "UTC"), [draft?.quietTimezone, profileZone]);
@@ -207,17 +268,28 @@ export function BotConfigPane({
     return undefined;
   }, [draft, t]);
 
+  // Server enforces `delegated_by` may only keep the current delegator or switch to the caller.
   const memberOptions = useMemo(() => {
-    const list = members.map((item) => ({ id: item.user_id, label: memberName(item) }));
-    const currentId = draft?.delegatedBy || view?.delegated_by;
-    if (currentId && !list.some((item) => item.id === currentId)) {
-      list.unshift({
-        id: currentId,
-        label: view?.delegated_by_name || currentId.slice(0, 8),
-      });
+    const labelFor = (id: string) => {
+      const found = members.find((item) => item.user_id === id);
+      if (found) return memberName(found);
+      if (id === view?.delegated_by && view.delegated_by_name) return view.delegated_by_name;
+      if (id === currentUserId && session.user?.display_name) return session.user.display_name;
+      return id.slice(0, 8);
+    };
+    const allowed: string[] = [];
+    const add = (id: string | undefined) => {
+      if (id && !allowed.includes(id)) allowed.push(id);
+    };
+    if (!agent.public) {
+      add(view?.delegated_by || agent.created_by);
+    } else {
+      add(view?.delegated_by || agent.created_by);
+      add(currentUserId);
+      add(draft?.delegatedBy);
     }
-    return list;
-  }, [members, draft?.delegatedBy, view?.delegated_by, view?.delegated_by_name]);
+    return allowed.map((id) => ({ id, label: labelFor(id) }));
+  }, [members, agent.public, agent.created_by, view?.delegated_by, view?.delegated_by_name, currentUserId, session.user?.display_name, draft?.delegatedBy]);
 
   const toggleEnabled = async (nextEnabled: boolean) => {
     if (!view || !workspaceId || toggling || readOnly) return;
@@ -244,8 +316,21 @@ export function BotConfigPane({
         : await disableBot(session.config, workspaceId, agent.id, view.version);
       setLocalView(updated);
       const nextDraft = draftFromView(updated, profileZone, agent);
-      setBase(nextDraft);
-      setDraft(nextDraft);
+      if (activeSession && countDraftChanges(activeSession.base, activeSession.draft) > 0) {
+        setSession(
+          activeSession.conflictVersion !== null
+            ? { ...activeSession, conflictVersion: updated.version }
+            : { ...activeSession, baseVersion: updated.version, conflictVersion: null },
+        );
+      } else {
+        setSession({
+          agentId: agent.id,
+          base: nextDraft,
+          draft: nextDraft,
+          baseVersion: updated.version,
+          conflictVersion: null,
+        });
+      }
       invalidateShared(catalogKey(session.config, "agents"));
       invalidateShared(catalogKey(session.config, "agents:paged"));
       invalidateShared(catalogKey(session.config, `agent:${agent.id}`));
@@ -255,7 +340,7 @@ export function BotConfigPane({
       const err = error instanceof ApiFailure ? error : null;
       setFailure(err);
       if (err?.code === "precondition_failed") {
-        fetched.reload();
+        reloadServer();
       }
       const reason = err ? errorReasonKey(err.code, err.details?.reason) : null;
       toast({ message: t(reason ?? err?.messageKey ?? "error.internal_error"), tone: "error" });
@@ -264,8 +349,8 @@ export function BotConfigPane({
     }
   };
 
-  const save = async () => {
-    if (!view || !draft || !base || !workspaceId || blockedReason || saving) return;
+  const save = async (targetVersion?: number) => {
+    if (!view || !draft || !base || !activeSession || !workspaceId || blockedReason || saving) return;
     setSaving(true);
     setFailure(null);
     const body: BotUpdateInput = {};
@@ -308,12 +393,18 @@ export function BotConfigPane({
       body.heartbeat_prompt = draft.heartbeatPrompt;
     }
 
+    const ifMatch = targetVersion ?? activeSession.baseVersion;
     try {
-      const updated = await updateBot(session.config, workspaceId, agent.id, body, view.version);
+      const updated = await updateBot(session.config, workspaceId, agent.id, body, ifMatch);
       setLocalView(updated);
       const nextDraft = draftFromView(updated, profileZone, agent);
-      setBase(nextDraft);
-      setDraft(nextDraft);
+      setSession({
+        agentId: agent.id,
+        base: nextDraft,
+        draft: nextDraft,
+        baseVersion: updated.version,
+        conflictVersion: null,
+      });
       invalidateShared(catalogKey(session.config, "agents"));
       invalidateShared(catalogKey(session.config, "agents:paged"));
       invalidateShared(catalogKey(session.config, `agent:${agent.id}`));
@@ -321,20 +412,46 @@ export function BotConfigPane({
       toast({ message: t("bot.config.saved") });
     } catch (error) {
       const err = error instanceof ApiFailure ? error : null;
-      setFailure(err);
       if (err?.code === "precondition_failed") {
-        keepDraftRef.current = true;
-        toast({ message: t("bot.config.conflict"), tone: "error" });
-        fetched.reload();
+        const actualRaw = err.details?.actual;
+        const actual =
+          typeof actualRaw === "number" && Number.isInteger(actualRaw) ? actualRaw : view.version;
+        setSession({ ...activeSession, conflictVersion: actual });
+        setFailure(null);
+        reloadServer();
+      } else {
+        setFailure(err);
       }
     } finally {
       setSaving(false);
     }
   };
 
+  const reloadLatest = () => {
+    if (view && view.agent_id === agent.id) {
+      const fresh = draftFromView(view, profileZone, agent);
+      setSession({
+        agentId: agent.id,
+        base: fresh,
+        draft: fresh,
+        baseVersion: view.version,
+        conflictVersion: null,
+      });
+    }
+    setFailure(null);
+    reloadServer();
+  };
+
   const discard = () => {
-    if (!base) return;
-    setDraft(base);
+    if (!view || !activeSession) return;
+    const fresh = draftFromView(view, profileZone, agent);
+    setSession({
+      agentId: agent.id,
+      base: fresh,
+      draft: fresh,
+      baseVersion: view.version,
+      conflictVersion: null,
+    });
     setFailure(null);
   };
 
@@ -346,12 +463,15 @@ export function BotConfigPane({
     return <ErrorNotice failure={fetched.failure} onRetry={fetched.reload} />;
   }
 
-  if (!view || !draft) {
+  if (!view || !draft || !activeSession) {
     return <StatePanel kind="loading" title={t("common.loading")} />;
   }
 
   const update = (patch: Partial<BotDraft>) => {
-    setDraft((current) => (current ? { ...current, ...patch } : current));
+    setSession({
+      ...activeSession,
+      draft: { ...activeSession.draft, ...patch },
+    });
   };
 
   return (
@@ -395,6 +515,32 @@ export function BotConfigPane({
         </div>
       </Card>
 
+      {conflictVersion !== null ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warn-line bg-warn-bg px-3.5 py-2.5 text-small text-warn"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <AlertTriangle className="h-4 w-4 flex-none" aria-hidden="true" />
+            <span>{t("bot.config.conflict")}</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button size="sm" variant="default" className="h-7 px-2.5 text-micro" onClick={reloadLatest}>
+              {t("bot.memory.reloadLatest")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              className="h-7 px-2.5 text-micro"
+              disabled={saving || Boolean(blockedReason)}
+              onClick={() => void save(Math.max(view.version, conflictVersion))}
+            >
+              {t("bot.memory.overwrite")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {failure ? <ErrorNotice failure={failure} /> : null}
 
       {view.enabled || view.configured ? (
@@ -413,7 +559,7 @@ export function BotConfigPane({
                 </label>
                 <Select
                   value={draft.delegatedBy || undefined}
-                  disabled={readOnly || !agent.public}
+                  disabled={readOnly || !agent.public || memberOptions.length <= 1}
                   onValueChange={(value) => update({ delegatedBy: value })}
                 >
                   <SelectTrigger aria-label={t("bot.config.delegatedBy")}>

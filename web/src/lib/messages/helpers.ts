@@ -17,6 +17,7 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "conflict.superadmin_requires_transfer": "error.reason.conflict.superadmin_requires_transfer",
   "conflict.self_role_change": "error.reason.conflict.self_role_change",
   "forbidden.self_grant_change": "error.reason.forbidden.self_grant_change",
+  "forbidden.delegated_by_must_be_self": "error.reason.forbidden.delegated_by_must_be_self",
   "conflict.app_name_exists": "error.reason.conflict.app_name_exists",
   "conflict.project_name_exists": "error.reason.conflict.project_name_exists",
   "conflict.work_group_name_exists": "error.reason.conflict.work_group_name_exists",
