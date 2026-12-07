@@ -173,10 +173,18 @@ func TestCodexAppServerResumeFallsBackToNewThread(t *testing.T) {
 	if params["threadId"] != "thread-old" {
 		t.Fatalf("resume params = %v", params)
 	}
+	// The adapter only needs the thread id; replaying the transcript is deprecated upstream.
+	if params["excludeTurns"] != true {
+		t.Fatalf("resume must ask for thread metadata only, got %v", params)
+	}
 	adapter.parse(`{"jsonrpc":"2.0","id":2,"error":{"code":-32600,"message":"thread not found"}}`, run)
 	fallback := lastCodexFrame(t, buffer)
 	if fallback["method"] != "thread/start" {
 		t.Fatalf("failed resume must fall back to a new thread, got %v", fallback)
+	}
+	fallbackParams, _ := fallback["params"].(map[string]any)
+	if _, exists := fallbackParams["excludeTurns"]; exists {
+		t.Fatalf("a new thread has nothing to exclude, got %v", fallbackParams)
 	}
 }
 

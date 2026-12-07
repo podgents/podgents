@@ -18,9 +18,9 @@ Rules:
 
 | Tool | Binary | Protocol | Status | Verified Version | Date | Upstream |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-06 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | verified | 0.174.0 | 2026-12-04 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | verified | 1.8.0 | 2026-12-04 | `@earendil-works/pi-coding-agent` |
+| Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
+| Codex | `codex` | Codex app-server | verified | 0.174.0 | 2026-12-07 | `@openai/codex` |
+| Pi | `pi` | Pi RPC | verified | 1.8.0 | 2026-12-07 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | verified | 0.72.0 | 2026-12-06 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | verified | - | - | vendor CLI |
@@ -74,6 +74,8 @@ row here.
 
 - Start: `codex app-server`, JSON-RPC over stdio; first frame is `initialize`.
 - Methods: `thread/start`, `thread/resume`, `turn/start`, `turn/steer`.
+- Resume: `thread/resume` always sends `excludeTurns: true` and keeps only the thread id; upstream
+  deprecates replaying the transcript, and a run never reads the replayed turns.
 - Notifications: `thread/started`, `turn/started`, `item/started`, `item/completed`,
   `thread/tokenUsage/updated`, `turn/completed`, `error`.
 - Model catalog: `codex debug models`. Login state: `codex login status`.

@@ -15,6 +15,8 @@ import (
 //
 // `codex app-server` speaks bidirectional JSON-RPC:
 //   - `thread/start` / `thread/resume` create or resume a session (thread id is the session id);
+//     resume asks for thread metadata only (`excludeTurns`), because the run continues the model-side
+//     context and never replays the transcript; full-history hydration is deprecated upstream;
 //   - `turn/start` starts a turn, `turn/steer` appends user input to a running turn;
 //   - `item/started` / `item/completed` report command runs, file changes, MCP calls and messages;
 //   - `thread/tokenUsage/updated` reports turn usage, `turn/completed` ends the turn.
@@ -364,7 +366,11 @@ func codexHandleResponse(frame codexFrame, run *Run) []Event {
 		params := session.threadParams()
 		if session.resume {
 			method = "thread/resume"
-			params = map[string]any{"threadId": session.threadID}
+			// The adapter keeps only the thread id from the response and starts a new turn on it, so the
+			// replayed turns are dead weight: ask for metadata and live-resume state only. Upstream
+			// deprecates full-history hydration for paginated threads; older floors accept the field
+			// and ignore it when unknown.
+			params = map[string]any{"threadId": session.threadID, "excludeTurns": true}
 			for key, value := range session.threadParams() {
 				params[key] = value
 			}

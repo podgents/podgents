@@ -14,9 +14,9 @@
 
 | 工具 | 二进制 | 执行协议 | 状态 | 已核验版本 | 核验日期 | 上游 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.337 | 2026-12-06 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | 已验证 | 0.174.0 | 2026-12-04 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | 已验证 | 1.8.0 | 2026-12-04 | `@earendil-works/pi-coding-agent` |
+| Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
+| Codex | `codex` | Codex app-server | 已验证 | 0.174.0 | 2026-12-07 | `@openai/codex` |
+| Pi | `pi` | Pi RPC | 已验证 | 1.8.0 | 2026-12-07 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | 已验证 | 0.72.0 | 2026-12-06 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | 已验证 | — | — | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | 已验证 | — | — | 厂商 CLI |
@@ -68,6 +68,8 @@
 
 - 启动：`codex app-server`，JSON-RPC over stdio；首帧 `initialize`。
 - 方法：`thread/start`、`thread/resume`、`turn/start`、`turn/steer`。
+- 续接：`thread/resume` 固定带 `excludeTurns: true`，只取线程标识；上游已弃用整段会话回放，
+  而一轮执行并不使用回放内容。
 - 通知：`thread/started`、`turn/started`、`item/started`、`item/completed`、
   `thread/tokenUsage/updated`、`turn/completed`、`error`。
 - 模型目录：`codex debug models`。
