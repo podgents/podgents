@@ -1,14 +1,16 @@
-import { ArchiveRestore, Copy, Lock, MessageSquarePlus } from "lucide-react";
+import { ArchiveRestore, Bot, Copy, Lock, MessageSquarePlus, SlidersHorizontal } from "lucide-react";
 
 import { AgentMark } from "@/components/agents/AgentMark";
 import { agentRuntimeLabel } from "@/components/agents/runtime";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
+import { BotStateBadge } from "@/components/bot/BotStateBadge";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { useConsoleData } from "@/components/console/ConsoleDataContext";
 import { ModuleCard } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
 import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, StatusDot } from "@/components/ui/pill";
+import { botStateTone } from "@/lib/bot";
 import { agentUsable, type Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import type { WidgetSize } from "@/lib/console";
@@ -107,41 +109,62 @@ export function AgentCard({
 }) {
   const { t } = useI18n();
   const archived = Boolean(agent.archived_at);
+  const botSummary = !archived && agent.bot?.enabled ? agent.bot : null;
   const runtimeState = machineState ?? agent.runtime?.machine_state;
   const runtimeLabel = agentRuntimeLabel(agent, machineName, t);
   const inFlight = (week?.in_flight ?? 0) || runningTopics.length;
-  const running = inFlight > 0;
-  const showRunning = running && !archived;
+  const running = inFlight > 0 || botSummary?.state === "working";
+  const showRunning = running && !archived && !botSummary;
   const hasBlockers = (agent.runtime?.blockers?.length ?? 0) > 0;
-  const statusTone = running
-    ? "run"
-    : !agent.enabled
-      ? "off"
-      : hasBlockers
-        ? "warn"
-        : runtimeState === "offline"
-          ? "off"
-          : "ok";
+  const statusTone = botSummary
+    ? botStateTone(botSummary.state)
+    : running
+      ? "run"
+      : !agent.enabled
+        ? "off"
+        : hasBlockers
+          ? "warn"
+          : runtimeState === "offline"
+            ? "off"
+            : "ok";
+  const botStateLabel = botSummary ? t(`bot.state.${botSummary.state}`) : undefined;
+
+  const usable = agentUsable(agent);
 
   return (
     <ModuleCard
-      href={`#/agents/${agent.id}`}
+      href={botSummary && usable ? `#/agents/${agent.id}/bot` : `#/agents/${agent.id}`}
       label={agent.name}
       overlay
       embedded={embedded}
       actions={
-        !archived && onDuplicate ? (
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            className="console-icon-pill size-7 rounded-full"
-            aria-label={t("common.duplicate")}
-            title={t("common.duplicate")}
-            onClick={onDuplicate}
-            disabled={duplicating}
-          >
-            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
+        !archived && ((botSummary && usable) || onDuplicate) ? (
+          <>
+            {botSummary && usable ? (
+              <a
+                href={`#/agents/${agent.id}`}
+                aria-label={t("bot.openAgentDetail")}
+                title={t("bot.openAgentDetail")}
+                onClick={(event) => event.stopPropagation()}
+                className="console-icon-pill pointer-events-auto relative z-20 inline-grid size-7 place-items-center rounded-full text-ink-3 transition-colors hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            ) : null}
+            {onDuplicate ? (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className="console-icon-pill size-7 rounded-full"
+                aria-label={t("common.duplicate")}
+                title={t("common.duplicate")}
+                onClick={onDuplicate}
+                disabled={duplicating}
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            ) : null}
+          </>
         ) : undefined
       }
       media={
@@ -162,7 +185,13 @@ export function AgentCard({
       title={agent.name}
       badges={
         <>
-          <StatusDot tone={statusTone} />
+          <StatusDot tone={statusTone} title={botStateLabel} aria-label={botStateLabel} />
+          {botSummary ? (
+            <Pill tone="brand" size="sm" className="gap-1">
+              <Bot className="h-2.5 w-2.5" aria-hidden="true" />
+              {t("bot.badge")}
+            </Pill>
+          ) : null}
           {!agent.public ? (
             <span title={t("agents.private")} aria-label={t("agents.private")} className="inline-flex text-ink-4">
               <Lock className="h-3 w-3" aria-hidden="true" />
@@ -203,7 +232,9 @@ export function AgentCard({
         </>
       }
       footer={
-        showRunning ? (
+        botSummary ? (
+          <BotStateBadge state={botSummary.state} nextWakeAt={botSummary.next_wake_at} compact />
+        ) : showRunning ? (
           <span className="inline-flex flex-none items-center gap-1.5 rounded-pill bg-terra-100 px-2 py-0.5 text-micro font-medium tabular-nums text-terra-600">
             <span className="size-1.5 rounded-full bg-run animate-pulse-dot" />
             {t("agents.card.running", { count: inFlight })}
@@ -223,6 +254,15 @@ export function AgentCard({
               {t("agent.action.restore")}
             </button>
           ) : undefined
+        ) : botSummary && agentUsable(agent) ? (
+          <a
+            href={`#/agents/${agent.id}/bot`}
+            onClick={(event) => event.stopPropagation()}
+            className="console-action-pill pointer-events-auto relative z-20 inline-flex h-7 flex-none items-center gap-1 rounded-pill px-2.5 text-micro font-medium focus-visible:outline-none focus-visible:shadow-ring"
+          >
+            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("bot.openWorkbench")}</span>
+          </a>
         ) : agentUsable(agent) ? (
           <AgentChatTrigger agentName={agent.name} onStartTopic={onStartTopic} />
         ) : undefined

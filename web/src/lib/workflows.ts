@@ -68,6 +68,10 @@ export interface Workflow {
   workspace_id: string;
   work_group_id?: string;
   work_group_name?: string;
+  bot_agent_id?: string;
+  target_topic_id?: string;
+  silent_on_no_reply?: boolean;
+  slot_id?: string;
   name: string;
   description: string;
   icon: WorkflowIcon;
@@ -91,6 +95,10 @@ export interface Workflow {
 
 export interface WorkflowWrite {
   work_group_id: string;
+  bot_agent_id?: string;
+  target_topic_id?: string;
+  silent_on_no_reply?: boolean;
+  slot_id?: string;
   name: string;
   description: string;
   icon: WorkflowIcon;
@@ -169,6 +177,23 @@ export function listWorkflows(
   if (archived) query.set("archived", "true");
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return request<Workflow[]>(config, `/api/v1/workspaces/${workspaceId}/automations${suffix}`, { signal });
+}
+
+/** Returns non-archived automation routines bound to a specific Bot agent. */
+export function listBotWorkflows(
+  config: ClientConfig,
+  workspaceId: string,
+  botAgentId: string,
+  signal?: AbortSignal,
+  archived = false,
+) {
+  const query = new URLSearchParams({ bot_agent_id: botAgentId });
+  if (archived) query.set("archived", "true");
+  return request<Workflow[]>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/automations?${query.toString()}`,
+    { signal },
+  );
 }
 
 /** Archive or restore a recipe: archiving stops the schedule; a restore comes back disabled. */

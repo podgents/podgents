@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Brain, History, ShieldCheck, SlidersHorizontal, Sparkles, Wrench } from "lucide-react";
+import { Bot, Brain, History, ShieldCheck, SlidersHorizontal, Sparkles, Wrench } from "lucide-react";
 
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
@@ -7,10 +7,11 @@ import { useI18n } from "@/lib/i18n";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 
-export type ConfigSection = "basic" | "prompt" | "skills" | "extensions" | "permissions" | "versions";
+export type ConfigSection = "basic" | "bot" | "prompt" | "skills" | "extensions" | "permissions" | "versions";
 
 const SECTIONS: { key: ConfigSection; labelKey: string; icon: ReactNode }[] = [
   { key: "basic", labelKey: "agent.studio.section.basic", icon: <SlidersHorizontal className="ic" aria-hidden="true" /> },
+  { key: "bot", labelKey: "agent.studio.section.bot", icon: <Bot className="ic" aria-hidden="true" /> },
   { key: "prompt", labelKey: "agent.studio.section.prompt", icon: <Brain className="ic" aria-hidden="true" /> },
   { key: "skills", labelKey: "agent.studio.section.skills", icon: <Sparkles className="ic" aria-hidden="true" /> },
   { key: "extensions", labelKey: "agent.studio.section.extensions", icon: <Wrench className="ic" aria-hidden="true" /> },
@@ -31,6 +32,7 @@ export function AgentConfigSheet({
   section,
   onOpenChange,
   onSectionChange,
+  dirtySections,
   footer,
   children,
 }: {
@@ -39,6 +41,8 @@ export function AgentConfigSheet({
   section: ConfigSection;
   onOpenChange: (open: boolean) => void;
   onSectionChange: (section: ConfigSection) => void;
+  /** Optional map of sections currently holding unsaved edits. */
+  dirtySections?: Partial<Record<ConfigSection, boolean>>;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -75,7 +79,10 @@ export function AgentConfigSheet({
                   )}
                 >
                   <span className={cn("text-ink-4", active && "text-terra")}>{entry.icon}</span>
-                  {t(entry.labelKey)}
+                  <span>{t(entry.labelKey)}</span>
+                  {dirtySections?.[entry.key] ? (
+                    <span className="ml-auto size-1.5 rounded-full bg-terra" aria-hidden="true" />
+                  ) : null}
                 </button>
               );
             })}

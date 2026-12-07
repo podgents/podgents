@@ -22,6 +22,7 @@ import { SessionProvider, useSession } from "@/lib/session";
 const HomePage = lazy(() => import("@/pages/HomePage").then((module) => ({ default: module.HomePage })));
 const DocsPage = lazy(() => import("@/pages/DocsPage").then((module) => ({ default: module.DocsPage })));
 const AgentDetailPage = lazy(() => import("@/pages/AgentDetailPage").then((module) => ({ default: module.AgentDetailPage })));
+const BotWorkbenchPage = lazy(() => import("@/pages/BotWorkbenchPage").then((module) => ({ default: module.BotWorkbenchPage })));
 const AppDetailPage = lazy(() => import("@/pages/AppDetailPage").then((module) => ({ default: module.AppDetailPage })));
 const AppsPage = lazy(() => import("@/pages/AppsPage").then((module) => ({ default: module.AppsPage })));
 const AgentsPage = lazy(() => import("@/pages/AgentsPage").then((module) => ({ default: module.AgentsPage })));
@@ -269,7 +270,12 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
             active={navKeyForRoute(route)}
             crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
             routeKey={routeKey(route)}
-            mobileHeader={route.name !== "topics" && route.name !== "run" && route.name !== "topic-plaza"}
+            mobileHeader={
+              route.name !== "topics" &&
+              route.name !== "run" &&
+              route.name !== "topic-plaza" &&
+              route.name !== "bot"
+            }
             desktopHeader={route.name !== "console"}
             desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
           >
@@ -315,6 +321,8 @@ function renderPage(route: Route): ReactNode {
       return <AgentsPage />;
     case "agent":
       return <AgentDetailPage agentId={route.id} />;
+    case "bot":
+      return <BotWorkbenchPage agentId={route.id} />;
     case "groups":
       return <WorkGroupsPage />;
     case "group":
@@ -379,6 +387,7 @@ function navKeyForRoute(route: Route): string {
       return "console";
     case "agents":
     case "agent":
+    case "bot":
       return "agents";
     case "groups":
     case "group":
@@ -447,6 +456,7 @@ function crumbsForRoute(route: Route, workspaceName: string, t: (key: string) =>
       return [workspaceName, t("nav.topics"), t("topics.plaza.title")];
     case "agents":
     case "agent":
+    case "bot":
       return [workspaceName, t("nav.agents")];
     case "groups":
     case "group":

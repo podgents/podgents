@@ -127,4 +127,28 @@ describe("停滞看门狗", () => {
     expect(result.current.status).toBe("open");
     expect(streamMock).toHaveBeenCalledTimes(1);
   });
+
+  it("重复收到相同 reason 的 reset 帧时会递增 resetCount", async () => {
+    let options: MockOptions | null = null;
+    streamMock.mockImplementation((_config: unknown, next: MockOptions) => {
+      options = next;
+      next.onStatus?.("open");
+      return new Promise<void>(() => undefined);
+    });
+    const { result } = renderHook(() => useEventStream(CONFIG, true, { stallTimeoutMs: null }));
+    expect(result.current.resetCount).toBe(0);
+
+    await act(async () => {
+      options?.onFrame?.({ kind: "reset", latestSequence: 12, reason: "subscriber_overflow" });
+    });
+    expect(result.current.resetReason).toBe("subscriber_overflow");
+    expect(result.current.resetCount).toBe(1);
+
+    await act(async () => {
+      options?.onFrame?.({ kind: "reset", latestSequence: 24, reason: "subscriber_overflow" });
+    });
+    expect(result.current.resetReason).toBe("subscriber_overflow");
+    expect(result.current.resetCount).toBe(2);
+    expect(result.current.cursor).toBe(24);
+  });
 });

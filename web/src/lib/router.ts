@@ -51,6 +51,7 @@ export type Route =
   | { name: "run"; topicId: string; runId: string }
   | { name: "agents" }
   | { name: "agent"; id: string }
+  | { name: "bot"; id: string }
   | { name: "groups" }
   | { name: "group"; id: string }
   | { name: "automations"; id: string | null; groupId?: string }
@@ -208,9 +209,10 @@ export function parseRoute(location: string): Route {
       if (tail && rest[0] === "runs" && rest[1]) return { name: "run", topicId: tail, runId: rest[1] };
       return { name: "topics", id: tail || null };
     case "agents":
-      return tail ? { name: "agent", id: tail } : { name: "agents" };
     case "agent":
-      return tail ? { name: "agent", id: tail } : { name: "agents" };
+      if (!tail) return { name: "agents" };
+      if (rest[0] === "bot") return { name: "bot", id: tail };
+      return { name: "agent", id: tail };
     case "groups":
       return tail ? { name: "group", id: tail } : { name: "groups" };
     case "automations":
@@ -309,6 +311,7 @@ export function sectionListPath(route: Route): string | null {
     case "run":
       return "topics";
     case "agent":
+    case "bot":
       return "agents";
     case "group":
       return "groups";

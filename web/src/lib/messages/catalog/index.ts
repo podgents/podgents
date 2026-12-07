@@ -8,6 +8,7 @@ import { workspaceMessages } from "./workspace";
 import { settingsMembersMessages } from "./settings-members";
 import { settingsAgentsMessages } from "./settings-agents";
 import { agentsMessages } from "./agents";
+import { botMessages } from "./bot";
 import { permissionsMessages } from "./permissions";
 import { groupsMessages } from "./groups";
 import { topicsMessages } from "./topics";
@@ -41,6 +42,7 @@ const zhCN = {
   ...settingsMembersMessages.zh,
   ...settingsAgentsMessages.zh,
   ...agentsMessages.zh,
+  ...botMessages.zh,
   ...permissionsMessages.zh,
   ...groupsMessages.zh,
   ...topicsMessages.zh,
@@ -75,6 +77,7 @@ const en: Record<MessageKey, string> = {
   ...settingsMembersMessages.en,
   ...settingsAgentsMessages.en,
   ...agentsMessages.en,
+  ...botMessages.en,
   ...permissionsMessages.en,
   ...groupsMessages.en,
   ...topicsMessages.en,
@@ -108,6 +111,7 @@ export type MessageKey =
   | keyof typeof settingsMembersMessages.zh
   | keyof typeof settingsAgentsMessages.zh
   | keyof typeof agentsMessages.zh
+  | keyof typeof botMessages.zh
   | keyof typeof permissionsMessages.zh
   | keyof typeof groupsMessages.zh
   | keyof typeof topicsMessages.zh
