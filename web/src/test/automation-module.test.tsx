@@ -227,4 +227,39 @@ describe("自动化模块", () => {
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(update.mock.calls[0]?.[3]).toMatchObject({ hide_topic: true });
   });
+
+  it("详情页隐藏空的不满足分支，编辑时新增步骤自动选中并定位校验错误", async () => {
+    state.userId = "u1";
+    wrap(<AutomationsPage id="wf1" />);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "每日对账巡检" })).toBeTruthy();
+    expect(screen.queryByText("不满足")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    const sheet = await screen.findByRole("dialog");
+
+    // Opens with the first step already loaded in the inspector.
+    expect(within(sheet).getByDisplayValue("拉取昨天的结算流水。")).toBeTruthy();
+
+    // Duplicating a step clones it directly below and selects the copy.
+    const dupBtn = within(sheet).getByRole("button", { name: "复制" });
+    fireEvent.click(dupBtn);
+    const instruction = within(sheet).getByLabelText("任务描述") as HTMLTextAreaElement;
+    fireEvent.change(instruction, { target: { value: "" } });
+
+    // Switch selection away, then click Save: validation selects the invalid step and reports the error.
+    fireEvent.click(within(sheet).getByRole("button", { name: /如果差异金额大于 0/ }));
+    expect(within(sheet).getByLabelText("条件")).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "保存" }));
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent("每一步智能体任务都要写清楚要做什么");
+    expect(within(sheet).getByLabelText("任务描述")).toBeTruthy();
+  });
+
+  it("新建空流程时可通过快捷入口一步添加并进入编辑", async () => {
+    wrap(<AutomationsPage id="new" groupId="g1" />);
+    const sheet = await screen.findByRole("dialog");
+
+    fireEvent.click(within(sheet).getByRole("button", { name: /智能体任务/ }));
+    expect(within(sheet).getByLabelText("任务描述")).toBeTruthy();
+  });
 });

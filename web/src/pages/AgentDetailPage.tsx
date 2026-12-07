@@ -8,6 +8,7 @@ import { AgentSaveBar } from "@/components/agents/AgentSaveBar";
 import { AgentStage, type ActiveTask } from "@/components/agents/AgentStage";
 import { AgentTaskFeed } from "@/components/agents/AgentTaskFeed";
 import { AgentConfigSheet, type ConfigSection } from "@/components/agents/AgentConfigSheet";
+import { BotConfigPane, botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { ExtensionsPane } from "@/components/agents/ExtensionsPane";
 import { PermissionGrantPane } from "@/components/agents/PermissionGrantPane";
 import { SkillsPane } from "@/components/agents/SkillsPane";
@@ -93,6 +94,7 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
   const [draftFor, setDraftFor] = useState<string | null>(null);
   const [section, setSection] = useState<ConfigSection>("basic");
   const [configOpen, setConfigOpen] = useState(false);
+  const [botConfigDraft, setBotConfigDraft] = useState<BotConfigDraftSession | null>(null);
   const [openRun, setOpenRun] = useState<StatsRunRow | null>(null);
   /** Kept out of the feed so the header control can report its own request state. */
   const [stoppingAll, setStoppingAll] = useState(false);
@@ -136,7 +138,9 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
   }, [agent?.id, agent?.config_version]);
 
   const changes = base && draft ? countChanges(base, draft) : 0;
-  const dirty = base && draft ? draftIsDirty(base, draft) : false;
+  const botChanges = botConfigDraftChanges(botConfigDraft, agentId);
+  const totalPendingChanges = changes + botChanges;
+  const dirty = (base && draft ? draftIsDirty(base, draft) : false) || botChanges > 0;
   const nameTaken = isAgentNameConflict(saveFailure);
 
   // Unsaved changes are blocked both on tab close and on in-app navigation.
@@ -489,9 +493,10 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
             statsFailure={Boolean(statsState.failure)}
             buckets={dailyState.data?.buckets ?? []}
             canManage={canManage}
-            pendingChanges={changes}
+            pendingChanges={totalPendingChanges}
             duplicating={duplicating}
             onConfigure={() => openSection("basic")}
+            onOpenBot={() => requestLeave(`agents/${agent.id}/bot`)}
             onToggleEnabled={() => setEnableOpen(true)}
             onToggleArchived={() => (agent.archived_at ? void toggleArchived() : setArchiveOpen(true))}
             onDuplicate={() => void duplicate()}
@@ -526,8 +531,9 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
         section={section}
         onOpenChange={setConfigOpen}
         onSectionChange={setSection}
+        dirtySections={botChanges > 0 ? { bot: true } : undefined}
         footer={
-          changes > 0 && section !== "permissions" && section !== "versions" ? (
+          changes > 0 && section !== "bot" && section !== "permissions" && section !== "versions" ? (
             <AgentSaveBar
               changes={changes}
               saving={saving}
@@ -574,6 +580,17 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
               onChange={update}
             />
           </Card>
+        ) : null}
+
+        {section === "bot" ? (
+          <BotConfigPane
+            agent={agent}
+            members={members}
+            canManage={canManage}
+            draftSession={botConfigDraft}
+            onDraftSessionChange={setBotConfigDraft}
+            onChanged={() => agentState.reload()}
+          />
         ) : null}
 
         {section === "prompt" ? (
@@ -713,7 +730,7 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
         onClose={() => setLeaveTo(null)}
         parent={t("nav.agents")}
         title={t("agent.leave.title")}
-        description={t("agent.leave.body", { count: changes })}
+        description={t("agent.leave.body", { count: totalPendingChanges })}
         footer={
           <>
             <Button onClick={() => setLeaveTo(null)}>{t("agent.leave.stay")}</Button>

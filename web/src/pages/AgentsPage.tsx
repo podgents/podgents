@@ -20,7 +20,7 @@ import { useSession } from "@/lib/session";
 import { memberName } from "@/components/settings/shared";
 import { cn } from "@/lib/cn";
 
-type Filter = "all" | "mine" | "public" | "private";
+type Filter = "all" | "bot" | "mine" | "public" | "private";
 type Sort = "updated" | "name" | "weekRuns" | "status";
 
 const byUpdated = (left: Agent, right: Agent) => Date.parse(right.updated_at) - Date.parse(left.updated_at);
@@ -69,6 +69,7 @@ export function AgentsPage() {
   const counts = useMemo(
     () => ({
       all: agentState.counts.all ?? agents.length,
+      bot: agentState.counts.bot ?? agents.filter((agent) => Boolean(agent.bot?.enabled)).length,
       mine: agentState.counts.mine ?? agents.filter((agent) => agent.created_by === myId).length,
       public: agentState.counts.public ?? agents.filter((agent) => agent.public).length,
       private: agentState.counts.private ?? agents.filter((agent) => !agent.public).length,
@@ -125,6 +126,7 @@ export function AgentsPage() {
     const keyword = query.trim().toLowerCase();
     return agents
       .filter((agent) => {
+        if (filter === "bot") return Boolean(agent.bot?.enabled);
         if (filter === "mine") return agent.created_by === myId;
         if (filter === "public") return agent.public;
         if (filter === "private") return !agent.public;
@@ -163,6 +165,7 @@ export function AgentsPage() {
               label={t("agents.filter.label")}
               options={[
                 { value: "all", label: t("agents.filter.all", { count: counts.all }) },
+                { value: "bot", label: t("agents.filter.bot", { count: counts.bot }) },
                 { value: "mine", label: t("agents.filter.mine", { count: counts.mine }) },
                 { value: "public", label: t("agents.filter.public", { count: counts.public }) },
                 { value: "private", label: t("agents.filter.private", { count: counts.private }) },
