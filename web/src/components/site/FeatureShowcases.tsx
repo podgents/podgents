@@ -61,9 +61,9 @@ function ProductBand({ title, summary, views, onInspect, bordered = true }: Prod
                     aria-controls={panelId}
                     onClick={() => setSelected(view.id)}
                     className={cn(
-                      "rounded-pill px-3.5 py-1.5 text-small font-medium transition-all duration-200 focus-visible:outline-none focus-visible:shadow-ring",
+                      "inline-flex h-8 items-center rounded-pill px-4 text-small font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:shadow-ring",
                       isSelected
-                        ? "bg-brand-solid text-on-brand shadow-xs"
+                        ? "bg-brand-solid text-on-brand"
                         : "text-ink-2 hover:text-ink",
                     )}
                   >

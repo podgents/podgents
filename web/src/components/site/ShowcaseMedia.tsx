@@ -99,8 +99,11 @@ export function ShowcaseLightbox({
   useEffect(() => {
     if (!item) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const prevOverflow = document.body.style.overflow;
+    const scroller = document.querySelector<HTMLElement>("[data-site-scroller]");
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevScrollerOverflow = scroller?.style.overflow ?? "";
     document.body.style.overflow = "hidden";
+    if (scroller) scroller.style.overflow = "hidden";
     closeRef.current?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -130,7 +133,8 @@ export function ShowcaseLightbox({
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = prevOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      if (scroller) scroller.style.overflow = prevScrollerOverflow;
       previousFocus?.focus();
     };
   }, [item, onClose]);
@@ -147,7 +151,7 @@ export function ShowcaseLightbox({
       aria-modal="true"
       aria-label={item.alt}
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 backdrop-blur-sm desk:p-10"
+      className="fixed inset-0 z-50 flex overscroll-contain items-center justify-center p-3 backdrop-blur-sm desk:p-10"
       style={{ backgroundColor: "rgba(9, 17, 14, 0.88)" }}
     >
       <div
