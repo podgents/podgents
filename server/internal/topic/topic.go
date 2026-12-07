@@ -531,6 +531,12 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 			return Topic{}, err
 		}
 	}
+	if actor.Kind == "agent" {
+		in.FirstMessage.Mentions, err = s.mergeBodyMentions(ctx, tx, item, in.FirstMessage.Body, in.FirstMessage.Mentions)
+		if err != nil {
+			return Topic{}, err
+		}
+	}
 	if err := s.validateMentions(ctx, tx, item, in.FirstMessage.Mentions); err != nil {
 		return Topic{}, err
 	}
@@ -1065,6 +1071,12 @@ func (s *Service) CreateSubtopic(ctx context.Context, workspaceID, parentID stri
 	}
 	if len(in.Fields) > 0 {
 		if err := s.fields.SetValues(ctx, tx, workspaceID, "subtopic", topicID, actorUserID, in.Fields); err != nil {
+			return Topic{}, err
+		}
+	}
+	if actor.Kind == "agent" {
+		in.FirstMessage.Mentions, err = s.mergeBodyMentions(ctx, tx, item, in.FirstMessage.Body, in.FirstMessage.Mentions)
+		if err != nil {
 			return Topic{}, err
 		}
 	}
