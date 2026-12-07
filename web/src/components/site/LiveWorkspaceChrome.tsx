@@ -14,11 +14,12 @@ interface LiveWorkspaceFrameProps {
   crumbs?: string[];
   showHeader?: boolean;
   onSelectNav?: (nav: LiveDemoSurface) => void;
+  supportedNavs?: readonly LiveDemoSurface[];
   children: ReactNode;
   className?: string;
 }
 
-const CLICKABLE_NAVS = new Set<string>(["console", "topics", "apps", "monitoring", "groups", "agents"]);
+const DEFAULT_CLICKABLE_NAVS: readonly LiveDemoSurface[] = ["console", "topics", "apps", "monitoring"];
 
 /**
  * 1:1 PodGents application shell used by live vector product demos on the official website.
@@ -29,12 +30,14 @@ export function LiveWorkspaceFrame({
   crumbs = [],
   showHeader = true,
   onSelectNav,
+  supportedNavs = DEFAULT_CLICKABLE_NAVS,
   children,
   className,
 }: LiveWorkspaceFrameProps) {
   const { locale } = useI18n();
   const { resolvedTheme } = usePreferences();
   const zh = locale === "zh-CN";
+  const clickableSet = new Set<string>(supportedNavs);
 
   return (
     <div
@@ -55,7 +58,7 @@ export function LiveWorkspaceFrame({
         <nav className="flex flex-1 flex-col items-center gap-1 overflow-hidden">
           {DEFAULT_NAV.map((item) => {
             const isActive = item.key === activeNav;
-            const canClick = Boolean(onSelectNav && CLICKABLE_NAVS.has(item.key));
+            const canClick = Boolean(onSelectNav && clickableSet.has(item.key));
             return (
               <button
                 key={item.key}

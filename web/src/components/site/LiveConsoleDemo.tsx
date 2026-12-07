@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
@@ -212,6 +212,8 @@ export function LiveConsoleDemo({ onSelectNav }: { onSelectNav?: (nav: LiveDemoS
   const zh = locale === "zh-CN";
   const reduced = useReducedMotion();
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [inView, setInView] = useState(true);
   const [activeZone, setActiveZone] = useState<ConsoleZone>("focus");
   const [tick, setTick] = useState(0);
   const [patrolEnabled, setPatrolEnabled] = useState(true);
@@ -220,12 +222,26 @@ export function LiveConsoleDemo({ onSelectNav }: { onSelectNav?: (nav: LiveDemoS
   const [draft, setDraft] = useState("");
   const [extraReplies, setExtraReplies] = useState<{ author: string; text: string }[]>([]);
 
-  // Gentle telemetry pulse so charts and gauges visibly breathe like a live console
   useEffect(() => {
-    if (reduced) return;
+    const el = rootRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) setInView(entry.isIntersecting);
+      },
+      { threshold: 0.1 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Gentle telemetry pulse only while the console is visible in the viewport
+  useEffect(() => {
+    if (reduced || !inView) return;
     const timer = window.setInterval(() => setTick((n) => (n + 1) % 6), 2600);
     return () => window.clearInterval(timer);
-  }, [reduced]);
+  }, [reduced, inView]);
 
   const cpuSeriesA = [38, 44, 34, 28, 39, 43, 35, 31, 36].map((v, i) => v + Math.sin(tick + i * 0.7) * 3.5);
   const cpuSeriesB = [56, 51, 41, 46, 52, 48, 40, 44, 39].map((v, i) => v + Math.cos(tick + i * 0.6) * 3.2);
@@ -264,13 +280,19 @@ export function LiveConsoleDemo({ onSelectNav }: { onSelectNav?: (nav: LiveDemoS
 
   return (
     <LiveWorkspaceFrame activeNav="console" showHeader={false} onSelectNav={onSelectNav}>
-      <div className="console-desktop-canvas relative flex h-full w-full flex-col overflow-hidden p-3 pb-16 desk:p-4 desk:pb-16">
+      <div
+        ref={rootRef}
+        className="console-desktop-canvas relative flex h-full w-full flex-col overflow-hidden p-3 pb-16 desk:p-4 desk:pb-16"
+      >
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3.5 overflow-hidden lg:grid-cols-[1.68fr_1fr]">
           {/* Zone 1: Focus */}
           <section
             data-active={activeZone === "focus"}
             onClick={() => setActiveZone("focus")}
-            className="console-zone-surface console-board-scroll flex min-h-0 flex-col gap-2.5 overflow-y-auto rounded-[20px] p-3 sm:overflow-hidden"
+            className={cn(
+              "console-zone-surface console-board-scroll min-h-0 flex-col gap-2.5 overflow-y-auto rounded-[20px] p-3 sm:overflow-hidden",
+              activeZone === "focus" ? "flex" : "hidden lg:flex",
+            )}
           >
             <div className="flex items-center justify-between gap-2 px-1">
               <div className="flex items-center gap-2">
@@ -573,11 +595,14 @@ export function LiveConsoleDemo({ onSelectNav }: { onSelectNav?: (nav: LiveDemoS
             </div>
           </section>
 
-          {/* Zone 2: Live Monitoring Telemetry */}
+          {/* Zone 2: Live Monitoring Telemetry (switches visibly on narrow viewports via the dock) */}
           <section
             data-active={activeZone === "monitoring"}
             onClick={() => setActiveZone("monitoring")}
-            className="console-zone-surface hidden min-h-0 flex-col gap-2.5 overflow-hidden rounded-[20px] p-3 lg:flex"
+            className={cn(
+              "console-zone-surface console-board-scroll min-h-0 flex-col gap-2.5 overflow-y-auto rounded-[20px] p-3 lg:overflow-hidden",
+              activeZone === "monitoring" ? "flex" : "hidden lg:flex",
+            )}
           >
             <div className="flex items-center gap-2 px-1">
               <span className="size-2 rounded-pill bg-sky" />

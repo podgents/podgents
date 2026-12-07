@@ -79,19 +79,21 @@ export function LiveDeliveryDemo({ onSelectNav }: { onSelectNav?: (nav: LiveDemo
   const [activeId, setActiveId] = useState("rel-16");
   const [expandedId, setExpandedId] = useState<string | null>("rel-16");
   const [deploying, setDeploying] = useState(false);
+  const [nextVer, setNextVer] = useState(17);
 
   const activeRelease = releases.find((item) => item.id === activeId) ?? releases[0];
 
   const handleDeploy = () => {
     if (deploying) return;
     setDeploying(true);
+    const verNum = nextVer;
+    setNextVer((n) => n + 1);
     window.setTimeout(() => {
-      const nextNum = releases.length + 14;
-      const nextId = `rel-${nextNum}`;
+      const nextId = `rel-${verNum}`;
       const nextItem: ReleaseItem = {
         id: nextId,
-        version: `v${nextNum}`,
-        sha: "d8e42f1",
+        version: `v${verNum}`,
+        sha: `d8e4${verNum}f`,
         message: "chore(pool): tune idle connection lifetime for sg-prod",
         author: "Beacon",
         time: zh ? "刚刚" : "just now",

@@ -91,8 +91,17 @@ export function LiveWorkGroupDemo({ onSelectNav }: { onSelectNav?: (nav: LiveDem
               <Boxes className="size-4 text-brand-500" aria-hidden="true" />
               <span>{zh ? "交接流程" : "Handoff flow"}</span>
             </div>
-            {/* Actual PodGents GroupFlow component with live SVG dashed paths */}
-            <GroupFlow group={demoGroup} />
+            {/* Actual PodGents GroupFlow component with link navigation intercepted in demo mode */}
+            <div
+              onClickCapture={(event) => {
+                if ((event.target as HTMLElement | null)?.closest("a")) {
+                  event.preventDefault();
+                }
+              }}
+              className="[&_a]:cursor-default"
+            >
+              <GroupFlow group={demoGroup} />
+            </div>
           </div>
 
           <div className="flex flex-col rounded-[16px] border border-line bg-surface p-4">

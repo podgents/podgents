@@ -302,12 +302,21 @@ export function LiveTopicsDemo({
             {topics.map((topic) => (
               <article
                 key={topic.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => {
                   setSelectedTopic(topic.id);
                   setLayout("split");
                 }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setSelectedTopic(topic.id);
+                    setLayout("split");
+                  }
+                }}
                 className={cn(
-                  "console-widget-card flex cursor-pointer flex-col justify-between rounded-[16px] p-3.5",
+                  "console-widget-card flex cursor-pointer flex-col justify-between rounded-[16px] p-3.5 focus-visible:outline-none focus-visible:shadow-ring",
                   topic.running && "border-terra-200",
                 )}
               >
