@@ -57,6 +57,18 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		} else {
 			counts["private"]++
 		}
+		if item.Bot != nil && item.Bot.Enabled {
+			counts["bot"]++
+		}
+	}
+	if r.URL.Query().Get("bot") == "true" {
+		filtered := make([]agent.Agent, 0, counts["bot"])
+		for _, item := range items {
+			if item.Bot != nil && item.Bot.Enabled {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
 	}
 	setCountHeaders(w, counts)
 	start, end, ok := s.pageSlice(w, r, len(items))

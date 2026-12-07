@@ -32,6 +32,7 @@ type topicRow struct {
 	ID                  string
 	WorkspaceID         string
 	ParentTopicID       string
+	Kind                string
 	Title               string
 	Visibility          string
 	Mode                string
@@ -61,7 +62,7 @@ type topicRow struct {
 }
 
 const topicColumns = `
-	t.id::text, t.workspace_id::text, coalesce(t.parent_topic_id::text, ''),
+	t.id::text, t.workspace_id::text, coalesce(t.parent_topic_id::text, ''), t.kind,
 	t.title, t.visibility, t.mode, t.status,
 	t.owner_kind, t.owner_id::text, coalesce(t.project_id::text, ''),
 	coalesce(t.group_id::text, ''), t.group_name, t.group_prompt,
@@ -76,7 +77,7 @@ func scanTopic(row pgx.Row) (topicRow, error) {
 	var item topicRow
 	var rulesRaw []byte
 	err := row.Scan(
-		&item.ID, &item.WorkspaceID, &item.ParentTopicID, &item.Title, &item.Visibility, &item.Mode,
+		&item.ID, &item.WorkspaceID, &item.ParentTopicID, &item.Kind, &item.Title, &item.Visibility, &item.Mode,
 		&item.Status, &item.OwnerKind, &item.OwnerID, &item.ProjectID, &item.GroupID, &item.GroupName,
 		&item.GroupPrompt, &item.GroupFirstHandlerID, &rulesRaw, &item.GroupRoster,
 		&item.Background, &item.CreatorKind, &item.CreatorID, &item.StartedAt, &item.StartedBy,
@@ -132,7 +133,8 @@ func (s *Service) loadTopic(ctx context.Context, q rowQuerier, workspaceID, topi
 
 const participantColumns = `
 	p.participant_kind, p.participant_id::text, p.role,
-	coalesce(u.display_name, a.name, '')`
+	coalesce(u.display_name, a.name, ''),
+	coalesce(u.avatar, a.avatar, '')`
 
 const participantJoins = `
 	FROM topic_participants p
@@ -152,7 +154,7 @@ func (s *Service) participants(ctx context.Context, q interface {
 	out := make([]Participant, 0)
 	for rows.Next() {
 		var item Participant
-		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name); err != nil {
+		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Avatar); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		out = append(out, item)
@@ -562,6 +564,7 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 // ListOptions holds topic filter criteria.
 type ListOptions struct {
 	Query         string
+	Kind          string
 	Status        string
 	Visibility    string
 	Archived      *bool
@@ -594,6 +597,15 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 			SELECT 1 FROM topic_participants me
 			WHERE me.workspace_id = t.workspace_id AND me.topic_id = t.id
 			  AND me.participant_kind = 'user' AND me.participant_id = $2 AND me.removed_at IS NULL))`,
+	}
+	switch strings.TrimSpace(opts.Kind) {
+	case "", KindStandard:
+		conditions = append(conditions, `t.kind = 'standard'`)
+	case KindBotHome:
+		conditions = append(conditions, `t.kind = 'bot_home'`)
+	case "all":
+	default:
+		return TopicList{}, invalid("kind", "invalid_kind")
 	}
 	if opts.ParentTopicID != "" {
 		if _, err := uuid.Parse(opts.ParentTopicID); err != nil {
@@ -671,7 +683,8 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 		coalesce((
 			SELECT json_agg(json_build_object(
 				'kind', p.participant_kind, 'id', p.participant_id::text,
-				'role', p.role, 'name', coalesce(u.display_name, a.name, ''))
+				'role', p.role, 'name', coalesce(u.display_name, a.name, ''),
+				'avatar', coalesce(u.avatar, a.avatar, ''))
 				ORDER BY (p.role = 'owner') DESC, p.added_at)
 			FROM topic_participants p
 			LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
@@ -1469,9 +1482,11 @@ func (s *Service) renderTopicRow(item topicRow, participants []Participant) Topi
 	for _, participant := range participants {
 		if participant.Kind == item.OwnerKind && participant.ID == item.OwnerID {
 			owner.Name = participant.Name
+			owner.Avatar = participant.Avatar
 		}
 		if participant.Kind == item.CreatorKind && participant.ID == item.CreatorID {
 			creator.Name = participant.Name
+			creator.Avatar = participant.Avatar
 		}
 	}
 	if participants == nil {
@@ -1479,7 +1494,7 @@ func (s *Service) renderTopicRow(item topicRow, participants []Participant) Topi
 	}
 	topic := Topic{
 		ID: item.ID, WorkspaceID: item.WorkspaceID, ParentTopicID: item.ParentTopicID,
-		Title: item.Title, Visibility: item.Visibility, Mode: item.Mode, Status: item.Status,
+		Kind: item.Kind, Title: item.Title, Visibility: item.Visibility, Mode: item.Mode, Status: item.Status,
 		Owner: owner, Participants: participants, ProjectID: item.ProjectID,
 		Background: item.Background, Subtopics: []SubtopicSummary{},
 		Creator: creator, StartedAt: item.StartedAt, StartedBy: item.StartedBy,
@@ -1501,7 +1516,7 @@ func scanTopicWithParticipants(row pgx.Row) (topicRow, []Participant, error) {
 	var item topicRow
 	var raw, rulesRaw []byte
 	err := row.Scan(
-		&item.ID, &item.WorkspaceID, &item.ParentTopicID, &item.Title, &item.Visibility, &item.Mode,
+		&item.ID, &item.WorkspaceID, &item.ParentTopicID, &item.Kind, &item.Title, &item.Visibility, &item.Mode,
 		&item.Status, &item.OwnerKind, &item.OwnerID, &item.ProjectID, &item.GroupID, &item.GroupName,
 		&item.GroupPrompt, &item.GroupFirstHandlerID, &rulesRaw, &item.GroupRoster,
 		&item.Background, &item.CreatorKind, &item.CreatorID, &item.StartedAt, &item.StartedBy,
@@ -1537,7 +1552,7 @@ func (s *Service) visibleSubtopics(ctx context.Context, q interface {
 }, parent topicRow, viewerID string) ([]SubtopicSummary, error) {
 	rows, err := q.Query(ctx, `
 		SELECT c.id::text, c.title, c.visibility, c.status, c.mode, c.owner_kind, c.owner_id::text,
-		       coalesce(u.display_name, a.name, ''), c.started_at, c.created_at
+		       coalesce(u.display_name, a.name, ''), coalesce(u.avatar, a.avatar, ''), c.started_at, c.created_at
 		FROM topics c
 		LEFT JOIN users u ON c.owner_kind = 'user' AND u.id = c.owner_id
 		LEFT JOIN agents a ON c.owner_kind = 'agent' AND a.id = c.owner_id
@@ -1556,7 +1571,7 @@ func (s *Service) visibleSubtopics(ctx context.Context, q interface {
 	for rows.Next() {
 		var item SubtopicSummary
 		if err := rows.Scan(&item.ID, &item.Title, &item.Visibility, &item.Status, &item.Mode,
-			&item.Owner.Kind, &item.Owner.ID, &item.Owner.Name, &item.StartedAt, &item.CreatedAt); err != nil {
+			&item.Owner.Kind, &item.Owner.ID, &item.Owner.Name, &item.Owner.Avatar, &item.StartedAt, &item.CreatedAt); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		item.CreatedAt = item.CreatedAt.UTC()

@@ -17,8 +17,8 @@ func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFrom(r.Context())
 	// The archived list is a separate view; the default list only carries recipes in use.
 	archived := r.URL.Query().Get("archived") == "true"
-	items, err := s.Workflows.List(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
-		r.URL.Query().Get("work_group_id"), archived)
+	items, err := s.Workflows.ListFiltered(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
+		r.URL.Query().Get("work_group_id"), r.URL.Query().Get("bot_agent_id"), archived)
 	if err != nil {
 		s.failErr(w, r, err)
 		return

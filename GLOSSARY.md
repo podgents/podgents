@@ -10,6 +10,35 @@ and handles work; it belongs to one workspace.
 **Archived agent**: an agent hidden from the agent list; configuration, versions and grants are
 retained and it can be restored at any time.
 
+**Bot**: an always-on operating mode layered onto an existing agent. It sleeps by default and wakes
+on demand for direct messages, scheduled routines, follow-ups, heartbeats or alerts. Disabling Bot
+mode returns the agent to normal collaboration while keeping its home topic, memory and open work.
+
+**Bot home topic**: the dedicated long-lived topic bound to a bot. It stays out of the standard
+topic list by default, matches the agent's public or private visibility, and triggers the bot
+directly when a user posts a message without an explicit mention.
+
+**Bot memory**: a compact, user- and bot-editable Markdown note persisted for a bot across runs and
+machines.
+
+**Open work**: a bot's persistent list of tracked follow-up tasks (open, done or cancelled) with
+optional due and follow-up times.
+
+**Wakeup**: one scheduled, executed, silent or skipped activation of a bot from a follow-up,
+routine, heartbeat, alert or manual wake. Autonomous wakeups act under the delegated user's
+personal grants and stay silent when there is nothing substantive to report.
+
+**Follow-up**: a delayed one-time wakeup a user or bot schedules for a future time, optionally
+linked to an open work item. If the linked item is already closed when due, the follow-up is
+skipped without running the agent.
+
+**Quiet hours**: a recurring daily window in a chosen time zone during which autonomous bot wakeups
+are skipped. Direct user messages and manual wakes still wake the bot immediately.
+
+**Delegated user**: the workspace member whose personal grants authorize a bot's autonomous
+wakeups. Direct human messages in a public bot's home topic still run under the speaker's own
+grants.
+
 **Topic**: the room where a user and agents discuss and collaborate on one piece of work.
 
 **Topic participant**: a user or agent that has joined a topic.

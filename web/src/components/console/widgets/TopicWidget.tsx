@@ -41,17 +41,25 @@ export const TOPIC_STATUSES: { status: TopicStatus; color: string }[] = [
 export interface RunningAgent {
   id: string;
   name: string;
+  avatar?: string;
 }
 
 export function runningAgentsOf(topic: Topic, fallback: string): RunningAgent[] {
   const names = new Map<string, string>();
+  const avatars = new Map<string, string>();
   for (const participant of topic.participants) {
-    if (participant.kind === "agent" && participant.name) names.set(participant.id, participant.name);
+    if (participant.kind !== "agent") continue;
+    if (participant.name) names.set(participant.id, participant.name);
+    if (participant.avatar) avatars.set(participant.id, participant.avatar);
   }
-  if (topic.owner.kind === "agent" && topic.owner.name) names.set(topic.owner.id, topic.owner.name);
+  if (topic.owner.kind === "agent") {
+    if (topic.owner.name) names.set(topic.owner.id, topic.owner.name);
+    if (topic.owner.avatar) avatars.set(topic.owner.id, topic.owner.avatar);
+  }
   return Array.from(new Set(topic.running_agents ?? [])).map((id) => ({
     id,
     name: names.get(id) ?? fallback,
+    avatar: avatars.get(id),
   }));
 }
 
@@ -425,7 +433,7 @@ export function OwnerMark({ owner, compact = false }: { owner: TopicOwner; compa
         variant="avatar"
         className="relative inline-flex flex-none"
       >
-        <AgentMark agentId={owner.id} name={name} size={size} />
+        <AgentMark agentId={owner.id} name={name} avatar={owner.avatar} size={size} />
         <span className="absolute -bottom-0.5 -right-0.5 grid size-3 place-items-center rounded-full bg-surface">
           <Crown className="h-2 w-2 text-amber" aria-hidden="true" />
         </span>

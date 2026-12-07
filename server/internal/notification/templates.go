@@ -190,6 +190,17 @@ func renderTitle(locale, typeKey string, meta map[string]any) string {
 			return fmt.Sprintf("%s 处置 %s 失败", agent, target)
 		}
 		return fmt.Sprintf("%s failed to handle %s", agent, target)
+	case TypeBotBudgetReached:
+		if metaString(meta, "reason") == "daily_token_budget_reached" {
+			if zh {
+				return fmt.Sprintf("%s 已达今日 Token 预算", agent)
+			}
+			return fmt.Sprintf("%s reached daily token budget", agent)
+		}
+		if zh {
+			return fmt.Sprintf("%s 已达今日自主唤醒上限", agent)
+		}
+		return fmt.Sprintf("%s reached daily wake limit", agent)
 	default:
 		if zh {
 			return "有新的通知"
@@ -262,6 +273,11 @@ func renderBody(locale, typeKey string, meta map[string]any) string {
 			}
 		}
 		return joinNonEmpty(" · ", metaString(meta, "incident_title"), metaString(meta, "summary"), count)
+	case TypeBotBudgetReached:
+		if zh {
+			return "今日自主唤醒已暂停，人工消息仍可立即唤醒"
+		}
+		return "Autonomous wakeups are paused for today; direct messages still wake the bot"
 	default:
 		return ""
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/podgents/podgents/server/internal/alerting"
 	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/auth"
+	"github.com/podgents/podgents/server/internal/bot"
 	"github.com/podgents/podgents/server/internal/config"
 	"github.com/podgents/podgents/server/internal/connection"
 	"github.com/podgents/podgents/server/internal/events"
@@ -236,6 +237,7 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	server.Machines = services.machines
 	server.Installs = services.installs
 	server.Agents = services.agents
+	server.Bots = services.bots
 	server.Skills = services.skills
 	server.Idempotency = services.idempotency
 	server.Mailer = services.mailer
@@ -290,6 +292,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 
 	// Automation schedules: scan due recipes and execute them through the normal run queue.
 	go services.workflows.StartScheduler(ctx, 15*time.Second)
+
+	// Bot scheduler: scan due delayed followups and optional periodic heartbeats.
+	go services.bots.StartScheduler(ctx, bot.DefaultSchedulerInterval)
 
 	// Unified log collector: streams active instance logs into PostgreSQL daily partitions and prunes expired partitions.
 	go services.logCollector.Run(ctx)
@@ -371,6 +376,7 @@ type services struct {
 	machines            *machine.Service
 	installs            *install.Service
 	agents              *agent.Service
+	bots                *bot.Service
 	skills              *skill.Service
 	idempotency         *idempotency.Service
 	mailer              mail.Sender
@@ -452,6 +458,12 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		Logger:     logger,
 		RunTimeout: cfg.Limits.AutomationRunTimeout,
 	})
+	botService := bot.New(store.Pool(), agentService, topicService, publisher, notificationService, bot.Options{
+		Logger: logger,
+	})
+	agentService.SetBotSummaryLoader(botService)
+	workflowService.SetBotHook(botService)
+	publisher.Observers = append(publisher.Observers, botService)
 	topicService.SetWorkflowEvents(workflowService)
 	// Run visibility follows run → topic ownership in the runs table: elevation approvals
 	// only see topics the caller can see.
@@ -617,6 +629,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		files:               fileService,
 		fields:              field.New(store.Pool()),
 		agents:              agentService,
+		bots:                botService,
 		skills:              skillService,
 		machines:            machineService,
 		idempotency:         idempotency.New(store.Pool(), 24*time.Hour),

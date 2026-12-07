@@ -52,6 +52,7 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.Topics.List(r.Context(), pathParam(r, "workspace_id"), principal.UserID, topic.ListOptions{
 		Query:         strings.TrimSpace(query.Get("q")),
+		Kind:          strings.TrimSpace(query.Get("kind")),
 		Status:        strings.TrimSpace(query.Get("status")),
 		Visibility:    strings.TrimSpace(query.Get("visibility")),
 		Archived:      archived,

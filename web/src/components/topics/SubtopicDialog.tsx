@@ -49,7 +49,7 @@ export function SubtopicDialog({ open, config, topic, agents, members, onClose, 
 
   const people = useMemo(
     () => [
-      ...agents.filter(agentUsable).map((agent) => ({ key: `agent:${agent.id}`, kind: "agent" as const, id: agent.id, name: agent.name })),
+      ...agents.filter(agentUsable).map((agent) => ({ key: `agent:${agent.id}`, kind: "agent" as const, id: agent.id, name: agent.name, avatar: agent.avatar })),
       ...members.map((member) => ({
         key: `user:${member.user_id}`,
         kind: "user" as const,
@@ -219,7 +219,7 @@ export function SubtopicDialog({ open, config, topic, agents, members, onClose, 
           {ownerEntry ? (
             <span className="inline-flex h-7 items-center gap-1.5 rounded-pill border border-brand-400/40 bg-sage-50 pl-1 pr-2.5 text-mini text-ink">
               {ownerEntry.kind === "agent" ? (
-                <AgentAvatar who={agentWho(ownerEntry.id)} size={20} name={ownerEntry.name} />
+                <AgentAvatar who={agentWho(ownerEntry.id)} avatar={ownerEntry.avatar} size={20} name={ownerEntry.name} />
               ) : (
                 <UserAvatar name={ownerEntry.name} avatar={ownerEntry.avatar} size={20} />
               )}
@@ -232,7 +232,7 @@ export function SubtopicDialog({ open, config, topic, agents, members, onClose, 
               className="inline-flex h-7 items-center gap-1.5 rounded-pill border border-line bg-surface pl-1 pr-1 text-mini text-ink-2"
             >
               {person.kind === "agent" ? (
-                <AgentAvatar who={agentWho(person.id)} size={20} name={person.name} />
+                <AgentAvatar who={agentWho(person.id)} avatar={person.avatar} size={20} name={person.name} />
               ) : (
                 <UserAvatar name={person.name} avatar={person.avatar} size={20} />
               )}
@@ -281,7 +281,7 @@ export function SubtopicDialog({ open, config, topic, agents, members, onClose, 
                       )}
                     >
                       {person.kind === "agent" ? (
-                        <AgentAvatar who={agentWho(person.id)} size={22} name={person.name} />
+                        <AgentAvatar who={agentWho(person.id)} avatar={person.avatar} size={22} name={person.name} />
                       ) : (
                         <UserAvatar name={person.name} avatar={person.avatar} size={22} />
                       )}

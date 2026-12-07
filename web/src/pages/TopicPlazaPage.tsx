@@ -198,10 +198,11 @@ export function TopicPlazaPage() {
   const memberLookup = useCallback((userId: string) => memberMap.get(userId), [memberMap]);
 
   const agentMap = useMemo(
-    () => new Map((agentsState.data ?? []).map((agent) => [agent.id, agent.name])),
+    () => new Map((agentsState.data ?? []).map((agent) => [agent.id, agent])),
     [agentsState.data],
   );
-  const agentLookup = useCallback((agentId: string) => agentMap.get(agentId), [agentMap]);
+  const agentLookup = useCallback((agentId: string) => agentMap.get(agentId)?.name, [agentMap]);
+  const agentAvatarLookup = useCallback((agentId: string) => agentMap.get(agentId)?.avatar, [agentMap]);
 
   const projectOptions = useMemo(() => {
     const seen = new Map<string, string>();
@@ -605,6 +606,7 @@ export function TopicPlazaPage() {
                             currentUserId={currentUserId}
                             projectLabel={topic.project_id ? projectName(topic.project_id) : undefined}
                             memberLookup={memberLookup}
+                            agentAvatarLookup={agentAvatarLookup}
                             onPeek={(item) => setPeekTopicId(item.id)}
                             onOpen={openFullTopic}
                             onStatusChange={(item, next) => void moveTopicStatus(item, next)}
@@ -672,6 +674,7 @@ export function TopicPlazaPage() {
                         currentUserId={currentUserId}
                         projectLabel={topic.project_id ? projectName(topic.project_id) : undefined}
                         memberLookup={memberLookup}
+                        agentAvatarLookup={agentAvatarLookup}
                         onPeek={(item) => setPeekTopicId(item.id)}
                         onOpen={openFullTopic}
                         onStatusChange={(item, next) => void moveTopicStatus(item, next)}
@@ -713,6 +716,7 @@ export function TopicPlazaPage() {
         projectLabel={peekTopic?.project_id ? projectName(peekTopic.project_id) : undefined}
         memberLookup={memberLookup}
         agentLookup={agentLookup}
+        agentAvatarLookup={agentAvatarLookup}
         onClose={() => setPeekTopicId(null)}
         onOpenFull={openFullTopic}
         onStatusChange={(item, next) => void moveTopicStatus(item, next)}

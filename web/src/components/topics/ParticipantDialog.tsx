@@ -56,6 +56,7 @@ export function ParticipantDialog({ open, config, topic, agents, members, curren
         kind: "agent" as const,
         id: agent.id,
         name: agent.name,
+        avatar: agent.avatar,
         usable: agentUsable(agent),
       })),
       ...members.map((member) => ({
@@ -135,7 +136,7 @@ export function ParticipantDialog({ open, config, topic, agents, members, curren
                 active ? "bg-sage-50" : "hover:bg-surface-2",
               )}
             >
-              {person.kind === "agent" ? <AgentAvatar who={agentWho(person.id)} size={22} name={person.name} /> : <UserAvatar name={person.name} avatar={person.avatar} size={22} />}
+              {person.kind === "agent" ? <AgentAvatar who={agentWho(person.id)} avatar={person.avatar} size={22} name={person.name} /> : <UserAvatar name={person.name} avatar={person.avatar} size={22} />}
               <span className="min-w-0 flex-1 truncate">{person.name}</span>
               {isOwner ? <span className="tag">{t("detail.role.owner")}</span> : null}
               {active ? <Check className="ic text-brand-500" aria-hidden="true" /> : <Plus className="ic text-ink-4" aria-hidden="true" />}

@@ -143,13 +143,7 @@ func (s *Service) startEventRun(ctx context.Context, workspaceID, workflowID, to
 		INSERT INTO workflow_runs (
 			workspace_id, workflow_id, status, trigger, created_by, topic_id, definition_version, definition
 		)
-		SELECT $1, $2, 'queued', 'event', w.created_by, $3, w.version,
-		       jsonb_build_object(
-		           'name', w.name,
-		           'work_group_id', coalesce(w.work_group_id::text, ''),
-		           'hide_topic', w.hide_topic,
-		           'steps', w.steps
-		       )
+		SELECT $1, $2, 'queued', 'event', w.created_by, $3, w.version, `+workflowDefinitionJSON+`
 		FROM workflows w
 		WHERE w.workspace_id = $1 AND w.id = $2 AND w.enabled AND w.deleted_at IS NULL
 		  AND w.archived_at IS NULL
@@ -234,13 +228,7 @@ func (s *Service) StartAutomation(ctx context.Context, workspaceID, topicID, wor
 		INSERT INTO workflow_runs (
 			workspace_id, workflow_id, status, trigger, created_by, topic_id, definition_version, definition
 		)
-		SELECT $1, $2, 'queued', 'handoff', w.created_by, $3, w.version,
-		       jsonb_build_object(
-		           'name', w.name,
-		           'work_group_id', coalesce(w.work_group_id::text, ''),
-		           'hide_topic', w.hide_topic,
-		           'steps', w.steps
-		       )
+		SELECT $1, $2, 'queued', 'handoff', w.created_by, $3, w.version, `+workflowDefinitionJSON+`
 		FROM workflows w
 		WHERE w.workspace_id = $1 AND w.id = $2 AND w.enabled AND w.deleted_at IS NULL
 		  AND w.archived_at IS NULL

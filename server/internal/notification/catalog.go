@@ -46,6 +46,7 @@ const (
 	TypeOpsActionCompleted   = "ops.action_completed"
 	TypeOpsIncidentCompleted = "ops.incident_completed"
 	TypeOpsIncidentFailed    = "ops.incident_failed"
+	TypeBotBudgetReached     = "bot.budget_reached"
 )
 
 // Categories are listed in the order settings should show them.
@@ -153,6 +154,11 @@ var Types = []TypeDefinition{
 		Key: TypeOpsIncidentFailed, Category: "ops", Severity: "error", DefaultEnabled: true,
 		LabelZH: "智能体处置失败", LabelEN: "Agent incident handling failed",
 		DescriptionZH: "负责智能体在自动运维过程中执行失败", DescriptionEN: "A responsible agent run failed while handling an alert or patrol",
+	},
+	{
+		Key: TypeBotBudgetReached, Category: "agent", Severity: "warning", DefaultEnabled: true,
+		LabelZH: "Bot 达到日预算上限", LabelEN: "Bot reached daily budget",
+		DescriptionZH: "Bot 达到单日自主唤醒次数或 Token 预算上限，自主唤醒已暂停", DescriptionEN: "A bot reached its daily autonomous wake limit or token budget",
 	},
 }
 

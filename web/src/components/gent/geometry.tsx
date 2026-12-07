@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+import { parseAvatar } from "@/lib/avatar";
+
 /**
  * SVG geometry for Gent · Xiaohe.
  *
@@ -24,6 +26,35 @@ const GENT_COLORS = {
 const STONE_PATH = "M12 31A19 19 0 0 1 31 12H57V30.65A29.5 29.5 0 0 0 30.65 57H12Z";
 
 export type GentWho = "gent" | "atlas" | "pixel" | "forge" | "beacon" | "quill" | "ghost";
+
+export type GentAntennaKind =
+  | "ball"
+  | "bolt"
+  | "beacon"
+  | "sprout"
+  | "star"
+  | "heart"
+  | "party"
+  | "bunny"
+  | "bulb"
+  | "wifi"
+  | "crown";
+
+export type GentAccessoryKind =
+  | "none"
+  | "glasses"
+  | "headset"
+  | "square-glasses"
+  | "bowtie"
+  | "goggles";
+
+export interface GentAppearance {
+  accent: string;
+  tint: string;
+  antenna: GentAntennaKind;
+  accessory: GentAccessoryKind;
+  defaultExpression: GentExpression;
+}
 
 export type GentExpression =
   | "idle"
@@ -73,6 +104,79 @@ export const AGENT_TINT: Record<GentWho, string> = {
   quill: "#EEE6F6",
   ghost: "#E3ECE6",
 };
+
+const GENT_TONES = {
+  terra: { accent: "#D36B49", tint: "#FBE7DE" },
+  jade: { accent: "#1FA07E", tint: "#DDF2EA" },
+  sky: { accent: "#3A7FC2", tint: "#E1ECF8" },
+  plum: { accent: "#8A6BB0", tint: "#EEE6F6" },
+  amber: { accent: "#D9A21E", tint: "#FAF0D2" },
+  rose: { accent: "#C9566E", tint: "#F8E1E6" },
+  teal: { accent: "#2A8C99", tint: "#DCEFF1" },
+} as const;
+
+type GentTone = keyof typeof GENT_TONES;
+
+function preset(
+  tone: GentTone,
+  antenna: GentAntennaKind,
+  accessory: GentAccessoryKind,
+  defaultExpression: GentExpression,
+): GentAppearance {
+  return { ...GENT_TONES[tone], antenna, accessory, defaultExpression };
+}
+
+/** Exact appearance specs for the 32 built-in single-Gent agent presets (`web/public/avatars/agent`). */
+export const GENT_PRESETS: Record<string, GentAppearance> = {
+  "agent-01-ball-terra": preset("terra", "ball", "none", "idle"),
+  "agent-02-ball-jade": preset("jade", "ball", "none", "happy"),
+  "agent-03-glasses-sky": preset("sky", "ball", "glasses", "happy"),
+  "agent-04-glasses-plum": preset("plum", "ball", "glasses", "wink"),
+  "agent-05-headset-amber": preset("amber", "ball", "headset", "wink"),
+  "agent-06-headset-rose": preset("rose", "ball", "headset", "calm"),
+  "agent-07-bolt-jade": preset("jade", "bolt", "none", "calm"),
+  "agent-08-bolt-teal": preset("teal", "bolt", "none", "idle"),
+  "agent-09-beacon-plum": preset("plum", "beacon", "none", "idle"),
+  "agent-10-beacon-terra": preset("terra", "beacon", "none", "happy"),
+  "agent-11-sprout-rose": preset("rose", "sprout", "none", "happy"),
+  "agent-12-sprout-terra": preset("terra", "sprout", "none", "wink"),
+  "agent-13-star-teal": preset("teal", "star", "none", "wink"),
+  "agent-14-star-sky": preset("sky", "star", "none", "calm"),
+  "agent-15-heart-terra": preset("terra", "heart", "none", "calm"),
+  "agent-16-heart-amber": preset("amber", "heart", "none", "idle"),
+  "agent-17-square-glasses-terra": preset("terra", "ball", "square-glasses", "idle"),
+  "agent-18-square-glasses-jade": preset("jade", "ball", "square-glasses", "happy"),
+  "agent-19-party-sky": preset("sky", "party", "none", "happy"),
+  "agent-20-party-plum": preset("plum", "party", "none", "wink"),
+  "agent-21-bowtie-amber": preset("amber", "ball", "bowtie", "wink"),
+  "agent-22-bowtie-rose": preset("rose", "ball", "bowtie", "calm"),
+  "agent-23-goggles-jade": preset("jade", "ball", "goggles", "calm"),
+  "agent-24-goggles-teal": preset("teal", "ball", "goggles", "idle"),
+  "agent-25-bunny-plum": preset("plum", "bunny", "none", "idle"),
+  "agent-26-bunny-terra": preset("terra", "bunny", "none", "happy"),
+  "agent-27-bulb-rose": preset("rose", "bulb", "none", "happy"),
+  "agent-28-bulb-terra": preset("terra", "bulb", "none", "wink"),
+  "agent-29-wifi-teal": preset("teal", "wifi", "none", "wink"),
+  "agent-30-wifi-sky": preset("sky", "wifi", "none", "calm"),
+  "agent-31-crown-terra": preset("terra", "crown", "none", "calm"),
+  "agent-32-crown-amber": preset("amber", "crown", "none", "idle"),
+};
+
+export type ResolvedAgentAvatar =
+  | { kind: "default" }
+  | { kind: "preset"; preset: string; appearance: GentAppearance }
+  | { kind: "custom"; value: string };
+
+/** Classifies an agent avatar value as default Gent, animated Gent preset, or static custom avatar. */
+export function resolveAgentAvatar(avatar?: string | null): ResolvedAgentAvatar {
+  const parsed = parseAvatar(avatar);
+  if (parsed.source === "none") return { kind: "default" };
+  if (parsed.source === "set" && parsed.preset) {
+    const appearance = GENT_PRESETS[parsed.preset];
+    if (appearance) return { kind: "preset", preset: parsed.preset, appearance };
+  }
+  return { kind: "custom", value: (avatar ?? "").trim() };
+}
 
 function Highlight({ x, y }: { x: number; y: number }) {
   return <circle cx={x} cy={y} r={1.25} fill="#fff" />;
@@ -289,7 +393,7 @@ function Antenna({
   accent,
   small,
 }: {
-  kind: "ball" | "glasses" | "headset" | "bolt" | "beacon" | "sprout";
+  kind: GentAntennaKind;
   accent: string;
   small: boolean;
 }) {
@@ -340,6 +444,85 @@ function Antenna({
           </g>
         </>
       );
+    case "star":
+      return (
+        <>
+          <path d="M60 36V10" stroke={dark} strokeWidth={2.6} strokeLinecap="round" />
+          <path
+            className="ts-tip"
+            d="M60.00 -2.30L61.70 2.15L66.47 2.40L62.76 5.40L64.00 10.00L60.00 7.40L56.00 10.00L57.24 5.40L53.53 2.40L58.30 2.15Z"
+            fill={accent}
+            stroke={dark}
+            strokeWidth={1.2}
+            strokeLinejoin="round"
+          />
+        </>
+      );
+    case "heart":
+      return (
+        <>
+          <path d="M60 36V11" stroke={dark} strokeWidth={2.6} strokeLinecap="round" />
+          <path
+            className="ts-tip"
+            d="M60 12C52.5 6.5 51.5 0 55.5 -1.2C57.6 -1.8 59.3 -0.4 60 1.4C60.7 -0.4 62.4 -1.8 64.5 -1.2C68.5 0 67.5 6.5 60 12Z"
+            fill={accent}
+            stroke={dark}
+            strokeWidth={1.2}
+            strokeLinejoin="round"
+          />
+        </>
+      );
+    case "party":
+      return (
+        <g className="ts-tip">
+          <path d="M47 15L60 -8L73 15Z" fill={accent} stroke={dark} strokeWidth={1.3} strokeLinejoin="round" />
+          <path d="M53.2 4L66.8 4M50.4 9.5L69.6 9.5" stroke={GENT_COLORS.face} strokeWidth={2} opacity={0.85} />
+          <circle cx={60} cy={-8.5} r={3.3} fill={GENT_COLORS.face} stroke={dark} strokeWidth={1.2} />
+        </g>
+      );
+    case "bunny":
+      return (
+        <>
+          <path d="M56 34L47 6M64 34L73 6" stroke={dark} strokeWidth={2.6} strokeLinecap="round" />
+          <circle className="ts-tip" cx={46.4} cy={4.4} r={4.4} fill={accent} />
+          <circle className="ts-tip" cx={73.6} cy={4.4} r={4.4} fill={accent} />
+        </>
+      );
+    case "bulb":
+      return (
+        <>
+          <path d="M60 36V12" stroke={dark} strokeWidth={2.6} strokeLinecap="round" />
+          <g className="ts-tip">
+            <circle cx={60} cy={2.5} r={6.4} fill={accent} stroke={dark} strokeWidth={1.2} />
+            <path d="M58 1.5l2 2.5 2-2.5" fill="none" stroke={GENT_COLORS.face} strokeWidth={1.2} strokeLinecap="round" strokeLinejoin="round" />
+            <rect x={56.4} y={8.2} width={7.2} height={4.6} rx={1.4} fill={dark} />
+          </g>
+        </>
+      );
+    case "wifi":
+      return (
+        <>
+          <path d="M60 36V8" stroke={dark} strokeWidth={2.6} strokeLinecap="round" />
+          <g className="ts-tip">
+            <circle cx={60} cy={7} r={3.8} fill={accent} />
+            <path d="M53.5 1.5Q60 -3.5 66.5 1.5M49.5 -2.5Q60 -10 70.5 -2.5" fill="none" stroke={accent} strokeWidth={2.2} strokeLinecap="round" />
+          </g>
+        </>
+      );
+    case "crown":
+      return (
+        <>
+          <path d="M60 36V12" stroke={dark} strokeWidth={2.6} strokeLinecap="round" />
+          <path
+            className="ts-tip"
+            d="M51.5 11.5V1.5L56 5.5L60 -1.5L64 5.5L68.5 1.5V11.5Z"
+            fill={accent}
+            stroke={dark}
+            strokeWidth={1.3}
+            strokeLinejoin="round"
+          />
+        </>
+      );
     default:
       return (
         <>
@@ -355,7 +538,7 @@ function Accessory({
   accent,
   small,
 }: {
-  kind: "ball" | "glasses" | "headset" | "bolt" | "beacon" | "sprout";
+  kind: GentAccessoryKind;
   accent: string;
   small: boolean;
 }) {
@@ -377,6 +560,22 @@ function Accessory({
     );
   }
 
+  if (kind === "square-glasses") {
+    return (
+      <g
+        className="ts-acc"
+        transform="translate(60 60) scale(1.08) translate(-60 -60)"
+        fill="rgba(255,255,255,.18)"
+        stroke={GENT_COLORS.dark}
+        strokeWidth={2}
+      >
+        <rect x={43.6} y={51.6} width={13.4} height={10.6} rx={3} />
+        <rect x={63} y={51.6} width={13.4} height={10.6} rx={3} />
+        <path d="M57 56.4h6" fill="none" />
+      </g>
+    );
+  }
+
   if (kind === "headset") {
     return (
       <g className="ts-acc">
@@ -389,6 +588,29 @@ function Accessory({
     );
   }
 
+  if (kind === "bowtie") {
+    return (
+      <g className="ts-acc" stroke={GENT_COLORS.dark} strokeWidth={1.4} strokeLinejoin="round" fill={accent}>
+        <path d="M60 101L48.5 94.5V107.5Z" />
+        <path d="M60 101L71.5 94.5V107.5Z" />
+        <rect x={56.6} y={97.6} width={6.8} height={6.8} rx={2} />
+      </g>
+    );
+  }
+
+  if (kind === "goggles") {
+    return (
+      <g className="ts-acc" transform="translate(60 60) scale(1.08) translate(-60 -60)">
+        <rect x={10.5} y={53} width={33} height={8} rx={2} fill={GENT_COLORS.dark} />
+        <rect x={76.5} y={53} width={33} height={8} rx={2} fill={GENT_COLORS.dark} />
+        <circle cx={51} cy={57} r={8} fill="rgba(142,197,232,.32)" stroke={GENT_COLORS.dark} strokeWidth={3} />
+        <circle cx={69} cy={57} r={8} fill="rgba(142,197,232,.32)" stroke={GENT_COLORS.dark} strokeWidth={3} />
+        <path d="M59 57h2" stroke={GENT_COLORS.dark} strokeWidth={3} />
+        <path d="M46.5 53.5a5 5 0 0 1 3.5-2" stroke="#fff" strokeWidth={1.4} fill="none" strokeLinecap="round" opacity={0.8} />
+      </g>
+    );
+  }
+
   return null;
 }
 
@@ -396,21 +618,30 @@ export interface GentHeadProps {
   who: GentWho;
   expression: GentExpression;
   small: boolean;
+  /** Optional explicit preset appearance overriding `FAMILY[who]`. */
+  appearance?: GentAppearance;
+  /** Hides antenna and accessory independently of `small` face simplification. */
+  hideDecor?: boolean;
   mono?: string;
   missing?: number | boolean | null;
 }
 
 /** Head, shared by avatars and full-body illustrations. */
-export function GentHead({ who, expression, small, mono, missing }: GentHeadProps) {
+export function GentHead({ who, expression, small, appearance, hideDecor, mono, missing }: GentHeadProps) {
   const family = FAMILY[who];
-  const antennaKind = family.accessory === "glasses" || family.accessory === "headset" ? "ball" : family.accessory;
+  const accent = appearance?.accent ?? family.accent;
+  const antennaKind: GentAntennaKind =
+    appearance?.antenna ?? (family.accessory === "glasses" || family.accessory === "headset" ? "ball" : family.accessory);
+  const accessoryKind: GentAccessoryKind =
+    appearance?.accessory ?? (family.accessory === "glasses" || family.accessory === "headset" ? family.accessory : "none");
+  const omitDecor = hideDecor ?? small;
 
   return (
     <g className="ts-body">
-      <Antenna kind={antennaKind} accent={family.accent} small={small} />
-      <Stones accent={family.accent} mono={mono} missing={missing} />
+      <Antenna kind={antennaKind} accent={accent} small={omitDecor} />
+      <Stones accent={accent} mono={mono} missing={missing} />
       <Face expression={expression} small={small} />
-      <Accessory kind={family.accessory} accent={family.accent} small={small} />
+      <Accessory kind={accessoryKind} accent={accent} small={omitDecor} />
     </g>
   );
 }

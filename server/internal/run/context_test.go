@@ -136,6 +136,7 @@ func TestTriggerPromptIsReadable(t *testing.T) {
 		"group_first":   "工作群的首条消息",
 		"group_handoff": "交接给你",
 		"automation":    "自动化流程",
+		"schedule":      "定时唤醒",
 		"start":         "子话题创建者启动",
 		"direct":        "明确指派给你",
 	}
@@ -144,7 +145,7 @@ func TestTriggerPromptIsReadable(t *testing.T) {
 			t.Fatalf("triggerPrompt(%q) = %q, want it to contain %q", trigger, got, want)
 		}
 	}
-	if got := triggerPrompt("schedule"); got != "schedule" {
+	if got := triggerPrompt("custom_unknown"); got != "custom_unknown" {
 		t.Fatalf("unknown trigger = %q, want it passed through", got)
 	}
 }

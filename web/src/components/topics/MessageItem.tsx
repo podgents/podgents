@@ -119,7 +119,7 @@ export function MessageItem({
         <MessageAvatar>
           {isAgent ? (
             <EntityLink kind="agent" id={author.id} name={author.name} variant="avatar">
-              <AgentMark agentId={author.id} name={author.name} size={26} />
+              <AgentMark agentId={author.id} name={author.name} avatar={author.avatar} size={26} />
             </EntityLink>
           ) : (
             <UserAvatar name={author.name} avatar={author.avatar} size={26} />

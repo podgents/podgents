@@ -1,0 +1,25 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000042",
+  "type": "bot.todo.updated",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 42,
+  "occurred_at": "2026-11-03T05:31:02Z",
+  "source": {
+    "kind": "user",
+    "id": "a1b2c3d4-0000-4000-8000-000000000001"
+  },
+  "subject": {
+    "agent_id": "d1e2f3a4-0000-4000-8000-000000000003"
+  },
+  "causality": {
+    "trace_id": "trace-0042"
+  },
+  "versions": {},
+  "payload": {
+    "todo_id": "c1d2e3f4-0000-4000-8000-000000000010",
+    "action": "created",
+    "status": "open",
+    "version": 1
+  }
+}

@@ -63,17 +63,19 @@ func AgentRunActor(agentID, userID, runID string) Actor {
 
 // Participant is a topic participant (user or Agent).
 type Participant struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
-	Role string `json:"role"`
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
+	Role   string `json:"role"`
 }
 
 // Owner is the topic owner; may be a user or an Agent (TP-04).
 type Owner struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
 }
 
 // GroupSnapshot is the work group rule snapshot captured when a topic is created; later group edits do not silently rewrite existing topics (GR-03).
@@ -126,6 +128,7 @@ type Topic struct {
 	ID               string            `json:"id"`
 	WorkspaceID      string            `json:"workspace_id"`
 	ParentTopicID    string            `json:"parent_topic_id,omitempty"`
+	Kind             string            `json:"kind"`
 	Title            string            `json:"title"`
 	Visibility       string            `json:"visibility"`
 	Mode             string            `json:"mode"`
@@ -403,12 +406,20 @@ type MessageList struct {
 	HasMore bool      `json:"has_more"`
 }
 
-// Trigger sources; consistent with the Run.trigger enum. direct is reserved for explicit T05 assignment and is not produced here.
+// Topic kind identifiers distinguish standard collaboration topics from dedicated bot home topics.
+const (
+	KindStandard = "standard"
+	KindBotHome  = "bot_home"
+)
+
+// Trigger sources; consistent with the Run.trigger enum.
 const (
 	TriggerMention      = "mention"
+	TriggerDirect       = "direct"
 	TriggerGroupFirst   = "group_first"
 	TriggerGroupHandoff = "group_handoff"
 	TriggerAutomation   = "automation"
+	TriggerSchedule     = "schedule"
 	TriggerFree         = "free"
 	TriggerStart        = "start"
 
@@ -418,7 +429,7 @@ const (
 )
 
 // explicitTriggers is "explicit work": ending the round does not cancel them, and an old round ending does not affect execution.
-var explicitTriggers = []string{TriggerMention, TriggerGroupFirst, TriggerGroupHandoff, TriggerAutomation, TriggerStart, "direct"}
+var explicitTriggers = []string{TriggerMention, TriggerDirect, TriggerGroupFirst, TriggerGroupHandoff, TriggerAutomation, TriggerSchedule, TriggerStart}
 
 // visibilityValues / modeValues / statusValues are the stable enum values.
 var (

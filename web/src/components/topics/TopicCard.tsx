@@ -909,7 +909,8 @@ export const TopicCard = memo(function TopicCard({
               {visibleAgents.map((participant) => {
                 const entry = presence.get(participant.id);
                 const state = entry?.state ?? "idle";
-                const agentName = directory.get("agent", participant.id).name;
+                const agentEntry = directory.get("agent", participant.id);
+                const agentName = agentEntry.name;
                 const runId = latestRunByAgent.get(participant.id);
                 const isLeadLive = participant.id === liveAgentId;
                 const rule = PRESENCE_RULES[state];
@@ -917,7 +918,7 @@ export const TopicCard = memo(function TopicCard({
                 if (isLeadLive) {
                   const content = (
                     <>
-                      <AgentAvatar who={agentWho(participant.id)} size={18} state={state} name={agentName} showRing={false} />
+                      <AgentAvatar who={agentWho(participant.id)} avatar={agentEntry.avatar} size={18} state={state} name={agentName} showRing={false} />
                       <span className="tc-live-agent-name">{agentName}</span>
                       <span className="tc-live-agent-state">{t(rule.labelKey)}</span>
                     </>
@@ -951,6 +952,7 @@ export const TopicCard = memo(function TopicCard({
                 const avatar = (
                   <AgentAvatar
                     who={agentWho(participant.id)}
+                    avatar={agentEntry.avatar}
                     size={20}
                     state={state}
                     name={agentName}

@@ -675,6 +675,7 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
           topicId={openRun.topic_id}
           runId={openRun.id}
           config={session.config}
+          participants={agent ? [{ kind: "agent", id: agent.id, name: agent.name, avatar: agent.avatar, role: "member" }] : undefined}
           onClose={() => setOpenRun(null)}
         />
       ) : null}

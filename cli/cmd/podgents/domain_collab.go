@@ -32,6 +32,7 @@ func topicListQuery(inv *invocation) url.Values {
 	query := url.Values{}
 	values := map[string]string{
 		"q":               inv.flags.String("q"),
+		"kind":            inv.flags.String("kind"),
 		"status":          inv.flags.String("status"),
 		"project_id":      inv.flags.String("project"),
 		"participant_id":  inv.flags.String("participant"),

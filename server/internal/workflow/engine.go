@@ -97,10 +97,14 @@ func (s *Service) markDetached(runID string) {
 // runDefinition is the snapshot pinned when a run is queued. Editing the
 // workflow afterwards must not change what this run executes.
 type runDefinition struct {
-	Name        string `json:"name"`
-	WorkGroupID string `json:"work_group_id"`
-	HideTopic   bool   `json:"hide_topic"`
-	Steps       []Step `json:"steps"`
+	Name            string `json:"name"`
+	WorkGroupID     string `json:"work_group_id"`
+	BotAgentID      string `json:"bot_agent_id,omitempty"`
+	TargetTopicID   string `json:"target_topic_id,omitempty"`
+	SilentOnNoReply bool   `json:"silent_on_no_reply,omitempty"`
+	SlotID          string `json:"slot_id,omitempty"`
+	HideTopic       bool   `json:"hide_topic"`
+	Steps           []Step `json:"steps"`
 }
 
 func (s *Service) workflowForRun(ctx context.Context, workspaceID, workflowID string, run Run) (Workflow, error) {
@@ -109,7 +113,9 @@ func (s *Service) workflowForRun(ctx context.Context, workspaceID, workflowID st
 		if err := json.Unmarshal(run.Definition, &pinned); err == nil && pinned.Steps != nil {
 			return Workflow{
 				ID: workflowID, WorkspaceID: workspaceID, Name: pinned.Name,
-				WorkGroupID: pinned.WorkGroupID, HideTopic: pinned.HideTopic,
+				WorkGroupID: pinned.WorkGroupID, BotAgentID: pinned.BotAgentID,
+				TargetTopicID: pinned.TargetTopicID, SilentOnNoReply: pinned.SilentOnNoReply,
+				SlotID: pinned.SlotID, HideTopic: pinned.HideTopic,
 				Steps: pinned.Steps, CreatedBy: run.CreatedBy,
 			}, nil
 		}
@@ -395,11 +401,34 @@ func (ex *execution) runAgentStep(step Step, recordID string) (string, error) {
 	}
 }
 
-// postAndWait posts a directed message and waits for its work item.
+// postAndWait queues a work item on the topic (silently for bot routines with silent_on_no_reply)
+// and waits for its causal run chain to settle.
 func (ex *execution) postAndWait(prompt, target, recordID string) (string, error) {
+	if ex.workflow.TargetTopicID != "" && ex.workflow.BotAgentID != "" && target == ex.workflow.BotAgentID && ex.workflow.SilentOnNoReply {
+		sourceKey := fmt.Sprintf("automation_run:%s:step:%s", ex.run.ID, recordID)
+		work, err := ex.enqueueSilentRoutine(target, prompt, sourceKey)
+		if err != nil {
+			return "", err
+		}
+		output, err := ex.waitForWorkItem(work.ID, recordID)
+		if err != nil {
+			return "", err
+		}
+		ex.lastAgent = target
+		return ex.keep(output), nil
+	}
 	message, err := ex.post(prompt, target)
 	if err != nil {
 		return "", err
+	}
+	if ex.workflow.BotAgentID != "" && target == ex.workflow.BotAgentID {
+		var workID string
+		if qErr := ex.service.pool.QueryRow(ex.ctx, `
+			SELECT id::text FROM topic_work_items
+			WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND source_event_key = $4`,
+			ex.workflow.WorkspaceID, ex.topicID, target, "message:"+message.ID).Scan(&workID); qErr == nil && workID != "" {
+			ex.recordBotRoutineWakeup(target, prompt, workID)
+		}
 	}
 	output, err := ex.waitForMessage(message, target, recordID)
 	if err != nil {
@@ -407,6 +436,79 @@ func (ex *execution) postAndWait(prompt, target, recordID string) (string, error
 	}
 	ex.lastAgent = target
 	return ex.keep(output), nil
+}
+
+func (ex *execution) effectiveSlotID(target string) string {
+	slotID := strings.TrimSpace(ex.workflow.SlotID)
+	if slotID == "" && ex.workflow.BotAgentID != "" && target == ex.workflow.BotAgentID && ex.service.botHook != nil {
+		slotID = ex.service.botHook.ResolveRoutineSlot(ex.ctx, ex.workflow.WorkspaceID, target, slotID)
+	}
+	return slotID
+}
+
+func (ex *execution) messageMeta(target string) map[string]any {
+	meta := map[string]any{"automation_run_id": ex.run.ID}
+	if slotID := ex.effectiveSlotID(target); slotID != "" {
+		meta["slot_id"] = slotID
+	}
+	return meta
+}
+
+func (ex *execution) enqueueSilentRoutine(agentID, prompt, sourceKey string) (topic.WorkItem, error) {
+	if ex.service.botHook != nil {
+		return ex.service.botHook.EnqueueSilentRoutineWork(ex.ctx, ex.workflow.WorkspaceID, ex.topicID,
+			agentID, ex.actorID, sourceKey, ex.workflow.ID, prompt, ex.workflow.SlotID)
+	}
+	tx, err := ex.service.pool.Begin(ex.ctx)
+	if err != nil {
+		return topic.WorkItem{}, unavailable()
+	}
+	defer func() { _ = tx.Rollback(ex.ctx) }()
+	work, err := ex.service.topics.EnqueueSilentWorkTx(ex.ctx, tx, ex.workflow.WorkspaceID, ex.topicID,
+		agentID, ex.actorID, sourceKey, []string{topic.TriggerAutomation})
+	if err != nil {
+		return topic.WorkItem{}, err
+	}
+	effectiveSlot := strings.TrimSpace(ex.workflow.SlotID)
+	if effectiveSlot == "" {
+		_ = tx.QueryRow(ex.ctx, `
+			SELECT wake_slot_id FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
+			ex.workflow.WorkspaceID, agentID).Scan(&effectiveSlot)
+		effectiveSlot = strings.TrimSpace(effectiveSlot)
+	}
+	if _, err := tx.Exec(ex.ctx, `
+		INSERT INTO agent_bot_wakeups (
+			workspace_id, agent_id, source, source_id, prompt, slot_id,
+			scheduled_at, status, work_item_id, created_at
+		) VALUES ($1,$2,'routine',$3,$4,$5,$6,'queued',$7,$6)`,
+		ex.workflow.WorkspaceID, agentID, ex.workflow.ID, strings.TrimSpace(prompt),
+		effectiveSlot, ex.service.now().UTC(), work.ID); err != nil {
+		return topic.WorkItem{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.Commit(ex.ctx); err != nil {
+		return topic.WorkItem{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return work, nil
+}
+
+func (ex *execution) recordBotRoutineWakeup(agentID, prompt, workItemID string) {
+	if ex.service.botHook != nil {
+		if err := ex.service.botHook.RecordRoutineWakeup(ex.ctx, ex.workflow.WorkspaceID, agentID,
+			ex.workflow.ID, prompt, ex.workflow.SlotID, workItemID); err != nil {
+			ex.service.logger().Warn("workflow_bot_wakeup_record_failed",
+				"workflow_id", ex.workflow.ID, "agent_id", agentID, "error", err)
+		}
+		return
+	}
+	// Fallback when BotHook is not wired (e.g. isolated workflow tests): persist wakeup so slot_id
+	// and dynamic wakeup prompt injection still resolve cleanly.
+	_, _ = ex.service.pool.Exec(ex.ctx, `
+		INSERT INTO agent_bot_wakeups (
+			workspace_id, agent_id, source, source_id, prompt, slot_id,
+			scheduled_at, status, work_item_id, created_at
+		) VALUES ($1,$2,'routine',$3,$4,$5,$6,'queued',NULLIF($7,'')::uuid,$6)`,
+		ex.workflow.WorkspaceID, agentID, ex.workflow.ID, strings.TrimSpace(prompt),
+		strings.TrimSpace(ex.workflow.SlotID), ex.service.now().UTC(), workItemID)
 }
 
 func (ex *execution) keep(output string) string {
@@ -419,6 +521,25 @@ func (ex *execution) keep(output string) string {
 
 func (ex *execution) ensureTopic(step Step) (topic.Message, error) {
 	if ex.topicID != "" {
+		return topic.Message{}, nil
+	}
+	if ex.workflow.TargetTopicID != "" {
+		var alive bool
+		if err := ex.service.pool.QueryRow(ex.ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM topics WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+			)`, ex.workflow.WorkspaceID, ex.workflow.TargetTopicID).Scan(&alive); err != nil {
+			return topic.Message{}, unavailable()
+		}
+		if !alive {
+			return topic.Message{}, fmt.Errorf("workflow: target topic unavailable")
+		}
+		ex.topicID = ex.workflow.TargetTopicID
+		if _, err := ex.service.pool.Exec(ex.ctx,
+			`UPDATE workflow_runs SET topic_id = $2 WHERE workspace_id = $1 AND id = $3`,
+			ex.workflow.WorkspaceID, ex.topicID, ex.run.ID); err != nil {
+			return topic.Message{}, unavailable()
+		}
 		return topic.Message{}, nil
 	}
 	owner := ex.actorID
@@ -461,7 +582,7 @@ func (ex *execution) ensureTopic(step Step) (topic.Message, error) {
 		input.FirstMessage = topic.MessageInput{
 			BodyFormat: "markdown", Body: ex.renderInstruction(step.Instruction),
 			Mentions: []string{target},
-			Meta:     map[string]any{"automation_run_id": ex.run.ID},
+			Meta:     ex.messageMeta(target),
 		}
 	} else {
 		// Every agent used by the recipe joins the run topic once, so later steps can mention
@@ -472,7 +593,7 @@ func (ex *execution) ensureTopic(step Step) (topic.Message, error) {
 		input.FirstMessage = topic.MessageInput{
 			BodyFormat: "markdown", Body: ex.renderInstruction(step.Instruction),
 			Mentions: []string{target},
-			Meta:     map[string]any{"automation_run_id": ex.run.ID},
+			Meta:     ex.messageMeta(target),
 		}
 	}
 	created, err := ex.service.topics.CreateWithActor(ex.ctx, ex.workflow.WorkspaceID,
@@ -560,7 +681,7 @@ func (ex *execution) post(body, mention string) (topic.Message, error) {
 		topic.UserActor(owner), topic.MessageInput{
 			BodyFormat: "markdown", Body: body, Mentions: []string{mention},
 			ClientMessageID: uuid.NewString(),
-			Meta:            map[string]any{"automation_run_id": ex.run.ID},
+			Meta:            ex.messageMeta(mention),
 		}, topic.RequestMeta{})
 }
 

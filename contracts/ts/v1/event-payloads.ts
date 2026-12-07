@@ -10,6 +10,10 @@ export type EventPayloads =
   | AppBuildStageChangedPayload
   | AppConfigSavedPayload
   | AppVersionCreatedPayload
+  | BotMemoryUpdatedPayload
+  | BotTodoUpdatedPayload
+  | BotUpdatedPayload
+  | BotWakeupUpdatedPayload
   | MessageCreatedPayload
   | MessageDeliveredPayload
   | MessageFailedPayload
@@ -66,6 +70,44 @@ export interface AppVersionCreatedPayload {
   image_ref: string;
   os?: string;
   source: "git" | "image";
+}
+export interface BotMemoryUpdatedPayload {
+  max_bytes: number;
+  size_bytes: number;
+  updated_by_id: string;
+  updated_by_kind: "user" | "agent" | "system";
+  version: number;
+}
+export interface BotTodoUpdatedPayload {
+  action: "created" | "updated" | "deleted";
+  status?: "open" | "done" | "cancelled";
+  todo_id: string;
+  version?: number;
+}
+export interface BotUpdatedPayload {
+  autonomy_paused: boolean;
+  enabled: boolean;
+  home_topic_id?: string;
+  state: "disabled" | "offline" | "working" | "queued" | "needs_you" | "budget_reached" | "paused" | "sleeping";
+  version: number;
+}
+export interface BotWakeupUpdatedPayload {
+  reason?: string;
+  run_id?: string;
+  source: "followup" | "routine" | "heartbeat" | "alert" | "manual_wake";
+  status:
+    | "scheduled"
+    | "queued"
+    | "running"
+    | "completed"
+    | "silent"
+    | "skipped_quiet_hours"
+    | "skipped_budget"
+    | "skipped_done"
+    | "failed"
+    | "cancelled";
+  todo_id?: string;
+  wakeup_id: string;
 }
 export interface MessageCreatedPayload {
   agent_run_id?: string;
@@ -194,7 +236,7 @@ export interface RunProgressPayload {
 export interface RunQueuedPayload {
   correlation_id: string;
   queue_position: number;
-  reason: "capacity" | "serial_topic_agent" | "round_ended_pending" | "retried";
+  reason: "capacity" | "serial_topic_agent" | "round_ended_pending" | "retried" | "failover";
 }
 export interface RunResultUnknownPayload {
   attempt_id: string;

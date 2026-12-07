@@ -188,7 +188,7 @@ func (s *Service) insertRoundTx(ctx context.Context, tx pgx.Tx, topic topicRow,
 	round, err := scanRound(tx.QueryRow(ctx, `
 		INSERT INTO topic_rounds (
 			workspace_id, topic_id, state, mode, trigger_message_id, opened_by, watermark
-		) VALUES ($1,$2,'open',$3,$4,NULLIF($5,'')::uuid,$6)
+		) VALUES ($1,$2,'open',$3,NULLIF($4,'')::uuid,NULLIF($5,'')::uuid,$6)
 		RETURNING `+roundInsertReturning,
 		topic.WorkspaceID, topic.ID, topic.Mode, triggerMessageID, openedBy, watermark))
 	if err != nil {
@@ -586,10 +586,12 @@ func (s *Service) recordTriggersTx(ctx context.Context, tx pgx.Tx, topic topicRo
 			addHit(topic.GroupFirstHandlerID, TriggerGroupFirst)
 		}
 	}
+	agentMentioned := false
 	for _, mention := range msg.Mentions {
 		if _, ok := agents[mention]; !ok {
 			continue
 		}
+		agentMentioned = true
 		ok, err := usable(mention)
 		if err != nil {
 			return nil, err
@@ -599,6 +601,19 @@ func (s *Service) recordTriggersTx(ctx context.Context, tx pgx.Tx, topic topicRo
 				addHit(mention, TriggerAutomation)
 			} else {
 				addHit(mention, TriggerMention)
+			}
+		}
+	}
+	// In a bot_home topic, direct human messages trigger the owning bot without requiring an @mention.
+	if topic.Kind == KindBotHome && !automation && msg.AuthorKind == "user" && !agentMentioned &&
+		topic.OwnerKind == "agent" && topic.OwnerID != "" {
+		if _, ok := agents[topic.OwnerID]; ok {
+			canRun, err := usable(topic.OwnerID)
+			if err != nil {
+				return nil, err
+			}
+			if canRun {
+				addHit(topic.OwnerID, TriggerDirect)
 			}
 		}
 	}
