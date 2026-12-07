@@ -1,0 +1,200 @@
+import { BotDesktopTab } from "@/components/bot/BotDesktopTab";
+import { BotMemoryTab } from "@/components/bot/BotMemoryTab";
+import { BotRoutinesTab } from "@/components/bot/BotRoutinesTab";
+import { BotTodosTab } from "@/components/bot/BotTodosTab";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { LiveStageController } from "@/hooks/useBot";
+import type { ClientConfig } from "@/lib/api";
+import type { BotMemory, BotTodo, BotView, BotWakeup } from "@/lib/bot";
+import type { Agent, Machine } from "@/lib/catalog";
+import { cn } from "@/lib/cn";
+import type { ApiFailure } from "@/lib/errors";
+import { useI18n } from "@/lib/i18n";
+import type { Workflow } from "@/lib/workflows";
+
+export type BotPanelTab = "routines" | "todos" | "memory" | "desktop";
+
+export interface BotPanelProps {
+  tab: BotPanelTab;
+  onTabChange: (tab: BotPanelTab) => void;
+  config: ClientConfig;
+  agent: Agent;
+  machine?: Machine;
+  bot: BotView;
+  canManageAutomation: boolean;
+  routines: Workflow[];
+  routinesLoading: boolean;
+  routinesFailure: ApiFailure | null;
+  onReloadRoutines: () => void;
+  wakeups: BotWakeup[];
+  wakeupsLoading: boolean;
+  wakeupsFailure: ApiFailure | null;
+  onReloadWakeups: () => void;
+  todos: BotTodo[];
+  todosLoading: boolean;
+  todosFailure: ApiFailure | null;
+  onReloadTodos: () => void;
+  followups: BotWakeup[];
+  followupsLoading: boolean;
+  followupsFailure: ApiFailure | null;
+  onReloadFollowups: () => void;
+  memory: BotMemory | null;
+  memoryLoading: boolean;
+  memoryFailure: ApiFailure | null;
+  onReloadMemory: () => void;
+  onMemoryUpdated: (next: BotMemory) => void;
+  liveStage: LiveStageController;
+  onBotMutated: () => void;
+  onOpenRun?: (runId: string) => void;
+  /** Reserve right padding in the tab strip when rendered inside a Sheet with an overlay close button. */
+  insetClose?: boolean;
+  className?: string;
+}
+
+/**
+ * Collapsible right-hand Bot inspector hosting four compact tabs:
+ * Routines (+ recent wakeup timeline), To-dos (+ follow-ups), Memory, and Desktop.
+ * Numeric counts appear on a tab only when greater than zero.
+ */
+export function BotPanel({
+  tab,
+  onTabChange,
+  config,
+  agent,
+  machine,
+  bot,
+  canManageAutomation,
+  routines,
+  routinesLoading,
+  routinesFailure,
+  onReloadRoutines,
+  wakeups,
+  wakeupsLoading,
+  wakeupsFailure,
+  onReloadWakeups,
+  todos,
+  todosLoading,
+  todosFailure,
+  onReloadTodos,
+  followups,
+  followupsLoading,
+  followupsFailure,
+  onReloadFollowups,
+  memory,
+  memoryLoading,
+  memoryFailure,
+  onReloadMemory,
+  onMemoryUpdated,
+  liveStage,
+  onBotMutated,
+  onOpenRun,
+  insetClose = false,
+  className,
+}: BotPanelProps) {
+  const { t } = useI18n();
+  const openTodoCount = todos.filter((item) => item.status === "open").length;
+  const todoTabCount =
+    todosLoading && todos.length === 0
+      ? bot.status.open_todo_count + bot.status.pending_followup_count
+      : openTodoCount + (followupsLoading && followups.length === 0 ? bot.status.pending_followup_count : followups.length);
+  const routineTabCount = routinesLoading && routines.length === 0 ? bot.status.routine_count : routines.length;
+  const desktopTabCount = liveStage.status?.sessionCount ?? 0;
+
+  return (
+    <Tabs
+      value={tab}
+      onValueChange={(value) => onTabChange(value as BotPanelTab)}
+      className={cn("flex h-full min-h-0 flex-col bg-surface-2/60", className)}
+    >
+      <TabsList
+        aria-label={t("bot.workbench.tabs")}
+        className={cn(
+          "flex-none gap-1 border-b border-line-soft bg-surface px-3 desk:gap-1",
+          insetClose
+            ? "min-h-[54px] items-stretch pr-12 pt-[var(--safe-top)]"
+            : "h-[54px] items-stretch",
+        )}
+      >
+        <TabHeader value="routines" label={t("bot.workbench.tab.routines")} count={routineTabCount} />
+        <TabHeader value="todos" label={t("bot.workbench.tab.todos")} count={todoTabCount} />
+        <TabHeader value="memory" label={t("bot.workbench.tab.memory")} count={0} />
+        <TabHeader value="desktop" label={t("bot.workbench.tab.desktop")} count={desktopTabCount} />
+      </TabsList>
+
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 pb-[calc(1rem+var(--safe-bottom))]">
+        <TabsContent value="routines" className="m-0">
+          <BotRoutinesTab
+            config={config}
+            agent={agent}
+            homeTopicId={bot.home_topic_id}
+            canManageAutomation={canManageAutomation}
+            routines={routines}
+            routinesLoading={routinesLoading}
+            routinesFailure={routinesFailure}
+            onReloadRoutines={onReloadRoutines}
+            wakeups={wakeups}
+            wakeupsLoading={wakeupsLoading}
+            wakeupsFailure={wakeupsFailure}
+            onReloadWakeups={onReloadWakeups}
+            onMutated={onBotMutated}
+            onOpenRun={onOpenRun}
+          />
+        </TabsContent>
+
+        <TabsContent value="todos" className="m-0">
+          <BotTodosTab
+            config={config}
+            agentId={agent.id}
+            todos={todos}
+            todosLoading={todosLoading}
+            todosFailure={todosFailure}
+            onReloadTodos={onReloadTodos}
+            followups={followups}
+            followupsLoading={followupsLoading}
+            followupsFailure={followupsFailure}
+            onReloadFollowups={onReloadFollowups}
+            onMutated={onBotMutated}
+          />
+        </TabsContent>
+
+        <TabsContent value="memory" className="m-0">
+          <BotMemoryTab
+            config={config}
+            agentId={agent.id}
+            memory={memory}
+            loading={memoryLoading}
+            failure={memoryFailure}
+            onReload={onReloadMemory}
+            onUpdated={(next) => {
+              onMemoryUpdated(next);
+              onBotMutated();
+            }}
+          />
+        </TabsContent>
+
+        <TabsContent value="desktop" className="m-0">
+          <BotDesktopTab
+            agent={agent}
+            machine={machine}
+            status={bot.status}
+            liveStage={liveStage}
+            onOpenRun={onOpenRun}
+          />
+        </TabsContent>
+      </div>
+    </Tabs>
+  );
+}
+
+function TabHeader({ value, label, count }: { value: BotPanelTab; label: string; count: number }) {
+  return (
+    <TabsTrigger value={value} className="flex-1 justify-center gap-1 px-2 py-2.5 text-small">
+      <span>{label}</span>
+      {count > 0 ? (
+        <span className="rounded-pill bg-surface-3 px-1.5 py-0.2 font-mono text-[10px] leading-4 text-ink-2 tabular-nums">
+          {count}
+        </span>
+      ) : null}
+    </TabsTrigger>
+  );
+}

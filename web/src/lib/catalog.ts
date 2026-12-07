@@ -1,4 +1,5 @@
 import { request, requestPage, type ClientConfig } from "./api";
+import type { BotSummary } from "./bot";
 import type { Connection } from "./identity";
 
 /**
@@ -409,6 +410,8 @@ export interface Agent {
   runtime?: AgentRuntime;
   /** Present only for the official runtime: workspace model endpoint status. */
   model_service?: ModelServiceSummary;
+  /** Lightweight Bot summary when Bot mode has been configured for this agent. */
+  bot?: BotSummary;
 }
 
 /** Whether the viewer may put an agent into a topic or roster; the server rejects the rest. */
@@ -644,8 +647,17 @@ function workspacePath(workspaceId: string, suffix = ""): string {
 // —— Agent ——
 
 /** `archived` selects the set-aside list; the default list only carries agents in use. */
-export function listAgents(config: ClientConfig, workspaceId: string, signal?: AbortSignal, archived = false) {
-  const suffix = archived ? "?archived=true" : "";
+export function listAgents(
+  config: ClientConfig,
+  workspaceId: string,
+  signal?: AbortSignal,
+  archived = false,
+  botOnly = false,
+) {
+  const query = new URLSearchParams();
+  if (archived) query.set("archived", "true");
+  if (botOnly) query.set("bot", "true");
+  const suffix = query.toString() ? `?${query.toString()}` : "";
   return request<Agent[]>(config, workspacePath(workspaceId, `/agents${suffix}`), { signal });
 }
 
@@ -656,11 +668,13 @@ export function listAgentsPage(
   window: { limit?: number; cursor?: string },
   signal?: AbortSignal,
   archived = false,
+  botOnly = false,
 ) {
   const query = new URLSearchParams();
   if (window.limit !== undefined) query.set("limit", String(window.limit));
   if (window.cursor) query.set("cursor", window.cursor);
   if (archived) query.set("archived", "true");
+  if (botOnly) query.set("bot", "true");
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return requestPage<Agent[]>(config, workspacePath(workspaceId, `/agents${suffix}`), { signal });
 }

@@ -1,0 +1,865 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  ArrowLeft,
+  ArrowUpRight,
+  BookMarked,
+  Bot,
+  Clock3,
+  Menu as MenuIcon,
+  Monitor,
+  PanelRight,
+  Pause,
+  Play,
+  Repeat2,
+  SlidersHorizontal,
+  Zap,
+} from "lucide-react";
+
+import { ErrorNotice } from "@/components/ErrorNotice";
+import { AgentMark } from "@/components/agents/AgentMark";
+import { BotConfigPane } from "@/components/agents/BotConfigPane";
+import { EntityAvatar } from "@/components/avatars/EntityAvatar";
+import { BotPanel, type BotPanelTab } from "@/components/bot/BotPanel";
+import { BotStateBadge } from "@/components/bot/BotStateBadge";
+import { GentFigure } from "@/components/gent/GentFigure";
+import { PagePad, usePageCrumb } from "@/components/shell/AppShell";
+import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
+import { AttachmentPreviewDialog } from "@/components/topics/AttachmentPreviewDialog";
+import { Composer } from "@/components/topics/Composer";
+import { MessageStream } from "@/components/topics/MessageStream";
+import { RunDetailDialog } from "@/components/topics/RunDetailDialog";
+import { SubtopicDialog } from "@/components/topics/SubtopicDialog";
+import { buildDirectory } from "@/components/topics/directory";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { SidebarTrigger } from "@/components/ui/sidebar";
+import { StatePanel } from "@/components/ui/state-panel";
+import { useToast } from "@/components/ui/toast";
+import { useBelow } from "@/hooks/use-mobile";
+import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import {
+  useBot,
+  useBotFollowups,
+  useBotMemory,
+  useBotRoutines,
+  useBotTodos,
+  useBotWakeups,
+  useLiveStage,
+} from "@/hooks/useBot";
+import { catalogKey, useAgent, useAgents, useMachines } from "@/hooks/useCatalog";
+import { useEventStream, useMeta } from "@/hooks/useControlPlane";
+import { useConversation } from "@/hooks/useConversation";
+import { useMembers } from "@/hooks/useMembers";
+import { agentWho } from "@/lib/agentIdentity";
+import {
+  DEFAULT_QUIET_END,
+  DEFAULT_QUIET_START,
+  enableBot,
+  pauseBot,
+  resumeBot,
+  wakeBot,
+} from "@/lib/bot";
+import { cn } from "@/lib/cn";
+import {
+  cancelRun,
+  downloadFile,
+  isActiveRun,
+  retryRun,
+  type MessageAttachment,
+} from "@/lib/conversation";
+import { ApiFailure } from "@/lib/errors";
+import { useI18n } from "@/lib/i18n";
+import { errorReasonKey } from "@/lib/messages";
+import { RUN_NOTIFICATION_TYPES } from "@/lib/notifications";
+import { invalidateShared } from "@/lib/resourceCache";
+import { navigate } from "@/lib/router";
+import { useSession } from "@/lib/session";
+import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
+import { applyWorkStates, describeWorkItems } from "@/lib/workQueue";
+import { useOptionalNotifications } from "@/providers/notifications";
+import { usePreferences } from "@/providers/preferences";
+import { useUnread } from "@/providers/unread";
+
+const STARTER_CHIPS = [
+  { key: "briefing", labelKey: "bot.starter.briefing", promptKey: "bot.starter.briefingPrompt", icon: Repeat2 },
+  { key: "todo", labelKey: "bot.starter.todo", promptKey: "bot.starter.todoPrompt", icon: Clock3 },
+  { key: "memory", labelKey: "bot.starter.memory", promptKey: "bot.starter.memoryPrompt", icon: BookMarked },
+  { key: "check", labelKey: "bot.starter.check", promptKey: "bot.starter.checkPrompt", icon: Activity },
+] as const;
+
+/**
+ * Dedicated always-on Bot workbench (`#/agents/{id}/bot`).
+ *
+ * Left column hosts the Bot's persistent home conversation (reusing `MessageStream` and `Composer`,
+ * waking directly on send without `@`). Right column is a collapsible inspector on wide screens
+ * and a slide-over drawer on narrow/mobile screens.
+ */
+export function BotWorkbenchPage({ agentId }: { agentId: string }) {
+  const { t } = useI18n();
+  const session = useSession();
+  const { toast } = useToast();
+  const { timeZone: profileZone } = usePreferences();
+  const workspaceId = session.config.workspaceId ?? "";
+
+  const metaState = useMeta(session.config);
+  const stream = useEventStream(
+    session.config,
+    Boolean(session.config.workspaceId && session.config.token),
+    { stallTimeoutMs: eventStreamStallTimeoutMs(metaState.meta) },
+  );
+
+  const agentState = useAgent(session.config, agentId);
+  const agentsState = useAgents(session.config);
+  const machinesState = useMachines(session.config);
+  const { members } = useMembers(session.config);
+  const botState = useBot(session.config, agentId, { stream });
+  const liveStage = useLiveStage();
+
+  const agent = agentState.data?.id === agentId ? agentState.data : null;
+  const bot = botState.data?.agent_id === agentId ? botState.data : null;
+  const botEnabled = Boolean(bot?.enabled && bot.home_topic_id);
+  const homeTopicId = botEnabled ? (bot?.home_topic_id ?? null) : null;
+
+  usePageCrumb(agent ? [agent.name, t("bot.badge")] : null);
+
+  const routinesState = useBotRoutines(session.config, agentId, { enabled: botEnabled, stream });
+  const wakeupsState = useBotWakeups(session.config, agentId, { enabled: botEnabled, stream });
+  const todosState = useBotTodos(session.config, agentId, { enabled: botEnabled, stream });
+  const followupsState = useBotFollowups(session.config, agentId, { enabled: botEnabled, stream });
+  const memoryState = useBotMemory(session.config, agentId, { enabled: botEnabled, stream });
+
+  const conversation = useConversation(session.config, homeTopicId, stream);
+  const attachmentDraft = useAttachmentDraft(session.config);
+
+  const compactPanel = useBelow(1100);
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState<BotPanelTab>("routines");
+  const [configOpen, setConfigOpen] = useState(false);
+  const [subtopicOpen, setSubtopicOpen] = useState(false);
+  const [openRunId, setOpenRunId] = useState<string | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<MessageAttachment | null>(null);
+  const [previewGallery, setPreviewGallery] = useState<MessageAttachment[] | undefined>(undefined);
+
+  const [enabling, setEnabling] = useState(false);
+  const [pauseBusy, setPauseBusy] = useState(false);
+  const [waking, setWaking] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [stopPending, setStopPending] = useState(false);
+  const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [decideError, setDecideError] = useState<string | null>(null);
+
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const [composerHeight, setComposerHeight] = useState(0);
+
+  const topic = conversation.topic;
+  useLayoutEffect(() => {
+    const node = composerRef.current;
+    if (!node) return;
+    const measure = () => setComposerHeight(Math.ceil(node.getBoundingClientRect().height));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [topic?.id]);
+
+  // Keep unread markers and run notifications synchronized for the home topic.
+  const { markRead: markTopicRead } = useUnread();
+  const markNotificationsForTopic = useOptionalNotifications()?.markLinkRead;
+  const openTopicId = topic?.id ?? null;
+  const openWatermark = topic?.watermark ?? 0;
+  const clearedTopicRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openTopicId) {
+      clearedTopicRef.current = null;
+      return;
+    }
+    markTopicRead(openTopicId, openWatermark);
+    if (clearedTopicRef.current === openTopicId) return;
+    clearedTopicRef.current = openTopicId;
+    void markNotificationsForTopic?.(`topics/${openTopicId}`, RUN_NOTIFICATION_TYPES);
+  }, [openTopicId, openWatermark, markTopicRead, markNotificationsForTopic]);
+
+  const currentUserId = session.user?.id ?? null;
+  const canManage = Boolean(
+    agent && (agent.created_by === currentUserId || session.can("workspace.agent.manage_any")),
+  );
+  const canManageAutomation = session.can("collab.automation.manage");
+  const agents = agentsState.data ?? (agent ? [agent] : []);
+  const machines = machinesState.data ?? [];
+  const machine = machines.find((item) => item.id === agent?.machine_id);
+
+  const directory = useMemo(() => buildDirectory(topic, members, agents), [topic, members, agents]);
+  const workStates = useMemo(
+    () => describeWorkItems(conversation.workItems, conversation.runs, agents, machines),
+    [conversation.workItems, conversation.runs, agents, machines],
+  );
+  const presence = useMemo(
+    () => applyWorkStates(conversation.presence, workStates),
+    [conversation.presence, workStates],
+  );
+  const activeRuns = useMemo(
+    () => conversation.runs.filter((run) => isActiveRun(run.state)),
+    [conversation.runs],
+  );
+
+  const localizeFailure = useCallback(
+    (error: unknown, fallbackKey = "error.internal_error") => {
+      const failure = error instanceof ApiFailure ? error : null;
+      if (!failure) return t(fallbackKey);
+      const reason = errorReasonKey(failure.code, failure.details?.reason);
+      return t(reason ?? failure.messageKey);
+    },
+    [t],
+  );
+
+  const invalidateAgentCaches = useCallback(() => {
+    invalidateShared(catalogKey(session.config, "agents"));
+    invalidateShared(catalogKey(session.config, "agents:paged"));
+    invalidateShared(catalogKey(session.config, `agent:${agentId}`));
+  }, [session.config, agentId]);
+
+  const handleEnable = async () => {
+    if (!workspaceId || !bot || enabling || !canManage) return;
+    setEnabling(true);
+    try {
+      const updated = await enableBot(
+        session.config,
+        workspaceId,
+        agentId,
+        !bot.configured && profileZone
+          ? {
+              quiet_hours: {
+                enabled: false,
+                start: DEFAULT_QUIET_START,
+                end: DEFAULT_QUIET_END,
+                timezone: profileZone,
+              },
+            }
+          : undefined,
+        bot.version,
+      );
+      botState.setData(updated);
+      invalidateAgentCaches();
+      agentState.reload();
+      toast({ message: t("bot.action.enabledToast") });
+    } catch (error) {
+      toast({ message: localizeFailure(error), tone: "error" });
+    } finally {
+      setEnabling(false);
+    }
+  };
+
+  const handleTogglePause = async () => {
+    if (!workspaceId || !bot || pauseBusy || !canManage) return;
+    setPauseBusy(true);
+    try {
+      const updated = bot.autonomy_paused
+        ? await resumeBot(session.config, workspaceId, agentId, bot.version)
+        : await pauseBot(session.config, workspaceId, agentId, bot.version);
+      botState.setData(updated);
+      invalidateAgentCaches();
+      toast({ message: t(updated.autonomy_paused ? "bot.action.pausedToast" : "bot.action.resumedToast") });
+    } catch (error) {
+      toast({ message: localizeFailure(error), tone: "error" });
+      botState.reload();
+    } finally {
+      setPauseBusy(false);
+    }
+  };
+
+  const handleWake = async () => {
+    if (!workspaceId || !bot || waking) return;
+    setWaking(true);
+    try {
+      await wakeBot(session.config, workspaceId, agentId);
+      toast({ message: t("bot.action.wokeToast") });
+      botState.reload();
+      wakeupsState.reload();
+      void conversation.actions.sync("delta");
+    } catch (error) {
+      toast({ message: localizeFailure(error), tone: "error" });
+    } finally {
+      setWaking(false);
+    }
+  };
+
+  const handleDesktopButton = () => {
+    if (liveStage.supported) {
+      void (liveStage.status?.visible ? liveStage.hide() : liveStage.open("mini"));
+      return;
+    }
+    setPanelTab("desktop");
+    if (compactPanel) setDrawerOpen(true);
+    else setPanelOpen(true);
+  };
+
+  const send = useCallback(
+    async (text: string, mentions: string[]) => {
+      setSending(true);
+      setSendError(null);
+      try {
+        await conversation.actions.send(text, {
+          mentions,
+          clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        });
+        attachmentDraft.reset();
+        botState.reload();
+        return true;
+      } catch (error) {
+        setSendError(localizeFailure(error, "chat.sendFailed"));
+        return false;
+      } finally {
+        setSending(false);
+      }
+    },
+    [conversation.actions, attachmentDraft, botState, localizeFailure],
+  );
+
+  const stopRuns = async (runIds: string[]) => {
+    const targets = runIds.filter((id) => activeRuns.some((run) => run.id === id));
+    if (targets.length === 0 || stopPending) return;
+    setStopPending(true);
+    try {
+      const results = await Promise.allSettled(targets.map((id) => cancelRun(session.config, id)));
+      await conversation.actions.sync("delta");
+      botState.reload();
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (rejected) {
+        toast({ message: localizeFailure(rejected.reason, "chat.stopFailed"), tone: "error" });
+      }
+    } finally {
+      setStopPending(false);
+    }
+  };
+
+  const retryRunById = async (runId: string) => {
+    if (retryingRunId) return;
+    setRetryingRunId(runId);
+    try {
+      await retryRun(session.config, runId);
+      await conversation.actions.sync("delta");
+      botState.reload();
+    } catch (error) {
+      toast({ message: localizeFailure(error, "chat.runNote.retryFailed"), tone: "error" });
+    } finally {
+      setRetryingRunId(null);
+    }
+  };
+
+  const decide = async (operationId: string, decision: "approved" | "rejected") => {
+    const operation = conversation.operations.find((item) => item.id === operationId);
+    if (!operation) return;
+    setDecidingId(operationId);
+    setDecideError(null);
+    try {
+      await conversation.actions.decide(operation, decision);
+      void conversation.actions.sync("delta");
+      botState.reload();
+    } catch (error) {
+      setDecideError(localizeFailure(error, "elev.decisionFailed"));
+      void conversation.actions.refreshOperations();
+    } finally {
+      setDecidingId(null);
+    }
+  };
+
+  const download = useCallback(
+    async (attachment: MessageAttachment) => {
+      try {
+        await downloadFile(session.config, attachment.file_id, attachment.name);
+      } catch (error) {
+        toast({ message: localizeFailure(error, "chat.attachmentDownloadFailed"), tone: "error" });
+      }
+    },
+    [session.config, toast, localizeFailure],
+  );
+
+  const openPreview = useCallback((attachment: MessageAttachment, gallery?: MessageAttachment[]) => {
+    setPreviewAttachment(attachment);
+    setPreviewGallery(gallery);
+  }, []);
+
+  if ((agentState.loading && !agent) || (botState.loading && !bot)) {
+    return (
+      <PagePad wide>
+        <StatePanel kind="loading" title={t("common.loading")} />
+      </PagePad>
+    );
+  }
+
+  if (agentState.failure && !agent) {
+    if (agentState.failure.code === "not_found") {
+      return (
+        <PagePad wide>
+          <StatePanel
+            kind="notFound"
+            title={t("agent.notFound.title")}
+            body={t("agent.notFound.body")}
+            action={
+              <Button size="sm" variant="primary" onClick={() => navigate("agents")}>
+                {t("agent.back")}
+              </Button>
+            }
+          />
+        </PagePad>
+      );
+    }
+    return (
+      <PagePad wide>
+        <ErrorNotice failure={agentState.failure} onRetry={agentState.reload} />
+      </PagePad>
+    );
+  }
+
+  if (botState.failure && !bot) {
+    return (
+      <PagePad wide>
+        <ErrorNotice failure={botState.failure} onRetry={botState.reload} />
+      </PagePad>
+    );
+  }
+
+  if (!agent || !bot) {
+    return (
+      <PagePad wide>
+        <StatePanel kind="loading" title={t("common.loading")} />
+      </PagePad>
+    );
+  }
+
+  if (!bot.enabled) {
+    const unavailable = !agent.enabled || Boolean(agent.archived_at);
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-bg">
+        <div className="flex h-12 flex-none items-center gap-2 border-b border-line-soft bg-surface px-3 desk:hidden">
+          <SidebarTrigger aria-label={t("nav.workspace")}>
+            <MenuIcon className="ic" aria-hidden="true" />
+          </SidebarTrigger>
+          <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{agent.name}</span>
+        </div>
+        <div className="grid flex-1 place-items-center p-6">
+          <div className="flex w-full max-w-[360px] flex-col items-center gap-4 rounded-xl border border-line bg-surface p-7 text-center shadow-xs">
+            {agent.avatar ? (
+              <EntityAvatar
+                value={agent.avatar}
+                name={agent.name}
+                size={68}
+                fallback={<AgentMark agentId={agent.id} name={agent.name} size={68} />}
+              />
+            ) : (
+              <GentFigure who={agentWho(agent.id)} expression="sleepy" width={72} />
+            )}
+            <div className="flex flex-col items-center gap-1.5">
+              <h1 className="m-0 text-heading-sm font-semibold text-ink">{agent.name}</h1>
+              <span className="text-small text-ink-3">{t("bot.workbench.notEnabled")}</span>
+              {unavailable ? <span className="text-micro text-warn">{t("bot.config.agentUnavailable")}</span> : null}
+              {!canManage && !unavailable ? (
+                <span className="text-micro text-ink-4">{t("bot.workbench.readOnlyEnable")}</span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {canManage ? (
+                <Button variant="primary" disabled={enabling || unavailable} onClick={() => void handleEnable()}>
+                  <Bot className="ic" aria-hidden="true" />
+                  {t("bot.action.enable")}
+                </Button>
+              ) : null}
+              <Button variant="default" onClick={() => navigate(`agents/${agent.id}`)}>
+                <ArrowLeft className="ic" aria-hidden="true" />
+                {t("bot.openAgentDetail")}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const panelProps = {
+    tab: panelTab,
+    onTabChange: setPanelTab,
+    config: session.config,
+    agent,
+    machine,
+    bot,
+    canManageAutomation,
+    routines: routinesState.data ?? [],
+    routinesLoading: routinesState.loading,
+    routinesFailure: routinesState.failure,
+    onReloadRoutines: routinesState.reload,
+    wakeups: wakeupsState.data ?? [],
+    wakeupsLoading: wakeupsState.loading,
+    wakeupsFailure: wakeupsState.failure,
+    onReloadWakeups: wakeupsState.reload,
+    todos: todosState.data ?? [],
+    todosLoading: todosState.loading,
+    todosFailure: todosState.failure,
+    onReloadTodos: todosState.reload,
+    followups: followupsState.data ?? [],
+    followupsLoading: followupsState.loading,
+    followupsFailure: followupsState.failure,
+    onReloadFollowups: followupsState.reload,
+    memory: memoryState.data,
+    memoryLoading: memoryState.loading,
+    memoryFailure: memoryState.failure,
+    onReloadMemory: memoryState.reload,
+    onMemoryUpdated: (next: typeof memoryState.data) => memoryState.setData(next),
+    liveStage,
+    onBotMutated: () => botState.reload(),
+    onOpenRun: (runId: string) => setOpenRunId(runId),
+  };
+
+  const panelVisible = !compactPanel && panelOpen;
+  const desktopActive = liveStage.supported
+    ? Boolean(liveStage.status?.visible)
+    : (compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop";
+
+  const emptyStarter = (
+    <div className="mx-auto flex max-w-[560px] flex-col items-center gap-5 px-4 py-14 text-center">
+      {agent.avatar ? (
+        <EntityAvatar
+          value={agent.avatar}
+          name={agent.name}
+          size={60}
+          fallback={<AgentMark agentId={agent.id} name={agent.name} size={60} />}
+        />
+      ) : (
+        <GentFigure
+          who={agentWho(agent.id)}
+          expression={bot.status.state === "working" ? "working" : "idle"}
+          width={68}
+        />
+      )}
+      <div className="flex flex-wrap justify-center gap-2">
+        {STARTER_CHIPS.map((chip) => {
+          const Icon = chip.icon;
+          return (
+            <button
+              key={chip.key}
+              type="button"
+              disabled={sending}
+              onClick={() => void send(t(chip.promptKey), [])}
+              className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface-2/80 px-3.5 py-2 text-small font-medium text-ink-2 transition-colors duration-150 hover:border-line-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring disabled:opacity-50"
+            >
+              <Icon className="h-3.5 w-3.5 text-brand-500" aria-hidden="true" />
+              <span>{t(chip.labelKey)}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <div className="flex h-full min-h-0 w-full overflow-hidden bg-surface">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface" aria-label={agent.name}>
+          <header className="flex min-h-[calc(54px+var(--safe-top))] flex-none items-center gap-1.5 border-b border-line-soft bg-surface px-2.5 pt-[var(--safe-top)] sm:gap-2 sm:px-3 desk:h-[54px] desk:px-4">
+            <span className="desk:hidden">
+              <SidebarTrigger aria-label={t("nav.workspace")}>
+                <MenuIcon className="ic" aria-hidden="true" />
+              </SidebarTrigger>
+            </span>
+
+            <a
+              href={`#/agents/${agent.id}`}
+              className="group flex min-w-0 items-center gap-2 rounded-[10px] py-1 pr-0.5 transition-colors focus-visible:outline-none focus-visible:shadow-ring sm:gap-2.5 sm:pr-1"
+              title={t("bot.openAgentDetail")}
+            >
+              <EntityAvatar
+                value={agent.avatar}
+                name={agent.name}
+                size={30}
+                fallback={
+                  <AgentMark
+                    agentId={agent.id}
+                    name={agent.name}
+                    size={30}
+                    expression={bot.status.state === "working" ? "working" : "idle"}
+                  />
+                }
+              />
+              <span className="min-w-0 truncate text-small font-semibold text-ink group-hover:text-brand-500 sm:text-body">
+                {agent.name}
+              </span>
+            </a>
+
+            <BotStateBadge
+              state={bot.status.state}
+              activeRunStartedAt={bot.status.active_run_started_at}
+              nextWakeAt={bot.status.next_wake_at}
+              showNextWake={!compactPanel}
+              compact={compactPanel}
+              className="min-w-0 flex-none"
+            />
+
+            <div className="ml-auto flex flex-none items-center gap-0.5 sm:gap-1">
+              {canManage ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={pauseBusy}
+                  aria-label={t(bot.autonomy_paused ? "bot.action.resume" : "bot.action.pause")}
+                  title={t(bot.autonomy_paused ? "bot.action.resume" : "bot.action.pause")}
+                  onClick={() => void handleTogglePause()}
+                  className="size-7 gap-1.5 p-0 text-small text-ink-2 hover:text-ink sm:size-8 xl:w-auto xl:px-2"
+                >
+                  {bot.autonomy_paused ? (
+                    <Play className="h-3.5 w-3.5 text-brand-500" aria-hidden="true" />
+                  ) : (
+                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span className="hidden xl:inline">
+                    {t(bot.autonomy_paused ? "bot.action.resume" : "bot.action.pause")}
+                  </span>
+                </Button>
+              ) : null}
+
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={waking || bot.status.state === "offline" || !agent.enabled}
+                aria-label={t("bot.action.wake")}
+                title={t("bot.action.wake")}
+                onClick={() => void handleWake()}
+                className="size-7 gap-1.5 p-0 text-small text-ink-2 hover:text-ink sm:h-8 sm:w-auto sm:px-2"
+              >
+                <Zap className="h-3.5 w-3.5 text-terra" aria-hidden="true" />
+                <span className="hidden sm:inline">{t("bot.action.wake")}</span>
+              </Button>
+
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={t("bot.action.desktop")}
+                title={t("bot.action.desktop")}
+                aria-pressed={desktopActive}
+                onClick={handleDesktopButton}
+                className={cn("size-7 text-ink-2 hover:text-ink sm:size-8", desktopActive && "bg-surface-3 text-ink")}
+              >
+                <Monitor className="h-4 w-4" aria-hidden="true" />
+              </Button>
+
+              {canManage ? (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t("bot.action.config")}
+                  title={t("bot.action.config")}
+                  onClick={() => setConfigOpen(true)}
+                  className="size-7 text-ink-2 hover:text-ink sm:size-8"
+                >
+                  <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              ) : null}
+
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={t("bot.action.panel")}
+                title={t("bot.action.panel")}
+                aria-pressed={compactPanel ? drawerOpen : panelVisible}
+                onClick={() => {
+                  if (compactPanel) setDrawerOpen((value) => !value);
+                  else setPanelOpen((value) => !value);
+                }}
+                className={cn(
+                  "size-7 text-ink-2 hover:text-ink sm:size-8",
+                  (compactPanel ? drawerOpen : panelVisible) && "bg-surface-3 text-ink",
+                )}
+              >
+                <PanelRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
+          </header>
+
+          {stream.status === "reconnecting" ? (
+            <div className="flex items-center gap-2 border-b border-warn-line bg-warn-bg px-4 py-1.5 text-tiny text-warn" role="status">
+              <span className="sdot warn" aria-hidden="true" />
+              {t("chat.stream.reconnecting")}
+            </div>
+          ) : stream.status === "error" ? (
+            <div className="flex items-center gap-2 border-b border-err-line bg-err-bg px-4 py-1.5 text-tiny text-err" role="status">
+              <span className="sdot err" aria-hidden="true" />
+              {t("chat.stream.offline")}
+              <button type="button" className="ml-auto font-semibold underline" onClick={stream.retry}>
+                {t("common.refresh")}
+              </button>
+            </div>
+          ) : null}
+
+          {conversation.failure && topic ? (
+            <div className="px-4 pt-3">
+              <ErrorNotice failure={conversation.failure} onRetry={() => void conversation.actions.sync("full")} />
+            </div>
+          ) : null}
+
+          {topic ? (
+            <div className="chat-stage" style={{ "--composer-h": `${composerHeight}px` } as React.CSSProperties}>
+              <MessageStream
+                key={topic.id}
+                viewportId={`bot-stream-${topic.id}`}
+                topic={topic}
+                config={session.config}
+                messages={conversation.messages}
+                workStates={workStates}
+                runs={conversation.runs}
+                operations={conversation.operations}
+                directory={directory}
+                currentUserId={currentUserId}
+                decidingId={decidingId}
+                decideFailure={decideError}
+                onDecide={(operation, decision) => void decide(operation.id, decision)}
+                onStopRun={(run) => void stopRuns([run.id])}
+                onRetryRun={(id) => void retryRunById(id)}
+                retryingRunId={retryingRunId}
+                onOpenRun={(id) => setOpenRunId(id)}
+                onOpenSubtopic={(subtopicId) => navigate(`topics/${subtopicId}`)}
+                onDownload={(attachment) => void download(attachment)}
+                onPreviewAttachment={openPreview}
+                hasEarlier={conversation.hasEarlier}
+                loadingEarlier={conversation.loadingEarlier}
+                onLoadEarlier={() => void conversation.actions.loadEarlier()}
+                emptyContent={emptyStarter}
+              />
+              <div className="chat-composer" ref={composerRef}>
+                <Composer
+                  directory={directory}
+                  presence={presence}
+                  sending={sending}
+                  failure={sendError}
+                  activeRuns={activeRuns.length}
+                  onStop={() => void stopRuns(activeRuns.map((run) => run.id))}
+                  attachments={attachmentDraft.items}
+                  onUpload={attachmentDraft.upload}
+                  onRemoveAttachment={attachmentDraft.remove}
+                  onPreviewAttachment={openPreview}
+                  draftId={topic.id}
+                  onRestoreAttachments={attachmentDraft.restore}
+                  onSend={send}
+                  onOpenSubtopic={() => setSubtopicOpen(true)}
+                  placeholder={t("bot.workbench.composerPlaceholder", { name: agent.name })}
+                />
+              </div>
+            </div>
+          ) : conversation.failure ? (
+            <div className="grid flex-1 place-items-center px-6">
+              <ErrorNotice failure={conversation.failure} onRetry={() => void conversation.actions.sync("full")} />
+            </div>
+          ) : (
+            <div className="grid flex-1 place-items-center px-6">
+              <StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[400px]" />
+            </div>
+          )}
+        </section>
+
+        {!compactPanel ? (
+          <aside
+            aria-label={t("bot.workbench.tabs")}
+            aria-hidden={!panelVisible || undefined}
+            className={cn(
+              "min-h-0 flex-none overflow-hidden transition-[width,opacity] duration-250 ease-ease",
+              panelVisible ? "w-[368px] border-l border-line-soft opacity-100" : "pointer-events-none w-0 opacity-0",
+            )}
+          >
+            {panelVisible ? <BotPanel {...panelProps} className="w-[368px]" /> : null}
+          </aside>
+        ) : null}
+      </div>
+
+      {compactPanel ? (
+        <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+          <SheetContent side="right" className="w-[min(94vw,400px)] gap-0 border-l border-line p-0">
+            <SheetHeader className="sr-only">
+              <SheetTitle>{t("bot.workbench.tabs")}</SheetTitle>
+              <SheetDescription>{agent.name}</SheetDescription>
+            </SheetHeader>
+            <div className="flex h-full min-h-0 flex-col">
+              <BotPanel {...panelProps} insetClose />
+            </div>
+          </SheetContent>
+        </Sheet>
+      ) : null}
+
+      <Sheet open={configOpen} onOpenChange={setConfigOpen}>
+        <SheetContent side="right" className="w-full gap-0 p-0 desk:w-[min(94vw,640px)]">
+          <EditorSheetHeader
+            parent={agent.name}
+            title={t("bot.config.title")}
+            action={
+              <Button
+                size="sm"
+                variant="ghost"
+                className="gap-1 text-micro"
+                onClick={() => {
+                  setConfigOpen(false);
+                  navigate(`agents/${agent.id}`);
+                }}
+              >
+                {t("bot.openAgentDetail")}
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            }
+          />
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+var(--safe-bottom))] desk:p-5">
+            <BotConfigPane
+              agent={agent}
+              members={members}
+              canManage={canManage}
+              botView={bot}
+              showOpenWorkbench={false}
+              onChanged={(next) => {
+                botState.setData(next);
+                agentState.reload();
+              }}
+            />
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {topic ? (
+        <SubtopicDialog
+          open={subtopicOpen}
+          config={session.config}
+          topic={topic}
+          agents={agents}
+          members={members}
+          onClose={() => setSubtopicOpen(false)}
+          onCreated={(subtopic) => {
+            setSubtopicOpen(false);
+            toast({ message: t("chat.subtopicCreated") });
+            void conversation.actions.sync("delta");
+            navigate(`topics/${subtopic.id}`);
+          }}
+        />
+      ) : null}
+
+      <AttachmentPreviewDialog
+        attachment={previewAttachment}
+        gallery={previewGallery}
+        config={session.config}
+        onClose={() => {
+          setPreviewAttachment(null);
+          setPreviewGallery(undefined);
+        }}
+        onDownload={(attachment) => void download(attachment)}
+      />
+
+      {homeTopicId && openRunId ? (
+        <RunDetailDialog
+          key={openRunId}
+          topicId={homeTopicId}
+          runId={openRunId}
+          config={session.config}
+          participants={topic?.participants}
+          onClose={() => setOpenRunId(null)}
+        />
+      ) : null}
+    </>
+  );
+}

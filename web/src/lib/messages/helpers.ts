@@ -44,6 +44,16 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "invalid_argument.login_provider_not_enabled": "error.reason.invalid_argument.login_provider_not_enabled",
   "unsupported.email_not_configured": "error.reason.unsupported.email_not_configured",
   "unsupported.provider_not_configured": "error.reason.unsupported.provider_not_configured",
+  "conflict.bot_disabled": "error.reason.conflict.bot_disabled",
+  "conflict.agent_archived": "error.reason.conflict.agent_archived",
+  "conflict.agent_disabled": "error.reason.conflict.agent_disabled",
+  "conflict.followup_limit_reached": "error.reason.conflict.followup_limit_reached",
+  "conflict.todo_not_open": "error.reason.conflict.todo_not_open",
+  "conflict.followup_not_scheduled": "error.reason.conflict.followup_not_scheduled",
+  "invalid_argument.memory_limit_exceeded": "error.reason.invalid_argument.memory_limit_exceeded",
+  "invalid_argument.private_agent_creator_only": "error.reason.invalid_argument.private_agent_creator_only",
+  "invalid_argument.empty_window": "error.reason.invalid_argument.empty_window",
+  "invalid_argument.time_must_be_future": "error.reason.invalid_argument.time_must_be_future",
 };
 
 export function errorReasonKey(code: string, reason: unknown): MessageKey | null {

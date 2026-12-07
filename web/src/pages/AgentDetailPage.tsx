@@ -8,6 +8,7 @@ import { AgentSaveBar } from "@/components/agents/AgentSaveBar";
 import { AgentStage, type ActiveTask } from "@/components/agents/AgentStage";
 import { AgentTaskFeed } from "@/components/agents/AgentTaskFeed";
 import { AgentConfigSheet, type ConfigSection } from "@/components/agents/AgentConfigSheet";
+import { BotConfigPane } from "@/components/agents/BotConfigPane";
 import { ExtensionsPane } from "@/components/agents/ExtensionsPane";
 import { PermissionGrantPane } from "@/components/agents/PermissionGrantPane";
 import { SkillsPane } from "@/components/agents/SkillsPane";
@@ -492,6 +493,7 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
             pendingChanges={changes}
             duplicating={duplicating}
             onConfigure={() => openSection("basic")}
+            onOpenBot={() => requestLeave(`agents/${agent.id}/bot`)}
             onToggleEnabled={() => setEnableOpen(true)}
             onToggleArchived={() => (agent.archived_at ? void toggleArchived() : setArchiveOpen(true))}
             onDuplicate={() => void duplicate()}
@@ -527,7 +529,7 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
         onOpenChange={setConfigOpen}
         onSectionChange={setSection}
         footer={
-          changes > 0 && section !== "permissions" && section !== "versions" ? (
+          changes > 0 && section !== "bot" && section !== "permissions" && section !== "versions" ? (
             <AgentSaveBar
               changes={changes}
               saving={saving}
@@ -574,6 +576,15 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
               onChange={update}
             />
           </Card>
+        ) : null}
+
+        {section === "bot" ? (
+          <BotConfigPane
+            agent={agent}
+            members={members}
+            canManage={canManage}
+            onChanged={() => agentState.reload()}
+          />
         ) : null}
 
         {section === "prompt" ? (

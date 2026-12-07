@@ -57,6 +57,8 @@ export interface ComposerProps {
   mentionRequest?: { name: string; seq: number } | null
   /** Invoked after a message sends and the editor clears. */
   onSubmitted?: () => void
+  /** Custom placeholder override (used by Bot home topics where direct messages wake without `@`). */
+  placeholder?: string
 }
 
 /**
@@ -100,6 +102,7 @@ export function Composer({
   autoMention = false,
   mentionRequest = null,
   onSubmitted,
+  placeholder,
 }: ComposerProps) {
   const { t } = useI18n()
   const isMobile = useIsMobile()
@@ -279,13 +282,17 @@ export function Composer({
                   status: "attached",
                 })
               }}
-              ariaLabel={t("chat.composerPlaceholder")}
+              ariaLabel={placeholder ?? t("chat.composerPlaceholder")}
               placeholder={
-                compact
-                  ? t("topics.cards.replyPlaceholder")
-                  : isMobile
-                    ? t("chat.composerPlaceholder")
-                    : `${t("chat.composerPlaceholder")} · ${t("chat.composerPlaceholderKeys")}`
+                placeholder
+                  ? isMobile || compact
+                    ? placeholder
+                    : `${placeholder} · ${t("chat.composerPlaceholderKeys")}`
+                  : compact
+                    ? t("topics.cards.replyPlaceholder")
+                    : isMobile
+                      ? t("chat.composerPlaceholder")
+                      : `${t("chat.composerPlaceholder")} · ${t("chat.composerPlaceholderKeys")}`
               }
               className={cn(
                 "leading-relaxed transition-[min-height] duration-200 ease-ease",
