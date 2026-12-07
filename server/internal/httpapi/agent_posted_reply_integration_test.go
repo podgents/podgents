@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,4 +151,141 @@ func TestOversizedFallbackReplyIsNotPublished(t *testing.T) {
 	if !strings.Contains(published, "没有原样发布") {
 		t.Fatalf("published body should explain why it was not posted: %q", published)
 	}
+}
+
+// Self-posted agent messages resolve @name mentions in the body, matching AppendAgentMessage,
+// so directed topics wake mentioned agents without requiring explicit --mention flags.
+func TestRunPostedMessageBodyMentionsWakeTargetAgent(t *testing.T) {
+	env := newT05EnvWithSchema(t, "podgents_agent_posted_mentions")
+	token, linID := env.registerUser("lin@example.dev", "林澈")
+	created := env.request(http.MethodPost, "/api/v1/workspaces", token, map[string]any{"name": "甲空间"})
+	expectStatus(t, created, http.StatusCreated, "create workspace")
+	workspaceID := str(created.body, "id")
+	machineID, machineToken := env.enrollMachine(token, workspaceID, 2)
+	agentA := env.createRunAgent(token, workspaceID, machineID, "甲智能体")
+	agentB := env.createRunAgent(token, workspaceID, machineID, "乙智能体")
+	agentC := env.createRunAgent(token, workspaceID, machineID, "丙智能体")
+	for _, agentID := range []string{agentA, agentB} {
+		granted := env.request(http.MethodPut,
+			"/api/v1/workspaces/"+workspaceID+"/agents/"+agentID+"/permissions", token,
+			map[string]any{"permission_points": []string{string(v1.PermTopicMessage)}})
+		expectStatus(t, granted, http.StatusOK, "grant topic message")
+	}
+
+	topic := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/topics", token, map[string]any{
+		"title": "指定发言联调", "visibility": "public", "mode": "directed",
+		"participants": []map[string]any{
+			{"kind": "agent", "id": agentA},
+			{"kind": "agent", "id": agentB},
+			{"kind": "agent", "id": agentC},
+		},
+		"first_message": map[string]any{
+			"body_format": "markdown", "body": "请甲先处理", "mentions": []string{agentA},
+		},
+	})
+	expectStatus(t, topic, http.StatusCreated, "create directed topic")
+	topicID := str(topic.body, "id")
+
+	leaseA := leaseOf(t, env.claim(machineToken), "claim agent A")
+	runA, attemptA, tokenA := str(leaseA, "run_id"), str(leaseA, "attempt_id"), str(leaseA, "run_token")
+	expectStatus(t, env.startRun(machineToken, runA, attemptA, map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(workspaceID, topicID, agentA),
+	}), http.StatusOK, "start agent A")
+
+	postedA := env.request(http.MethodPost,
+		"/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages", tokenA,
+		map[string]any{"body_format": "markdown", "body": "预检完成。@甲智能体 @乙智能体 @林澈 帮忙复核。"})
+	expectStatus(t, postedA, http.StatusOK, "post agent A message")
+	postedAID := str(postedA.body, "id")
+	if got := stringSliceField(postedA.body, "mentions"); !slices.Equal(got, []string{agentA, agentB, linID}) {
+		t.Fatalf("posted mentions = %v, want [%s %s %s]", got, agentA, agentB, linID)
+	}
+	if got := str(postedA.body, "state"); got != "delivered" {
+		t.Fatalf("posted state = %q, want delivered", got)
+	}
+
+	items := env.workItems(token, workspaceID, topicID)
+	if len(items) != 2 {
+		t.Fatalf("work items = %d, want 2 (initial A and mentioned B): %v", len(items), items)
+	}
+	var workB map[string]any
+	for _, item := range items {
+		if str(item, "agent_id") == agentB {
+			workB = item
+		}
+	}
+	if workB == nil || str(workB, "state") != "pending" || str(workB, "trigger_message_id") != postedAID {
+		t.Fatalf("expected pending work item for agent B triggered by %s, got %v", postedAID, workB)
+	}
+	if got := stringSliceField(workB, "triggers"); !slices.Equal(got, []string{"mention"}) {
+		t.Fatalf("agent B triggers = %v, want [mention]", got)
+	}
+
+	expectStatus(t, env.reportResult(machineToken, runA, map[string]any{
+		"attempt_id": attemptA, "daemon_instance": "daemon-test-1", "state": "succeeded",
+		"outcome": "replied", "duration_ms": 200,
+		"reply": map[string]any{"body_format": "markdown", "body": "已发出"},
+	}), http.StatusOK, "report agent A result")
+
+	leaseB := leaseOf(t, env.claim(machineToken), "claim agent B")
+	if got := str(leaseB, "agent_id"); got != agentB {
+		t.Fatalf("claimed agent = %q, want %q", got, agentB)
+	}
+	if dynamic := str(leaseB, "dynamic_context"); !strings.Contains(dynamic, "有人 @ 了你") {
+		t.Fatalf("agent B dynamic_context missing mention trigger:\n%s", dynamic)
+	}
+	runB, attemptB, tokenB := str(leaseB, "run_id"), str(leaseB, "attempt_id"), str(leaseB, "run_token")
+	expectStatus(t, env.startRun(machineToken, runB, attemptB, map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(workspaceID, topicID, agentB),
+	}), http.StatusOK, "start agent B")
+
+	// Explicit mentions and body @mentions are merged and deduplicated before trigger evaluation.
+	postedB := env.request(http.MethodPost,
+		"/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages", tokenB,
+		map[string]any{
+			"body_format": "markdown",
+			"body":        "@丙智能体 @甲智能体 继续推进。",
+			"mentions":    []string{agentC},
+		})
+	expectStatus(t, postedB, http.StatusOK, "post agent B message")
+	postedBID := str(postedB.body, "id")
+	if got := stringSliceField(postedB.body, "mentions"); !slices.Equal(got, []string{agentC, agentA}) {
+		t.Fatalf("merged mentions = %v, want [%s %s]", got, agentC, agentA)
+	}
+	triggeredFromB := map[string][]string{}
+	for _, item := range env.workItems(token, workspaceID, topicID) {
+		if str(item, "trigger_message_id") == postedBID {
+			triggeredFromB[str(item, "agent_id")] = stringSliceField(item, "triggers")
+		}
+	}
+	if len(triggeredFromB) != 2 || !slices.Equal(triggeredFromB[agentA], []string{"mention"}) || !slices.Equal(triggeredFromB[agentC], []string{"mention"}) {
+		t.Fatalf("triggers from agent B message = %v, want mention for A and C", triggeredFromB)
+	}
+
+	// User posts keep the explicit mentions contract and do not parse body text automatically.
+	beforeUserPost := len(env.workItems(token, workspaceID, topicID))
+	userPost := env.request(http.MethodPost,
+		"/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages", token,
+		map[string]any{"body_format": "markdown", "body": "@丙智能体 仅文本提及"})
+	expectStatus(t, userPost, http.StatusOK, "post user message without explicit mentions")
+	if got := stringSliceField(userPost.body, "mentions"); len(got) != 0 {
+		t.Fatalf("user post mentions = %v, want empty", got)
+	}
+	if got := str(userPost.body, "state"); got != "processed" {
+		t.Fatalf("user post state = %q, want processed", got)
+	}
+	if got := len(env.workItems(token, workspaceID, topicID)); got != beforeUserPost {
+		t.Fatalf("user post created unexpected work items: got %d, want %d", got, beforeUserPost)
+	}
+}
+
+func stringSliceField(body map[string]any, key string) []string {
+	raw, _ := body[key].([]any)
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if value, ok := item.(string); ok {
+			out = append(out, value)
+		}
+	}
+	return out
 }

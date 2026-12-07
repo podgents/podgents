@@ -730,8 +730,7 @@ func (s *Service) pendingWorkCount(ctx context.Context, q rowQuerier, workspaceI
 	return count, nil
 }
 
-// mentionsInBody resolves @name in an agent reply body to topic participants. Agent final
-// replies only carry a body, so @name is the only way to mention a member, matching the
+// mentionsInBody resolves @name in an agent message body to topic participants, matching the
 // composer convention: writing @name mentions that member by display name.
 func (s *Service) mentionsInBody(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
@@ -744,6 +743,22 @@ func (s *Service) mentionsInBody(ctx context.Context, q interface {
 		return nil, err
 	}
 	return matchBodyMentions(body, participants), nil
+}
+
+// mergeBodyMentions resolves @name references in an agent message body and merges them with explicit mentions.
+func (s *Service) mergeBodyMentions(ctx context.Context, tx pgx.Tx, topic topicRow, body string, explicit []string) ([]string, error) {
+	bodyMentions, err := s.mentionsInBody(ctx, tx, topic.WorkspaceID, topic.ID, body)
+	if err != nil {
+		return nil, err
+	}
+	if len(bodyMentions) == 0 {
+		return explicit, nil
+	}
+	merged := dedupeStrings(append(append([]string{}, explicit...), bodyMentions...))
+	if len(merged) > maxMentions {
+		return nil, invalid("mentions", "too_many_mentions")
+	}
+	return merged, nil
 }
 
 // matchBodyMentions returns mentioned participant ids in order of appearance. At the same
@@ -842,7 +857,7 @@ func (s *Service) resumeStatusTx(ctx context.Context, tx pgx.Tx, topic topicRow,
 	return nil
 }
 
-// PostMessage sends a user message: persist, then decide triggers; a public topic adds the
+// PostMessage sends a message: persist, then decide triggers; a public topic adds the
 // user as a participant after their first successful post.
 func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, actor Actor, in MessageInput, meta RequestMeta) (Message, error) {
 	actorUserID, err := s.authorizeActor(ctx, s.pool, workspaceID, actor, v1.PermTopicMessage)
@@ -864,6 +879,12 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 	}
 	if err := s.authorizeVisible(ctx, tx, topic, actorUserID); err != nil {
 		return Message{}, err
+	}
+	if actor.Kind == "agent" {
+		in.Mentions, err = s.mergeBodyMentions(ctx, tx, topic, in.Body, in.Mentions)
+		if err != nil {
+			return Message{}, err
+		}
 	}
 	if err := s.validateMentions(ctx, tx, topic, in.Mentions); err != nil {
 		return Message{}, err
@@ -1094,13 +1115,9 @@ func (s *Service) AppendAgentMessage(ctx context.Context, workspaceID string, in
 	}
 	// Agent reply bodies may also mention people: resolve them with the same convention,
 	// then validate and trigger once.
-	bodyMentions, err := s.mentionsInBody(ctx, tx, topic.WorkspaceID, topic.ID, in.Body)
+	in.Mentions, err = s.mergeBodyMentions(ctx, tx, topic, in.Body, in.Mentions)
 	if err != nil {
 		return Message{}, err
-	}
-	in.Mentions = dedupeStrings(append(append([]string{}, in.Mentions...), bodyMentions...))
-	if len(in.Mentions) > maxMentions {
-		return Message{}, invalid("mentions", "too_many_mentions")
 	}
 	if err := s.validateMentions(ctx, tx, topic, in.Mentions); err != nil {
 		return Message{}, err
