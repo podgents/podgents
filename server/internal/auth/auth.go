@@ -88,6 +88,13 @@ type RunActor struct {
 	AgentID      string
 	WorkspaceID  string
 	OriginUserID string
+	// Provenance identifies what triggered the run (human, automation, wakeup source); populated from live run facts.
+	Provenance string
+}
+
+// IsExternalProvenance reports whether a run provenance originated from an untrusted watcher or inbound webhook.
+func IsExternalProvenance(provenance string) bool {
+	return provenance == "watcher" || provenance == "webhook"
 }
 
 // Principal is an authenticated request principal.

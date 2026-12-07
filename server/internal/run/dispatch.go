@@ -373,14 +373,31 @@ func (s *Service) createRunTx(ctx context.Context, tx pgx.Tx, m machine.Credenti
 	if !validTrigger(trigger) {
 		trigger = "free"
 	}
+	provenance := "human"
+	if trigger == "automation" {
+		provenance = "automation"
+	}
+	var wakeupSource, wakeupProvenance string
+	if wErr := tx.QueryRow(ctx, `
+		SELECT source, provenance
+		FROM agent_bot_wakeups
+		WHERE workspace_id = $1 AND work_item_id = $2
+		ORDER BY created_at DESC LIMIT 1`,
+		m.WorkspaceID, work.ID).Scan(&wakeupSource, &wakeupProvenance); wErr == nil {
+		if wakeupProvenance != "" {
+			provenance = wakeupProvenance
+		} else if wakeupSource != "" {
+			provenance = wakeupSource
+		}
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO runs (
 			id, workspace_id, topic_id, round_id, agent_id, machine_id, target_slot_id, work_item_id,
-			correlation_id, trigger, input_watermark, origin_user_id, config_version, state,
+			correlation_id, trigger, provenance, input_watermark, origin_user_id, config_version, state,
 			created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'leased',$14,$14)`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'leased',$15,$15)`,
 		runID, m.WorkspaceID, work.TopicID, work.RoundID, work.AgentID, m.MachineID, execution.SlotID, work.ID,
-		work.SourceEventKey, trigger, work.InputWatermark, work.OriginUserID,
+		work.SourceEventKey, trigger, provenance, work.InputWatermark, work.OriginUserID,
 		execution.ConfigVersion, now)
 	if err != nil {
 		return Run{}, v1.NewAPIError(v1.ErrInternal, nil)

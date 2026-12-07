@@ -9,10 +9,14 @@ import {
   listBotRoutines,
   listBotTodos,
   listBotWakeups,
+  listBotWatchers,
+  listBotWebhooks,
   type BotMemory,
   type BotTodo,
   type BotView,
   type BotWakeup,
+  type BotWatcher,
+  type BotWebhook,
 } from "@/lib/bot";
 import { desktopLiveStageBridge, type DesktopLiveStageStatus } from "@/lib/desktop";
 import { ApiFailure } from "@/lib/errors";
@@ -26,6 +30,8 @@ import type { Workflow } from "@/lib/workflows";
 const BOT_STATUS_EVENT_TYPES = new Set([
   "bot.updated",
   "bot.wakeup.updated",
+  "bot.watcher.updated",
+  "bot.webhook.updated",
   "bot.todo.updated",
   "bot.memory.updated",
   "run.queued",
@@ -355,6 +361,72 @@ export function useBotRoutines(
       if (envelope.type === "bot.wakeup.updated") {
         const payload = envelope.payload as { source?: string } | null;
         return payload?.source === "routine";
+      }
+      return false;
+    },
+    state.reload,
+  );
+
+  return state;
+}
+
+/** Loads zero-token change watchers configured for a Bot and refreshes on watcher/wakeup SSE events. */
+export function useBotWatchers(
+  config: ClientConfig,
+  agentId: string,
+  options?: { enabled?: boolean; stream?: BotStreamSource },
+) {
+  const ready = isReady(config, agentId) && (options?.enabled ?? true);
+  const workspaceId = config.workspaceId ?? "";
+  const state = useLiveFetch<BotWatcher[]>(baseScope(config, agentId, "watchers"), ready, (signal) =>
+    listBotWatchers(config, workspaceId, agentId, signal),
+  );
+
+  useEventRefresh(
+    options?.stream?.events,
+    options?.stream?.cursor,
+    options?.stream?.resetReason,
+    options?.stream?.resetCount,
+    ready,
+    (envelope) => {
+      if (envelope.subject?.agent_id !== agentId) return false;
+      if (envelope.type === "bot.watcher.updated") return true;
+      if (envelope.type === "bot.wakeup.updated") {
+        const payload = envelope.payload as { source?: string } | null;
+        return payload?.source === "watcher";
+      }
+      return false;
+    },
+    state.reload,
+  );
+
+  return state;
+}
+
+/** Loads signed inbound webhooks configured for a Bot and refreshes on webhook/wakeup SSE events. */
+export function useBotWebhooks(
+  config: ClientConfig,
+  agentId: string,
+  options?: { enabled?: boolean; stream?: BotStreamSource },
+) {
+  const ready = isReady(config, agentId) && (options?.enabled ?? true);
+  const workspaceId = config.workspaceId ?? "";
+  const state = useLiveFetch<BotWebhook[]>(baseScope(config, agentId, "webhooks"), ready, (signal) =>
+    listBotWebhooks(config, workspaceId, agentId, signal),
+  );
+
+  useEventRefresh(
+    options?.stream?.events,
+    options?.stream?.cursor,
+    options?.stream?.resetReason,
+    options?.stream?.resetCount,
+    ready,
+    (envelope) => {
+      if (envelope.subject?.agent_id !== agentId) return false;
+      if (envelope.type === "bot.webhook.updated") return true;
+      if (envelope.type === "bot.wakeup.updated") {
+        const payload = envelope.payload as { source?: string } | null;
+        return payload?.source === "webhook";
       }
       return false;
     },

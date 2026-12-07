@@ -16,8 +16,9 @@ import (
 // rule set: the token expires as soon as the run ends, a lost lease rejects with
 // lease_lost, and a request may only touch the topic its own run belongs to.
 type CredentialSubject struct {
-	RunID   string
-	TopicID string
+	RunID      string
+	TopicID    string
+	Provenance string
 }
 
 // AuthorizeCredential checks that a run credential may still perform platform
@@ -59,5 +60,5 @@ func (s *Service) AuthorizeCredential(ctx context.Context, workspaceID, runID, a
 	if leaseExpiresAt != nil && !s.now().Before(*leaseExpiresAt) {
 		return CredentialSubject{}, leaseLost(item.ID)
 	}
-	return CredentialSubject{RunID: item.ID, TopicID: item.TopicID}, nil
+	return CredentialSubject{RunID: item.ID, TopicID: item.TopicID, Provenance: item.Provenance}, nil
 }

@@ -33,10 +33,15 @@ type agentRule struct {
 	point v1.PermissionPoint
 	// human means the actor must be a human: changing who can do what, approving elevation, credential and account lifecycle.
 	human bool
+	// blockExternal rejects runs triggered by untrusted external signals (watcher/webhook) before permission or elevation checks.
+	blockExternal bool
 }
 
 // point declares the permission point this route requires for run credentials (shared with interactive sessions).
 func point(p v1.PermissionPoint) agentRule { return agentRule{point: p} }
+
+// noExternal declares the permission point and rejects runs whose provenance is watcher or webhook.
+func noExternal(p v1.PermissionPoint) agentRule { return agentRule{point: p, blockExternal: true} }
 
 // human declares the route accepts interactive sessions only: Agent credentials cannot change capabilities or approve their own elevation.
 func human() agentRule { return agentRule{human: true} }
@@ -162,11 +167,17 @@ func (s *Server) agentRouteGuard(next http.Handler) http.Handler {
 			point = intentPoint
 		}
 		startedAt := time.Now()
-		usedOperation, topicID, err := s.authorizeAgentRequest(r, principal, point, pattern)
+		usedOperation, topicID, provenance, err := s.authorizeAgentRequest(r, principal, rule, point, pattern)
 		if err != nil {
 			s.recordAgentMutation(r, principal.Run, topicID, point, pattern, usedOperation, 0, err, time.Since(startedAt))
 			s.failErr(w, r, err)
 			return
+		}
+		if provenance != "" {
+			runCopy := *principal.Run
+			runCopy.Provenance = provenance
+			principal.Run = &runCopy
+			r = r.WithContext(context.WithValue(r.Context(), contextKeyPrincipal, principal))
 		}
 		recorder := &statusRecorder{ResponseWriter: w}
 		next.ServeHTTP(recorder, r)
@@ -250,18 +261,26 @@ func (s *Server) recordAgentMutation(
 	})
 }
 
-// authorizeAgentRequest is the full run-credential check: run facts -> permission point -> single-use elevation.
-// It returns the approved operation_id used by this call (empty when no elevation was used) and the run's topic_id.
+// authorizeAgentRequest is the full run-credential check: run facts -> provenance isolation -> permission point -> single-use elevation.
+// It returns the approved operation_id used by this call (empty when no elevation was used), topic_id, and live run provenance.
 func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal,
-	point v1.PermissionPoint, pattern string) (string, string, error) {
+	rule agentRule, point v1.PermissionPoint, pattern string) (string, string, string, error) {
 	if s.Runs == nil || s.Agents == nil {
-		return "", "", s.serviceUnavailable()
+		return "", "", "", s.serviceUnavailable()
 	}
 	run := principal.Run
 	// Tokens are stateless signatures with no revocation: re-check run facts on every request and reject once the run ends or the lease expires.
 	subject, err := s.Runs.AuthorizeCredential(r.Context(), run.WorkspaceID, run.RunID, run.AttemptID)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
+	}
+	if rule.blockExternal && auth.IsExternalProvenance(subject.Provenance) {
+		return "", subject.TopicID, subject.Provenance, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+			"reason":     "external_provenance_restricted",
+			"provenance": subject.Provenance,
+			"method":     r.Method,
+			"pattern":    pattern,
+		})
 	}
 	// Only the elevation path needs the body in the digest: calls that already have the point do not read the
 	// body, avoiding buffering large uploads that cannot require elevation.
@@ -277,7 +296,7 @@ func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal
 	if operationID != "" || !s.agentHasPoint(r.Context(), run, point, appID) {
 		params, err = agentRequestParams(r)
 		if err != nil {
-			return "", subject.TopicID, err
+			return "", subject.TopicID, subject.Provenance, err
 		}
 	}
 	decision, err := s.Agents.AuthorizeTool(r.Context(), agent.ToolRequest{
@@ -295,26 +314,26 @@ func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal
 		OperationID: operationID,
 	}, agent.RequestMeta{RequestID: requestID(r.Context()), TraceID: traceID(r.Context())})
 	if err != nil {
-		return "", subject.TopicID, err
+		return "", subject.TopicID, subject.Provenance, err
 	}
 	if decision.Operation != nil && !decision.Allowed {
 		// An elevation request was created or reused: return the operation_id so the Agent can retry with the header after approval.
-		return "", subject.TopicID, v1.NewAPIError(v1.ErrElevationRequired, map[string]any{
+		return "", subject.TopicID, subject.Provenance, v1.NewAPIError(v1.ErrElevationRequired, map[string]any{
 			"operation_id":     decision.Operation.ID,
 			"permission_point": string(point),
 		})
 	}
 	if !decision.Elevated {
-		return "", subject.TopicID, nil
+		return "", subject.TopicID, subject.Provenance, nil
 	}
 	// A retry with the header is redeemed by the approved operation itself; a retry without it reuses an approval for the same target and digest.
 	if operationID != "" {
-		return operationID, subject.TopicID, nil
+		return operationID, subject.TopicID, subject.Provenance, nil
 	}
 	if decision.Operation != nil {
-		return decision.Operation.ID, subject.TopicID, nil
+		return decision.Operation.ID, subject.TopicID, subject.Provenance, nil
 	}
-	return "", subject.TopicID, nil
+	return "", subject.TopicID, subject.Provenance, nil
 }
 
 // applyOperation marks a single-use approval as applied; failures are only logged and do not change the

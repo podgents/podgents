@@ -61,10 +61,12 @@ const (
 	EventReleaseFinished      EventType = "release.finished"
 
 	// Bots.
-	EventBotUpdated       EventType = "bot.updated"
-	EventBotMemoryUpdated EventType = "bot.memory.updated"
-	EventBotTodoUpdated   EventType = "bot.todo.updated"
-	EventBotWakeupUpdated EventType = "bot.wakeup.updated"
+	EventBotUpdated        EventType = "bot.updated"
+	EventBotMemoryUpdated  EventType = "bot.memory.updated"
+	EventBotTodoUpdated    EventType = "bot.todo.updated"
+	EventBotWakeupUpdated  EventType = "bot.wakeup.updated"
+	EventBotWatcherUpdated EventType = "bot.watcher.updated"
+	EventBotWebhookUpdated EventType = "bot.webhook.updated"
 )
 
 // MessageCreatedPayload: a user/Agent message was persisted. kind distinguishes human/agent/system.
@@ -350,11 +352,28 @@ type BotTodoUpdatedPayload struct {
 // BotWakeupUpdatedPayload: a bot wakeup record was created or transitioned state.
 type BotWakeupUpdatedPayload struct {
 	WakeupID string `json:"wakeup_id"`
-	Source   string `json:"source" jsonschema:"enum=followup,enum=routine,enum=heartbeat,enum=alert,enum=manual_wake"`
-	Status   string `json:"status" jsonschema:"enum=scheduled,enum=queued,enum=running,enum=completed,enum=silent,enum=skipped_quiet_hours,enum=skipped_budget,enum=skipped_done,enum=failed,enum=cancelled"`
+	Source   string `json:"source" jsonschema:"enum=followup,enum=routine,enum=heartbeat,enum=alert,enum=manual_wake,enum=watcher,enum=webhook"`
+	Status   string `json:"status" jsonschema:"enum=scheduled,enum=queued,enum=running,enum=completed,enum=silent,enum=skipped_quiet_hours,enum=skipped_budget,enum=skipped_done,enum=skipped_unchanged,enum=skipped_filtered,enum=failed,enum=cancelled"`
 	RunID    string `json:"run_id,omitempty"`
 	TodoID   string `json:"todo_id,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+}
+
+// BotWatcherUpdatedPayload: a bot change watcher was created, updated, checked, or deleted.
+type BotWatcherUpdatedPayload struct {
+	WatcherID string `json:"watcher_id"`
+	Action    string `json:"action" jsonschema:"enum=created,enum=updated,enum=checked,enum=deleted"`
+	Kind      string `json:"kind,omitempty" jsonschema:"enum=http,enum=command,enum=file"`
+	Enabled   bool   `json:"enabled"`
+	Version   int    `json:"version,omitempty"`
+}
+
+// BotWebhookUpdatedPayload: a bot inbound webhook was created, updated, rotated, or deleted (never contains secrets or path tokens).
+type BotWebhookUpdatedPayload struct {
+	WebhookID string `json:"webhook_id"`
+	Action    string `json:"action" jsonschema:"enum=created,enum=updated,enum=secret_rotated,enum=deleted"`
+	Enabled   bool   `json:"enabled"`
+	Version   int    `json:"version,omitempty"`
 }
 
 // payloadRegistry maps event types to payload prototypes. New events must be registered here,
@@ -398,10 +417,12 @@ var payloadRegistry = map[EventType]func() any{
 	EventReleaseTargetChanged: func() any { return &ReleaseTargetChangedPayload{} },
 	EventReleaseFinished:      func() any { return &ReleaseFinishedPayload{} },
 
-	EventBotUpdated:       func() any { return &BotUpdatedPayload{} },
-	EventBotMemoryUpdated: func() any { return &BotMemoryUpdatedPayload{} },
-	EventBotTodoUpdated:   func() any { return &BotTodoUpdatedPayload{} },
-	EventBotWakeupUpdated: func() any { return &BotWakeupUpdatedPayload{} },
+	EventBotUpdated:        func() any { return &BotUpdatedPayload{} },
+	EventBotMemoryUpdated:  func() any { return &BotMemoryUpdatedPayload{} },
+	EventBotTodoUpdated:    func() any { return &BotTodoUpdatedPayload{} },
+	EventBotWakeupUpdated:  func() any { return &BotWakeupUpdatedPayload{} },
+	EventBotWatcherUpdated: func() any { return &BotWatcherUpdatedPayload{} },
+	EventBotWebhookUpdated: func() any { return &BotWebhookUpdatedPayload{} },
 }
 
 // requiredSubject lists the minimum subject identifiers each event requires.
@@ -445,10 +466,12 @@ var requiredSubject = map[EventType][]string{
 	EventReleaseTargetChanged: {"release_id", "target_id"},
 	EventReleaseFinished:      {"release_id"},
 
-	EventBotUpdated:       {"agent_id"},
-	EventBotMemoryUpdated: {"agent_id"},
-	EventBotTodoUpdated:   {"agent_id"},
-	EventBotWakeupUpdated: {"agent_id"},
+	EventBotUpdated:        {"agent_id"},
+	EventBotMemoryUpdated:  {"agent_id"},
+	EventBotTodoUpdated:    {"agent_id"},
+	EventBotWakeupUpdated:  {"agent_id"},
+	EventBotWatcherUpdated: {"agent_id"},
+	EventBotWebhookUpdated: {"agent_id"},
 }
 
 // EventTypes returns registered event types sorted by name ascending (generated artifacts depend on this order).

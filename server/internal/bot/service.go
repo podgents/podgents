@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,23 +20,30 @@ import (
 	"github.com/podgents/podgents/server/internal/events"
 	"github.com/podgents/podgents/server/internal/notification"
 	"github.com/podgents/podgents/server/internal/topic"
+	"github.com/podgents/podgents/server/internal/vault"
 )
 
 // Options tunes Bot service behavior for production and tests.
 type Options struct {
-	Logger *slog.Logger
-	Now    func() time.Time
+	Logger     *slog.Logger
+	Now        func() time.Time
+	Vault      *vault.Vault
+	PublicURL  string
+	HTTPClient *http.Client
 }
 
-// Service owns Bot configuration, status projection, memory, todos, follow-ups, and scheduling.
+// Service owns Bot configuration, status projection, memory, todos, follow-ups, watchers, webhooks, and scheduling.
 type Service struct {
-	pool     *pgxpool.Pool
-	agents   *agent.Service
-	topics   *topic.Service
-	pub      *events.Publisher
-	notifier *notification.Service
-	logger   *slog.Logger
-	now      func() time.Time
+	pool       *pgxpool.Pool
+	agents     *agent.Service
+	topics     *topic.Service
+	pub        *events.Publisher
+	notifier   *notification.Service
+	vault      *vault.Vault
+	publicURL  string
+	httpClient *http.Client
+	logger     *slog.Logger
+	now        func() time.Time
 }
 
 // New constructs a Bot service.
@@ -56,13 +64,16 @@ func New(
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	return &Service{
-		pool:     pool,
-		agents:   agents,
-		topics:   topics,
-		pub:      pub,
-		notifier: notifier,
-		logger:   logger,
-		now:      now,
+		pool:       pool,
+		agents:     agents,
+		topics:     topics,
+		pub:        pub,
+		notifier:   notifier,
+		vault:      opts.Vault,
+		publicURL:  strings.TrimSuffix(strings.TrimSpace(opts.PublicURL), "/"),
+		httpClient: opts.HTTPClient,
+		logger:     logger,
+		now:        now,
 	}
 }
 
@@ -71,6 +82,11 @@ func (s *Service) SetClock(fn func() time.Time) {
 	if fn != nil {
 		s.now = fn
 	}
+}
+
+// SetHTTPClient overrides the HTTP client used by HTTP watchers (tests only; SSRF URL validation remains enforced).
+func (s *Service) SetHTTPClient(client *http.Client) {
+	s.httpClient = client
 }
 
 type botRow struct {
@@ -298,6 +314,9 @@ func (s *Service) buildView(ctx context.Context, workspaceID string, item agent.
 // Enable turns Bot mode on for an agent. The first enable creates the persistent bot_home topic
 // and initializes an empty memory row in the same transaction; re-enabling reuses existing history.
 func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor Actor, in UpdateInput, meta RequestMeta) (View, error) {
+	if err := requireNonExternal(actor); err != nil {
+		return View{}, err
+	}
 	item, err := s.requireManager(ctx, workspaceID, agentID, actor)
 	if err != nil {
 		return View{}, err
@@ -485,6 +504,9 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 
 // Disable turns Bot mode off while retaining home_topic_id, memory, todos, and wakeup history.
 func (s *Service) Disable(ctx context.Context, workspaceID, agentID string, actor Actor, ifMatch *int, meta RequestMeta) (View, error) {
+	if err := requireNonExternal(actor); err != nil {
+		return View{}, err
+	}
 	item, err := s.requireManager(ctx, workspaceID, agentID, actor)
 	if err != nil {
 		return View{}, err
@@ -542,6 +564,9 @@ func (s *Service) Disable(ctx context.Context, workspaceID, agentID string, acto
 // UpdateConfig patches Bot settings. When enabled is set to true on an unconfigured agent it
 // delegates to Enable so home_topic_id is provisioned atomically.
 func (s *Service) UpdateConfig(ctx context.Context, workspaceID, agentID string, actor Actor, in UpdateInput, meta RequestMeta) (View, error) {
+	if err := requireNonExternal(actor); err != nil {
+		return View{}, err
+	}
 	if in.Enabled != nil && *in.Enabled {
 		return s.Enable(ctx, workspaceID, agentID, actor, in, meta)
 	}
@@ -755,13 +780,17 @@ func (s *Service) Wake(ctx context.Context, workspaceID, agentID string, actor A
 	if err != nil {
 		return Wakeup{}, err
 	}
+	childProvenance := ""
+	if actor.IsExternalProvenance() {
+		childProvenance = actor.Provenance
+	}
 	wakeup, err := scanWakeup(tx.QueryRow(ctx, `
 		INSERT INTO agent_bot_wakeups (
-			id, workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+			id, workspace_id, agent_id, source, source_id, provenance, created_by_kind, created_by_id,
 			origin_user_id, prompt, slot_id, scheduled_at, status, work_item_id, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,'queued',$12,$11)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,$11,$12,'queued',$13,$12)
 		RETURNING `+wakeupColumns,
-		wakeupID, workspaceID, agentID, SourceManualWake, actor.ID, actor.Kind, actor.ID,
+		wakeupID, workspaceID, agentID, SourceManualWake, actor.ID, childProvenance, actor.Kind, actor.ID,
 		actor.UserID, prompt, slotID, now, work.ID))
 	if err != nil {
 		return Wakeup{}, v1.NewAPIError(v1.ErrInternal, nil)
@@ -917,7 +946,7 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 		return Status{}, unavailable()
 	}
 
-	// Autonomous wakeup count today, pending followups, and next scheduled followup.
+	// Autonomous wakeup count today, zero-token skips today, pending followups, and next scheduled followup.
 	var nextFollowup *time.Time
 	if err := s.pool.QueryRow(ctx, `
 		SELECT
@@ -927,11 +956,17 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 				  AND ((scheduled_at >= $3 AND scheduled_at < $4)
 				       OR (finished_at IS NOT NULL AND finished_at >= $3 AND finished_at < $4))
 			),
+			count(*) FILTER (
+				WHERE status IN ('skipped_unchanged', 'skipped_filtered')
+				  AND finished_at IS NOT NULL AND finished_at >= $3 AND finished_at < $4
+			),
 			count(*) FILTER (WHERE source = 'followup' AND status = 'scheduled'),
 			min(scheduled_at) FILTER (WHERE status = 'scheduled')
 		FROM agent_bot_wakeups
 		WHERE workspace_id = $1 AND agent_id = $2`,
-		workspaceID, item.ID, dayStart, dayEnd).Scan(&status.TodayWakeCount, &status.PendingFollowupCount, &nextFollowup); err != nil {
+		workspaceID, item.ID, dayStart, dayEnd).Scan(
+		&status.TodayWakeCount, &status.TodayZeroTokenSkips, &status.PendingFollowupCount, &nextFollowup,
+	); err != nil {
 		return Status{}, unavailable()
 	}
 
@@ -971,6 +1006,15 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 		FROM workflows
 		WHERE workspace_id = $1 AND bot_agent_id = $2 AND deleted_at IS NULL AND archived_at IS NULL`,
 		workspaceID, item.ID).Scan(&status.RoutineCount, &nextRoutine); err != nil {
+		return Status{}, unavailable()
+	}
+
+	// Configured watchers and inbound webhooks counts.
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*) FROM agent_bot_watchers WHERE workspace_id = $1 AND agent_id = $2),
+			(SELECT count(*) FROM agent_bot_webhooks WHERE workspace_id = $1 AND agent_id = $2)`,
+		workspaceID, item.ID).Scan(&status.WatcherCount, &status.WebhookCount); err != nil {
 		return Status{}, unavailable()
 	}
 
@@ -1413,6 +1457,29 @@ func (s *Service) emitWakeupUpdated(ctx context.Context, workspaceID string, sou
 			RunID:    w.RunID,
 			TodoID:   w.TodoID,
 			Reason:   w.Reason,
+		}, meta)
+}
+
+func (s *Service) emitWatcherUpdated(ctx context.Context, workspaceID string, source v1.EventSource, w Watcher, action string, meta RequestMeta) {
+	s.emit(ctx, workspaceID, v1.EventBotWatcherUpdated, source,
+		v1.Subject{AgentID: w.AgentID},
+		v1.BotWatcherUpdatedPayload{
+			WatcherID: w.ID,
+			Action:    action,
+			Kind:      w.Kind,
+			Enabled:   w.Enabled,
+			Version:   w.Version,
+		}, meta)
+}
+
+func (s *Service) emitWebhookUpdated(ctx context.Context, workspaceID string, source v1.EventSource, wh Webhook, action string, meta RequestMeta) {
+	s.emit(ctx, workspaceID, v1.EventBotWebhookUpdated, source,
+		v1.Subject{AgentID: wh.AgentID},
+		v1.BotWebhookUpdatedPayload{
+			WebhookID: wh.ID,
+			Action:    action,
+			Enabled:   wh.Enabled,
+			Version:   wh.Version,
 		}, meta)
 }
 

@@ -459,7 +459,9 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		RunTimeout: cfg.Limits.AutomationRunTimeout,
 	})
 	botService := bot.New(store.Pool(), agentService, topicService, publisher, notificationService, bot.Options{
-		Logger: logger,
+		Logger:    logger,
+		Vault:     secretVault,
+		PublicURL: cfg.HTTP.PublicURL,
 	})
 	agentService.SetBotSummaryLoader(botService)
 	workflowService.SetBotHook(botService)
