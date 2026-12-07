@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -39,11 +40,21 @@ export interface LocalRuntimeStatus {
   workspaces?: string[];
   /** Which account enrolled each workspace locally, so switching accounts enrolls again. */
   owners?: Record<string, string>;
+  /** Workspaces where the user chose to keep an existing standalone Daemon instead of enrolling. */
+  standaloneWorkspaces?: string[];
   version?: string;
   /** Pinned Pi version bundled inside this desktop build. */
   piVersion?: string;
   /** Set while the last Daemon start failed, so the shell can explain an offline runtime. */
   error?: LocalRuntimeError;
+}
+
+/** Result of attempting to unenroll and stop a standalone Daemon after switching a workspace to desktop. */
+export interface StopStandaloneResult {
+  outcome: "stopped" | "kept_for_other_workspaces" | "not_found" | "manual_required";
+  otherWorkspaces?: number;
+  command?: string;
+  detail?: string;
 }
 
 export interface LocalRuntimeEnableInput {
@@ -95,6 +106,12 @@ type EnrollRunner = (
   options: { env: NodeJS.ProcessEnv; timeout: number },
 ) => Promise<void>;
 
+type CommandRunner = (
+  command: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv; timeout: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
 export interface LocalRuntimeOptions {
   /** Electron's resources directory; the runtime lives under `<resources>/runtime`. */
   resourcesPath: string;
@@ -110,6 +127,12 @@ export interface LocalRuntimeOptions {
   writeFile?: (target: string, content: string, options: { mode?: number }) => void;
   spawn?: SpawnLike;
   enroll?: EnrollRunner;
+  /** Executes bundled Daemon CLI subcommands (status, unenroll, service); injectable for tests. */
+  exec?: CommandRunner;
+  /** Sends a signal to an external process PID; injectable for tests. */
+  killProcess?: (pid: number, signal?: NodeJS.Signals) => void;
+  /** Default standalone Daemon data directories to check in addition to running host instances. */
+  defaultStandaloneDataDirs?: () => string[];
   /** Starts the session the bundled desktop tools write traces and overlays to. */
   agentCursor?: () => Promise<AgentCursorSession | null>;
   /** Isolated agent-browser namespace so the live stage only observes PodGents browser sessions. */
@@ -170,6 +193,7 @@ export class LocalRuntime {
   status(): LocalRuntimeStatus {
     if (!this.available()) return { state: "unavailable" };
     const piVersion = this.bundledPiVersion();
+    const standaloneWorkspaces = this.standaloneWorkspaces();
     const registrations = this.registrations();
     const registration = registrations[0];
     if (!registration) {
@@ -177,6 +201,7 @@ export class LocalRuntime {
         state: "idle",
         version: this.opts.version,
         ...(this.cachedDeviceId ? { deviceId: this.cachedDeviceId } : {}),
+        ...(standaloneWorkspaces.length > 0 ? { standaloneWorkspaces } : {}),
         ...(piVersion ? { piVersion } : {}),
       };
     }
@@ -201,6 +226,7 @@ export class LocalRuntime {
       machineIds,
       workspaces,
       owners,
+      ...(standaloneWorkspaces.length > 0 ? { standaloneWorkspaces } : {}),
       version: this.opts.version,
       ...(piVersion ? { piVersion } : {}),
     };
@@ -317,6 +343,7 @@ export class LocalRuntime {
       { env, timeout: 30_000 },
     );
     this.recordOwner(workspaceId, userId);
+    this.removeStandalonePreference(workspaceId);
     // The running Daemon still holds the credential that enrollment just replaced, so restart it
     // to pick up the new registration file.
     if (this.child) {
@@ -349,6 +376,153 @@ export class LocalRuntime {
     const next = this.status();
     this.emitStatus(next);
     return next;
+  }
+
+  /**
+   * Records that this workspace should keep using an existing standalone Daemon instead of
+   * enrolling the bundled desktop runtime, and clears any local bundled registration for it.
+   */
+  keepStandalone(workspaceId: string): LocalRuntimeStatus {
+    const trimmed = workspaceId.trim();
+    if (trimmed) {
+      this.addStandalonePreference(trimmed);
+      this.removeRegistration(trimmed);
+      this.removeOwner(trimmed);
+    }
+    const remaining = this.registrations();
+    if (remaining.length === 0) {
+      this.stopChild();
+      this.stopAgentCursor();
+    } else if (this.child) {
+      this.reload();
+    }
+    const next = this.status();
+    this.emitStatus(next);
+    return next;
+  }
+
+  /**
+   * Unenrolls the given workspace from a local standalone Daemon on this host and stops/uninstalls
+   * the standalone Daemon service only when no other workspaces remain registered on it.
+   */
+  async stopStandaloneDaemon(workspaceId: string): Promise<StopStandaloneResult> {
+    const trimmed = workspaceId.trim();
+    if (!trimmed || !this.available()) return { outcome: "not_found" };
+
+    const exec = this.opts.exec ?? defaultCommand;
+    const env = this.childEnv();
+    const candidates = new Map<string, number>();
+
+    // Discover running Daemon instances from the host registry via `daemon status`.
+    try {
+      const { stdout } = await exec(this.daemonPath(), ["daemon", "status", "--data-dir", this.dataDir], {
+        env,
+        timeout: 10_000,
+      });
+      const parsed = parseJsonObject<{
+        host_lock?: { instances?: Array<{ pid?: number; data_dir?: string }> };
+      }>(stdout);
+      for (const instance of parsed?.host_lock?.instances ?? []) {
+        const dir = typeof instance.data_dir === "string" ? instance.data_dir.trim() : "";
+        if (!dir || samePath(dir, this.dataDir)) continue;
+        candidates.set(path.resolve(dir), typeof instance.pid === "number" ? instance.pid : 0);
+      }
+    } catch {
+      /* Fall back to default standalone data directories below. */
+    }
+
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    const defaultDirs = this.opts.defaultStandaloneDataDirs
+      ? this.opts.defaultStandaloneDataDirs()
+      : defaultStandaloneDaemonDirs(this.platform);
+    for (const dir of defaultDirs) {
+      const resolved = path.resolve(dir);
+      if (!resolved || samePath(resolved, this.dataDir) || candidates.has(resolved)) continue;
+      if (exists(path.join(resolved, "registrations.json"))) {
+        candidates.set(resolved, 0);
+      }
+    }
+
+    for (const [candidateDir, pid] of candidates) {
+      const inspected = await this.inspectStandaloneDataDir(candidateDir, trimmed, exec, env);
+      if (!inspected.matched) continue;
+
+      if (inspected.stillRegistered) {
+        try {
+          await exec(
+            this.daemonPath(),
+            ["daemon", "unenroll", "--data-dir", candidateDir, "--workspace", trimmed],
+            { env, timeout: 10_000 },
+          );
+        } catch {
+          /* Best-effort cleanup; the control plane already revoked the old credential. */
+        }
+      }
+
+      if (inspected.otherWorkspaces > 0) {
+        return { outcome: "kept_for_other_workspaces", otherWorkspaces: inspected.otherWorkspaces };
+      }
+
+      // No other workspaces rely on this standalone Daemon: uninstall its service if installed and stop the process.
+      let serviceInstalled = false;
+      let serviceScope = "";
+      try {
+        const { stdout } = await exec(
+          this.daemonPath(),
+          ["daemon", "service", "status", "--data-dir", candidateDir],
+          { env, timeout: 10_000 },
+        );
+        const status = parseJsonObject<{ installed?: boolean; active?: boolean; scope?: string }>(stdout);
+        serviceInstalled = Boolean(status?.installed || status?.active);
+        serviceScope = typeof status?.scope === "string" ? status.scope.trim() : "";
+      } catch {
+        /* Service status unavailable; proceed to signal the running process directly if present. */
+      }
+
+      if (serviceInstalled) {
+        const uninstallArgs = ["daemon", "service", "uninstall", "--data-dir", candidateDir];
+        if (this.platform === "linux" && (serviceScope === "user" || serviceScope === "system")) {
+          uninstallArgs.push("--scope", serviceScope);
+        }
+        try {
+          await exec(this.daemonPath(), uninstallArgs, { env, timeout: 15_000 });
+        } catch (error) {
+          const command =
+            this.platform === "linux" && serviceScope === "system"
+              ? "sudo podgents daemon service uninstall"
+              : "podgents daemon service uninstall";
+          return {
+            outcome: "manual_required",
+            command,
+            detail: messageOf(error),
+          };
+        }
+      }
+
+      if (pid > 0 && pid !== process.pid) {
+        const sendSignal = this.opts.killProcess ?? ((targetPid, signal) => process.kill(targetPid, signal));
+        try {
+          sendSignal(pid, "SIGTERM");
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | null)?.code;
+          if (code === "EPERM") {
+            return {
+              outcome: "manual_required",
+              command:
+                this.platform === "linux"
+                  ? "sudo podgents daemon service uninstall"
+                  : "podgents daemon service uninstall",
+              detail: messageOf(error),
+            };
+          }
+          /* ESRCH means the process already exited when the service unloaded. */
+        }
+      }
+
+      return { outcome: "stopped" };
+    }
+
+    return { outcome: "not_found" };
   }
 
   /** Returns the active agent-desktop session id when one is running. */
@@ -588,6 +762,113 @@ export class LocalRuntime {
     delete workspaces[workspaceId];
     const writeFile = this.opts.writeFile ?? fs.writeFileSync;
     writeFile(file, `${JSON.stringify({ workspaces }, null, 2)}\n`, { mode: 0o600 });
+  }
+
+  private standaloneWorkspaces(): string[] {
+    const readFile = this.opts.readFile ?? fs.readFileSync;
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    const file = path.join(this.dataDir, "preferences.json");
+    if (!exists(file)) return [];
+    try {
+      const parsed = JSON.parse(readFile(file, "utf8")) as { standaloneWorkspaces?: unknown };
+      if (!Array.isArray(parsed.standaloneWorkspaces)) return [];
+      const unique = new Set<string>();
+      for (const entry of parsed.standaloneWorkspaces) {
+        if (typeof entry === "string" && entry.trim()) unique.add(entry.trim());
+      }
+      return Array.from(unique);
+    } catch {
+      return [];
+    }
+  }
+
+  private writeStandaloneWorkspaces(workspaces: string[]): void {
+    const mkdir = this.opts.mkdir ?? fs.mkdirSync;
+    const writeFile = this.opts.writeFile ?? fs.writeFileSync;
+    mkdir(this.dataDir, { recursive: true, mode: 0o700 });
+    const target = path.join(this.dataDir, "preferences.json");
+    const temporary = `${target}.tmp`;
+    writeFile(temporary, `${JSON.stringify({ standaloneWorkspaces: workspaces }, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(temporary, target);
+  }
+
+  private addStandalonePreference(workspaceId: string): void {
+    const current = this.standaloneWorkspaces();
+    if (current.includes(workspaceId)) return;
+    this.writeStandaloneWorkspaces([...current, workspaceId]);
+  }
+
+  private removeStandalonePreference(workspaceId: string): void {
+    const current = this.standaloneWorkspaces();
+    if (!current.includes(workspaceId)) return;
+    this.writeStandaloneWorkspaces(current.filter((item) => item !== workspaceId));
+  }
+
+  /**
+   * Checks whether a standalone Daemon data directory owns (or just dropped via credential
+   * revocation) the target workspace, and counts any other workspaces still registered there.
+   */
+  private async inspectStandaloneDataDir(
+    candidateDir: string,
+    workspaceId: string,
+    exec: CommandRunner,
+    env: NodeJS.ProcessEnv,
+  ): Promise<{ matched: boolean; stillRegistered: boolean; otherWorkspaces: number }> {
+    const readFile = this.opts.readFile ?? fs.readFileSync;
+    const exists = this.opts.fsExists ?? fs.existsSync;
+    const regFile = path.join(candidateDir, "registrations.json");
+
+    let registrations: Array<{ workspace_id?: string }> | null = null;
+    if (exists(regFile)) {
+      try {
+        const parsed = JSON.parse(readFile(regFile, "utf8")) as { registrations?: Array<{ workspace_id?: string }> };
+        if (Array.isArray(parsed.registrations)) registrations = parsed.registrations;
+      } catch {
+        registrations = null;
+      }
+    }
+
+    let recentRegistrations: Array<{ workspace_id?: string; kind?: string; at?: string }> = [];
+    if (registrations === null || !registrations.some((item) => item.workspace_id === workspaceId)) {
+      try {
+        const { stdout } = await exec(this.daemonPath(), ["daemon", "status", "--data-dir", candidateDir], {
+          env,
+          timeout: 10_000,
+        });
+        const parsed = parseJsonObject<{
+          registrations?: Array<{ workspace_id?: string }>;
+          recent_registrations?: Array<{ workspace_id?: string; kind?: string; at?: string }>;
+        }>(stdout);
+        if (Array.isArray(parsed?.registrations)) registrations = parsed.registrations;
+        if (Array.isArray(parsed?.recent_registrations)) recentRegistrations = parsed.recent_registrations;
+      } catch {
+        /* Ignore unreadable or inaccessible standalone data directories. */
+      }
+    }
+
+    const items = (registrations ?? []).filter(
+      (item): item is { workspace_id: string } => typeof item.workspace_id === "string" && item.workspace_id.trim() !== "",
+    );
+    const stillRegistered = items.some((item) => item.workspace_id === workspaceId);
+    const otherWorkspaces = items.filter((item) => item.workspace_id !== workspaceId).length;
+    if (stillRegistered) {
+      return { matched: true, stillRegistered: true, otherWorkspaces };
+    }
+
+    // If the standalone Daemon beat us with a heartbeat during desktop enrollment and already pruned
+    // the revoked workspace locally, recent_registrations still proves it belonged to this workspace.
+    const cutoff = Date.now() - 2 * 60_000;
+    const recentlyRevoked = recentRegistrations.some((entry) => {
+      if (entry.workspace_id !== workspaceId) return false;
+      if (entry.kind !== "registration.revoked" && entry.kind !== "registration.unenrolled") return false;
+      if (!entry.at) return true;
+      const ts = Date.parse(entry.at);
+      return Number.isNaN(ts) || ts >= cutoff;
+    });
+    if (recentlyRevoked) {
+      return { matched: true, stillRegistered: false, otherWorkspaces };
+    }
+    return { matched: false, stillRegistered: false, otherWorkspaces: 0 };
   }
 
   private removeRegistration(workspaceId: string): void {
@@ -857,6 +1138,59 @@ async function defaultEnroll(
     const detail = `${failure.stderr ?? ""}`.trim() || `${failure.stdout ?? ""}`.trim();
     throw new Error(detail || failure.message || "Enrollment failed");
   }
+}
+
+/** Runs a bundled Daemon subcommand and returns its stdout/stderr; failures surface diagnostic text. */
+async function defaultCommand(
+  command: string,
+  args: string[],
+  options: { env: NodeJS.ProcessEnv; timeout: number },
+): Promise<{ stdout: string; stderr: string }> {
+  try {
+    const result = await execFileAsync(command, args, options);
+    return { stdout: String(result.stdout ?? ""), stderr: String(result.stderr ?? "") };
+  } catch (error) {
+    const failure = error as { stderr?: string; stdout?: string; message?: string };
+    const detail = `${failure.stderr ?? ""}`.trim() || `${failure.stdout ?? ""}`.trim();
+    throw new Error(detail || failure.message || "Daemon command failed");
+  }
+}
+
+function parseJsonObject<T>(output: string): T | null {
+  const text = firstJsonObject(output);
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+function samePath(left: string, right: string): boolean {
+  const a = path.resolve(left);
+  const b = path.resolve(right);
+  if (a === b) return true;
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+function defaultStandaloneDaemonDirs(platform: NodeJS.Platform): string[] {
+  const dirs: string[] = [];
+  if (platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA || (process.env.USERPROFILE ? path.join(process.env.USERPROFILE, "AppData", "Local") : "");
+    if (localAppData) dirs.push(path.join(localAppData, "PodGents"));
+    if (process.env.ProgramData) dirs.push(path.join(process.env.ProgramData, "PodGents"));
+    return dirs;
+  }
+  const xdg = process.env.XDG_DATA_HOME?.trim();
+  if (xdg) dirs.push(path.join(xdg, "podgents"));
+  const home = os.homedir();
+  if (home) dirs.push(path.join(home, ".local", "share", "podgents"));
+  if (platform === "linux") dirs.push("/var/lib/podgents");
+  return dirs;
 }
 
 /** Base address without trailing slashes; a sub-path deployment must keep its path. */

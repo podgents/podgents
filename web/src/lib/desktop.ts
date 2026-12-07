@@ -173,11 +173,21 @@ export interface LocalRuntimeStatus {
   workspaces?: string[];
   /** Account that enrolled each workspace, so switching accounts enrolls the new one. */
   owners?: Record<string, string>;
+  /** Workspaces where the user chose to keep using a standalone Daemon instead of enrolling. */
+  standaloneWorkspaces?: string[];
   version?: string;
   /** Pinned Pi version bundled inside this desktop build. */
   piVersion?: string;
   /** Set while the Daemon cannot run, so the settings page explains why the device is offline. */
   error?: LocalRuntimeError;
+}
+
+/** Result of stopping or cleaning up a local standalone Daemon after switching a workspace to desktop. */
+export interface StopStandaloneResult {
+  outcome: "stopped" | "kept_for_other_workspaces" | "not_found" | "manual_required";
+  otherWorkspaces?: number;
+  command?: string;
+  detail?: string;
 }
 
 /** Daemon limits the desktop shell stores in its own configuration file. */
@@ -204,6 +214,10 @@ export interface LocalRuntimeBridge {
   }) => Promise<LocalRuntimeStatus>;
   /** Disconnects a single workspace locally; absent in older shells. */
   disable?: (workspaceId: string) => Promise<LocalRuntimeStatus>;
+  /** Records that a workspace should keep using an existing standalone Daemon; absent in older shells. */
+  keepStandalone?: (workspaceId: string) => Promise<LocalRuntimeStatus>;
+  /** Unenrolls and stops an unused standalone Daemon after switching a workspace to desktop; absent in older shells. */
+  stopStandalone?: (workspaceId: string) => Promise<StopStandaloneResult>;
   /** Live updates when the shell enrolls, disconnects, or notices a revoked registration. */
   onStatus?: (listener: (status: LocalRuntimeStatus) => void) => () => void;
   /** Missing in shells that predate the settings page. */

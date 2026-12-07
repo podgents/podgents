@@ -439,14 +439,26 @@ type LocalRuntimeDevice struct {
 	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
 }
 
+// StandaloneMachine describes an active standalone Daemon on the same computer in this workspace.
+type StandaloneMachine struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Hostname      string     `json:"hostname,omitempty"`
+	DaemonVersion string     `json:"daemon_version,omitempty"`
+	DaemonState   string     `json:"daemon_state"`
+	LastSeenAt    *time.Time `json:"last_seen_at,omitempty"`
+}
+
 // LocalRuntimeStatus is the control-plane view of the caller's desktop local runtime in one workspace.
 // It lets the desktop shell distinguish "never enrolled", "active", "user disconnected",
-// "admin revoked" (blocked from re-enrolling until restored), and "restored".
+// "admin revoked" (blocked from re-enrolling until restored), and "restored", and reports any
+// active standalone Daemon sharing this computer in the same workspace.
 type LocalRuntimeStatus struct {
-	State     string               `json:"state"`
-	MachineID string               `json:"machine_id,omitempty"`
-	RevokedAt *time.Time           `json:"revoked_at,omitempty"`
-	Devices   []LocalRuntimeDevice `json:"devices,omitempty"`
+	State             string               `json:"state"`
+	MachineID         string               `json:"machine_id,omitempty"`
+	RevokedAt         *time.Time           `json:"revoked_at,omitempty"`
+	Devices           []LocalRuntimeDevice `json:"devices,omitempty"`
+	StandaloneMachine *StandaloneMachine   `json:"standalone_machine,omitempty"`
 }
 
 // RestoreResult is the response when an admin lifts an administrative revocation block on a desktop machine.
@@ -512,6 +524,12 @@ func (s *Service) LocalRuntimeStatusFor(ctx context.Context, workspaceID, actorI
 	var matched *desktopRow
 	machineID := strings.TrimSpace(target.MachineID)
 	deviceID := strings.TrimSpace(target.DeviceID)
+	normalizedDeviceID := ""
+	if deviceID != "" {
+		if normalized, err := normalizeDeviceID(deviceID); err == nil {
+			normalizedDeviceID = normalized
+		}
+	}
 	if machineID != "" {
 		if _, err := uuid.Parse(machineID); err == nil {
 			for i := range all {
@@ -521,35 +539,67 @@ func (s *Service) LocalRuntimeStatusFor(ctx context.Context, workspaceID, actorI
 				}
 			}
 		}
-	} else if deviceID != "" {
-		if normalized, err := normalizeDeviceID(deviceID); err == nil && normalized != "" {
-			for i := range all {
-				if all[i].deviceID == normalized {
-					matched = &all[i]
-					break
-				}
+	} else if normalizedDeviceID != "" {
+		for i := range all {
+			if all[i].deviceID == normalizedDeviceID {
+				matched = &all[i]
+				break
 			}
 		}
 	} else if len(all) > 0 {
 		matched = &all[0]
 	}
 
+	var standalone *StandaloneMachine
+	if normalizedDeviceID != "" {
+		standalone, err = s.activeStandaloneMachine(ctx, workspaceID, normalizedDeviceID, now)
+		if err != nil {
+			return LocalRuntimeStatus{}, err
+		}
+	}
+
 	if matched == nil {
-		return LocalRuntimeStatus{State: "none", Devices: devices}, nil
+		return LocalRuntimeStatus{State: "none", Devices: devices, StandaloneMachine: standalone}, nil
 	}
 	if matched.device.RevokedAt == nil {
-		return LocalRuntimeStatus{State: "active", MachineID: matched.device.ID, Devices: devices}, nil
+		return LocalRuntimeStatus{State: "active", MachineID: matched.device.ID, Devices: devices, StandaloneMachine: standalone}, nil
 	}
 	switch matched.reason {
 	case "admin_revoked":
-		return LocalRuntimeStatus{State: "admin_revoked", MachineID: matched.device.ID, RevokedAt: matched.device.RevokedAt, Devices: devices}, nil
+		return LocalRuntimeStatus{State: "admin_revoked", MachineID: matched.device.ID, RevokedAt: matched.device.RevokedAt, Devices: devices, StandaloneMachine: standalone}, nil
 	case "user_disconnected":
-		return LocalRuntimeStatus{State: "disconnected", MachineID: matched.device.ID, RevokedAt: matched.device.RevokedAt, Devices: devices}, nil
+		return LocalRuntimeStatus{State: "disconnected", MachineID: matched.device.ID, RevokedAt: matched.device.RevokedAt, Devices: devices, StandaloneMachine: standalone}, nil
 	case "restored":
-		return LocalRuntimeStatus{State: "restored", MachineID: matched.device.ID, RevokedAt: matched.device.RevokedAt, Devices: devices}, nil
+		return LocalRuntimeStatus{State: "restored", MachineID: matched.device.ID, RevokedAt: matched.device.RevokedAt, Devices: devices, StandaloneMachine: standalone}, nil
 	default:
-		return LocalRuntimeStatus{State: "none", MachineID: matched.device.ID, RevokedAt: matched.device.RevokedAt, Devices: devices}, nil
+		return LocalRuntimeStatus{State: "none", MachineID: matched.device.ID, RevokedAt: matched.device.RevokedAt, Devices: devices, StandaloneMachine: standalone}, nil
 	}
+}
+
+// activeStandaloneMachine returns an active standalone Daemon registered for the same hardware
+// identity in this workspace, or nil when none exists.
+func (s *Service) activeStandaloneMachine(ctx context.Context, workspaceID, deviceID string, now time.Time) (*StandaloneMachine, error) {
+	var item StandaloneMachine
+	var lastSeen *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text, name, coalesce(hostname, ''), coalesce(daemon_version, ''), last_seen_at
+		FROM machines
+		WHERE workspace_id = $1 AND kind = 'user' AND device_id = $2 AND revoked_at IS NULL
+		ORDER BY last_seen_at DESC NULLS LAST, created_at DESC
+		LIMIT 1`, workspaceID, deviceID,
+	).Scan(&item.ID, &item.Name, &item.Hostname, &item.DaemonVersion, &lastSeen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	if lastSeen != nil {
+		utc := lastSeen.UTC()
+		item.LastSeenAt = &utc
+	}
+	item.DaemonState = deriveState(item.LastSeenAt, now, s.opts.OfflineAfter)
+	return &item, nil
 }
 
 // desktopRuntimeAdminRevoked reports whether the targeted desktop device (or the user's latest

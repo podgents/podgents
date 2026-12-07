@@ -279,6 +279,18 @@ function boot(): void {
     if (!id) throw new Error("Invalid workspace id");
     return localRuntime?.disable(id);
   });
+  ipcMain.handle("podgents:local-runtime:keep-standalone", (event, workspaceId: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    const id = typeof workspaceId === "string" ? workspaceId.trim().slice(0, 64) : "";
+    if (!id) throw new Error("Invalid workspace id");
+    return localRuntime?.keepStandalone(id);
+  });
+  ipcMain.handle("podgents:local-runtime:stop-standalone", async (event, workspaceId: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    const id = typeof workspaceId === "string" ? workspaceId.trim().slice(0, 64) : "";
+    if (!id) throw new Error("Invalid workspace id");
+    return localRuntime?.stopStandaloneDaemon(id) ?? { outcome: "not_found" };
+  });
   // The runtime starts with the app: the desktop is meant to be a local execution host by default.
   // A failed start must not keep the shell from opening; the Agent page reports the missing runtime.
   void localRuntime.start().catch(() => {

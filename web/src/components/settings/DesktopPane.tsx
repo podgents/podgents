@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Server } from "lucide-react";
 
 import { DesktopPermissionsPanel } from "@/components/desktop/DesktopPermissionsPanel";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import {
+  clearStoredStandaloneWorkspace,
+  switchStandaloneToastMessage,
+} from "@/components/shell/DesktopRuntimeSync";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Pill } from "@/components/ui/pill";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
@@ -246,34 +251,52 @@ export function DesktopPane() {
       )
     : runtimeStatus?.state === "enrolled";
 
-  const connectionState: "admin_revoked" | "connected" | "disconnected" =
+  const standaloneMachine = remoteStatus?.standalone_machine ?? null;
+  const connectionState: "admin_revoked" | "connected" | "standalone" | "disconnected" =
     remoteStatus?.state === "admin_revoked"
       ? "admin_revoked"
       : locallyConnectedForWorkspace && (!remoteStatus || remoteStatus.state === "active")
         ? "connected"
-        : "disconnected";
+        : standaloneMachine
+          ? "standalone"
+          : "disconnected";
 
   const reconnectRuntime = async () => {
     if (!runtime || !canLocalRuntime || connectionBusy) return;
+    const switchingStandalone = Boolean(standaloneMachine);
     setConnectionBusy(true);
     try {
       const target = { machineId: localMachineId, deviceId: localDeviceId };
       const issued = await createLocalRuntimeToken(session.config, workspaceId, target);
       const next = await runtime.enable({ serverUrl, token: issued.token, workspaceId, userId });
+      clearStoredStandaloneWorkspace(workspaceId);
       setRuntimeStatus(next);
       setRuntimeError(next.state === "enrolled" ? next.error ?? null : null);
+      const cleanup =
+        switchingStandalone && runtime.stopStandalone
+          ? await runtime.stopStandalone(workspaceId).catch(() => null)
+          : null;
       const remote = await getLocalRuntimeStatus(session.config, workspaceId, {
         machineId: next.machineIds?.[workspaceId] ?? localMachineId,
         deviceId: next.deviceId ?? localDeviceId,
       }).catch(() => null);
       if (remote) setRemoteStatus(remote);
-      toast({ message: t("settings.desktop.runtimeReconnected") });
+      toast({
+        message: switchingStandalone
+          ? switchStandaloneToastMessage(cleanup, t)
+          : t("settings.desktop.runtimeReconnected"),
+      });
     } catch (error) {
       if (error instanceof ApiFailure && error.details?.reason === "desktop_runtime_revoked") {
         setRemoteStatus({ state: "admin_revoked" });
         toast({ message: t("settings.desktop.runtimeAdminRevokedHint"), tone: "error" });
       } else {
-        toast({ message: t("settings.desktop.runtimeReconnectFailed"), tone: "error" });
+        toast({
+          message: switchingStandalone
+            ? t("desktop.runtimeChoice.switchFailed")
+            : t("settings.desktop.runtimeReconnectFailed"),
+          tone: "error",
+        });
       }
     } finally {
       setConnectionBusy(false);
@@ -480,7 +503,9 @@ export function DesktopPane() {
                   ? t("settings.desktop.runtimeAdminRevoked")
                   : connectionState === "connected"
                     ? t("settings.desktop.runtimeEnrolled")
-                    : t("settings.desktop.runtimeIdle")}
+                    : connectionState === "standalone"
+                      ? t("settings.desktop.runtimeStandalone")
+                      : t("settings.desktop.runtimeIdle")}
               </span>
             ) : null}
           </CardHeader>
@@ -506,7 +531,7 @@ export function DesktopPane() {
                     {connectionBusy ? <MosaicSpinner size={12} /> : null}
                     {t("settings.desktop.runtimeDisconnect")}
                   </Button>
-                ) : connectionState === "disconnected" ? (
+                ) : connectionState === "standalone" || connectionState === "disconnected" ? (
                   <Button
                     size="sm"
                     variant="primary"
@@ -515,11 +540,34 @@ export function DesktopPane() {
                     aria-busy={connectionBusy}
                   >
                     {connectionBusy ? <MosaicSpinner size={12} /> : null}
-                    {t("settings.desktop.runtimeReconnect")}
+                    {connectionState === "standalone"
+                      ? t("settings.desktop.runtimeSwitchToDesktop")
+                      : t("settings.desktop.runtimeReconnect")}
                   </Button>
                 ) : null
               ) : null}
             </div>
+
+            {connectionState === "standalone" && standaloneMachine ? (
+              <div className="flex items-center gap-2.5 rounded-xl border border-line bg-surface-2 px-3.5 py-2.5">
+                <Server className="h-4 w-4 flex-none text-ink-3" aria-hidden="true" />
+                <div className="flex min-w-0 flex-1 items-baseline gap-2">
+                  <b className="truncate text-body text-ink">{standaloneMachine.name}</b>
+                  {standaloneMachine.daemon_version ? (
+                    <span className="flex-none font-mono text-mini text-ink-3">
+                      v{standaloneMachine.daemon_version}
+                    </span>
+                  ) : null}
+                </div>
+                <Pill tone={standaloneMachine.daemon_state === "online" ? "ok" : "warn"} size="sm">
+                  {standaloneMachine.daemon_state === "online" ||
+                  standaloneMachine.daemon_state === "offline" ||
+                  standaloneMachine.daemon_state === "unknown"
+                    ? t(`machine.state.${standaloneMachine.daemon_state}`)
+                    : standaloneMachine.daemon_state}
+                </Pill>
+              </div>
+            ) : null}
 
             {connectionState === "admin_revoked" ? (
               <div className="rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-small text-ink-2">
