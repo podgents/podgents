@@ -116,9 +116,10 @@ function AuthTopBar({ showBrand = true }: { showBrand?: boolean }) {
 
   return (
     <header
+      data-auth-topbar=""
       className={cn(
         "relative z-20 mx-auto flex w-full max-w-[1180px] items-center justify-between gap-2 px-4 pb-2 pt-[calc(1rem+var(--safe-top))] sm:gap-3 sm:px-5 sm:pt-5 desk:px-10",
-        isMacDesktop && "pt-9",
+        isMacDesktop && "pt-9 sm:pt-9",
       )}
     >
       {showBrand ? (

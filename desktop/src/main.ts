@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  nativeTheme,
   Notification,
   shell,
   systemPreferences,
@@ -28,6 +29,7 @@ import { openSetupWindow } from "./setup";
 import { SystemNotifications, type NotificationInput } from "./system-notifications";
 import { clearLeftoverBundles } from "./update-runner";
 import { UpdateService } from "./updater";
+import { applyWindowChrome, mainWindowChromeOptions, parseWindowChromeUpdate } from "./window-chrome";
 import { restoreBounds, trackWindowBounds } from "./window-state";
 
 app.setName("PodGents");
@@ -70,6 +72,12 @@ function boot(): void {
 
   ipcMain.on("podgents:info", (event) => {
     event.returnValue = { version: app.getVersion(), platform: process.platform };
+  });
+  ipcMain.on("podgents:window:chrome", (event, input: unknown) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
+    const update = parseWindowChromeUpdate(input);
+    if (!update) return;
+    applyWindowChrome(mainWindow, update, process.platform);
   });
   ipcMain.handle("podgents:update:state", () => updater?.state());
   ipcMain.handle("podgents:update:check", () => updater?.check(true));
@@ -343,11 +351,8 @@ function createMainWindow(base: string): void {
     minHeight: 640,
     show: false,
     title: "PodGents",
-    backgroundColor: "#f6f8f5",
-    // Keep the native traffic lights but let the web client draw the top bar.
-    ...(process.platform === "darwin"
-      ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 8, y: 10 } }
-      : {}),
+    // Integrate native window controls into the web client's top bar across macOS, Windows, and Linux.
+    ...mainWindowChromeOptions(process.platform, nativeTheme.shouldUseDarkColors),
     icon: path.join(app.getAppPath(), "build", "icon.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -359,6 +364,9 @@ function createMainWindow(base: string): void {
     },
   });
   mainWindow = window;
+  if (process.platform !== "darwin") {
+    window.setMenuBarVisibility(false);
+  }
 
   if (bounds.maximized) window.maximize();
   trackWindowBounds(window, (next) => saveState({ window: next }));

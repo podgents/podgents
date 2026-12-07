@@ -3,6 +3,12 @@ import path from "node:path";
 
 import { probeInstance, type ProbeResult } from "./instance";
 import { normalizeServerUrl } from "./lib/url";
+import {
+  applyWindowChrome,
+  resolveTitleBarOverlay,
+  setupWindowChromeOptions,
+  windowBackgroundColor,
+} from "./window-chrome";
 
 export interface SetupConnectResult {
   ok: boolean;
@@ -71,10 +77,7 @@ export function openSetupWindow(options: {
     maximizable: false,
     fullscreenable: false,
     title: "PodGents",
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0c1714" : "#f6f8f5",
-    ...(process.platform === "darwin"
-      ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 10 } }
-      : {}),
+    ...setupWindowChromeOptions(process.platform, nativeTheme.shouldUseDarkColors),
     parent: options.parent ?? undefined,
     modal: Boolean(options.parent),
     webPreferences: {
@@ -96,11 +99,23 @@ export function openSetupWindow(options: {
   };
   session = current;
 
+  const syncTheme = () => {
+    const dark = nativeTheme.shouldUseDarkColors;
+    const overlay = resolveTitleBarOverlay({ dark, surface: "canvas" });
+    applyWindowChrome(
+      window,
+      { ...overlay, backgroundColor: windowBackgroundColor(dark) },
+      process.platform,
+    );
+  };
+  nativeTheme.on("updated", syncTheme);
+
   void window.loadFile(path.join(app.getAppPath(), "setup", "setup.html"), {
     query: options.initial ? { initial: options.initial } : {},
   });
   window.once("ready-to-show", () => window.show());
   window.on("closed", () => {
+    nativeTheme.removeListener("updated", syncTheme);
     if (session === current) session = null;
     if (!current.connected) current.onClosed();
   });
