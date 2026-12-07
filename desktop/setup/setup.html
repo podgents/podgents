@@ -148,7 +148,7 @@
       .drag {
         position: fixed;
         inset: 0 0 auto 0;
-        height: 32px;
+        height: 36px;
         z-index: 20;
         display: none;
         -webkit-app-region: drag;
@@ -732,8 +732,33 @@
           versionEl.textContent = "v" + window.podgentsSetup.version;
           versionEl.setAttribute("data-visible", "true");
         }
-        if (window.podgentsSetup && window.podgentsSetup.platform === "darwin") {
-          document.getElementById("drag").style.display = "block";
+        var platform = window.podgentsSetup && window.podgentsSetup.platform;
+        var dragEl = document.getElementById("drag");
+        if (platform === "darwin" || platform === "win32" || platform === "linux") {
+          dragEl.style.display = "block";
+          if (platform === "win32" || platform === "linux") {
+            var syncSetupDrag = function () {
+              var wco = navigator.windowControlsOverlay;
+              if (wco && wco.visible && typeof wco.getTitlebarAreaRect === "function") {
+                var rect = wco.getTitlebarAreaRect();
+                var left = Math.max(0, Math.round(rect.x));
+                var right = Math.max(0, Math.round(window.innerWidth - (rect.x + rect.width)));
+                var height = Math.max(32, Math.round(rect.height || 36));
+                dragEl.style.left = left + "px";
+                dragEl.style.right = right + "px";
+                dragEl.style.height = height + "px";
+              } else {
+                dragEl.style.left = "0px";
+                dragEl.style.right = platform === "win32" ? "48px" : "0px";
+                dragEl.style.height = "36px";
+              }
+            };
+            syncSetupDrag();
+            window.addEventListener("resize", syncSetupDrag);
+            if (navigator.windowControlsOverlay && typeof navigator.windowControlsOverlay.addEventListener === "function") {
+              navigator.windowControlsOverlay.addEventListener("geometrychange", syncSetupDrag);
+            }
+          }
         }
 
         if (initial) {

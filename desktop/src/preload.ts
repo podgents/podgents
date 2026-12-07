@@ -169,39 +169,308 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
   },
 });
 
+interface WindowControlsOverlayRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface WindowControlsOverlayLike {
+  visible?: boolean;
+  getTitlebarAreaRect?: () => WindowControlsOverlayRect;
+  addEventListener?: (type: string, listener: () => void) => void;
+}
+
+const CHROME_FALLBACK = {
+  light: { bg: "#f6f8f5", surface: "#ffffff", symbol: "#4a5650" },
+  dark: { bg: "#0c1714", surface: "#121f1b", symbol: "#b4c2bb" },
+} as const;
+
+const COMPACT_OVERLAY_HEIGHT = 36;
+const DEFAULT_WIN_OVERLAY_WIDTH = 138;
+
+function toHexColor(value: string, fallback: string): string {
+  const trimmed = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+  const shortHex = /^#([0-9a-f]{3})$/i.exec(trimmed);
+  if (shortHex?.[1]) {
+    const [r, g, b] = shortHex[1].split("");
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  const rgb = /^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})/i.exec(trimmed);
+  if (rgb) {
+    const hex = [rgb[1], rgb[2], rgb[3]]
+      .map((channel) => Math.max(0, Math.min(255, Number(channel))).toString(16).padStart(2, "0"))
+      .join("");
+    return `#${hex}`;
+  }
+  return fallback;
+}
+
+function isDarkDocument(): boolean {
+  const attr = document.documentElement.getAttribute("data-theme");
+  if (attr === "dark") return true;
+  if (attr === "light") return false;
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function readChromePalette(): { bg: string; surface: string; symbol: string } {
+  const fallback = isDarkDocument() ? CHROME_FALLBACK.dark : CHROME_FALLBACK.light;
+  const styles = window.getComputedStyle(document.documentElement);
+  return {
+    bg: toHexColor(styles.getPropertyValue("--bg"), fallback.bg),
+    surface: toHexColor(styles.getPropertyValue("--surface"), fallback.surface),
+    symbol: toHexColor(styles.getPropertyValue("--ink-2"), fallback.symbol),
+  };
+}
+
+function findVisibleWorkspaceHeader(): HTMLElement | null {
+  const headers = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="sidebar-inset"] > header'));
+  for (const header of headers) {
+    const rect = header.getBoundingClientRect();
+    if (rect.height > 0 && window.getComputedStyle(header).display !== "none") {
+      return header;
+    }
+  }
+  return null;
+}
+
+function readWindowControlsOverlay(
+  platform: string,
+  targetHeight: number,
+): { active: boolean; left: number; right: number; height: number } {
+  const wco = (navigator as Navigator & { windowControlsOverlay?: WindowControlsOverlayLike }).windowControlsOverlay;
+  if (wco) {
+    if (!wco.visible) {
+      return { active: false, left: 0, right: 0, height: 0 };
+    }
+    const rect = typeof wco.getTitlebarAreaRect === "function" ? wco.getTitlebarAreaRect() : null;
+    if (rect && rect.width > 0 && rect.height > 0 && window.innerWidth > 0) {
+      const left = Math.max(0, Math.round(rect.x));
+      let right = Math.max(0, Math.round(window.innerWidth - (rect.x + rect.width)));
+      const height = Math.max(28, Math.min(64, Math.round(rect.height)));
+      if (platform === "win32" && left === 0 && right === 0) {
+        right = DEFAULT_WIN_OVERLAY_WIDTH;
+      }
+      return { active: left > 0 || right > 0, left, right, height };
+    }
+    if (platform === "win32") {
+      return { active: true, left: 0, right: DEFAULT_WIN_OVERLAY_WIDTH, height: targetHeight };
+    }
+    return { active: false, left: 0, right: 0, height: 0 };
+  }
+  if (platform === "win32") {
+    return { active: true, left: 0, right: DEFAULT_WIN_OVERLAY_WIDTH, height: targetHeight };
+  }
+  return { active: false, left: 0, right: 0, height: 0 };
+}
+
 /**
- * On macOS the window has no system title bar; the web client supplies the drag region.
- * The strip is only used on pages without the app sidebar (login, invite, reset).
+ * Integrates native window chrome into the web client across macOS, Windows, and Linux.
+ * - macOS: hiddenInset traffic lights sit above the sidebar header; web headers supply drag regions.
+ * - Windows/Linux: Window Controls Overlay integrates native caption buttons into the top bar,
+ *   reserving clearance for controls, console canvas, auth headers, and right-side sheets.
  */
 function installDesktopChrome(): void {
-  if (info.platform !== "darwin") return;
+  const platform = info.platform;
+  if (platform === "darwin") {
+    const style = document.createElement("style");
+    style.textContent = `
+      @media (min-width: 760px) {
+        html.podgents-desktop [data-sidebar="header"] { padding-top: 30px; -webkit-app-region: drag; }
+        html.podgents-desktop [data-sidebar="header"] :is(button, a, [role="button"]) { -webkit-app-region: no-drag; }
+      }
+      html.podgents-desktop [data-slot="sidebar-inset"] > header { -webkit-app-region: drag; }
+      html.podgents-desktop [data-slot="sidebar-inset"] > header :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
+      html.podgents-desktop .podgents-drag-strip {
+        position: fixed;
+        inset: 0 0 auto 0;
+        height: 22px;
+        z-index: 2147483647;
+        -webkit-app-region: drag;
+      }
+    `;
+    document.head.appendChild(style);
+    document.documentElement.classList.add("podgents-desktop", "podgents-desktop-mac");
+
+    const strip = document.createElement("div");
+    strip.className = "podgents-drag-strip";
+    document.body.appendChild(strip);
+
+    let lastBg = "";
+    const syncMacStrip = () => {
+      strip.hidden = Boolean(document.querySelector('[data-slot="sidebar"]'));
+    };
+    const syncMacTheme = () => {
+      const palette = readChromePalette();
+      if (palette.bg !== lastBg) {
+        lastBg = palette.bg;
+        ipcRenderer.send("podgents:window:chrome", {
+          color: palette.bg,
+          symbolColor: palette.symbol,
+          height: COMPACT_OVERLAY_HEIGHT,
+          backgroundColor: palette.bg,
+        });
+      }
+    };
+    new MutationObserver(syncMacStrip).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(syncMacTheme).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    window.addEventListener("load", syncMacTheme);
+    window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", syncMacTheme);
+    syncMacStrip();
+    syncMacTheme();
+    return;
+  }
+
+  if (platform !== "win32" && platform !== "linux") return;
 
   const style = document.createElement("style");
   style.textContent = `
-    @media (min-width: 760px) {
-      html.podgents-desktop [data-sidebar="header"] { padding-top: 30px; -webkit-app-region: drag; }
-      html.podgents-desktop [data-sidebar="header"] :is(button, a, [role="button"]) { -webkit-app-region: no-drag; }
-    }
-    html.podgents-desktop [data-slot="sidebar-inset"] > header { -webkit-app-region: drag; }
-    html.podgents-desktop [data-slot="sidebar-inset"] > header :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
-    html.podgents-desktop .podgents-drag-strip {
-      position: fixed;
-      inset: 0 0 auto 0;
-      height: 22px;
-      z-index: 2147483647;
+    html.podgents-desktop-wco [data-sidebar="header"] {
       -webkit-app-region: drag;
+    }
+    html.podgents-desktop-wco [data-sidebar="header"] :is(button, a, input, select, textarea, [role="button"]) {
+      -webkit-app-region: no-drag;
+    }
+    html.podgents-desktop-wco [data-slot="sidebar-inset"] > header {
+      -webkit-app-region: drag;
+    }
+    html.podgents-desktop-wco [data-slot="sidebar-inset"] > header :is(button, a, input, select, textarea, [role="button"]) {
+      -webkit-app-region: no-drag;
+    }
+    html.podgents-desktop-wco-right [data-slot="sidebar-inset"] > header {
+      padding-right: calc(var(--podgents-wco-right, 138px) + 16px);
+    }
+    html.podgents-desktop-wco [data-slot="sidebar-inset"] > header [data-guide="topbar-search"] {
+      width: clamp(180px, 24vw, 300px);
+    }
+    html.podgents-desktop-wco [data-slot="sidebar-inset"] > header [data-slot="breadcrumb-list"] {
+      flex-wrap: nowrap;
+      overflow: hidden;
+    }
+    @media (min-width: 761px) {
+      html.podgents-desktop-wco-left [data-sidebar="header"] {
+        padding-top: calc(var(--podgents-wco-height, 36px) + 8px);
+      }
+      html.podgents-desktop-wco-left [data-slot="sidebar-inset"] > header {
+        padding-left: max(20px, calc(var(--podgents-wco-left, 0px) - 68px + 16px));
+      }
+    }
+    html.podgents-desktop-wco.podgents-desktop-no-header [data-guide="console-canvas"] {
+      padding-top: var(--podgents-wco-height, 36px);
+    }
+    html.podgents-desktop-wco [data-auth-topbar],
+    html.podgents-desktop-wco:not(.podgents-desktop-has-sidebar) #root > div > header {
+      padding-top: calc(var(--podgents-wco-height, 36px) + 10px);
+    }
+    html.podgents-desktop-wco-right:not(.podgents-desktop-no-header) [data-slot="sheet-overlay"],
+    html.podgents-desktop-wco-right:not(.podgents-desktop-no-header) [data-slot="sheet-content"][data-side="right"] {
+      top: max(var(--podgents-header-height, 56px), var(--podgents-wco-height, 55px));
+    }
+    html.podgents-desktop-wco-right:not(.podgents-desktop-no-header) [data-slot="sheet-content"][data-side="right"] {
+      height: calc(100% - max(var(--podgents-header-height, 56px), var(--podgents-wco-height, 55px)));
+    }
+    html.podgents-desktop-wco-right.podgents-desktop-no-header [data-slot="sheet-overlay"],
+    html.podgents-desktop-wco-right.podgents-desktop-no-header [data-slot="sheet-content"][data-side="right"] {
+      top: var(--podgents-wco-height, 36px);
+    }
+    html.podgents-desktop-wco-right.podgents-desktop-no-header [data-slot="sheet-content"][data-side="right"] {
+      height: calc(100% - var(--podgents-wco-height, 36px));
+      border-top: 1px solid var(--line);
+    }
+    html.podgents-desktop-wco .podgents-drag-strip {
+      position: fixed;
+      top: 0;
+      left: var(--podgents-wco-left, 0px);
+      right: var(--podgents-wco-right, 0px);
+      height: var(--podgents-wco-height, 36px);
+      z-index: 25;
+      -webkit-app-region: drag;
+    }
+    html.podgents-desktop-wco.podgents-desktop-has-sidebar .podgents-drag-strip {
+      left: max(68px, var(--podgents-wco-left, 0px));
     }
   `;
   document.head.appendChild(style);
-  document.documentElement.classList.add("podgents-desktop");
+  document.documentElement.classList.add(
+    "podgents-desktop",
+    platform === "win32" ? "podgents-desktop-win" : "podgents-desktop-linux",
+  );
 
   const strip = document.createElement("div");
   strip.className = "podgents-drag-strip";
   document.body.appendChild(strip);
+
+  let syncScheduled = false;
+  let lastChromeKey = "";
+  let lastVarsKey = "";
+
   const sync = () => {
-    strip.hidden = Boolean(document.querySelector('[data-slot="sidebar"]'));
+    const root = document.documentElement;
+    const hasSidebar = Boolean(document.querySelector('[data-slot="sidebar"]'));
+    const visibleHeader = findVisibleWorkspaceHeader();
+    const headerHeight = visibleHeader ? Math.round(visibleHeader.getBoundingClientRect().height) : 0;
+    const targetHeight = headerHeight > 0
+      ? Math.max(32, Math.min(64, headerHeight - 1))
+      : COMPACT_OVERLAY_HEIGHT;
+    const wco = readWindowControlsOverlay(platform, targetHeight);
+    const effectiveHeight = wco.active ? wco.height || targetHeight : 0;
+
+    root.classList.toggle("podgents-desktop-wco", wco.active);
+    root.classList.toggle("podgents-desktop-wco-right", wco.active && wco.right > 0);
+    root.classList.toggle("podgents-desktop-wco-left", wco.active && wco.left > 0);
+    root.classList.toggle("podgents-desktop-has-sidebar", hasSidebar);
+    root.classList.toggle("podgents-desktop-no-header", !visibleHeader);
+
+    const varsKey = `${wco.left}|${wco.right}|${effectiveHeight}|${headerHeight}`;
+    if (varsKey !== lastVarsKey) {
+      lastVarsKey = varsKey;
+      root.style.setProperty("--podgents-wco-left", `${wco.left}px`);
+      root.style.setProperty("--podgents-wco-right", `${wco.right}px`);
+      root.style.setProperty("--podgents-wco-height", `${effectiveHeight}px`);
+      root.style.setProperty("--podgents-header-height", `${headerHeight}px`);
+    }
+
+    strip.hidden = !wco.active || Boolean(visibleHeader);
+
+    const palette = readChromePalette();
+    const color = visibleHeader ? palette.surface : palette.bg;
+    const chromeKey = `${color}|${palette.symbol}|${targetHeight}|${palette.bg}`;
+    if (chromeKey !== lastChromeKey) {
+      lastChromeKey = chromeKey;
+      ipcRenderer.send("podgents:window:chrome", {
+        color,
+        symbolColor: palette.symbol,
+        height: targetHeight,
+        backgroundColor: palette.bg,
+      });
+    }
   };
-  new MutationObserver(sync).observe(document.body, { childList: true, subtree: true });
+
+  const scheduleSync = () => {
+    if (syncScheduled) return;
+    syncScheduled = true;
+    window.requestAnimationFrame(() => {
+      syncScheduled = false;
+      sync();
+    });
+  };
+
+  new MutationObserver(scheduleSync).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(scheduleSync).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+  window.addEventListener("resize", scheduleSync);
+  window.addEventListener("hashchange", scheduleSync);
+  window.addEventListener("load", scheduleSync);
+  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", scheduleSync);
+  const wco = (navigator as Navigator & { windowControlsOverlay?: WindowControlsOverlayLike }).windowControlsOverlay;
+  wco?.addEventListener?.("geometrychange", scheduleSync);
   sync();
 }
 
