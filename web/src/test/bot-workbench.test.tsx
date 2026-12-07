@@ -372,6 +372,18 @@ describe("BotConfigPane", () => {
     expect(errorReasonKey("forbidden", "delegated_by_must_be_self")).toBe(
       "error.reason.forbidden.delegated_by_must_be_self",
     );
+    expect(errorReasonKey("forbidden", "bot_memory_manager_only")).toBe(
+      "error.reason.forbidden.bot_memory_manager_only",
+    );
+    expect(errorReasonKey("forbidden", "not_followup_owner")).toBe(
+      "error.reason.forbidden.not_followup_owner",
+    );
+    expect(errorReasonKey("conflict", "wakeup_already_queued")).toBe(
+      "error.reason.conflict.wakeup_already_queued",
+    );
+    expect(errorReasonKey("conflict", "cooldown_active")).toBe(
+      "error.reason.conflict.cooldown_active",
+    );
 
     const selfDelegated = sampleBotView({ delegated_by: "u1", delegated_by_name: "陈鹏" });
     const { unmount } = wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={selfDelegated} />);
