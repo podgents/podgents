@@ -1,7 +1,7 @@
 {
   "name": "@podgents/web",
   "private": true,
-  "version": "0.1.0.1",
+  "version": "0.1.0.2",
   "type": "module",
   "description": "PodGents web client (React + TypeScript + Tailwind + shadcn/ui)",
   "scripts": {
