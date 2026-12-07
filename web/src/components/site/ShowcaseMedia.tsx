@@ -151,7 +151,7 @@ export function ShowcaseLightbox({
       aria-modal="true"
       aria-label={item.alt}
       onClick={onClose}
-      className="fixed inset-0 z-50 flex touch-none overscroll-contain items-center justify-center p-3 backdrop-blur-sm desk:p-10"
+      className="fixed inset-0 z-50 flex overscroll-contain items-center justify-center p-3 backdrop-blur-sm desk:p-10"
       style={{ backgroundColor: "rgba(9, 17, 14, 0.88)" }}
     >
       <div

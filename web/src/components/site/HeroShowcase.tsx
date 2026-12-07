@@ -113,12 +113,12 @@ export function HeroShowcase() {
               aria-selected={selected}
               aria-controls={panelId}
               onClick={() => setActive(chapter.id)}
-              style={selected ? { boxShadow: "var(--seg-thumb-shadow)" } : undefined}
               className={cn(
-                "group flex min-h-[42px] items-center gap-2 rounded-[9px] border px-3.5 py-2 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:shadow-ring last:col-span-2 sm:last:col-span-1",
+                "group flex min-h-[42px] items-center gap-2 rounded-[9px] border px-3.5 py-2 text-left transition-colors duration-200 focus-visible:outline-none last:col-span-2 sm:last:col-span-1",
                 selected
-                  ? "border-line-2 bg-surface text-ink"
+                  ? "border-line-2 bg-surface text-ink shadow-[var(--seg-thumb-shadow)]"
                   : "border-transparent bg-transparent text-ink-3 hover:bg-surface-3 hover:text-ink",
+                "focus-visible:shadow-ring",
               )}
             >
               <span
