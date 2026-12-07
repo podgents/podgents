@@ -1798,6 +1798,10 @@ paths:
           in: query
           schema: { type: boolean, default: false }
           description: true 返回已归档的 Agent；默认只返回在用的 Agent。
+        - name: bot
+          in: query
+          schema: { type: boolean, default: false }
+          description: true 仅返回已开启 Bot 模式的 Agent。
       responses:
         "200":
           description: Agent 列表
@@ -1981,6 +1985,384 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AgentRestoreResult" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: getAgentBot
+      summary: 获取 Agent 的 Bot 配置与实时派生状态
+      responses:
+        "200":
+          description: Bot 视图（未开启过时返回默认 disabled 视图）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotView" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [agent]
+      operationId: updateAgentBot
+      summary: 更新 Bot 配置（委托人、巡检槽位、免打扰、日预算、心跳等）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotUpdateInput" }
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotView" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/enable:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: enableAgentBot
+      summary: 开启 Bot 模式（首次自动创建常驻主会话）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotUpdateInput" }
+      responses:
+        "200":
+          description: 已开启
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotView" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/disable:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: disableAgentBot
+      summary: 关闭 Bot 模式（保留主会话、记忆与待办）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      responses:
+        "200":
+          description: 已关闭
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotView" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/pause:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: pauseAgentBot
+      summary: 暂停 Bot 自主唤醒
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      responses:
+        "200":
+          description: 已暂停
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotView" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/resume:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: resumeAgentBot
+      summary: 恢复 Bot 自主唤醒
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      responses:
+        "200":
+          description: 已恢复
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotView" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/wake:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: wakeAgentBot
+      summary: 手动立即唤醒 Bot
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                prompt: { type: string }
+                slot_id: { type: string }
+      responses:
+        "202":
+          description: 已入队
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWakeup" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/memory:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: getAgentBotMemory
+      summary: 读取 Bot 长期记忆（MEMORY.md）
+      responses:
+        "200":
+          description: 长期记忆
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotMemory" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [agent]
+      operationId: setAgentBotMemory
+      summary: 覆盖写入 Bot 长期记忆（默认 8192 字节上限，支持 If-Match 乐观锁）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string }
+      responses:
+        "200":
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotMemory" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agent]
+      operationId: clearAgentBotMemory
+      summary: 清空 Bot 长期记忆
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      responses:
+        "200":
+          description: 已清空
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotMemory" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/memory/append:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: appendAgentBotMemory
+      summary: 追加写入 Bot 长期记忆
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string }
+      responses:
+        "200":
+          description: 已追加
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotMemory" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/todos:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: listAgentBotTodos
+      summary: 列出 Bot 待办清单（Open Work）
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [open, done, cancelled, all] }
+      responses:
+        "200":
+          description: 待办列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BotTodo" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agent]
+      operationId: createAgentBotTodo
+      summary: 新增 Bot 待办
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotTodoCreateInput" }
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotTodo" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/todos/{todo_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: todo_id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [agent]
+      operationId: updateAgentBotTodo
+      summary: 更新 Bot 待办
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotTodoUpdateInput" }
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotTodo" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agent]
+      operationId: deleteAgentBotTodo
+      summary: 删除 Bot 待办
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "204":
+          description: 已删除
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/followups:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: listAgentBotFollowups
+      summary: 列出 Bot 预约跟进（默认 scheduled）
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: 跟进列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BotWakeup" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agent]
+      operationId: createAgentBotFollowup
+      summary: 新增一次性延迟预约跟进（单 Bot 未执行上限 32 条）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotFollowupCreateInput" }
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWakeup" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/followups/{wakeup_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: wakeup_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [agent]
+      operationId: cancelAgentBotFollowup
+      summary: 取消未执行的预约跟进
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200":
+          description: 已取消
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWakeup" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/wakeups:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: listAgentBotWakeups
+      summary: 查询 Bot 最近唤醒记录（含 silent 与 skipped_*）
+      parameters:
+        - name: source
+          in: query
+          schema: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake, all] }
+        - name: status
+          in: query
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: 唤醒记录列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BotWakeup" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/topics:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -1998,6 +2380,10 @@ paths:
           in: query
           schema: { type: string }
           description: 标题模糊匹配
+        - name: kind
+          in: query
+          schema: { type: string, enum: [standard, bot_home, all], default: standard }
+          description: 话题类型筛选；默认仅返回 standard，可显式查询 bot_home 或 all
         - name: status
           in: query
           schema: { type: string, enum: [todo, in_progress, awaiting_feedback, done, cancelled] }
@@ -2432,6 +2818,11 @@ paths:
           required: false
           schema: { type: string }
           description: 只返回绑定该工作群的规则
+        - name: bot_agent_id
+          in: query
+          required: false
+          schema: { type: string }
+          description: 只返回绑定该 Bot 智能体的例行任务
         - name: archived
           in: query
           required: false
@@ -7018,6 +7409,8 @@ components:
         mcp_servers:
           type: array
           items: { $ref: "#/components/schemas/McpRef" }
+        bot:
+          $ref: "#/components/schemas/BotSummary"
         variables:
           type: array
           items: { $ref: "#/components/schemas/VariableRef" }
@@ -7632,6 +8025,7 @@ components:
         id: { type: string }
         workspace_id: { type: string }
         parent_topic_id: { type: string }
+        kind: { type: string, enum: [standard, bot_home] }
         title: { type: string }
         visibility: { type: string, enum: [public, private] }
         status: { type: string, enum: [todo, in_progress, awaiting_feedback, done, cancelled] }
@@ -7872,6 +8266,10 @@ components:
         workspace_id: { type: string }
         work_group_id: { type: string }
         work_group_name: { type: string }
+        bot_agent_id: { type: string }
+        target_topic_id: { type: string }
+        silent_on_no_reply: { type: boolean }
+        slot_id: { type: string }
         name: { type: string, maxLength: 80 }
         description: { type: string, maxLength: 500 }
         icon: { type: string }
@@ -7897,6 +8295,10 @@ components:
       required: [name, icon, color, enabled, trigger, steps]
       properties:
         work_group_id: { type: string, description: 空表示空间级流程；非空时由工作群名册执行 }
+        bot_agent_id: { type: string, description: 绑定的 Bot 智能体标识；缺省目标话题自动指向该 Bot 常驻主会话 }
+        target_topic_id: { type: string, description: 复用的目标话题标识；非空时不再新建临时运行话题 }
+        silent_on_no_reply: { type: boolean, description: Bot 例行任务无实质输出（NO_REPLY）时保持静默；绑定 Bot 时默认 true }
+        slot_id: { type: string, description: 运行时池槽位覆盖标识 }
         name: { type: string, maxLength: 80 }
         description: { type: string, maxLength: 500 }
         icon: { type: string }
@@ -10339,6 +10741,176 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/SearchResultItem" }
+
+    BotSummary:
+      type: object
+      required: [enabled, autonomy_paused, state]
+      properties:
+        enabled: { type: boolean }
+        autonomy_paused: { type: boolean }
+        state:
+          type: string
+          enum: [disabled, offline, working, queued, needs_you, budget_reached, paused, sleeping]
+        home_topic_id: { type: string }
+        next_wake_at: { type: string, format: date-time }
+
+    BotQuietHours:
+      type: object
+      required: [enabled, start, end, timezone]
+      properties:
+        enabled: { type: boolean }
+        start: { type: string, pattern: "^([01][0-9]|2[0-3]):([0-5][0-9])$" }
+        end: { type: string, pattern: "^([01][0-9]|2[0-3]):([0-5][0-9])$" }
+        timezone: { type: string }
+
+    BotStatus:
+      type: object
+      required: [state, today_wake_count, today_token_usage, open_todo_count, pending_followup_count, routine_count, pending_approval_count, memory_bytes, memory_max_bytes, browser_session]
+      properties:
+        state:
+          type: string
+          enum: [disabled, offline, working, queued, needs_you, budget_reached, paused, sleeping]
+        next_wake_at: { type: string, format: date-time }
+        today_wake_count: { type: integer }
+        today_token_usage: { type: integer, format: int64 }
+        open_todo_count: { type: integer }
+        pending_followup_count: { type: integer }
+        routine_count: { type: integer }
+        pending_approval_count: { type: integer }
+        active_run_id: { type: string }
+        active_run_started_at: { type: string, format: date-time }
+        active_wakeup_source: { type: string }
+        last_wake_at: { type: string, format: date-time }
+        last_wake_status: { type: string }
+        memory_bytes: { type: integer }
+        memory_max_bytes: { type: integer }
+        browser_session: { type: string }
+
+    BotView:
+      type: object
+      required: [agent_id, workspace_id, configured, enabled, autonomy_paused, wake_slot_id, quiet_hours, daily_wake_limit, daily_token_budget, min_wake_interval_seconds, heartbeat_enabled, heartbeat_interval_minutes, heartbeat_prompt, version, status]
+      properties:
+        agent_id: { type: string }
+        workspace_id: { type: string }
+        configured: { type: boolean }
+        enabled: { type: boolean }
+        autonomy_paused: { type: boolean }
+        delegated_by: { type: string }
+        delegated_by_name: { type: string }
+        home_topic_id: { type: string }
+        wake_slot_id: { type: string }
+        quiet_hours: { $ref: "#/components/schemas/BotQuietHours" }
+        daily_wake_limit: { type: integer, minimum: 0 }
+        daily_token_budget: { type: integer, format: int64, minimum: 0 }
+        min_wake_interval_seconds: { type: integer, minimum: 0 }
+        heartbeat_enabled: { type: boolean }
+        heartbeat_interval_minutes: { type: integer, minimum: 5 }
+        heartbeat_prompt: { type: string }
+        next_heartbeat_at: { type: string, format: date-time }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        status: { $ref: "#/components/schemas/BotStatus" }
+
+    BotUpdateInput:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        autonomy_paused: { type: boolean }
+        delegated_by: { type: string }
+        wake_slot_id: { type: string }
+        quiet_hours: { $ref: "#/components/schemas/BotQuietHours" }
+        daily_wake_limit: { type: integer, minimum: 0 }
+        daily_token_budget: { type: integer, format: int64, minimum: 0 }
+        min_wake_interval_seconds: { type: integer, minimum: 0 }
+        heartbeat_enabled: { type: boolean }
+        heartbeat_interval_minutes: { type: integer, minimum: 5 }
+        heartbeat_prompt: { type: string }
+
+    BotMemory:
+      type: object
+      required: [workspace_id, agent_id, content, size_bytes, max_bytes, remaining_bytes, version]
+      properties:
+        workspace_id: { type: string }
+        agent_id: { type: string }
+        content: { type: string }
+        size_bytes: { type: integer }
+        max_bytes: { type: integer }
+        remaining_bytes: { type: integer }
+        version: { type: integer }
+        updated_by_kind: { type: string, enum: [user, agent, system] }
+        updated_by_id: { type: string }
+        updated_at: { type: string, format: date-time }
+
+    BotTodo:
+      type: object
+      required: [id, workspace_id, agent_id, title, note, status, created_by_kind, created_by_id, version, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        agent_id: { type: string }
+        title: { type: string }
+        note: { type: string }
+        status: { type: string, enum: [open, done, cancelled] }
+        due_at: { type: string, format: date-time }
+        follow_up_at: { type: string, format: date-time }
+        created_by_kind: { type: string, enum: [user, agent, system] }
+        created_by_id: { type: string }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    BotTodoCreateInput:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        note: { type: string }
+        due_at: { type: string, format: date-time }
+        follow_up_at: { type: string, format: date-time }
+
+    BotTodoUpdateInput:
+      type: object
+      properties:
+        title: { type: string }
+        note: { type: string }
+        status: { type: string, enum: [open, done, cancelled] }
+        due_at: { type: string, format: date-time }
+        clear_due_at: { type: boolean }
+        follow_up_at: { type: string, format: date-time }
+        clear_follow_up_at: { type: boolean }
+
+    BotWakeup:
+      type: object
+      required: [id, workspace_id, agent_id, source, prompt, scheduled_at, status, created_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        agent_id: { type: string }
+        source: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake] }
+        source_id: { type: string }
+        todo_id: { type: string }
+        prompt: { type: string }
+        slot_id: { type: string }
+        scheduled_at: { type: string, format: date-time }
+        status:
+          type: string
+          enum: [scheduled, queued, running, completed, silent, skipped_quiet_hours, skipped_budget, skipped_done, failed, cancelled]
+        run_id: { type: string }
+        work_item_id: { type: string }
+        reason: { type: string }
+        created_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+
+    BotFollowupCreateInput:
+      type: object
+      required: [prompt]
+      properties:
+        prompt: { type: string }
+        scheduled_at: { type: string, format: date-time }
+        in_seconds: { type: integer, minimum: 1 }
+        todo_id: { type: string }
+        slot_id: { type: string }
 
     EventEnvelope:
       type: object

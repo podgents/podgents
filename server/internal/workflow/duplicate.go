@@ -20,16 +20,21 @@ func (s *Service) Duplicate(ctx context.Context, workspaceID, workflowID, userID
 	if err != nil {
 		return Workflow{}, err
 	}
+	silent := source.SilentOnNoReply
 	in := Write{
-		WorkGroupID: source.WorkGroupID,
-		Name:        name,
-		Description: source.Description,
-		Icon:        source.Icon,
-		Color:       source.Color,
-		Enabled:     false,
-		HideTopic:   source.HideTopic,
-		Trigger:     copyTrigger(source.Trigger, s.now()),
-		Steps:       source.Steps,
+		WorkGroupID:     source.WorkGroupID,
+		BotAgentID:      source.BotAgentID,
+		TargetTopicID:   source.TargetTopicID,
+		SilentOnNoReply: &silent,
+		SlotID:          source.SlotID,
+		Name:            name,
+		Description:     source.Description,
+		Icon:            source.Icon,
+		Color:           source.Color,
+		Enabled:         false,
+		HideTopic:       source.HideTopic,
+		Trigger:         copyTrigger(source.Trigger, s.now()),
+		Steps:           source.Steps,
 	}
 	return s.Create(ctx, workspaceID, userID, in)
 }

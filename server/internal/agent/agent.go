@@ -95,6 +95,23 @@ type Agent struct {
 	// ArchivedAt is set when the agent is set aside; archived agents stay readable and restorable.
 	ArchivedAt *time.Time      `json:"archived_at,omitempty"`
 	Runtime    *RuntimeSummary `json:"runtime,omitempty"`
+	// Bot carries the lightweight Bot summary when Bot mode has been configured for this agent.
+	Bot *BotSummary `json:"bot,omitempty"`
+}
+
+// BotSummary is the lightweight Bot mode projection embedded in agent list and detail responses
+// so clients render Bot filters, status indicators, and next wake times without N+1 calls.
+type BotSummary struct {
+	Enabled        bool       `json:"enabled"`
+	AutonomyPaused bool       `json:"autonomy_paused"`
+	State          string     `json:"state"`
+	HomeTopicID    string     `json:"home_topic_id,omitempty"`
+	NextWakeAt     *time.Time `json:"next_wake_at,omitempty"`
+}
+
+// BotSummaryLoader batch-loads lightweight Bot summaries for rendered agents.
+type BotSummaryLoader interface {
+	LoadAgentSummaries(ctx context.Context, workspaceID string, agents []Agent) (map[string]BotSummary, error)
 }
 
 // RuntimeSummary aggregates the tool state needed for execution so the UI can explain why some
@@ -229,6 +246,8 @@ type Service struct {
 	official OfficialRuntime
 	// models reads the workspace model service used by the official runtime; nil means unconfigured.
 	models ModelService
+	// bots hydrates lightweight Bot summaries onto list and detail responses without N+1 queries.
+	bots BotSummaryLoader
 }
 
 // OfficialRuntime provisions the platform-provided execution host for a workspace.
@@ -272,6 +291,9 @@ func (s *Service) SetOfficialRuntime(runtime OfficialRuntime) { s.official = run
 
 // SetModelService injects the workspace model endpoint source.
 func (s *Service) SetModelService(models ModelService) { s.models = models }
+
+// SetBotSummaryLoader injects batch Bot summary hydration for agent list and detail responses.
+func (s *Service) SetBotSummaryLoader(loader BotSummaryLoader) { s.bots = loader }
 
 var (
 	variableKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
@@ -568,6 +590,7 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, manage
 		out = append(out, s.render(p.row, p.cfg, skillRefs, connectionRefs, machines, quotas, slotStates,
 			access.forAgent(p.row.ID, p.row.CreatedBy, p.row.Visibility), service))
 	}
+	s.attachBotSummaries(ctx, workspaceID, out)
 	return out, nil
 }
 
@@ -630,8 +653,30 @@ func (s *Service) Get(ctx context.Context, workspaceID, agentID, viewerID string
 	if err != nil {
 		return Agent{}, err
 	}
-	return s.render(row, cfg, skillRefs, connectionRefs, machines, quotas, slotStates,
-		access.forAgent(row.ID, row.CreatedBy, row.Visibility), s.modelServiceView(ctx, workspaceID)), nil
+	rendered := s.render(row, cfg, skillRefs, connectionRefs, machines, quotas, slotStates,
+		access.forAgent(row.ID, row.CreatedBy, row.Visibility), s.modelServiceView(ctx, workspaceID))
+	slice := []Agent{rendered}
+	s.attachBotSummaries(ctx, workspaceID, slice)
+	return slice[0], nil
+}
+
+func (s *Service) attachBotSummaries(ctx context.Context, workspaceID string, items []Agent) {
+	if s.bots == nil || len(items) == 0 {
+		return
+	}
+	summaries, err := s.bots.LoadAgentSummaries(ctx, workspaceID, items)
+	if err != nil {
+		if s.opts.Logger != nil {
+			s.opts.Logger.Warn("bot_summary_load_failed", "workspace_id", workspaceID, "error", err)
+		}
+		return
+	}
+	for i := range items {
+		if summary, ok := summaries[items[i].ID]; ok {
+			copySummary := summary
+			items[i].Bot = &copySummary
+		}
+	}
 }
 
 // Create creates an agent and writes config version 1. Any workspace member may create their own agent (AG-01).
@@ -880,6 +925,32 @@ func (s *Service) saveWith(ctx context.Context, workspaceID, actorID, agentID st
 				return Agent{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "agent_name_exists"})
 			}
 			return Agent{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if cfg.Visibility != row.Visibility {
+			// Keep the bot's persistent home topic subtree aligned with the agent's visibility.
+			if _, err := tx.Exec(ctx, `
+				WITH RECURSIVE tree AS (
+					SELECT home_topic_id AS id FROM agent_bots
+					WHERE workspace_id = $1 AND agent_id = $2 AND home_topic_id IS NOT NULL
+					UNION ALL
+					SELECT child.id FROM topics child
+					JOIN tree ON child.parent_topic_id = tree.id
+					WHERE child.workspace_id = $1 AND child.deleted_at IS NULL
+				)
+				UPDATE topics SET visibility = $3, version = version + 1, updated_at = now()
+				WHERE workspace_id = $1 AND id IN (SELECT id FROM tree)`,
+				workspaceID, agentID, cfg.Visibility); err != nil {
+				return Agent{}, v1.NewAPIError(v1.ErrInternal, nil)
+			}
+			if cfg.Visibility == "private" {
+				// Private agents may only execute under their creator's grants.
+				if _, err := tx.Exec(ctx, `
+					UPDATE agent_bots SET delegated_by = $3, version = version + 1, updated_at = now()
+					WHERE workspace_id = $1 AND agent_id = $2 AND delegated_by <> $3`,
+					workspaceID, agentID, row.CreatedBy); err != nil {
+					return Agent{}, v1.NewAPIError(v1.ErrInternal, nil)
+				}
+			}
 		}
 		if err := s.clearReplacedSecrets(ctx, tx, workspaceID, previous, cfg.Variables); err != nil {
 			return Agent{}, err

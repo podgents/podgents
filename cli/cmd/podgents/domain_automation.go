@@ -28,6 +28,9 @@ func runAutomationList(inv *invocation) int {
 	if group := strings.TrimSpace(inv.flags.String("group")); group != "" {
 		query.Set("work_group_id", group)
 	}
+	if botID := strings.TrimSpace(inv.flags.String("bot")); botID != "" {
+		query.Set("bot_agent_id", botID)
+	}
 	if inv.flags.Bool("archived") {
 		query.Set("archived", "true")
 	}
@@ -72,9 +75,9 @@ func (inv *invocation) automationBody() (map[string]any, error) {
 // automationFieldFlags are the flags that change one recipe field; they cannot be combined with
 // `--file`, which already carries the whole recipe.
 var automationFieldFlags = []string{
-	"name", "description", "icon", "color", "group", "steps-file",
+	"name", "description", "icon", "color", "group", "bot", "target-topic", "slot", "steps-file",
 	"trigger", "cron", "at", "interval-minutes", "timezone", "event",
-	"enable", "disable", "hide-topic", "show-topic",
+	"enable", "disable", "hide-topic", "show-topic", "silent-on-no-reply", "no-silent-on-no-reply",
 }
 
 // automationWrite builds the create/update payload. A recipe file is sent verbatim; otherwise the
@@ -134,7 +137,11 @@ func (inv *invocation) validateAutomationFlags() error {
 			}
 		}
 	}
-	for _, pair := range [][2]string{{"enable", "disable"}, {"hide-topic", "show-topic"}} {
+	for _, pair := range [][2]string{
+		{"enable", "disable"},
+		{"hide-topic", "show-topic"},
+		{"silent-on-no-reply", "no-silent-on-no-reply"},
+	} {
 		if inv.flags.Bool(pair[0]) && inv.flags.Bool(pair[1]) {
 			return &cli.UsageError{Code: "cli.usage", Reason: "conflicting_flags",
 				Details: map[string]any{"flag": "--" + pair[0], "conflicts_with": "--" + pair[1]}}
@@ -165,10 +172,13 @@ func automationRecipe(current map[string]any) map[string]any {
 	if current == nil {
 		return body
 	}
-	for _, key := range []string{"work_group_id", "name", "description", "icon", "color", "trigger", "steps"} {
+	for _, key := range []string{"work_group_id", "bot_agent_id", "target_topic_id", "slot_id", "name", "description", "icon", "color", "trigger", "steps"} {
 		if value, ok := current[key]; ok && value != nil {
 			body[key] = value
 		}
+	}
+	if value, ok := current["silent_on_no_reply"].(bool); ok {
+		body["silent_on_no_reply"] = value
 	}
 	if value, ok := current["enabled"].(bool); ok {
 		body["enabled"] = value
@@ -182,13 +192,20 @@ func automationRecipe(current map[string]any) map[string]any {
 // applyAutomationFlags writes every explicitly set field into the payload. Values are not validated
 // here: the server owns recipe validation and reports the field that is wrong.
 func (inv *invocation) applyAutomationFlags(body map[string]any) error {
-	for _, name := range []string{"name", "description", "icon", "color", "group"} {
+	for _, name := range []string{"name", "description", "icon", "color", "group", "bot", "target-topic", "slot"} {
 		if !inv.flags.Changed(name) {
 			continue
 		}
 		key := name
-		if name == "group" {
+		switch name {
+		case "group":
 			key = "work_group_id"
+		case "bot":
+			key = "bot_agent_id"
+		case "target-topic":
+			key = "target_topic_id"
+		case "slot":
+			key = "slot_id"
 		}
 		body[key] = strings.TrimSpace(inv.flags.String(name))
 	}
@@ -218,6 +235,12 @@ func (inv *invocation) applyAutomationFlags(body map[string]any) error {
 	}
 	if inv.flags.Bool("show-topic") {
 		body["hide_topic"] = false
+	}
+	if inv.flags.Bool("silent-on-no-reply") {
+		body["silent_on_no_reply"] = true
+	}
+	if inv.flags.Bool("no-silent-on-no-reply") {
+		body["silent_on_no_reply"] = false
 	}
 	return nil
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/podgents/podgents/server/internal/alerting"
 	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/auth"
+	"github.com/podgents/podgents/server/internal/bot"
 	"github.com/podgents/podgents/server/internal/config"
 	"github.com/podgents/podgents/server/internal/connection"
 	"github.com/podgents/podgents/server/internal/events"
@@ -80,7 +81,9 @@ type Server struct {
 	// Nil or an unconfigured artifact source fails closed for onboarding instructions and downloads.
 	Installs *install.Service
 	// Agent configuration, skills and one-time elevation; nil makes the related endpoints return unavailable.
-	Agents      *agent.Service
+	Agents *agent.Service
+	// Bots manages always-on Bot mode, persistent memory, Open Work todos, followups, and wakeups.
+	Bots        *bot.Service
 	Skills      *skill.Service
 	Idempotency *idempotency.Service
 	Mailer      mail.Sender
@@ -345,6 +348,28 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/agents/{agent_id}/permissions", human(), s.handlePutPermissionGrant)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/versions", point(v1.PermAgentManageAny), s.handleListAgentVersions)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/versions/{version}/restore", human(), s.handleRestoreAgentVersion)
+			// Always-on Bot mode layered onto existing agents.
+			// Read/memory/todo/followup/wake routes use collab.topic.message so regular members' bots
+			// can manage their own notes, todos, and followups; handlers restrict agent run tokens to self.
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot", point(v1.PermTopicMessage), s.handleGetBot)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/bot", point(v1.PermAgentManageAny), s.handleUpdateBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/enable", point(v1.PermAgentManageAny), s.handleEnableBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/disable", point(v1.PermAgentManageAny), s.handleDisableBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/pause", point(v1.PermAgentManageAny), s.handlePauseBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/resume", point(v1.PermAgentManageAny), s.handleResumeBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/wake", point(v1.PermTopicMessage), s.handleWakeBot)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/memory", point(v1.PermTopicMessage), s.handleGetBotMemory)
+			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/agents/{agent_id}/bot/memory", point(v1.PermTopicMessage), s.handleSetBotMemory)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/memory/append", point(v1.PermTopicMessage), s.handleAppendBotMemory)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/bot/memory", point(v1.PermTopicMessage), s.handleClearBotMemory)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/todos", point(v1.PermTopicMessage), s.handleListBotTodos)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/todos", point(v1.PermTopicMessage), s.handleCreateBotTodo)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/bot/todos/{todo_id}", point(v1.PermTopicMessage), s.handleUpdateBotTodo)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/bot/todos/{todo_id}", point(v1.PermTopicMessage), s.handleDeleteBotTodo)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/followups", point(v1.PermTopicMessage), s.handleListBotFollowups)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/followups", point(v1.PermTopicMessage), s.handleCreateBotFollowup)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/bot/followups/{wakeup_id}", point(v1.PermTopicMessage), s.handleCancelBotFollowup)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/wakeups", point(v1.PermTopicMessage), s.handleListBotWakeups)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics", point(v1.PermTopicMessage), s.handleListTopics)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics", point(v1.PermTopicCreate), s.handleCreateTopic)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}", point(v1.PermTopicMessage), s.handleGetTopic)

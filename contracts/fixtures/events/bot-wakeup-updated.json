@@ -1,0 +1,26 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000043",
+  "type": "bot.wakeup.updated",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 43,
+  "occurred_at": "2026-11-03T05:31:03Z",
+  "source": {
+    "kind": "system",
+    "id": "bot-scheduler"
+  },
+  "subject": {
+    "agent_id": "d1e2f3a4-0000-4000-8000-000000000003",
+    "run_id": "f1a2b3c4-0000-4000-8000-000000000005"
+  },
+  "causality": {
+    "trace_id": "trace-0043"
+  },
+  "versions": {},
+  "payload": {
+    "wakeup_id": "e1f2a3b4-0000-4000-8000-000000000020",
+    "source": "followup",
+    "status": "silent",
+    "run_id": "f1a2b3c4-0000-4000-8000-000000000005"
+  }
+}

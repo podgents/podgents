@@ -242,9 +242,20 @@ func (s *Service) claimNewTx(ctx context.Context, tx pgx.Tx, m machine.Credentia
 		return nil, events, err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT w.id, w.agent_id::text FROM topic_work_items w
+		SELECT w.id, w.agent_id::text,
+		       coalesce(
+		           nullif(m.meta->>'slot_id', ''),
+		           nullif((
+		               SELECT bw.slot_id FROM agent_bot_wakeups bw
+		               WHERE bw.workspace_id = w.workspace_id AND bw.work_item_id = w.id
+		               ORDER BY bw.created_at DESC LIMIT 1
+		           ), ''),
+		           ''
+		       )
+		FROM topic_work_items w
 		JOIN agents a ON a.id = w.agent_id AND a.workspace_id = w.workspace_id
 		JOIN topics t ON t.id = w.topic_id AND t.workspace_id = w.workspace_id
+		LEFT JOIN topic_messages m ON m.workspace_id = w.workspace_id AND m.id = w.trigger_message_id
 		WHERE w.workspace_id = $1 AND w.state = 'pending'
 		  AND (
 		      a.machine_id = $2
@@ -273,13 +284,14 @@ func (s *Service) claimNewTx(ctx context.Context, tx pgx.Tx, m machine.Credentia
 		return nil, events, unavailable()
 	}
 	type candidateWork struct {
-		ID      string
-		AgentID string
+		ID           string
+		AgentID      string
+		TargetSlotID string
 	}
 	candidates := make([]candidateWork, 0, 20)
 	for rows.Next() {
 		var item candidateWork
-		if err := rows.Scan(&item.ID, &item.AgentID); err != nil {
+		if err := rows.Scan(&item.ID, &item.AgentID, &item.TargetSlotID); err != nil {
 			rows.Close()
 			return nil, events, unavailable()
 		}
@@ -299,7 +311,7 @@ func (s *Service) claimNewTx(ctx context.Context, tx pgx.Tx, m machine.Credentia
 			}
 			*machinesSnap = loaded
 		}
-		slotID, ok, err := s.selectSlotForMachineTx(ctx, tx, m, *machinesSnap, candidate.AgentID, nil, "", limit, active, now)
+		slotID, ok, err := s.selectSlotForMachineTx(ctx, tx, m, *machinesSnap, candidate.AgentID, nil, strings.TrimSpace(candidate.TargetSlotID), limit, active, now)
 		if err != nil {
 			return nil, events, err
 		}
@@ -674,6 +686,7 @@ func (s *Service) pendingWorkTx(ctx context.Context, tx pgx.Tx, workspaceID, top
 		JOIN topic_rounds rd ON rd.id = w.round_id AND rd.workspace_id = w.workspace_id
 		WHERE w.workspace_id = $1 AND w.topic_id = $2 AND w.agent_id = $3
 		  AND w.round_id = $4 AND w.state = 'pending' AND w.input_watermark > $5
+		  AND w.trigger_message_id IS NOT NULL
 		  AND rd.state = 'open'
 		ORDER BY w.input_watermark, w.created_at
 		LIMIT 10`, workspaceID, topicID, agentID, roundID, afterWatermark)

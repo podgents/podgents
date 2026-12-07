@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,14 +46,23 @@ const (
 	defaultMaxConcurrentRuns = 4
 )
 
+// BotHook bridges bot routine guardrails, slot fallback, and wakeup tracking into workflow execution.
+type BotHook interface {
+	BeforeScheduledRoutine(ctx context.Context, workspaceID, workflowID, agentID, prompt string, now time.Time) (delegatedBy string, allowed bool, deferUntil *time.Time, err error)
+	ResolveRoutineSlot(ctx context.Context, workspaceID, agentID, workflowSlotID string) string
+	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string) (topic.WorkItem, error)
+	RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, workflowID, prompt, slotID, workItemID string) error
+}
+
 // Service owns automation definitions, their schedules and execution history.
 type Service struct {
-	pool   *pgxpool.Pool
-	topics *topic.Service
-	llm    TextGenerator
-	opts   Options
-	now    func() time.Time
-	slots  chan struct{}
+	pool    *pgxpool.Pool
+	topics  *topic.Service
+	llm     TextGenerator
+	botHook BotHook
+	opts    Options
+	now     func() time.Time
+	slots   chan struct{}
 }
 
 // New builds the automation service. topics provides the existing topic/run trigger path;
@@ -84,6 +94,12 @@ func New(pool *pgxpool.Pool, topics *topic.Service, llm TextGenerator, opts Opti
 
 // SetClock fixes the clock for tests.
 func (s *Service) SetClock(now func() time.Time) { s.now = now; s.opts.Now = now }
+
+// SetBotHook injects bot lifecycle callbacks for bot-bound routines.
+func (s *Service) SetBotHook(hook BotHook) { s.botHook = hook }
+
+// ScanDue runs one synchronous pass over due scheduled workflows.
+func (s *Service) ScanDue(ctx context.Context) error { return s.scanDue(ctx) }
 
 func (s *Service) logger() *slog.Logger { return s.opts.Logger }
 
@@ -249,13 +265,27 @@ func (s *Service) validateGroupTargets(ctx context.Context, workspaceID, groupID
 
 const workflowColumns = `
 	w.id::text, w.workspace_id::text, coalesce(w.work_group_id::text, ''), coalesce(g.name, ''),
+	coalesce(w.bot_agent_id::text, ''), coalesce(w.target_topic_id::text, ''), w.silent_on_no_reply, w.slot_id,
 	w.name, w.description, w.icon, w.color, w.enabled, w.hide_topic, w.trigger, w.steps,
 	w.next_run_at, w.last_run_at, w.created_by::text, w.created_at, w.updated_at, w.version, w.archived_at`
+
+const workflowDefinitionJSON = `
+	jsonb_build_object(
+		'name', w.name,
+		'work_group_id', coalesce(w.work_group_id::text, ''),
+		'bot_agent_id', coalesce(w.bot_agent_id::text, ''),
+		'target_topic_id', coalesce(w.target_topic_id::text, ''),
+		'silent_on_no_reply', w.silent_on_no_reply,
+		'slot_id', w.slot_id,
+		'hide_topic', w.hide_topic,
+		'steps', w.steps
+	)`
 
 func scanWorkflow(row rowScanner) (Workflow, error) {
 	var item Workflow
 	var triggerRaw, stepsRaw []byte
 	err := row.Scan(&item.ID, &item.WorkspaceID, &item.WorkGroupID, &item.WorkGroupName,
+		&item.BotAgentID, &item.TargetTopicID, &item.SilentOnNoReply, &item.SlotID,
 		&item.Name, &item.Description, &item.Icon, &item.Color, &item.Enabled, &item.HideTopic, &triggerRaw, &stepsRaw,
 		&item.NextRunAt, &item.LastRunAt, &item.CreatedBy, &item.CreatedAt, &item.UpdatedAt, &item.Version,
 		&item.ArchivedAt)
@@ -291,6 +321,11 @@ func utcPtr(value *time.Time) *time.Time {
 // List returns workspace recipes, optionally narrowed to one work group. Archived recipes are
 // one list of their own: the default list only carries recipes in use.
 func (s *Service) List(ctx context.Context, workspaceID, viewerID, groupID string, archived bool) ([]Workflow, error) {
+	return s.ListFiltered(ctx, workspaceID, viewerID, groupID, "", archived)
+}
+
+// ListFiltered returns workspace recipes narrowed by optional work group and bot agent filters.
+func (s *Service) ListFiltered(ctx context.Context, workspaceID, viewerID, groupID, botAgentID string, archived bool) ([]Workflow, error) {
 	if err := s.requireMember(ctx, workspaceID, viewerID); err != nil {
 		return nil, err
 	}
@@ -301,7 +336,14 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID, groupID strin
 			return nil, invalid("work_group_id", "invalid_uuid")
 		}
 		args = append(args, groupID)
-		filter += ` AND w.work_group_id = $2`
+		filter += ` AND w.work_group_id = $` + strconv.Itoa(len(args))
+	}
+	if botAgentID != "" {
+		if _, err := uuid.Parse(botAgentID); err != nil {
+			return nil, invalid("bot_agent_id", "invalid_uuid")
+		}
+		args = append(args, botAgentID)
+		filter += ` AND w.bot_agent_id = $` + strconv.Itoa(len(args))
 	}
 	if archived {
 		filter += ` AND w.archived_at IS NOT NULL`
@@ -345,6 +387,7 @@ func scanWorkflowWithStatus(row rowScanner) (Workflow, error) {
 	var item Workflow
 	var triggerRaw, stepsRaw []byte
 	err := row.Scan(&item.ID, &item.WorkspaceID, &item.WorkGroupID, &item.WorkGroupName,
+		&item.BotAgentID, &item.TargetTopicID, &item.SilentOnNoReply, &item.SlotID,
 		&item.Name, &item.Description, &item.Icon, &item.Color, &item.Enabled, &item.HideTopic, &triggerRaw, &stepsRaw,
 		&item.NextRunAt, &item.LastRunAt, &item.CreatedBy, &item.CreatedAt, &item.UpdatedAt, &item.Version,
 		&item.ArchivedAt, &item.LastRunStatus, &item.RunCount)
@@ -409,6 +452,11 @@ func (s *Service) Create(ctx context.Context, workspaceID, userID string, in Wri
 	if in.Trigger.Kind == TriggerEvent && in.WorkGroupID == "" {
 		return Workflow{}, invalid("work_group_id", "event_requires_group")
 	}
+	silentOnNoReply, err := s.validateBotAndTarget(ctx, workspaceID, userID, &in)
+	if err != nil {
+		return Workflow{}, err
+	}
+	fillBotStepAgents(in.Steps, in.BotAgentID)
 	next, err := normalizeWrite(&in, s.now(), in.WorkGroupID != "")
 	if err != nil {
 		return Workflow{}, err
@@ -426,11 +474,16 @@ func (s *Service) Create(ctx context.Context, workspaceID, userID string, in Wri
 	var id string
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO workflows (
-			workspace_id, work_group_id, name, description, icon, color, enabled, hide_topic, trigger, steps,
+			workspace_id, work_group_id, bot_agent_id, target_topic_id, silent_on_no_reply, slot_id,
+			name, description, icon, color, enabled, hide_topic, trigger, steps,
 			next_run_at, created_by
-		) VALUES ($1, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		) VALUES (
+			$1, NULLIF($2,'')::uuid, NULLIF($3,'')::uuid, NULLIF($4,'')::uuid, $5, $6,
+			$7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+		)
 		RETURNING id::text`,
-		workspaceID, in.WorkGroupID, in.Name, in.Description, in.Icon, in.Color, in.Enabled, in.HideTopic,
+		workspaceID, in.WorkGroupID, in.BotAgentID, in.TargetTopicID, silentOnNoReply, in.SlotID,
+		in.Name, in.Description, in.Icon, in.Color, in.Enabled, in.HideTopic,
 		triggerRaw, stepsRaw, next, userID).Scan(&id)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -480,6 +533,11 @@ func (s *Service) Update(ctx context.Context, workspaceID, workflowID, userID st
 	if ifMatch != nil && *ifMatch != current {
 		return Workflow{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{"expected": *ifMatch, "actual": current})
 	}
+	silentOnNoReply, err := s.validateBotAndTarget(ctx, workspaceID, userID, &in)
+	if err != nil {
+		return Workflow{}, err
+	}
+	fillBotStepAgents(in.Steps, in.BotAgentID)
 	next, err := normalizeWrite(&in, s.now(), in.WorkGroupID != "")
 	if err != nil {
 		return Workflow{}, err
@@ -496,11 +554,17 @@ func (s *Service) Update(ctx context.Context, workspaceID, workflowID, userID st
 	stepsRaw, _ := json.Marshal(in.Steps)
 	_, err = tx.Exec(ctx, `
 		UPDATE workflows SET
-			work_group_id = NULLIF($3,'')::uuid, name = $4, description = $5, icon = $6,
-			color = $7, enabled = $8, hide_topic = $9, trigger = $10, steps = $11, next_run_at = $12,
+			work_group_id = NULLIF($3,'')::uuid,
+			bot_agent_id = NULLIF($4,'')::uuid,
+			target_topic_id = NULLIF($5,'')::uuid,
+			silent_on_no_reply = $6,
+			slot_id = $7,
+			name = $8, description = $9, icon = $10,
+			color = $11, enabled = $12, hide_topic = $13, trigger = $14, steps = $15, next_run_at = $16,
 			version = version + 1, updated_at = now()
 		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, workflowID, in.WorkGroupID, in.Name, in.Description, in.Icon,
+		workspaceID, workflowID, in.WorkGroupID, in.BotAgentID, in.TargetTopicID, silentOnNoReply, in.SlotID,
+		in.Name, in.Description, in.Icon,
 		in.Color, in.Enabled, in.HideTopic, triggerRaw, stepsRaw, next)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -652,13 +716,7 @@ func (s *Service) createRun(ctx context.Context, workspaceID, workflowID, trigge
 	var definition []byte
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO workflow_runs (workspace_id, workflow_id, status, trigger, created_by, definition_version, definition)
-		SELECT $1, $2, 'queued', $3, $4, w.version,
-		       jsonb_build_object(
-		           'name', w.name,
-		           'work_group_id', coalesce(w.work_group_id::text, ''),
-		           'hide_topic', w.hide_topic,
-		           'steps', w.steps
-		       )
+		SELECT $1, $2, 'queued', $3, $4, w.version, `+workflowDefinitionJSON+`
 		FROM workflows w
 		WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL
 		RETURNING id::text, workspace_id::text, workflow_id::text, status, trigger,
@@ -987,36 +1045,39 @@ func lastRootStep(definition []byte, stepID string) bool {
 // scanDue claims due recipes one row at a time. The workflow row lock serializes multiple
 // control-plane instances; the unique active-run index is the second guard.
 func (s *Service) scanDue(ctx context.Context) error {
+	now := s.now().UTC()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `
-		SELECT id::text, workspace_id::text, trigger, enabled, created_by::text
+		SELECT id::text, workspace_id::text, trigger, steps, enabled, created_by::text,
+		       coalesce(bot_agent_id::text, ''), name
 		FROM workflows
 		WHERE enabled AND deleted_at IS NULL AND archived_at IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM work_groups g
 		                  WHERE g.id = workflows.work_group_id
 		                    AND g.workspace_id = workflows.workspace_id
 		                    AND g.archived_at IS NOT NULL)
-		  AND next_run_at IS NOT NULL AND next_run_at <= now()
+		  AND next_run_at IS NOT NULL AND next_run_at <= $1
 		ORDER BY next_run_at
 		LIMIT 5
-		FOR UPDATE SKIP LOCKED`)
+		FOR UPDATE SKIP LOCKED`, now)
 	if err != nil {
 		return err
 	}
 	type due struct {
-		id, workspaceID, createdBy string
-		trigger                    Trigger
+		id, workspaceID, createdBy, botAgentID, name string
+		trigger                                      Trigger
+		steps                                        []Step
 	}
 	items := make([]due, 0)
 	for rows.Next() {
 		var item due
-		var raw []byte
+		var raw, stepsRaw []byte
 		var enabled bool
-		if err := rows.Scan(&item.id, &item.workspaceID, &raw, &enabled, &item.createdBy); err != nil {
+		if err := rows.Scan(&item.id, &item.workspaceID, &raw, &stepsRaw, &enabled, &item.createdBy, &item.botAgentID, &item.name); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1024,13 +1085,13 @@ func (s *Service) scanDue(ctx context.Context) error {
 			rows.Close()
 			return err
 		}
+		item.steps, _ = decodeSteps(stepsRaw)
 		items = append(items, item)
 	}
 	rows.Close()
 	if rows.Err() != nil {
 		return rows.Err()
 	}
-	now := s.now()
 	launch := make([]string, 0, len(items))
 	for _, item := range items {
 		var active bool
@@ -1043,6 +1104,35 @@ func (s *Service) scanDue(ctx context.Context) error {
 			s.logger().Error("workflow_schedule_invalid", "workflow_id", item.id, "error", err)
 			next = nil
 		}
+		runUser := item.createdBy
+		if item.botAgentID != "" && s.botHook != nil && !active {
+			prompt := firstStepInstruction(item.steps)
+			if prompt == "" {
+				prompt = item.name
+			}
+			delegatedBy, allowed, deferUntil, gateErr := s.botHook.BeforeScheduledRoutine(ctx, item.workspaceID, item.id, item.botAgentID, prompt, now)
+			if gateErr != nil {
+				s.logger().Warn("workflow_bot_gate_failed", "workflow_id", item.id, "agent_id", item.botAgentID, "error", gateErr)
+				continue
+			}
+			if deferUntil != nil {
+				// Cooldown active: keep enabled and retry once the bot's cooldown clears.
+				if _, err := tx.Exec(ctx, `UPDATE workflows SET next_run_at = $2 WHERE id = $1`, item.id, deferUntil.UTC()); err != nil {
+					return err
+				}
+				continue
+			}
+			if !allowed {
+				enabled := next != nil
+				if _, err := tx.Exec(ctx, `UPDATE workflows SET next_run_at = $2, enabled = $3 WHERE id = $1`, item.id, next, enabled); err != nil {
+					return err
+				}
+				continue
+			}
+			if delegatedBy != "" {
+				runUser = delegatedBy
+			}
+		}
 		enabled := next != nil
 		if _, err := tx.Exec(ctx, `UPDATE workflows SET next_run_at = $2, enabled = $3, last_run_at = $4
 			WHERE id = $1`, item.id, next, enabled, now); err != nil {
@@ -1054,15 +1144,9 @@ func (s *Service) scanDue(ctx context.Context) error {
 		var runID string
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO workflow_runs (workspace_id, workflow_id, status, trigger, created_by, definition_version, definition)
-			SELECT $1, $2, 'queued', 'schedule', NULLIF($3,'')::uuid, w.version,
-			       jsonb_build_object(
-			           'name', w.name,
-			           'work_group_id', coalesce(w.work_group_id::text, ''),
-			           'hide_topic', w.hide_topic,
-			           'steps', w.steps
-			       )
+			SELECT $1, $2, 'queued', 'schedule', NULLIF($3,'')::uuid, w.version, `+workflowDefinitionJSON+`
 			FROM workflows w WHERE w.id = $2
-			RETURNING id::text`, item.workspaceID, item.id, item.createdBy).Scan(&runID); err != nil {
+			RETURNING id::text`, item.workspaceID, item.id, runUser).Scan(&runID); err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 				continue
@@ -1081,4 +1165,91 @@ func (s *Service) scanDue(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) validateBotAndTarget(ctx context.Context, workspaceID, userID string, in *Write) (bool, error) {
+	in.BotAgentID = strings.TrimSpace(in.BotAgentID)
+	in.TargetTopicID = strings.TrimSpace(in.TargetTopicID)
+	in.SlotID = strings.TrimSpace(in.SlotID)
+	if len(in.SlotID) > 64 {
+		return false, invalid("slot_id", "too_long")
+	}
+	if in.BotAgentID != "" {
+		if in.WorkGroupID != "" {
+			return false, invalid("bot_agent_id", "conflicts_with_work_group")
+		}
+		if _, err := uuid.Parse(in.BotAgentID); err != nil {
+			return false, invalid("bot_agent_id", "invalid_uuid")
+		}
+		var botEnabled bool
+		var homeTopicID string
+		var poolRaw []byte
+		err := s.pool.QueryRow(ctx, `
+			SELECT coalesce(b.enabled, false), coalesce(b.home_topic_id::text, ''), a.runtime_pool
+			FROM agents a
+			LEFT JOIN agent_bots b ON b.workspace_id = a.workspace_id AND b.agent_id = a.id
+			WHERE a.workspace_id = $1 AND a.id = $2 AND a.deleted_at IS NULL AND a.archived_at IS NULL AND a.enabled
+			  AND (a.visibility = 'public' OR a.created_by = $3)`,
+			workspaceID, in.BotAgentID, userID).Scan(&botEnabled, &homeTopicID, &poolRaw)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, invalid("bot_agent_id", "agent_unavailable")
+		}
+		if err != nil {
+			return false, unavailable()
+		}
+		if !botEnabled || homeTopicID == "" {
+			return false, conflict("bot_disabled")
+		}
+		if in.TargetTopicID == "" {
+			in.TargetTopicID = homeTopicID
+		}
+		if in.SlotID != "" && !slotExistsInPoolJSON(poolRaw, in.SlotID) {
+			return false, invalid("slot_id", "unknown_slot")
+		}
+	}
+	if in.TargetTopicID != "" {
+		if _, err := uuid.Parse(in.TargetTopicID); err != nil {
+			return false, invalid("target_topic_id", "invalid_uuid")
+		}
+		var visible bool
+		err := s.pool.QueryRow(ctx, `
+			SELECT (t.visibility = 'public' OR EXISTS (
+				SELECT 1 FROM topic_participants tp
+				WHERE tp.workspace_id = t.workspace_id AND tp.topic_id = t.id
+				  AND tp.participant_kind = 'user' AND tp.participant_id = $3 AND tp.removed_at IS NULL
+			))
+			FROM topics t
+			WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`,
+			workspaceID, in.TargetTopicID, userID).Scan(&visible)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !visible) {
+			return false, invalid("target_topic_id", "topic_unavailable")
+		}
+		if err != nil {
+			return false, unavailable()
+		}
+	}
+	if in.SilentOnNoReply != nil {
+		return *in.SilentOnNoReply, nil
+	}
+	return in.BotAgentID != "", nil
+}
+
+func slotExistsInPoolJSON(raw []byte, slotID string) bool {
+	var parsed struct {
+		Slots []struct {
+			ID string `json:"id"`
+		} `json:"slots"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &parsed)
+	}
+	if len(parsed.Slots) == 0 {
+		return slotID == "slot-1"
+	}
+	for _, slot := range parsed.Slots {
+		if slot.ID == slotID {
+			return true
+		}
+	}
+	return false
 }

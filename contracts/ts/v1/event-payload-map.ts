@@ -7,6 +7,10 @@ import type {
   AppBuildStageChangedPayload,
   AppConfigSavedPayload,
   AppVersionCreatedPayload,
+  BotMemoryUpdatedPayload,
+  BotTodoUpdatedPayload,
+  BotUpdatedPayload,
+  BotWakeupUpdatedPayload,
   MessageCreatedPayload,
   MessageDeliveredPayload,
   MessageFailedPayload,
@@ -42,6 +46,10 @@ export interface EventPayloadByType {
   "app.build.stage_changed": AppBuildStageChangedPayload;
   "app.config.saved": AppConfigSavedPayload;
   "app.version.created": AppVersionCreatedPayload;
+  "bot.memory.updated": BotMemoryUpdatedPayload;
+  "bot.todo.updated": BotTodoUpdatedPayload;
+  "bot.updated": BotUpdatedPayload;
+  "bot.wakeup.updated": BotWakeupUpdatedPayload;
   "message.created": MessageCreatedPayload;
   "message.delivered": MessageDeliveredPayload;
   "message.failed": MessageFailedPayload;
