@@ -10,6 +10,13 @@ export interface WindowBounds {
   maximized: boolean;
 }
 
+export interface StageBoundsState {
+  miniX?: number;
+  miniY?: number;
+  expandedWidth?: number;
+  expandedHeight?: number;
+}
+
 export interface PersistedState {
   serverUrl?: string;
   window?: WindowBounds;
@@ -17,6 +24,12 @@ export interface PersistedState {
   autoUpdate?: boolean;
   /** True after the user completes or dismisses the first-run permissions guide. */
   permissionsOnboardingCompleted?: boolean;
+  /** Floating live stage window; absent means enabled. */
+  liveStageEnabled?: boolean;
+  /** System-wide OS cursor overlay; absent means off so the cursor stays inside the live stage. */
+  desktopCursorOverlay?: boolean;
+  /** Last remembered mini position and expanded size for the floating live stage window. */
+  stageBounds?: StageBoundsState;
 }
 
 let cached: PersistedState | null = null;

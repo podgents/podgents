@@ -10,8 +10,30 @@ export interface PodGentsDesktopBridge {
   notifications?: DesktopNotificationBridge;
   permissions?: DesktopPermissionsBridge;
   updates?: DesktopUpdatesBridge;
+  liveStage?: DesktopLiveStageBridge;
   /** Native menu "Settings" asks the web client to open its own settings page. */
   onOpenSettings?: (listener: () => void) => () => void;
+}
+
+export type DesktopLiveStageMode = "hidden" | "collapsed" | "mini" | "expanded";
+
+export interface DesktopLiveStageStatus {
+  enabled: boolean;
+  visible: boolean;
+  mode: DesktopLiveStageMode;
+  sessionCount: number;
+  desktopCursorOverlay: boolean;
+  supportsDesktopCursorOverlay: boolean;
+}
+
+/** Floating live stage window controls exposed by the desktop shell. */
+export interface DesktopLiveStageBridge {
+  status: () => Promise<DesktopLiveStageStatus>;
+  setEnabled: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
+  setDesktopCursorOverlay: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
+  open: (mode?: "mini" | "expanded") => Promise<DesktopLiveStageStatus>;
+  hide: () => Promise<DesktopLiveStageStatus>;
+  onStatus?: (listener: (status: DesktopLiveStageStatus) => void) => () => void;
 }
 
 export interface DesktopNotificationPayload {
@@ -214,5 +236,14 @@ export function desktopPermissionsBridge(): DesktopPermissionsBridge | null {
     typeof permissions.request === "function" &&
     typeof permissions.openSettings === "function"
     ? permissions
+    : null;
+}
+
+export function desktopLiveStageBridge(): DesktopLiveStageBridge | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as Window & { podgentsDesktop?: PodGentsDesktopBridge }).podgentsDesktop;
+  const liveStage = bridge?.liveStage;
+  return liveStage && typeof liveStage.status === "function" && typeof liveStage.setEnabled === "function"
+    ? liveStage
     : null;
 }

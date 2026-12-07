@@ -93,6 +93,22 @@ func TestPrepareDesktopCursorRetriesAfterAnEmptyDraw(t *testing.T) {
 	}
 }
 
+func TestPrepareDesktopCursorSkipsWhenOverlayDisabled(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	t.Setenv("AGENT_DESKTOP_SESSION", "run-4")
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "0")
+
+	if enableDesktopCursor(context.Background()) {
+		t.Fatalf("enableDesktopCursor() = true, want false when PODGENTS_DESKTOP_CURSOR_OVERLAY=0")
+	}
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("calls = %q, want none", got)
+	}
+}
+
 func TestCursorDrawn(t *testing.T) {
 	cases := map[string]bool{
 		`{"data":{"rendered":true}}`:  true,

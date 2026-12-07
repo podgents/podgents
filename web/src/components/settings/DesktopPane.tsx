@@ -10,8 +10,10 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import {
   desktopBridge,
+  desktopLiveStageBridge,
   desktopPermissionsBridge,
   type AppUpdateState,
+  type DesktopLiveStageStatus,
   type DesktopPermissionsSnapshot,
   type LocalRuntimeError,
   type LocalRuntimeSettings,
@@ -48,6 +50,7 @@ export function DesktopPane() {
   const updates = desktop?.updates;
   const runtime = desktop?.localRuntime;
   const permissions = desktopPermissionsBridge();
+  const liveStage = desktopLiveStageBridge();
   const workspaceId = session.config.workspaceId ?? "";
   const userId = session.user?.id ?? "";
   const canLocalRuntime = session.status === "authenticated" && Boolean(workspaceId) && Boolean(userId) && session.can("infra.runtime.local");
@@ -57,6 +60,7 @@ export function DesktopPane() {
   const [checking, setChecking] = useState(false);
   const [permissionsSnapshot, setPermissionsSnapshot] = useState<DesktopPermissionsSnapshot | null>(null);
   const [refreshingPermissions, setRefreshingPermissions] = useState(false);
+  const [liveStageStatus, setLiveStageStatus] = useState<DesktopLiveStageStatus | null>(null);
   const [runtimeStatus, setRuntimeStatus] = useState<LocalRuntimeStatus | null>(null);
   const [remoteStatus, setRemoteStatus] = useState<ServerLocalRuntimeStatus | null>(null);
   const [runtimeError, setRuntimeError] = useState<LocalRuntimeError | null>(null);
@@ -158,6 +162,24 @@ export function DesktopPane() {
       window.removeEventListener("focus", onFocus);
     };
   }, [permissions]);
+
+  useEffect(() => {
+    if (!liveStage) return;
+    let active = true;
+    void liveStage
+      .status()
+      .then((next) => {
+        if (active && next) setLiveStageStatus(next);
+      })
+      .catch(() => undefined);
+    const unsubscribe = liveStage.onStatus?.((next) => {
+      if (active) setLiveStageStatus(next);
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [liveStage]);
 
   useEffect(() => {
     if (!updates) return;
@@ -304,7 +326,7 @@ export function DesktopPane() {
     }
   };
 
-  if (!updates && !showRuntimeCard && !permissionsSnapshot) return null;
+  if (!updates && !showRuntimeCard && !permissionsSnapshot && !liveStageStatus) return null;
 
   const isUnsignedMac = updateState?.unsupportedReason === "unsigned_mac";
   /** A background rebuild owns the update flow until it finishes or is cancelled. */
@@ -341,6 +363,65 @@ export function DesktopPane() {
           </CardHeader>
           <CardContent>
             <DesktopPermissionsPanel snapshot={permissionsSnapshot} onSnapshot={setPermissionsSnapshot} />
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {liveStage && liveStageStatus ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t("settings.desktop.liveStage")}</CardTitle>
+            <div className="ml-auto">
+              <Button
+                size="sm"
+                onClick={() =>
+                  void (liveStageStatus.visible ? liveStage.hide() : liveStage.open("mini"))
+                    .then((next) => {
+                      if (next) setLiveStageStatus(next);
+                    })
+                    .catch(() => undefined)
+                }
+              >
+                {liveStageStatus.visible ? t("settings.desktop.liveStageHide") : t("settings.desktop.liveStageOpen")}
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-5">
+            <div className="flex items-center gap-4">
+              <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.liveStageAuto")}</b>
+              <Switch
+                checked={liveStageStatus.enabled}
+                onCheckedChange={(next) => {
+                  setLiveStageStatus((current) => (current ? { ...current, enabled: next } : current));
+                  void liveStage
+                    .setEnabled(next)
+                    .then((updated) => {
+                      if (updated) setLiveStageStatus(updated);
+                    })
+                    .catch(() => undefined);
+                }}
+                aria-label={t("settings.desktop.liveStageAuto")}
+              />
+            </div>
+
+            {liveStageStatus.supportsDesktopCursorOverlay ? (
+              <div className="flex items-center gap-4">
+                <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.desktopCursorOverlay")}</b>
+                <Switch
+                  checked={liveStageStatus.desktopCursorOverlay}
+                  onCheckedChange={(next) => {
+                    setLiveStageStatus((current) => (current ? { ...current, desktopCursorOverlay: next } : current));
+                    void liveStage
+                      .setDesktopCursorOverlay(next)
+                      .then((updated) => {
+                        if (updated) setLiveStageStatus(updated);
+                      })
+                      .catch(() => undefined);
+                  }}
+                  aria-label={t("settings.desktop.desktopCursorOverlay")}
+                />
+              </div>
+            ) : null}
           </CardContent>
         </Card>
       ) : null}

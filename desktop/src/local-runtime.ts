@@ -110,8 +110,14 @@ export interface LocalRuntimeOptions {
   writeFile?: (target: string, content: string, options: { mode?: number }) => void;
   spawn?: SpawnLike;
   enroll?: EnrollRunner;
-  /** Starts the session the bundled tools draw their cursor from; omitted keeps the desktop quiet. */
+  /** Starts the session the bundled desktop tools write traces and overlays to. */
   agentCursor?: () => Promise<AgentCursorSession | null>;
+  /** Isolated agent-browser namespace so the live stage only observes PodGents browser sessions. */
+  agentBrowserNamespace?: string;
+  /** Whether the OS-level desktop cursor overlay should draw over the user's primary desktop. */
+  desktopCursorOverlay?: boolean;
+  /** Invoked whenever the bundled agent-desktop session id changes. */
+  onAgentDesktopSession?: (sessionId: string | null) => void;
   /** Invoked whenever local runtime state changes (enrollment, disconnect, daemon revocation, exit). */
   onStatus?: (status: LocalRuntimeStatus) => void;
 }
@@ -126,6 +132,8 @@ const MAX_CAPACITY = 8;
 const MAX_TIMEOUT_MINUTES = 24 * 60;
 const execFileAsync = promisify(execFile);
 
+export const DEFAULT_AGENT_BROWSER_NAMESPACE = "podgents";
+
 export class LocalRuntime {
   private readonly runtimeRoot: string;
   private readonly binDir: string;
@@ -139,6 +147,7 @@ export class LocalRuntime {
   private watcher: fs.FSWatcher | null = null;
   private watchDebounce: ReturnType<typeof setTimeout> | null = null;
   private agentCursor: AgentCursorSession | null = null;
+  private desktopCursorOverlay: boolean;
   private error: LocalRuntimeError | null = null;
   private cachedDeviceId: string | undefined = undefined;
   private deviceIdResolved = false;
@@ -149,6 +158,7 @@ export class LocalRuntime {
     this.runtimeRoot = path.join(options.resourcesPath, "runtime");
     this.binDir = path.join(this.runtimeRoot, "bin");
     this.dataDir = path.join(options.dataDir, "runtime");
+    this.desktopCursorOverlay = options.desktopCursorOverlay === true;
   }
 
   /** True when this package actually contains the bundled Daemon and Pi. */
@@ -341,6 +351,24 @@ export class LocalRuntime {
     return next;
   }
 
+  /** Returns the active agent-desktop session id when one is running. */
+  agentDesktopSessionId(): string | null {
+    return this.agentCursor?.id ?? null;
+  }
+
+  /** Returns the namespace passed to agent-browser for isolated live stage discovery. */
+  agentBrowserNamespace(): string {
+    return this.opts.agentBrowserNamespace?.trim() || DEFAULT_AGENT_BROWSER_NAMESPACE;
+  }
+
+  /** Updates whether the OS-level desktop cursor overlay runs alongside the live stage. */
+  setDesktopCursorOverlay(enabled: boolean): void {
+    const next = enabled === true;
+    if (this.desktopCursorOverlay === next) return;
+    this.desktopCursorOverlay = next;
+    if (this.child) this.reload();
+  }
+
   /** Stops the runtime; the shell calls this before quitting so no orphan process keeps claiming. */
   stop(): void {
     this.stopWatcher();
@@ -348,19 +376,23 @@ export class LocalRuntime {
     this.stopAgentCursor();
   }
 
-  /** Starts the overlay once per runtime; a failure only means the desktop draws no cursor. */
+  /** Starts the desktop automation session once per runtime; a failure leaves the runtime running. */
   private async prepareAgentCursor(): Promise<void> {
     if (this.agentCursor || !this.opts.agentCursor) return;
     try {
       this.agentCursor = await this.opts.agentCursor();
+      this.opts.onAgentDesktopSession?.(this.agentCursor?.id ?? null);
     } catch {
       this.agentCursor = null;
+      this.opts.onAgentDesktopSession?.(null);
     }
   }
 
   private stopAgentCursor(): void {
-    this.agentCursor?.close();
+    if (!this.agentCursor) return;
+    this.agentCursor.close();
     this.agentCursor = null;
+    this.opts.onAgentDesktopSession?.(null);
   }
 
   private stopChild(): void {
@@ -632,8 +664,10 @@ export class LocalRuntime {
       PODGENTS_DESKTOP_NODE: this.nodePath(),
       PODGENTS_DESKTOP_PI_SCRIPT: piScript(bundledPiDir(this.opts.resourcesPath)),
       AGENT_BROWSER_SKILLS_DIR: path.join(this.runtimeRoot, "agent-browser", "skill-data"),
+      AGENT_BROWSER_NAMESPACE: this.agentBrowserNamespace(),
       // Keep desktop automation state inside the app directory instead of the user's home.
       AGENT_DESKTOP_HOME: path.join(this.dataDir, "agent-desktop"),
+      PODGENTS_DESKTOP_CURSOR_OVERLAY: this.desktopCursorOverlay ? "1" : "0",
     };
     // Every bundled tool run draws on the session started with the runtime; without one the
     // variable stays off so a shell-level value cannot make runs report to another session.
