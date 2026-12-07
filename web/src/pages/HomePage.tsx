@@ -8,7 +8,7 @@ import { HeroShowcase } from "@/components/site/HeroShowcase";
 import { LicenseSection } from "@/components/site/LicenseSection";
 import { RuntimeMarqueeStrip, RuntimeShowcase } from "@/components/site/RuntimeShowcase";
 import { GITHUB_REPO_URL, GitHubIcon, SiteFooter, SiteHeader } from "@/components/site/SiteChrome";
-import { SitePlaygroundPalette, useMosaicConfetti } from "@/components/site/SiteEasterEggs";
+import { SitePlaygroundPalette } from "@/components/site/SiteEasterEggs";
 import { Button } from "@/components/ui/button";
 import type { Plane } from "@/hooks/useControlPlane";
 import { useI18n } from "@/lib/i18n";
@@ -29,8 +29,6 @@ export function HomePage({ plane }: { plane: Plane }) {
   const [scrolled, setScrolled] = useState(false);
   const [playgroundOpen, setPlaygroundOpen] = useState(false);
   const [contactTopicRequest, setContactTopicRequest] = useState<ContactTopicRequest | null>(null);
-
-  const { burst, ConfettiCanvas } = useMosaicConfetti();
 
   useEffect(() => {
     document.title = `PodGents — ${t("app.tagline")}`;
@@ -95,13 +93,6 @@ export function HomePage({ plane }: { plane: Plane }) {
     return () => window.removeEventListener("hashchange", consumeSectionTarget);
   }, []);
 
-  const handleCelebrate = useCallback(
-    (x?: number, y?: number) => {
-      burst(x, y, 28);
-    },
-    [burst],
-  );
-
   const jumpToContact = useCallback(
     (topic?: ContactTopic) => {
       if (topic) {
@@ -124,8 +115,6 @@ export function HomePage({ plane }: { plane: Plane }) {
           background: "linear-gradient(90deg, var(--jade), var(--terra))",
         }}
       />
-
-      {ConfettiCanvas}
 
       <SiteHeader
         mode="home"
@@ -205,8 +194,8 @@ export function HomePage({ plane }: { plane: Plane }) {
               </div>
             </div>
 
-            <div className="mt-8 desk:mt-9">
-              <HeroShowcase onCelebrate={handleCelebrate} />
+            <div className="mt-8 desk:mt-10">
+              <HeroShowcase />
             </div>
           </div>
         </section>
@@ -214,8 +203,8 @@ export function HomePage({ plane }: { plane: Plane }) {
         {/* Continuous 26+ CLI Ribbon */}
         <RuntimeMarqueeStrip />
 
-        {/* Real System Showcases: Multi-Cluster Delivery, Auto-Ops Replay, Work Groups & Quota Failover */}
-        <FeatureShowcases onCelebrate={handleCelebrate} />
+        {/* Real Product Showcase Sections */}
+        <FeatureShowcases />
 
         {/* 26+ Native Runtimes & Execution Hosts */}
         <RuntimeShowcase />
