@@ -37,3 +37,7 @@ DROP INDEX IF EXISTS agent_bot_wakeups_work_item_idx;
 CREATE UNIQUE INDEX agent_bot_wakeups_work_item_idx
     ON agent_bot_wakeups (workspace_id, work_item_id)
     WHERE work_item_id IS NOT NULL;
+
+CREATE INDEX agent_bot_wakeups_active_idx
+    ON agent_bot_wakeups (created_at, id)
+    WHERE status IN ('queued', 'running');

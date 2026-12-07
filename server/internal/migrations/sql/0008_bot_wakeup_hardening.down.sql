@@ -1,3 +1,4 @@
+DROP INDEX IF EXISTS agent_bot_wakeups_active_idx;
 DROP INDEX IF EXISTS agent_bot_wakeups_work_item_idx;
 CREATE INDEX agent_bot_wakeups_work_item_idx
     ON agent_bot_wakeups (workspace_id, work_item_id)
