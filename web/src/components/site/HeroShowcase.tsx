@@ -51,7 +51,7 @@ import type { QuerySeries } from "@/lib/monitoring";
 import { useReducedMotion } from "@/providers/preferences";
 
 export type WorkspaceView = "topics" | "cards" | "console" | "apps" | "monitoring";
-type ScenarioKey = "outage" | "feature" | "patrol";
+type ScenarioKey = "outage" | "feature" | "patrol" | "idempotency";
 
 interface CrewMember {
   id: "atlas" | "forge" | "beacon";
@@ -197,7 +197,7 @@ function buildScenarios(zh: boolean): Record<ScenarioKey, ScenarioConfig> {
           tools: [
             {
               name: "bash",
-              summary: "podgents app logs payment-api --cluster cn-east --tail 40",
+              summary: "podgents app logs --app payment-api --env prod --cluster cn-east --tail 40",
               duration: "1.4s",
               output: {
                 kind: "log",
@@ -258,7 +258,7 @@ function buildScenarios(zh: boolean): Record<ScenarioKey, ScenarioConfig> {
           tools: [
             {
               name: "bash",
-              summary: "podgents app deploy payment-api --commit a4d91c7 --env prod",
+              summary: "podgents app deploy create --app payment-api --env prod --mode git --commit a4d91c7",
               duration: "14.2s",
               output: {
                 kind: "log",
@@ -376,7 +376,7 @@ function buildScenarios(zh: boolean): Record<ScenarioKey, ScenarioConfig> {
           tools: [
             {
               name: "bash",
-              summary: "podgents app deploy billing-api --env staging --ref pr/189",
+              summary: "podgents app deploy create --app billing-api --env staging --mode git --ref pr/189",
               duration: "19.5s",
             },
           ],
@@ -436,7 +436,7 @@ function buildScenarios(zh: boolean): Record<ScenarioKey, ScenarioConfig> {
           tools: [
             {
               name: "metrics",
-              summary: "podgents app metrics gateway-edge --cluster sg-prod",
+              summary: "podgents alert event metrics ev-408 --pad-minutes 15",
               duration: "1.1s",
               output: {
                 kind: "log",
@@ -460,7 +460,7 @@ function buildScenarios(zh: boolean): Record<ScenarioKey, ScenarioConfig> {
           tools: [
             {
               name: "bash",
-              summary: "podgents app config set gateway-edge DB_POOL_MAX_CONNS=64",
+              summary: "podgents app config save-and-restart --app gateway-edge --env prod --file pool.json",
               duration: "0.8s",
             },
           ],
@@ -478,8 +478,115 @@ function buildScenarios(zh: boolean): Record<ScenarioKey, ScenarioConfig> {
           tools: [
             {
               name: "metrics",
-              summary: "promql gateway_p99_ms{cluster='sg-prod'} < 30",
+              summary: "podgents app instances --app gateway-edge --env prod --cluster sg-prod",
               duration: "0.7s",
+            },
+          ],
+        },
+      ],
+    },
+    idempotency: {
+      id: "idempotency",
+      title: zh ? "支付回调幂等与死信队列重构" : "Payment webhook idempotency & DLQ",
+      preview: zh ? "1,000 并发重放零重复扣款，已合入 PR #178" : "1k replay verified · PR #178 merged",
+      updatedAgo: zh ? "1 小时前" : "1h ago",
+      tag: zh ? "工作群" : "Work Group",
+      linkedApp: "payment-api · cn-hangzhou",
+      humanPrompt: zh
+        ? "上游支付渠道偶发重试风暴，把回调接口改造成幂等键 + 死信补偿队列。"
+        : "Payment provider retries occasionally spike—let's refactor webhook handling with idempotency keys and a DLQ.",
+      resources: ["webhook/idempotency.go", "PR #178 · merged", "cn-hangzhou · canary"],
+      subtopicTitle: zh ? "1,000 并发回调重放压测" : "1,000-RPS duplicate webhook replay",
+      stepStates: {
+        0: {
+          beacon: { status: "silent", label: zh ? "静默监听" : "Listening" },
+          atlas: { status: "working", label: zh ? "重构回调" : "Refactoring" },
+          forge: { status: "reading", label: zh ? "准备用例" : "Prepping tests" },
+        },
+        1: {
+          beacon: { status: "silent", label: zh ? "静默监听" : "Listening" },
+          atlas: { status: "working", label: zh ? "补充迁移" : "Adding index" },
+          forge: { status: "working", label: zh ? "编写压测" : "Writing replay" },
+        },
+        2: {
+          beacon: { status: "reading", label: zh ? "待发布" : "Standing by" },
+          atlas: { status: "speaking", label: zh ? "提交 PR" : "PR Ready" },
+          forge: { status: "working", label: zh ? "并发重放" : "Replaying" },
+        },
+        3: {
+          beacon: { status: "working", label: zh ? "灰度上线" : "Rolling canary" },
+          atlas: { status: "done", label: zh ? "已完成" : "Done" },
+          forge: { status: "speaking", label: zh ? "零重复扣款" : "0 duplicates" },
+        },
+        4: {
+          beacon: { status: "done", label: zh ? "已上线" : "Live" },
+          atlas: { status: "done", label: zh ? "已完成" : "Done" },
+          forge: { status: "done", label: zh ? "已验证" : "Verified" },
+        },
+      },
+      turns: [
+        {
+          id: "i1",
+          sender: "atlas",
+          time: "13:12",
+          text: zh
+            ? "已基于 PostgreSQL 唯一约束实现回调幂等键，失败事件自动落入死信表支持退避重试。"
+            : "Added PostgreSQL unique idempotency keys with automatic exponential-backoff DLQ for failed deliveries.",
+          resultChip: "PR #178 ready",
+          appearAtStep: 2,
+          traceSummary: zh ? "4 个工具调用 · 13.5s" : "4 tools · 13.5s",
+          tools: [
+            {
+              name: "edit",
+              summary: "webhook/idempotency.go",
+              duration: "3.2s",
+              output: {
+                kind: "diff",
+                lines: [
+                  { tone: "add", text: "+ inserted, err := store.ClaimEventKey(ctx, ev.ProviderID, ev.Key)" },
+                  { tone: "add", text: "+ if !inserted { return ErrDuplicateIgnored }" },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          id: "i2",
+          sender: "forge",
+          time: "13:16",
+          text: zh
+            ? "已完成 1,000 并发重复回调重放验证，灰度集群零重复扣款、死信补偿 100% 闭环。"
+            : "Verified 1,000 concurrent duplicate replays—zero double charges and 100% DLQ recovery.",
+          resultChip: zh ? "0 重复扣款 ✓" : "0 duplicates ✓",
+          appearAtStep: 3,
+          traceSummary: zh ? "2 个工具调用 · 11.4s" : "2 tools · 11.4s",
+          tools: [
+            {
+              name: "bash",
+              summary: "go test -race -count=5 ./webhook/...",
+              duration: "8.6s",
+            },
+          ],
+          subtopic: {
+            title: zh ? "1,000 并发回调重放压测" : "1,000-RPS duplicate webhook replay",
+            result: zh ? "通过 · 0 重复扣款" : "Passed · 0 double charges",
+          },
+        },
+        {
+          id: "i3",
+          sender: "beacon",
+          time: "13:19",
+          text: zh
+            ? "已滚动发布至 cn-hangzhou 集群并启用异常告警值守。"
+            : "Rolled out to cn-hangzhou cluster with Auto-Ops alert coverage enabled.",
+          resultChip: "cn-hangzhou · Live",
+          appearAtStep: 4,
+          traceSummary: zh ? "2 个工具调用 · 15.8s" : "2 tools · 15.8s",
+          tools: [
+            {
+              name: "bash",
+              summary: "podgents app deploy create --app payment-api --env prod --mode git --ref main",
+              duration: "14.1s",
             },
           ],
         },
@@ -547,7 +654,9 @@ export function HeroShowcase({
     setScenarioKey(next);
     setCustomPrompt(null);
     setStep(reduced ? MAX_STEP : 3);
-    setOpenTraceId(next === "outage" ? "t2" : next === "feature" ? "f1" : "p1");
+    setOpenTraceId(
+      next === "outage" ? "t2" : next === "feature" ? "f1" : next === "patrol" ? "p1" : "i1",
+    );
     setPaused(false);
   }
 
@@ -663,6 +772,17 @@ export function HeroShowcase({
         <div
           role="tablist"
           aria-label={zh ? "真实产品视图切换" : "Product workspace views"}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            const idx = surfaceTabs.findIndex((t) => t.id === view);
+            if (idx < 0) return;
+            event.preventDefault();
+            const nextIdx =
+              event.key === "ArrowRight"
+                ? (idx + 1) % surfaceTabs.length
+                : (idx - 1 + surfaceTabs.length) % surfaceTabs.length;
+            setView(surfaceTabs[nextIdx]!.id);
+          }}
           className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-pill border border-line-2 bg-surface p-1 shadow-sm strip-scroll"
         >
           {surfaceTabs.map((tab) => {
@@ -672,7 +792,10 @@ export function HeroShowcase({
                 key={tab.id}
                 type="button"
                 role="tab"
+                id={`hero-tab-${tab.id}`}
                 aria-selected={active}
+                aria-controls="hero-workspace-panel"
+                tabIndex={active ? 0 : -1}
                 onClick={() => setView(tab.id)}
                 className={cn(
                   "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill px-3.5 py-1.5 text-small font-medium transition-all duration-150",
@@ -774,8 +897,13 @@ export function HeroShowcase({
               </div>
             </div>
 
-            {/* Active Workspace Canvas — generous 560px desktop height for authentic readability */}
-            <div className="min-h-[520px] bg-surface desk:h-[568px]">
+            {/* Active Workspace Canvas — generous 568px desktop height for authentic readability */}
+            <div
+              id="hero-workspace-panel"
+              role="tabpanel"
+              aria-labelledby={`hero-tab-${view}`}
+              className="min-h-[520px] bg-surface desk:h-[568px]"
+            >
               {/* VIEW 1: Real 3-Column Split Topics Page with Borderless Editorial Messages & Expandable Tool Traces */}
               {view === "topics" ? (
                 <div className="grid h-full desk:grid-cols-[238px_minmax(0,1fr)_218px]">
@@ -784,7 +912,7 @@ export function HeroShowcase({
                     <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2.5">
                       <div className="flex items-center gap-1">
                         <span className="rounded-pill bg-surface-3 px-2 py-0.5 text-micro font-medium text-ink">
-                          {zh ? "全部 3" : "All 3"}
+                          {zh ? "全部 4" : "All 4"}
                         </span>
                         <span className="inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-micro text-ink-3">
                           <span className="size-1.5 rounded-full bg-terra" />
@@ -810,7 +938,7 @@ export function HeroShowcase({
                       {(Object.keys(scenarios) as ScenarioKey[]).map((key) => {
                         const item = scenarios[key];
                         const active = scenarioKey === key && !customPrompt;
-                        const isDone = active ? step === MAX_STEP : key === "patrol";
+                        const isDone = active ? step === MAX_STEP : key === "patrol" || key === "idempotency";
                         return (
                           <button
                             key={key}
@@ -972,6 +1100,9 @@ export function HeroShowcase({
                                 <div className="mt-1">
                                   <button
                                     type="button"
+                                    disabled={!visible}
+                                    tabIndex={visible ? 0 : -1}
+                                    aria-expanded={traceOpen}
                                     onClick={() => setOpenTraceId(traceOpen ? null : turn.id)}
                                     className="group/tr inline-flex items-center gap-1.5 rounded-xs py-0.5 text-tiny text-ink-3 transition-colors hover:text-ink"
                                   >
@@ -1200,20 +1331,18 @@ export function HeroShowcase({
                         tag: "Auto-Ops",
                         status: "done" as const,
                         runningAgent: null,
-                        toolLine: "podgents app config set gateway-edge DB_POOL_MAX_CONNS=64",
+                        toolLine: "podgents app config save-and-restart --app gateway-edge --env prod --file pool.json",
                         summary: scenarios.patrol.turns[2]!.text,
                         chips: ["sg-prod", "P99 21ms · OK"],
                       },
                       {
-                        key: "outage" as ScenarioKey,
-                        title: zh ? "支付回调幂等与死信队列重构" : "Payment webhook idempotency & DLQ",
-                        tag: zh ? "工作群" : "Work Group",
+                        key: "idempotency" as ScenarioKey,
+                        title: scenarios.idempotency.title,
+                        tag: scenarios.idempotency.tag,
                         status: "done" as const,
                         runningAgent: null,
                         toolLine: "Atlas → Forge → Beacon · 3 handoffs · 0 conflicts",
-                        summary: zh
-                          ? "已完成幂等键迁移和 1,000 并发重放验证，灰度集群零重复扣款。"
-                          : "Migrated idempotency keys and verified 1k concurrent replays with zero duplicates.",
+                        summary: scenarios.idempotency.turns[1]!.text,
                         chips: ["PR #178", "cn-hangzhou"],
                       },
                     ].map((card, idx) => (
@@ -1545,8 +1674,8 @@ export function HeroShowcase({
                         </Pill>
                       </div>
                       {[
-                        { t: "02:18:04", cmd: "promql verify", msg: zh ? "sg-prod P99 恢复 21ms，告警解除" : "sg-prod P99 settled at 21ms · resolved" },
-                        { t: "02:15:19", cmd: "app config set", msg: zh ? "加密配置快照 max_conns=64 滚动生效" : "Rolled encrypted snapshot max_conns=64" },
+                        { t: "02:18:04", cmd: "app instances", msg: zh ? "sg-prod P99 恢复 21ms，告警解除" : "sg-prod P99 settled at 21ms · resolved" },
+                        { t: "02:15:19", cmd: "app config save-and-restart", msg: zh ? "加密配置快照 max_conns=64 滚动生效" : "Rolled encrypted snapshot max_conns=64" },
                         { t: "02:14:05", cmd: "app logs --tail", msg: zh ? "告警自动唤醒 Beacon 抓取容器现场" : "Alert woke Beacon to inspect live pods" },
                       ].map((row) => (
                         <div key={row.t} className="flex items-start gap-2.5 rounded-lg border border-line-soft bg-surface px-3 py-2.5 text-small">

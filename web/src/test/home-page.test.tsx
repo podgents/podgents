@@ -62,7 +62,8 @@ describe("Official website HomePage", () => {
 
     // Switch across authentic workspace views in the hero shell
     fireEvent.click(screen.getByRole("tab", { name: "话题卡片墙" }));
-    expect(screen.getByText("支付回调幂等与死信队列重构")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /支付回调幂等与死信队列重构/ }));
+    expect(screen.getByText(/上游支付渠道偶发重试风暴/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: "空间控制台" }));
     expect(screen.getByText("聚焦区 · 活跃研发与交付")).toBeTruthy();
@@ -85,7 +86,11 @@ describe("Official website HomePage", () => {
     expect(screen.getByText("https://api.acme.com")).toBeTruthy();
 
     // CLI Trace scenario switch & Incident Replay toggle
+    expect(
+      screen.getByText("podgents ingress create --app billing-api --env prod --host billing.acme.com --tls"),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "高峰扩容" }));
+    expect(screen.getByText("podgents app scale --app payment-api --env prod --replicas 6")).toBeTruthy();
     expect(screen.getByText("replicas 4 → 6 · Ready")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "事件处置回放" }));

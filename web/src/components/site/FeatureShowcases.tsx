@@ -170,14 +170,18 @@ export function FeatureShowcases({
     return () => window.clearTimeout(timer);
   }, [rollingCount]);
 
-  // Auto-Ops drill progression
+  // Auto-Ops drill progression (paused when off-screen or reduced motion)
   useEffect(() => {
-    if (opsPhase === 0 || opsPhase === 3) return;
+    if (opsPhase === 0 || opsPhase === 3 || !inView) return;
+    if (reduced) {
+      setOpsPhase(3);
+      return;
+    }
     const timer = window.setTimeout(() => {
       setOpsPhase((p) => (p === 1 ? 2 : 3));
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [opsPhase]);
+  }, [opsPhase, inView, reduced]);
 
   function triggerDeploy(nextVer: ReleaseVersion, event?: React.MouseEvent<HTMLButtonElement>) {
     setAppTab("deploy");
@@ -210,26 +214,26 @@ export function FeatureShowcases({
           {
             id: "s1",
             permission: "infra.ingress.manage",
-            cmd: "podgents ingress create billing.acme.com --tls auto",
+            cmd: "podgents ingress create --app billing-api --env prod --host billing.acme.com --tls",
             outcome: "billing.acme.com · HTTPS",
           },
           {
             id: "s2",
             permission: "app.release.deploy",
-            cmd: "podgents app deploy billing-api --clusters cn-hz,sg-prod",
+            cmd: "podgents app deploy create --app billing-api --env prod --mode git --ref main",
             outcome: "billing-api v1 · 4/4 Ready",
           },
           {
             id: "s3",
             permission: "infra.alert.manage",
-            cmd: "podgents alert create --expr 'p99_ms > 80' --duty beacon",
-            outcome: zh ? "P99 < 80ms · 值守就绪" : "P99 < 80ms · On Duty",
+            cmd: "podgents alert rule create --name p99-high --query-mode promql --promql 'p99_ms > 80'",
+            outcome: zh ? "P99 < 80ms · 已启用" : "P99 < 80ms · Active",
           },
           {
             id: "s4",
-            permission: "collab.work_group.manage",
-            cmd: "podgents topic link --app billing-api --group core-crew",
-            outcome: zh ? "核心研发群 · 已接管" : "Core Crew · Assigned",
+            permission: "infra.alert.respond",
+            cmd: "podgents ops assignment set --object-kind app --object-id billing-api --agent beacon --autonomy auto",
+            outcome: zh ? "Beacon · 7×24 值守" : "Beacon · 24/7 On Duty",
           },
         ],
       },
@@ -243,25 +247,25 @@ export function FeatureShowcases({
           {
             id: "s1",
             permission: "app.instance.scale",
-            cmd: "podgents app scale payment-api --env prod --replicas 6",
+            cmd: "podgents app scale --app payment-api --env prod --replicas 6",
             outcome: "replicas 4 → 6 · Ready",
           },
           {
             id: "s2",
-            permission: "app.config.save",
-            cmd: "podgents app config set payment-api DB_POOL_MAX_CONNS=64",
+            permission: "app.release.deploy",
+            cmd: "podgents app config save-and-restart --app payment-api --env prod --file pool.json",
             outcome: "AES-256 snapshot locked",
           },
           {
             id: "s3",
-            permission: "app.metrics.read",
-            cmd: "podgents app metrics payment-api --window 10m",
+            permission: "app.logs.read",
+            cmd: "podgents app logs --app payment-api --env prod --level error --limit 50",
             outcome: "0 errors · P99 19ms",
           },
           {
             id: "s4",
             permission: "infra.read",
-            cmd: "podgents cluster nodes --summary",
+            cmd: "podgents cluster node list sg-prod",
             outcome: zh ? "CPU 42% · 负载健康" : "CPU 42% · Healthy",
           },
         ],
@@ -276,26 +280,26 @@ export function FeatureShowcases({
           {
             id: "s1",
             permission: "collab.work_group.manage",
-            cmd: "podgents group create release-crew --route atlas,forge,beacon",
+            cmd: "podgents work-group create --name release-crew --members atlas,forge,beacon --first-handler atlas",
             outcome: "Atlas → Forge → Beacon",
           },
           {
             id: "s2",
             permission: "collab.automation.manage",
-            cmd: "podgents automation create nightly-patrol --cron '0 3 * * *'",
+            cmd: "podgents automation create --name nightly-patrol --trigger cron --cron '0 3 * * *' --enable",
             outcome: zh ? "0 3 * * * · 已启用" : "0 3 * * * · Active",
           },
           {
             id: "s3",
             permission: "infra.alert.respond",
-            cmd: "podgents ops assign --app payment-api --agent beacon",
+            cmd: "podgents ops assignment set --object-kind app --object-id payment-api --agent beacon --autonomy auto",
             outcome: zh ? "Beacon · 7×24 待命" : "Beacon · 24/7 Ready",
           },
           {
             id: "s4",
-            permission: "infra.machine.connect",
-            cmd: "podgents pool bind --strategy quota_aware --slots 3",
-            outcome: zh ? "3 台机器 · 双集群就绪" : "3 hosts · 2 clusters",
+            permission: "infra.alert.respond",
+            cmd: "podgents ops patrol app payment-api",
+            outcome: zh ? "首次巡检 · 0 异常" : "Patrol · 0 incidents",
           },
         ],
       },
