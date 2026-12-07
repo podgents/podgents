@@ -149,8 +149,10 @@ func newBotTestEnv(t *testing.T, schema string) *botTestEnv {
 	})
 	env.workflows = workflowService
 	botService := bot.New(pool, agentService, topicService, publisher, notifService, bot.Options{
-		Logger: logger,
-		Now:    env.now,
+		Logger:    logger,
+		Now:       env.now,
+		Vault:     secretVault,
+		PublicURL: cfg.HTTP.PublicURL,
 	})
 	env.bots = botService
 	agentService.SetBotSummaryLoader(botService)
@@ -278,10 +280,25 @@ func (e *botTestEnv) createDualSlotAgent(token, workspaceID, machineID, name, vi
 	return str(resp.body, "id")
 }
 
-// TestBotMigration0007Reversible checks that migrations 0008 and 0007 roll back cleanly and reapply.
+// TestBotMigration0007Reversible checks that migrations 0009, 0008, and 0007 roll back cleanly and reapply.
 func TestBotMigration0007Reversible(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_mig_it")
 	ctx := context.Background()
+
+	rolled9, err := env.store.MigrateDown(ctx)
+	if err != nil {
+		t.Fatalf("MigrateDown 9 failed: %v", err)
+	}
+	if rolled9 != 9 {
+		t.Fatalf("expected rollback of migration 9, got %d", rolled9)
+	}
+	var watchersReg *string
+	if err := env.pool.QueryRow(ctx, `SELECT to_regclass('agent_bot_watchers')::text`).Scan(&watchersReg); err != nil {
+		t.Fatalf("check agent_bot_watchers regclass: %v", err)
+	}
+	if watchersReg != nil {
+		t.Fatalf("agent_bot_watchers should be dropped after MigrateDown 9, got %q", *watchersReg)
+	}
 
 	rolled8, err := env.store.MigrateDown(ctx)
 	if err != nil {
@@ -321,8 +338,8 @@ func TestBotMigration0007Reversible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateUp after rollback failed: %v", err)
 	}
-	if len(applied) != 2 || applied[0] != 7 || applied[1] != 8 {
-		t.Fatalf("expected re-applying migrations [7 8], got %+v", applied)
+	if len(applied) != 3 || applied[0] != 7 || applied[1] != 8 || applied[2] != 9 {
+		t.Fatalf("expected re-applying migrations [7 8 9], got %+v", applied)
 	}
 }
 

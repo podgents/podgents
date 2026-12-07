@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/bot"
 )
 
@@ -16,6 +19,7 @@ func (s *Server) botActor(r *http.Request) bot.Actor {
 			ID:         principal.Run.AgentID,
 			UserID:     principal.Run.OriginUserID,
 			ManagesAny: s.agentHasPoint(r.Context(), principal.Run, v1.PermAgentManageAny, ""),
+			Provenance: principal.Run.Provenance,
 		}
 	}
 	return bot.UserActor(principal.UserID, s.canManageAgents(r))
@@ -30,6 +34,7 @@ func (s *Server) botActorForManage(r *http.Request) bot.Actor {
 			ID:         principal.Run.AgentID,
 			UserID:     principal.Run.OriginUserID,
 			ManagesAny: true,
+			Provenance: principal.Run.Provenance,
 		}
 	}
 	return bot.UserActor(principal.UserID, s.canManageAgents(r))
@@ -413,4 +418,306 @@ func (s *Server) handleListBotWakeups(w http.ResponseWriter, r *http.Request) {
 	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleListBotWatchers(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	items, err := s.Bots.ListWatchers(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"), s.botActor(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateBotWatcher(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.WatcherCreateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	item, err := s.Bots.CreateWatcher(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		s.botActorForManage(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleUpdateBotWatcher(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	ifMatch, err := ifMatchVersion(r)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body bot.WatcherUpdateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	body.IfMatch = ifMatch
+	item, err := s.Bots.UpdateWatcher(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		pathParam(r, "watcher_id"), s.botActorForManage(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteBotWatcher(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.Bots.DeleteWatcher(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		pathParam(r, "watcher_id"), s.botActorForManage(r), requestMeta(r)); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleRunBotWatcher(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	res, async, err := s.Bots.RunWatcher(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		pathParam(r, "watcher_id"), s.botActorForManage(r), requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if async {
+		status = http.StatusAccepted
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, status, res)
+}
+
+func (s *Server) handleListBotWebhooks(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	items, err := s.Bots.ListWebhooks(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"), s.botActor(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateBotWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.WebhookCreateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	item, err := s.Bots.CreateWebhook(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		s.botActorForManage(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleUpdateBotWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	ifMatch, err := ifMatchVersion(r)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body bot.WebhookUpdateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	body.IfMatch = ifMatch
+	item, err := s.Bots.UpdateWebhook(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		pathParam(r, "webhook_id"), s.botActorForManage(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteBotWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.Bots.DeleteWebhook(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		pathParam(r, "webhook_id"), s.botActorForManage(r), requestMeta(r)); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleRotateBotWebhookSecret(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	item, err := s.Bots.RotateWebhookSecret(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		pathParam(r, "webhook_id"), s.botActorForManage(r), requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleTestBotWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.WebhookTestInput
+	if err := decodeOptionalBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	res, err := s.Bots.TestWebhook(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		pathParam(r, "webhook_id"), s.botActorForManage(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusAccepted, res)
+}
+
+func (s *Server) handleReceiveBotWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, bot.MaxWebhookBodyBytes+1))
+	if err != nil {
+		s.fail(w, r, codeInvalidArgument, map[string]any{"reason": "unreadable_body"})
+		return
+	}
+	if len(body) > bot.MaxWebhookBodyBytes {
+		apiErr := v1.NewAPIError(codeInvalidArgument, map[string]any{
+			"reason":      "webhook_body_too_large",
+			"limit_bytes": bot.MaxWebhookBodyBytes,
+		})
+		apiErr.RequestID = requestID(r.Context())
+		apiErr.TraceID = traceID(r.Context())
+		setCorrelationHeaders(w, r)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_ = json.NewEncoder(w).Encode(errorEnvelope{Error: apiErr})
+		return
+	}
+	res, err := s.Bots.ReceiveWebhook(r.Context(), pathParam(r, "path_token"), r.Header, body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusAccepted, res)
+}
+
+func (s *Server) handleClaimBotWatcher(w http.ResponseWriter, r *http.Request) {
+	if s.Machines == nil || s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if _, ok := s.idempotencyKey(r); !ok {
+		s.fail(w, r, codeInvalidArgument, map[string]any{
+			"field": "Idempotency-Key", "reason": "missing_or_invalid_idempotency_key",
+		})
+		return
+	}
+	token, ok := auth.BearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		s.fail(w, r, codeUnauthorized, map[string]any{"reason": "machine_token_missing"})
+		return
+	}
+	cred, err := s.Machines.Authenticate(r.Context(), token)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	claim, err := s.Bots.ClaimDaemonWatcher(r.Context(), cred.WorkspaceID, cred.MachineID)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, claim)
+}
+
+func (s *Server) handleReportBotWatcher(w http.ResponseWriter, r *http.Request) {
+	if s.Machines == nil || s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if _, ok := s.idempotencyKey(r); !ok {
+		s.fail(w, r, codeInvalidArgument, map[string]any{
+			"field": "Idempotency-Key", "reason": "missing_or_invalid_idempotency_key",
+		})
+		return
+	}
+	token, ok := auth.BearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		s.fail(w, r, codeUnauthorized, map[string]any{"reason": "machine_token_missing"})
+		return
+	}
+	cred, err := s.Machines.Authenticate(r.Context(), token)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body bot.DaemonWatcherReport
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	res, err := s.Bots.ReportDaemonWatcher(r.Context(), cred.WorkspaceID, cred.MachineID,
+		pathParam(r, "watcher_id"), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, res)
 }

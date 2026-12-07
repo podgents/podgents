@@ -11,6 +11,8 @@ import type {
   BotTodoUpdatedPayload,
   BotUpdatedPayload,
   BotWakeupUpdatedPayload,
+  BotWatcherUpdatedPayload,
+  BotWebhookUpdatedPayload,
   MessageCreatedPayload,
   MessageDeliveredPayload,
   MessageFailedPayload,
@@ -50,6 +52,8 @@ export interface EventPayloadByType {
   "bot.todo.updated": BotTodoUpdatedPayload;
   "bot.updated": BotUpdatedPayload;
   "bot.wakeup.updated": BotWakeupUpdatedPayload;
+  "bot.watcher.updated": BotWatcherUpdatedPayload;
+  "bot.webhook.updated": BotWebhookUpdatedPayload;
   "message.created": MessageCreatedPayload;
   "message.delivered": MessageDeliveredPayload;
   "message.failed": MessageFailedPayload;

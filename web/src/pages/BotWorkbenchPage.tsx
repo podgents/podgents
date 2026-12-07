@@ -46,6 +46,8 @@ import {
   useBotRoutines,
   useBotTodos,
   useBotWakeups,
+  useBotWatchers,
+  useBotWebhooks,
   useLiveStage,
 } from "@/hooks/useBot";
 import { catalogKey, useAgent, useAgents, useMachines } from "@/hooks/useCatalog";
@@ -125,6 +127,8 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
   usePageCrumb(agent ? [agent.name, t("bot.badge")] : null);
 
   const routinesState = useBotRoutines(session.config, agentId, { enabled: botEnabled, stream });
+  const watchersState = useBotWatchers(session.config, agentId, { enabled: botEnabled, stream });
+  const webhooksState = useBotWebhooks(session.config, agentId, { enabled: botEnabled, stream });
   const wakeupsState = useBotWakeups(session.config, agentId, { enabled: botEnabled, stream });
   const todosState = useBotTodos(session.config, agentId, { enabled: botEnabled, stream });
   const followupsState = useBotFollowups(session.config, agentId, { enabled: botEnabled, stream });
@@ -505,10 +509,19 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
     machine,
     bot,
     canManageAutomation,
+    canManageBot: canManage,
     routines: routinesState.data ?? [],
     routinesLoading: routinesState.loading,
     routinesFailure: routinesState.failure,
     onReloadRoutines: routinesState.reload,
+    watchers: watchersState.data ?? [],
+    watchersLoading: watchersState.loading,
+    watchersFailure: watchersState.failure,
+    onReloadWatchers: watchersState.reload,
+    webhooks: webhooksState.data ?? [],
+    webhooksLoading: webhooksState.loading,
+    webhooksFailure: webhooksState.failure,
+    onReloadWebhooks: webhooksState.reload,
     wakeups: wakeupsState.data ?? [],
     wakeupsLoading: wakeupsState.loading,
     wakeupsFailure: wakeupsState.failure,

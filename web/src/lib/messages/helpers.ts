@@ -59,6 +59,15 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "invalid_argument.private_agent_creator_only": "error.reason.invalid_argument.private_agent_creator_only",
   "invalid_argument.empty_window": "error.reason.invalid_argument.empty_window",
   "invalid_argument.time_must_be_future": "error.reason.invalid_argument.time_must_be_future",
+  "conflict.watcher_limit_reached": "error.reason.conflict.watcher_limit_reached",
+  "conflict.webhook_limit_reached": "error.reason.conflict.webhook_limit_reached",
+  "conflict.webhook_disabled": "error.reason.conflict.webhook_disabled",
+  "conflict.webhook_replay_detected": "error.reason.conflict.webhook_replay_detected",
+  "forbidden.external_provenance_restricted": "error.reason.forbidden.external_provenance_restricted",
+  "invalid_argument.blocked_host": "error.reason.invalid_argument.blocked_host",
+  "invalid_argument.blocked_ip": "error.reason.invalid_argument.blocked_ip",
+  "invalid_argument.unsupported_scheme": "error.reason.invalid_argument.unsupported_scheme",
+  "invalid_argument.userinfo_not_allowed": "error.reason.invalid_argument.userinfo_not_allowed",
 };
 
 export function errorReasonKey(code: string, reason: unknown): MessageKey | null {

@@ -19,10 +19,10 @@ import (
 
 // autonomousWakeupSQL selects wakeup rows counted against daily limits and cooldowns:
 // all scheduled/event-driven sources plus agent-initiated manual wakes.
-const autonomousWakeupSQL = `(source IN ('followup', 'routine', 'heartbeat', 'alert') OR (source = 'manual_wake' AND created_by_kind = 'agent'))`
+const autonomousWakeupSQL = `(source IN ('followup', 'routine', 'heartbeat', 'alert', 'watcher', 'webhook') OR (source = 'manual_wake' AND created_by_kind = 'agent'))`
 
 const wakeupColumns = `
-	id::text, workspace_id::text, agent_id::text, source, source_id,
+	id::text, workspace_id::text, agent_id::text, source, source_id, provenance,
 	created_by_kind, created_by_id, coalesce(origin_user_id::text, ''),
 	coalesce(todo_id::text, ''), prompt, slot_id, scheduled_at, status,
 	coalesce(run_id::text, ''), coalesce(work_item_id::text, ''), reason,
@@ -31,7 +31,7 @@ const wakeupColumns = `
 func scanWakeup(row pgx.Row) (Wakeup, error) {
 	var item Wakeup
 	err := row.Scan(
-		&item.ID, &item.WorkspaceID, &item.AgentID, &item.Source, &item.SourceID,
+		&item.ID, &item.WorkspaceID, &item.AgentID, &item.Source, &item.SourceID, &item.Provenance,
 		&item.CreatedByKind, &item.CreatedByID, &item.OriginUserID,
 		&item.TodoID, &item.Prompt, &item.SlotID, &item.ScheduledAt, &item.Status,
 		&item.RunID, &item.WorkItemID, &item.Reason, &item.CreatedAt, &item.FinishedAt,
@@ -209,13 +209,17 @@ func (s *Service) CreateFollowup(ctx context.Context, workspaceID, agentID strin
 		}
 	}
 
+	childProvenance := ""
+	if actor.IsExternalProvenance() {
+		childProvenance = actor.Provenance
+	}
 	wakeup, err := scanWakeup(tx.QueryRow(ctx, `
 		INSERT INTO agent_bot_wakeups (
-			workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+			workspace_id, agent_id, source, source_id, provenance, created_by_kind, created_by_id,
 			origin_user_id, todo_id, prompt, slot_id, scheduled_at, status, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7::uuid,NULLIF($8,'')::uuid,$9,$10,$11,'scheduled',$12)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::uuid,NULLIF($9,'')::uuid,$10,$11,$12,'scheduled',$13)
 		RETURNING `+wakeupColumns,
-		workspaceID, agentID, SourceFollowup, actor.ID, actor.Kind, actor.ID,
+		workspaceID, agentID, SourceFollowup, actor.ID, childProvenance, actor.Kind, actor.ID,
 		actor.UserID, todoID, prompt, slotID, scheduledAt, now))
 	if err != nil {
 		return Wakeup{}, v1.NewAPIError(v1.ErrInternal, nil)
@@ -338,7 +342,8 @@ func (s *Service) StartScheduler(ctx context.Context, interval time.Duration) {
 }
 
 // ScanDue runs a single synchronous pass: reconcile stale queued/running wakeups against actual
-// run/work-item state, then dispatch due followups and periodic heartbeats.
+// run/work-item state, dispatch due scheduled wakeups and periodic heartbeats, poll due HTTP
+// watchers at zero LLM tokens, and prune expired webhook replay records.
 func (s *Service) ScanDue(ctx context.Context) error {
 	if err := s.reconcileWakeups(ctx); err != nil {
 		return err
@@ -346,7 +351,13 @@ func (s *Service) ScanDue(ctx context.Context) error {
 	if err := s.scanDueFollowups(ctx); err != nil {
 		return err
 	}
-	return s.scanDueHeartbeats(ctx)
+	if err := s.scanDueHeartbeats(ctx); err != nil {
+		return err
+	}
+	if err := s.scanDueHTTPWatchers(ctx); err != nil {
+		return err
+	}
+	return s.cleanupExpiredWebhookDeliveries(ctx)
 }
 
 // reconcileWakeups converges agent_bot_wakeups rows left in queued/running when an in-process
@@ -685,7 +696,7 @@ func (s *Service) scanDueFollowups(ctx context.Context) error {
 		JOIN agent_bots b ON b.workspace_id = w.workspace_id AND b.agent_id = w.agent_id
 		JOIN agents a ON a.workspace_id = w.workspace_id AND a.id = w.agent_id
 		LEFT JOIN agent_bot_todos t ON t.workspace_id = w.workspace_id AND t.id = w.todo_id
-		WHERE w.source = 'followup' AND w.status = 'scheduled' AND w.scheduled_at <= $1
+		WHERE w.source IN ('followup', 'watcher', 'webhook') AND w.status = 'scheduled' AND w.scheduled_at <= $1
 		  AND b.enabled AND a.enabled AND a.deleted_at IS NULL AND a.archived_at IS NULL
 		  AND (NOT b.autonomy_paused OR (w.todo_id IS NOT NULL AND (t.id IS NULL OR t.status <> 'open')))
 		ORDER BY w.scheduled_at ASC, w.id ASC
@@ -801,14 +812,15 @@ func (s *Service) processDueFollowup(ctx context.Context, workspaceID, agentID, 
 		return nil
 	}
 
-	// User- and agent-initiated followups always execute under their own originating user's grants;
+	// User-, agent-, watcher-, and webhook-created wakeups execute under their own originating user's grants;
 	// never fall back to cfg.DelegatedBy if that user was deleted or left unknown.
 	originUser := w.OriginUserID
-	if originUser == "" && w.CreatedByKind == "system" {
+	if originUser == "" && w.CreatedByKind == "system" && w.Source == SourceFollowup {
 		originUser = cfg.DelegatedBy
 	}
 
-	gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, originUser, true, now)
+	deferOnQuiet := w.Source == SourceFollowup
+	gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, originUser, deferOnQuiet, now)
 	if err != nil {
 		return err
 	}
@@ -849,8 +861,12 @@ func (s *Service) processDueFollowup(ctx context.Context, workspaceID, agentID, 
 	}
 
 	effectiveSlot := nonEmpty(w.SlotID, cfg.WakeSlotID)
+	trigger := topic.TriggerSchedule
+	if w.Source == SourceWebhook {
+		trigger = topic.TriggerAutomation
+	}
 	work, err := s.topics.EnqueueSilentWorkTx(ctx, tx, workspaceID, cfg.HomeTopicID, agentID,
-		originUser, "bot_wakeup:"+w.ID, []string{topic.TriggerSchedule})
+		originUser, "bot_wakeup:"+w.ID, []string{trigger})
 	if err != nil {
 		return err
 	}

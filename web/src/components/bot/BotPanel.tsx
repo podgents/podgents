@@ -5,7 +5,7 @@ import { BotTodosTab } from "@/components/bot/BotTodosTab";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { LiveStageController } from "@/hooks/useBot";
 import type { ClientConfig } from "@/lib/api";
-import type { BotMemory, BotTodo, BotView, BotWakeup } from "@/lib/bot";
+import type { BotMemory, BotTodo, BotView, BotWakeup, BotWatcher, BotWebhook } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import type { ApiFailure } from "@/lib/errors";
@@ -22,10 +22,19 @@ export interface BotPanelProps {
   machine?: Machine;
   bot: BotView;
   canManageAutomation: boolean;
+  canManageBot?: boolean;
   routines: Workflow[];
   routinesLoading: boolean;
   routinesFailure: ApiFailure | null;
   onReloadRoutines: () => void;
+  watchers?: BotWatcher[];
+  watchersLoading?: boolean;
+  watchersFailure?: ApiFailure | null;
+  onReloadWatchers?: () => void;
+  webhooks?: BotWebhook[];
+  webhooksLoading?: boolean;
+  webhooksFailure?: ApiFailure | null;
+  onReloadWebhooks?: () => void;
   wakeups: BotWakeup[];
   wakeupsLoading: boolean;
   wakeupsFailure: ApiFailure | null;
@@ -66,10 +75,19 @@ export function BotPanel({
   machine,
   bot,
   canManageAutomation,
+  canManageBot = false,
   routines,
   routinesLoading,
   routinesFailure,
   onReloadRoutines,
+  watchers = [],
+  watchersLoading = false,
+  watchersFailure = null,
+  onReloadWatchers,
+  webhooks = [],
+  webhooksLoading = false,
+  webhooksFailure = null,
+  onReloadWebhooks,
   wakeups,
   wakeupsLoading,
   wakeupsFailure,
@@ -101,7 +119,10 @@ export function BotPanel({
     todosLoading && todos.length === 0
       ? bot.status.open_todo_count + bot.status.pending_followup_count
       : openTodoCount + (followupsLoading && followups.length === 0 ? bot.status.pending_followup_count : followups.length);
-  const routineTabCount = routinesLoading && routines.length === 0 ? bot.status.routine_count : routines.length;
+  const routineTabCount =
+    (routinesLoading && routines.length === 0 ? bot.status.routine_count : routines.length) +
+    (watchersLoading && watchers.length === 0 ? (bot.status.watcher_count ?? 0) : watchers.length) +
+    (webhooksLoading && webhooks.length === 0 ? (bot.status.webhook_count ?? 0) : webhooks.length);
   const desktopTabCount = liveStage.status?.sessionCount ?? 0;
   const memoryDirty = isBotMemoryDraftDirty(memoryDraft ?? null, agent.id);
 
@@ -133,10 +154,19 @@ export function BotPanel({
             agent={agent}
             homeTopicId={bot.home_topic_id}
             canManageAutomation={canManageAutomation}
+            canManageBot={canManageBot}
             routines={routines}
             routinesLoading={routinesLoading}
             routinesFailure={routinesFailure}
             onReloadRoutines={onReloadRoutines}
+            watchers={watchers}
+            watchersLoading={watchersLoading}
+            watchersFailure={watchersFailure}
+            onReloadWatchers={onReloadWatchers}
+            webhooks={webhooks}
+            webhooksLoading={webhooksLoading}
+            webhooksFailure={webhooksFailure}
+            onReloadWebhooks={onReloadWebhooks}
             wakeups={wakeups}
             wakeupsLoading={wakeupsLoading}
             wakeupsFailure={wakeupsFailure}

@@ -258,7 +258,9 @@
             "routine",
             "heartbeat",
             "alert",
-            "manual_wake"
+            "manual_wake",
+            "watcher",
+            "webhook"
           ],
           "type": "string"
         },
@@ -272,6 +274,8 @@
             "skipped_quiet_hours",
             "skipped_budget",
             "skipped_done",
+            "skipped_unchanged",
+            "skipped_filtered",
             "failed",
             "cancelled"
           ],
@@ -290,6 +294,76 @@
         "status"
       ],
       "title": "BotWakeupUpdatedPayload",
+      "type": "object"
+    },
+    "BotWatcherUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "created",
+            "updated",
+            "checked",
+            "deleted"
+          ],
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "http",
+            "command",
+            "file"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "watcher_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "watcher_id",
+        "action",
+        "enabled"
+      ],
+      "title": "BotWatcherUpdatedPayload",
+      "type": "object"
+    },
+    "BotWebhookUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "created",
+            "updated",
+            "secret_rotated",
+            "deleted"
+          ],
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "webhook_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "webhook_id",
+        "action",
+        "enabled"
+      ],
+      "title": "BotWebhookUpdatedPayload",
       "type": "object"
     },
     "MessageCreatedPayload": {
@@ -1105,6 +1179,18 @@
         "agent_id"
       ]
     },
+    "bot.watcher.updated": {
+      "payload": "#/$defs/BotWatcherUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
+    "bot.webhook.updated": {
+      "payload": "#/$defs/BotWebhookUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
     "message.created": {
       "payload": "#/$defs/MessageCreatedPayload",
       "required_subject": [
@@ -1341,6 +1427,12 @@
     },
     {
       "$ref": "#/$defs/BotWakeupUpdatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotWatcherUpdatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotWebhookUpdatedPayload"
     },
     {
       "$ref": "#/$defs/MessageCreatedPayload"

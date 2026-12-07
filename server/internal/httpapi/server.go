@@ -205,6 +205,11 @@ func (s *Server) Routes() http.Handler {
 		// On-demand runtime skill probing: the control plane requests it, the Daemon claims and reports a snapshot instead of sending it with heartbeats.
 		api.Post("/machines/skill-probe/claim", s.handleClaimSkillProbe)
 		api.Post("/machines/skill-probe/report", s.handleReportSkillProbe)
+		// Bot zero-token local change watchers: Daemon claims due command/file probes and reports SHA-256 digests and bounded diffs.
+		api.Post("/machines/bot-watchers/claim", s.handleClaimBotWatcher)
+		api.Post("/machines/bot-watchers/{watcher_id}/report", s.handleReportBotWatcher)
+		// Signed inbound Bot webhooks: authenticated by Standard Webhooks HMAC-SHA256 signature and replay protection, not user sessions.
+		api.Post("/webhooks/bot/{path_token}", s.handleReceiveBotWebhook)
 		// Run scheduling protocol: claim, lease renewal, start, input, result, reconcile and tool authorization.
 		api.Post("/machines/runs/claim", s.handleClaimRun)
 		api.Post("/machines/runs/{run_id}/lease", s.handleRenewRunLease)
@@ -338,11 +343,11 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/model-usage", point(v1.PermWorkspaceSettings), s.handleGetModelUsage)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/model-quota", point(v1.PermWorkspaceSettings), s.handleSaveModelQuota)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents", point(v1.PermAgentManageAny), s.handleListAgents)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents", point(v1.PermAgentManageAny), s.handleCreateAgent)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/duplicate", point(v1.PermAgentManageAny), s.handleDuplicateAgent)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents", noExternal(v1.PermAgentManageAny), s.handleCreateAgent)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/duplicate", noExternal(v1.PermAgentManageAny), s.handleDuplicateAgent)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}", point(v1.PermAgentManageAny), s.handleGetAgent)
-			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/agents/{agent_id}", point(v1.PermAgentManageAny), s.handleUpdateAgent)
-			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}", point(v1.PermAgentManageAny), s.handleArchiveAgent)
+			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/agents/{agent_id}", noExternal(v1.PermAgentManageAny), s.handleUpdateAgent)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}", noExternal(v1.PermAgentManageAny), s.handleArchiveAgent)
 			// Permission grants follow the caller: reads and writes target the caller's own grant (ADR-0010).
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/permissions", human(), s.handleGetPermissionGrant)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/agents/{agent_id}/permissions", human(), s.handlePutPermissionGrant)
@@ -351,12 +356,13 @@ func (s *Server) Routes() http.Handler {
 			// Always-on Bot mode layered onto existing agents.
 			// Read/memory/todo/followup/wake routes use collab.topic.message so regular members' bots
 			// can manage their own notes, todos, and followups; handlers restrict agent run tokens to self.
+			// Config, watcher, and webhook mutations require workspace.agent.manage_any and block watcher/webhook provenance runs.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot", point(v1.PermTopicMessage), s.handleGetBot)
-			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/bot", point(v1.PermAgentManageAny), s.handleUpdateBot)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/enable", point(v1.PermAgentManageAny), s.handleEnableBot)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/disable", point(v1.PermAgentManageAny), s.handleDisableBot)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/pause", point(v1.PermAgentManageAny), s.handlePauseBot)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/resume", point(v1.PermAgentManageAny), s.handleResumeBot)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/bot", noExternal(v1.PermAgentManageAny), s.handleUpdateBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/enable", noExternal(v1.PermAgentManageAny), s.handleEnableBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/disable", noExternal(v1.PermAgentManageAny), s.handleDisableBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/pause", noExternal(v1.PermAgentManageAny), s.handlePauseBot)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/resume", noExternal(v1.PermAgentManageAny), s.handleResumeBot)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/wake", point(v1.PermTopicMessage), s.handleWakeBot)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/memory", point(v1.PermTopicMessage), s.handleGetBotMemory)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/agents/{agent_id}/bot/memory", point(v1.PermTopicMessage), s.handleSetBotMemory)
@@ -370,6 +376,18 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/followups", point(v1.PermTopicMessage), s.handleCreateBotFollowup)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/bot/followups/{wakeup_id}", point(v1.PermTopicMessage), s.handleCancelBotFollowup)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/wakeups", point(v1.PermTopicMessage), s.handleListBotWakeups)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/watchers", point(v1.PermTopicMessage), s.handleListBotWatchers)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/watchers", noExternal(v1.PermAgentManageAny), s.handleCreateBotWatcher)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/bot/watchers/{watcher_id}", noExternal(v1.PermAgentManageAny), s.handleUpdateBotWatcher)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/bot/watchers/{watcher_id}", noExternal(v1.PermAgentManageAny), s.handleDeleteBotWatcher)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/watchers/{watcher_id}/run", noExternal(v1.PermAgentManageAny), s.handleRunBotWatcher)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks", point(v1.PermTopicMessage), s.handleListBotWebhooks)
+			// One-time plaintext webhook secrets validate Idempotency-Key without caching bodies in idempotency_keys.
+			s.route(scoped(s.idempotent("auth")), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks", noExternal(v1.PermAgentManageAny), s.handleCreateBotWebhook)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}", noExternal(v1.PermAgentManageAny), s.handleUpdateBotWebhook)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}", noExternal(v1.PermAgentManageAny), s.handleDeleteBotWebhook)
+			s.route(scoped(s.idempotent("auth")), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}/rotate-secret", noExternal(v1.PermAgentManageAny), s.handleRotateBotWebhookSecret)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}/test", noExternal(v1.PermAgentManageAny), s.handleTestBotWebhook)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics", point(v1.PermTopicMessage), s.handleListTopics)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics", point(v1.PermTopicCreate), s.handleCreateTopic)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}", point(v1.PermTopicMessage), s.handleGetTopic)

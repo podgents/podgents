@@ -37,6 +37,7 @@ type Run struct {
 	WorkItemID       string   `json:"work_item_id"`
 	CorrelationID    string   `json:"correlation_id"`
 	Trigger          string   `json:"trigger"`
+	Provenance       string   `json:"provenance,omitempty"`
 	InputWatermark   int64    `json:"input_watermark"`
 	OriginUserID     string   `json:"origin_user_id"`
 	ConfigVersion    int      `json:"config_version"`
@@ -124,7 +125,7 @@ type RunInput struct {
 const runColumns = `
 	id, workspace_id, topic_id, round_id, agent_id, coalesce(machine_id::text, ''),
 	target_slot_id, attempted_slot_ids,
-	work_item_id, correlation_id, trigger, input_watermark, origin_user_id, config_version,
+	work_item_id, correlation_id, trigger, provenance, input_watermark, origin_user_id, config_version,
 	state, waiting_reason, attempt_count, coalesce(current_attempt_id::text, ''),
 	failure_stage, failure_reason, failure_detail, retryable, continue_key, result_outcome,
 	coalesce(result_message_id::text, ''), usage, created_at, updated_at,
@@ -164,7 +165,7 @@ func scanRun(row scanner) (Run, error) {
 	var usage []byte
 	err := row.Scan(&item.ID, &item.WorkspaceID, &item.TopicID, &item.RoundID, &item.AgentID,
 		&item.MachineID, &item.TargetSlotID, &item.AttemptedSlotIDs,
-		&item.WorkItemID, &item.CorrelationID, &item.Trigger, &item.InputWatermark,
+		&item.WorkItemID, &item.CorrelationID, &item.Trigger, &item.Provenance, &item.InputWatermark,
 		&item.OriginUserID, &item.ConfigVersion, &item.State, &item.WaitingReason,
 		&item.AttemptCount, &item.CurrentAttemptID, &item.FailureStage, &item.FailureReason,
 		&item.FailureDetail, &item.Retryable, &item.ContinueKey, &item.ResultOutcome,

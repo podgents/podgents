@@ -52,6 +52,18 @@
   },
   {
     "required_subject": [
+      "agent_id"
+    ],
+    "type": "bot.watcher.updated"
+  },
+  {
+    "required_subject": [
+      "agent_id"
+    ],
+    "type": "bot.webhook.updated"
+  },
+  {
+    "required_subject": [
       "topic_id",
       "message_id"
     ],

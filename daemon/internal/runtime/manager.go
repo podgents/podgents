@@ -18,6 +18,7 @@ import (
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/daemon/internal/botwatcher"
 	"github.com/podgents/podgents/daemon/internal/config"
 	"github.com/podgents/podgents/daemon/internal/controlplane"
 	"github.com/podgents/podgents/daemon/internal/ledger"
@@ -132,10 +133,14 @@ func (m *Manager) Run(ctx context.Context) error {
 			m.loopsMu.Lock()
 			m.loops[item.WorkspaceID] = cancel
 			m.loopsMu.Unlock()
-			m.loopsWG.Add(2)
+			m.loopsWG.Add(3)
 			go func(item registration.Registration) {
 				defer m.loopsWG.Done()
 				m.probeLoop(loopCtx, item.WorkspaceID)
+			}(item)
+			go func(item registration.Registration) {
+				defer m.loopsWG.Done()
+				m.watcherLoop(loopCtx, item.WorkspaceID)
 			}(item)
 			go func(item registration.Registration) {
 				defer m.loopsWG.Done()
@@ -392,6 +397,78 @@ func (m *Manager) claimAndReportSkills(ctx context.Context, item registration.Re
 	}
 	return client.ReportSkillProbe(callCtx, probeReport(m.discoverRuntimeSkills(), claim.Paths),
 		mcpReport(m.discoverMCPServers()))
+}
+
+// BotWatcherInterval is the poll interval for claiming due local file/command Bot watchers.
+const BotWatcherInterval = 10 * time.Second
+
+// watcherLoop claims due command/file Bot watcher probes independently from skill probes and heartbeats.
+func (m *Manager) watcherLoop(ctx context.Context, workspaceID string) {
+	ticker := time.NewTicker(BotWatcherInterval)
+	defer ticker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		item, ok, err := m.registration(workspaceID)
+		if err != nil || !ok {
+			return
+		}
+		if item.State != "unreachable" {
+			if err := m.claimAndReportBotWatcher(ctx, item); err != nil {
+				if errors.Is(err, ErrRevoked) {
+					return
+				}
+				m.log("debug", "bot_watcher_probe_failed", "workspace_id", item.WorkspaceID,
+					"error", registration.SanitizeError(errorSummary(err), item.MachineToken))
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *Manager) claimAndReportBotWatcher(ctx context.Context, item registration.Registration) error {
+	client := controlplane.New(item.ControlPlaneURL, item.MachineToken, m.Config.ToolTimeout)
+	claimCtx, cancelClaim := context.WithTimeout(ctx, m.heartbeatTimeout())
+	claim, err := client.ClaimBotWatcher(claimCtx)
+	cancelClaim()
+	if err != nil {
+		if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
+			m.removeRevokedRegistration(item, err)
+			return ErrRevoked
+		}
+		return err
+	}
+	if !claim.Assigned || claim.Watcher == nil {
+		return nil
+	}
+	w := claim.Watcher
+	timeoutSec := w.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = w.Config.TimeoutSeconds
+	}
+	result := botwatcher.Run(ctx, botwatcher.Task{
+		Kind:           w.Kind,
+		Target:         w.Target,
+		CWD:            w.Config.CWD,
+		LastDigest:     w.LastDigest,
+		LastSnapshot:   w.LastSnapshot,
+		MaxBytes:       w.MaxBytes,
+		TimeoutSeconds: timeoutSec,
+	})
+	reportCtx, cancelReport := context.WithTimeout(ctx, m.heartbeatTimeout())
+	defer cancelReport()
+	return client.ReportBotWatcher(reportCtx, w.ID, controlplane.BotWatcherReport{
+		Digest:   result.Digest,
+		Snapshot: result.Snapshot,
+		Diff:     result.Diff,
+		Bytes:    result.Bytes,
+		Error:    result.Error,
+	})
 }
 
 // heartbeatState is the outcome of a single heartbeat; callers use it for backoff and log throttling.

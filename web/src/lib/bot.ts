@@ -17,7 +17,14 @@ export type BotState =
   | "paused"
   | "sleeping";
 
-export type BotWakeupSource = "followup" | "routine" | "heartbeat" | "alert" | "manual_wake";
+export type BotWakeupSource =
+  | "followup"
+  | "routine"
+  | "heartbeat"
+  | "alert"
+  | "manual_wake"
+  | "watcher"
+  | "webhook";
 
 export type BotWakeupStatus =
   | "scheduled"
@@ -28,8 +35,14 @@ export type BotWakeupStatus =
   | "skipped_quiet_hours"
   | "skipped_budget"
   | "skipped_done"
+  | "skipped_unchanged"
+  | "skipped_filtered"
   | "failed"
   | "cancelled";
+
+export type BotWatcherKind = "http" | "command" | "file";
+
+export type BotFieldFilterOp = "equals" | "contains";
 
 export type BotTodoStatus = "open" | "done" | "cancelled";
 
@@ -81,6 +94,9 @@ export interface BotStatus {
   open_todo_count: number;
   pending_followup_count: number;
   routine_count: number;
+  watcher_count?: number;
+  webhook_count?: number;
+  today_zero_token_skips?: number;
   pending_approval_count: number;
   active_run_id?: string;
   active_run_started_at?: string;
@@ -167,6 +183,7 @@ export interface BotWakeup {
   agent_id: string;
   source: BotWakeupSource;
   source_id?: string;
+  provenance?: string;
   todo_id?: string;
   prompt: string;
   slot_id?: string;
@@ -192,6 +209,149 @@ export interface BotWakeupFilter {
   status?: BotWakeupStatus;
   limit?: number;
 }
+
+export interface BotFieldFilter {
+  path: string;
+  op: BotFieldFilterOp;
+  value: string;
+}
+
+export interface BotWatcherFilter {
+  keywords?: string[];
+  field_filters?: BotFieldFilter[];
+}
+
+export interface BotWatcherConfig {
+  method?: "GET" | "HEAD";
+  headers?: Record<string, string>;
+  cwd?: string;
+  timeout_seconds?: number;
+}
+
+export interface BotWatcher {
+  id: string;
+  workspace_id: string;
+  agent_id: string;
+  name: string;
+  kind: BotWatcherKind;
+  target: string;
+  config: BotWatcherConfig;
+  filter: BotWatcherFilter;
+  prompt: string;
+  slot_id?: string;
+  interval_minutes: number;
+  enabled: boolean;
+  last_digest?: string;
+  last_checked_at?: string;
+  last_changed_at?: string;
+  last_error?: string;
+  next_check_at?: string;
+  skip_unchanged_count: number;
+  skip_filtered_count: number;
+  trigger_count: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BotWatcherCreateInput {
+  name: string;
+  kind: BotWatcherKind;
+  target: string;
+  config?: BotWatcherConfig;
+  filter?: BotWatcherFilter;
+  prompt?: string;
+  slot_id?: string;
+  interval_minutes?: number;
+  enabled?: boolean;
+}
+
+export interface BotWatcherUpdateInput {
+  name?: string;
+  target?: string;
+  config?: BotWatcherConfig;
+  filter?: BotWatcherFilter;
+  prompt?: string;
+  slot_id?: string;
+  interval_minutes?: number;
+  enabled?: boolean;
+}
+
+export interface BotWatcherRunResult {
+  status: string;
+  changed: boolean;
+  digest?: string;
+  diff?: string;
+  reason?: string;
+  error?: string;
+  wakeup_id?: string;
+  watcher: BotWatcher;
+}
+
+export interface BotWebhook {
+  id: string;
+  workspace_id: string;
+  agent_id: string;
+  name: string;
+  ingest_path?: string;
+  webhook_url?: string;
+  secret_version: number;
+  event_types: string[];
+  keywords: string[];
+  field_filters: BotFieldFilter[];
+  prompt: string;
+  slot_id?: string;
+  enabled: boolean;
+  last_received_at?: string;
+  last_triggered_at?: string;
+  skip_filtered_count: number;
+  trigger_count: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BotWebhookWithSecret extends BotWebhook {
+  secret: string;
+}
+
+export interface BotWebhookCreateInput {
+  name: string;
+  event_types?: string[];
+  keywords?: string[];
+  field_filters?: BotFieldFilter[];
+  prompt?: string;
+  slot_id?: string;
+  enabled?: boolean;
+}
+
+export interface BotWebhookUpdateInput {
+  name?: string;
+  event_types?: string[];
+  keywords?: string[];
+  field_filters?: BotFieldFilter[];
+  prompt?: string;
+  slot_id?: string;
+  enabled?: boolean;
+}
+
+export interface BotWebhookTestInput {
+  event_type?: string;
+  payload?: unknown;
+}
+
+export interface BotWebhookDeliveryResult {
+  status: string;
+  reason?: string;
+  wakeup_id?: string;
+  delivery_id?: string;
+  event_type?: string;
+  signature_verified?: boolean;
+}
+
+export const MIN_WATCHER_INTERVAL_MINUTES = 5;
+export const MAX_WATCHER_INTERVAL_MINUTES = 1440;
+export const DEFAULT_WATCHER_INTERVAL_MINUTES = 15;
 
 export const DEFAULT_DAILY_WAKE_LIMIT = 48;
 export const MAX_DAILY_WAKE_LIMIT = 10000;
@@ -241,7 +401,19 @@ export function botStateTone(state: BotState): BotDotTone {
 
 /** Reports whether a wakeup ended by skipping autonomous execution. */
 export function isSkippedWakeup(status: BotWakeupStatus): boolean {
-  return status === "skipped_quiet_hours" || status === "skipped_budget" || status === "skipped_done";
+  return (
+    status === "skipped_quiet_hours" ||
+    status === "skipped_budget" ||
+    status === "skipped_done" ||
+    status === "skipped_unchanged" ||
+    status === "skipped_filtered"
+  );
+}
+
+/** Formats a watcher interval in minutes compactly (e.g. 15m, 1h, 24h). */
+export function formatWatcherInterval(minutes: number): string {
+  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
 }
 
 /** Sends `If-Match` only when the resource already has a persisted version (>= 1). */
@@ -450,4 +622,123 @@ export function listBotRoutines(
   signal?: AbortSignal,
 ): Promise<Workflow[]> {
   return listBotWorkflows(config, workspaceId, agentId, signal);
+}
+
+export function listBotWatchers(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  signal?: AbortSignal,
+) {
+  return request<BotWatcher[]>(config, botPath(workspaceId, agentId, "/watchers"), { signal });
+}
+
+export function createBotWatcher(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  body: BotWatcherCreateInput,
+) {
+  return request<BotWatcher>(config, botPath(workspaceId, agentId, "/watchers"), {
+    method: "POST",
+    body,
+  });
+}
+
+export function updateBotWatcher(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  watcherId: string,
+  body: BotWatcherUpdateInput,
+  version?: number,
+) {
+  return request<BotWatcher>(config, botPath(workspaceId, agentId, `/watchers/${encodeURIComponent(watcherId)}`), {
+    method: "PATCH",
+    body,
+    ifMatch: ifMatchOf(version),
+  });
+}
+
+export function deleteBotWatcher(config: ClientConfig, workspaceId: string, agentId: string, watcherId: string) {
+  return request<void>(config, botPath(workspaceId, agentId, `/watchers/${encodeURIComponent(watcherId)}`), {
+    method: "DELETE",
+  });
+}
+
+export function runBotWatcher(config: ClientConfig, workspaceId: string, agentId: string, watcherId: string) {
+  return request<BotWatcherRunResult>(
+    config,
+    botPath(workspaceId, agentId, `/watchers/${encodeURIComponent(watcherId)}/run`),
+    { method: "POST" },
+  );
+}
+
+export function listBotWebhooks(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  signal?: AbortSignal,
+) {
+  return request<BotWebhook[]>(config, botPath(workspaceId, agentId, "/webhooks"), { signal });
+}
+
+export function createBotWebhook(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  body: BotWebhookCreateInput,
+) {
+  return request<BotWebhookWithSecret>(config, botPath(workspaceId, agentId, "/webhooks"), {
+    method: "POST",
+    body,
+  });
+}
+
+export function updateBotWebhook(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  webhookId: string,
+  body: BotWebhookUpdateInput,
+  version?: number,
+) {
+  return request<BotWebhook>(config, botPath(workspaceId, agentId, `/webhooks/${encodeURIComponent(webhookId)}`), {
+    method: "PATCH",
+    body,
+    ifMatch: ifMatchOf(version),
+  });
+}
+
+export function deleteBotWebhook(config: ClientConfig, workspaceId: string, agentId: string, webhookId: string) {
+  return request<void>(config, botPath(workspaceId, agentId, `/webhooks/${encodeURIComponent(webhookId)}`), {
+    method: "DELETE",
+  });
+}
+
+export function rotateBotWebhookSecret(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  webhookId: string,
+) {
+  return request<BotWebhookWithSecret>(
+    config,
+    botPath(workspaceId, agentId, `/webhooks/${encodeURIComponent(webhookId)}/rotate-secret`),
+    { method: "POST" },
+  );
+}
+
+export function testBotWebhook(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  webhookId: string,
+  body?: BotWebhookTestInput,
+) {
+  return request<BotWebhookDeliveryResult>(
+    config,
+    botPath(workspaceId, agentId, `/webhooks/${encodeURIComponent(webhookId)}/test`),
+    { method: "POST", body },
+  );
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -493,4 +494,531 @@ func runBotFollowupCancel(inv *invocation) int {
 		return inv.out.Error(err)
 	}
 	return inv.outputRecord(raw)
+}
+
+func parseFieldFilterFlags(raw []string) ([]map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]map[string]string, 0, len(raw))
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		if path, val, ok := strings.Cut(trimmed, "~="); ok {
+			path = strings.TrimSpace(path)
+			if path == "" {
+				return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_value",
+					Details: map[string]any{"flag": "--field", "reason": "expected_path_op_value"}}
+			}
+			out = append(out, map[string]string{"path": path, "op": "contains", "value": strings.TrimSpace(val)})
+			continue
+		}
+		if path, val, ok := strings.Cut(trimmed, "="); ok {
+			path = strings.TrimSpace(path)
+			if path == "" {
+				return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_value",
+					Details: map[string]any{"flag": "--field", "reason": "expected_path_op_value"}}
+			}
+			out = append(out, map[string]string{"path": path, "op": "equals", "value": strings.TrimSpace(val)})
+			continue
+		}
+		return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_value",
+			Details: map[string]any{"flag": "--field", "reason": "expected_path=value_or_path~=value"}}
+	}
+	return out, nil
+}
+
+func parseHeaderFlags(raw []string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(raw))
+	for _, entry := range raw {
+		key, val, ok := strings.Cut(entry, ":")
+		key = strings.TrimSpace(key)
+		val = strings.TrimSpace(val)
+		if !ok || key == "" {
+			return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_value",
+				Details: map[string]any{"flag": "--header", "reason": "expected_key_colon_value"}}
+		}
+		out[key] = val
+	}
+	return out, nil
+}
+
+func runBotWatcherList(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.runList(listSpec{
+		path: botBasePath(ws, agentID) + "/watchers",
+		columns: []string{
+			"id", "name", "kind", "interval_minutes", "enabled",
+			"skip_unchanged_count", "skip_filtered_count", "trigger_count", "last_checked_at", "last_error",
+		},
+	}, nil)
+}
+
+func runBotWatcherCreate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	name := strings.TrimSpace(inv.flags.String("name"))
+	kind := strings.ToLower(strings.TrimSpace(inv.flags.String("kind")))
+	target := strings.TrimSpace(inv.flags.String("target"))
+	if name == "" {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag", Details: map[string]any{"flag": "--name"}})
+	}
+	if kind == "" {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag", Details: map[string]any{"flag": "--kind"}})
+	}
+	if target == "" {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag", Details: map[string]any{"flag": "--target"}})
+	}
+	prompt, err := inv.readInlineOrFile("prompt", "prompt-file", "prompt", false)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	headers, err := parseHeaderFlags(inv.flags.Strings("header"))
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	fields, err := parseFieldFilterFlags(inv.flags.Strings("field"))
+	if err != nil {
+		return inv.out.Error(err)
+	}
+
+	body := map[string]any{
+		"name":   name,
+		"kind":   kind,
+		"target": target,
+	}
+	if strings.TrimSpace(prompt) != "" {
+		body["prompt"] = strings.TrimSpace(prompt)
+	}
+	if inv.flags.Changed("interval") {
+		body["interval_minutes"] = inv.flags.Int("interval")
+	}
+	if slot := strings.TrimSpace(inv.flags.String("slot")); slot != "" {
+		body["slot_id"] = slot
+	}
+	if inv.flags.Bool("disabled") {
+		body["enabled"] = false
+	}
+	cfg := map[string]any{}
+	if m := strings.TrimSpace(inv.flags.String("method")); m != "" {
+		cfg["method"] = strings.ToUpper(m)
+	}
+	if len(headers) > 0 {
+		cfg["headers"] = headers
+	}
+	if cwd := strings.TrimSpace(inv.flags.String("cwd")); cwd != "" {
+		cfg["cwd"] = cwd
+	}
+	if inv.flags.Changed("probe-timeout") {
+		cfg["timeout_seconds"] = inv.flags.Int("probe-timeout")
+	}
+	if len(cfg) > 0 {
+		body["config"] = cfg
+	}
+	filter := map[string]any{}
+	if kws := inv.flags.Strings("keyword"); len(kws) > 0 {
+		filter["keywords"] = kws
+	}
+	if len(fields) > 0 {
+		filter["field_filters"] = fields
+	}
+	if len(filter) > 0 {
+		body["filter"] = filter
+	}
+
+	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/watchers", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotWatcherUpdate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	watcherID, err := inv.arg(1, "watcher-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if inv.flags.Bool("enable") && inv.flags.Bool("disable") {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "conflicting_flags",
+			Details: map[string]any{"flag": "--enable", "conflicts_with": "--disable"}})
+	}
+	if inv.flags.Changed("keyword") && inv.flags.Bool("clear-keywords") {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "conflicting_flags",
+			Details: map[string]any{"flag": "--keyword", "conflicts_with": "--clear-keywords"}})
+	}
+	if inv.flags.Changed("field") && inv.flags.Bool("clear-fields") {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "conflicting_flags",
+			Details: map[string]any{"flag": "--field", "conflicts_with": "--clear-fields"}})
+	}
+
+	body := map[string]any{}
+	if inv.flags.Changed("name") {
+		body["name"] = strings.TrimSpace(inv.flags.String("name"))
+	}
+	if inv.flags.Changed("target") {
+		body["target"] = strings.TrimSpace(inv.flags.String("target"))
+	}
+	if inv.flags.Changed("interval") {
+		body["interval_minutes"] = inv.flags.Int("interval")
+	}
+	if inv.flags.Changed("prompt") || inv.flags.Changed("prompt-file") {
+		prompt, err := inv.readInlineOrFile("prompt", "prompt-file", "prompt", false)
+		if err != nil {
+			return inv.out.Error(err)
+		}
+		body["prompt"] = strings.TrimSpace(prompt)
+	}
+	if inv.flags.Changed("slot") {
+		body["slot_id"] = strings.TrimSpace(inv.flags.String("slot"))
+	}
+	if inv.flags.Bool("enable") {
+		body["enabled"] = true
+	}
+	if inv.flags.Bool("disable") {
+		body["enabled"] = false
+	}
+	if inv.flags.Changed("method") || inv.flags.Changed("header") || inv.flags.Changed("cwd") || inv.flags.Changed("probe-timeout") {
+		cfg := map[string]any{}
+		if inv.flags.Changed("method") {
+			cfg["method"] = strings.ToUpper(strings.TrimSpace(inv.flags.String("method")))
+		}
+		if inv.flags.Changed("header") {
+			headers, err := parseHeaderFlags(inv.flags.Strings("header"))
+			if err != nil {
+				return inv.out.Error(err)
+			}
+			cfg["headers"] = headers
+		}
+		if inv.flags.Changed("cwd") {
+			cfg["cwd"] = strings.TrimSpace(inv.flags.String("cwd"))
+		}
+		if inv.flags.Changed("probe-timeout") {
+			cfg["timeout_seconds"] = inv.flags.Int("probe-timeout")
+		}
+		body["config"] = cfg
+	}
+	if inv.flags.Changed("keyword") || inv.flags.Bool("clear-keywords") ||
+		inv.flags.Changed("field") || inv.flags.Bool("clear-fields") {
+		filter := map[string]any{}
+		if inv.flags.Bool("clear-keywords") {
+			filter["keywords"] = []string{}
+		} else if inv.flags.Changed("keyword") {
+			filter["keywords"] = inv.flags.Strings("keyword")
+		}
+		if inv.flags.Bool("clear-fields") {
+			filter["field_filters"] = []map[string]string{}
+		} else if inv.flags.Changed("field") {
+			fields, err := parseFieldFilterFlags(inv.flags.Strings("field"))
+			if err != nil {
+				return inv.out.Error(err)
+			}
+			filter["field_filters"] = fields
+		}
+		body["filter"] = filter
+	}
+
+	raw, _, err := inv.call(http.MethodPatch,
+		botBasePath(ws, agentID)+"/watchers/"+url.PathEscape(watcherID), nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotWatcherDelete(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	watcherID, err := inv.arg(1, "watcher-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if err := inv.requireYes("bot watcher delete"); err != nil {
+		return inv.out.Error(err)
+	}
+	if _, _, err := inv.call(http.MethodDelete,
+		botBasePath(ws, agentID)+"/watchers/"+url.PathEscape(watcherID), nil, nil); err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(nil)
+}
+
+func runBotWatcherRun(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	watcherID, err := inv.arg(1, "watcher-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	raw, _, err := inv.call(http.MethodPost,
+		botBasePath(ws, agentID)+"/watchers/"+url.PathEscape(watcherID)+"/run", nil, nil)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotWebhookList(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.runList(listSpec{
+		path: botBasePath(ws, agentID) + "/webhooks",
+		columns: []string{
+			"id", "name", "enabled", "secret_version",
+			"skip_filtered_count", "trigger_count", "last_received_at", "webhook_url",
+		},
+	}, nil)
+}
+
+func runBotWebhookCreate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	name := strings.TrimSpace(inv.flags.String("name"))
+	if name == "" {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag", Details: map[string]any{"flag": "--name"}})
+	}
+	prompt, err := inv.readInlineOrFile("prompt", "prompt-file", "prompt", false)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	fields, err := parseFieldFilterFlags(inv.flags.Strings("field"))
+	if err != nil {
+		return inv.out.Error(err)
+	}
+
+	body := map[string]any{"name": name}
+	if events := inv.flags.Strings("event"); len(events) > 0 {
+		body["event_types"] = events
+	}
+	if kws := inv.flags.Strings("keyword"); len(kws) > 0 {
+		body["keywords"] = kws
+	}
+	if len(fields) > 0 {
+		body["field_filters"] = fields
+	}
+	if strings.TrimSpace(prompt) != "" {
+		body["prompt"] = strings.TrimSpace(prompt)
+	}
+	if slot := strings.TrimSpace(inv.flags.String("slot")); slot != "" {
+		body["slot_id"] = slot
+	}
+	if inv.flags.Bool("disabled") {
+		body["enabled"] = false
+	}
+
+	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/webhooks", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotWebhookUpdate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	webhookID, err := inv.arg(1, "webhook-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	for _, pair := range [][2]string{
+		{"enable", "disable"},
+		{"event", "clear-events"},
+		{"keyword", "clear-keywords"},
+		{"field", "clear-fields"},
+	} {
+		left := inv.flags.Changed(pair[0])
+		if pair[0] == "enable" {
+			left = inv.flags.Bool("enable")
+		}
+		if left && inv.flags.Bool(pair[1]) {
+			return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "conflicting_flags",
+				Details: map[string]any{"flag": "--" + pair[0], "conflicts_with": "--" + pair[1]}})
+		}
+	}
+
+	body := map[string]any{}
+	if inv.flags.Changed("name") {
+		body["name"] = strings.TrimSpace(inv.flags.String("name"))
+	}
+	if inv.flags.Bool("clear-events") {
+		body["event_types"] = []string{}
+	} else if inv.flags.Changed("event") {
+		body["event_types"] = inv.flags.Strings("event")
+	}
+	if inv.flags.Bool("clear-keywords") {
+		body["keywords"] = []string{}
+	} else if inv.flags.Changed("keyword") {
+		body["keywords"] = inv.flags.Strings("keyword")
+	}
+	if inv.flags.Bool("clear-fields") {
+		body["field_filters"] = []map[string]string{}
+	} else if inv.flags.Changed("field") {
+		fields, err := parseFieldFilterFlags(inv.flags.Strings("field"))
+		if err != nil {
+			return inv.out.Error(err)
+		}
+		body["field_filters"] = fields
+	}
+	if inv.flags.Changed("prompt") || inv.flags.Changed("prompt-file") {
+		prompt, err := inv.readInlineOrFile("prompt", "prompt-file", "prompt", false)
+		if err != nil {
+			return inv.out.Error(err)
+		}
+		body["prompt"] = strings.TrimSpace(prompt)
+	}
+	if inv.flags.Changed("slot") {
+		body["slot_id"] = strings.TrimSpace(inv.flags.String("slot"))
+	}
+	if inv.flags.Bool("enable") {
+		body["enabled"] = true
+	}
+	if inv.flags.Bool("disable") {
+		body["enabled"] = false
+	}
+
+	raw, _, err := inv.call(http.MethodPatch,
+		botBasePath(ws, agentID)+"/webhooks/"+url.PathEscape(webhookID), nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotWebhookRotateSecret(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	webhookID, err := inv.arg(1, "webhook-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if err := inv.requireYes("bot webhook rotate-secret"); err != nil {
+		return inv.out.Error(err)
+	}
+	raw, _, err := inv.call(http.MethodPost,
+		botBasePath(ws, agentID)+"/webhooks/"+url.PathEscape(webhookID)+"/rotate-secret", nil, nil)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotWebhookTest(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	webhookID, err := inv.arg(1, "webhook-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body := map[string]any{}
+	if ev := strings.TrimSpace(inv.flags.String("event")); ev != "" {
+		body["event_type"] = ev
+	}
+	if inv.flags.Changed("payload") || inv.flags.Changed("payload-file") {
+		rawPayload, err := inv.readInlineOrFile("payload", "payload-file", "payload", false)
+		if err != nil {
+			return inv.out.Error(err)
+		}
+		var parsed any
+		if err := json.Unmarshal([]byte(rawPayload), &parsed); err != nil {
+			return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "invalid_value",
+				Details: map[string]any{"flag": "--payload", "reason": "invalid_json"}})
+		}
+		body["payload"] = parsed
+	}
+	raw, _, err := inv.call(http.MethodPost,
+		botBasePath(ws, agentID)+"/webhooks/"+url.PathEscape(webhookID)+"/test", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotWebhookDelete(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	webhookID, err := inv.arg(1, "webhook-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if err := inv.requireYes("bot webhook delete"); err != nil {
+		return inv.out.Error(err)
+	}
+	if _, _, err := inv.call(http.MethodDelete,
+		botBasePath(ws, agentID)+"/webhooks/"+url.PathEscape(webhookID), nil, nil); err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(nil)
 }

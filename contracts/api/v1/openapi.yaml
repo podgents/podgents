@@ -2349,7 +2349,7 @@ paths:
       parameters:
         - name: source
           in: query
-          schema: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake, all] }
+          schema: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake, watcher, webhook, all] }
         - name: status
           in: query
           schema: { type: string }
@@ -2362,6 +2362,248 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/BotWakeup" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/watchers:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: listAgentBotWatchers
+      summary: 查询 Bot 零 Token 变更监测器列表
+      responses:
+        "200":
+          description: 变更监测器列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BotWatcher" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agent]
+      operationId: createAgentBotWatcher
+      summary: 创建 Bot 变更监测器（仅创建者或管理员，外部 provenance 禁止）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotWatcherCreateInput" }
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWatcher" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/watchers/{watcher_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: watcher_id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [agent]
+      operationId: updateAgentBotWatcher
+      summary: 更新 Bot 变更监测器
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotWatcherUpdateInput" }
+      responses:
+        "200":
+          description: 更新后的监测器
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWatcher" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agent]
+      operationId: deleteAgentBotWatcher
+      summary: 删除 Bot 变更监测器
+      responses:
+        "204": { description: 已删除 }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/watchers/{watcher_id}/run:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: watcher_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: runAgentBotWatcher
+      summary: 立即执行一次变更监测（HTTP 同步探测，command/file 下发 Daemon 异步探测）
+      responses:
+        "200":
+          description: 同步探测结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWatcherRunResult" }
+        "202":
+          description: 已安排 Daemon 探测
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWatcherRunResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: listAgentBotWebhooks
+      summary: 查询 Bot Inbound Webhook 列表（不含密钥明文）
+      responses:
+        "200":
+          description: Webhook 列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BotWebhook" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agent]
+      operationId: createAgentBotWebhook
+      summary: 创建 Bot Inbound Webhook（仅返回一次 whsec_ 密钥明文）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotWebhookCreateInput" }
+      responses:
+        "201":
+          description: 已创建（含一次性签名密钥）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWebhookWithSecret" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: webhook_id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [agent]
+      operationId: updateAgentBotWebhook
+      summary: 更新 Bot Inbound Webhook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotWebhookUpdateInput" }
+      responses:
+        "200":
+          description: 更新后的 Webhook
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWebhook" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agent]
+      operationId: deleteAgentBotWebhook
+      summary: 删除 Bot Inbound Webhook 并清理密钥
+      responses:
+        "204": { description: 已删除 }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}/rotate-secret:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: webhook_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: rotateAgentBotWebhookSecret
+      summary: 轮换 Bot Webhook 签名密钥（仅返回一次新密钥明文）
+      responses:
+        "200":
+          description: 轮换后的 Webhook（含一次性新密钥）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWebhookWithSecret" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}/test:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: webhook_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: testAgentBotWebhook
+      summary: 向 Bot Webhook 发送签名测试事件
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotWebhookTestInput" }
+      responses:
+        "202":
+          description: 测试投递结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWebhookDeliveryResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /webhooks/bot/{path_token}:
+    parameters:
+      - name: path_token
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      security: []
+      operationId: receiveAgentBotWebhook
+      summary: 接收 Standard Webhooks 签名入站事件（HMAC-SHA256 与防重放校验）
+      responses:
+        "202":
+          description: 已受理或零 Token 过滤跳过
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWebhookDeliveryResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /machines/bot-watchers/claim:
+    post:
+      tags: [machine]
+      operationId: claimMachineBotWatcher
+      summary: Daemon 认领一个到期的 command/file 变更监测任务
+      responses:
+        "200":
+          description: 认领结果
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /machines/bot-watchers/{watcher_id}/report:
+    parameters:
+      - name: watcher_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [machine]
+      operationId: reportMachineBotWatcher
+      summary: Daemon 上报 command/file 变更监测 SHA-256 摘要与受控 diff
+      responses:
+        "200":
+          description: 处理结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotWatcherRunResult" }
         default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/topics:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
@@ -10778,6 +11020,9 @@ components:
         open_todo_count: { type: integer }
         pending_followup_count: { type: integer }
         routine_count: { type: integer }
+        watcher_count: { type: integer }
+        webhook_count: { type: integer }
+        today_zero_token_skips: { type: integer }
         pending_approval_count: { type: integer }
         active_run_id: { type: string }
         active_run_started_at: { type: string, format: date-time }
@@ -10889,8 +11134,9 @@ components:
         id: { type: string }
         workspace_id: { type: string }
         agent_id: { type: string }
-        source: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake] }
+        source: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake, watcher, webhook] }
         source_id: { type: string }
+        provenance: { type: string }
         created_by_kind: { type: string, enum: [user, agent, system] }
         created_by_id: { type: string }
         origin_user_id: { type: string }
@@ -10900,7 +11146,7 @@ components:
         scheduled_at: { type: string, format: date-time }
         status:
           type: string
-          enum: [scheduled, queued, running, completed, silent, skipped_quiet_hours, skipped_budget, skipped_done, failed, cancelled]
+          enum: [scheduled, queued, running, completed, silent, skipped_quiet_hours, skipped_budget, skipped_done, skipped_unchanged, skipped_filtered, failed, cancelled]
         run_id: { type: string }
         work_item_id: { type: string }
         reason: { type: string }
@@ -10916,6 +11162,198 @@ components:
         in_seconds: { type: integer, minimum: 1 }
         todo_id: { type: string }
         slot_id: { type: string }
+
+    BotFieldFilter:
+      type: object
+      required: [path, op, value]
+      properties:
+        path: { type: string }
+        op: { type: string, enum: [equals, contains] }
+        value: { type: string }
+
+    BotWatcherFilter:
+      type: object
+      properties:
+        keywords:
+          type: array
+          items: { type: string }
+        field_filters:
+          type: array
+          items: { $ref: "#/components/schemas/BotFieldFilter" }
+
+    BotWatcherConfig:
+      type: object
+      properties:
+        method: { type: string, enum: [GET, HEAD] }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+        cwd: { type: string }
+        timeout_seconds: { type: integer }
+
+    BotWatcher:
+      type: object
+      required: [id, workspace_id, agent_id, name, kind, target, interval_minutes, enabled, skip_unchanged_count, skip_filtered_count, trigger_count, version, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        agent_id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [http, command, file] }
+        target: { type: string }
+        config: { $ref: "#/components/schemas/BotWatcherConfig" }
+        filter: { $ref: "#/components/schemas/BotWatcherFilter" }
+        prompt: { type: string }
+        slot_id: { type: string }
+        interval_minutes: { type: integer, minimum: 5, maximum: 1440 }
+        enabled: { type: boolean }
+        last_digest: { type: string }
+        last_checked_at: { type: string, format: date-time }
+        last_changed_at: { type: string, format: date-time }
+        last_error: { type: string }
+        next_check_at: { type: string, format: date-time }
+        skip_unchanged_count: { type: integer, format: int64 }
+        skip_filtered_count: { type: integer, format: int64 }
+        trigger_count: { type: integer, format: int64 }
+        created_by_kind: { type: string, enum: [user, agent, system] }
+        created_by_id: { type: string }
+        origin_user_id: { type: string }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    BotWatcherCreateInput:
+      type: object
+      required: [name, kind, target]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [http, command, file] }
+        target: { type: string }
+        config: { $ref: "#/components/schemas/BotWatcherConfig" }
+        filter: { $ref: "#/components/schemas/BotWatcherFilter" }
+        prompt: { type: string }
+        slot_id: { type: string }
+        interval_minutes: { type: integer, minimum: 5, maximum: 1440 }
+        enabled: { type: boolean }
+
+    BotWatcherUpdateInput:
+      type: object
+      properties:
+        name: { type: string }
+        target: { type: string }
+        config: { $ref: "#/components/schemas/BotWatcherConfig" }
+        filter: { $ref: "#/components/schemas/BotWatcherFilter" }
+        prompt: { type: string }
+        slot_id: { type: string }
+        interval_minutes: { type: integer, minimum: 5, maximum: 1440 }
+        enabled: { type: boolean }
+
+    BotWatcherRunResult:
+      type: object
+      required: [status, changed, watcher]
+      properties:
+        status: { type: string }
+        changed: { type: boolean }
+        digest: { type: string }
+        diff: { type: string }
+        reason: { type: string }
+        error: { type: string }
+        wakeup_id: { type: string }
+        watcher: { $ref: "#/components/schemas/BotWatcher" }
+
+    BotWebhook:
+      type: object
+      required: [id, workspace_id, agent_id, name, secret_version, event_types, keywords, field_filters, enabled, skip_filtered_count, trigger_count, version, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        agent_id: { type: string }
+        name: { type: string }
+        ingest_path: { type: string }
+        webhook_url: { type: string }
+        secret_version: { type: integer }
+        event_types:
+          type: array
+          items: { type: string }
+        keywords:
+          type: array
+          items: { type: string }
+        field_filters:
+          type: array
+          items: { $ref: "#/components/schemas/BotFieldFilter" }
+        prompt: { type: string }
+        slot_id: { type: string }
+        enabled: { type: boolean }
+        last_received_at: { type: string, format: date-time }
+        last_triggered_at: { type: string, format: date-time }
+        skip_filtered_count: { type: integer, format: int64 }
+        trigger_count: { type: integer, format: int64 }
+        created_by_kind: { type: string, enum: [user, agent, system] }
+        created_by_id: { type: string }
+        origin_user_id: { type: string }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    BotWebhookWithSecret:
+      allOf:
+        - $ref: "#/components/schemas/BotWebhook"
+        - type: object
+          required: [secret]
+          properties:
+            secret: { type: string }
+
+    BotWebhookCreateInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        event_types:
+          type: array
+          items: { type: string }
+        keywords:
+          type: array
+          items: { type: string }
+        field_filters:
+          type: array
+          items: { $ref: "#/components/schemas/BotFieldFilter" }
+        prompt: { type: string }
+        slot_id: { type: string }
+        enabled: { type: boolean }
+
+    BotWebhookUpdateInput:
+      type: object
+      properties:
+        name: { type: string }
+        event_types:
+          type: array
+          items: { type: string }
+        keywords:
+          type: array
+          items: { type: string }
+        field_filters:
+          type: array
+          items: { $ref: "#/components/schemas/BotFieldFilter" }
+        prompt: { type: string }
+        slot_id: { type: string }
+        enabled: { type: boolean }
+
+    BotWebhookTestInput:
+      type: object
+      properties:
+        event_type: { type: string }
+        payload: {}
+
+    BotWebhookDeliveryResult:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+        reason: { type: string }
+        wakeup_id: { type: string }
+        delivery_id: { type: string }
+        event_type: { type: string }
+        signature_verified: { type: boolean }
 
     EventEnvelope:
       type: object

@@ -14,6 +14,8 @@ export type EventPayloads =
   | BotTodoUpdatedPayload
   | BotUpdatedPayload
   | BotWakeupUpdatedPayload
+  | BotWatcherUpdatedPayload
+  | BotWebhookUpdatedPayload
   | MessageCreatedPayload
   | MessageDeliveredPayload
   | MessageFailedPayload
@@ -94,7 +96,7 @@ export interface BotUpdatedPayload {
 export interface BotWakeupUpdatedPayload {
   reason?: string;
   run_id?: string;
-  source: "followup" | "routine" | "heartbeat" | "alert" | "manual_wake";
+  source: "followup" | "routine" | "heartbeat" | "alert" | "manual_wake" | "watcher" | "webhook";
   status:
     | "scheduled"
     | "queued"
@@ -104,10 +106,25 @@ export interface BotWakeupUpdatedPayload {
     | "skipped_quiet_hours"
     | "skipped_budget"
     | "skipped_done"
+    | "skipped_unchanged"
+    | "skipped_filtered"
     | "failed"
     | "cancelled";
   todo_id?: string;
   wakeup_id: string;
+}
+export interface BotWatcherUpdatedPayload {
+  action: "created" | "updated" | "checked" | "deleted";
+  enabled: boolean;
+  kind?: "http" | "command" | "file";
+  version?: number;
+  watcher_id: string;
+}
+export interface BotWebhookUpdatedPayload {
+  action: "created" | "updated" | "secret_rotated" | "deleted";
+  enabled: boolean;
+  version?: number;
+  webhook_id: string;
 }
 export interface MessageCreatedPayload {
   agent_run_id?: string;

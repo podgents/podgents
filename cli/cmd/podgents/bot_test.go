@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -310,5 +311,132 @@ func TestAutomationBotFlagsAndTopicKindFilter(t *testing.T) {
 	}
 	if q := lastRequest(t, rec).Query; q != "kind=bot_home" {
 		t.Fatalf("topic list query = %q, want kind=bot_home", q)
+	}
+}
+
+func TestBotWatcherAndWebhookCommands(t *testing.T) {
+	rec := &recorder{handler: func(req recordedRequest) (int, http.Header, string) {
+		switch {
+		case req.Path == "/api/v1/auth/session":
+			return http.StatusOK, nil, `{"user":{"id":"u1"},"workspaces":[{"id":"ws-1","name":"w","role":"admin"}]}`
+		case req.Method == http.MethodGet && strings.HasSuffix(req.Path, "/bot/watchers"):
+			return http.StatusOK, nil, `[{"id":"wt-1","name":"Releases","kind":"http","interval_minutes":15,"enabled":true,"skip_unchanged_count":4,"skip_filtered_count":1,"trigger_count":2}]`
+		case req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/bot/watchers"):
+			return http.StatusCreated, nil, `{"id":"wt-1","name":"Releases","kind":"http","enabled":true,"version":1}`
+		case req.Method == http.MethodPatch && strings.HasSuffix(req.Path, "/bot/watchers/wt-1"):
+			return http.StatusOK, nil, `{"id":"wt-1","name":"Releases v2","kind":"http","enabled":false,"version":2}`
+		case req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/bot/watchers/wt-1/run"):
+			return http.StatusOK, nil, `{"status":"skipped_unchanged","changed":false}`
+		case req.Method == http.MethodDelete && strings.HasSuffix(req.Path, "/bot/watchers/wt-1"):
+			return http.StatusNoContent, nil, ``
+		case req.Method == http.MethodGet && strings.HasSuffix(req.Path, "/bot/webhooks"):
+			return http.StatusOK, nil, `[{"id":"wh-1","name":"GitHub","enabled":true,"secret_version":1,"skip_filtered_count":7,"trigger_count":3}]`
+		case req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/bot/webhooks"):
+			return http.StatusCreated, nil, `{"id":"wh-1","name":"GitHub","enabled":true,"secret_version":1,"secret":"whsec_test"}`
+		case req.Method == http.MethodPatch && strings.HasSuffix(req.Path, "/bot/webhooks/wh-1"):
+			return http.StatusOK, nil, `{"id":"wh-1","name":"GitHub prod","enabled":true,"version":2}`
+		case req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/bot/webhooks/wh-1/rotate-secret"):
+			return http.StatusOK, nil, `{"id":"wh-1","secret_version":2,"secret":"whsec_rotated"}`
+		case req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/bot/webhooks/wh-1/test"):
+			return http.StatusAccepted, nil, `{"status":"queued","signature_verified":true}`
+		case req.Method == http.MethodDelete && strings.HasSuffix(req.Path, "/bot/webhooks/wh-1"):
+			return http.StatusNoContent, nil, ``
+		}
+		return http.StatusNotFound, nil, `{}`
+	}}
+	srv := rec.serve(t)
+	defer srv.Close()
+
+	configPath := writeConfig(t, srv.URL, "token-1")
+	base := []string{"--workspace", "ws-1", "--config", configPath, "--output", "json"}
+
+	// Watcher list / create / update / run / delete.
+	if _, stderr, code := runCapture(t, append([]string{"bot", "watcher", "list", "a-1"}, base...)); code != 0 {
+		t.Fatalf("watcher list exit=%d stderr=%s", code, stderr)
+	}
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "watcher", "create", "a-1",
+		"--name", "Releases", "--kind", "http", "--target", "https://example.com/releases.json",
+		"--interval", "30", "--slot", "cheap", "--method", "GET",
+		"--header", "Accept: application/json", "--header", "X-Env: prod",
+		"--keyword", "critical", "--keyword", "security",
+		"--field", "status=failed", "--field", "message~=timeout",
+		"--prompt", "Summarize changes",
+	}, base...)); code != 0 {
+		t.Fatalf("watcher create exit=%d stderr=%s", code, stderr)
+	}
+	req := lastRequest(t, rec)
+	if req.Method != http.MethodPost || req.Path != "/api/v1/workspaces/ws-1/agents/a-1/bot/watchers" {
+		t.Fatalf("watcher create req = %s %s", req.Method, req.Path)
+	}
+	if req.Body["interval_minutes"] != float64(30) || req.Body["slot_id"] != "cheap" {
+		t.Fatalf("watcher create body = %#v", req.Body)
+	}
+	filter, _ := req.Body["filter"].(map[string]any)
+	fields, _ := filter["field_filters"].([]any)
+	if len(fields) != 2 {
+		t.Fatalf("expected 2 field_filters, got %#v", filter)
+	}
+
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "watcher", "update", "a-1", "wt-1", "--name", "Releases v2", "--disable", "--clear-keywords", "--if-version", "1",
+	}, base...)); code != 0 {
+		t.Fatalf("watcher update exit=%d stderr=%s", code, stderr)
+	}
+	req = lastRequest(t, rec)
+	if req.Header.Get("If-Match") != "1" || req.Body["enabled"] != false {
+		t.Fatalf("watcher update body=%#v if-match=%q", req.Body, req.Header.Get("If-Match"))
+	}
+
+	if _, _, code := runCapture(t, append([]string{"bot", "watcher", "update", "a-1", "wt-1", "--enable", "--disable"}, base...)); code == 0 {
+		t.Fatal("expected conflicting --enable/--disable error")
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "watcher", "run", "a-1", "wt-1"}, base...)); code != 0 {
+		t.Fatalf("watcher run exit=%d stderr=%s", code, stderr)
+	}
+	if _, _, code := runCapture(t, append([]string{"bot", "watcher", "delete", "a-1", "wt-1"}, base...)); code == 0 {
+		t.Fatal("expected watcher delete without --yes to fail")
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "watcher", "delete", "a-1", "wt-1", "--yes"}, base...)); code != 0 {
+		t.Fatalf("watcher delete exit=%d stderr=%s", code, stderr)
+	}
+
+	// Webhook list / create / update / rotate-secret / test / delete.
+	if _, stderr, code := runCapture(t, append([]string{"bot", "webhook", "list", "a-1"}, base...)); code != 0 {
+		t.Fatalf("webhook list exit=%d stderr=%s", code, stderr)
+	}
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "webhook", "create", "a-1",
+		"--name", "GitHub", "--event", "release", "--event", "push",
+		"--keyword", "hotfix", "--field", "action=published", "--field", "repo~=podgents",
+		"--prompt", "Inspect webhook",
+	}, base...)); code != 0 {
+		t.Fatalf("webhook create exit=%d stderr=%s", code, stderr)
+	}
+	req = lastRequest(t, rec)
+	if req.Method != http.MethodPost || req.Path != "/api/v1/workspaces/ws-1/agents/a-1/bot/webhooks" {
+		t.Fatalf("webhook create req = %s %s", req.Method, req.Path)
+	}
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "webhook", "update", "a-1", "wh-1", "--name", "GitHub prod", "--clear-events", "--if-version", "1",
+	}, base...)); code != 0 {
+		t.Fatalf("webhook update exit=%d stderr=%s", code, stderr)
+	}
+	if _, _, code := runCapture(t, append([]string{"bot", "webhook", "rotate-secret", "a-1", "wh-1"}, base...)); code == 0 {
+		t.Fatal("expected rotate-secret without --yes to fail")
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "webhook", "rotate-secret", "a-1", "wh-1", "--yes"}, base...)); code != 0 {
+		t.Fatalf("webhook rotate-secret exit=%d stderr=%s", code, stderr)
+	}
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "webhook", "test", "a-1", "wh-1", "--event", "release", "--payload", `{"action":"published"}`,
+	}, base...)); code != 0 {
+		t.Fatalf("webhook test exit=%d stderr=%s", code, stderr)
+	}
+	if _, _, code := runCapture(t, append([]string{"bot", "webhook", "delete", "a-1", "wh-1"}, base...)); code == 0 {
+		t.Fatal("expected webhook delete without --yes to fail")
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "webhook", "delete", "a-1", "wh-1", "--yes"}, base...)); code != 0 {
+		t.Fatalf("webhook delete exit=%d stderr=%s", code, stderr)
 	}
 }

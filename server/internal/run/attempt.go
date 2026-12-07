@@ -843,6 +843,13 @@ func (s *Service) AuthorizeTool(ctx context.Context, m machine.Credential, runID
 		return v1.RunToolResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 
+	if (run.Provenance == "watcher" || run.Provenance == "webhook") &&
+		v1.PermissionPoint(req.PermissionPoint) == v1.PermAgentManageAny {
+		return v1.RunToolResponse{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+			"reason":     "external_provenance_restricted",
+			"provenance": run.Provenance,
+		})
+	}
 	decision, err := s.agents.AuthorizeTool(ctx, agent.ToolRequest{
 		WorkspaceID: m.WorkspaceID, AgentID: run.AgentID, RunID: run.ID, TopicID: run.TopicID,
 		AttemptID: attempt.ID, RequestedBy: run.OriginUserID,
