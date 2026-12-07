@@ -1,7 +1,8 @@
-import { Archive, ArchiveRestore, Copy, Pause, Play, SlidersHorizontal } from "lucide-react";
+import { Archive, ArchiveRestore, Bot, Copy, Pause, Play, SlidersHorizontal } from "lucide-react";
 
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { AgentMark, ToolBadge } from "@/components/agents/AgentMark";
+import { BotStateBadge } from "@/components/bot/BotStateBadge";
 import { GentFigure } from "@/components/gent/GentFigure";
 import type { GentAnimation, GentExpression } from "@/components/gent/geometry";
 import { EntityLink } from "@/components/ui/entity-link";
@@ -89,6 +90,7 @@ export function AgentStage({
   pendingChanges = 0,
   duplicating = false,
   onConfigure,
+  onOpenBot,
   onToggleEnabled,
   onToggleArchived,
   onDuplicate,
@@ -106,6 +108,8 @@ export function AgentStage({
   /** Set while the copy request is in flight. */
   duplicating?: boolean;
   onConfigure: () => void;
+  /** Navigate to the dedicated Bot workbench when Bot mode is enabled. */
+  onOpenBot?: () => void;
   onToggleEnabled: () => void;
   /** Archive a live agent or restore an archived one; both only move it in or out of the list. */
   onToggleArchived: () => void;
@@ -117,6 +121,8 @@ export function AgentStage({
   const runtimeState = machine?.daemon_state ?? agent.runtime?.machine_state;
   const runtimeLabel = agentRuntimeLabel(agent, machine?.name, t);
   const now = useNow(Boolean(state.since));
+  const botEnabled = Boolean(agent.bot?.enabled && !agent.archived_at);
+  const showBotEntry = botEnabled && agent.can_use && Boolean(onOpenBot);
 
   return (
     <section className="relative overflow-hidden rounded-xl border border-line bg-surface" aria-label={agent.name}>
@@ -161,6 +167,9 @@ export function AgentStage({
             <span className={cn("rounded-pill px-2 py-0.5 text-micro font-medium", agent.public ? "bg-sage-100 text-brand-500" : "bg-surface-3 text-ink-3")}>
               {t(agent.public ? "agents.public" : "agents.private")}
             </span>
+            {botEnabled && agent.bot ? (
+              <BotStateBadge state={agent.bot.state} nextWakeAt={agent.bot.next_wake_at} showNextWake={false} />
+            ) : null}
             {agent.enabled ? null : (
               <span className="rounded-pill bg-surface-3 px-2 py-0.5 text-micro font-medium text-ink-3">
                 {t("agent.status.disabled")}
@@ -204,9 +213,15 @@ export function AgentStage({
           </div>
         </div>
 
-        {canManage ? (
+        {canManage || showBotEntry ? (
           <div className="flex w-full flex-none flex-wrap items-center gap-2 self-start desk:w-auto desk:self-center">
-            {pendingChanges > 0 ? (
+            {showBotEntry && onOpenBot ? (
+              <Button variant="primary" onClick={onOpenBot}>
+                <Bot className="ic" aria-hidden="true" />
+                {t("bot.openWorkbenchFull")}
+              </Button>
+            ) : null}
+            {canManage && pendingChanges > 0 ? (
               <button
                 type="button"
                 onClick={onConfigure}
@@ -215,38 +230,42 @@ export function AgentStage({
                 {t("agent.studio.pending", { count: pendingChanges })}
               </button>
             ) : null}
-            <Button onClick={onConfigure}>
-              <SlidersHorizontal className="ic" aria-hidden="true" />
-              {t("agent.studio.configure")}
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t("common.duplicate")}
-              title={t("common.duplicate")}
-              onClick={onDuplicate}
-              disabled={duplicating}
-            >
-              <Copy className="ic" aria-hidden="true" />
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t(agent.enabled ? "agent.action.disable" : "agent.action.enable")}
-              title={t(agent.enabled ? "agent.action.disable" : "agent.action.enable")}
-              onClick={onToggleEnabled}
-            >
-              {agent.enabled ? <Pause className="ic" aria-hidden="true" /> : <Play className="ic" aria-hidden="true" />}
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t(agent.archived_at ? "agent.action.restore" : "agent.action.archive")}
-              title={t(agent.archived_at ? "agent.action.restore" : "agent.action.archive")}
-              onClick={onToggleArchived}
-            >
-              {agent.archived_at ? <ArchiveRestore className="ic" aria-hidden="true" /> : <Archive className="ic" aria-hidden="true" />}
-            </Button>
+            {canManage ? (
+              <>
+                <Button onClick={onConfigure}>
+                  <SlidersHorizontal className="ic" aria-hidden="true" />
+                  {t("agent.studio.configure")}
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t("common.duplicate")}
+                  title={t("common.duplicate")}
+                  onClick={onDuplicate}
+                  disabled={duplicating}
+                >
+                  <Copy className="ic" aria-hidden="true" />
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t(agent.enabled ? "agent.action.disable" : "agent.action.enable")}
+                  title={t(agent.enabled ? "agent.action.disable" : "agent.action.enable")}
+                  onClick={onToggleEnabled}
+                >
+                  {agent.enabled ? <Pause className="ic" aria-hidden="true" /> : <Play className="ic" aria-hidden="true" />}
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t(agent.archived_at ? "agent.action.restore" : "agent.action.archive")}
+                  title={t(agent.archived_at ? "agent.action.restore" : "agent.action.archive")}
+                  onClick={onToggleArchived}
+                >
+                  {agent.archived_at ? <ArchiveRestore className="ic" aria-hidden="true" /> : <Archive className="ic" aria-hidden="true" />}
+                </Button>
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>

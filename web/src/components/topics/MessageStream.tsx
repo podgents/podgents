@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef } from "react"
+import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react"
 import { ChevronDown, MessageSquare } from "lucide-react"
 
 import { EmptyState } from "@/components/EmptyState"
@@ -63,6 +63,8 @@ export interface MessageStreamProps {
   /** Compact mode for tiled topic cards: tighter spacing, scoped viewport id, and no side history rail. */
   compact?: boolean
   viewportId?: string
+  /** Optional custom empty state rendered when no messages exist and no search query is active. */
+  emptyContent?: ReactNode
 }
 
 /**
@@ -97,6 +99,7 @@ export function MessageStream({
   onLoadEarlier,
   compact = false,
   viewportId,
+  emptyContent,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -228,6 +231,8 @@ export function MessageStream({
               <MessageScrollerItem messageId="empty">
                 {searching ? (
                   <EmptyHint title={t("chat.searchEmpty")} />
+                ) : emptyContent ? (
+                  emptyContent
                 ) : compact ? (
                   <EmptyHint title={t("chat.empty.title")} className="py-6" />
                 ) : (

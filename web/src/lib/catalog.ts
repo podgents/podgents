@@ -1,4 +1,5 @@
 import { request, requestPage, type ClientConfig } from "./api";
+import type { BotSummary } from "./bot";
 import type { Connection } from "./identity";
 
 /**
@@ -409,6 +410,8 @@ export interface Agent {
   runtime?: AgentRuntime;
   /** Present only for the official runtime: workspace model endpoint status. */
   model_service?: ModelServiceSummary;
+  /** Lightweight Bot summary when Bot mode has been configured for this agent. */
+  bot?: BotSummary;
 }
 
 /** Whether the viewer may put an agent into a topic or roster; the server rejects the rest. */
