@@ -203,13 +203,4 @@
   .sheet-split {
     grid-template-columns: minmax(0, 240px) minmax(0, 1fr);
   }
-
-  .flow-branches {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-/* The step stream is the container: its condition lanes split by the stream's own width. */
-.step-flow {
-  container-type: inline-size;
 }

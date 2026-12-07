@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Activity, Archive, ArchiveRestore, Boxes, CalendarClock, Copy, History, Pencil, Play } from "lucide-react";
 
 import { WorkflowMark } from "@/components/automations/AutomationMark";
 import { AutomationEditorSheet } from "@/components/automations/AutomationEditorSheet";
 import { RunPanel } from "@/components/automations/RunPanel";
-import { StepFlow } from "@/components/automations/StepFlow";
+import { collectExpandableStepIds, StepFlow } from "@/components/automations/StepFlow";
 import { TriggerReadout } from "@/components/automations/TriggerPopover";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { BackLink, DetailHeader, DetailSplit, SectionCard } from "@/components/shell/ModulePage";
@@ -70,9 +70,20 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
   const [running, setRunning] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [expandedStepIds, setExpandedStepIds] = useState<Set<string>>(() => new Set());
 
   const current = workflow?.id === workflowId ? workflow : null;
+  const expandableStepIds = useMemo(
+    () => (current ? collectExpandableStepIds(current.steps) : []),
+    [current],
+  );
+  const allStepsExpanded =
+    expandableStepIds.length > 0 && expandableStepIds.every((id) => expandedStepIds.has(id));
   usePageCrumb(current ? [current.name] : null);
+
+  useEffect(() => {
+    setExpandedStepIds(new Set());
+  }, [workflowId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -296,20 +307,35 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                     <Activity className="ic" aria-hidden="true" />
                   </span>
                 }
-                bodyClassName="p-3"
+                action={
+                  expandableStepIds.length > 0 ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setExpandedStepIds(allStepsExpanded ? new Set() : new Set(expandableStepIds))
+                      }
+                    >
+                      {t(allStepsExpanded ? "automation.step.collapseAll" : "automation.step.expandAll")}
+                    </Button>
+                  ) : undefined
+                }
+                bodyClassName="px-2 py-2 desk:px-3 desk:py-2.5"
               >
                 <StepFlow
                   steps={current.steps}
                   agents={agentsState.data ?? []}
                   groupName={groupName}
                   groupScoped={Boolean(current.work_group_id)}
-                  selectedId={null}
-                  onSelect={() => undefined}
-                  onAppend={() => undefined}
-                  onPatch={() => undefined}
-                  onRemove={() => undefined}
-                  onMove={() => undefined}
-                  renderTuning={() => null}
+                  expandedIds={expandedStepIds}
+                  onToggleExpand={(id) =>
+                    setExpandedStepIds((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(id)) next.delete(id);
+                      else next.add(id);
+                      return next;
+                    })
+                  }
                   readOnly
                 />
               </SectionCard>
