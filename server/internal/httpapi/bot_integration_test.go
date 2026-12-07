@@ -689,8 +689,11 @@ func TestBotGuardrailsQuietHoursBudgetCooldownAndHeartbeat(t *testing.T) {
 	if f2Status != bot.WakeupScheduled || f2Reason != "cooldown_deferred" {
 		t.Fatalf("f2 expected deferred by cooldown, got (%q, %q)", f2Status, f2Reason)
 	}
-	// Finish f1.
+	// Finish f1 and confirm scheduled followup renders readable Chinese trigger intro.
 	l1 := leaseOf(t, env.claim(machineToken), "claim f1")
+	if dyn := str(l1, "dynamic_context"); !strings.Contains(dyn, "到达定时唤醒计划") || strings.Contains(dyn, "这轮轮到你：schedule") {
+		t.Fatalf("scheduled followup prompt must render readable trigger text:\n%s", dyn)
+	}
 	_ = env.startRun(machineToken, str(l1, "run_id"), str(l1, "attempt_id"), map[string]any{
 		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
 	})
@@ -1050,4 +1053,172 @@ func TestBotWorkflowRoutineReusesHomeTopicAndGuardrails(t *testing.T) {
 	if silentRoutine != 1 || homeMsgs != 0 {
 		t.Fatalf("expected 1 silent routine wakeup and 0 home messages, got silent=%d msgs=%d", silentRoutine, homeMsgs)
 	}
+}
+
+// TestBotPrivateSwitchRevokesFormerAdminDelegator verifies that when an admin enables Bot mode
+// on another user's public agent and the creator later switches the agent to private, the former
+// admin delegator is removed from home topic participants and can no longer read the private room.
+func TestBotPrivateSwitchRevokesFormerAdminDelegator(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_bot_priv_revoke_it")
+	creatorToken, creatorID := env.registerUser("creator@example.dev", "Creator")
+	adminToken, adminID := env.registerUser("admin@example.dev", "Admin")
+
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", creatorToken, map[string]any{"name": "Privacy Space"})
+	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
+	wsID := str(wsResp.body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	if _, err := env.pool.Exec(context.Background(),
+		`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'admin')`,
+		wsID, adminID); err != nil {
+		t.Fatalf("add workspace admin: %v", err)
+	}
+
+	machineID, _ := env.enrollMachine(creatorToken, wsID, 2)
+	agentID := env.createRunAgent(creatorToken, wsID, machineID, "CreatorBot")
+
+	// Another admin enables Bot mode on the creator's public agent, becoming delegated_by and a participant.
+	en := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", adminToken, nil)
+	expectStatus(t, en, http.StatusOK, "admin enables creator's public bot")
+	homeTopicID := str(en.body, "home_topic_id")
+	if str(en.body, "delegated_by") != adminID {
+		t.Fatalf("delegated_by = %s, want admin %s", str(en.body, "delegated_by"), adminID)
+	}
+	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID, adminToken, nil),
+		http.StatusOK, "admin reads public bot_home before switch")
+
+	// Create a subtopic under bot_home with the admin as participant to verify subtree pruning too.
+	subResp := env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/subtopics", adminToken, map[string]any{
+		"title": "Public Subtopic",
+		"owner": map[string]any{"kind": "agent", "id": agentID},
+		"participants": []map[string]any{
+			{"kind": "agent", "id": agentID},
+			{"kind": "user", "id": adminID},
+		},
+		"first_message": map[string]any{"body_format": "markdown", "body": "initial"},
+	})
+	expectStatus(t, subResp, http.StatusCreated, "create subtopic under bot_home")
+	subTopicID := str(subResp.body, "id")
+
+	// Creator switches the agent to private.
+	privBody := agentBody(machineID, "CreatorBot", "private", "claude-code")
+	privBody["role_prompt"] = "You are CreatorBot."
+	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+agentID, creatorToken, privBody),
+		http.StatusOK, "creator flips agent private")
+
+	// Former admin delegator must lose access to both bot_home and its subtopic; creator retains access.
+	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID, adminToken, nil),
+		http.StatusNotFound, "former admin must not read private bot_home")
+	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID+"/messages", adminToken, nil),
+		http.StatusNotFound, "former admin must not read private bot_home messages")
+	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+subTopicID, adminToken, nil),
+		http.StatusNotFound, "former admin must not read private bot_home subtopic")
+
+	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID, creatorToken, nil),
+		http.StatusOK, "creator still reads private bot_home")
+	afterBot := env.request(http.MethodGet, base+"/agents/"+agentID+"/bot", creatorToken, nil)
+	expectStatus(t, afterBot, http.StatusOK, "creator reads bot config")
+	if str(afterBot.body, "delegated_by") != creatorID {
+		t.Fatalf("delegated_by = %s, want creator %s", str(afterBot.body, "delegated_by"), creatorID)
+	}
+}
+
+// TestBotStaleSlotFallsBackToPool verifies that disabling or deleting a runtime pool slot
+// referenced by a queued silent wakeup falls back to default pool selection instead of stalling.
+func TestBotStaleSlotFallsBackToPool(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_bot_stale_slot_it")
+	token, _ := env.registerUser("owner@example.dev", "Owner")
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", token, map[string]any{"name": "Slot Space"})
+	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
+	wsID := str(wsResp.body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	machineID, machineToken := env.enrollDualToolMachine(token, wsID, 4)
+	botID := env.createDualSlotAgent(token, wsID, machineID, "FallbackBot", "public")
+	en := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", token, map[string]any{
+		"wake_slot_id": "cheap",
+	})
+	expectStatus(t, en, http.StatusOK, "enable bot with cheap slot")
+	homeTopicID := str(en.body, "home_topic_id")
+
+	// 1. Queue wake targeting "cheap", then disable "cheap" in the runtime pool.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", token, map[string]any{
+		"prompt": "run after disable", "slot_id": "cheap",
+	}), http.StatusAccepted, "queue wake before disabling cheap slot")
+
+	disableCheap := map[string]any{
+		"name":        "FallbackBot",
+		"visibility":  "public",
+		"machine_id":  machineID,
+		"tool":        "claude-code",
+		"role_prompt": "You are FallbackBot.",
+		"runtime_pool": map[string]any{
+			"scheduling_mode": "priority",
+			"failover":        map[string]any{"enabled": false},
+			"slots": []map[string]any{
+				{
+					"id": "primary", "enabled": true, "priority": 0, "weight": 1,
+					"runtime_kind": "machine", "machine_id": machineID,
+					"tool": "claude-code", "model": "claude-sonnet-4-5",
+				},
+				{
+					"id": "cheap", "enabled": false, "priority": 1, "weight": 1,
+					"runtime_kind": "machine", "machine_id": machineID,
+					"tool": "codex", "model": "gpt-5-codex",
+				},
+			},
+		},
+	}
+	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID, token, disableCheap),
+		http.StatusOK, "disable cheap slot")
+
+	l1 := leaseOf(t, env.claim(machineToken), "claim wake after cheap slot disabled")
+	if str(l1, "tool") != "claude-code" {
+		t.Fatalf("expected fallback to primary claude-code when cheap disabled, got %s", str(l1, "tool"))
+	}
+	_ = env.startRun(machineToken, str(l1, "run_id"), str(l1, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	expectStatus(t, env.reportResult(machineToken, str(l1, "run_id"), map[string]any{
+		"attempt_id": str(l1, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 15,
+	}), http.StatusOK, "settle wake 1")
+
+	// 2. Remove "cheap" from the pool entirely while agent_bots.wake_slot_id still points to "cheap".
+	removeCheap := map[string]any{
+		"name":        "FallbackBot",
+		"visibility":  "public",
+		"machine_id":  machineID,
+		"tool":        "claude-code",
+		"role_prompt": "You are FallbackBot.",
+		"runtime_pool": map[string]any{
+			"scheduling_mode": "priority",
+			"failover":        map[string]any{"enabled": false},
+			"slots": []map[string]any{
+				{
+					"id": "primary", "enabled": true, "priority": 0, "weight": 1,
+					"runtime_kind": "machine", "machine_id": machineID,
+					"tool": "claude-code", "model": "claude-sonnet-4-5",
+				},
+			},
+		},
+	}
+	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID, token, removeCheap),
+		http.StatusOK, "remove cheap slot")
+
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", token, map[string]any{
+		"prompt": "run after removal",
+	}), http.StatusAccepted, "queue wake inheriting deleted wake_slot_id")
+
+	l2 := leaseOf(t, env.claim(machineToken), "claim wake after cheap slot deleted")
+	if str(l2, "tool") != "claude-code" {
+		t.Fatalf("expected fallback to primary claude-code when cheap removed, got %s", str(l2, "tool"))
+	}
+	_ = env.startRun(machineToken, str(l2, "run_id"), str(l2, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
+	})
+	expectStatus(t, env.reportResult(machineToken, str(l2, "run_id"), map[string]any{
+		"attempt_id": str(l2, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "no_reply", "duration_ms": 15,
+	}), http.StatusOK, "settle wake 2")
 }

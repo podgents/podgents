@@ -253,6 +253,19 @@ func (s *Service) DeleteTodo(ctx context.Context, workspaceID, agentID, todoID s
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Lock the todo row before touching linked wakeups (consistent lock order: agent_bots -> agent_bot_todos -> agent_bot_wakeups)
+	// so concurrent CreateFollowup or scheduler dispatch cannot leave an orphaned scheduled wakeup.
+	var lockedID string
+	if err := tx.QueryRow(ctx, `
+		SELECT id::text FROM agent_bot_todos
+		WHERE workspace_id = $1 AND agent_id = $2 AND id = $3
+		FOR UPDATE`, workspaceID, agentID, todoID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound("todo")
+		}
+		return unavailable()
+	}
+
 	var skippedWakeups []Wakeup
 	wRows, err := tx.Query(ctx, `
 		UPDATE agent_bot_wakeups

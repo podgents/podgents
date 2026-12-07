@@ -8212,8 +8212,8 @@ components:
         topic_id: { type: string }
         round_id: { type: string }
         agent_id: { type: string }
-        source_event_key: { type: string, description: message:<id> 或 handoff:<id>；同一事件同一 Agent 只保留一条 }
-        triggers: { type: array, items: { type: string, enum: [mention, direct, group_first, group_handoff, automation, free] } }
+        source_event_key: { type: string, description: 事件幂等键（如 message:<id>、handoff:<id>、bot_wakeup:<id>、automation_run:<run_id>:<step_id>）；同一事件同一 Agent 只保留一条 }
+        triggers: { type: array, items: { type: string, enum: [mention, direct, group_first, group_handoff, automation, free, schedule] } }
         trigger_message_id: { type: string }
         trigger_handoff_id: { type: string }
         input_watermark: { type: integer }

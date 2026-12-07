@@ -484,14 +484,22 @@ func (s *Service) selectSlotForMachineTx(ctx context.Context, tx pgx.Tx, m machi
 
 	candidates := resolveSlotCandidates(pool, createdBy, machines, cooldowns, m.MachineID, currentLimit, currentActive)
 	if targetSlotID != "" {
+		targetExistsAndEnabled := false
 		for _, c := range candidates {
-			if c.Slot.ID == targetSlotID && c.Slot.Enabled && c.MachineID == m.MachineID &&
+			if c.Slot.ID != targetSlotID || !c.Slot.Enabled {
+				continue
+			}
+			targetExistsAndEnabled = true
+			if c.MachineID == m.MachineID &&
 				c.MachineOnline && c.ToolReady && c.MachineActive < c.MachineCapacity &&
 				(c.CooldownUntil == nil || !c.CooldownUntil.After(now)) {
 				return c.Slot.ID, true, nil
 			}
 		}
-		return "", false, nil
+		if targetExistsAndEnabled {
+			return "", false, nil
+		}
+		// Requested slot was removed or disabled; fall back to normal pool selection instead of stalling queued work.
 	}
 
 	excluded := make(map[string]bool, len(attemptedSlots))

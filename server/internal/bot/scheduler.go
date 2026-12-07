@@ -507,6 +507,35 @@ func (s *Service) processDueFollowup(ctx context.Context, workspaceID, agentID, 
 		return err
 	}
 
+	// Peek todo_id first so we lock agent_bot_todos before agent_bot_wakeups, matching
+	// CreateFollowup and DeleteTodo lock ordering (agent_bots -> agent_bot_todos -> agent_bot_wakeups).
+	var peekTodoID string
+	peekErr := tx.QueryRow(ctx, `
+		SELECT coalesce(todo_id::text, '')
+		FROM agent_bot_wakeups
+		WHERE workspace_id = $1 AND agent_id = $2 AND id = $3 AND status = 'scheduled' AND scheduled_at <= $4`,
+		workspaceID, agentID, wakeupID, now).Scan(&peekTodoID)
+	if errors.Is(peekErr, pgx.ErrNoRows) {
+		return nil
+	}
+	if peekErr != nil {
+		return peekErr
+	}
+
+	var lockedTodoStatus string
+	var lockedTodoMissing bool
+	if peekTodoID != "" {
+		tErr := tx.QueryRow(ctx, `
+			SELECT status FROM agent_bot_todos
+			WHERE workspace_id = $1 AND agent_id = $2 AND id = $3
+			FOR UPDATE`, workspaceID, agentID, peekTodoID).Scan(&lockedTodoStatus)
+		if errors.Is(tErr, pgx.ErrNoRows) {
+			lockedTodoMissing = true
+		} else if tErr != nil {
+			return tErr
+		}
+	}
+
 	w, err := scanWakeup(tx.QueryRow(ctx, `
 		SELECT `+wakeupColumns+`
 		FROM agent_bot_wakeups
@@ -520,35 +549,26 @@ func (s *Service) processDueFollowup(ctx context.Context, workspaceID, agentID, 
 	}
 
 	// Skip immediately with zero tokens when the linked Open Work todo is no longer open.
-	if w.TodoID != "" {
-		var todoStatus string
-		tErr := tx.QueryRow(ctx, `
-			SELECT status FROM agent_bot_todos
-			WHERE workspace_id = $1 AND agent_id = $2 AND id = $3`,
-			workspaceID, agentID, w.TodoID).Scan(&todoStatus)
-		if errors.Is(tErr, pgx.ErrNoRows) || (tErr == nil && todoStatus != TodoOpen) {
-			reason := "todo_deleted"
-			if tErr == nil {
-				reason = "todo_" + todoStatus
-			}
-			updated, uErr := scanWakeup(tx.QueryRow(ctx, `
-				UPDATE agent_bot_wakeups
-				SET status = 'skipped_done', reason = $4, finished_at = $5
-				WHERE workspace_id = $1 AND agent_id = $2 AND id = $3
-				RETURNING `+wakeupColumns,
-				workspaceID, agentID, wakeupID, reason, now))
-			if uErr != nil {
-				return uErr
-			}
-			if err := tx.Commit(ctx); err != nil {
-				return err
-			}
-			s.emitWakeupUpdated(ctx, workspaceID, systemSource(), updated, RequestMeta{})
-			return nil
+	// todo_id is immutable after creation (except ON DELETE SET NULL), so peekTodoID is already locked above.
+	if peekTodoID != "" && (lockedTodoMissing || lockedTodoStatus != TodoOpen) {
+		reason := "todo_deleted"
+		if !lockedTodoMissing {
+			reason = "todo_" + lockedTodoStatus
 		}
-		if tErr != nil {
-			return tErr
+		updated, uErr := scanWakeup(tx.QueryRow(ctx, `
+			UPDATE agent_bot_wakeups
+			SET status = 'skipped_done', reason = $4, finished_at = $5
+			WHERE workspace_id = $1 AND agent_id = $2 AND id = $3
+			RETURNING `+wakeupColumns,
+			workspaceID, agentID, wakeupID, reason, now))
+		if uErr != nil {
+			return uErr
 		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		s.emitWakeupUpdated(ctx, workspaceID, systemSource(), updated, RequestMeta{})
+		return nil
 	}
 
 	if cfg.AutonomyPaused {

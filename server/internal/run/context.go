@@ -896,6 +896,8 @@ func triggerPrompt(trigger string) string {
 		return "工作群里上一环节交接给你"
 	case "automation":
 		return "自动化流程把这项工作交给你"
+	case "schedule":
+		return "到达定时唤醒计划"
 	case "start":
 		return "子话题创建者启动了讨论"
 	case "direct":

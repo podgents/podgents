@@ -943,11 +943,42 @@ func (s *Service) saveWith(ctx context.Context, workspaceID, actorID, agentID st
 				return Agent{}, v1.NewAPIError(v1.ErrInternal, nil)
 			}
 			if cfg.Visibility == "private" {
-				// Private agents may only execute under their creator's grants.
+				// Private agents may only execute under their creator's grants and expose their home
+				// topic subtree solely to their creator.
 				if _, err := tx.Exec(ctx, `
 					UPDATE agent_bots SET delegated_by = $3, version = version + 1, updated_at = now()
 					WHERE workspace_id = $1 AND agent_id = $2 AND delegated_by <> $3`,
 					workspaceID, agentID, row.CreatedBy); err != nil {
+					return Agent{}, v1.NewAPIError(v1.ErrInternal, nil)
+				}
+				if _, err := tx.Exec(ctx, `
+					WITH RECURSIVE tree AS (
+						SELECT home_topic_id AS id FROM agent_bots
+						WHERE workspace_id = $1 AND agent_id = $2 AND home_topic_id IS NOT NULL
+						UNION ALL
+						SELECT child.id FROM topics child
+						JOIN tree ON child.parent_topic_id = tree.id
+						WHERE child.workspace_id = $1 AND child.deleted_at IS NULL
+					)
+					UPDATE topic_participants
+					SET removed_at = now()
+					WHERE workspace_id = $1 AND topic_id IN (SELECT id FROM tree)
+					  AND participant_kind = 'user' AND participant_id <> $3 AND removed_at IS NULL`,
+					workspaceID, agentID, row.CreatedBy); err != nil {
+					return Agent{}, v1.NewAPIError(v1.ErrInternal, nil)
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO topic_participants (
+						workspace_id, topic_id, participant_kind, participant_id, role, added_by, added_at, removed_at
+					)
+					SELECT $1, ab.home_topic_id, 'user', $3, 'member', $4, now(), NULL
+					FROM agent_bots ab
+					JOIN workspace_members wm
+					  ON wm.workspace_id = $1 AND wm.user_id = $3 AND wm.removed_at IS NULL
+					WHERE ab.workspace_id = $1 AND ab.agent_id = $2 AND ab.home_topic_id IS NOT NULL
+					ON CONFLICT (workspace_id, topic_id, participant_kind, participant_id) DO UPDATE
+					SET removed_at = NULL`,
+					workspaceID, agentID, row.CreatedBy, actorID); err != nil {
 					return Agent{}, v1.NewAPIError(v1.ErrInternal, nil)
 				}
 			}
