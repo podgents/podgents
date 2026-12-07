@@ -477,12 +477,23 @@ export interface LocalRuntimeDevice {
   revoked_at?: string;
 }
 
+/** Active standalone Daemon registered on the same physical computer in the current workspace. */
+export interface StandaloneMachine {
+  id: string;
+  name: string;
+  hostname?: string;
+  daemon_version?: string;
+  daemon_state: "online" | "offline" | "unknown" | string;
+  last_seen_at?: string;
+}
+
 /** Control-plane enrollment/revocation state of the caller's desktop local runtime in one workspace. */
 export interface ServerLocalRuntimeStatus {
   state: "active" | "none" | "disconnected" | "admin_revoked" | "restored";
   machine_id?: string;
   revoked_at?: string;
   devices?: LocalRuntimeDevice[];
+  standalone_machine?: StandaloneMachine;
 }
 
 export interface LocalRuntimeTargetOptions {

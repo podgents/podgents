@@ -426,4 +426,199 @@ describe("桌面端本地运行时", () => {
       holder: { pid: 42234, version: "0.1.57", dataDir: "/Users/someone/.local/share/podgents" },
     });
   });
+
+  it("persists keepStandalone per workspace and clears it when switching to desktop runtime", async () => {
+    const updates: Array<{ state: string; standaloneWorkspaces?: string[] }> = [];
+    const { runtime } = makeRuntime({
+      onStatus: (next) => updates.push({ state: next.state, standaloneWorkspaces: next.standaloneWorkspaces }),
+    });
+
+    const kept = runtime.keepStandalone("ws-1");
+    expect(kept.state).toBe("idle");
+    expect(kept.standaloneWorkspaces).toEqual(["ws-1"]);
+    expect(runtime.status().standaloneWorkspaces).toEqual(["ws-1"]);
+
+    // Switching to desktop runtime clears the standalone preference for that workspace.
+    const enabled = await runtime.enable(input);
+    expect(enabled.state).toBe("enrolled");
+    expect(enabled.standaloneWorkspaces).toBeUndefined();
+    expect(updates.at(-1)?.standaloneWorkspaces).toBeUndefined();
+  });
+
+  it("unenrolls and stops a standalone daemon when it only serves the switched workspace", async () => {
+    const standaloneDir = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-standalone-only-"));
+    fs.writeFileSync(
+      path.join(standaloneDir, "registrations.json"),
+      JSON.stringify({ registrations: [{ workspace_id: "ws-1", machine_id: "m-1", control_plane_url: "https://podgents.example.com" }] }),
+    );
+    const calls: string[][] = [];
+    const killProcess = vi.fn();
+    const { runtime } = makeRuntime({
+      defaultStandaloneDataDirs: () => [],
+      killProcess,
+      exec: vi.fn(async (_cmd: string, args: string[]) => {
+        calls.push(args);
+        if (args[1] === "status") {
+          return {
+            stdout: JSON.stringify({
+              host_lock: { instances: [{ pid: 98765, version: "0.2.0", data_dir: standaloneDir }] },
+            }),
+            stderr: "",
+          };
+        }
+        if (args[1] === "service" && args[2] === "status") {
+          return { stdout: JSON.stringify({ installed: true, active: true, scope: "system" }), stderr: "" };
+        }
+        return { stdout: "{}", stderr: "" };
+      }),
+    });
+
+    const result = await runtime.stopStandaloneDaemon("ws-1");
+    expect(result).toEqual({ outcome: "stopped" });
+    expect(calls).toContainEqual(["daemon", "unenroll", "--data-dir", standaloneDir, "--workspace", "ws-1"]);
+    expect(calls).toContainEqual(["daemon", "service", "uninstall", "--data-dir", standaloneDir]);
+    expect(killProcess).toHaveBeenCalledWith(98765, "SIGTERM");
+  });
+
+  it("keeps the standalone daemon running when other workspaces are still registered on it", async () => {
+    const standaloneDir = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-standalone-multi-"));
+    fs.writeFileSync(
+      path.join(standaloneDir, "registrations.json"),
+      JSON.stringify({
+        registrations: [
+          { workspace_id: "ws-1", machine_id: "m-1", control_plane_url: "https://podgents.example.com" },
+          { workspace_id: "ws-2", machine_id: "m-2", control_plane_url: "https://podgents.example.com" },
+        ],
+      }),
+    );
+    const calls: string[][] = [];
+    const killProcess = vi.fn();
+    const { runtime } = makeRuntime({
+      defaultStandaloneDataDirs: () => [],
+      killProcess,
+      exec: vi.fn(async (_cmd: string, args: string[]) => {
+        calls.push(args);
+        if (args[1] === "status") {
+          return {
+            stdout: JSON.stringify({
+              host_lock: { instances: [{ pid: 88888, version: "0.2.0", data_dir: standaloneDir }] },
+            }),
+            stderr: "",
+          };
+        }
+        return { stdout: "{}", stderr: "" };
+      }),
+    });
+
+    const result = await runtime.stopStandaloneDaemon("ws-1");
+    expect(result).toEqual({ outcome: "kept_for_other_workspaces", otherWorkspaces: 1 });
+    expect(calls).toContainEqual(["daemon", "unenroll", "--data-dir", standaloneDir, "--workspace", "ws-1"]);
+    expect(calls.some((args) => args[1] === "service" && args[2] === "uninstall")).toBe(false);
+    expect(killProcess).not.toHaveBeenCalled();
+  });
+
+  it("still stops a standalone daemon that already pruned the revoked workspace during switch", async () => {
+    const standaloneDir = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-standalone-pruned-"));
+    fs.writeFileSync(path.join(standaloneDir, "registrations.json"), JSON.stringify({ registrations: [] }));
+    const killProcess = vi.fn();
+    const { runtime } = makeRuntime({
+      defaultStandaloneDataDirs: () => [],
+      killProcess,
+      exec: vi.fn(async (_cmd: string, args: string[]) => {
+        if (args[1] === "status" && args[3] === standaloneDir) {
+          return {
+            stdout: JSON.stringify({
+              registrations: [],
+              recent_registrations: [
+                { workspace_id: "ws-1", kind: "registration.revoked", at: new Date().toISOString() },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (args[1] === "status") {
+          return {
+            stdout: JSON.stringify({
+              host_lock: { instances: [{ pid: 77777, version: "0.2.0", data_dir: standaloneDir }] },
+            }),
+            stderr: "",
+          };
+        }
+        if (args[1] === "service" && args[2] === "status") {
+          return { stdout: JSON.stringify({ installed: false, active: false }), stderr: "" };
+        }
+        return { stdout: "{}", stderr: "" };
+      }),
+    });
+
+    const result = await runtime.stopStandaloneDaemon("ws-1");
+    expect(result).toEqual({ outcome: "stopped" });
+    expect(killProcess).toHaveBeenCalledWith(77777, "SIGTERM");
+  });
+
+  it("ignores a standalone daemon registered only to a different workspace", async () => {
+    const standaloneDir = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-standalone-other-"));
+    fs.writeFileSync(
+      path.join(standaloneDir, "registrations.json"),
+      JSON.stringify({ registrations: [{ workspace_id: "ws-other", machine_id: "m-9", control_plane_url: "https://podgents.example.com" }] }),
+    );
+    const killProcess = vi.fn();
+    const { runtime } = makeRuntime({
+      defaultStandaloneDataDirs: () => [],
+      killProcess,
+      exec: vi.fn(async (_cmd: string, args: string[]) => {
+        if (args[1] === "status" && args[3] === standaloneDir) {
+          return { stdout: JSON.stringify({ registrations: [{ workspace_id: "ws-other" }], recent_registrations: [] }), stderr: "" };
+        }
+        if (args[1] === "status") {
+          return {
+            stdout: JSON.stringify({
+              host_lock: { instances: [{ pid: 66666, version: "0.2.0", data_dir: standaloneDir }] },
+            }),
+            stderr: "",
+          };
+        }
+        return { stdout: "{}", stderr: "" };
+      }),
+    });
+
+    const result = await runtime.stopStandaloneDaemon("ws-1");
+    expect(result).toEqual({ outcome: "not_found" });
+    expect(killProcess).not.toHaveBeenCalled();
+  });
+
+  it("reports manual_required when uninstalling a system service fails", async () => {
+    const standaloneDir = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-standalone-perm-"));
+    fs.writeFileSync(
+      path.join(standaloneDir, "registrations.json"),
+      JSON.stringify({ registrations: [{ workspace_id: "ws-1", machine_id: "m-1", control_plane_url: "https://podgents.example.com" }] }),
+    );
+    const { runtime } = makeRuntime({
+      platform: "linux",
+      defaultStandaloneDataDirs: () => [],
+      exec: vi.fn(async (_cmd: string, args: string[]) => {
+        if (args[1] === "status") {
+          return {
+            stdout: JSON.stringify({
+              host_lock: { instances: [{ pid: 55555, version: "0.2.0", data_dir: standaloneDir }] },
+            }),
+            stderr: "",
+          };
+        }
+        if (args[1] === "service" && args[2] === "status") {
+          return { stdout: JSON.stringify({ installed: true, active: true, scope: "system" }), stderr: "" };
+        }
+        if (args[1] === "service" && args[2] === "uninstall") {
+          throw new Error("permission denied");
+        }
+        return { stdout: "{}", stderr: "" };
+      }),
+    });
+
+    const result = await runtime.stopStandaloneDaemon("ws-1");
+    expect(result).toMatchObject({
+      outcome: "manual_required",
+      command: "sudo podgents daemon service uninstall",
+    });
+  });
 });

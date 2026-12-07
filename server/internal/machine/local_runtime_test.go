@@ -175,3 +175,114 @@ func TestDesktopLocalRuntimeEnrollment(t *testing.T) {
 		t.Fatalf("reconnected windows = %q, want %q", reWin, winID)
 	}
 }
+
+// TestLocalRuntimeReportsStandaloneMachineInSameWorkspace verifies that LocalRuntimeStatusFor
+// reports an active standalone Daemon sharing the same hardware identity only in the same
+// workspace, and clears it once the desktop runtime takes over or the standalone machine is revoked.
+func TestLocalRuntimeReportsStandaloneMachineInSameWorkspace(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pool := newMachineTestPool(t, "podgents_local_runtime_standalone_it")
+
+	wsA, wsB, userID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, id := range []string{wsA, wsB} {
+		if _, err := pool.Exec(ctx, `INSERT INTO workspaces (id, name) VALUES ($1, 'ws')`, id); err != nil {
+			t.Fatalf("seed workspace %s: %v", id, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'owner')`,
+		userID, userID[:8]+"@example.test"); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	svc := New(pool, Options{Installer: fakeInstaller{configured: true}})
+	const deviceID = "3333333333333333333333333333333333333333333333333333333333333333"
+
+	connectToken, err := svc.CreateConnectToken(ctx, wsA, userID, RequestMeta{})
+	if err != nil {
+		t.Fatalf("create standalone connect token: %v", err)
+	}
+	standalone, err := svc.Enroll(ctx, EnrollInput{
+		Token: connectToken.Token, Name: "dev-mac", Hostname: "dev-mac.local", OS: "darwin", Arch: "arm64",
+		DaemonVersion: "0.2.0", Capacity: 2, DeviceID: deviceID,
+	}, RequestMeta{})
+	if err != nil {
+		t.Fatalf("enroll standalone daemon: %v", err)
+	}
+	if _, err := svc.Heartbeat(ctx, standalone.MachineToken, HeartbeatInput{
+		DaemonVersion: "0.2.0", DaemonState: "online", Capacity: 2, DeviceID: deviceID,
+	}, RequestMeta{}); err != nil {
+		t.Fatalf("heartbeat standalone daemon: %v", err)
+	}
+
+	// Same workspace sees the active standalone machine on this computer.
+	statusA, err := svc.LocalRuntimeStatusFor(ctx, wsA, userID, LocalRuntimeTarget{DeviceID: deviceID})
+	if err != nil {
+		t.Fatalf("status wsA: %v", err)
+	}
+	if statusA.State != "none" || statusA.StandaloneMachine == nil {
+		t.Fatalf("wsA status = %+v, want state=none with standalone_machine", statusA)
+	}
+	if statusA.StandaloneMachine.ID != standalone.MachineID ||
+		statusA.StandaloneMachine.Name != "dev-mac" ||
+		statusA.StandaloneMachine.DaemonVersion != "0.2.0" ||
+		statusA.StandaloneMachine.DaemonState != "online" {
+		t.Fatalf("standalone_machine = %+v, want dev-mac v0.2.0 online (%q)", statusA.StandaloneMachine, standalone.MachineID)
+	}
+
+	// Different workspace on the same computer has no standalone conflict.
+	statusB, err := svc.LocalRuntimeStatusFor(ctx, wsB, userID, LocalRuntimeTarget{DeviceID: deviceID})
+	if err != nil {
+		t.Fatalf("status wsB: %v", err)
+	}
+	if statusB.State != "none" || statusB.StandaloneMachine != nil {
+		t.Fatalf("wsB status = %+v, want state=none and no standalone_machine", statusB)
+	}
+
+	// Switching wsA to desktop runtime reuses the machine record and clears standalone_machine.
+	desktopToken, err := svc.CreateLocalRuntimeTokenFor(ctx, wsA, userID, LocalRuntimeTarget{DeviceID: deviceID}, RequestMeta{})
+	if err != nil {
+		t.Fatalf("create desktop token: %v", err)
+	}
+	switched, err := svc.Enroll(ctx, EnrollInput{
+		Token: desktopToken.Token, Name: "dev-mac", Hostname: "dev-mac.local", OS: "darwin", Arch: "arm64",
+		DaemonVersion: "0.2.1", Capacity: 1, DeviceID: deviceID,
+	}, RequestMeta{})
+	if err != nil {
+		t.Fatalf("enroll desktop runtime: %v", err)
+	}
+	if switched.MachineID != standalone.MachineID {
+		t.Fatalf("switched machine = %q, want reused %q", switched.MachineID, standalone.MachineID)
+	}
+	statusAfterSwitch, err := svc.LocalRuntimeStatusFor(ctx, wsA, userID, LocalRuntimeTarget{DeviceID: deviceID})
+	if err != nil {
+		t.Fatalf("status after switch: %v", err)
+	}
+	if statusAfterSwitch.State != "active" || statusAfterSwitch.StandaloneMachine != nil {
+		t.Fatalf("status after switch = %+v, want active with no standalone_machine", statusAfterSwitch)
+	}
+
+	// A revoked standalone machine does not trigger a conflict.
+	revokedToken, err := svc.CreateConnectToken(ctx, wsB, userID, RequestMeta{})
+	if err != nil {
+		t.Fatalf("create wsB connect token: %v", err)
+	}
+	standaloneB, err := svc.Enroll(ctx, EnrollInput{
+		Token: revokedToken.Token, Name: "dev-mac", Hostname: "dev-mac.local", OS: "darwin", Arch: "arm64",
+		DaemonVersion: "0.2.0", Capacity: 2, DeviceID: deviceID,
+	}, RequestMeta{})
+	if err != nil {
+		t.Fatalf("enroll wsB standalone: %v", err)
+	}
+	if _, err := svc.Revoke(ctx, wsB, standaloneB.MachineID, userID, RequestMeta{}); err != nil {
+		t.Fatalf("revoke wsB standalone: %v", err)
+	}
+	statusRevoked, err := svc.LocalRuntimeStatusFor(ctx, wsB, userID, LocalRuntimeTarget{DeviceID: deviceID})
+	if err != nil {
+		t.Fatalf("status wsB after revoke: %v", err)
+	}
+	if statusRevoked.StandaloneMachine != nil {
+		t.Fatalf("revoked standalone should not be reported: %+v", statusRevoked)
+	}
+}

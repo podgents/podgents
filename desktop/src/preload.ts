@@ -171,6 +171,8 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
     enable: (input: { serverUrl: string; token: string; workspaceId: string; userId: string }) =>
       ipcRenderer.invoke("podgents:local-runtime:enable", input),
     disable: (workspaceId: string) => ipcRenderer.invoke("podgents:local-runtime:disable", workspaceId),
+    keepStandalone: (workspaceId: string) => ipcRenderer.invoke("podgents:local-runtime:keep-standalone", workspaceId),
+    stopStandalone: (workspaceId: string) => ipcRenderer.invoke("podgents:local-runtime:stop-standalone", workspaceId),
     onStatus: (callback: (status: unknown) => void) => subscribe("podgents:local-runtime:status", callback),
     settings: () => ipcRenderer.invoke("podgents:local-runtime:settings:get") as Promise<LocalRuntimeSettings>,
     saveSettings: (input: LocalRuntimeSettings) =>
