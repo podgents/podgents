@@ -1,5 +1,65 @@
 # Changelog
 
+## [0.1.0.2] - 2026-12-07 — controlplane
+
+### Added
+
+- Always-on Bot backend (`0007_agent_bots`), including persistent `MEMORY.md` with optimistic locking, `Open Work` todos, delayed one-time follow-ups, periodic heartbeats, dedicated `bot_home` topics, and Bot-bound scheduled workflows.
+- Zero-token Bot change watchers (`http`, `command`, `file`) and signed inbound webhooks (`/api/v1/webhooks/bot/{path_token}`) with replay deduplication, event/payload filters, and encrypted `whsec_` secrets (`0009_bot_watchers_webhooks`).
+- Non-blocking Bot human takeover cards (`0010_bot_takeovers`) and on-demand remote stage WebSocket relay with short-lived tickets, single-controller mutex, private `no-store` screenshot capture, and audit logging.
+- Standalone Daemon detection (`standalone_machine`) on `GET /workspaces/{workspace_id}/machines/local-runtime` matching the caller's hardware `device_id`.
+- Avatar fields on `TopicParticipant` and `TopicOwner` responses, plus `GET /agents?bot=true`, `GET /topics?kind=`, and `GET /automations?bot_agent_id=` filters.
+
+### Changed
+
+- Deferred quiet-hours one-shot follow-ups to the end of the quiet window, reconciled stale `queued` and `running` wakeups on startup and scheduler scans, and enforced daily wake, token, and cooldown guardrails on agent-initiated wakes (`0008_bot_wakeup_hardening`).
+- Resolved inline body `@mentions` and preserved agent actor identity on agent-posted messages and agent-created topics and subtopics while allowing agents to start visible delegated private subtopics.
+
+### Security
+
+- Enforced wakeup origin attribution (failing closed if the originating user is removed), restricted public Bot `MEMORY.md` writes to managers, creators, or `delegated_by`, and isolated external `watcher` and `webhook` provenance across takeover resumes from privileged agent, Bot, watcher, and webhook mutations.
+- Added SSRF protections for HTTP watchers, Standard Webhooks HMAC signature verification with `no-store` one-time secret responses, `official` runtime exclusions for remote stage relay, and owner-only stage access for `desktop` machines.
+
+## [0.1.0.2] - 2026-12-07 — web
+
+### Added
+
+- Live interactive vector PodGents workspace demos (`LiveWorkspaceChrome`, `LiveConsoleDemo`, `LiveTopicsDemo`, `LiveDeliveryOpsDemo`, `LiveWorkGroupAgentsDemo`) on the official website.
+- Dedicated Bot workbench (`#/agents/{id}/bot`) with persistent home conversation, empty-state starter prompts, Bot configuration pane, agent list filtering and live status indicators, and **Routines**, **To-do**, **Memory**, and **Desktop** tabs.
+- Zero-token watcher and signed webhook dialogs, one-time `whsec_` secret reveal, test delivery triggers, and `0 Token` skip counters inside the Bot **Routines** tab.
+- Inline `BotTakeoverCard` workflow controls and on-demand remote live viewport streaming, screenshot download, and full-window `BotStageDialog` in the Bot **Desktop** tab.
+- Confirmation modal and Desktop Settings controls before replacing a same-workspace standalone Daemon with the bundled desktop runtime.
+
+### Changed
+
+- Redesigned the automation editor into a split-pane workbench with flattened color-coded step outlines, inline step insertion, drag-and-drop relocation, sibling reordering, searchable agent selection, and jump-to-error validation.
+- Adopted a unified vertical timeline component across Ops incidents, alerts, project topics, agent versions, app config versions, and homepage demos, with Markdown rendering and distinct `denied` vs `failed` action states in incident drawers.
+- Rendered all 32 built-in single-Gent presets and custom avatars inside presence rings across topic views, `@` mention pickers, cards, and Console widgets.
+
+### Fixed
+
+- Fixed `OpsIncidentDrawer` hero card vertical clipping and timeline indicator alignment.
+- Added localized `en` and `zh-CN` messages for Bot memory, follow-up, wakeup conflict, and cooldown error reasons.
+
+### Removed
+
+- Removed static `web/public/showcase/*.webp` assets replaced by interactive vector workspace demos.
+
+## [0.1.0.2] - 2026-12-07 — daemon
+
+### Added
+
+- `podgents bot` CLI commands (`get`, `enable`, `disable`, `pause`, `resume`, `wake`, `wakeups`, `memory`, `todo`, `followup`, `watcher`, `webhook`, `takeover`), `automation` Bot flags (`--bot`, `--target-topic`, `--slot`, `--silent-on-no-reply`), and `topic list --kind`.
+- Repeatable `--mention` flags on `podgents topic create` and `podgents topic subtopic create`.
+- Independent `watcherLoop` polling for local `command` and `file` Bot watchers (excluded on `official` hosts) with SHA-256 digests, bounded diffs, and process-group timeout cleanup.
+- On-demand `botstage` remote browser session discovery, frame streaming and downscaling, and CLI screenshot/input fallback (excluded on `official` hosts and automatically stopped when no viewers remain connected).
+
+## [0.1.0-2] - 2026-12-07 — desktop
+
+### Added
+
+- Per-workspace `keepStandalone` preference persistence and `stopStandaloneDaemon` cleanup via IPC so switching a workspace to the desktop runtime cleanly unenrolls and stops a same-workspace standalone Daemon when no other workspaces depend on it.
+
 ## [0.1.0.1] - 2026-12-07 — controlplane
 
 ### Changed
