@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Command, Copy, Mail, MessageSquare, Moon, Rocket, Sparkles, Sun, Users, X } from "lucide-react";
+import { Command, Copy, Cpu, Mail, MessageSquare, Moon, Rocket, Server, Sun, X } from "lucide-react";
 
 import { LogoMark } from "@/components/brand/Logo";
 import { copyTextToClipboard, SITE_EMAIL } from "@/components/site/SiteChrome";
@@ -139,12 +139,10 @@ export function SitePlaygroundPalette({
   open,
   onClose,
   onJumpSection,
-  onCelebrate,
 }: {
   open: boolean;
   onClose: () => void;
   onJumpSection: (id: string) => void;
-  onCelebrate: () => void;
 }) {
   const { locale } = useI18n();
   const { toast } = useToast();
@@ -195,13 +193,23 @@ export function SitePlaygroundPalette({
       },
     },
     {
-      id: "crew",
-      icon: <Users className="size-4 text-sky" />,
-      label: zh ? "和 Gent 小队互动" : "Meet the Gent crew",
-      cmd: "#crew",
+      id: "runtimes",
+      icon: <Cpu className="size-4 text-sky" />,
+      label: zh ? "浏览 26+ 原生编程 CLI" : "Browse 26+ coding CLIs",
+      cmd: "#runtimes",
       run: () => {
         onClose();
-        onJumpSection("crew");
+        onJumpSection("runtimes");
+      },
+    },
+    {
+      id: "self-host",
+      icon: <Server className="size-4 text-amber" />,
+      label: zh ? "查看自部署架构与快速开始" : "Self-hosting topology & quick start",
+      cmd: "#self-host",
+      run: () => {
+        onClose();
+        onJumpSection("self-host");
       },
     },
     {
@@ -235,16 +243,6 @@ export function SitePlaygroundPalette({
       run: () => {
         setTheme(resolvedTheme === "dark" ? "light" : "dark");
         onClose();
-      },
-    },
-    {
-      id: "party",
-      icon: <Sparkles className="size-4 text-amber" />,
-      label: zh ? "放一场马赛克礼花" : "Launch mosaic confetti",
-      cmd: "podgents ship --celebrate",
-      run: () => {
-        onCelebrate();
-        setOutput(zh ? "26 个编程 Agent 正在为你鼓掌！" : "All 26 coding agents are cheering!");
       },
     },
     {

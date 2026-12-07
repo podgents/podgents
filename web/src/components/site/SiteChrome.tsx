@@ -154,7 +154,7 @@ export function SiteHeader({
           : "color-mix(in srgb, var(--bg) 78%, transparent)",
       }}
     >
-      <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-2 px-3 desk:h-16 desk:gap-3 desk:px-6">
+      <div className="mx-auto flex h-14 max-w-[1240px] items-center justify-between gap-2 px-3 desk:h-16 desk:gap-3 desk:px-6">
         <div className="flex min-w-0 items-center gap-1.5 desk:gap-2.5">
           {mobileDocsTrigger}
           <button
@@ -452,7 +452,7 @@ export function SiteFooter({
 
   return (
     <footer className="border-t border-line bg-surface-2">
-      <div className="mx-auto max-w-[1200px] px-4 py-14 desk:px-6 desk:py-16">
+      <div className="mx-auto max-w-[1240px] px-4 py-14 desk:px-6 desk:py-16">
         <div className="grid gap-10 desk:grid-cols-[1.45fr_1fr_1fr_1fr]">
           <div className="flex flex-col gap-3">
             <button

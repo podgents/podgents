@@ -134,7 +134,7 @@ export function ContactSection({
       <div
         ref={reveal.ref}
         className={cn(
-          "mx-auto max-w-[1200px] px-4 transition-[opacity,transform] duration-700 ease-ease desk:px-6",
+          "mx-auto max-w-[1240px] px-4 transition-[opacity,transform] duration-700 ease-ease desk:px-6",
           reveal.visible ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0",
         )}
       >
