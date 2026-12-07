@@ -3,9 +3,9 @@ import { BotMemoryTab, isBotMemoryDraftDirty, type BotMemoryDraftSession } from 
 import { BotRoutinesTab } from "@/components/bot/BotRoutinesTab";
 import { BotTodosTab } from "@/components/bot/BotTodosTab";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { LiveStageController } from "@/hooks/useBot";
+import type { LiveStageController, RemoteStageController } from "@/hooks/useBot";
 import type { ClientConfig } from "@/lib/api";
-import type { BotMemory, BotTodo, BotView, BotWakeup, BotWatcher, BotWebhook } from "@/lib/bot";
+import type { BotMemory, BotTakeover, BotTodo, BotView, BotWakeup, BotWatcher, BotWebhook } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import type { ApiFailure } from "@/lib/errors";
@@ -55,6 +55,15 @@ export interface BotPanelProps {
   onReloadMemory: () => void;
   onMemoryUpdated: (next: BotMemory) => void;
   liveStage: LiveStageController;
+  remoteStage?: RemoteStageController;
+  activeTakeover?: BotTakeover | null;
+  pendingTakeoverCount?: number;
+  currentUserId?: string | null;
+  takeoverBusy?: boolean;
+  onExpandRemoteStage?: () => void;
+  onSaveScreenshot?: () => void;
+  onCompleteTakeover?: (takeover: BotTakeover, note: string) => void;
+  onSkipTakeover?: (takeover: BotTakeover, note: string) => void;
   onBotMutated: () => void;
   onOpenRun?: (runId: string) => void;
   /** Reserve right padding in the tab strip when rendered inside a Sheet with an overlay close button. */
@@ -108,6 +117,15 @@ export function BotPanel({
   onReloadMemory,
   onMemoryUpdated,
   liveStage,
+  remoteStage,
+  activeTakeover = null,
+  pendingTakeoverCount = 0,
+  currentUserId = null,
+  takeoverBusy = false,
+  onExpandRemoteStage,
+  onSaveScreenshot,
+  onCompleteTakeover,
+  onSkipTakeover,
   onBotMutated,
   onOpenRun,
   insetClose = false,
@@ -123,7 +141,12 @@ export function BotPanel({
     (routinesLoading && routines.length === 0 ? bot.status.routine_count : routines.length) +
     (watchersLoading && watchers.length === 0 ? (bot.status.watcher_count ?? 0) : watchers.length) +
     (webhooksLoading && webhooks.length === 0 ? (bot.status.webhook_count ?? 0) : webhooks.length);
-  const desktopTabCount = liveStage.status?.sessionCount ?? 0;
+  const desktopTabCount = liveStage.supported
+    ? (liveStage.status?.sessionCount ?? 0)
+    : pendingTakeoverCount;
+  const desktopAlert = Boolean(
+    pendingTakeoverCount > 0 || remoteStage?.youAreController || remoteStage?.controller,
+  );
   const memoryDirty = isBotMemoryDraftDirty(memoryDraft ?? null, agent.id);
 
   return (
@@ -144,7 +167,12 @@ export function BotPanel({
         <TabHeader value="routines" label={t("bot.workbench.tab.routines")} count={routineTabCount} />
         <TabHeader value="todos" label={t("bot.workbench.tab.todos")} count={todoTabCount} />
         <TabHeader value="memory" label={t("bot.workbench.tab.memory")} count={0} dirty={memoryDirty} />
-        <TabHeader value="desktop" label={t("bot.workbench.tab.desktop")} count={desktopTabCount} />
+        <TabHeader
+          value="desktop"
+          label={t("bot.workbench.tab.desktop")}
+          count={desktopTabCount}
+          dirty={desktopTabCount === 0 && desktopAlert}
+        />
       </TabsList>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 pb-[calc(1rem+var(--safe-bottom))]">
@@ -215,6 +243,15 @@ export function BotPanel({
             machine={machine}
             status={bot.status}
             liveStage={liveStage}
+            remoteStage={remoteStage}
+            activeTakeover={activeTakeover}
+            currentUserId={currentUserId}
+            canManage={canManageBot}
+            takeoverBusy={takeoverBusy}
+            onExpandRemoteStage={onExpandRemoteStage}
+            onSaveScreenshot={onSaveScreenshot}
+            onCompleteTakeover={onCompleteTakeover}
+            onSkipTakeover={onSkipTakeover}
             onOpenRun={onOpenRun}
           />
         </TabsContent>

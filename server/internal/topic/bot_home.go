@@ -152,3 +152,50 @@ func (s *Service) EnqueueSilentWork(
 	}
 	return work, nil
 }
+
+// BotNoticePost carries a non-triggering system message written inside a caller's transaction
+// so events can be emitted only after commit.
+type BotNoticePost struct {
+	topic  topicRow
+	result messageResult
+}
+
+// MessageID returns the persisted message UUID.
+func (p BotNoticePost) MessageID() string {
+	return p.result.Message.ID
+}
+
+// PostBotNoticeTx appends a non-triggering system message to a topic inside the caller's
+// transaction. It never creates agent work items or blocks ordinary chat.
+func (s *Service) PostBotNoticeTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	workspaceID, topicID, causedBy, body string,
+	meta map[string]any,
+) (BotNoticePost, error) {
+	item, err := s.loadTopic(ctx, tx, workspaceID, topicID, false)
+	if err != nil {
+		return BotNoticePost{}, err
+	}
+	result, err := s.startMessageTx(ctx, tx, &item, messageDraft{
+		AuthorKind: "system",
+		AuthorID:   "system",
+		CausedBy:   causedBy,
+		BodyFormat: "markdown",
+		Body:       strings.TrimSpace(body),
+		Meta:       meta,
+		Trigger:    false,
+	})
+	if err != nil {
+		return BotNoticePost{}, err
+	}
+	return BotNoticePost{topic: item, result: result}, nil
+}
+
+// EmitBotNotice publishes the message-created event for a committed PostBotNoticeTx result.
+func (s *Service) EmitBotNotice(ctx context.Context, post BotNoticePost, meta RequestMeta) {
+	if post.result.Message.ID == "" {
+		return
+	}
+	s.emitMessageEvents(ctx, post.topic, post.result, "", meta)
+}

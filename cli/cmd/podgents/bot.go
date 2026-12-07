@@ -1022,3 +1022,140 @@ func runBotWebhookDelete(inv *invocation) int {
 	}
 	return inv.outputRecord(nil)
 }
+
+func (inv *invocation) resolveBotAgentOrSelf(index int) (string, error) {
+	flagAgent := strings.TrimSpace(inv.flags.String("agent"))
+	var posAgent string
+	if index < len(inv.args) {
+		posAgent = strings.TrimSpace(inv.args[index])
+	}
+	if flagAgent != "" && posAgent != "" && flagAgent != posAgent {
+		return "", &cli.UsageError{
+			Code: "cli.usage", Reason: "conflicting_flags",
+			Details: map[string]any{"flag": "--agent", "argument": posAgent},
+		}
+	}
+	if posAgent != "" {
+		return posAgent, nil
+	}
+	if flagAgent != "" {
+		return flagAgent, nil
+	}
+	return "self", nil
+}
+
+func runBotTakeoverList(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.resolveBotAgentOrSelf(0)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	query := url.Values{}
+	if st := strings.TrimSpace(inv.flags.String("status")); st != "" {
+		query.Set("status", st)
+	}
+	return inv.runList(listSpec{
+		path:    botBasePath(ws, agentID) + "/takeovers",
+		columns: []string{"id", "status", "reason", "session_name", "controller_name", "expires_at", "created_at"},
+	}, query)
+}
+
+func runBotTakeoverRequest(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.resolveBotAgentOrSelf(0)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	reason := strings.TrimSpace(inv.flags.String("reason"))
+	if reason == "" {
+		return inv.out.Error(&cli.UsageError{
+			Code: "cli.usage", Reason: "missing_flag",
+			Details: map[string]any{"flag": "--reason"},
+		})
+	}
+	body := map[string]any{"reason": reason}
+	if rawURL := strings.TrimSpace(inv.flags.String("url")); rawURL != "" {
+		body["target_url"] = rawURL
+	}
+	if session := strings.TrimSpace(inv.flags.String("session")); session != "" {
+		body["session_name"] = session
+	}
+	if inv.flags.Changed("expires-in") {
+		dur := inv.flags.Duration("expires-in")
+		secs := int(dur / time.Second)
+		if secs < 60 {
+			return inv.out.Error(&cli.UsageError{
+				Code: "cli.usage", Reason: "invalid_value",
+				Details: map[string]any{"flag": "--expires-in", "reason": "minimum_60s"},
+			})
+		}
+		body["expires_in_seconds"] = secs
+	}
+	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/takeovers", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotTakeoverAction(inv *invocation, suffix string, allowNote bool, allowSelfSingleArg bool) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	var agentID, takeoverID string
+	if allowSelfSingleArg && len(inv.args) == 1 {
+		agentID = strings.TrimSpace(inv.flags.String("agent"))
+		if agentID == "" {
+			agentID = "self"
+		}
+		takeoverID = strings.TrimSpace(inv.args[0])
+	} else {
+		agentID, err = inv.arg(0, "agent")
+		if err != nil {
+			return inv.out.Error(err)
+		}
+		takeoverID, err = inv.arg(1, "takeover-id")
+		if err != nil {
+			return inv.out.Error(err)
+		}
+	}
+	var body map[string]any
+	if allowNote {
+		if note := strings.TrimSpace(inv.flags.String("note")); note != "" {
+			body = map[string]any{"note": note}
+		}
+	}
+	raw, _, err := inv.call(http.MethodPost,
+		botBasePath(ws, agentID)+"/takeovers/"+url.PathEscape(takeoverID)+suffix, nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotTakeoverStart(inv *invocation) int {
+	return runBotTakeoverAction(inv, "/start", false, false)
+}
+
+func runBotTakeoverRelease(inv *invocation) int {
+	return runBotTakeoverAction(inv, "/release", false, false)
+}
+
+func runBotTakeoverComplete(inv *invocation) int {
+	return runBotTakeoverAction(inv, "/complete", true, false)
+}
+
+func runBotTakeoverSkip(inv *invocation) int {
+	return runBotTakeoverAction(inv, "/skip", true, false)
+}
+
+func runBotTakeoverCancel(inv *invocation) int {
+	return runBotTakeoverAction(inv, "/cancel", true, true)
+}

@@ -68,6 +68,20 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "invalid_argument.blocked_ip": "error.reason.invalid_argument.blocked_ip",
   "invalid_argument.unsupported_scheme": "error.reason.invalid_argument.unsupported_scheme",
   "invalid_argument.userinfo_not_allowed": "error.reason.invalid_argument.userinfo_not_allowed",
+  "conflict.takeover_limit_reached": "error.reason.conflict.takeover_limit_reached",
+  "conflict.takeover_already_controlled": "error.reason.conflict.takeover_already_controlled",
+  "conflict.takeover_controlled_by_other": "error.reason.conflict.takeover_controlled_by_other",
+  "conflict.takeover_expired": "error.reason.conflict.takeover_expired",
+  "conflict.takeover_not_active": "error.reason.conflict.takeover_not_active",
+  "conflict.takeover_in_control": "error.reason.conflict.takeover_in_control",
+  "conflict.stage_control_occupied": "error.reason.conflict.stage_control_occupied",
+  "conflict.machine_stage_limit": "error.reason.conflict.machine_stage_limit",
+  "precondition_failed.official_runtime_host": "error.reason.precondition_failed.official_runtime_host",
+  "precondition_failed.machine_offline": "error.reason.precondition_failed.machine_offline",
+  "precondition_failed.machine_revoked": "error.reason.precondition_failed.machine_revoked",
+  "timeout.stage_screenshot_timeout": "error.reason.timeout.stage_screenshot_timeout",
+  "forbidden.stage_session_forbidden": "error.reason.forbidden.stage_session_forbidden",
+  "forbidden.desktop_machine_owner_only": "error.reason.forbidden.desktop_machine_owner_only",
 };
 
 export function errorReasonKey(code: string, reason: unknown): MessageKey | null {

@@ -47,6 +47,7 @@ const (
 	TypeOpsIncidentCompleted = "ops.incident_completed"
 	TypeOpsIncidentFailed    = "ops.incident_failed"
 	TypeBotBudgetReached     = "bot.budget_reached"
+	TypeBotTakeoverRequested = "bot.takeover_requested"
 )
 
 // Categories are listed in the order settings should show them.
@@ -159,6 +160,11 @@ var Types = []TypeDefinition{
 		Key: TypeBotBudgetReached, Category: "agent", Severity: "warning", DefaultEnabled: true,
 		LabelZH: "Bot 达到日预算上限", LabelEN: "Bot reached daily budget",
 		DescriptionZH: "Bot 达到单日自主唤醒次数或 Token 预算上限，自主唤醒已暂停", DescriptionEN: "A bot reached its daily autonomous wake limit or token budget",
+	},
+	{
+		Key: TypeBotTakeoverRequested, Category: "agent", Severity: "warning", DefaultEnabled: true,
+		LabelZH: "Bot 请求人工接管", LabelEN: "Bot requested takeover",
+		DescriptionZH: "Bot 遇到登录、验证或确认环节，需要你协助处理后继续", DescriptionEN: "A bot hit a step that requires human takeover before continuing",
 	},
 }
 

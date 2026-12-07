@@ -296,6 +296,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Bot scheduler: scan due delayed followups and optional periodic heartbeats.
 	go services.bots.StartScheduler(ctx, bot.DefaultSchedulerInterval)
 
+	// Bot remote stage relay: close stale/expired viewer streams and release idle controller locks.
+	go server.BotStage.StartReaper(ctx, 10*time.Second)
+
 	// Unified log collector: streams active instance logs into PostgreSQL daily partitions and prunes expired partitions.
 	go services.logCollector.Run(ctx)
 
@@ -356,6 +359,7 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// waiting for the session reaper to notice a missing gateway reader.
 	gateway.CloseConnections()
 	server.CloseShellWebTerminals()
+	server.CloseBotStageStreams()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.HTTP.ShutdownTimeout)
 	defer shutdownCancel()

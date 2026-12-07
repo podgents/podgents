@@ -8,6 +8,7 @@ import type {
   AppConfigSavedPayload,
   AppVersionCreatedPayload,
   BotMemoryUpdatedPayload,
+  BotTakeoverUpdatedPayload,
   BotTodoUpdatedPayload,
   BotUpdatedPayload,
   BotWakeupUpdatedPayload,
@@ -49,6 +50,7 @@ export interface EventPayloadByType {
   "app.config.saved": AppConfigSavedPayload;
   "app.version.created": AppVersionCreatedPayload;
   "bot.memory.updated": BotMemoryUpdatedPayload;
+  "bot.takeover.updated": BotTakeoverUpdatedPayload;
   "bot.todo.updated": BotTodoUpdatedPayload;
   "bot.updated": BotUpdatedPayload;
   "bot.wakeup.updated": BotWakeupUpdatedPayload;

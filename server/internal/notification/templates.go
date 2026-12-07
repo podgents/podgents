@@ -201,6 +201,11 @@ func renderTitle(locale, typeKey string, meta map[string]any) string {
 			return fmt.Sprintf("%s 已达今日自主唤醒上限", agent)
 		}
 		return fmt.Sprintf("%s reached daily wake limit", agent)
+	case TypeBotTakeoverRequested:
+		if zh {
+			return fmt.Sprintf("%s 需要你接管处理", agent)
+		}
+		return fmt.Sprintf("%s needs your takeover", agent)
 	default:
 		if zh {
 			return "有新的通知"
@@ -278,6 +283,8 @@ func renderBody(locale, typeKey string, meta map[string]any) string {
 			return "今日自主唤醒已暂停，人工消息仍可立即唤醒"
 		}
 		return "Autonomous wakeups are paused for today; direct messages still wake the bot"
+	case TypeBotTakeoverRequested:
+		return joinNonEmpty(" · ", reason, metaString(meta, "target_url"))
 	default:
 		return ""
 	}

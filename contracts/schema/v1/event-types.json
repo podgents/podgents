@@ -36,6 +36,12 @@
     "required_subject": [
       "agent_id"
     ],
+    "type": "bot.takeover.updated"
+  },
+  {
+    "required_subject": [
+      "agent_id"
+    ],
     "type": "bot.todo.updated"
   },
   {

@@ -39,6 +39,7 @@ const (
 	SourceManualWake = "manual_wake"
 	SourceWatcher    = "watcher"
 	SourceWebhook    = "webhook"
+	SourceTakeover   = "takeover"
 )
 
 // Wakeup lifecycle statuses recorded in agent_bot_wakeups.
@@ -75,6 +76,16 @@ const (
 	TodoOpen      = "open"
 	TodoDone      = "done"
 	TodoCancelled = "cancelled"
+)
+
+// Human takeover lifecycle statuses recorded in agent_bot_takeovers.
+const (
+	TakeoverPending   = "pending"
+	TakeoverInControl = "in_control"
+	TakeoverCompleted = "completed"
+	TakeoverSkipped   = "skipped"
+	TakeoverExpired   = "expired"
+	TakeoverCancelled = "cancelled"
 )
 
 // Default guardrail values and upper bounds.
@@ -135,11 +146,21 @@ const (
 	WebhookDeliveryRetention            = 10 * time.Minute
 	WebhookSecretPrefix                 = "whsec_"
 	WebhookPathTokenPrefix              = "whk_"
+	MaxActiveTakeoversPerBot            = 16
+	MaxTakeoverReasonRunes              = 1000
+	MaxTakeoverNoteRunes                = 2000
+	MaxTakeoverURLBytes                 = 2048
+	MaxBrowserSessionNameLength         = 64
+	DefaultTakeoverTTLSeconds           = 24 * 60 * 60
+	MinTakeoverTTLSeconds               = 60
+	MaxTakeoverTTLSeconds               = 7 * 24 * 60 * 60
+	DefaultMachineOfflineAfter          = 90 * time.Second
 )
 
 var (
-	hhmmPattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
-	validSource = map[string]bool{
+	hhmmPattern        = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
+	browserSessionExpr = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	validSource        = map[string]bool{
 		SourceFollowup:   true,
 		SourceRoutine:    true,
 		SourceHeartbeat:  true,
@@ -147,6 +168,7 @@ var (
 		SourceManualWake: true,
 		SourceWatcher:    true,
 		SourceWebhook:    true,
+		SourceTakeover:   true,
 	}
 	validWakeupStatus = map[string]bool{
 		WakeupScheduled:         true,
@@ -172,6 +194,14 @@ var (
 		TodoDone:      true,
 		TodoCancelled: true,
 	}
+	validTakeoverStatus = map[string]bool{
+		TakeoverPending:   true,
+		TakeoverInControl: true,
+		TakeoverCompleted: true,
+		TakeoverSkipped:   true,
+		TakeoverExpired:   true,
+		TakeoverCancelled: true,
+	}
 )
 
 // IsExternalProvenance reports whether a run provenance originated from an untrusted external
@@ -185,6 +215,7 @@ type Actor struct {
 	Kind       string // "user" | "agent" | "system"
 	ID         string
 	UserID     string
+	RunID      string
 	ManagesAny bool
 	Provenance string
 }
@@ -336,6 +367,11 @@ func BrowserSessionName(agentID string) string {
 	return "bot-" + compact
 }
 
+// ValidateBrowserSessionName checks that a session name is safe for agent-browser socket/stream filenames.
+func ValidateBrowserSessionName(name string) bool {
+	return len(name) > 0 && len(name) <= MaxBrowserSessionNameLength && browserSessionExpr.MatchString(name)
+}
+
 // StateFacts holds the raw runtime facts used to derive a bot's current state without guesswork.
 type StateFacts struct {
 	AgentEnabled     bool
@@ -345,6 +381,7 @@ type StateFacts struct {
 	Working          bool
 	Queued           bool
 	PendingApprovals int
+	PendingTakeovers int
 	DailyWakeLimit   int
 	TodayWakeCount   int
 	DailyTokenBudget int64
@@ -367,7 +404,7 @@ func DeriveState(f StateFacts) string {
 	if f.Queued {
 		return StateQueued
 	}
-	if f.PendingApprovals > 0 {
+	if f.PendingApprovals > 0 || f.PendingTakeovers > 0 {
 		return StateNeedsYou
 	}
 	if (f.DailyWakeLimit > 0 && f.TodayWakeCount >= f.DailyWakeLimit) ||
@@ -436,6 +473,9 @@ type Status struct {
 	WebhookCount         int        `json:"webhook_count"`
 	TodayZeroTokenSkips  int        `json:"today_zero_token_skips"`
 	PendingApprovalCount int        `json:"pending_approval_count"`
+	PendingTakeoverCount int        `json:"pending_takeover_count"`
+	ActiveTakeoverID     string     `json:"active_takeover_id,omitempty"`
+	ActiveTakeoverStatus string     `json:"active_takeover_status,omitempty"`
 	ActiveRunID          string     `json:"active_run_id,omitempty"`
 	ActiveRunStartedAt   *time.Time `json:"active_run_started_at,omitempty"`
 	ActiveWakeupSource   string     `json:"active_wakeup_source,omitempty"`
@@ -752,6 +792,69 @@ type WebhookDeliveryResult struct {
 	DeliveryID        string `json:"delivery_id,omitempty"`
 	EventType         string `json:"event_type,omitempty"`
 	SignatureVerified bool   `json:"signature_verified,omitempty"`
+}
+
+// Takeover is a non-blocking human-in-the-loop assistance request posted in a Bot's home topic.
+type Takeover struct {
+	ID               string     `json:"id"`
+	WorkspaceID      string     `json:"workspace_id"`
+	AgentID          string     `json:"agent_id"`
+	TopicID          string     `json:"topic_id"`
+	RunID            string     `json:"run_id,omitempty"`
+	MessageID        string     `json:"message_id,omitempty"`
+	Reason           string     `json:"reason"`
+	TargetURL        string     `json:"target_url,omitempty"`
+	SessionName      string     `json:"session_name"`
+	Status           string     `json:"status"`
+	ControllerUserID string     `json:"controller_user_id,omitempty"`
+	ControllerName   string     `json:"controller_name,omitempty"`
+	ResolvedByUserID string     `json:"resolved_by_user_id,omitempty"`
+	ResolvedByName   string     `json:"resolved_by_name,omitempty"`
+	Note             string     `json:"note,omitempty"`
+	ResumeWakeupID   string     `json:"resume_wakeup_id,omitempty"`
+	Provenance       string     `json:"-"`
+	CreatedByKind    string     `json:"created_by_kind"`
+	CreatedByID      string     `json:"created_by_id,omitempty"`
+	OriginUserID     string     `json:"origin_user_id,omitempty"`
+	Version          int        `json:"version"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	TakenOverAt      *time.Time `json:"taken_over_at,omitempty"`
+	ResolvedAt       *time.Time `json:"resolved_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+// TakeoverCreateInput creates a pending human takeover card in a Bot's home topic.
+type TakeoverCreateInput struct {
+	Reason           string `json:"reason"`
+	TargetURL        string `json:"target_url,omitempty"`
+	SessionName      string `json:"session_name,omitempty"`
+	ExpiresInSeconds int    `json:"expires_in_seconds,omitempty"`
+}
+
+// TakeoverResolveInput carries an optional human note when completing, skipping, or cancelling a takeover.
+type TakeoverResolveInput struct {
+	Note string `json:"note,omitempty"`
+}
+
+// TakeoverFilter scopes takeover listing for a Bot.
+type TakeoverFilter struct {
+	Status string
+	Limit  int
+}
+
+// StageTarget describes an authorized remote browser/desktop relay target for a Bot.
+type StageTarget struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentID     string `json:"agent_id"`
+	AgentName   string `json:"agent_name"`
+	MachineID   string `json:"machine_id"`
+	MachineName string `json:"machine_name"`
+	SessionName string `json:"session_name"`
+	TakeoverID  string `json:"takeover_id,omitempty"`
+	UserID      string `json:"user_id"`
+	UserName    string `json:"user_name"`
+	IsManager   bool   `json:"is_manager"`
 }
 
 func invalid(field, reason string) error {

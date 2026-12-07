@@ -22,6 +22,7 @@ import (
 	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/bot"
+	"github.com/podgents/podgents/server/internal/botstage"
 	"github.com/podgents/podgents/server/internal/config"
 	"github.com/podgents/podgents/server/internal/connection"
 	"github.com/podgents/podgents/server/internal/events"
@@ -82,8 +83,12 @@ type Server struct {
 	Installs *install.Service
 	// Agent configuration, skills and one-time elevation; nil makes the related endpoints return unavailable.
 	Agents *agent.Service
-	// Bots manages always-on Bot mode, persistent memory, Open Work todos, followups, and wakeups.
-	Bots        *bot.Service
+	// Bots manages always-on Bot mode, persistent memory, Open Work todos, followups, takeovers, and wakeups.
+	Bots *bot.Service
+	// BotStage relays on-demand remote browser/desktop frames and single-controller input between Daemons and web clients.
+	BotStage *botstage.Service
+	// stageWeb tracks browser remote-stage sockets so shutdown can close them immediately.
+	stageWeb    *botStageWebHub
 	Skills      *skill.Service
 	Idempotency *idempotency.Service
 	Mailer      mail.Sender
@@ -144,7 +149,7 @@ func New(cfg config.Config, journal events.Journal, hub *events.Hub, resolver au
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{
+	srv := &Server{
 		Config:    cfg,
 		Journal:   journal,
 		Hub:       hub,
@@ -152,7 +157,14 @@ func New(cfg config.Config, journal events.Journal, hub *events.Hub, resolver au
 		Logger:    logger,
 		StartedAt: time.Now().UTC(),
 		shellWeb:  newShellWebHub(),
+		stageWeb:  newBotStageWebHub(),
 	}
+	srv.BotStage = botstage.New(botstage.Options{
+		Now:               srv.now,
+		Logger:            logger,
+		OnControlReleased: srv.onStageControlReleased,
+	})
+	return srv
 }
 
 // Routes assembles the router. Paths match the contracts/api/v1/openapi.yaml contract (/api/v1 prefix).
@@ -179,6 +191,8 @@ func (s *Server) Routes() http.Handler {
 		api.Get("/shell/gateway", s.handleShellGateway)
 		api.Get("/shell/ssh", s.handleShellSSH)
 		api.Get("/shell/web", s.handleShellWeb)
+		// Bot remote browser/desktop stage WebSocket authenticated by a short-lived signed ticket.
+		api.Get("/bot/stage/web", s.handleBotStageWeb)
 		api.Get("/auth/login/providers", s.handleLoginProviders)
 		api.With(s.idempotent("auth")).Post("/auth/register", s.handleRegister)
 		api.With(s.idempotent("auth")).Post("/auth/login", s.handleLogin)
@@ -208,6 +222,11 @@ func (s *Server) Routes() http.Handler {
 		// Bot zero-token local change watchers: Daemon claims due command/file probes and reports SHA-256 digests and bounded diffs.
 		api.Post("/machines/bot-watchers/claim", s.handleClaimBotWatcher)
 		api.Post("/machines/bot-watchers/{watcher_id}/report", s.handleReportBotWatcher)
+		// Bot on-demand remote stage relay: Daemon claims active viewer subscriptions, polls inputs, uploads compressed frames, and closes on idle.
+		api.Post("/machines/bot-stage/claim", s.handleClaimBotStage)
+		api.Get("/machines/bot-stage/{session_id}/commands", s.handleBotStageCommands)
+		api.Post("/machines/bot-stage/{session_id}/frame", s.handleBotStageFrame)
+		api.Post("/machines/bot-stage/{session_id}/close", s.handleBotStageClose)
 		// Signed inbound Bot webhooks: authenticated by Standard Webhooks HMAC-SHA256 signature and replay protection, not user sessions.
 		api.Post("/webhooks/bot/{path_token}", s.handleReceiveBotWebhook)
 		// Run scheduling protocol: claim, lease renewal, start, input, result, reconcile and tool authorization.
@@ -388,6 +407,18 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}", noExternal(v1.PermAgentManageAny), s.handleDeleteBotWebhook)
 			s.route(scoped(s.idempotent("auth")), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}/rotate-secret", noExternal(v1.PermAgentManageAny), s.handleRotateBotWebhookSecret)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/webhooks/{webhook_id}/test", noExternal(v1.PermAgentManageAny), s.handleTestBotWebhook)
+			// Bot human takeover workflow: agents may request/list/cancel their own pending cards; taking control, releasing, completing, and skipping are strictly human-only.
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers", point(v1.PermTopicMessage), s.handleListBotTakeovers)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers", point(v1.PermTopicMessage), s.handleRequestBotTakeover)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/start", human(), s.handleStartBotTakeover)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/release", human(), s.handleReleaseBotTakeover)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/complete", human(), s.handleCompleteBotTakeover)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/skip", human(), s.handleSkipBotTakeover)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/cancel", point(v1.PermTopicMessage), s.handleCancelBotTakeover)
+			// Bot remote browser/desktop stage relay: interactive human surfaces only.
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/stage", human(), s.handleGetBotStage)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/stage/tickets", human(), s.handleCreateBotStageTicket)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/stage/screenshot", human(), s.handleBotStageScreenshot)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics", point(v1.PermTopicMessage), s.handleListTopics)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics", point(v1.PermTopicCreate), s.handleCreateTopic)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}", point(v1.PermTopicMessage), s.handleGetTopic)

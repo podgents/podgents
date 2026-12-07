@@ -779,7 +779,7 @@ func commandTable() []command {
 			Run: runBotWake, Scope: "write", Output: "single"},
 		{Path: []string{"bot", "wakeups"}, Args: 1, Summary: "list recent bot wakeup records",
 			Flags: []cli.FlagDef{
-				{Name: "source", Kind: cli.FlagString, Summary: "followup, routine, heartbeat, alert, manual_wake, watcher, webhook or all"},
+				{Name: "source", Kind: cli.FlagString, Summary: "followup, routine, heartbeat, alert, manual_wake, watcher, webhook, takeover or all"},
 				{Name: "status", Kind: cli.FlagString, Summary: "filter by wakeup status"},
 			},
 			Run: runBotWakeups, Scope: "read", Output: "list"},
@@ -922,6 +922,41 @@ func commandTable() []command {
 			Run: runBotWebhookTest, Scope: "write", Output: "single"},
 		{Path: []string{"bot", "webhook", "delete"}, Args: 2, Summary: "delete a bot inbound webhook and clear its secret",
 			Run: runBotWebhookDelete, Scope: "destructive", Destructive: true, Output: "none"},
+		{Path: []string{"bot", "takeover", "list"}, Args: 1, Summary: "list human takeover requests for a bot",
+			Flags: []cli.FlagDef{
+				{Name: "agent", Kind: cli.FlagString, Summary: "target bot agent id (defaults to self in agent runs)"},
+				{Name: "status", Kind: cli.FlagString, Summary: "active, pending, in_control, completed, skipped, expired, cancelled or all"},
+			},
+			Run: runBotTakeoverList, Scope: "read", Output: "list"},
+		{Path: []string{"bot", "takeover", "request"}, Args: 1, Summary: "request non-blocking human takeover in the bot home topic",
+			Flags: []cli.FlagDef{
+				{Name: "agent", Kind: cli.FlagString, Summary: "target bot agent id (defaults to self in agent runs)"},
+				{Name: "reason", Kind: cli.FlagString, Required: true, Summary: "clear summary of what the human needs to complete"},
+				{Name: "url", Kind: cli.FlagString, Summary: "optional target http/https URL requiring human action"},
+				{Name: "session", Kind: cli.FlagString, Summary: "optional agent-browser session name (defaults to the bot session)"},
+				{Name: "expires-in", Kind: cli.FlagDuration, Summary: "optional expiry duration (1m-168h, default 24h)"},
+			},
+			Run: runBotTakeoverRequest, Scope: "write", Output: "single"},
+		{Path: []string{"bot", "takeover", "start"}, Args: 2, Summary: "acquire exclusive human control for a pending bot takeover",
+			Run: runBotTakeoverStart, Scope: "write", Output: "single"},
+		{Path: []string{"bot", "takeover", "release"}, Args: 2, Summary: "release exclusive human control back to pending",
+			Run: runBotTakeoverRelease, Scope: "write", Output: "single"},
+		{Path: []string{"bot", "takeover", "complete"}, Args: 2, Summary: "mark a bot takeover completed and queue resume wakeup",
+			Flags: []cli.FlagDef{
+				{Name: "note", Kind: cli.FlagString, Summary: "optional note passed back to the bot"},
+			},
+			Run: runBotTakeoverComplete, Scope: "write", Output: "single"},
+		{Path: []string{"bot", "takeover", "skip"}, Args: 2, Summary: "skip a bot takeover and queue resume wakeup",
+			Flags: []cli.FlagDef{
+				{Name: "note", Kind: cli.FlagString, Summary: "optional explanation passed back to the bot"},
+			},
+			Run: runBotTakeoverSkip, Scope: "write", Output: "single"},
+		{Path: []string{"bot", "takeover", "cancel"}, Args: 2, Summary: "cancel a pending bot takeover without resuming",
+			Flags: []cli.FlagDef{
+				{Name: "agent", Kind: cli.FlagString, Summary: "target bot agent id when omitting positional agent"},
+				{Name: "note", Kind: cli.FlagString, Summary: "optional cancellation note"},
+			},
+			Run: runBotTakeoverCancel, Scope: "write", Output: "single"},
 
 		// --- topics, messages, subtopics, conclusions and work items ---
 		{Path: []string{"topic", "list"}, Summary: "list visible topics",

@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/gofrs/flock v0.8.1
+	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/podgents/podgents/contracts/go v0.0.0
 	gopkg.in/yaml.v3 v3.0.1
 )

@@ -31,6 +31,9 @@ type BuildFactory func(workspaceID, baseURL, machineToken string) Runner
 // claim independently so a long shell does not delay runs, builds or infra steps.
 type TerminalFactory func(workspaceID, baseURL, machineToken string) Runner
 
+// BotStageFactory builds the on-demand remote browser/desktop relay loop for a workspace registration.
+type BotStageFactory func(workspaceID, baseURL, machineToken string) Runner
+
 // Supervisor maintains one executor loop per workspace from the registration file: adding or
 // removing registrations takes effect while running, and disconnecting or unregistering one
 // workspace does not affect the others.
@@ -46,6 +49,8 @@ type Supervisor struct {
 	NewBuild BuildFactory
 	// NewTerminal is optional: builds the interactive terminal loop.
 	NewTerminal TerminalFactory
+	// NewBotStage is optional: builds the on-demand remote browser/desktop relay loop.
+	NewBotStage BotStageFactory
 	Logger      *slog.Logger
 	// ReloadInterval is the interval for re-reading the registration file.
 	ReloadInterval time.Duration
@@ -151,6 +156,17 @@ func (s *Supervisor) sync(ctx context.Context) {
 					s.Logger.Info("terminal_executor_started", "workspace_id", workspaceID)
 					if err := terminalLoop.Run(loopCtx); err != nil {
 						s.Logger.Error("terminal_executor_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
+					}
+				}(item.WorkspaceID)
+			}
+		}
+		if s.NewBotStage != nil {
+			stageLoop := s.NewBotStage(item.WorkspaceID, item.ControlPlaneURL, item.MachineToken)
+			if stageLoop != nil {
+				go func(workspaceID string) {
+					s.Logger.Info("bot_stage_executor_started", "workspace_id", workspaceID)
+					if err := stageLoop.Run(loopCtx); err != nil {
+						s.Logger.Error("bot_stage_executor_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
 					}
 				}(item.WorkspaceID)
 			}

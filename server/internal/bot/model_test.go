@@ -274,3 +274,34 @@ func TestIsAgentOffline(t *testing.T) {
 		t.Fatal("pool with an enabled online unblocked slot must be online")
 	}
 }
+
+func TestDeriveStateWithPendingTakeoversAndSessionValidation(t *testing.T) {
+	base := StateFacts{AgentEnabled: true, BotEnabled: true}
+	if got := DeriveState(StateFacts{AgentEnabled: true, BotEnabled: true, PendingTakeovers: 1}); got != StateNeedsYou {
+		t.Fatalf("DeriveState with pending takeover = %q, want %q", got, StateNeedsYou)
+	}
+	// Working and queued retain higher precedence than needs_you; needs_you outranks budget_reached and paused.
+	if got := DeriveState(StateFacts{AgentEnabled: true, BotEnabled: true, Working: true, PendingTakeovers: 1}); got != StateWorking {
+		t.Fatalf("working + takeover = %q, want %q", got, StateWorking)
+	}
+	if got := DeriveState(StateFacts{AgentEnabled: true, BotEnabled: true, Queued: true, PendingTakeovers: 1}); got != StateQueued {
+		t.Fatalf("queued + takeover = %q, want %q", got, StateQueued)
+	}
+	if got := DeriveState(StateFacts{AgentEnabled: true, BotEnabled: true, PendingTakeovers: 1, AutonomyPaused: true, DailyWakeLimit: 1, TodayWakeCount: 1}); got != StateNeedsYou {
+		t.Fatalf("takeover + paused + budget = %q, want %q", got, StateNeedsYou)
+	}
+	if got := DeriveState(base); got != StateSleeping {
+		t.Fatalf("idle = %q, want %q", got, StateSleeping)
+	}
+
+	for _, valid := range []string{"bot-a9eba0c208f3", "login_1.prod", "A"} {
+		if !ValidateBrowserSessionName(valid) {
+			t.Fatalf("expected valid session name %q", valid)
+		}
+	}
+	for _, bad := range []string{"", "../etc", "a/b", ".hidden", "-dash", "has space", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {
+		if ValidateBrowserSessionName(bad) {
+			t.Fatalf("expected invalid session name %q", bad)
+		}
+	}
+}
