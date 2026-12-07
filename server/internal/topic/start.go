@@ -106,15 +106,18 @@ func (s *Service) Start(ctx context.Context, workspaceID, topicID string, actor 
 	return s.Get(ctx, workspaceID, topicID, actorUserID)
 }
 
-// canStart allows the creator, owner, or an active child participant after the normal topic
-// visibility check, so a private subtopic cannot be started by someone who cannot see it.
+// canStart allows the creator (when the originating user can see the topic), owner, or an active
+// child participant, so a delegating agent can start a private subtopic it created without joining it.
 func (s *Service) canStart(ctx context.Context, q rowQuerier, item topicRow, actor Actor, actorUserID string) (bool, error) {
-	if err := s.authorizeActorVisible(ctx, q, item, actor, actorUserID); err != nil {
-		return false, err
-	}
 	kind, id := participantIsAgent(actor, actorUserID)
 	if item.CreatorKind == kind && item.CreatorID == id {
+		if err := s.authorizeVisible(ctx, q, item, actorUserID); err != nil {
+			return false, err
+		}
 		return true, nil
+	}
+	if err := s.authorizeActorVisible(ctx, q, item, actor, actorUserID); err != nil {
+		return false, err
 	}
 	if item.OwnerKind == kind && item.OwnerID == id {
 		return true, nil
@@ -248,6 +251,7 @@ func (s *Service) startTargetsTx(ctx context.Context, tx pgx.Tx, item topicRow, 
 	return out, nil
 }
 
+// startMentionsTx returns distinct agent or user IDs mentioned before start, ignoring agent self-mentions.
 func (s *Service) startMentionsTx(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, workspaceID, topicID string) ([]string, error) {
@@ -255,6 +259,7 @@ func (s *Service) startMentionsTx(ctx context.Context, q interface {
 		SELECT DISTINCT mention::text
 		FROM topic_messages m, unnest(m.mentions) AS mention
 		WHERE m.workspace_id = $1 AND m.topic_id = $2
+		  AND NOT (m.author_kind = 'agent' AND m.author_id = mention::text)
 		ORDER BY mention`, workspaceID, topicID)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)

@@ -10891,6 +10891,9 @@ components:
         agent_id: { type: string }
         source: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake] }
         source_id: { type: string }
+        created_by_kind: { type: string, enum: [user, agent, system] }
+        created_by_id: { type: string }
+        origin_user_id: { type: string }
         todo_id: { type: string }
         prompt: { type: string }
         slot_id: { type: string }

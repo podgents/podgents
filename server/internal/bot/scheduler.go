@@ -17,8 +17,13 @@ import (
 	"github.com/podgents/podgents/server/internal/topic"
 )
 
+// autonomousWakeupSQL selects wakeup rows counted against daily limits and cooldowns:
+// all scheduled/event-driven sources plus agent-initiated manual wakes.
+const autonomousWakeupSQL = `(source IN ('followup', 'routine', 'heartbeat', 'alert') OR (source = 'manual_wake' AND created_by_kind = 'agent'))`
+
 const wakeupColumns = `
 	id::text, workspace_id::text, agent_id::text, source, source_id,
+	created_by_kind, created_by_id, coalesce(origin_user_id::text, ''),
 	coalesce(todo_id::text, ''), prompt, slot_id, scheduled_at, status,
 	coalesce(run_id::text, ''), coalesce(work_item_id::text, ''), reason,
 	created_at, finished_at`
@@ -27,6 +32,7 @@ func scanWakeup(row pgx.Row) (Wakeup, error) {
 	var item Wakeup
 	err := row.Scan(
 		&item.ID, &item.WorkspaceID, &item.AgentID, &item.Source, &item.SourceID,
+		&item.CreatedByKind, &item.CreatedByID, &item.OriginUserID,
 		&item.TodoID, &item.Prompt, &item.SlotID, &item.ScheduledAt, &item.Status,
 		&item.RunID, &item.WorkItemID, &item.Reason, &item.CreatedAt, &item.FinishedAt,
 	)
@@ -143,6 +149,9 @@ func (s *Service) CreateFollowup(ctx context.Context, workspaceID, agentID strin
 	if err := validateSlotExists(item, slotID); err != nil {
 		return Wakeup{}, err
 	}
+	if _, err := uuid.Parse(actor.UserID); err != nil {
+		return Wakeup{}, forbidden("origin_user_required")
+	}
 	todoID := strings.TrimSpace(in.TodoID)
 	if todoID != "" {
 		if _, err := uuid.Parse(todoID); err != nil {
@@ -202,11 +211,12 @@ func (s *Service) CreateFollowup(ctx context.Context, workspaceID, agentID strin
 
 	wakeup, err := scanWakeup(tx.QueryRow(ctx, `
 		INSERT INTO agent_bot_wakeups (
-			workspace_id, agent_id, source, source_id, todo_id, prompt, slot_id,
-			scheduled_at, status, created_at
-		) VALUES ($1,$2,$3,$4,NULLIF($5,'')::uuid,$6,$7,$8,'scheduled',$9)
+			workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+			origin_user_id, todo_id, prompt, slot_id, scheduled_at, status, created_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7::uuid,NULLIF($8,'')::uuid,$9,$10,$11,'scheduled',$12)
 		RETURNING `+wakeupColumns,
-		workspaceID, agentID, SourceFollowup, actor.ID, todoID, prompt, slotID, scheduledAt, now))
+		workspaceID, agentID, SourceFollowup, actor.ID, actor.Kind, actor.ID,
+		actor.UserID, todoID, prompt, slotID, scheduledAt, now))
 	if err != nil {
 		return Wakeup{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
@@ -237,7 +247,8 @@ func (s *Service) CreateFollowup(ctx context.Context, workspaceID, agentID strin
 
 // CancelFollowup cancels a pending scheduled followup wakeup.
 func (s *Service) CancelFollowup(ctx context.Context, workspaceID, agentID, wakeupID string, actor Actor, meta RequestMeta) (Wakeup, error) {
-	if _, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, true); err != nil {
+	item, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, true)
+	if err != nil {
 		return Wakeup{}, err
 	}
 	if _, err := uuid.Parse(wakeupID); err != nil {
@@ -261,6 +272,11 @@ func (s *Service) CancelFollowup(ctx context.Context, workspaceID, agentID, wake
 	}
 	if err != nil {
 		return Wakeup{}, unavailable()
+	}
+	if item.Visibility == "public" && !actor.ManagesAny && actor.UserID != item.CreatedBy {
+		if current.OriginUserID == "" || current.OriginUserID != actor.UserID {
+			return Wakeup{}, forbidden("not_followup_owner")
+		}
 	}
 	if current.Status != WakeupScheduled {
 		return Wakeup{}, conflict("followup_not_scheduled", map[string]any{"status": current.Status})
@@ -304,6 +320,9 @@ func (s *Service) StartScheduler(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = DefaultSchedulerInterval
 	}
+	if err := s.reconcileWakeups(ctx); err != nil {
+		s.logger.Error("bot_scheduler_reconcile_failed", "error", err)
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -318,12 +337,207 @@ func (s *Service) StartScheduler(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// ScanDue runs a single synchronous scan pass over due followups and heartbeats.
+// ScanDue runs a single synchronous pass: reconcile stale queued/running wakeups against actual
+// run/work-item state, then dispatch due followups and periodic heartbeats.
 func (s *Service) ScanDue(ctx context.Context) error {
+	if err := s.reconcileWakeups(ctx); err != nil {
+		return err
+	}
 	if err := s.scanDueFollowups(ctx); err != nil {
 		return err
 	}
 	return s.scanDueHeartbeats(ctx)
+}
+
+// reconcileWakeups converges agent_bot_wakeups rows left in queued/running when an in-process
+// event was dropped or the server restarted mid-run.
+func (s *Service) reconcileWakeups(ctx context.Context) error {
+	now := s.now().UTC()
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			w.workspace_id::text, w.agent_id::text, w.id::text, w.status,
+			coalesce(w.run_id::text, ''), coalesce(w.work_item_id::text, ''), w.created_at,
+			coalesce(r.id::text, ''), coalesce(r.state, ''), coalesce(r.result_outcome, ''),
+			coalesce(r.failure_reason, ''), r.updated_at,
+			coalesce(tw.id::text, ''), coalesce(tw.state, ''), coalesce(tw.outcome, ''), tw.completed_at
+		FROM agent_bot_wakeups w
+		LEFT JOIN LATERAL (
+			SELECT r.id, r.state, r.result_outcome, r.failure_reason, r.updated_at
+			FROM runs r
+			WHERE r.workspace_id = w.workspace_id
+			  AND (
+			      (w.run_id IS NOT NULL AND r.id = w.run_id)
+			      OR (w.work_item_id IS NOT NULL AND r.work_item_id = w.work_item_id)
+			  )
+			ORDER BY (w.run_id IS NOT NULL AND r.id = w.run_id) DESC, r.created_at DESC
+			LIMIT 1
+		) r ON true
+		LEFT JOIN topic_work_items tw
+		  ON tw.workspace_id = w.workspace_id AND tw.id = w.work_item_id
+		WHERE w.status IN ('queued', 'running')
+		ORDER BY w.created_at ASC, w.id ASC
+		LIMIT 100`)
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		workspaceID   string
+		agentID       string
+		wakeupID      string
+		wakeupStatus  string
+		wakeupRunID   string
+		workItemID    string
+		createdAt     time.Time
+		runID         string
+		runState      string
+		runOutcome    string
+		failureReason string
+		runUpdatedAt  *time.Time
+		twID          string
+		twState       string
+		twOutcome     string
+		twCompletedAt *time.Time
+	}
+	items := make([]candidate, 0)
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(
+			&c.workspaceID, &c.agentID, &c.wakeupID, &c.wakeupStatus,
+			&c.wakeupRunID, &c.workItemID, &c.createdAt,
+			&c.runID, &c.runState, &c.runOutcome, &c.failureReason, &c.runUpdatedAt,
+			&c.twID, &c.twState, &c.twOutcome, &c.twCompletedAt,
+		); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, c)
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return rows.Err()
+	}
+
+	orphanCutoff := now.Add(-StaleWakeupOrphanGrace)
+	for _, c := range items {
+		var (
+			nextStatus string
+			nextReason string
+			nextRunID  = nonEmpty(c.runID, c.wakeupRunID)
+			finishedAt *time.Time
+			terminal   bool
+		)
+		switch {
+		case c.runID != "":
+			end := now
+			if c.runUpdatedAt != nil {
+				end = c.runUpdatedAt.UTC()
+			}
+			switch c.runState {
+			case "succeeded":
+				terminal = true
+				finishedAt = &end
+				if c.runOutcome == "no_reply" {
+					nextStatus = WakeupSilent
+				} else {
+					nextStatus = WakeupCompleted
+				}
+			case "failed":
+				terminal = true
+				finishedAt = &end
+				nextStatus = WakeupFailed
+				nextReason = nonEmpty(c.failureReason, "run_failed")
+			case "unknown":
+				terminal = true
+				finishedAt = &end
+				nextStatus = WakeupFailed
+				nextReason = nonEmpty(c.failureReason, "run_result_unknown")
+			case "cancelled":
+				terminal = true
+				finishedAt = &end
+				nextStatus = WakeupCancelled
+				nextReason = "run_cancelled"
+			case "leased", "running":
+				if c.wakeupStatus != WakeupRunning || c.wakeupRunID != c.runID {
+					nextStatus = WakeupRunning
+				}
+			case "queued", "waiting":
+				if c.wakeupStatus != WakeupQueued || c.wakeupRunID != c.runID {
+					nextStatus = WakeupQueued
+				}
+			}
+		case c.twID != "":
+			end := now
+			if c.twCompletedAt != nil {
+				end = c.twCompletedAt.UTC()
+			}
+			switch c.twState {
+			case "completed":
+				terminal = true
+				finishedAt = &end
+				switch c.twOutcome {
+				case "no_reply":
+					nextStatus = WakeupSilent
+				case "failed":
+					nextStatus = WakeupFailed
+					nextReason = "work_item_failed"
+				default:
+					nextStatus = WakeupCompleted
+				}
+			case "cancelled":
+				terminal = true
+				finishedAt = &end
+				nextStatus = WakeupCancelled
+				nextReason = "work_item_cancelled"
+			}
+		default:
+			if !c.createdAt.UTC().After(orphanCutoff) {
+				terminal = true
+				end := now
+				finishedAt = &end
+				nextStatus = WakeupFailed
+				nextReason = "orphaned_wakeup"
+			}
+		}
+		if nextStatus == "" {
+			continue
+		}
+
+		var updated Wakeup
+		var uErr error
+		if terminal {
+			updated, uErr = scanWakeup(s.pool.QueryRow(ctx, `
+				UPDATE agent_bot_wakeups
+				SET run_id = coalesce(NULLIF($3, '')::uuid, run_id),
+				    status = $4,
+				    reason = CASE WHEN $5 <> '' THEN $5 ELSE reason END,
+				    finished_at = coalesce(finished_at, $6)
+				WHERE workspace_id = $1 AND id = $2 AND status IN ('queued', 'running')
+				RETURNING `+wakeupColumns,
+				c.workspaceID, c.wakeupID, nextRunID, nextStatus, nextReason, *finishedAt))
+		} else {
+			updated, uErr = scanWakeup(s.pool.QueryRow(ctx, `
+				UPDATE agent_bot_wakeups
+				SET run_id = coalesce(NULLIF($3, '')::uuid, run_id),
+				    status = $4
+				WHERE workspace_id = $1 AND id = $2 AND status IN ('queued', 'running')
+				  AND (status <> $4 OR run_id IS DISTINCT FROM coalesce(NULLIF($3, '')::uuid, run_id))
+				RETURNING `+wakeupColumns,
+				c.workspaceID, c.wakeupID, nextRunID, nextStatus))
+		}
+		if errors.Is(uErr, pgx.ErrNoRows) {
+			continue
+		}
+		if uErr != nil {
+			s.logger.Warn("bot_wakeup_reconcile_update_failed",
+				"workspace_id", c.workspaceID, "agent_id", c.agentID, "wakeup_id", c.wakeupID, "error", uErr)
+			continue
+		}
+		s.logger.Warn("bot_wakeup_reconciled",
+			"workspace_id", c.workspaceID, "agent_id", c.agentID, "wakeup_id", c.wakeupID,
+			"from_status", c.wakeupStatus, "to_status", updated.Status, "reason", updated.Reason)
+		s.emitWakeupUpdated(ctx, c.workspaceID, systemSource(), updated, RequestMeta{})
+	}
+	return nil
 }
 
 type gateOutcome struct {
@@ -363,23 +577,35 @@ func loadAgentGateRow(ctx context.Context, q rowQuerier, workspaceID, agentID st
 	return row, true, nil
 }
 
-// evaluateAutonomousGateTx checks delegator eligibility, quiet hours, daily wake/token budgets,
-// and cooldown interval while the caller holds the FOR UPDATE lock on agent_bots.
-func (s *Service) evaluateAutonomousGateTx(ctx context.Context, tx pgx.Tx, cfg botRow, ag agentGateRow, now time.Time) (gateOutcome, error) {
+// evaluateAutonomousGateTx checks executing-user eligibility, quiet hours, daily wake/token
+// budgets, and cooldown interval while the caller holds the FOR UPDATE lock on agent_bots.
+// When deferOnQuiet is true (one-shot followups), quiet hours defer scheduled_at until the end
+// of the current quiet window instead of discarding the wakeup.
+func (s *Service) evaluateAutonomousGateTx(ctx context.Context, tx pgx.Tx, cfg botRow, ag agentGateRow, originUserID string, deferOnQuiet bool, now time.Time) (gateOutcome, error) {
 	out := gateOutcome{
 		AgentName:   ag.Name,
 		DelegatedBy: cfg.DelegatedBy,
 	}
-	eligible, err := s.isDelegatorEligible(ctx, tx, cfg.WorkspaceID, ag.Visibility, ag.CreatedBy, cfg.DelegatedBy)
+	eligible, err := s.isDelegatorEligible(ctx, tx, cfg.WorkspaceID, ag.Visibility, ag.CreatedBy, originUserID)
 	if err != nil {
 		return out, err
 	}
 	if !eligible {
 		out.Status = WakeupFailed
-		out.Reason = "delegator_unavailable"
+		if originUserID != "" && originUserID == cfg.DelegatedBy {
+			out.Reason = "delegator_unavailable"
+		} else {
+			out.Reason = "origin_user_unavailable"
+		}
 		return out, nil
 	}
-	if inQuiet, _ := IsInQuietHours(cfg.QuietHours, now); inQuiet {
+	if inQuiet, quietEnd := IsInQuietHours(cfg.QuietHours, now); inQuiet {
+		if deferOnQuiet && quietEnd.After(now) {
+			end := quietEnd.UTC()
+			out.DeferUntil = &end
+			out.Reason = "quiet_hours_deferred"
+			return out, nil
+		}
 		out.Status = WakeupSkippedQuietHours
 		out.Reason = "quiet_hours"
 		return out, nil
@@ -390,7 +616,7 @@ func (s *Service) evaluateAutonomousGateTx(ctx context.Context, tx pgx.Tx, cfg b
 	if err := tx.QueryRow(ctx, `
 		SELECT
 			count(*) FILTER (
-				WHERE source IN ('followup', 'routine', 'heartbeat', 'alert')
+				WHERE `+autonomousWakeupSQL+`
 				  AND status IN ('queued', 'running', 'completed', 'silent', 'failed')
 				  AND ((scheduled_at >= $3 AND scheduled_at < $4)
 				       OR (finished_at IS NOT NULL AND finished_at >= $3 AND finished_at < $4))
@@ -431,7 +657,7 @@ func (s *Service) evaluateAutonomousGateTx(ctx context.Context, tx pgx.Tx, cfg b
 			SELECT max(coalesce(finished_at, scheduled_at))
 			FROM agent_bot_wakeups
 			WHERE workspace_id = $1 AND agent_id = $2
-			  AND source IN ('followup', 'routine', 'heartbeat', 'alert')
+			  AND `+autonomousWakeupSQL+`
 			  AND status IN ('queued', 'running', 'completed', 'silent', 'failed')`,
 			cfg.WorkspaceID, cfg.AgentID).Scan(&lastWake); err != nil {
 			return out, unavailable()
@@ -575,19 +801,32 @@ func (s *Service) processDueFollowup(ctx context.Context, workspaceID, agentID, 
 		return nil
 	}
 
-	gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, now)
+	// User- and agent-initiated followups always execute under their own originating user's grants;
+	// never fall back to cfg.DelegatedBy if that user was deleted or left unknown.
+	originUser := w.OriginUserID
+	if originUser == "" && w.CreatedByKind == "system" {
+		originUser = cfg.DelegatedBy
+	}
+
+	gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, originUser, true, now)
 	if err != nil {
 		return err
 	}
 	if gate.DeferUntil != nil {
-		if _, err := tx.Exec(ctx, `
+		deferred, err := scanWakeup(tx.QueryRow(ctx, `
 			UPDATE agent_bot_wakeups
 			SET scheduled_at = $4, reason = $5
-			WHERE workspace_id = $1 AND agent_id = $2 AND id = $3`,
-			workspaceID, agentID, wakeupID, *gate.DeferUntil, gate.Reason); err != nil {
+			WHERE workspace_id = $1 AND agent_id = $2 AND id = $3
+			RETURNING `+wakeupColumns,
+			workspaceID, agentID, wakeupID, *gate.DeferUntil, gate.Reason))
+		if err != nil {
 			return err
 		}
-		return tx.Commit(ctx)
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		s.emitWakeupUpdated(ctx, workspaceID, systemSource(), deferred, RequestMeta{})
+		return nil
 	}
 	if !gate.Allowed {
 		updated, err := scanWakeup(tx.QueryRow(ctx, `
@@ -611,7 +850,7 @@ func (s *Service) processDueFollowup(ctx context.Context, workspaceID, agentID, 
 
 	effectiveSlot := nonEmpty(w.SlotID, cfg.WakeSlotID)
 	work, err := s.topics.EnqueueSilentWorkTx(ctx, tx, workspaceID, cfg.HomeTopicID, agentID,
-		cfg.DelegatedBy, "bot_wakeup:"+w.ID, []string{topic.TriggerSchedule})
+		originUser, "bot_wakeup:"+w.ID, []string{topic.TriggerSchedule})
 	if err != nil {
 		return err
 	}
@@ -711,7 +950,7 @@ func (s *Service) processDueHeartbeat(ctx context.Context, workspaceID, agentID 
 		return tx.Commit(ctx)
 	}
 
-	gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, now)
+	gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, cfg.DelegatedBy, false, now)
 	if err != nil {
 		return err
 	}
@@ -734,11 +973,11 @@ func (s *Service) processDueHeartbeat(ctx context.Context, workspaceID, agentID 
 	if !gate.Allowed {
 		w, err := scanWakeup(tx.QueryRow(ctx, `
 			INSERT INTO agent_bot_wakeups (
-				workspace_id, agent_id, source, prompt, slot_id,
-				scheduled_at, status, reason, created_at, finished_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$6,$6)
+				workspace_id, agent_id, source, created_by_kind, created_by_id, origin_user_id,
+				prompt, slot_id, scheduled_at, status, reason, created_at, finished_at
+			) VALUES ($1,$2,$3,'system','bot-scheduler',NULLIF($4,'')::uuid,$5,$6,$7,$8,$9,$7,$7)
 			RETURNING `+wakeupColumns,
-			workspaceID, agentID, SourceHeartbeat, prompt, cfg.WakeSlotID, now, gate.Status, gate.Reason))
+			workspaceID, agentID, SourceHeartbeat, cfg.DelegatedBy, prompt, cfg.WakeSlotID, now, gate.Status, gate.Reason))
 		if err != nil {
 			return err
 		}
@@ -760,11 +999,11 @@ func (s *Service) processDueHeartbeat(ctx context.Context, workspaceID, agentID 
 	}
 	w, err := scanWakeup(tx.QueryRow(ctx, `
 		INSERT INTO agent_bot_wakeups (
-			id, workspace_id, agent_id, source, prompt, slot_id,
-			scheduled_at, status, work_item_id, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$7)
+			id, workspace_id, agent_id, source, created_by_kind, created_by_id, origin_user_id,
+			prompt, slot_id, scheduled_at, status, work_item_id, created_at
+		) VALUES ($1,$2,$3,$4,'system','bot-scheduler',NULLIF($5,'')::uuid,$6,$7,$8,'queued',$9,$8)
 		RETURNING `+wakeupColumns,
-		wakeupID, workspaceID, agentID, SourceHeartbeat, prompt, cfg.WakeSlotID, now, work.ID))
+		wakeupID, workspaceID, agentID, SourceHeartbeat, cfg.DelegatedBy, prompt, cfg.WakeSlotID, now, work.ID))
 	if err != nil {
 		return err
 	}
@@ -776,12 +1015,13 @@ func (s *Service) processDueHeartbeat(ctx context.Context, workspaceID, agentID 
 }
 
 // BeforeScheduledRoutine evaluates Bot autonomous guardrails before a scheduled workflow bound
-// to a Bot fires. When skipped it records a skipped_* wakeup row and notifies once per day on budget.
+// to a Bot fires. Scheduled routines execute under the workflow creator's own grants rather than
+// elevating another member's workflow to the bot's delegated_by user.
 func (s *Service) BeforeScheduledRoutine(
 	ctx context.Context,
-	workspaceID, workflowID, agentID, prompt string,
+	workspaceID, workflowID, agentID, originUserID, prompt string,
 	now time.Time,
-) (delegatedBy string, allowed bool, deferUntil *time.Time, err error) {
+) (effectiveUserID string, allowed bool, deferUntil *time.Time, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", false, nil, err
@@ -796,7 +1036,8 @@ func (s *Service) BeforeScheduledRoutine(
 	if err != nil || !agFound || !ag.Enabled || ag.Archived || ag.Deleted {
 		return "", false, nil, err
 	}
-	gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, now.UTC())
+	effectiveOrigin := nonEmpty(originUserID, cfg.DelegatedBy)
+	gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, effectiveOrigin, false, now.UTC())
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -806,11 +1047,11 @@ func (s *Service) BeforeScheduledRoutine(
 	if !gate.Allowed {
 		w, err := scanWakeup(tx.QueryRow(ctx, `
 			INSERT INTO agent_bot_wakeups (
-				workspace_id, agent_id, source, source_id, prompt, slot_id,
-				scheduled_at, status, reason, created_at, finished_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$7,$7)
+				workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+				origin_user_id, prompt, slot_id, scheduled_at, status, reason, created_at, finished_at
+			) VALUES ($1,$2,$3,$4,'system','workflow',NULLIF($5,'')::uuid,$6,$7,$8,$9,$10,$8,$8)
 			RETURNING `+wakeupColumns,
-			workspaceID, agentID, SourceRoutine, workflowID, strings.TrimSpace(prompt),
+			workspaceID, agentID, SourceRoutine, workflowID, effectiveOrigin, strings.TrimSpace(prompt),
 			cfg.WakeSlotID, now.UTC(), gate.Status, gate.Reason))
 		if err != nil {
 			return "", false, nil, err
@@ -827,7 +1068,7 @@ func (s *Service) BeforeScheduledRoutine(
 	if err := tx.Commit(ctx); err != nil {
 		return "", false, nil, err
 	}
-	return cfg.DelegatedBy, true, nil, nil
+	return effectiveOrigin, true, nil, nil
 }
 
 // ResolveRoutineSlot returns the explicit workflow slot override when set, otherwise the bot's wake_slot_id.
@@ -867,36 +1108,47 @@ func (s *Service) EnqueueSilentRoutineWork(
 	if err != nil {
 		return topic.WorkItem{}, err
 	}
+	var inserted bool
 	w, err := scanWakeup(tx.QueryRow(ctx, `
 		INSERT INTO agent_bot_wakeups (
-			workspace_id, agent_id, source, source_id, prompt, slot_id,
-			scheduled_at, status, work_item_id, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',$8,$7)
+			workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+			origin_user_id, prompt, slot_id, scheduled_at, status, work_item_id, created_at
+		) VALUES ($1,$2,$3,$4,'system','workflow',NULLIF($5,'')::uuid,$6,$7,$8,'queued',$9,$8)
+		ON CONFLICT (workspace_id, work_item_id) WHERE work_item_id IS NOT NULL DO NOTHING
 		RETURNING `+wakeupColumns,
-		workspaceID, agentID, SourceRoutine, workflowID, strings.TrimSpace(prompt),
-		effectiveSlot, now, work.ID))
-	if err != nil {
+		workspaceID, agentID, SourceRoutine, workflowID, strings.TrimSpace(originUserID),
+		strings.TrimSpace(prompt), effectiveSlot, now, work.ID))
+	if err == nil {
+		inserted = true
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return topic.WorkItem{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return topic.WorkItem{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	s.emitWakeupUpdated(ctx, workspaceID, systemSource(), w, RequestMeta{})
+	if inserted {
+		s.emitWakeupUpdated(ctx, workspaceID, systemSource(), w, RequestMeta{})
+	}
 	return work, nil
 }
 
-// RecordRoutineWakeup writes a queued routine wakeup entry tied to a workflow step's work item.
-func (s *Service) RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, workflowID, prompt, slotID, workItemID string) error {
+// RecordRoutineWakeup writes a queued routine wakeup entry tied to a workflow step's work item,
+// ignoring duplicate inserts when the same work item is recorded again during a retry.
+func (s *Service) RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, originUserID, workflowID, prompt, slotID, workItemID string) error {
 	now := s.now().UTC()
 	effectiveSlot := s.ResolveRoutineSlot(ctx, workspaceID, agentID, slotID)
 	w, err := scanWakeup(s.pool.QueryRow(ctx, `
 		INSERT INTO agent_bot_wakeups (
-			workspace_id, agent_id, source, source_id, prompt, slot_id,
-			scheduled_at, status, work_item_id, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued',NULLIF($8,'')::uuid,$7)
+			workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+			origin_user_id, prompt, slot_id, scheduled_at, status, work_item_id, created_at
+		) VALUES ($1,$2,$3,$4,'system','workflow',NULLIF($5,'')::uuid,$6,$7,$8,'queued',NULLIF($9,'')::uuid,$8)
+		ON CONFLICT (workspace_id, work_item_id) WHERE work_item_id IS NOT NULL DO NOTHING
 		RETURNING `+wakeupColumns,
-		workspaceID, agentID, SourceRoutine, workflowID, strings.TrimSpace(prompt),
-		effectiveSlot, now, workItemID))
+		workspaceID, agentID, SourceRoutine, workflowID, strings.TrimSpace(originUserID),
+		strings.TrimSpace(prompt), effectiveSlot, now, workItemID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
