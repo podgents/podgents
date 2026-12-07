@@ -23,12 +23,14 @@ export interface TopicOwner {
   kind: ParticipantKind;
   id: string;
   name?: string;
+  avatar?: string;
 }
 
 export interface TopicParticipant {
   kind: ParticipantKind;
   id: string;
   name?: string;
+  avatar?: string;
   role: "owner" | "member";
 }
 

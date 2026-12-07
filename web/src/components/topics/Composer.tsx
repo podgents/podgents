@@ -470,7 +470,7 @@ export function Composer({
                 }}
               >
                 {entry.kind === "agent" && entry.who ? (
-                  <AgentAvatar who={entry.who} size={26} name={entry.name} state={presence.get(entry.id)?.state ?? "idle"} />
+                  <AgentAvatar who={entry.who} avatar={entry.avatar} size={26} name={entry.name} state={presence.get(entry.id)?.state ?? "idle"} />
                 ) : (
                   <UserAvatar name={entry.name} avatar={entry.avatar} size={26} />
                 )}

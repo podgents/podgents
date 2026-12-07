@@ -4,7 +4,7 @@ import { parseAvatar, presetSrc } from "@/lib/avatar";
 import { avatarIcon } from "@/lib/avatarIcons";
 import { cn } from "@/lib/cn";
 import { fileContentUrl } from "@/lib/files";
-import { useSession } from "@/lib/session";
+import { useOptionalSession } from "@/lib/session";
 
 /**
  * Entity avatar (agent / group / project / app).
@@ -25,6 +25,8 @@ export interface EntityAvatarProps {
   /** Fallback shown when no avatar is set or available. */
   fallback: ReactNode;
   shape?: "rounded" | "circle";
+  /** Disable the native title tooltip when a wrapping avatar container already supplies one. */
+  showTitle?: boolean;
   className?: string;
 }
 
@@ -34,29 +36,31 @@ export function EntityAvatar({
   size = 40,
   fallback,
   shape = "rounded",
+  showTitle = true,
   className,
 }: EntityAvatarProps) {
-  const session = useSession();
+  const session = useOptionalSession();
   const parsed = parseAvatar(value);
   const [uploaded, setUploaded] = useState<string | null>(null);
   const [broken, setBroken] = useState(false);
 
+  const config = session?.config;
   useEffect(() => {
     setBroken(false);
-    if (parsed.source !== "upload" || !parsed.fileId) {
+    if (parsed.source !== "upload" || !parsed.fileId || !config) {
       setUploaded(null);
       return;
     }
     let active = true;
-    fileContentUrl(session.config, parsed.fileId).then((url) => {
+    fileContentUrl(config, parsed.fileId).then((url) => {
       if (active) setUploaded(url);
     });
     return () => {
       active = false;
     };
-  }, [parsed.source, parsed.fileId, session.config.workspaceId, session.config.token, session.config.baseUrl]);
+  }, [parsed.source, parsed.fileId, config?.workspaceId, config?.token, config?.baseUrl]);
 
-  const radius = shape === "circle" ? "50%" : Math.round(size * 0.3);
+  const radius = shape === "circle" ? "50%" : "30%";
   const frame: CSSProperties = { width: size, height: size, borderRadius: radius };
 
   const icon = parsed.source === "icon" ? avatarIcon(parsed.icon ?? "") : undefined;
@@ -111,7 +115,7 @@ export function EntityAvatar({
         className,
       )}
       style={frame}
-      title={name}
+      title={showTitle ? name : undefined}
       data-avatar-source={parsed.source}
     >
       {content}
