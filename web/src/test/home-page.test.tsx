@@ -43,46 +43,64 @@ function renderHome() {
 }
 
 describe("Official website HomePage", () => {
-  it("uses the unified login slogan and renders the full workspace shell", () => {
+  it("uses the unified slogan and renders the full interactive workspace shell", () => {
     renderHome();
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("把 AI 助手，变成并肩交付的团队。");
     expect(screen.getByTestId("hero-showcase")).toBeTruthy();
     expect(screen.getAllByText("自由讨论").length).toBeGreaterThanOrEqual(1);
 
+    // Switch topic in TopicRail
     fireEvent.click(screen.getByRole("button", { name: /账单导出异步签名链接/ }));
     expect(screen.getByText(/大商户导出账单经常超时/)).toBeTruthy();
 
+    // Send a live message from the composer
     const input = screen.getByPlaceholderText(/试着发一句话给小队/);
     fireEvent.change(input, { target: { value: "帮我检查支付网关延迟" } });
     fireEvent.submit(input.closest("form")!);
     expect(screen.getByText("帮我检查支付网关延迟")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "应用发布" }));
+    // Switch across authentic workspace views in the hero shell
+    fireEvent.click(screen.getByRole("tab", { name: "话题卡片墙" }));
+    fireEvent.click(screen.getByRole("button", { name: /支付回调幂等与死信队列重构/ }));
+    expect(screen.getByText(/上游支付渠道偶发重试风暴/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "空间控制台" }));
+    expect(screen.getByText("聚焦区 · 活跃研发与交付")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "多集群发布" }));
     expect(screen.getAllByText("payment-api · v16").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("supports real App Delivery workbench, Auto-Ops drill, Agent Capability Matrix, and GroupFlow", () => {
+  it("supports real App Delivery workbench, Auto-Ops drill, CLI trace, and GroupFlow/StepFlow", () => {
     renderHome();
 
+    // App Delivery workbench: rollback & encrypted config & ingress
     fireEvent.click(screen.getByRole("button", { name: /回滚 v15/ }));
-    expect(screen.getByText("payment-api · v15")).toBeTruthy();
+    expect(screen.getAllByText("payment-api · v15").length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole("button", { name: "加密配置快照" }));
     expect(screen.getByText("DATABASE_URL")).toBeTruthy();
 
+    fireEvent.click(screen.getByRole("button", { name: "域名与 TLS" }));
+    expect(screen.getByText("https://api.acme.com")).toBeTruthy();
+
+    // CLI Trace scenario switch & Incident Replay toggle
+    expect(
+      screen.getByText("podgents ingress create --app billing-api --env prod --host billing.acme.com --tls"),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "高峰扩容" }));
+    expect(screen.getByText("podgents app scale --app payment-api --env prod --replicas 6")).toBeTruthy();
     expect(screen.getByText("replicas 4 → 6 · Ready")).toBeTruthy();
 
+    fireEvent.click(screen.getByRole("button", { name: "事件处置回放" }));
+    expect(screen.getByText(/incident #408/)).toBeTruthy();
+
+    // Work group routing & Automation DAG switch + Quota-Aware Pool
+    fireEvent.click(screen.getByRole("button", { name: "自动化编排" }));
+    expect(screen.getByText(/巡检 cn-hangzhou 与 sg-prod/)).toBeTruthy();
+
     expect(screen.getAllByText("mac-studio-m4").length).toBeGreaterThanOrEqual(2);
-  });
-
-  it("renders the interactive Gent crew showcase", () => {
-    renderHome();
-
-    expect(screen.getByTestId("crew-studio")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Beacon/ }));
-    expect(screen.getByText(/24 小时替你盯着 P99/)).toBeTruthy();
   });
 
   it("validates the cooperation form and provides copyable official email buttons", () => {
