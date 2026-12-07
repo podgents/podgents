@@ -83,11 +83,14 @@ export function HeroShowcase() {
     }
   };
 
+  const panelId = "hero-showcase-panel";
+
   return (
-    <div data-testid="hero-showcase" className="mx-auto w-full max-w-[1160px]">
+    <div id="hero-stage" data-testid="hero-showcase" className="mx-auto w-full max-w-[1240px] scroll-mt-20">
       <ShowcaseFrame
         view={current.id}
         alt={current.alt}
+        panelId={panelId}
         priority
         onInspect={(view, alt) => setInspecting({ view, alt })}
         className="ring-1 ring-line"
@@ -108,6 +111,7 @@ export function HeroShowcase() {
               type="button"
               role="tab"
               aria-selected={selected}
+              aria-controls={panelId}
               onClick={() => setActive(chapter.id)}
               className={cn(
                 "group relative flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-200 focus-visible:outline-none focus-visible:shadow-ring last:col-span-2 sm:last:col-span-1",

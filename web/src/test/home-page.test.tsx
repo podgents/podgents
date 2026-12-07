@@ -48,6 +48,7 @@ describe("Official website HomePage", () => {
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("把 AI 助手，变成并肩交付的团队。");
     const hero = screen.getByTestId("hero-showcase");
+    expect(hero.id).toBe("hero-stage");
     const heroImg = within(hero).getByRole("img");
     expect(heroImg.getAttribute("src")).toContain("/showcase/console-zh-");
 
@@ -63,11 +64,19 @@ describe("Official website HomePage", () => {
     fireEvent.click(within(hero).getByRole("tab", { name: /自动运维/ }));
     expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/autoops-zh-");
 
-    // Inspect lightbox opens and closes cleanly
-    fireEvent.click(within(hero).getByRole("button", { name: /放大查看/ }));
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "关闭预览" }));
+    // Inspect lightbox moves focus in, exposes the original image link, and restores focus on close
+    const inspectBtn = within(hero).getByRole("button", { name: /放大查看/ });
+    inspectBtn.focus();
+    fireEvent.click(inspectBtn);
+    const dialog = screen.getByRole("dialog");
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭预览" });
+    expect(document.activeElement).toBe(closeBtn);
+    expect(within(dialog).getByRole("link", { name: "原图" }).getAttribute("href")).toContain(
+      "/showcase/autoops-zh-",
+    );
+    fireEvent.click(closeBtn);
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(inspectBtn);
   });
 
   it("switches real product views across capability bands", () => {

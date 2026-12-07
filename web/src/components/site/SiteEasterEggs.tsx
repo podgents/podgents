@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Command, Copy, Cpu, Mail, MessageSquare, Moon, Rocket, Server, Sun, X } from "lucide-react";
 
 import { LogoMark } from "@/components/brand/Logo";
@@ -6,134 +6,11 @@ import { copyTextToClipboard, SITE_EMAIL } from "@/components/site/SiteChrome";
 import { useToast } from "@/components/ui/toast";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
-import { usePreferences, useReducedMotion } from "@/providers/preferences";
-
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  rot: number;
-  vrot: number;
-  size: number;
-  color: string;
-  alpha: number;
-}
-
-const CONFETTI_COLORS = ["#173F35", "#D36B49", "#1FA07E", "#6B8A77", "#D9A21E", "#3A7FC2"];
-
-/**
- * Full-viewport 60fps canvas renderer for PodGents mosaic stone confetti bursts.
- * Uses imperative rAF drawing without triggering React state updates.
- */
-export function useMosaicConfetti() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const particlesRef = useRef<Particle[]>([]);
-  const rafRef = useRef<number | null>(null);
-  const reduced = useReducedMotion();
-
-  const burst = useCallback(
-    (originX?: number, originY?: number, count = 32) => {
-      if (reduced || typeof window === "undefined") return;
-      if (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent)) return;
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const nextW = window.innerWidth * dpr;
-      const nextH = window.innerHeight * dpr;
-      if (canvas.width !== nextW || canvas.height !== nextH) {
-        canvas.width = nextW;
-        canvas.height = nextH;
-      }
-      const cx = originX ?? window.innerWidth * 0.5;
-      const cy = originY ?? window.innerHeight * 0.42;
-
-      for (let i = 0; i < count; i++) {
-        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
-        const speed = 3.2 + Math.random() * 6.8;
-        particlesRef.current.push({
-          x: cx,
-          y: cy,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 3,
-          rot: Math.random() * Math.PI * 2,
-          vrot: (Math.random() - 0.5) * 0.2,
-          size: 6.5 + Math.random() * 6.5,
-          color: CONFETTI_COLORS[i % CONFETTI_COLORS.length] ?? "#1FA07E",
-          alpha: 1,
-        });
-      }
-
-      if (rafRef.current !== null) return;
-      let ctx: CanvasRenderingContext2D | null = null;
-      try {
-        ctx = canvas.getContext("2d");
-      } catch {
-        return;
-      }
-      if (!ctx) return;
-
-      const tick = () => {
-        ctx.save();
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-
-        const next: Particle[] = [];
-        for (const p of particlesRef.current) {
-          p.x += p.vx;
-          p.y += p.vy;
-          p.vy += 0.23;
-          p.vx *= 0.985;
-          p.rot += p.vrot;
-          p.alpha -= 0.016;
-          if (p.alpha <= 0.02) continue;
-          next.push(p);
-
-          ctx.save();
-          ctx.globalAlpha = Math.max(0, p.alpha);
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.rot);
-          ctx.fillStyle = p.color;
-          const s = p.size;
-          ctx.beginPath();
-          ctx.roundRect(-s / 2, -s / 2, s, s, [s * 0.35, 2, 2, 2]);
-          ctx.fill();
-          ctx.restore();
-        }
-        ctx.restore();
-
-        particlesRef.current = next;
-        if (next.length > 0) {
-          rafRef.current = window.requestAnimationFrame(tick);
-        } else {
-          rafRef.current = null;
-        }
-      };
-      rafRef.current = window.requestAnimationFrame(tick);
-    },
-    [reduced],
-  );
-
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
-    };
-  }, []);
-
-  const ConfettiCanvas = (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-50 size-full"
-    />
-  );
-
-  return { burst, ConfettiCanvas };
-}
+import { usePreferences } from "@/providers/preferences";
 
 /**
  * Interactive Cmd+K command palette for jumping across sections, copying contact info,
- * toggling theme, and triggering celebrations on the official website.
+ * and toggling theme on the official website.
  */
 export function SitePlaygroundPalette({
   open,

@@ -24,6 +24,7 @@ function ProductBand({ title, summary, views, onInspect, bordered = true }: Prod
   const [selected, setSelected] = useState<ShowcaseViewId>(views[0].id);
   const { ref, visible } = useReveal();
   const active = views.find((item) => item.id === selected) ?? views[0];
+  const panelId = `feature-panel-${views[0].id}`;
 
   return (
     <section
@@ -34,7 +35,7 @@ function ProductBand({ title, summary, views, onInspect, bordered = true }: Prod
         visible ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0",
       )}
     >
-      <div className="mx-auto flex max-w-[1160px] flex-col gap-7 px-4 desk:px-6">
+      <div className="mx-auto flex max-w-[1240px] flex-col gap-7 px-4 desk:px-6">
         <div className="flex flex-col justify-between gap-4 desk:flex-row desk:items-end">
           <div className="max-w-[740px]">
             <h2 className="m-0 text-balance text-[26px] font-bold leading-[1.18] tracking-[-0.025em] text-ink desk:text-[34px]">
@@ -46,6 +47,7 @@ function ProductBand({ title, summary, views, onInspect, bordered = true }: Prod
           {views.length > 1 ? (
             <div
               role="tablist"
+              aria-label={title}
               className="inline-flex shrink-0 self-start rounded-pill border border-line bg-surface-2 p-1 desk:self-end"
             >
               {views.map((view) => {
@@ -56,6 +58,7 @@ function ProductBand({ title, summary, views, onInspect, bordered = true }: Prod
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
+                    aria-controls={panelId}
                     onClick={() => setSelected(view.id)}
                     className={cn(
                       "rounded-pill px-3.5 py-1.5 text-small font-medium transition-all duration-200 focus-visible:outline-none focus-visible:shadow-ring",
@@ -72,7 +75,7 @@ function ProductBand({ title, summary, views, onInspect, bordered = true }: Prod
           ) : null}
         </div>
 
-        <ShowcaseFrame view={active.id} alt={active.alt} onInspect={onInspect} />
+        <ShowcaseFrame view={active.id} alt={active.alt} panelId={panelId} onInspect={onInspect} />
       </div>
     </section>
   );
