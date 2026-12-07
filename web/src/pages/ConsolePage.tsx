@@ -1179,6 +1179,7 @@ export function ConsolePage() {
             topicId={runDialog.topicId}
             runId={runDialog.runId}
             config={session.config}
+            participants={dataValue.topicsById.get(runDialog.topicId)?.participants}
             onClose={() => setRunDialog(null)}
           />
         </Suspense>

@@ -1,4 +1,6 @@
-import { render } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
@@ -11,6 +13,8 @@ import { MessageItem } from "@/components/topics/MessageItem";
 import { PendingReplyItem } from "@/components/topics/PendingReplyItem";
 import { PlazaCard } from "@/components/topics/PlazaCard";
 import { RunDetail } from "@/components/topics/RunDetail";
+import { RunDetailDialog } from "@/components/topics/RunDetailDialog";
+import { ToastProvider } from "@/components/ui/toast";
 import { TopicDetail } from "@/components/topics/TopicDetail";
 import { EMPTY_TOPIC_FILTERS } from "@/components/topics/TopicFilterMenu";
 import { TopicRail } from "@/components/topics/TopicRail";
@@ -98,17 +102,37 @@ function makeTopic(overrides: Partial<Topic> = {}): Topic {
 }
 
 describe("resolveAgentAvatar", () => {
-  it("maps every built-in agent preset to an animated Gent appearance", () => {
+  it("maps every built-in agent preset to an animated Gent appearance matching its SVG asset", () => {
     const agentPresets = avatarPresets().filter((item) => item.name.startsWith("agent-"));
+    const accessoryVariants = new Set(["glasses", "headset", "square-glasses", "bowtie", "goggles"]);
     expect(agentPresets).toHaveLength(32);
     expect(Object.keys(GENT_PRESETS)).toHaveLength(32);
     for (const item of agentPresets) {
       const resolved = resolveAgentAvatar(presetAvatar(item.name));
       expect(resolved.kind).toBe("preset");
       if (resolved.kind === "preset") {
+        const svg = readFileSync(resolve(process.cwd(), "public/avatars/agent", `${item.name}.svg`), "utf8");
+        const bgMatch = svg.match(/<rect width="512" height="512" fill="(#[0-9A-F]{6})"/);
+        const accentMatch = svg.match(/ts-s1"><path[^>]*fill="(#[0-9A-F]{6})"/);
+        const variant = item.name.replace(/^agent-\d{2}-/, "").replace(/-[^-]+$/, "");
+        const expectedExpr = svg.includes("Q51 53.2 54.6 58.4")
+          ? "happy"
+          : svg.includes("Q51 53.4 54.6 58.2")
+            ? "wink"
+            : svg.includes('rx="3.2" ry="4.6"')
+              ? "idle"
+              : "calm";
         expect(resolved.preset).toBe(item.name);
-        expect(resolved.appearance.tint).toMatch(/^#[0-9A-F]{6}$/);
-        expect(resolved.appearance.accent).toMatch(/^#[0-9A-F]{6}$/);
+        expect(resolved.appearance.tint).toBe(bgMatch?.[1]);
+        expect(resolved.appearance.accent).toBe(accentMatch?.[1]);
+        expect(resolved.appearance.defaultExpression).toBe(expectedExpr);
+        if (accessoryVariants.has(variant)) {
+          expect(resolved.appearance.antenna).toBe("ball");
+          expect(resolved.appearance.accessory).toBe(variant);
+        } else {
+          expect(resolved.appearance.antenna).toBe(variant);
+          expect(resolved.appearance.accessory).toBe("none");
+        }
       }
     }
   });
@@ -378,5 +402,59 @@ describe("topic directory and topic views", () => {
       ),
     );
     expect(ownerView.querySelector("[data-avatar-preset='agent-16-heart-amber']")).not.toBeNull();
+  });
+
+  it("falls back to topic participants in RunDetailDialog when the agent is archived or private", async () => {
+    const runPayload: Run = {
+      id: "r-archived",
+      topic_id: "t1",
+      round_id: "rd1",
+      work_item_id: "wi1",
+      agent_id: "a-archived",
+      trigger: "free",
+      state: "succeeded",
+      input_watermark: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      attempts: [],
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/runs/r-archived/logs")) {
+        return new Response(JSON.stringify({ items: [], has_more: false }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/runs/r-archived")) {
+        return new Response(JSON.stringify(runPayload), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    try {
+      render(
+        wrap(
+          <ToastProvider>
+            <RunDetailDialog
+              topicId="t1"
+              runId="r-archived"
+              config={{ baseUrl: "http://example.test", token: "tok", workspaceId: "w-archived-test" }}
+              participants={[
+                {
+                  kind: "agent",
+                  id: "a-archived",
+                  name: "Archived Bot",
+                  avatar: presetAvatar("agent-11-sprout-rose"),
+                  role: "member",
+                },
+              ]}
+              onClose={vi.fn()}
+            />
+          </ToastProvider>,
+        ),
+      );
+      expect(await screen.findByText("Archived Bot")).toBeInTheDocument();
+      expect(document.querySelector("[data-avatar-preset='agent-11-sprout-rose']")).not.toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

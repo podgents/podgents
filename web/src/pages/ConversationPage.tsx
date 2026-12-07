@@ -299,6 +299,10 @@ export function ConversationPage({
     onLayoutChange: changeLayout,
   };
 
+  const runDialogParticipants =
+    (loadedSplitTopic?.id === topicId ? loadedSplitTopic : topicList.topics.find((item) => item.id === topicId))
+      ?.participants;
+
   if (layout === "cards") {
     return (
       <>
@@ -362,6 +366,7 @@ export function ConversationPage({
             topicId={topicId}
             runId={runId}
             config={session.config}
+            participants={runDialogParticipants}
             onClose={() => navigate(`topics/${topicId}`)}
           />
         ) : null}
@@ -468,6 +473,7 @@ export function ConversationPage({
           topicId={topicId}
           runId={runId}
           config={session.config}
+          participants={runDialogParticipants}
           onClose={() => navigate(`topics/${topicId}`)}
         />
       ) : null}
