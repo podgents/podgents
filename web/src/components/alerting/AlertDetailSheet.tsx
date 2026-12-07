@@ -417,9 +417,15 @@ export function AlertDetailSheet({
                               </div>
                             </TimelineHeader>
                             {act.message ? (
-                              <TimelineContent className="ops-prose mt-1 text-small leading-relaxed text-ink-2">
-                                <Markdown source={act.message} />
-                              </TimelineContent>
+                              act.actor_kind === "agent" ? (
+                                <TimelineContent className="ops-prose mt-1 text-small leading-relaxed text-ink-2">
+                                  <Markdown source={act.message} />
+                                </TimelineContent>
+                              ) : (
+                                <TimelineContent className="mt-1 whitespace-pre-wrap break-words text-small leading-relaxed text-ink-2">
+                                  {act.message}
+                                </TimelineContent>
+                              )
                             ) : null}
                           </TimelineItem>
                         );

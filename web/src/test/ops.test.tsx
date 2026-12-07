@@ -299,11 +299,18 @@ describe("Autonomous Ops UI", () => {
     expect(screen.getByText("podgents-netprobe").tagName).toBe("CODE");
     expect(document.body.textContent).not.toContain("**根因**");
 
-    // Each action sits on the shared timeline with distinct semantic indicator tones.
-    const nodes = Array.from(document.querySelectorAll('[data-slot="timeline-indicator"]')).map((el) =>
-      el.getAttribute("data-tone"),
-    );
-    expect(nodes).toEqual(["err", "neutral", "ok"]);
+    // Each action sits on the shared timeline with distinct semantic indicator tones and labels.
+    const nodes = Array.from(document.querySelectorAll('[data-slot="timeline-indicator"]')).map((el) => ({
+      tone: el.getAttribute("data-tone"),
+      title: el.getAttribute("title"),
+    }));
+    expect(nodes).toEqual([
+      { tone: "err", title: "失败" },
+      { tone: "neutral", title: "已拒绝" },
+      { tone: "ok", title: "成功" },
+    ]);
+    expect(screen.getByText("失败")).toBeInTheDocument();
+    expect(screen.getByText("已拒绝")).toBeInTheDocument();
     expect(screen.getByText("审批执行")).toHaveClass("text-info");
   });
 });

@@ -108,6 +108,7 @@ function figureMood(state?: OpsIncidentState) {
 function actionOutcomeMeta(outcome: OpsActionRecord["outcome"]): {
   tone: "ok" | "warn" | "neutral" | "err";
   indicatorClass: string;
+  labelClass: string;
   icon: ReactNode;
 } {
   switch (outcome) {
@@ -115,24 +116,28 @@ function actionOutcomeMeta(outcome: OpsActionRecord["outcome"]): {
       return {
         tone: "ok",
         indicatorClass: "border-ok-line bg-ok-bg/85 text-ok",
+        labelClass: "text-ok",
         icon: <Check aria-hidden="true" />,
       };
     case "awaiting_approval":
       return {
         tone: "warn",
         indicatorClass: "border-warn-line bg-warn-bg/85 text-warn",
+        labelClass: "font-medium text-warn",
         icon: <ShieldQuestion aria-hidden="true" />,
       };
     case "denied":
       return {
         tone: "neutral",
         indicatorClass: "border-line-2 bg-surface text-ink-3",
+        labelClass: "font-medium text-ink-3",
         icon: <Ban aria-hidden="true" />,
       };
     case "failed":
       return {
         tone: "err",
         indicatorClass: "border-err-line bg-err-bg/85 text-err",
+        labelClass: "font-medium text-err",
         icon: <X aria-hidden="true" />,
       };
   }
@@ -393,6 +398,7 @@ export function OpsIncidentDrawer({
                       {actions.map((act, index) => {
                         const actionTitle = permissionLabel(t, act.permission_point, act.action_label);
                         const outcomeMeta = actionOutcomeMeta(act.outcome);
+                        const outcomeLabel = t(`ops.outcome.${act.outcome}`);
                         const targetLabel =
                           act.object_name || (act.object_kind ? t(`ops.object.${act.object_kind}`) : "");
                         const canLinkTarget = Boolean(
@@ -409,6 +415,7 @@ export function OpsIncidentDrawer({
                               <TimelineSeparator className="group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[9px] group-data-[orientation=vertical]/timeline:h-[calc(100%-1.5rem)] group-data-[orientation=vertical]/timeline:translate-y-5.5" />
                               <TimelineIndicator
                                 data-tone={outcomeMeta.tone}
+                                title={outcomeLabel}
                                 className={cn(
                                   "flex size-5 items-center justify-center border [&_svg]:size-[11px] [&_svg]:stroke-[2.2] group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[9px]",
                                   outcomeMeta.indicatorClass,
@@ -433,6 +440,14 @@ export function OpsIncidentDrawer({
                               </div>
                             </TimelineHeader>
                             <TimelineContent className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-micro text-ink-4">
+                              {act.outcome === "succeeded" ? (
+                                <span className="sr-only">{outcomeLabel}</span>
+                              ) : (
+                                <>
+                                  <span className={outcomeMeta.labelClass}>{outcomeLabel}</span>
+                                  <span aria-hidden="true">·</span>
+                                </>
+                              )}
                               {canLinkTarget ? (
                                 <EntityLink
                                   kind={act.object_kind as EntityKind}
