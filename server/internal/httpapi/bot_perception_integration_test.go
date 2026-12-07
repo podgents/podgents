@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -103,11 +104,15 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 	var mu sync.Mutex
 	feedStatus := http.StatusOK
 	feedBody := `{"version":"1.0.0","status":"ok","note":"initial"}`
+	var feedErr error
 	env.bots.SetHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			mu.Lock()
-			st, body := feedStatus, feedBody
+			st, body, rErr := feedStatus, feedBody, feedErr
 			mu.Unlock()
+			if rErr != nil {
+				return nil, rErr
+			}
 			return makeHTTPResp(st, body, map[string]string{"Content-Type": "application/json"}), nil
 		}),
 	})
@@ -207,6 +212,33 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 	if str(errRun.body, "status") != "error" || str(errRun.body, "error") != "http_status_500" {
 		t.Fatalf("expected http_status_500 error, got %s", errRun.raw)
 	}
+
+	// Transport errors often include the target URL; ensure non-managers cannot read last_error.
+	mu.Lock()
+	feedErr = errors.New("dial tcp timeout")
+	mu.Unlock()
+	dialErrRun := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/watchers/"+watcherID+"/run", ownerToken, nil)
+	expectStatus(t, dialErrRun, http.StatusOK, "run dial error")
+	if str(dialErrRun.body, "status") != "error" {
+		t.Fatalf("expected error status on dial error, got %s", dialErrRun.raw)
+	}
+	memberErrList := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", memberToken, nil)
+	expectStatus(t, memberErrList, http.StatusOK, "member list watchers after dial error")
+	memberErrItems := decodeArray(t, memberErrList)
+	if len(memberErrItems) != 1 || str(memberErrItems[0], "last_error") != "" {
+		t.Fatalf("expected last_error redacted for non-manager, got %s", memberErrList.raw)
+	}
+	if strings.Contains(string(memberErrList.raw), "releases.example.test") || strings.Contains(string(memberErrList.raw), "dial tcp timeout") {
+		t.Fatalf("non-manager watcher list leaked error details: %s", memberErrList.raw)
+	}
+	ownerErrList := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", ownerToken, nil)
+	expectStatus(t, ownerErrList, http.StatusOK, "owner list watchers after dial error")
+	if !strings.Contains(string(ownerErrList.raw), "dial tcp timeout") {
+		t.Fatalf("expected owner to see last_error, got %s", ownerErrList.raw)
+	}
+	mu.Lock()
+	feedErr = nil
+	mu.Unlock()
 
 	// Oversized response (>512 KiB) returns response_too_large without waking model.
 	mu.Lock()

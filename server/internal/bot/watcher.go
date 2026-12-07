@@ -185,18 +185,19 @@ func requireNonExternal(actor Actor) error {
 	return nil
 }
 
-// redactWatcher hides target endpoints, headers, cwd, and digests from non-managers and external runs.
+// redactWatcher hides target endpoints, headers, cwd, digests, and probe errors from non-managers and external runs.
 func redactWatcher(w Watcher) Watcher {
 	w.Target = ""
 	w.Config.Headers = nil
 	w.Config.CWD = ""
 	w.LastDigest = ""
+	w.LastError = ""
 	return w
 }
 
 // ListWatchers returns all change watchers configured for a Bot ordered oldest first.
-// Target endpoints, custom headers, working directories, and digests are exposed only to
-// non-external managers or the agent creator.
+// Target endpoints, custom headers, working directories, digests, and probe errors are exposed only
+// to non-external managers or the agent creator.
 func (s *Service) ListWatchers(ctx context.Context, workspaceID, agentID string, actor Actor) ([]Watcher, error) {
 	item, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, false)
 	if err != nil {
