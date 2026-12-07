@@ -5,8 +5,11 @@ import { Slot } from "@radix-ui/react-slot"
 import { cn } from "@/lib/cn"
 
 /**
- * Composable timeline primitive from the shadcn registry (`@reui/timeline`, Radix variant, MIT),
- * adapted for Tailwind v3, `@radix-ui/react-slot`, and PodGents semantic tokens.
+ * Composable timeline primitive from the shadcn registry directory (`@reui/timeline`,
+ * `https://reui.io/r/styles/radix-nova/timeline.json`), adapted for Tailwind v3,
+ * `@radix-ui/react-slot`, and PodGents semantic tokens.
+ *
+ * MIT License — Copyright (c) 2025-2026 Keenthemes Inc.
  */
 type TimelineContextValue = {
   activeStep: number
@@ -56,6 +59,7 @@ function Timeline({
   return (
     <TimelineContext.Provider value={{ activeStep: currentStep, setActiveStep }}>
       <div
+        role="list"
         className={cn(
           "group/timeline flex data-[orientation=horizontal]:w-full data-[orientation=horizontal]:flex-row data-[orientation=vertical]:flex-col",
           className,
@@ -130,6 +134,7 @@ function TimelineItem({ step, className, ...props }: TimelineItemProps) {
 
   return (
     <div
+      role="listitem"
       className={cn(
         "group/timeline-item relative flex flex-1 flex-col gap-0.5",
         "group-data-[orientation=horizontal]/timeline:mt-8 group-data-[orientation=horizontal]/timeline:pe-8 group-data-[orientation=horizontal]/timeline:last:pe-0",
