@@ -63,17 +63,19 @@ func AgentRunActor(agentID, userID, runID string) Actor {
 
 // Participant is a topic participant (user or Agent).
 type Participant struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
-	Role string `json:"role"`
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
+	Role   string `json:"role"`
 }
 
 // Owner is the topic owner; may be a user or an Agent (TP-04).
 type Owner struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
 }
 
 // GroupSnapshot is the work group rule snapshot captured when a topic is created; later group edits do not silently rewrite existing topics (GR-03).

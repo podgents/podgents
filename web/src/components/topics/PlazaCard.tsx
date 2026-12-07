@@ -32,6 +32,7 @@ export interface PlazaCardProps {
   currentUserId: string | null;
   projectLabel?: string;
   memberLookup: (userId: string) => PlazaMemberMeta | undefined;
+  agentAvatarLookup?: (agentId: string) => string | undefined;
   onPeek: (topic: Topic) => void;
   onOpen: (topicId: string) => void;
   onStatusChange: (topic: Topic, next: TopicStatus) => void;
@@ -55,6 +56,7 @@ export function PlazaCard({
   currentUserId,
   projectLabel,
   memberLookup,
+  agentAvatarLookup,
   onPeek,
   onOpen,
   onStatusChange,
@@ -73,6 +75,7 @@ export function PlazaCard({
     .map((item) => ({
       id: item.id,
       name: item.name ?? "",
+      avatar: item.avatar || agentAvatarLookup?.(item.id),
       running: runningSet.has(item.id),
     }))
     .sort((a, b) => Number(b.running) - Number(a.running));

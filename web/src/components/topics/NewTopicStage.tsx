@@ -89,7 +89,7 @@ export function NewTopicStage({
   const people = useMemo(() => {
     const list: Participant[] = agents
       .filter(agentUsable)
-      .map((agent) => ({ kind: "agent", id: agent.id, name: agent.name }));
+      .map((agent) => ({ kind: "agent", id: agent.id, name: agent.name, avatar: agent.avatar }));
     for (const member of members) {
       list.push({
         kind: "user",
@@ -257,7 +257,7 @@ export function NewTopicStage({
                       className="inline-flex h-7 animate-pop items-center gap-1.5 rounded-full border border-line bg-surface pl-1 pr-1 text-mini text-ink-2"
                     >
                       {person.kind === "agent" ? (
-                        <AgentAvatar who={agentWho(person.id)} size={20} name={person.name} />
+                        <AgentAvatar who={agentWho(person.id)} avatar={person.avatar} size={20} name={person.name} />
                       ) : (
                         <UserAvatar name={person.name} avatar={person.avatar} size={20} />
                       )}
@@ -401,7 +401,7 @@ export function NewTopicStage({
                           )}
                         >
                           {person.kind === "agent" ? (
-                            <AgentAvatar who={agentWho(person.id)} size={22} name={person.name} />
+                            <AgentAvatar who={agentWho(person.id)} avatar={person.avatar} size={22} name={person.name} />
                           ) : (
                             <UserAvatar name={person.name} avatar={person.avatar} size={22} />
                           )}

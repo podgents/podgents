@@ -27,6 +27,7 @@ export function RunDetail({
   run,
   config,
   agentName,
+  agentAvatar,
   machineName,
   onBack,
   onReload,
@@ -35,6 +36,7 @@ export function RunDetail({
   run: Run
   config: ClientConfig
   agentName: string
+  agentAvatar?: string | null
   machineName?: string
   onBack: () => void
   onReload: () => void
@@ -56,7 +58,7 @@ export function RunDetail({
     <Tabs defaultValue="process" className="flex h-full min-h-0 flex-col bg-surface [--ink-3:var(--ink-2)] [--ink-4:var(--ink-2)]">
       <header className="flex flex-none flex-wrap items-center gap-2 px-3 pb-2.5 pt-3 desk:flex-nowrap desk:gap-2.5 desk:px-4">
         <EntityLink kind="agent" id={run.agent_id} name={agentName} variant="avatar" onClick={onBack}>
-          <AgentMark agentId={run.agent_id} name={agentName} size={24} />
+          <AgentMark agentId={run.agent_id} name={agentName} avatar={agentAvatar} size={24} />
         </EntityLink>
         <div className="min-w-0 flex-1">
           <h2 className="m-0 truncate text-mini font-semibold text-ink">

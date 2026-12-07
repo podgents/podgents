@@ -133,7 +133,8 @@ func (s *Service) loadTopic(ctx context.Context, q rowQuerier, workspaceID, topi
 
 const participantColumns = `
 	p.participant_kind, p.participant_id::text, p.role,
-	coalesce(u.display_name, a.name, '')`
+	coalesce(u.display_name, a.name, ''),
+	coalesce(u.avatar, a.avatar, '')`
 
 const participantJoins = `
 	FROM topic_participants p
@@ -153,7 +154,7 @@ func (s *Service) participants(ctx context.Context, q interface {
 	out := make([]Participant, 0)
 	for rows.Next() {
 		var item Participant
-		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name); err != nil {
+		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Avatar); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		out = append(out, item)
@@ -682,7 +683,8 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 		coalesce((
 			SELECT json_agg(json_build_object(
 				'kind', p.participant_kind, 'id', p.participant_id::text,
-				'role', p.role, 'name', coalesce(u.display_name, a.name, ''))
+				'role', p.role, 'name', coalesce(u.display_name, a.name, ''),
+				'avatar', coalesce(u.avatar, a.avatar, ''))
 				ORDER BY (p.role = 'owner') DESC, p.added_at)
 			FROM topic_participants p
 			LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
@@ -1480,9 +1482,11 @@ func (s *Service) renderTopicRow(item topicRow, participants []Participant) Topi
 	for _, participant := range participants {
 		if participant.Kind == item.OwnerKind && participant.ID == item.OwnerID {
 			owner.Name = participant.Name
+			owner.Avatar = participant.Avatar
 		}
 		if participant.Kind == item.CreatorKind && participant.ID == item.CreatorID {
 			creator.Name = participant.Name
+			creator.Avatar = participant.Avatar
 		}
 	}
 	if participants == nil {
@@ -1548,7 +1552,7 @@ func (s *Service) visibleSubtopics(ctx context.Context, q interface {
 }, parent topicRow, viewerID string) ([]SubtopicSummary, error) {
 	rows, err := q.Query(ctx, `
 		SELECT c.id::text, c.title, c.visibility, c.status, c.mode, c.owner_kind, c.owner_id::text,
-		       coalesce(u.display_name, a.name, ''), c.started_at, c.created_at
+		       coalesce(u.display_name, a.name, ''), coalesce(u.avatar, a.avatar, ''), c.started_at, c.created_at
 		FROM topics c
 		LEFT JOIN users u ON c.owner_kind = 'user' AND u.id = c.owner_id
 		LEFT JOIN agents a ON c.owner_kind = 'agent' AND a.id = c.owner_id
@@ -1567,7 +1571,7 @@ func (s *Service) visibleSubtopics(ctx context.Context, q interface {
 	for rows.Next() {
 		var item SubtopicSummary
 		if err := rows.Scan(&item.ID, &item.Title, &item.Visibility, &item.Status, &item.Mode,
-			&item.Owner.Kind, &item.Owner.ID, &item.Owner.Name, &item.StartedAt, &item.CreatedAt); err != nil {
+			&item.Owner.Kind, &item.Owner.ID, &item.Owner.Name, &item.Owner.Avatar, &item.StartedAt, &item.CreatedAt); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		item.CreatedAt = item.CreatedAt.UTC()

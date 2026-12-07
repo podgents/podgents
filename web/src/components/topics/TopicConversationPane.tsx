@@ -262,6 +262,7 @@ export function TopicConversationPane({
       kind: "agent" as const,
       id: agent.id,
       name: agent.name,
+      avatar: agent.avatar,
     }));
     for (const member of members) {
       list.push({
@@ -659,6 +660,7 @@ export function TopicConversationPane({
                     {userParticipants.length > 0 && agentParticipants.length > 0 ? <span className="pres-sep" /> : null}
                     {headerAgents.map((participant) => {
                       const entry = presence.get(participant.id);
+                      const agentEntry = directory.get("agent", participant.id);
                       const openRun =
                         topic.mode === "free" && latestRunByAgent.has(participant.id)
                           ? () => onOpenRun(topic.id, latestRunByAgent.get(participant.id)!)
@@ -667,7 +669,8 @@ export function TopicConversationPane({
                         <AgentPresence
                           key={participant.id}
                           who={agentWho(participant.id)}
-                          name={directory.get("agent", participant.id).name}
+                          avatar={agentEntry.avatar}
+                          name={agentEntry.name}
                           state={entry?.state ?? "idle"}
                           detail={entry?.state === "waiting" ? waitingDetail(participant.id) : undefined}
                           className={participant.id === liveAgentId ? undefined : "is-tight"}

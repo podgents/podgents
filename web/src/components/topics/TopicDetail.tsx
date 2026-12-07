@@ -107,6 +107,7 @@ export function TopicDetail({
 }: TopicDetailProps) {
   const { t } = useI18n();
   const owner = directory.get(topic.owner.kind, topic.owner.id);
+  const ownerAvatar = topic.owner.avatar || owner.avatar;
   const progress = topic.subtopic_progress;
 
   const usage = useMemo(() => {
@@ -156,7 +157,7 @@ export function TopicDetail({
                   aria-label={`${t("detail.owner")} ${owner.name}`}
                   aria-expanded={open}
                 >
-                  <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={owner.avatar} size={20} />
+                  <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={ownerAvatar} size={20} />
                   <span className="truncate">{owner.name}</span>
                   <ChevronDown className="chev" aria-hidden="true" />
                 </button>
@@ -165,7 +166,7 @@ export function TopicDetail({
               {({ close }) => (
                 <>
                   <MenuLabel>{t("detail.owner")}</MenuLabel>
-                  {(people.length > 0 ? people : [{ kind: topic.owner.kind, id: topic.owner.id, name: owner.name }]).map(
+                  {(people.length > 0 ? people : [{ kind: topic.owner.kind, id: topic.owner.id, name: owner.name, avatar: ownerAvatar || undefined }]).map(
                     (person) => (
                       <MenuItem
                         key={`${person.kind}:${person.id}`}
@@ -209,12 +210,12 @@ export function TopicDetail({
             </Menu>
           ) : topic.owner.kind === "agent" ? (
             <EntityLink kind="agent" id={owner.id} name={owner.name} variant="plain" className="detail-chip hover:border-brand-400/50">
-              <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={owner.avatar} size={20} />
+              <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={ownerAvatar} size={20} />
               <span className="truncate">{owner.name}</span>
             </EntityLink>
           ) : (
             <span className="detail-chip">
-              <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={owner.avatar} size={20} />
+              <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={ownerAvatar} size={20} />
               <span className="truncate">{owner.name}</span>
             </span>
           )}
@@ -433,7 +434,7 @@ export function TopicDetail({
             const body = (
               <>
                 {entry.kind === "agent" && entry.who ? (
-                  <AgentAvatar who={entry.who} size={28} name={entry.name} />
+                  <AgentAvatar who={entry.who} avatar={entry.avatar} size={28} name={entry.name} />
                 ) : (
                   <UserAvatar name={entry.name} avatar={entry.avatar} size={28} />
                 )}
@@ -495,10 +496,11 @@ export function TopicDetail({
                   ) : null}
                   {(() => {
                     const ownerEntry = directory.get(subtopic.owner.kind, subtopic.owner.id);
+                    const ownerAvatar = subtopic.owner.avatar || ownerEntry.avatar;
                     return ownerEntry.kind === "agent" && ownerEntry.who ? (
-                      <AgentAvatar who={ownerEntry.who} size={20} name={ownerEntry.name} />
+                      <AgentAvatar who={ownerEntry.who} avatar={ownerAvatar} size={20} name={ownerEntry.name} />
                     ) : (
-                      <UserAvatar name={ownerEntry.name} avatar={ownerEntry.avatar} size={20} />
+                      <UserAvatar name={ownerEntry.name} avatar={ownerAvatar} size={20} />
                     );
                   })()}
                 </button>
@@ -584,7 +586,7 @@ function formatFieldValue(value: unknown): string {
 /** Shared by owner candidates and display: agents use their avatar, members use their initial. */
 function PersonAvatar({ kind, id, name, avatar, size }: { kind: ParticipantKind; id: string; name: string; avatar?: string | null; size: number }) {
   return kind === "agent" ? (
-    <AgentAvatar who={agentWho(id)} size={size} name={name} />
+    <AgentAvatar who={agentWho(id)} avatar={avatar} size={size} name={name} />
   ) : (
     <UserAvatar name={name} avatar={avatar} size={size} />
   );

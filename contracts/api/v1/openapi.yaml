@@ -7897,6 +7897,7 @@ components:
         kind: { type: string, enum: [user, agent] }
         id: { type: string }
         name: { type: string }
+        avatar: { $ref: "#/components/schemas/AvatarValue" }
     TopicParticipant:
       type: object
       required: [kind, id, role]
@@ -7904,6 +7905,7 @@ components:
         kind: { type: string, enum: [user, agent] }
         id: { type: string }
         name: { type: string }
+        avatar: { $ref: "#/components/schemas/AvatarValue" }
         role: { type: string, enum: [owner, member] }
     TopicParticipantWrite:
       type: object
