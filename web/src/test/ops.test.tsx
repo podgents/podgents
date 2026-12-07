@@ -203,4 +203,107 @@ describe("Autonomous Ops UI", () => {
     });
     expect(screen.queryByText("app.instance.restart")).not.toBeInTheDocument();
   });
+
+  it("keeps hero non-shrinking, renders Markdown resolution, and maps action outcomes onto timeline nodes", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: "inc-2",
+          workspace_id: "ws-1",
+          object_kind: "app",
+          object_id: "app-1",
+          object_name: "podgents",
+          agent_id: "ag-1",
+          agent_name: "Pi",
+          agent_avatar: "set:agent:agent-16-heart-amber",
+          delegated_by: "u-1",
+          trigger_kind: "alert",
+          state: "resolved",
+          title: "[Auto-Ops] 容器异常重启 · podgents",
+          resolution: "**根因**: 遗留诊断负载 `podgents-netprobe` 持续重启。",
+          actions_count: 3,
+          started_at: new Date().toISOString(),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          actions: [
+            {
+              id: "act-fail",
+              workspace_id: "ws-1",
+              agent_id: "ag-1",
+              agent_name: "Pi",
+              permission_point: "infra.node.manage",
+              http_method: "POST",
+              target_path: "/nodes",
+              object_kind: "machine",
+              object_id: "m-1",
+              object_name: "hk-hongkong",
+              action_label: "Manage nodes",
+              auth_mode: "pregranted",
+              status_code: 500,
+              outcome: "failed",
+              duration_ms: 5,
+              notified: false,
+              created_at: new Date().toISOString(),
+            },
+            {
+              id: "act-denied",
+              workspace_id: "ws-1",
+              agent_id: "ag-1",
+              agent_name: "Pi",
+              permission_point: "infra.node.manage",
+              http_method: "POST",
+              target_path: "/nodes",
+              object_kind: "machine",
+              object_id: "m-1",
+              object_name: "hk-hongkong",
+              action_label: "Manage nodes",
+              auth_mode: "elevated",
+              status_code: 403,
+              outcome: "denied",
+              duration_ms: 8,
+              notified: false,
+              created_at: new Date().toISOString(),
+            },
+            {
+              id: "act-ok",
+              workspace_id: "ws-1",
+              agent_id: "ag-1",
+              agent_name: "Pi",
+              permission_point: "infra.alert.respond",
+              http_method: "POST",
+              target_path: "/alerts",
+              action_label: "Respond alert",
+              auth_mode: "pregranted",
+              status_code: 200,
+              outcome: "succeeded",
+              duration_ms: 14,
+              notified: true,
+              created_at: new Date().toISOString(),
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(wrap(<OpsIncidentDrawer incidentId="inc-2" onClose={() => undefined} />));
+    await waitFor(() => {
+      expect(screen.getByText("podgents-netprobe")).toBeInTheDocument();
+    });
+
+    const hero = document.querySelector('[data-slot="incident-hero"]');
+    expect(hero).toHaveClass("flex-none");
+
+    // Markdown renders strong & inline code instead of raw delimiters.
+    expect(screen.getByText("根因").tagName).toBe("STRONG");
+    expect(screen.getByText("podgents-netprobe").tagName).toBe("CODE");
+    expect(document.body.textContent).not.toContain("**根因**");
+
+    // Each action sits on the shared timeline with distinct semantic indicator tones.
+    const nodes = Array.from(document.querySelectorAll('[data-slot="timeline-indicator"]')).map((el) =>
+      el.getAttribute("data-tone"),
+    );
+    expect(nodes).toEqual(["err", "neutral", "ok"]);
+    expect(screen.getByText("审批执行")).toHaveClass("text-info");
+  });
 });

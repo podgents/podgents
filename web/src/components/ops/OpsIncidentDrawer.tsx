@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Activity,
-  CheckCircle2,
+  Ban,
+  Check,
   Clock,
   ExternalLink,
   MessageSquare,
   ShieldCheck,
   ShieldQuestion,
   Sparkles,
-  XCircle,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -17,12 +18,24 @@ import { GentFigure } from "@/components/gent/GentFigure";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
+import { Markdown } from "@/components/topics/Markdown";
 import { Button } from "@/components/ui/button";
 import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, Tag } from "@/components/ui/pill";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import {
+  Timeline,
+  TimelineContent,
+  TimelineDate,
+  TimelineHeader,
+  TimelineIndicator,
+  TimelineItem,
+  TimelineSeparator,
+  TimelineTitle,
+} from "@/components/ui/timeline";
 import { agentWho } from "@/lib/agentIdentity";
 import { cn } from "@/lib/cn";
+import type { EntityKind } from "@/lib/entityRoutes";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -92,15 +105,36 @@ function figureMood(state?: OpsIncidentState) {
   }
 }
 
-function ActionOutcomeIcon({ outcome }: { outcome: OpsActionRecord["outcome"] }) {
+function actionOutcomeMeta(outcome: OpsActionRecord["outcome"]): {
+  tone: "ok" | "warn" | "neutral" | "err";
+  indicatorClass: string;
+  icon: ReactNode;
+} {
   switch (outcome) {
     case "succeeded":
-      return <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden="true" />;
+      return {
+        tone: "ok",
+        indicatorClass: "border-ok-line bg-ok-bg/85 text-ok",
+        icon: <Check aria-hidden="true" />,
+      };
     case "awaiting_approval":
-      return <ShieldQuestion className="h-4 w-4 text-warn" aria-hidden="true" />;
-    case "failed":
+      return {
+        tone: "warn",
+        indicatorClass: "border-warn-line bg-warn-bg/85 text-warn",
+        icon: <ShieldQuestion aria-hidden="true" />,
+      };
     case "denied":
-      return <XCircle className="h-4 w-4 text-err" aria-hidden="true" />;
+      return {
+        tone: "neutral",
+        indicatorClass: "border-line-2 bg-surface text-ink-3",
+        icon: <Ban aria-hidden="true" />,
+      };
+    case "failed":
+      return {
+        tone: "err",
+        indicatorClass: "border-err-line bg-err-bg/85 text-err",
+        icon: <X aria-hidden="true" />,
+      };
   }
 }
 
@@ -166,6 +200,8 @@ export function OpsIncidentDrawer({
   const mood = figureMood(incident?.state);
   const objRoute = objectDetailRoute(incident?.object_kind, incident?.object_id);
   const actions = incident?.actions ?? [];
+  const summary = incident?.resolution || incident?.diagnosis;
+  const hasQuickLinks = Boolean(incident?.topic_id || objRoute || incident?.alert_event_id);
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -191,27 +227,39 @@ export function OpsIncidentDrawer({
           {incident ? (
             <>
               <div
+                data-slot="incident-hero"
                 className={cn(
-                  "relative overflow-hidden rounded-2xl border p-4 transition-colors",
+                  "relative flex-none overflow-hidden rounded-xl border p-4 transition-colors",
                   active
                     ? "border-terra-200 bg-terra-50/55"
                     : incident.state === "resolved"
                       ? "border-ok-line bg-ok-bg/45"
                       : incident.state === "failed"
                         ? "border-err-line bg-err-bg/45"
-                        : "border-line bg-surface-2/60",
+                        : "border-line bg-surface",
                 )}
               >
-                <div className="flex flex-wrap items-center gap-4">
+                <div className="flex flex-wrap items-center gap-3.5">
                   <div className="flex-none">
-                    <GentFigure
-                      who={agentWho(incident.agent_id)}
-                      width={76}
-                      expression={mood.expression}
-                      pose={mood.pose}
-                      prop={mood.prop}
-                      animation={mood.animation}
-                    />
+                    {incident.agent_avatar ? (
+                      <AgentAvatar
+                        who={agentWho(incident.agent_id)}
+                        avatar={incident.agent_avatar}
+                        size={52}
+                        state={incidentPresence(incident.state)}
+                        name={incident.agent_name}
+                        showRing={active}
+                      />
+                    ) : (
+                      <GentFigure
+                        who={agentWho(incident.agent_id)}
+                        width={72}
+                        expression={mood.expression}
+                        pose={mood.pose}
+                        prop={mood.prop}
+                        animation={mood.animation}
+                      />
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -227,8 +275,11 @@ export function OpsIncidentDrawer({
                       </Pill>
                       <Tag>{t(`ops.trigger.${incident.trigger_kind}`)}</Tag>
                     </div>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-ink-3">
-                      <span className="inline-flex items-center gap-1">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-micro text-ink-3">
+                      <span
+                        className="inline-flex items-center gap-1 tabular-nums"
+                        title={format.dateTime(incident.started_at)}
+                      >
                         <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                         {format.relative(incident.started_at)}
                       </span>
@@ -265,69 +316,71 @@ export function OpsIncidentDrawer({
                   </div>
                 ) : null}
 
-                <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                  {incident.topic_id ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => {
-                        onClose();
-                        navigate(
-                          incident.run_id
-                            ? `topics/${incident.topic_id}/runs/${incident.run_id}`
-                            : `topics/${incident.topic_id}`,
-                        );
-                      }}
-                    >
-                      <MessageSquare className="ic" aria-hidden="true" />
-                      {t("ops.replay.openTranscript")}
-                    </Button>
-                  ) : null}
-                  {objRoute ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        onClose();
-                        navigate(objRoute);
-                      }}
-                    >
-                      <ExternalLink className="ic" aria-hidden="true" />
-                      {incident.object_name || t(`ops.object.${incident.object_kind}`)}
-                    </Button>
-                  ) : null}
-                  {incident.alert_event_id ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        onClose();
-                        navigate("monitoring/alerts", { event: incident.alert_event_id! });
-                      }}
-                    >
-                      <Activity className="ic" aria-hidden="true" />
-                      {incident.alert_rule_name || t("ops.replay.openAlert")}
-                    </Button>
-                  ) : null}
-                </div>
+                {hasQuickLinks ? (
+                  <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                    {incident.topic_id ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          onClose();
+                          navigate(
+                            incident.run_id
+                              ? `topics/${incident.topic_id}/runs/${incident.run_id}`
+                              : `topics/${incident.topic_id}`,
+                          );
+                        }}
+                      >
+                        <MessageSquare className="ic" aria-hidden="true" />
+                        {t("ops.replay.openTranscript")}
+                      </Button>
+                    ) : null}
+                    {objRoute ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          onClose();
+                          navigate(objRoute);
+                        }}
+                      >
+                        <ExternalLink className="ic" aria-hidden="true" />
+                        {incident.object_name || t(`ops.object.${incident.object_kind}`)}
+                      </Button>
+                    ) : null}
+                    {incident.alert_event_id ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          onClose();
+                          navigate("monitoring/alerts", { event: incident.alert_event_id! });
+                        }}
+                      >
+                        <Activity className="ic" aria-hidden="true" />
+                        {incident.alert_rule_name || t("ops.replay.openAlert")}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
 
-              {incident.resolution || incident.diagnosis ? (
-                <div className="rounded-xl border border-line bg-surface p-4">
-                  <div className="mb-2 flex items-center gap-1.5 text-micro font-semibold text-ink-3">
-                    <Sparkles className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+              {summary ? (
+                <div className="flex-none rounded-xl border border-line bg-surface p-4">
+                  <div className="mb-2.5 flex items-center gap-1.5 text-micro font-semibold text-ink-3">
+                    <Sparkles className="h-3.5 w-3.5 text-brand-500" aria-hidden="true" />
                     {t("ops.replay.summary")}
                   </div>
-                  <p className="m-0 whitespace-pre-wrap text-small leading-relaxed text-ink">
-                    {incident.resolution || incident.diagnosis}
-                  </p>
+                  <div className="ops-prose text-small leading-[1.7] text-ink">
+                    <Markdown source={summary} />
+                  </div>
                 </div>
               ) : null}
 
-              <div className="flex flex-col gap-2.5">
+              <div className="flex flex-none flex-col gap-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-small font-semibold text-ink">{t("ops.replay.actionsTitle")}</span>
-                  <span className="text-micro tabular-nums text-ink-3">{actions.length}</span>
+                  <span className="font-mono text-micro tabular-nums text-ink-3">{actions.length}</span>
                 </div>
 
                 {actions.length === 0 ? (
@@ -335,63 +388,87 @@ export function OpsIncidentDrawer({
                     {active ? t("ops.replay.actionsRunning") : t("ops.replay.actionsEmpty")}
                   </div>
                 ) : (
-                  <div className="relative flex flex-col gap-2.5 pl-4 before:absolute before:bottom-3 before:left-[7px] before:top-3 before:w-px before:bg-line">
-                    {actions.map((act) => {
-                      const actionTitle = permissionLabel(t, act.permission_point, act.action_label);
-                      return (
-                        <div
-                          key={act.id}
-                          className="relative rounded-xl border border-line bg-surface p-3 transition-colors hover:border-brand/30"
-                        >
-                          <span
-                            className={cn(
-                              "absolute -left-[13px] top-4 size-2.5 rounded-full border-2 border-surface",
-                              act.outcome === "succeeded"
-                                ? "bg-ok"
-                                : act.outcome === "awaiting_approval"
-                                  ? "bg-warn"
-                                  : "bg-err",
-                            )}
-                            aria-hidden="true"
-                          />
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <ActionOutcomeIcon outcome={act.outcome} />
-                              <span className="truncate text-small font-medium text-ink">{actionTitle}</span>
-                            </div>
-                            <div className="flex flex-none items-center gap-1.5">
-                              <Pill tone={act.auth_mode === "pregranted" ? "ok" : "info"} size="sm">
-                                {t(`ops.authMode.${act.auth_mode}`)}
-                              </Pill>
-                              {act.duration_ms > 0 ? (
-                                <span className="font-mono text-micro tabular-nums text-ink-4">{act.duration_ms}ms</span>
+                  <div className="rounded-xl border border-line bg-surface px-4 py-1.5">
+                    <Timeline defaultValue={0}>
+                      {actions.map((act, index) => {
+                        const actionTitle = permissionLabel(t, act.permission_point, act.action_label);
+                        const outcomeMeta = actionOutcomeMeta(act.outcome);
+                        const targetLabel =
+                          act.object_name || (act.object_kind ? t(`ops.object.${act.object_kind}`) : "");
+                        const canLinkTarget = Boolean(
+                          act.object_name && objectDetailRoute(act.object_kind, act.object_id),
+                        );
+                        return (
+                          <TimelineItem
+                            key={act.id}
+                            step={index + 1}
+                            data-outcome={act.outcome}
+                            className="border-b border-line-soft py-2.5 last:border-b-0 group-data-[orientation=vertical]/timeline:ms-8 group-data-[orientation=vertical]/timeline:pb-2.5 group-data-[orientation=vertical]/timeline:last:pb-2.5"
+                          >
+                            <TimelineHeader>
+                              <TimelineSeparator className="group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[9px] group-data-[orientation=vertical]/timeline:h-[calc(100%-1.5rem)] group-data-[orientation=vertical]/timeline:translate-y-5.5" />
+                              <TimelineIndicator
+                                data-tone={outcomeMeta.tone}
+                                className={cn(
+                                  "flex size-5 items-center justify-center border [&_svg]:size-[11px] [&_svg]:stroke-[2.2] group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[9px]",
+                                  outcomeMeta.indicatorClass,
+                                )}
+                              >
+                                {outcomeMeta.icon}
+                              </TimelineIndicator>
+                              <div className="flex items-baseline justify-between gap-3">
+                                <TimelineTitle className="min-w-0 truncate">{actionTitle}</TimelineTitle>
+                                <span className="flex flex-none items-center gap-2 text-micro tabular-nums">
+                                  {act.duration_ms > 0 ? (
+                                    <span className="font-mono text-ink-3">{act.duration_ms}ms</span>
+                                  ) : null}
+                                  <TimelineDate
+                                    dateTime={act.created_at}
+                                    title={format.dateTime(act.created_at)}
+                                    className="mb-0 inline font-normal text-ink-4 group-data-[orientation=vertical]/timeline:max-sm:h-auto"
+                                  >
+                                    {format.relative(act.created_at)}
+                                  </TimelineDate>
+                                </span>
+                              </div>
+                            </TimelineHeader>
+                            <TimelineContent className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-micro text-ink-4">
+                              {canLinkTarget ? (
+                                <EntityLink
+                                  kind={act.object_kind as EntityKind}
+                                  id={act.object_id!}
+                                  name={act.object_name!}
+                                  onClick={onClose}
+                                  className="truncate font-mono text-micro text-ink-3 hover:text-brand-soft"
+                                />
+                              ) : targetLabel ? (
+                                <span className="truncate font-mono text-ink-3">{targetLabel}</span>
                               ) : null}
-                            </div>
-                          </div>
-                          <div className="mt-1.5 flex items-center justify-between gap-2 text-micro text-ink-4">
-                            <span className="truncate">
-                              {act.object_name || (act.object_kind ? t(`ops.object.${act.object_kind}`) : "")}
-                            </span>
-                            <span className="flex-none">{format.relative(act.created_at)}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
+                              {targetLabel ? <span aria-hidden="true">·</span> : null}
+                              <span className={cn(act.auth_mode === "elevated" && "font-medium text-info")}>
+                                {t(`ops.authMode.${act.auth_mode}`)}
+                              </span>
+                            </TimelineContent>
+                          </TimelineItem>
+                        );
+                      })}
+                    </Timeline>
                   </div>
                 )}
               </div>
 
-              <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-micro text-ink-4">
+              <div className="mt-auto flex flex-none flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-micro text-ink-4">
                 <span className="inline-flex items-center gap-2">
                   <AgentAvatar
                     who={agentWho(incident.agent_id)}
+                    avatar={incident.agent_avatar}
                     size={22}
                     state={incidentPresence(incident.state)}
                     name={incident.agent_name}
                   />
                   {incident.agent_name}
                 </span>
-                <span>{format.dateTime(incident.started_at)}</span>
+                <span className="tabular-nums">{format.dateTime(incident.started_at)}</span>
               </div>
             </>
           ) : null}
