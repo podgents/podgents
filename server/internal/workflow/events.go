@@ -167,7 +167,7 @@ func (s *Service) startEventRun(ctx context.Context, workspaceID, workflowID, to
 	if err := tx.Commit(ctx); err != nil {
 		return unavailable()
 	}
-	go s.execute(runID, workflowID, workspaceID)
+	s.launchExecute(runID, workflowID, workspaceID)
 	return nil
 }
 
@@ -253,7 +253,7 @@ func (s *Service) StartAutomation(ctx context.Context, workspaceID, topicID, wor
 	if err := tx.Commit(ctx); err != nil {
 		return "", unavailable()
 	}
-	go s.execute(runID, workflowID, workspaceID)
+	s.launchExecute(runID, workflowID, workspaceID)
 	return runID, nil
 }
 

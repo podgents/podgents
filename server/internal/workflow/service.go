@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,6 +38,9 @@ type Options struct {
 	SchedulerInterval time.Duration
 	// MaxConcurrentRuns limits recipes executing at the same time in one control-plane process.
 	MaxConcurrentRuns int
+	// LeaseTTL is how long one control-plane process holds ownership of a running execution
+	// before another instance may resume it after a crash.
+	LeaseTTL time.Duration
 }
 
 const (
@@ -44,6 +48,8 @@ const (
 	defaultRunTimeout        = 45 * time.Minute
 	defaultSchedulerInterval = 15 * time.Second
 	defaultMaxConcurrentRuns = 4
+	defaultLeaseTTL          = 45 * time.Second
+	queuedRecoveryAge        = 30 * time.Second
 )
 
 // BotHook bridges bot routine guardrails, slot fallback, and wakeup tracking into workflow execution.
@@ -56,13 +62,17 @@ type BotHook interface {
 
 // Service owns automation definitions, their schedules and execution history.
 type Service struct {
-	pool    *pgxpool.Pool
-	topics  *topic.Service
-	llm     TextGenerator
-	botHook BotHook
-	opts    Options
-	now     func() time.Time
-	slots   chan struct{}
+	pool           *pgxpool.Pool
+	topics         *topic.Service
+	llm            TextGenerator
+	botHook        BotHook
+	opts           Options
+	now            func() time.Time
+	slots          chan struct{}
+	instanceID     string
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
+	wg             sync.WaitGroup
 }
 
 // New builds the automation service. topics provides the existing topic/run trigger path;
@@ -83,13 +93,74 @@ func New(pool *pgxpool.Pool, topics *topic.Service, llm TextGenerator, opts Opti
 	if opts.MaxConcurrentRuns <= 0 {
 		opts.MaxConcurrentRuns = defaultMaxConcurrentRuns
 	}
+	if opts.LeaseTTL <= 0 {
+		opts.LeaseTTL = defaultLeaseTTL
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	return &Service{
 		pool: pool, topics: topics, llm: llm, opts: opts, now: opts.Now,
-		slots: make(chan struct{}, opts.MaxConcurrentRuns),
+		slots:          make(chan struct{}, opts.MaxConcurrentRuns),
+		instanceID:     uuid.NewString(),
+		shutdownCtx:    shutdownCtx,
+		shutdownCancel: shutdownCancel,
 	}
+}
+
+// Shutdown stops in-flight workflow executions without failing their runs and releases their
+// leases immediately so a replacement control plane can resume them on startup.
+func (s *Service) Shutdown(ctx context.Context) {
+	s.shutdownCancel()
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	releaseCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := s.pool.Exec(releaseCtx, `
+		UPDATE workflow_runs
+		SET lease_owner = '', lease_expires_at = now()
+		WHERE lease_owner = $1 AND status = 'running'`, s.instanceID); err != nil {
+		s.logger().Error("workflow_shutdown_lease_release_failed", "error", err)
+	}
+}
+
+func (s *Service) leaseRenewInterval() time.Duration {
+	interval := s.opts.LeaseTTL / 3
+	if interval < 100*time.Millisecond {
+		interval = 100 * time.Millisecond
+	}
+	return interval
+}
+
+func (s *Service) launchExecute(runID, workflowID, workspaceID string) {
+	if s.shutdownCtx.Err() != nil {
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.execute(runID, workflowID, workspaceID)
+	}()
+}
+
+func (s *Service) launchResume(runID, workflowID, workspaceID string) {
+	if s.shutdownCtx.Err() != nil {
+		s.releaseLease(runID)
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.resume(runID, workflowID, workspaceID)
+	}()
 }
 
 // SetClock fixes the clock for tests.
@@ -602,7 +673,7 @@ func (s *Service) Delete(ctx context.Context, workspaceID, workflowID, userID st
 		return unavailable()
 	}
 	if _, err := tx.Exec(ctx, `UPDATE workflow_runs
-		SET status = 'cancelled', finished_at = now()
+		SET status = 'cancelled', finished_at = now(), lease_owner = '', lease_expires_at = NULL
 		WHERE workspace_id = $1 AND workflow_id = $2 AND status IN ('queued', 'running')`,
 		workspaceID, workflowID); err != nil {
 		return unavailable()
@@ -707,7 +778,7 @@ func (s *Service) RunNow(ctx context.Context, workspaceID, workflowID, userID st
 	if err != nil {
 		return Run{}, err
 	}
-	go s.execute(run.ID, workflowID, workspaceID)
+	s.launchExecute(run.ID, workflowID, workspaceID)
 	return run, nil
 }
 
@@ -871,17 +942,23 @@ func (s *Service) StartScheduler(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// reconcileInterrupted concludes runs no execution owns any more. An execution cancels
-// itself at RunTimeout, so a run still running past that deadline lost its process — for
-// example when the recipe restarted the control plane that was watching it. The verdict
-// is still read from the agent's own run: the record reports what the work did, not who
-// was watching.
+// reconcileInterrupted resumes runs whose owner process exited while budget remains, and
+// concludes runs that detached or exhausted their budget. Queued runs stranded by a restart
+// before execution began are also re-dispatched.
 func (s *Service) reconcileInterrupted(ctx context.Context) {
+	s.resumeOrphanedRuns(ctx)
+
 	grace := s.opts.RunTimeout + 5*time.Minute
 	rows, err := s.pool.Query(ctx, `
 		SELECT workspace_id::text, id::text FROM workflow_runs
-		WHERE status = 'running' AND started_at < now() - make_interval(secs => $1)
-		ORDER BY started_at LIMIT 20`, grace.Seconds())
+		WHERE status = 'running'
+		  AND (
+		      (detached_at IS NOT NULL AND (lease_expires_at IS NULL OR lease_expires_at <= now()))
+		      OR (lease_expires_at IS NOT NULL AND lease_expires_at <= now()
+		          AND coalesce(started_at, created_at) <= now() - make_interval(secs => $1))
+		      OR (lease_expires_at IS NULL AND started_at < now() - make_interval(secs => $2))
+		  )
+		ORDER BY started_at LIMIT 20`, s.opts.RunTimeout.Seconds(), grace.Seconds())
 	if err != nil {
 		s.logger().Error("workflow_run_recovery_failed", "error", err)
 		return
@@ -902,9 +979,96 @@ func (s *Service) reconcileInterrupted(ctx context.Context) {
 		s.settleInterrupted(ctx, item.workspaceID, item.runID)
 	}
 	if _, err := s.pool.Exec(ctx, `
-		UPDATE workflow_runs SET status = 'failed', error = 'run_never_started', finished_at = now()
+		UPDATE workflow_runs
+		SET status = 'failed', error = 'run_never_started', finished_at = now(),
+		    lease_owner = '', lease_expires_at = NULL
 		WHERE status = 'queued' AND created_at < now() - interval '1 hour'`); err != nil {
 		s.logger().Error("workflow_queue_recovery_failed", "error", err)
+	}
+	s.resumeOrphanedQueued(ctx)
+}
+
+// resumeOrphanedRuns claims running workflow executions whose lease expired while time
+// remains in their RunTimeout budget and resumes them from persisted step state.
+func (s *Service) resumeOrphanedRuns(ctx context.Context) {
+	if s.shutdownCtx.Err() != nil {
+		return
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT workspace_id::text, workflow_id::text, id::text
+		FROM workflow_runs
+		WHERE status = 'running'
+		  AND detached_at IS NULL
+		  AND lease_expires_at IS NOT NULL
+		  AND lease_expires_at <= now()
+		  AND coalesce(started_at, created_at) > now() - make_interval(secs => $1)
+		ORDER BY started_at LIMIT 20`, s.opts.RunTimeout.Seconds())
+	if err != nil {
+		s.logger().Error("workflow_run_resume_scan_failed", "error", err)
+		return
+	}
+	type candidate struct{ workspaceID, workflowID, runID string }
+	candidates := make([]candidate, 0, 20)
+	for rows.Next() {
+		var item candidate
+		if err := rows.Scan(&item.workspaceID, &item.workflowID, &item.runID); err != nil {
+			rows.Close()
+			s.logger().Error("workflow_run_resume_scan_failed", "error", err)
+			return
+		}
+		candidates = append(candidates, item)
+	}
+	rows.Close()
+	for _, item := range candidates {
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE workflow_runs
+			SET lease_owner = $2, lease_expires_at = now() + make_interval(secs => $3)
+			WHERE workspace_id = $1 AND id = $4
+			  AND status = 'running' AND detached_at IS NULL
+			  AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()`,
+			item.workspaceID, s.instanceID, s.opts.LeaseTTL.Seconds(), item.runID)
+		if err != nil {
+			s.logger().Error("workflow_run_resume_claim_failed", "run_id", item.runID, "error", err)
+			continue
+		}
+		if tag.RowsAffected() == 1 {
+			s.logger().Info("workflow_run_resuming", "run_id", item.runID, "workflow_id", item.workflowID)
+			s.launchResume(item.runID, item.workflowID, item.workspaceID)
+		}
+	}
+}
+
+// resumeOrphanedQueued launches queued runs that were persisted just before a restart and
+// never reached execute. execute claims queued -> running atomically, so duplicate launches
+// are harmless.
+func (s *Service) resumeOrphanedQueued(ctx context.Context) {
+	if s.shutdownCtx.Err() != nil {
+		return
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT workspace_id::text, workflow_id::text, id::text
+		FROM workflow_runs
+		WHERE status = 'queued'
+		  AND created_at < now() - make_interval(secs => $1)
+		ORDER BY created_at LIMIT 20`, queuedRecoveryAge.Seconds())
+	if err != nil {
+		s.logger().Error("workflow_queued_resume_scan_failed", "error", err)
+		return
+	}
+	type queued struct{ workspaceID, workflowID, runID string }
+	items := make([]queued, 0, 20)
+	for rows.Next() {
+		var item queued
+		if err := rows.Scan(&item.workspaceID, &item.workflowID, &item.runID); err != nil {
+			rows.Close()
+			s.logger().Error("workflow_queued_resume_scan_failed", "error", err)
+			return
+		}
+		items = append(items, item)
+	}
+	rows.Close()
+	for _, item := range items {
+		s.launchExecute(item.runID, item.workflowID, item.workspaceID)
 	}
 }
 
@@ -1161,7 +1325,7 @@ func (s *Service) scanDue(ctx context.Context) error {
 	for _, item := range launch {
 		parts := strings.SplitN(item, "|", 3)
 		if len(parts) == 3 {
-			go s.execute(parts[0], parts[1], parts[2])
+			s.launchExecute(parts[0], parts[1], parts[2])
 		}
 	}
 	return nil

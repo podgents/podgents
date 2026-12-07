@@ -363,6 +363,10 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.HTTP.ShutdownTimeout)
 	defer shutdownCancel()
+	// Release active workflow leases so a replacement control plane resumes them immediately.
+	wfShutdownCtx, wfShutdownCancel := context.WithTimeout(shutdownCtx, 3*time.Second)
+	services.workflows.Shutdown(wfShutdownCtx)
+	wfShutdownCancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
