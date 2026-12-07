@@ -804,16 +804,21 @@
           return state.sessions.find((s) => s.id === state.selectedSessionId) || state.sessions[0] || null;
         }
 
+        function isStreamSuspended() {
+          return state.mode === "hidden" || state.mode === "collapsed" || document.hidden;
+        }
+
         function setModeUi(mode) {
-          document.body.dataset.mode = mode;
+          document.body.dataset.mode = mode === "hidden" ? "mini" : mode;
           if (mode !== "expanded") takeover = false;
           updateTakeoverButton();
-          if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-            sendWs({ type: "config", maxFps: mode === "expanded" ? 30 : 12 });
-          }
-          if (mode === "collapsed") {
+          if (isStreamSuspended()) {
             disconnectBrowserWs();
             stopDesktopStream();
+            return;
+          }
+          if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+            sendWs({ type: "config", maxFps: mode === "expanded" ? 30 : 12 });
           }
         }
 
@@ -958,7 +963,11 @@
 
           els.emptyState.dataset.visible = "false";
 
-          if (state.mode === "collapsed") return;
+          if (isStreamSuspended()) {
+            disconnectBrowserWs();
+            stopDesktopStream();
+            return;
+          }
 
           if (session.kind === "browser") {
             stopDesktopStream();
@@ -1103,7 +1112,7 @@
         }
 
         function scheduleWsReconnect(port) {
-          if (wsReconnectTimer || state.mode === "collapsed") return;
+          if (wsReconnectTimer || isStreamSuspended()) return;
           wsReconnectTimer = setTimeout(() => {
             wsReconnectTimer = null;
             const current = selectedSession();
@@ -1356,6 +1365,15 @@
 
         els.shell.addEventListener("mouseenter", () => void api?.setInteracting(true));
         els.shell.addEventListener("mouseleave", () => void api?.setInteracting(false));
+        document.addEventListener("visibilitychange", () => {
+          if (document.hidden) {
+            disconnectBrowserWs();
+            stopDesktopStream();
+          } else {
+            renderHeader();
+            renderViewport();
+          }
+        });
 
         function applyState(next) {
           if (!next) return;

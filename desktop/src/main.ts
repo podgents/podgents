@@ -57,10 +57,15 @@ if (!singleInstance) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      return;
+    }
+    const base = resolveInitialServer();
+    if (base) createMainWindow(base);
+    else openServerSetup(null);
   });
   void app.whenReady().then(boot);
 }
@@ -451,6 +456,10 @@ function createMainWindow(base: string): void {
   });
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = null;
+    // On Windows and Linux, a hidden floating stage must not keep the app alive after the main window closes.
+    if (process.platform !== "darwin") {
+      stageWindow?.dispose();
+    }
   });
 
   window.webContents.setWindowOpenHandler(({ url }) => {

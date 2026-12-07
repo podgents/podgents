@@ -99,6 +99,32 @@ describe("桌面端 Agent 会话与光标", () => {
     ).resolves.toBeNull();
   });
 
+  it("支持动态开关系统级桌面光标叠层，Linux 上保持静默", async () => {
+    const macRun = fakeRunner(envelope({ session_id: "run-mac" }), envelope({}), envelope({}), envelope({}));
+    const macSession = await startAgentCursorSession({
+      binary: "agent-desktop",
+      home: "/tmp/home-mac",
+      platform: "darwin",
+      run: macRun,
+    });
+    macSession?.setOverlayEnabled?.(true);
+    macSession?.setOverlayEnabled?.(false);
+
+    await vi.waitFor(() => expect(macRun.calls).toHaveLength(4));
+    expect(macRun.calls[2]?.args).toEqual(["cursor-overlay", "enable", "--session", "run-mac", "--size", "0.5"]);
+    expect(macRun.calls[3]?.args).toEqual(["cursor-overlay", "disable", "--session", "run-mac"]);
+
+    const linuxRun = fakeRunner(envelope({ session_id: "run-lin" }), envelope({}));
+    const linuxSession = await startAgentCursorSession({
+      binary: "agent-desktop",
+      home: "/tmp/home-lin",
+      platform: "linux",
+      run: linuxRun,
+    });
+    linuxSession?.setOverlayEnabled?.(true);
+    await vi.waitFor(() => expect(linuxRun.calls).toHaveLength(2));
+  });
+
   it("非桌面平台不启动进程", async () => {
     const run = fakeRunner();
     await expect(

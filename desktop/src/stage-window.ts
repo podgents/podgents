@@ -46,7 +46,7 @@ export interface DesktopLiveStageStatus {
 }
 
 export interface StageRenderState {
-  mode: Exclude<StageMode, "hidden">;
+  mode: StageMode;
   platform: NodeJS.Platform;
   locale: string;
   sessions: StageSession[];
@@ -73,6 +73,7 @@ export interface StageWindowControllerOptions {
   onStatusChange: (status: DesktopLiveStageStatus) => void;
 }
 
+export const STAGE_SESSION_PARTITION = "podgents-live-stage";
 const AUTO_HIDE_DELAY_MS = 25_000;
 const CAPTURE_REFRESH_INTERVAL_MS = 3_000;
 
@@ -90,6 +91,7 @@ export class StageWindowController {
   private capturePlan: DesktopCapturePlan | null = null;
   private interacting = false;
   private dismissedAt = 0;
+  private disposing = false;
   private autoHideTimer: ReturnType<typeof setTimeout> | null = null;
   private captureTimer: ReturnType<typeof setInterval> | null = null;
   private ipcRegistered = false;
@@ -255,6 +257,8 @@ export class StageWindowController {
     }
     this.mode = "hidden";
     if (this.window && !this.window.isDestroyed()) {
+      // Notify the renderer before hiding so active WebSocket and MediaStream feeds tear down immediately.
+      this.pushRenderState();
       this.window.hide();
     }
     const next = this.status();
@@ -290,8 +294,9 @@ export class StageWindowController {
     this.opts.onStatusChange(this.status());
   }
 
-  /** Destroys the stage window cleanly when the application quits. */
+  /** Destroys the stage window cleanly when the application quits or the main window closes. */
   dispose(): void {
+    this.disposing = true;
     this.clearAutoHide();
     this.stopCaptureLoop();
     if (this.window && !this.window.isDestroyed()) {
@@ -299,6 +304,7 @@ export class StageWindowController {
     }
     this.window = null;
     this.mode = "hidden";
+    this.disposing = false;
   }
 
   private selectedSession(): StageSession | null {
@@ -308,7 +314,7 @@ export class StageWindowController {
 
   private renderState(): StageRenderState {
     return {
-      mode: this.mode === "hidden" ? "mini" : this.mode,
+      mode: this.mode,
       platform: this.platform,
       locale: this.opts.locale(),
       sessions: this.snapshot.sessions,
@@ -388,6 +394,8 @@ export class StageWindowController {
       backgroundColor: nativeTheme.shouldUseDarkColors ? "#0c1714" : "#f6f8f5",
       webPreferences: {
         preload: path.join(__dirname, "stage-preload.js"),
+        // Dedicated partition keeps display-media handlers isolated from the remote web client session.
+        partition: STAGE_SESSION_PARTITION,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -419,7 +427,7 @@ export class StageWindowController {
     });
 
     window.on("close", (event) => {
-      if (app.isPackaged || this.window === window) {
+      if (!this.disposing && this.window === window) {
         event.preventDefault();
         this.hide(true);
       }
@@ -450,7 +458,12 @@ export class StageWindowController {
       const targetSession = window.webContents.session;
       if (typeof targetSession.setDisplayMediaRequestHandler !== "function") return;
       targetSession.setDisplayMediaRequestHandler(
-        async (_request, callback) => {
+        async (request, callback) => {
+          const originUrl = request.frame?.url ?? "";
+          if (!originUrl.startsWith("file://")) {
+            callback({});
+            return;
+          }
           try {
             const sources = await desktopCapturer.getSources({
               types: ["window", "screen"],

@@ -118,22 +118,32 @@ describe("桌面端本地运行时", () => {
     expect(env.PATH?.split(":").at(0)).toContain(path.join("runtime", "bin"));
   });
 
-  it("桌面全局光标开关随运行时环境变量传递给 Daemon", async () => {
+  it("桌面全局光标开关实时生效且不重启正在运行的 Daemon", async () => {
     const sent: NodeJS.ProcessEnv[] = [];
     const sessionIds: Array<string | null> = [];
-    const { runtime } = makeRuntime({
+    const setOverlayEnabled = vi.fn();
+    const kill = vi.fn(() => true);
+    const { runtime, dataDir } = makeRuntime({
       desktopCursorOverlay: true,
-      agentCursor: vi.fn(async () => ({ id: "run-9", close: vi.fn() })),
+      agentCursor: vi.fn(async () => ({ id: "run-9", setOverlayEnabled, close: vi.fn() })),
       onAgentDesktopSession: (id) => sessionIds.push(id),
       spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
         sent.push(options.env);
-        return { on: vi.fn(), kill: vi.fn(() => true) };
+        return { on: vi.fn(), kill };
       }) as never,
     });
     await runtime.enable(input);
 
     expect(sent[0]?.PODGENTS_DESKTOP_CURSOR_OVERLAY).toBe("1");
     expect(sessionIds).toEqual(["run-9"]);
+
+    runtime.setDesktopCursorOverlay(false);
+    expect(kill).not.toHaveBeenCalled();
+    expect(setOverlayEnabled).toHaveBeenCalledWith(false);
+    expect(
+      fs.readFileSync(path.join(dataDir, "runtime", "agent-desktop", ".podgents-cursor-overlay"), "utf8").trim(),
+    ).toBe("0");
+
     runtime.stop();
     expect(sessionIds).toEqual(["run-9", null]);
   });

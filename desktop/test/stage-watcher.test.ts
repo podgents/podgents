@@ -138,6 +138,28 @@ describe("StageWatcher", () => {
       title: "Downloads",
     });
 
+    // Switching to another window clears cached bounds from the previous window.
+    fs.appendFileSync(
+      traceFile,
+      JSON.stringify({
+        event: "command.end",
+        command: "click",
+        ok: true,
+        window_id: "w-9999",
+        bounds: { x: 2000, y: 2000, width: 100, height: 100 },
+        ts_ms: clock + 200,
+      }) + "\n",
+    );
+    const switched = watcher.refresh();
+    const switchedDesktop = switched.sessions[0];
+    expect(switchedDesktop?.kind).toBe("desktop");
+    if (switchedDesktop?.kind === "desktop") {
+      expect(switchedDesktop.windowId).toBe("w-9999");
+      expect(switchedDesktop.cursor).toBeDefined();
+      // If stale 100..1100 bounds were still applied to x=2000, cursor would clamp to 0.95.
+      expect(switchedDesktop.cursor!.x).toBeLessThan(0.9);
+    }
+
     // After the active TTL elapses without further commands, the desktop session expires cleanly.
     clock += 60_000;
     expect(watcher.refresh().sessions).toHaveLength(0);

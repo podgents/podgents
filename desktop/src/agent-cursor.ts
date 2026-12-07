@@ -23,6 +23,7 @@ export interface AgentCursorOptions {
 /** A started desktop automation session; closing it seals the session and ends any overlay. */
 export interface AgentCursorSession {
   id: string;
+  setOverlayEnabled?: (enabled: boolean) => void;
   close(): void;
 }
 
@@ -63,6 +64,17 @@ export async function startAgentCursorSession(
   gcEndedSessions(run, options.binary, env, timeoutMs);
   return {
     id: sessionId,
+    setOverlayEnabled: (enabled: boolean) => {
+      if (!supportsAgentCursor(options.platform)) return;
+      const args = enabled
+        ? ["cursor-overlay", "enable", "--session", sessionId, "--size", "0.5"]
+        : ["cursor-overlay", "disable", "--session", sessionId];
+      try {
+        void run(options.binary, args, env, timeoutMs).catch(() => undefined);
+      } catch {
+        /* Overlay toggle is best-effort and never interrupts running automation. */
+      }
+    },
     close: () => endSession(run, options.binary, env, timeoutMs, sessionId),
   };
 }

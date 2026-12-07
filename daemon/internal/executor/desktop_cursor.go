@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -18,19 +19,28 @@ const desktopCursorSize = "0.5"
 const desktopCursorTimeout = 3 * time.Second
 
 // desktopCursorOverlayEnabled reports whether the shell requested the system-wide cursor overlay.
-// An unset variable keeps the legacy default enabled; "0" or "false" keeps the virtual cursor
-// inside the desktop app's live stage window instead of over the user's primary desktop.
+// A live preference file in AGENT_DESKTOP_HOME overrides the inherited environment variable so the
+// desktop app can toggle the overlay without restarting the daemon or interrupting running tasks.
 func desktopCursorOverlayEnabled() bool {
+	if home := strings.TrimSpace(os.Getenv("AGENT_DESKTOP_HOME")); home != "" {
+		if data, err := os.ReadFile(filepath.Join(home, ".podgents-cursor-overlay")); err == nil {
+			raw := strings.TrimSpace(strings.ToLower(string(data)))
+			return raw != "0" && raw != "false" && raw != "off"
+		}
+	}
 	raw := strings.TrimSpace(strings.ToLower(os.Getenv("PODGENTS_DESKTOP_CURSOR_OVERLAY")))
 	return raw != "0" && raw != "false" && raw != "off"
 }
 
 // prepareDesktopCursor asks the bundled agent-desktop CLI to draw an agent cursor for the session
-// the desktop shell started at launch. The overlay covers the session, so one successful call is
-// kept for every later run; a call that drew nothing is repeated by the next run.
+// the desktop shell started at launch. It respects live toggle changes without daemon restarts.
 func (e *Executor) prepareDesktopCursor(ctx context.Context) {
 	e.desktopCursorMu.Lock()
 	defer e.desktopCursorMu.Unlock()
+	if !desktopCursorOverlayEnabled() {
+		e.desktopCursorOn = false
+		return
+	}
 	if e.desktopCursorOn {
 		return
 	}

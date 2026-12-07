@@ -361,12 +361,13 @@ export class LocalRuntime {
     return this.opts.agentBrowserNamespace?.trim() || DEFAULT_AGENT_BROWSER_NAMESPACE;
   }
 
-  /** Updates whether the OS-level desktop cursor overlay runs alongside the live stage. */
+  /** Updates whether the OS-level desktop cursor overlay runs without interrupting active runs. */
   setDesktopCursorOverlay(enabled: boolean): void {
     const next = enabled === true;
     if (this.desktopCursorOverlay === next) return;
     this.desktopCursorOverlay = next;
-    if (this.child) this.reload();
+    this.writeCursorOverlayFlag(next);
+    this.agentCursor?.setOverlayEnabled?.(next);
   }
 
   /** Stops the runtime; the shell calls this before quitting so no orphan process keeps claiming. */
@@ -498,6 +499,7 @@ export class LocalRuntime {
     // Tool detection runs the shipped Pi before any Agent home exists; this directory keeps that
     // probe from writing auth or model cache files into the user's ~/.pi.
     mkdir(this.piDir(), { recursive: true, mode: 0o700 });
+    this.writeCursorOverlayFlag(this.desktopCursorOverlay);
     // Limits the user changed stay, while paths and the bundled Pi follow this installation.
     const current = this.readConfig();
     const tools = typeof current.tools === "object" && current.tools !== null ? current.tools : {};
@@ -703,6 +705,19 @@ export class LocalRuntime {
 
   private configPath(): string {
     return path.join(this.dataDir, "daemon.json");
+  }
+
+  /** Persists the desktop cursor overlay preference for the daemon to read without restarting. */
+  private writeCursorOverlayFlag(enabled: boolean): void {
+    const mkdir = this.opts.mkdir ?? fs.mkdirSync;
+    const writeFile = this.opts.writeFile ?? fs.writeFileSync;
+    const desktopHome = path.join(this.dataDir, "agent-desktop");
+    try {
+      mkdir(desktopHome, { recursive: true, mode: 0o700 });
+      writeFile(path.join(desktopHome, ".podgents-cursor-overlay"), enabled ? "1\n" : "0\n", { mode: 0o600 });
+    } catch {
+      /* Best-effort: the environment variable still applies on the next daemon launch. */
+    }
   }
 }
 

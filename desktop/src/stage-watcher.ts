@@ -459,7 +459,11 @@ export class StageWatcher {
 
     const state = this.desktopState;
     if (appName) state.appName = appName;
-    if (windowId) state.windowId = windowId;
+    if (windowId && windowId !== state.windowId) {
+      state.windowId = windowId;
+      // Clear cached geometry from the previous window so virtual cursor coordinates do not skew.
+      state.windowBounds = undefined;
+    }
     if (windowTitle) state.windowTitle = windowTitle;
     state.lastCommand = command;
     state.updatedAt = Math.max(state.updatedAt, ts);
@@ -510,6 +514,7 @@ export class StageWatcher {
         }
         if (hint.windowId && hint.windowId !== this.desktopState.windowId) {
           this.desktopState.windowId = hint.windowId;
+          this.desktopState.windowBounds = undefined;
           changed = true;
         }
         if (hint.windowTitle && hint.windowTitle !== this.desktopState.windowTitle) {
