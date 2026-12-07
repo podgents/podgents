@@ -45,7 +45,10 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 - **Spatial Console**: Navigate preset zones (**Focus**, **Monitoring**, **Infrastructure**, **Overview**) and custom canvases from the floating dock—combining active agents, cluster health, PromQL/Categraf charts, and token cache hit analytics in one surface.
 
 <div align="center">
-  <img src="docs/assets/spatial-console.png" alt="PodGents Spatial Console — Multi-Zone Desktop with Running Agents, PromQL Latency Charts, Token Cache Hit Rate, and Floating Dock" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/spatial-console-dark.png" />
+    <img src="docs/assets/spatial-console.png" alt="PodGents Spatial Console — Multi-Zone Desktop with Live Topic Threads, App Delivery, Agents, Monitoring Charts, and Floating Dock" width="100%" />
+  </picture>
 </div>
 
 <br />
@@ -53,7 +56,10 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 ### 2. One-Click Build, Multi-Cluster Delivery & Atomic Rollback
 
 <div align="center">
-  <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents App Delivery Workbench — Immutable AES-256 Release Snapshots and Multi-Cluster Rolling Deploy" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/multi-cluster-delivery-dark.png" />
+    <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents App Delivery — Multi-Cluster Rolling Deploy, On-Duty Agent, and One-Click Rollback" width="100%" />
+  </picture>
 </div>
 
 <br />
@@ -64,7 +70,10 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 ### 3. 24/7 Auto-Ops & RBAC-Bounded Full-Stack Agent Control
 
 <div align="center">
-  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 24/7 Auto-Ops Workbench and RBAC-Bounded Full-Stack Agent CLI Control" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/auto-ops-dark.png" />
+    <img src="docs/assets/auto-ops.png" alt="PodGents 24/7 Auto-Ops — Autonomous Alert Remediation, Diagnosis, and Audited Action Timeline" width="100%" />
+  </picture>
 </div>
 
 <br />
@@ -75,7 +84,10 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 ### 4. Work Group Auto-Routing, Visual Automations & 26+ CLI Quota Failover
 
 <div align="center">
-  <img src="docs/assets/workgroup-and-failover.png" alt="PodGents Work Group Routing Graph, Visual Automation DAG, and Quota-Aware Runtime Failover Pool" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workgroup-dark.png" />
+    <img src="docs/assets/workgroup.png" alt="PodGents Work Group — Visual Handoff Pipeline, Roster, and Automation Rules" width="100%" />
+  </picture>
 </div>
 
 <br />

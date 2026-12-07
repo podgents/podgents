@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { HomePage } from "@/pages/HomePage";
 import type { Plane } from "@/hooks/useControlPlane";
@@ -43,64 +43,48 @@ function renderHome() {
 }
 
 describe("Official website HomePage", () => {
-  it("uses the unified slogan and renders the full interactive workspace shell", () => {
+  it("renders the unified slogan and switches real workspace captures in the hero showcase", () => {
     renderHome();
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("把 AI 助手，变成并肩交付的团队。");
-    expect(screen.getByTestId("hero-showcase")).toBeTruthy();
-    expect(screen.getAllByText("自由讨论").length).toBeGreaterThanOrEqual(1);
+    const hero = screen.getByTestId("hero-showcase");
+    const heroImg = within(hero).getByRole("img");
+    expect(heroImg.getAttribute("src")).toContain("/showcase/console-zh-");
 
-    // Switch topic in TopicRail
-    fireEvent.click(screen.getByRole("button", { name: /账单导出异步签名链接/ }));
-    expect(screen.getByText(/大商户导出账单经常超时/)).toBeTruthy();
+    fireEvent.click(within(hero).getByRole("tab", { name: /话题卡片墙/ }));
+    expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/topics-cards-zh-");
 
-    // Send a live message from the composer
-    const input = screen.getByPlaceholderText(/试着发一句话给小队/);
-    fireEvent.change(input, { target: { value: "帮我检查支付网关延迟" } });
-    fireEvent.submit(input.closest("form")!);
-    expect(screen.getByText("帮我检查支付网关延迟")).toBeTruthy();
+    fireEvent.click(within(hero).getByRole("tab", { name: /深度协作线程/ }));
+    expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/topics-split-zh-");
 
-    // Switch across authentic workspace views in the hero shell
-    fireEvent.click(screen.getByRole("tab", { name: "话题卡片墙" }));
-    fireEvent.click(screen.getByRole("button", { name: /支付回调幂等与死信队列重构/ }));
-    expect(screen.getByText(/上游支付渠道偶发重试风暴/)).toBeTruthy();
+    fireEvent.click(within(hero).getByRole("tab", { name: /多集群发布/ }));
+    expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/delivery-zh-");
 
-    fireEvent.click(screen.getByRole("tab", { name: "空间控制台" }));
-    expect(screen.getByText("聚焦区 · 活跃研发与交付")).toBeTruthy();
+    fireEvent.click(within(hero).getByRole("tab", { name: /自动运维/ }));
+    expect(within(hero).getByRole("img").getAttribute("src")).toContain("/showcase/autoops-zh-");
 
-    fireEvent.click(screen.getByRole("tab", { name: "多集群发布" }));
-    expect(screen.getAllByText("payment-api · v16").length).toBeGreaterThanOrEqual(1);
+    // Inspect lightbox opens and closes cleanly
+    fireEvent.click(within(hero).getByRole("button", { name: /放大查看/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "关闭预览" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("supports real App Delivery workbench, Auto-Ops drill, CLI trace, and GroupFlow/StepFlow", () => {
+  it("switches real product views across capability bands", () => {
     renderHome();
 
-    // App Delivery workbench: rollback & encrypted config & ingress
-    fireEvent.click(screen.getByRole("button", { name: /回滚 v15/ }));
-    expect(screen.getAllByText("payment-api · v15").length).toBeGreaterThanOrEqual(1);
+    const features = document.getElementById("features");
+    expect(features).toBeTruthy();
+    if (!features) return;
 
-    fireEvent.click(screen.getByRole("button", { name: "加密配置快照" }));
-    expect(screen.getByText("DATABASE_URL")).toBeTruthy();
+    fireEvent.click(within(features).getByRole("tab", { name: "分栏深挖" }));
+    expect(within(features).getAllByRole("img")[0]?.getAttribute("src")).toContain("/showcase/topics-split-zh-");
 
-    fireEvent.click(screen.getByRole("button", { name: "域名与 TLS" }));
-    expect(screen.getByText("https://api.acme.com")).toBeTruthy();
+    fireEvent.click(within(features).getByRole("tab", { name: "自动运维值守" }));
+    expect(within(features).getAllByRole("img")[1]?.getAttribute("src")).toContain("/showcase/autoops-zh-");
 
-    // CLI Trace scenario switch & Incident Replay toggle
-    expect(
-      screen.getByText("podgents ingress create --app billing-api --env prod --host billing.acme.com --tls"),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: "高峰扩容" }));
-    expect(screen.getByText("podgents app scale --app payment-api --env prod --replicas 6")).toBeTruthy();
-    expect(screen.getByText("replicas 4 → 6 · Ready")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "事件处置回放" }));
-    expect(screen.getByText(/incident #408/)).toBeTruthy();
-
-    // Work group routing & Automation DAG switch + Quota-Aware Pool
-    fireEvent.click(screen.getByRole("button", { name: "自动化编排" }));
-    expect(screen.getByText(/巡检 cn-hangzhou 与 sg-prod/)).toBeTruthy();
-
-    expect(screen.getAllByText("mac-studio-m4").length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(within(features).getByRole("tab", { name: "智能体与运行时池" }));
+    expect(within(features).getAllByRole("img")[2]?.getAttribute("src")).toContain("/showcase/agents-zh-");
   });
 
   it("validates the cooperation form and provides copyable official email buttons", () => {

@@ -45,7 +45,10 @@
 - **多分区空间控制台**：通过底部悬浮毛玻璃 Dock 在**聚焦**、**监控**、**基础设施**、**总览**与自定义画布间自由切换，实时同屏查看活跃智能体、集群健康度、PromQL / Categraf 延迟曲线与 Token 缓存命中分析。
 
 <div align="center">
-  <img src="docs/assets/spatial-console.png" alt="PodGents 空间控制台：多分区画布、在线智能体与配额、双集群 PromQL 延迟曲线与悬浮 Dock" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/spatial-console-dark.png" />
+    <img src="docs/assets/spatial-console.png" alt="PodGents 空间控制台：多分区画布汇聚活跃话题、应用发布、智能体、实时监控曲线与悬浮 Dock" width="100%" />
+  </picture>
 </div>
 
 <br />
@@ -53,7 +56,10 @@
 ### 2. 傻瓜式构建发布与多集群原子回滚
 
 <div align="center">
-  <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents 应用发布工作台：不可变 AES-256 发布快照与多集群滚动发布回滚" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/multi-cluster-delivery-dark.png" />
+    <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents 应用发布页：多集群同步发布记录、值守 Agent 与一键回滚" width="100%" />
+  </picture>
 </div>
 
 <br />
@@ -64,7 +70,10 @@
 ### 3. 7×24 自动运维与统一 RBAC 全栈操控
 
 <div align="center">
-  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 7×24 自动运维工作台与受 RBAC 审计约束的 Agent 全栈 CLI 操控轨迹" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/auto-ops-dark.png" />
+    <img src="docs/assets/auto-ops.png" alt="PodGents 7×24 自动运维：值守 Agent 自动响应告警、输出根因结论与操作审计明细" width="100%" />
+  </picture>
 </div>
 
 <br />
@@ -75,7 +84,10 @@
 ### 4. 工作群自动交接、可视化编排与 26+ CLI 配额容灾池
 
 <div align="center">
-  <img src="docs/assets/workgroup-and-failover.png" alt="PodGents 工作群有序交接流转图、可视化自动化 DAG 与配额感知运行时容灾池" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workgroup-dark.png" />
+    <img src="docs/assets/workgroup.png" alt="PodGents 工作群详情页：可视化交接流程图、名册与自动化规则" width="100%" />
+  </picture>
 </div>
 
 <br />
