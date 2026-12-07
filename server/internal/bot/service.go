@@ -647,7 +647,9 @@ func (s *Service) Resume(ctx context.Context, workspaceID, agentID string, actor
 }
 
 // Wake triggers an immediate manual wakeup in the bot's persistent home topic under the caller's
-// own grants, bypassing autonomous pause, quiet hours, daily budget, and cooldown checks.
+// own grants. Human callers bypass autonomous pause, quiet hours, daily budget, and cooldown checks
+// while still rejecting duplicate queued manual wakes. Agent callers are subject to full autonomous
+// guardrails so a bot cannot self-wake in an unbounded loop.
 func (s *Service) Wake(ctx context.Context, workspaceID, agentID string, actor Actor, in WakeInput, meta RequestMeta) (Wakeup, error) {
 	item, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, true)
 	if err != nil {
@@ -670,6 +672,9 @@ func (s *Service) Wake(ctx context.Context, workspaceID, agentID string, actor A
 	if err := validateSlotExists(item, slotID); err != nil {
 		return Wakeup{}, err
 	}
+	if _, err := uuid.Parse(actor.UserID); err != nil {
+		return Wakeup{}, forbidden("origin_user_required")
+	}
 
 	now := s.now().UTC()
 	tx, err := s.pool.Begin(ctx)
@@ -686,6 +691,64 @@ func (s *Service) Wake(ctx context.Context, workspaceID, agentID string, actor A
 		return Wakeup{}, conflict("bot_disabled")
 	}
 
+	var queuedManual bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM agent_bot_wakeups
+			WHERE workspace_id = $1 AND agent_id = $2
+			  AND source = 'manual_wake' AND status = 'queued'
+		)`, workspaceID, agentID).Scan(&queuedManual); err != nil {
+		return Wakeup{}, unavailable()
+	}
+	if queuedManual {
+		return Wakeup{}, conflict("wakeup_already_queued")
+	}
+
+	if actor.Kind == "agent" {
+		if cfg.AutonomyPaused {
+			return Wakeup{}, conflict("autonomy_paused")
+		}
+		ag, agFound, err := loadAgentGateRow(ctx, tx, workspaceID, agentID)
+		if err != nil {
+			return Wakeup{}, err
+		}
+		if !agFound || !ag.Enabled || ag.Archived || ag.Deleted {
+			return Wakeup{}, conflict("agent_disabled")
+		}
+		gate, err := s.evaluateAutonomousGateTx(ctx, tx, cfg, ag, actor.UserID, false, now)
+		if err != nil {
+			return Wakeup{}, err
+		}
+		if gate.DeferUntil != nil {
+			return Wakeup{}, conflict("cooldown_active", map[string]any{
+				"retry_after": gate.DeferUntil.Format(time.RFC3339),
+			})
+		}
+		if !gate.Allowed {
+			if gate.Status == WakeupSkippedBudget {
+				skipped, insErr := scanWakeup(tx.QueryRow(ctx, `
+					INSERT INTO agent_bot_wakeups (
+						workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+						origin_user_id, prompt, slot_id, scheduled_at, status, reason, created_at, finished_at
+					) VALUES ($1,$2,$3,$4,$5,$6,$7::uuid,$8,$9,$10,$11,$12,$10,$10)
+					RETURNING `+wakeupColumns,
+					workspaceID, agentID, SourceManualWake, actor.ID, actor.Kind, actor.ID,
+					actor.UserID, prompt, slotID, now, gate.Status, gate.Reason))
+				if insErr != nil {
+					return Wakeup{}, v1.NewAPIError(v1.ErrInternal, nil)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					return Wakeup{}, v1.NewAPIError(v1.ErrInternal, nil)
+				}
+				s.emitWakeupUpdated(ctx, workspaceID, actor.eventSource(), skipped, meta)
+				if gate.NotifyBudget {
+					s.notifyBudgetReached(ctx, workspaceID, agentID, gate)
+				}
+			}
+			return Wakeup{}, conflict(gate.Reason)
+		}
+	}
+
 	wakeupID := uuid.NewString()
 	work, err := s.topics.EnqueueSilentWorkTx(ctx, tx, workspaceID, cfg.HomeTopicID, agentID,
 		actor.UserID, "bot_wakeup:"+wakeupID, []string{topic.TriggerDirect})
@@ -694,11 +757,12 @@ func (s *Service) Wake(ctx context.Context, workspaceID, agentID string, actor A
 	}
 	wakeup, err := scanWakeup(tx.QueryRow(ctx, `
 		INSERT INTO agent_bot_wakeups (
-			id, workspace_id, agent_id, source, source_id, prompt, slot_id,
-			scheduled_at, status, work_item_id, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$8)
+			id, workspace_id, agent_id, source, source_id, created_by_kind, created_by_id,
+			origin_user_id, prompt, slot_id, scheduled_at, status, work_item_id, created_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,'queued',$12,$11)
 		RETURNING `+wakeupColumns,
-		wakeupID, workspaceID, agentID, SourceManualWake, actor.ID, prompt, slotID, now, work.ID))
+		wakeupID, workspaceID, agentID, SourceManualWake, actor.ID, actor.Kind, actor.ID,
+		actor.UserID, prompt, slotID, now, work.ID))
 	if err != nil {
 		return Wakeup{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
@@ -858,7 +922,7 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 	if err := s.pool.QueryRow(ctx, `
 		SELECT
 			count(*) FILTER (
-				WHERE source IN ('followup', 'routine', 'heartbeat', 'alert')
+				WHERE `+autonomousWakeupSQL+`
 				  AND status IN ('queued', 'running', 'completed', 'silent', 'failed')
 				  AND ((scheduled_at >= $3 AND scheduled_at < $4)
 				       OR (finished_at IS NOT NULL AND finished_at >= $3 AND finished_at < $4))
@@ -1167,7 +1231,7 @@ func (s *Service) LoadAgentSummaries(ctx context.Context, workspaceID string, it
 			SELECT agent_id::text, scheduled_at, finished_at
 			FROM agent_bot_wakeups
 			WHERE workspace_id = $1 AND agent_id = ANY($2::uuid[])
-			  AND source IN ('followup', 'routine', 'heartbeat', 'alert')
+			  AND `+autonomousWakeupSQL+`
 			  AND status IN ('queued', 'running', 'completed', 'silent', 'failed')
 			  AND ((scheduled_at >= $3 AND scheduled_at < $4)
 			       OR (finished_at IS NOT NULL AND finished_at >= $3 AND finished_at < $4))`,

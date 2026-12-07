@@ -106,7 +106,8 @@ func (s *Service) mutateMemory(
 	meta RequestMeta,
 	transform func(existing string) string,
 ) (Memory, error) {
-	if _, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, true); err != nil {
+	item, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, true)
+	if err != nil {
 		return Memory{}, err
 	}
 	now := s.now().UTC()
@@ -117,14 +118,30 @@ func (s *Service) mutateMemory(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Require the agent row to remain active while serializing initial memory creation.
-	var ok bool
+	var visibility, createdBy string
 	if err := tx.QueryRow(ctx, `
-		SELECT true FROM agents WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE`,
-		workspaceID, agentID).Scan(&ok); err != nil {
+		SELECT visibility, created_by::text FROM agents WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR SHARE`,
+		workspaceID, agentID).Scan(&visibility, &createdBy); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Memory{}, notFound("agent")
 		}
 		return Memory{}, unavailable()
+	}
+
+	// Restrict shared memory mutations on public bots to managers, the creator, or the active
+	// delegator (so autonomous heartbeat/routine runs can still maintain memory, while regular
+	// members cannot poison instructions injected into delegated autonomous runs).
+	if visibility == "public" && !actor.ManagesAny && actor.UserID != createdBy {
+		var delegatedBy string
+		err := tx.QueryRow(ctx, `
+			SELECT delegated_by::text FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
+			workspaceID, item.ID).Scan(&delegatedBy)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return Memory{}, unavailable()
+		}
+		if delegatedBy == "" || actor.UserID != delegatedBy {
+			return Memory{}, forbidden("bot_memory_manager_only")
+		}
 	}
 
 	current, err := s.readMemory(ctx, tx, workspaceID, agentID, true)
