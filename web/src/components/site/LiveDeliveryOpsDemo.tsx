@@ -3,7 +3,7 @@ import {
   Activity,
   Bell,
   Boxes,
-  CheckCircle2,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -26,6 +26,16 @@ import {
 
 import { AgentMark } from "@/components/agents/AgentMark";
 import { LiveWorkspaceFrame, type LiveDemoSurface } from "@/components/site/LiveWorkspaceChrome";
+import {
+  Timeline,
+  TimelineContent,
+  TimelineDate,
+  TimelineHeader,
+  TimelineIndicator,
+  TimelineItem,
+  TimelineSeparator,
+  TimelineTitle,
+} from "@/components/ui/timeline";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
@@ -221,7 +231,7 @@ export function LiveDeliveryDemo({ onSelectNav }: { onSelectNav?: (nav: LiveDemo
         ) : null}
 
         {/* Deploy history card */}
-        <div className="overflow-hidden rounded-[16px] border border-line bg-surface">
+        <div className="shrink-0 overflow-hidden rounded-[16px] border border-line bg-surface">
           <div className="border-b border-line-soft px-4 py-3 text-body font-semibold text-ink">
             {zh ? "发布记录" : "Deploy history"}
           </div>
@@ -586,35 +596,44 @@ export function LiveAutoOpsDemo({ onSelectNav }: { onSelectNav?: (nav: LiveDemoS
               </div>
 
               {/* Executed actions timeline */}
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-none flex-col gap-2">
                 <div className="flex items-center justify-between text-small font-semibold text-ink">
                   <span>{zh ? "执行操作明细" : "Executed actions"}</span>
                   <span className="font-mono text-tiny text-ink-4">{stepCount}</span>
                 </div>
 
-                {actions.slice(0, stepCount).map((act) => (
-                  <div
-                    key={act.id}
-                    className="flex items-start justify-between gap-2 rounded-xl border border-line bg-surface p-3 animate-step-reveal"
-                  >
-                    <div className="flex min-w-0 items-start gap-2">
-                      <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <div className="text-small font-semibold text-ink">{act.label}</div>
-                        <div className="mt-0.5 font-mono text-[11px] text-ink-3">{act.target}</div>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 flex-col items-end gap-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <span className="rounded-pill bg-ok-bg px-2 py-0.5 text-[10px] font-medium text-ok">
-                          {zh ? "自动执行" : "Autonomous"}
-                        </span>
-                        <span className="font-mono text-[10.5px] text-ink-3">{act.ms}</span>
-                      </div>
-                      <span className="text-[10.5px] text-ink-4">{act.time}</span>
-                    </div>
-                  </div>
-                ))}
+                <div className="rounded-xl border border-line bg-surface px-3.5 py-1">
+                  <Timeline defaultValue={0}>
+                    {actions.slice(0, stepCount).map((act, index) => (
+                      <TimelineItem
+                        key={act.id}
+                        step={index + 1}
+                        className="animate-step-reveal border-b border-line-soft py-2.5 last:border-b-0 group-data-[orientation=vertical]/timeline:ms-8 group-data-[orientation=vertical]/timeline:pb-2.5 group-data-[orientation=vertical]/timeline:last:pb-2.5"
+                      >
+                        <TimelineHeader>
+                          <TimelineSeparator className="group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[9px] group-data-[orientation=vertical]/timeline:h-[calc(100%-1.5rem)] group-data-[orientation=vertical]/timeline:translate-y-5.5" />
+                          <TimelineIndicator className="flex size-5 items-center justify-center border border-ok-line bg-ok-bg/85 text-ok [&_svg]:size-[11px] [&_svg]:stroke-[2.2] group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[9px]">
+                            <Check aria-hidden="true" />
+                          </TimelineIndicator>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <TimelineTitle className="min-w-0 truncate">{act.label}</TimelineTitle>
+                            <span className="flex flex-none items-center gap-1.5 text-[10.5px] tabular-nums">
+                              <span className="font-mono text-ink-3">{act.ms}</span>
+                              <TimelineDate className="mb-0 inline text-[10.5px] font-normal text-ink-4 group-data-[orientation=vertical]/timeline:max-sm:h-auto">
+                                {act.time}
+                              </TimelineDate>
+                            </span>
+                          </div>
+                        </TimelineHeader>
+                        <TimelineContent className="flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-ink-4">
+                          <span className="truncate font-mono text-ink-3">{act.target}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{zh ? "自动执行" : "Autonomous"}</span>
+                        </TimelineContent>
+                      </TimelineItem>
+                    ))}
+                  </Timeline>
+                </div>
               </div>
             </div>
           </aside>

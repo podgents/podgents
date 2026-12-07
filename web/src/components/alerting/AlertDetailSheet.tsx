@@ -1,25 +1,42 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
+  AlertTriangle,
   Archive,
+  Bell,
   BellOff,
   Check,
   CheckCircle2,
   ExternalLink,
+  MessageSquare,
   RotateCcw,
   Send,
+  Sparkles,
   TrendingUp,
+  Zap,
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { AlertAgentStrip } from "@/components/ops/AlertAgentStrip";
 import { formatMetricValue, MetricChart, type MetricUnit } from "@/components/monitoring/MetricChart";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
+import { Markdown } from "@/components/topics/Markdown";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Pill, Tag } from "@/components/ui/pill";
 import { Segmented } from "@/components/ui/segmented";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
+import {
+  Timeline,
+  TimelineContent,
+  TimelineDate,
+  TimelineHeader,
+  TimelineIndicator,
+  TimelineItem,
+  TimelineSeparator,
+  TimelineTitle,
+} from "@/components/ui/timeline";
+import { cn } from "@/lib/cn";
 import { useToast } from "@/components/ui/toast";
 import {
   getAlertEventDetail,
@@ -355,23 +372,67 @@ export function AlertDetailSheet({
               </div>
 
               {/* Activity Timeline & Comment */}
-              <div className="flex flex-col gap-3">
-                <div className="text-small font-medium text-ink">{t("alerting.detail.timeline")}</div>
-                <div className="flex flex-col gap-2">
-                  {(detail?.activities ?? []).map((act) => (
-                    <div
-                      key={act.id}
-                      className="flex items-start justify-between gap-3 rounded-lg border border-line-soft bg-surface px-3 py-2 text-small"
-                    >
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <Tag>{t(`alerting.activity.${act.action}`)}</Tag>
-                        {act.actor_name ? <span className="font-medium text-ink">{act.actor_name}</span> : null}
-                        {act.message ? <span className="text-ink-2">{act.message}</span> : null}
-                      </div>
-                      <span className="flex-none text-micro text-ink-4">{format.relative(act.created_at)}</span>
-                    </div>
-                  ))}
+              <div className="flex flex-none flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-small font-semibold text-ink">{t("alerting.detail.timeline")}</span>
+                  {(detail?.activities.length ?? 0) > 0 ? (
+                    <span className="font-mono text-micro tabular-nums text-ink-3">{detail?.activities.length}</span>
+                  ) : null}
                 </div>
+                {(detail?.activities.length ?? 0) > 0 ? (
+                  <div className="rounded-xl border border-line bg-surface px-4 py-1.5">
+                    <Timeline defaultValue={0}>
+                      {(detail?.activities ?? []).map((act, index) => {
+                        const meta = alertActivityMeta(act.action);
+                        return (
+                          <TimelineItem
+                            key={act.id}
+                            step={index + 1}
+                            className="border-b border-line-soft py-2.5 last:border-b-0 group-data-[orientation=vertical]/timeline:ms-8 group-data-[orientation=vertical]/timeline:pb-2.5 group-data-[orientation=vertical]/timeline:last:pb-2.5"
+                          >
+                            <TimelineHeader>
+                              <TimelineSeparator className="group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[9px] group-data-[orientation=vertical]/timeline:h-[calc(100%-1.5rem)] group-data-[orientation=vertical]/timeline:translate-y-5.5" />
+                              <TimelineIndicator
+                                className={cn(
+                                  "flex size-5 items-center justify-center border [&_svg]:size-[11px] [&_svg]:stroke-[2.2] group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[9px]",
+                                  meta.indicatorClass,
+                                )}
+                              >
+                                {meta.icon}
+                              </TimelineIndicator>
+                              <div className="flex items-baseline justify-between gap-3">
+                                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-small">
+                                  <TimelineTitle>{t(`alerting.activity.${act.action}`)}</TimelineTitle>
+                                  {act.actor_name ? (
+                                    <span className="text-micro text-ink-3">{act.actor_name}</span>
+                                  ) : null}
+                                </div>
+                                <TimelineDate
+                                  dateTime={act.created_at}
+                                  title={format.dateTime(act.created_at)}
+                                  className="mb-0 flex-none font-normal text-ink-4 group-data-[orientation=vertical]/timeline:max-sm:h-auto"
+                                >
+                                  {format.relative(act.created_at)}
+                                </TimelineDate>
+                              </div>
+                            </TimelineHeader>
+                            {act.message ? (
+                              act.actor_kind === "agent" ? (
+                                <TimelineContent className="ops-prose mt-1 text-small leading-relaxed text-ink-2">
+                                  <Markdown source={act.message} />
+                                </TimelineContent>
+                              ) : (
+                                <TimelineContent className="mt-1 whitespace-pre-wrap break-words text-small leading-relaxed text-ink-2">
+                                  {act.message}
+                                </TimelineContent>
+                              )
+                            ) : null}
+                          </TimelineItem>
+                        );
+                      })}
+                    </Timeline>
+                  </div>
+                ) : null}
 
                 {canRespond ? (
                   <form onSubmit={handleComment} className="flex items-center gap-2 pt-1">
@@ -403,6 +464,36 @@ function FactTile({ label, value, mono }: { label: string; value: string; mono?:
       <span className={`mt-1 truncate text-small font-medium text-ink ${mono ? "font-mono" : ""}`}>{value}</span>
     </div>
   );
+}
+
+function alertActivityMeta(action: string): { indicatorClass: string; icon?: ReactNode } {
+  switch (action) {
+    case "triggered":
+      return { indicatorClass: "border-err-line bg-err-bg/85 text-err", icon: <AlertTriangle aria-hidden="true" /> };
+    case "reopened":
+      return { indicatorClass: "border-err-line bg-err-bg/85 text-err", icon: <RotateCcw aria-hidden="true" /> };
+    case "resolved":
+    case "agent_resolved":
+      return { indicatorClass: "border-ok-line bg-ok-bg/85 text-ok", icon: <Check aria-hidden="true" /> };
+    case "acknowledged":
+      return { indicatorClass: "border-warn-line bg-warn-bg/85 text-warn", icon: <Check aria-hidden="true" /> };
+    case "silenced":
+      return { indicatorClass: "border-warn-line bg-warn-bg/85 text-warn", icon: <BellOff aria-hidden="true" /> };
+    case "notified":
+      return { indicatorClass: "border-info-line bg-info-bg/85 text-info", icon: <Bell aria-hidden="true" /> };
+    case "agent_dispatched":
+      return { indicatorClass: "border-info-line bg-info-bg/85 text-info", icon: <Sparkles aria-hidden="true" /> };
+    case "agent_acted":
+      return { indicatorClass: "border-info-line bg-info-bg/85 text-info", icon: <Zap aria-hidden="true" /> };
+    case "commented":
+      return { indicatorClass: "border-line-2 bg-surface text-ink-3", icon: <MessageSquare aria-hidden="true" /> };
+    case "closed":
+      return { indicatorClass: "border-line-2 bg-surface text-ink-3", icon: <Archive aria-hidden="true" /> };
+    case "unacknowledged":
+      return { indicatorClass: "border-line-2 bg-surface text-ink-3", icon: <RotateCcw aria-hidden="true" /> };
+    default:
+      return { indicatorClass: "border-line-2 bg-surface" };
+  }
 }
 
 function guessMetricUnit(metricName: string): MetricUnit {

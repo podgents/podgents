@@ -21,6 +21,7 @@ import { EntityLink } from "@/components/ui/entity-link";
 import { Pill } from "@/components/ui/pill";
 import { Segmented } from "@/components/ui/segmented";
 import { StatePanel } from "@/components/ui/state-panel";
+import { Timeline, TimelineIndicator, TimelineItem, TimelineSeparator } from "@/components/ui/timeline";
 import { useToast } from "@/components/ui/toast";
 import { useApps } from "@/hooks/useDelivery";
 import { useMembers } from "@/hooks/useMembers";
@@ -281,19 +282,23 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
               ) : filteredTopics.length === 0 ? (
                 <EmptyHint className="py-10" title={t("projects.topicFilter.empty")} />
               ) : (
-                <div className="relative px-2 pb-2">
-                  <span aria-hidden="true" className="absolute bottom-6 left-[25px] top-5 w-px bg-line-soft" />
-                  <ul className="m-0 flex list-none flex-col p-0">
-                    {filteredTopics.map((topic) => (
-                      <li key={topic.id}>
+                <div className="px-2 pb-2 pt-0.5">
+                  <Timeline defaultValue={0}>
+                    {filteredTopics.map((topic, index) => (
+                      <TimelineItem
+                        key={topic.id}
+                        step={index + 1}
+                        className="group-data-[orientation=vertical]/timeline:ms-0 group-data-[orientation=vertical]/timeline:pb-0"
+                      >
+                        <TimelineSeparator className="pointer-events-none z-0 group-data-[orientation=vertical]/timeline:left-6 group-data-[orientation=vertical]/timeline:top-1/2 group-data-[orientation=vertical]/timeline:h-[calc(100%-1.75rem)] group-data-[orientation=vertical]/timeline:translate-y-3.5" />
                         <a
                           href={`#/topics/${topic.id}`}
                           aria-label={t("projects.openTopic", { title: topic.title })}
-                          className="group relative flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
+                          className="group relative flex items-center gap-3 rounded-lg py-2.5 pl-12 pr-3 transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
                         >
-                          <span className="relative z-10 grid h-6 w-6 flex-none place-items-center rounded-full bg-surface ring-1 ring-line-soft transition-colors duration-150 group-hover:ring-sage-300">
+                          <TimelineIndicator className="pointer-events-none z-10 flex size-6 items-center justify-center border border-line-soft bg-surface transition-colors duration-150 group-hover:border-sage-300 group-data-[orientation=vertical]/timeline:left-6 group-data-[orientation=vertical]/timeline:top-1/2 group-data-[orientation=vertical]/timeline:-translate-y-1/2">
                             <TopicStatusIcon status={topic.status} />
-                          </span>
+                          </TimelineIndicator>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-body font-medium text-ink">{topic.title}</span>
                             <span className="mt-0.5 block text-micro text-ink-4">{t(`topic.status.${topic.status}`)}</span>
@@ -306,9 +311,9 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
                             aria-hidden="true"
                           />
                         </a>
-                      </li>
+                      </TimelineItem>
                     ))}
-                  </ul>
+                  </Timeline>
                 </div>
               )}
             </SectionCard>

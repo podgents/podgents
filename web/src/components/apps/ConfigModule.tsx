@@ -43,6 +43,16 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import {
+  Timeline,
+  TimelineContent,
+  TimelineDate,
+  TimelineHeader,
+  TimelineIndicator,
+  TimelineItem,
+  TimelineSeparator,
+  TimelineTitle,
+} from "@/components/ui/timeline";
 import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -580,44 +590,83 @@ export function ConfigModule({
             {(versionsState.data ?? []).length === 0 ? (
               <div className="py-10 text-center text-small text-ink-3">{t("apps.config.noHistory")}</div>
             ) : (
-              (versionsState.data ?? []).map((entry) => {
-                const who = entry.saved_by ? actorNames.get(entry.saved_by) ?? entry.saved_by.slice(0, 8) : "—";
-                const added = [...(entry.change_summary?.env?.added ?? []), ...(entry.change_summary?.secrets?.added ?? [])];
-                const changed = [
-                  ...(entry.change_summary?.env?.changed ?? []),
-                  ...(entry.change_summary?.secrets?.changed ?? []),
-                  ...(entry.change_summary?.runtime ?? []),
-                ];
-                const removed = [
-                  ...(entry.change_summary?.env?.removed ?? []),
-                  ...(entry.change_summary?.secrets?.removed ?? []),
-                ];
-                return (
-                  <div key={entry.config_version} className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-3">
-                    <div className="flex items-center justify-between gap-2 text-mini">
-                      <span className="font-medium text-ink">{who}</span>
-                      <span className="text-micro text-ink-4">{format.relative(entry.saved_at)}</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {added.map((k) => (
-                        <span key={`+${k}`} className="rounded-xs bg-ok-bg px-1.5 py-0.5 font-mono text-micro text-ok">
-                          +{k}
-                        </span>
-                      ))}
-                      {changed.map((k) => (
-                        <span key={`~${k}`} className="rounded-xs bg-surface-3 px-1.5 py-0.5 font-mono text-micro text-ink-2">
-                          ~{k}
-                        </span>
-                      ))}
-                      {removed.map((k) => (
-                        <span key={`-${k}`} className="rounded-xs bg-err-bg px-1.5 py-0.5 font-mono text-micro text-err">
-                          -{k}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })
+              <div className="flex-none rounded-xl border border-line bg-surface px-4 py-1.5">
+                <Timeline defaultValue={0}>
+                  {(versionsState.data ?? []).map((entry, index) => {
+                    const who = entry.saved_by ? actorNames.get(entry.saved_by) ?? entry.saved_by.slice(0, 8) : "—";
+                    const added = [
+                      ...(entry.change_summary?.env?.added ?? []),
+                      ...(entry.change_summary?.secrets?.added ?? []),
+                    ];
+                    const changed = [
+                      ...(entry.change_summary?.env?.changed ?? []),
+                      ...(entry.change_summary?.secrets?.changed ?? []),
+                      ...(entry.change_summary?.runtime ?? []),
+                    ];
+                    const removed = [
+                      ...(entry.change_summary?.env?.removed ?? []),
+                      ...(entry.change_summary?.secrets?.removed ?? []),
+                    ];
+                    const hasChanges = added.length > 0 || changed.length > 0 || removed.length > 0;
+                    return (
+                      <TimelineItem
+                        key={entry.config_version}
+                        step={index + 1}
+                        className="border-b border-line-soft py-2.5 last:border-b-0 group-data-[orientation=vertical]/timeline:ms-7 group-data-[orientation=vertical]/timeline:pb-2.5 group-data-[orientation=vertical]/timeline:last:pb-2.5"
+                      >
+                        <TimelineHeader>
+                          <TimelineSeparator className="group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-4 group-data-[orientation=vertical]/timeline:h-[calc(100%-1.125rem)] group-data-[orientation=vertical]/timeline:translate-y-[13px]" />
+                          <TimelineIndicator
+                            className={
+                              index === 0
+                                ? "size-2 border-0 bg-brand-500 ring-[3px] ring-sage-100 group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-4"
+                                : "size-2 border-0 bg-line-2 group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-4"
+                            }
+                          />
+                          <div className="flex items-baseline justify-between gap-2 text-mini">
+                            <TimelineTitle className="text-mini">{who}</TimelineTitle>
+                            <TimelineDate
+                              dateTime={entry.saved_at}
+                              title={format.dateTime(entry.saved_at)}
+                              className="mb-0 flex-none font-normal text-ink-4 group-data-[orientation=vertical]/timeline:max-sm:h-auto"
+                            >
+                              {format.relative(entry.saved_at)}
+                            </TimelineDate>
+                          </div>
+                        </TimelineHeader>
+                        {hasChanges ? (
+                          <TimelineContent className="mt-1.5 flex flex-wrap gap-1.5">
+                            {added.map((k) => (
+                              <span
+                                key={`+${k}`}
+                                className="rounded-xs bg-ok-bg px-1.5 py-0.5 font-mono text-micro text-ok"
+                              >
+                                +{k}
+                              </span>
+                            ))}
+                            {changed.map((k) => (
+                              <span
+                                key={`~${k}`}
+                                className="rounded-xs bg-surface-3 px-1.5 py-0.5 font-mono text-micro text-ink-2"
+                              >
+                                ~{k}
+                              </span>
+                            ))}
+                            {removed.map((k) => (
+                              <span
+                                key={`-${k}`}
+                                className="rounded-xs bg-err-bg px-1.5 py-0.5 font-mono text-micro text-err"
+                              >
+                                -{k}
+                              </span>
+                            ))}
+                          </TimelineContent>
+                        ) : null}
+                      </TimelineItem>
+                    );
+                  })}
+                </Timeline>
+              </div>
             )}
           </div>
         </SheetContent>
