@@ -368,8 +368,8 @@ func codexHandleResponse(frame codexFrame, run *Run) []Event {
 			method = "thread/resume"
 			// The adapter keeps only the thread id from the response and starts a new turn on it, so the
 			// replayed turns are dead weight: ask for metadata and live-resume state only. Upstream
-			// deprecates full-history hydration for paginated threads; older floors accept the field
-			// and ignore it when unknown.
+			// deprecates full-history hydration for paginated threads; the 0.164.0 floor accepts the
+			// field and ignores it as unknown.
 			params = map[string]any{"threadId": session.threadID, "excludeTurns": true}
 			for key, value := range session.threadParams() {
 				params[key] = value
