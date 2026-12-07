@@ -96,12 +96,12 @@ export function HeroShowcase() {
         className="ring-1 ring-line"
       />
 
-      {/* Architectural chapter rail seated cleanly below the product frame */}
+      {/* Unified segmented chapter switcher with concentric geometry below the product frame */}
       <div
         role="tablist"
         aria-label={zh ? "核心界面视图" : "Workspace views"}
         onKeyDown={handleKeyDown}
-        className="mt-4 grid grid-cols-2 gap-1.5 sm:grid-cols-5"
+        className="mt-4 grid grid-cols-2 gap-1 rounded-[14px] border border-line bg-surface-2 p-1.5 sm:grid-cols-5"
       >
         {chapters.map((chapter) => {
           const selected = chapter.id === active;
@@ -114,10 +114,11 @@ export function HeroShowcase() {
               aria-controls={panelId}
               onClick={() => setActive(chapter.id)}
               className={cn(
-                "group relative flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-200 focus-visible:outline-none focus-visible:shadow-ring last:col-span-2 sm:last:col-span-1",
+                "group flex min-h-[42px] items-center gap-2 rounded-[9px] border px-3.5 py-2 text-left transition-colors duration-200 focus-visible:outline-none last:col-span-2 sm:last:col-span-1",
                 selected
-                  ? "border-brand-solid bg-surface text-ink shadow-sm"
-                  : "border-line bg-surface-2 text-ink-3 hover:border-line-2 hover:bg-surface hover:text-ink",
+                  ? "border-line-2 bg-surface text-ink shadow-[var(--seg-thumb-shadow)]"
+                  : "border-transparent bg-transparent text-ink-3 hover:bg-surface-3 hover:text-ink",
+                "focus-visible:shadow-ring",
               )}
             >
               <span
@@ -128,16 +129,10 @@ export function HeroShowcase() {
               >
                 {chapter.index}
               </span>
-              <span className={cn("shrink-0", selected ? "text-brand-500" : "text-ink-4")}>
+              <span className={cn("shrink-0", selected ? "text-brand-500" : "text-ink-4 group-hover:text-ink-2")}>
                 {chapter.icon}
               </span>
-              <span className="truncate text-small font-medium">{chapter.label}</span>
-              {selected ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-x-3.5 bottom-0 h-[2px] rounded-pill bg-terra"
-                />
-              ) : null}
+              <span className="truncate text-[13px] font-medium">{chapter.label}</span>
             </button>
           );
         })}

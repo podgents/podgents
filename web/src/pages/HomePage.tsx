@@ -104,7 +104,7 @@ export function HomePage({ plane }: { plane: Plane }) {
   );
 
   return (
-    <div ref={scrollerRef} className="relative h-full overflow-y-auto scroll-smooth bg-bg text-ink">
+    <div ref={scrollerRef} data-site-scroller className="relative h-full overflow-y-auto scroll-smooth bg-bg text-ink">
       {/* Hairline scroll progress indicator updated via ref */}
       <div
         ref={progressBarRef}
@@ -161,11 +161,11 @@ export function HomePage({ plane }: { plane: Plane }) {
                   : "Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—26+ coding CLIs operating one self-hosted workspace."}
               </p>
 
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+              <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
                 <Button
                   variant="primary"
                   size="lg"
-                  className="h-10.5 rounded-pill px-6 shadow-sm transition-transform duration-200 ease-spring hover:-translate-y-0.5 active:scale-95"
+                  className="h-11 rounded-pill px-6 text-[14px] font-medium transition-transform duration-200 ease-spring hover:-translate-y-0.5 active:scale-95"
                   onClick={() => navigate(isSignedIn ? "topics" : "login")}
                 >
                   {isSignedIn ? (zh ? "进入工作空间" : "Open Workspace") : zh ? "开始使用" : "Get Started"}
@@ -174,16 +174,16 @@ export function HomePage({ plane }: { plane: Plane }) {
                 <Button
                   variant="default"
                   size="lg"
-                  className="h-10.5 rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
+                  className="h-11 rounded-pill px-5 text-[14px] font-medium transition-transform duration-200 hover:-translate-y-0.5"
                   onClick={() => navigate("docs/quickstart")}
                 >
                   <BookOpen className="size-4" aria-hidden="true" />
                   {zh ? "快速部署" : "Quick Start"}
                 </Button>
                 <Button
-                  variant="outline"
+                  variant="default"
                   size="lg"
-                  className="h-10.5 rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
+                  className="h-11 rounded-pill px-5 text-[14px] font-medium transition-transform duration-200 hover:-translate-y-0.5"
                   asChild
                 >
                   <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
@@ -194,7 +194,7 @@ export function HomePage({ plane }: { plane: Plane }) {
               </div>
             </div>
 
-            <div className="mt-8 desk:mt-10">
+            <div className="mt-9 desk:mt-11">
               <HeroShowcase />
             </div>
           </div>
