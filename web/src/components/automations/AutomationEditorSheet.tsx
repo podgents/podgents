@@ -27,6 +27,7 @@ import { useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 import {
   blankStep,
+  canRelocateStep,
   cloneStep,
   countSteps,
   createWorkflow,
@@ -34,6 +35,7 @@ import {
   findStepLocation,
   insertStep,
   moveStep,
+  newStepId,
   patchStep,
   relocateStep,
   removeStep,
@@ -298,14 +300,17 @@ export function AutomationEditorSheet({
   const activeProblem = showValidation ? validation.problem : null;
   const totalSteps = useMemo(() => countSteps(draft.steps), [draft.steps]);
 
-  const expandAncestors = (steps: WorkflowStep[], stepId: string) => {
+  const expandAncestors = (steps: WorkflowStep[], stepId: string, includeSelf = false) => {
     const loc = findStepLocation(steps, stepId);
-    if (!loc || loc.path.length === 0) return;
+    if (!loc) return;
+    const ids = loc.path.map((segment) => segment.step.id);
+    if (includeSelf) ids.push(stepId);
+    if (ids.length === 0) return;
     setCollapsedIds((current) => {
       let changed = false;
       const next = new Set(current);
-      for (const segment of loc.path) {
-        if (next.delete(segment.step.id)) changed = true;
+      for (const id of ids) {
+        if (next.delete(id)) changed = true;
       }
       return changed ? next : current;
     });
@@ -342,35 +347,40 @@ export function AutomationEditorSheet({
     kind: WorkflowStepKind,
   ) => {
     const step = blankStep(kind, groupScoped);
-    const nextSteps = insertStep(draft.steps, parentId, container, index, step);
-    setDraft((current) => ({ ...current, steps: nextSteps }));
-    expandAncestors(nextSteps, step.id);
+    setDraft((current) => ({ ...current, steps: insertStep(current.steps, parentId, container, index, step) }));
+    if (parentId) expandAncestors(draft.steps, parentId, true);
     setSelectedStepId(step.id);
     setAutoFocusKey(step.id);
     setMobilePane("detail");
   };
 
   const handleDuplicateStep = (id: string) => {
-    const loc = findStepLocation(draft.steps, id);
-    if (!loc) return;
-    const copy = cloneStep(loc.step);
-    const nextSteps = insertStep(draft.steps, loc.parentId, loc.container, loc.index + 1, copy);
-    setDraft((current) => ({ ...current, steps: nextSteps }));
-    setSelectedStepId(copy.id);
-    setAutoFocusKey(copy.id);
+    if (!findStepLocation(draft.steps, id)) return;
+    const copyId = newStepId();
+    setDraft((current) => {
+      const latest = findStepLocation(current.steps, id);
+      if (!latest) return current;
+      const copy = { ...cloneStep(latest.step), id: copyId };
+      return {
+        ...current,
+        steps: insertStep(current.steps, latest.parentId, latest.container, latest.index + 1, copy),
+      };
+    });
+    setSelectedStepId(copyId);
+    setAutoFocusKey(copyId);
     setMobilePane("detail");
   };
 
   const handleRemoveStep = (id: string) => {
     const loc = findStepLocation(draft.steps, id);
-    const nextSteps = removeStep(draft.steps, id);
-    setDraft((current) => ({ ...current, steps: nextSteps }));
-    if (selectedStepId === id || (selectedStepId && !findStepLocation(nextSteps, selectedStepId))) {
+    const preview = removeStep(draft.steps, id);
+    setDraft((current) => ({ ...current, steps: removeStep(current.steps, id) }));
+    if (selectedStepId === id || (selectedStepId && !findStepLocation(preview, selectedStepId))) {
       const fallback =
         loc?.siblings[loc.index + 1]?.id ??
         loc?.siblings[loc.index - 1]?.id ??
         loc?.parentId ??
-        nextSteps[0]?.id ??
+        preview[0]?.id ??
         null;
       setSelectedStepId(fallback);
       if (!fallback) setMobilePane("list");
@@ -382,12 +392,12 @@ export function AutomationEditorSheet({
   };
 
   const handleRelocateStep = (id: string, parentId: string | null, container: StepContainer, index: number) => {
+    const canMove = canRelocateStep(draft.steps, id, parentId, container, index);
     setDraft((current) => {
       const nextSteps = relocateStep(current.steps, id, parentId, container, index);
-      if (nextSteps === current.steps) return current;
-      expandAncestors(nextSteps, id);
-      return { ...current, steps: nextSteps };
+      return nextSteps === current.steps ? current : { ...current, steps: nextSteps };
     });
+    if (canMove && parentId) expandAncestors(draft.steps, parentId, true);
     setSelectedStepId(id);
   };
 
