@@ -28,6 +28,30 @@
   },
   {
     "required_subject": [
+      "agent_id"
+    ],
+    "type": "bot.memory.updated"
+  },
+  {
+    "required_subject": [
+      "agent_id"
+    ],
+    "type": "bot.todo.updated"
+  },
+  {
+    "required_subject": [
+      "agent_id"
+    ],
+    "type": "bot.updated"
+  },
+  {
+    "required_subject": [
+      "agent_id"
+    ],
+    "type": "bot.wakeup.updated"
+  },
+  {
+    "required_subject": [
       "topic_id",
       "message_id"
     ],

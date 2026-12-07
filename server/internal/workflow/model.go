@@ -103,40 +103,80 @@ type Step struct {
 
 // Workflow is the stored recipe. LastRun is a denormalized summary for list views.
 type Workflow struct {
-	ID            string     `json:"id"`
-	WorkspaceID   string     `json:"workspace_id"`
-	WorkGroupID   string     `json:"work_group_id,omitempty"`
-	WorkGroupName string     `json:"work_group_name,omitempty"`
-	Name          string     `json:"name"`
-	Description   string     `json:"description"`
-	Icon          string     `json:"icon"`
-	Color         string     `json:"color"`
-	Enabled       bool       `json:"enabled"`
-	HideTopic     bool       `json:"hide_topic"`
-	Trigger       Trigger    `json:"trigger"`
-	Steps         []Step     `json:"steps"`
-	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
-	ArchivedAt    *time.Time `json:"archived_at,omitempty"`
-	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
-	LastRunStatus string     `json:"last_run_status,omitempty"`
-	RunCount      int        `json:"run_count"`
-	CreatedBy     string     `json:"created_by"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	Version       int        `json:"version"`
+	ID              string     `json:"id"`
+	WorkspaceID     string     `json:"workspace_id"`
+	WorkGroupID     string     `json:"work_group_id,omitempty"`
+	WorkGroupName   string     `json:"work_group_name,omitempty"`
+	BotAgentID      string     `json:"bot_agent_id,omitempty"`
+	TargetTopicID   string     `json:"target_topic_id,omitempty"`
+	SilentOnNoReply bool       `json:"silent_on_no_reply"`
+	SlotID          string     `json:"slot_id,omitempty"`
+	Name            string     `json:"name"`
+	Description     string     `json:"description"`
+	Icon            string     `json:"icon"`
+	Color           string     `json:"color"`
+	Enabled         bool       `json:"enabled"`
+	HideTopic       bool       `json:"hide_topic"`
+	Trigger         Trigger    `json:"trigger"`
+	Steps           []Step     `json:"steps"`
+	NextRunAt       *time.Time `json:"next_run_at,omitempty"`
+	ArchivedAt      *time.Time `json:"archived_at,omitempty"`
+	LastRunAt       *time.Time `json:"last_run_at,omitempty"`
+	LastRunStatus   string     `json:"last_run_status,omitempty"`
+	RunCount        int        `json:"run_count"`
+	CreatedBy       string     `json:"created_by"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	Version         int        `json:"version"`
 }
 
 // Write is the full replacement payload for creating or updating a recipe.
 type Write struct {
-	WorkGroupID string  `json:"work_group_id"`
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Icon        string  `json:"icon"`
-	Color       string  `json:"color"`
-	Enabled     bool    `json:"enabled"`
-	HideTopic   bool    `json:"hide_topic"`
-	Trigger     Trigger `json:"trigger"`
-	Steps       []Step  `json:"steps"`
+	WorkGroupID     string  `json:"work_group_id"`
+	BotAgentID      string  `json:"bot_agent_id,omitempty"`
+	TargetTopicID   string  `json:"target_topic_id,omitempty"`
+	SilentOnNoReply *bool   `json:"silent_on_no_reply,omitempty"`
+	SlotID          string  `json:"slot_id,omitempty"`
+	Name            string  `json:"name"`
+	Description     string  `json:"description"`
+	Icon            string  `json:"icon"`
+	Color           string  `json:"color"`
+	Enabled         bool    `json:"enabled"`
+	HideTopic       bool    `json:"hide_topic"`
+	Trigger         Trigger `json:"trigger"`
+	Steps           []Step  `json:"steps"`
+}
+
+func fillBotStepAgents(steps []Step, botAgentID string) {
+	if botAgentID == "" {
+		return
+	}
+	for i := range steps {
+		if steps[i].Kind == StepAgent && strings.TrimSpace(steps[i].AgentID) == "" {
+			steps[i].AgentID = botAgentID
+		}
+		fillBotStepAgents(steps[i].TrueSteps, botAgentID)
+		fillBotStepAgents(steps[i].FalseSteps, botAgentID)
+		fillBotStepAgents(steps[i].Body, botAgentID)
+	}
+}
+
+func firstStepInstruction(steps []Step) string {
+	for _, step := range steps {
+		if step.Kind == StepAgent && strings.TrimSpace(step.Instruction) != "" {
+			return strings.TrimSpace(step.Instruction)
+		}
+		if s := firstStepInstruction(step.TrueSteps); s != "" {
+			return s
+		}
+		if s := firstStepInstruction(step.FalseSteps); s != "" {
+			return s
+		}
+		if s := firstStepInstruction(step.Body); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // Run is one execution of a recipe.

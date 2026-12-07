@@ -134,6 +134,164 @@
       "title": "AppVersionCreatedPayload",
       "type": "object"
     },
+    "BotMemoryUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "max_bytes": {
+          "type": "integer"
+        },
+        "size_bytes": {
+          "type": "integer"
+        },
+        "updated_by_id": {
+          "type": "string"
+        },
+        "updated_by_kind": {
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "size_bytes",
+        "max_bytes",
+        "version",
+        "updated_by_kind",
+        "updated_by_id"
+      ],
+      "title": "BotMemoryUpdatedPayload",
+      "type": "object"
+    },
+    "BotTodoUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "created",
+            "updated",
+            "deleted"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "done",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "todo_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "todo_id",
+        "action"
+      ],
+      "title": "BotTodoUpdatedPayload",
+      "type": "object"
+    },
+    "BotUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "autonomy_paused": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "home_topic_id": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "disabled",
+            "offline",
+            "working",
+            "queued",
+            "needs_you",
+            "budget_reached",
+            "paused",
+            "sleeping"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "autonomy_paused",
+        "state",
+        "version"
+      ],
+      "title": "BotUpdatedPayload",
+      "type": "object"
+    },
+    "BotWakeupUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "followup",
+            "routine",
+            "heartbeat",
+            "alert",
+            "manual_wake"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "scheduled",
+            "queued",
+            "running",
+            "completed",
+            "silent",
+            "skipped_quiet_hours",
+            "skipped_budget",
+            "skipped_done",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "todo_id": {
+          "type": "string"
+        },
+        "wakeup_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "wakeup_id",
+        "source",
+        "status"
+      ],
+      "title": "BotWakeupUpdatedPayload",
+      "type": "object"
+    },
     "MessageCreatedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -923,6 +1081,30 @@
         "app_version_id"
       ]
     },
+    "bot.memory.updated": {
+      "payload": "#/$defs/BotMemoryUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
+    "bot.todo.updated": {
+      "payload": "#/$defs/BotTodoUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
+    "bot.updated": {
+      "payload": "#/$defs/BotUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
+    "bot.wakeup.updated": {
+      "payload": "#/$defs/BotWakeupUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
     "message.created": {
       "payload": "#/$defs/MessageCreatedPayload",
       "required_subject": [
@@ -1147,6 +1329,18 @@
     },
     {
       "$ref": "#/$defs/AppVersionCreatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotMemoryUpdatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotTodoUpdatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotUpdatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotWakeupUpdatedPayload"
     },
     {
       "$ref": "#/$defs/MessageCreatedPayload"

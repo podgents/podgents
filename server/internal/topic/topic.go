@@ -32,6 +32,7 @@ type topicRow struct {
 	ID                  string
 	WorkspaceID         string
 	ParentTopicID       string
+	Kind                string
 	Title               string
 	Visibility          string
 	Mode                string
@@ -61,7 +62,7 @@ type topicRow struct {
 }
 
 const topicColumns = `
-	t.id::text, t.workspace_id::text, coalesce(t.parent_topic_id::text, ''),
+	t.id::text, t.workspace_id::text, coalesce(t.parent_topic_id::text, ''), t.kind,
 	t.title, t.visibility, t.mode, t.status,
 	t.owner_kind, t.owner_id::text, coalesce(t.project_id::text, ''),
 	coalesce(t.group_id::text, ''), t.group_name, t.group_prompt,
@@ -76,7 +77,7 @@ func scanTopic(row pgx.Row) (topicRow, error) {
 	var item topicRow
 	var rulesRaw []byte
 	err := row.Scan(
-		&item.ID, &item.WorkspaceID, &item.ParentTopicID, &item.Title, &item.Visibility, &item.Mode,
+		&item.ID, &item.WorkspaceID, &item.ParentTopicID, &item.Kind, &item.Title, &item.Visibility, &item.Mode,
 		&item.Status, &item.OwnerKind, &item.OwnerID, &item.ProjectID, &item.GroupID, &item.GroupName,
 		&item.GroupPrompt, &item.GroupFirstHandlerID, &rulesRaw, &item.GroupRoster,
 		&item.Background, &item.CreatorKind, &item.CreatorID, &item.StartedAt, &item.StartedBy,
@@ -563,6 +564,7 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 // ListOptions holds topic filter criteria.
 type ListOptions struct {
 	Query         string
+	Kind          string
 	Status        string
 	Visibility    string
 	Archived      *bool
@@ -595,6 +597,15 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 			SELECT 1 FROM topic_participants me
 			WHERE me.workspace_id = t.workspace_id AND me.topic_id = t.id
 			  AND me.participant_kind = 'user' AND me.participant_id = $2 AND me.removed_at IS NULL))`,
+	}
+	switch strings.TrimSpace(opts.Kind) {
+	case "", KindStandard:
+		conditions = append(conditions, `t.kind = 'standard'`)
+	case KindBotHome:
+		conditions = append(conditions, `t.kind = 'bot_home'`)
+	case "all":
+	default:
+		return TopicList{}, invalid("kind", "invalid_kind")
 	}
 	if opts.ParentTopicID != "" {
 		if _, err := uuid.Parse(opts.ParentTopicID); err != nil {
@@ -1483,7 +1494,7 @@ func (s *Service) renderTopicRow(item topicRow, participants []Participant) Topi
 	}
 	topic := Topic{
 		ID: item.ID, WorkspaceID: item.WorkspaceID, ParentTopicID: item.ParentTopicID,
-		Title: item.Title, Visibility: item.Visibility, Mode: item.Mode, Status: item.Status,
+		Kind: item.Kind, Title: item.Title, Visibility: item.Visibility, Mode: item.Mode, Status: item.Status,
 		Owner: owner, Participants: participants, ProjectID: item.ProjectID,
 		Background: item.Background, Subtopics: []SubtopicSummary{},
 		Creator: creator, StartedAt: item.StartedAt, StartedBy: item.StartedBy,
@@ -1505,7 +1516,7 @@ func scanTopicWithParticipants(row pgx.Row) (topicRow, []Participant, error) {
 	var item topicRow
 	var raw, rulesRaw []byte
 	err := row.Scan(
-		&item.ID, &item.WorkspaceID, &item.ParentTopicID, &item.Title, &item.Visibility, &item.Mode,
+		&item.ID, &item.WorkspaceID, &item.ParentTopicID, &item.Kind, &item.Title, &item.Visibility, &item.Mode,
 		&item.Status, &item.OwnerKind, &item.OwnerID, &item.ProjectID, &item.GroupID, &item.GroupName,
 		&item.GroupPrompt, &item.GroupFirstHandlerID, &rulesRaw, &item.GroupRoster,
 		&item.Background, &item.CreatorKind, &item.CreatorID, &item.StartedAt, &item.StartedBy,

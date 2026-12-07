@@ -59,6 +59,12 @@ const (
 	EventReleaseStageChanged  EventType = "release.stage_changed"
 	EventReleaseTargetChanged EventType = "release.target_changed"
 	EventReleaseFinished      EventType = "release.finished"
+
+	// Bots.
+	EventBotUpdated       EventType = "bot.updated"
+	EventBotMemoryUpdated EventType = "bot.memory.updated"
+	EventBotTodoUpdated   EventType = "bot.todo.updated"
+	EventBotWakeupUpdated EventType = "bot.wakeup.updated"
 )
 
 // MessageCreatedPayload: a user/Agent message was persisted. kind distinguishes human/agent/system.
@@ -315,6 +321,42 @@ type ReleaseFinishedPayload struct {
 	Reasons []ErrorCode  `json:"reasons,omitempty"`
 }
 
+// BotUpdatedPayload: a bot's mode, pause state, or configuration changed.
+type BotUpdatedPayload struct {
+	Enabled        bool   `json:"enabled"`
+	AutonomyPaused bool   `json:"autonomy_paused"`
+	State          string `json:"state" jsonschema:"enum=disabled,enum=offline,enum=working,enum=queued,enum=needs_you,enum=budget_reached,enum=paused,enum=sleeping"`
+	HomeTopicID    string `json:"home_topic_id,omitempty"`
+	Version        int    `json:"version"`
+}
+
+// BotMemoryUpdatedPayload: a bot's persistent memory document was updated or cleared.
+type BotMemoryUpdatedPayload struct {
+	SizeBytes     int    `json:"size_bytes"`
+	MaxBytes      int    `json:"max_bytes"`
+	Version       int    `json:"version"`
+	UpdatedByKind string `json:"updated_by_kind" jsonschema:"enum=user,enum=agent,enum=system"`
+	UpdatedByID   string `json:"updated_by_id"`
+}
+
+// BotTodoUpdatedPayload: a bot open-work item was created, updated, or deleted.
+type BotTodoUpdatedPayload struct {
+	TodoID  string `json:"todo_id"`
+	Action  string `json:"action" jsonschema:"enum=created,enum=updated,enum=deleted"`
+	Status  string `json:"status,omitempty" jsonschema:"enum=open,enum=done,enum=cancelled"`
+	Version int    `json:"version,omitempty"`
+}
+
+// BotWakeupUpdatedPayload: a bot wakeup record was created or transitioned state.
+type BotWakeupUpdatedPayload struct {
+	WakeupID string `json:"wakeup_id"`
+	Source   string `json:"source" jsonschema:"enum=followup,enum=routine,enum=heartbeat,enum=alert,enum=manual_wake"`
+	Status   string `json:"status" jsonschema:"enum=scheduled,enum=queued,enum=running,enum=completed,enum=silent,enum=skipped_quiet_hours,enum=skipped_budget,enum=skipped_done,enum=failed,enum=cancelled"`
+	RunID    string `json:"run_id,omitempty"`
+	TodoID   string `json:"todo_id,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
 // payloadRegistry maps event types to payload prototypes. New events must be registered here,
 // otherwise validation and JSON Schema generation fail, preventing events without a contract.
 var payloadRegistry = map[EventType]func() any{
@@ -355,6 +397,11 @@ var payloadRegistry = map[EventType]func() any{
 	EventReleaseStageChanged:  func() any { return &ReleaseStageChangedPayload{} },
 	EventReleaseTargetChanged: func() any { return &ReleaseTargetChangedPayload{} },
 	EventReleaseFinished:      func() any { return &ReleaseFinishedPayload{} },
+
+	EventBotUpdated:       func() any { return &BotUpdatedPayload{} },
+	EventBotMemoryUpdated: func() any { return &BotMemoryUpdatedPayload{} },
+	EventBotTodoUpdated:   func() any { return &BotTodoUpdatedPayload{} },
+	EventBotWakeupUpdated: func() any { return &BotWakeupUpdatedPayload{} },
 }
 
 // requiredSubject lists the minimum subject identifiers each event requires.
@@ -397,6 +444,11 @@ var requiredSubject = map[EventType][]string{
 	EventReleaseStageChanged:  {"release_id"},
 	EventReleaseTargetChanged: {"release_id", "target_id"},
 	EventReleaseFinished:      {"release_id"},
+
+	EventBotUpdated:       {"agent_id"},
+	EventBotMemoryUpdated: {"agent_id"},
+	EventBotTodoUpdated:   {"agent_id"},
+	EventBotWakeupUpdated: {"agent_id"},
 }
 
 // EventTypes returns registered event types sorted by name ascending (generated artifacts depend on this order).

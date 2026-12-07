@@ -26,31 +26,31 @@ import (
 
 // Run is one logical execution. state holds a v1.RunState; terminal states never return to running.
 type Run struct {
-	ID               string `json:"id"`
-	WorkspaceID      string `json:"workspace_id"`
-	TopicID          string `json:"topic_id"`
-	RoundID          string `json:"round_id"`
+	ID               string   `json:"id"`
+	WorkspaceID      string   `json:"workspace_id"`
+	TopicID          string   `json:"topic_id"`
+	RoundID          string   `json:"round_id"`
 	AgentID          string   `json:"agent_id"`
 	MachineID        string   `json:"machine_id,omitempty"`
 	TargetSlotID     string   `json:"target_slot_id,omitempty"`
 	AttemptedSlotIDs []string `json:"attempted_slot_ids,omitempty"`
-	WorkItemID       string `json:"work_item_id"`
-	CorrelationID    string `json:"correlation_id"`
-	Trigger          string `json:"trigger"`
-	InputWatermark   int64  `json:"input_watermark"`
-	OriginUserID     string `json:"origin_user_id"`
-	ConfigVersion    int    `json:"config_version"`
-	State            string `json:"state"`
-	WaitingReason    string `json:"waiting_reason,omitempty"`
-	AttemptCount     int    `json:"attempt_count"`
-	CurrentAttemptID string `json:"current_attempt_id,omitempty"`
-	FailureStage     string `json:"failure_stage,omitempty"`
-	FailureReason    string `json:"failure_reason,omitempty"`
-	FailureDetail    string `json:"failure_detail,omitempty"`
-	Retryable        bool   `json:"retryable"`
-	ContinueKey      string `json:"continue_key,omitempty"`
-	ResultOutcome    string `json:"result_outcome,omitempty"`
-	ResultMessageID  string `json:"result_message_id,omitempty"`
+	WorkItemID       string   `json:"work_item_id"`
+	CorrelationID    string   `json:"correlation_id"`
+	Trigger          string   `json:"trigger"`
+	InputWatermark   int64    `json:"input_watermark"`
+	OriginUserID     string   `json:"origin_user_id"`
+	ConfigVersion    int      `json:"config_version"`
+	State            string   `json:"state"`
+	WaitingReason    string   `json:"waiting_reason,omitempty"`
+	AttemptCount     int      `json:"attempt_count"`
+	CurrentAttemptID string   `json:"current_attempt_id,omitempty"`
+	FailureStage     string   `json:"failure_stage,omitempty"`
+	FailureReason    string   `json:"failure_reason,omitempty"`
+	FailureDetail    string   `json:"failure_detail,omitempty"`
+	Retryable        bool     `json:"retryable"`
+	ContinueKey      string   `json:"continue_key,omitempty"`
+	ResultOutcome    string   `json:"result_outcome,omitempty"`
+	ResultMessageID  string   `json:"result_message_id,omitempty"`
 	// ResultPreview is a one-line summary read back from the linked reply; not persisted
 	// and not limited by the chat message window.
 	ResultPreview string `json:"result_preview,omitempty"`
@@ -293,7 +293,7 @@ func validTrigger(value string) bool {
 
 // triggerFromWork returns the first displayable trigger from the work item triggers; defaults to free when unknown.
 func triggerFromWork(triggers []string) string {
-	for _, candidate := range []string{"automation", "mention", "group_first", "group_handoff", "direct", "start", "free"} {
+	for _, candidate := range []string{"automation", "schedule", "mention", "group_first", "group_handoff", "direct", "start", "free"} {
 		for _, trigger := range triggers {
 			if trigger == candidate {
 				return candidate

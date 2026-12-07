@@ -128,6 +128,7 @@ type Topic struct {
 	ID               string            `json:"id"`
 	WorkspaceID      string            `json:"workspace_id"`
 	ParentTopicID    string            `json:"parent_topic_id,omitempty"`
+	Kind             string            `json:"kind"`
 	Title            string            `json:"title"`
 	Visibility       string            `json:"visibility"`
 	Mode             string            `json:"mode"`
@@ -405,12 +406,20 @@ type MessageList struct {
 	HasMore bool      `json:"has_more"`
 }
 
-// Trigger sources; consistent with the Run.trigger enum. direct is reserved for explicit T05 assignment and is not produced here.
+// Topic kind identifiers distinguish standard collaboration topics from dedicated bot home topics.
+const (
+	KindStandard = "standard"
+	KindBotHome  = "bot_home"
+)
+
+// Trigger sources; consistent with the Run.trigger enum.
 const (
 	TriggerMention      = "mention"
+	TriggerDirect       = "direct"
 	TriggerGroupFirst   = "group_first"
 	TriggerGroupHandoff = "group_handoff"
 	TriggerAutomation   = "automation"
+	TriggerSchedule     = "schedule"
 	TriggerFree         = "free"
 	TriggerStart        = "start"
 
@@ -420,7 +429,7 @@ const (
 )
 
 // explicitTriggers is "explicit work": ending the round does not cancel them, and an old round ending does not affect execution.
-var explicitTriggers = []string{TriggerMention, TriggerGroupFirst, TriggerGroupHandoff, TriggerAutomation, TriggerStart, "direct"}
+var explicitTriggers = []string{TriggerMention, TriggerDirect, TriggerGroupFirst, TriggerGroupHandoff, TriggerAutomation, TriggerSchedule, TriggerStart}
 
 // visibilityValues / modeValues / statusValues are the stable enum values.
 var (

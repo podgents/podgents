@@ -192,6 +192,7 @@ func truncateRunes(value string, limit int) string {
 }
 
 type topicPromptRow struct {
+	Kind              string
 	Title             string
 	Visibility        string
 	Mode              string
@@ -236,10 +237,10 @@ func (s *Service) loadTopicPromptRow(ctx context.Context, workspaceID, topicID s
 	var row topicPromptRow
 	var rulesRaw []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT title, visibility, mode, status, background, group_name, group_prompt, group_routing_rules
+		SELECT kind, title, visibility, mode, status, background, group_name, group_prompt, group_routing_rules
 		FROM topics WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
 		workspaceID, topicID,
-	).Scan(&row.Title, &row.Visibility, &row.Mode, &row.Status, &row.Background, &row.GroupName,
+	).Scan(&row.Kind, &row.Title, &row.Visibility, &row.Mode, &row.Status, &row.Background, &row.GroupName,
 		&row.GroupPrompt, &rulesRaw)
 	if err != nil {
 		return topicPromptRow{}, unavailable()
@@ -505,14 +506,21 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	}
 	intro := promptIntro(topicID, topicRow, run, firstRun, len(inputBodies),
 		hasPermissionPoint(execution.PermissionPoints, v1.PermTopicMessage))
+	// Bot memory, open todos, and wakeup provenance are injected strictly into Dynamic so the
+	// stable Prefix and PrefixHash remain cacheable across memory/todo edits.
+	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID)
+	if botErr != nil {
+		return promptContext{}, botErr
+	}
+	botBlock := renderBotPromptSection(execution.AgentID, topicRow.Kind, botCtx)
 
 	// Messages are added newest to oldest until the dynamic budget is exhausted; the newest one
-	// is always kept. The intro and repository sections are already fixed, so their size comes off
-	// the budget before any message is selected.
+	// is always kept. The intro, bot context, and repository sections are already fixed, so their
+	// size comes off the budget before any message is selected.
 	selected := make([]promptSource, 0, len(history))
 	used := estimateTokens(topicRow.Background) + estimateTokens(topicRow.GroupPrompt) +
 		estimateTokens(strings.Join(inputBodies, "\n")) +
-		estimateTokens(intro) + estimateTokens(reposBlock)
+		estimateTokens(intro) + estimateTokens(botBlock) + estimateTokens(reposBlock)
 	var omitted int
 	var omittedNewest, omittedOldest int64
 	for index, message := range history {
@@ -588,6 +596,7 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 		builder.WriteString("\n### 工作群约定（" + topicRow.GroupName + "）\n" + strings.TrimSpace(topicRow.GroupPrompt) + "\n")
 	}
 	builder.WriteString(routingPrompt(topicID, topicRow, participants))
+	builder.WriteString(botBlock)
 	builder.WriteString(reposBlock)
 	builder.WriteString("\n## 成员\n")
 	builder.WriteString(participantRoster(participants, execution.Name, execution.AgentID))
@@ -633,6 +642,9 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	// Response rules go last: the parts above say what happened, this says how to respond.
 	builder.WriteString("\n## 如何回应\n")
 	builder.WriteString(respondingGuidelines(topicRow.Mode, run.Trigger, countAgentParticipants(participants)))
+	if botCtx != nil && botCtx.Wakeup != nil && botCtx.Wakeup.isAutonomous() {
+		builder.WriteString("- 本次为自主唤醒：若检查后无实质进展、无新发现且不需要人工介入，请勿发消息，仅输出 " + v1.NoReplyToken + " 保持静默。\n")
+	}
 
 	return promptContext{
 		Prefix:          prefix,
@@ -743,13 +755,17 @@ func promptIntro(topicID string, topic topicPromptRow, run Run, firstRun bool, i
 	builder.WriteString("标题：" + topic.Title + "\n")
 	builder.WriteString("ID：" + topicID + "\n")
 	builder.WriteString("可见性：" + visibilityPrompt(topic.Visibility) + "\n")
-	builder.WriteString("模式：" + modePrompt(topic.Mode) + "\n")
+	if topic.Kind == "bot_home" {
+		builder.WriteString("模式：Bot 常驻主会话（直接发消息即可触发，无需 @）。\n")
+	} else {
+		builder.WriteString("模式：" + modePrompt(topic.Mode) + "\n")
+	}
 	builder.WriteString("状态：" + statusPrompt(topic.Status) + "\n")
 	builder.WriteString(fmt.Sprintf("这轮轮到你：%s；消息已带到 #%d。\n", triggerPrompt(run.Trigger), run.InputWatermark))
 	if inputs > 0 {
 		builder.WriteString(fmt.Sprintf("这轮有 %d 条新输入，列在下面。\n", inputs))
 	}
-	builder.WriteString(nextStepPrompt(topic.Mode, firstRun, topicID))
+	builder.WriteString(nextStepPrompt(topic.Mode, firstRun && topic.Kind != "bot_home", topicID))
 	builder.WriteString(topicStatusBlock(topicID))
 	builder.WriteString(replyInstruction(topicID, canPost))
 	return builder.String()
@@ -880,6 +896,8 @@ func triggerPrompt(trigger string) string {
 		return "工作群里上一环节交接给你"
 	case "automation":
 		return "自动化流程把这项工作交给你"
+	case "schedule":
+		return "到达定时唤醒计划"
 	case "start":
 		return "子话题创建者启动了讨论"
 	case "direct":
@@ -966,6 +984,8 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 			builder.WriteString("- 工作群里上一环节把工作交接给了你，接着做。\n")
 		case "automation":
 			builder.WriteString("- 自动化流程把这项工作交给你，按指令完成。\n")
+		case "schedule":
+			builder.WriteString("- 本次为自主定时唤醒，按唤醒指令检查并处理；若无实质进展则保持静默。\n")
 		case "start":
 			builder.WriteString("- 子话题创建者启动了讨论，先读启动前的内容，再决定如何接手。\n")
 		case "direct":
