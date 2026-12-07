@@ -1,27 +1,28 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
-import { ShowcaseFrame, ShowcaseLightbox, type ShowcaseViewId } from "@/components/site/ShowcaseMedia";
+import { LiveAutoOpsDemo, LiveDeliveryDemo } from "@/components/site/LiveDeliveryOpsDemo";
+import { LiveTopicsDemo } from "@/components/site/LiveTopicsDemo";
+import { LiveAgentsDemo, LiveWorkGroupDemo } from "@/components/site/LiveWorkGroupAgentsDemo";
 import { useReveal } from "@/hooks/useReveal";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
 interface BandTab {
-  id: ShowcaseViewId;
+  id: string;
   label: string;
-  alt: string;
+  render: () => ReactNode;
 }
 
 interface ProductBandProps {
   title: string;
   summary: string;
   views: readonly [BandTab, ...BandTab[]];
-  onInspect: (view: ShowcaseViewId, alt: string) => void;
   bordered?: boolean;
 }
 
-/** Clean editorial capability band pairing concise copy with real PodGents product captures. */
-function ProductBand({ title, summary, views, onInspect, bordered = true }: ProductBandProps) {
-  const [selected, setSelected] = useState<ShowcaseViewId>(views[0].id);
+/** Clean editorial capability band pairing concise copy with live 1:1 vector PodGents workspaces. */
+function ProductBand({ title, summary, views, bordered = true }: ProductBandProps) {
+  const [selected, setSelected] = useState<string>(views[0].id);
   const { ref, visible } = useReveal();
   const active = views.find((item) => item.id === selected) ?? views[0];
   const panelId = `feature-panel-${views[0].id}`;
@@ -62,9 +63,7 @@ function ProductBand({ title, summary, views, onInspect, bordered = true }: Prod
                     onClick={() => setSelected(view.id)}
                     className={cn(
                       "inline-flex h-8 items-center rounded-pill px-4 text-small font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:shadow-ring",
-                      isSelected
-                        ? "bg-brand-solid text-on-brand"
-                        : "text-ink-2 hover:text-ink",
+                      isSelected ? "bg-brand-solid text-on-brand" : "text-ink-2 hover:text-ink",
                     )}
                   >
                     {view.label}
@@ -75,19 +74,18 @@ function ProductBand({ title, summary, views, onInspect, bordered = true }: Prod
           ) : null}
         </div>
 
-        <ShowcaseFrame view={active.id} alt={active.alt} panelId={panelId} onInspect={onInspect} />
+        <div id={panelId} role="tabpanel">
+          {active.render()}
+        </div>
       </div>
     </section>
   );
 }
 
-/** Real product showcase sections highlighting PodGents' core engineering and operations surfaces. */
+/** Interactive 1:1 live vector product showcases for PodGents' core engineering and operations surfaces. */
 export function FeatureShowcases() {
   const { locale } = useI18n();
   const zh = locale === "zh-CN";
-  const [inspecting, setInspecting] = useState<{ view: ShowcaseViewId; alt: string } | null>(null);
-
-  const handleInspect = (view: ShowcaseViewId, alt: string) => setInspecting({ view, alt });
 
   return (
     <div id="features" className="scroll-mt-16">
@@ -96,26 +94,21 @@ export function FeatureShowcases() {
         title={zh ? "像在工作群里一样，让多个 Agent 并肩推进" : "Multi-agent threads built for parallel engineering."}
         summary={
           zh
-            ? "在卡片墙里同时跟进多条研发线程，或切入分栏模式深挖日志、代码 diff 与子话题压测——每个 Agent 按专长自然接力，无需手动来回复制。"
-            : "Follow parallel workstreams on the live card wall or switch to split mode for deep log triage, code diffs, and isolated subtopic runs."
+            ? "在卡片墙里同时跟进多条研发线程，或切入分栏模式深挖日志、代码 diff 与工具轨迹——每个 Agent 按专长自然接力，无需手动来回复制。"
+            : "Follow parallel workstreams on the live card wall or switch to split mode for deep log triage, code diffs, and expandable tool traces."
         }
         views={[
           {
             id: "topics-cards",
             label: zh ? "话题卡片墙" : "Card Wall",
-            alt: zh
-              ? "PodGents 话题卡片墙：并行查看多个活跃研发话题并直接在卡片内回复"
-              : "PodGents Topic Card Wall displaying live parallel multi-agent threads",
+            render: () => <LiveTopicsDemo key="feat-cards" initialLayout="cards" />,
           },
           {
             id: "topics-split",
             label: zh ? "分栏深挖" : "Split View",
-            alt: zh
-              ? "PodGents 话题分栏视图：完整对话流、diff 代码块与多 Agent 协作记录"
-              : "PodGents split topic thread with agent handoffs and inline code diffs",
+            render: () => <LiveTopicsDemo key="feat-split" initialLayout="split" />,
           },
         ]}
-        onInspect={handleInspect}
       />
 
       <ProductBand
@@ -129,19 +122,14 @@ export function FeatureShowcases() {
           {
             id: "delivery",
             label: zh ? "多集群发布" : "Multi-Cluster Deploy",
-            alt: zh
-              ? "PodGents 应用发布页：多集群同步发布记录、值守 Agent 与一键回滚"
-              : "PodGents multi-cluster app delivery with target cluster health and rollback controls",
+            render: () => <LiveDeliveryDemo />,
           },
           {
             id: "autoops",
             label: zh ? "自动运维值守" : "24/7 Auto-Ops",
-            alt: zh
-              ? "PodGents 自动运维：值守 Agent 告警诊断结论与自动执行操作时间线"
-              : "PodGents Auto-Ops incident drawer with autonomous diagnosis and executed actions",
+            render: () => <LiveAutoOpsDemo />,
           },
         ]}
-        onInspect={handleInspect}
       />
 
       <ProductBand
@@ -155,22 +143,15 @@ export function FeatureShowcases() {
           {
             id: "workgroup",
             label: zh ? "工作群交接流" : "Work Group Flow",
-            alt: zh
-              ? "PodGents 工作群详情页：首位响应与条件交接流程图、名册与自动化规则"
-              : "PodGents Work Group page showing the visual handoff graph, roster, and automation rules",
+            render: () => <LiveWorkGroupDemo />,
           },
           {
             id: "agents",
             label: zh ? "智能体与运行时池" : "Agents & Pools",
-            alt: zh
-              ? "PodGents 智能体管理页：混合调度 Claude Code、Codex、Gemini 与多备选运行时池"
-              : "PodGents Agents directory mixing Claude Code, Codex, and Gemini with fallback pools",
+            render: () => <LiveAgentsDemo />,
           },
         ]}
-        onInspect={handleInspect}
       />
-
-      <ShowcaseLightbox item={inspecting} onClose={() => setInspecting(null)} />
     </div>
   );
 }
