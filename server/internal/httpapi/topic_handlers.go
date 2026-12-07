@@ -6,8 +6,17 @@ import (
 	"strings"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/topic"
 )
+
+// topicActor maps a request principal to a topic actor, preserving agent identity for run tokens.
+func topicActor(principal auth.Principal) topic.Actor {
+	if principal.Run != nil {
+		return topic.AgentRunActor(principal.Run.AgentID, principal.UserID, principal.Run.RunID)
+	}
+	return topic.UserActor(principal.UserID)
+}
 
 func queryLimit(value string) int {
 	if value == "" {
@@ -97,7 +106,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, _ := principalFrom(r.Context())
 	item, err := s.Topics.CreateWithActor(r.Context(), pathParam(r, "workspace_id"),
-		topic.UserActor(principal.UserID), body, requestMeta(r))
+		topicActor(principal), body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -130,7 +139,7 @@ func (s *Server) handleStartTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, _ := principalFrom(r.Context())
 	item, err := s.Topics.Start(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "topic_id"),
-		topic.UserActor(principal.UserID), requestMeta(r))
+		topicActor(principal), requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -198,14 +207,10 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := principalFrom(r.Context())
-	actor := topic.UserActor(principal.UserID)
-	if principal.Run != nil {
-		// Run credentials speak for an agent: author is the agent, originator remains the run initiator.
-		// The message is stamped with the run so the run's result can refer to it.
-		actor = topic.AgentRunActor(principal.Run.AgentID, principal.UserID, principal.Run.RunID)
-	}
+	// Run credentials speak for an agent: author is the agent, originator remains the run initiator,
+	// and the message is stamped with the run so the run's result can refer to it.
 	item, err := s.Topics.PostMessage(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "topic_id"), actor, body, requestMeta(r))
+		pathParam(r, "topic_id"), topicActor(principal), body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -279,7 +284,7 @@ func (s *Server) handleCreateSubtopic(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, _ := principalFrom(r.Context())
 	item, err := s.Topics.CreateSubtopic(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "topic_id"), topic.UserActor(principal.UserID), body, requestMeta(r))
+		pathParam(r, "topic_id"), topicActor(principal), body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
