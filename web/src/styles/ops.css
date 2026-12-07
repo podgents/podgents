@@ -179,6 +179,56 @@
   color: var(--terra-600);
 }
 
+/* Compact Markdown styling for incident summaries and alert activity notes. */
+.ops-prose .md p {
+  margin: 0 0 8px;
+}
+
+.ops-prose .md > *:last-child {
+  margin-bottom: 0;
+}
+
+.ops-prose .md strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ops-prose .md :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  font-size: 0.92em;
+  color: var(--brand-soft-ink);
+}
+
+.ops-prose .md a {
+  color: var(--brand-soft-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--brand-soft-ink) 35%, transparent);
+}
+
+.ops-prose .md a:hover {
+  text-decoration-color: currentColor;
+}
+
+.ops-prose .md h1,
+.ops-prose .md h2,
+.ops-prose .md h3,
+.ops-prose .md h4 {
+  margin: 10px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ops-prose .md hr {
+  height: 0;
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+}
+
 [data-motion="reduced"] .ops-guardian-chip,
 [data-motion="reduced"] .ops-card-pill,
 [data-motion="reduced"] .ops-live-dot,

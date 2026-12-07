@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Modal } from "@/components/ui/modal";
 import { Pill, Tag } from "@/components/ui/pill";
+import { Timeline, TimelineContent, TimelineIndicator, TimelineItem, TimelineSeparator } from "@/components/ui/timeline";
+import { cn } from "@/lib/cn";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { useToast } from "@/components/ui/toast";
 import { StatePanel } from "@/components/ui/state-panel";
@@ -112,56 +114,62 @@ export function VersionHistoryPane({
               <b className="text-body font-semibold text-ink">{t("agent.versions.empty")}</b>
             </div>
           ) : (
-            <ol className="m-0 flex list-none flex-col p-0" data-testid="agent-version-list">
-              {items.map((item) => (
-                <li
+            <Timeline defaultValue={0} className="px-4 py-1.5" data-testid="agent-version-list">
+              {items.map((item, index) => (
+                <TimelineItem
                   key={item.version}
-                  className="flex items-start gap-3 border-b border-line-soft px-4 py-3 last:border-b-0"
+                  step={index + 1}
+                  className="border-b border-line-soft py-3 last:border-b-0 group-data-[orientation=vertical]/timeline:ms-7 group-data-[orientation=vertical]/timeline:pb-3 group-data-[orientation=vertical]/timeline:last:pb-3"
                 >
-                  <span
-                    className={
+                  <TimelineSeparator className="group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[18px] group-data-[orientation=vertical]/timeline:h-[calc(100%-1.125rem)] group-data-[orientation=vertical]/timeline:translate-y-[13px]" />
+                  <TimelineIndicator
+                    className={cn(
+                      "size-2 border-0 group-data-[orientation=vertical]/timeline:-left-5 group-data-[orientation=vertical]/timeline:top-[18px]",
                       item.current
-                        ? "mt-1.5 h-2 w-2 flex-none rounded-full bg-brand-500"
-                        : "mt-1.5 h-2 w-2 flex-none rounded-full bg-line-2"
-                    }
-                    aria-hidden="true"
+                        ? "bg-brand-500 ring-[3px] ring-sage-100"
+                        : item.restored_from
+                          ? "bg-info ring-[3px] ring-info-bg"
+                          : "bg-line-2",
+                    )}
                   />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="text-body font-semibold text-ink">{format.relative(item.created_at)}</span>
-                      <span className="text-mini text-ink-3">{actorName(item.created_by)}</span>
-                      {item.current ? <Pill tone="ok" size="sm">{t("agent.versions.currentBadge")}</Pill> : null}
-                      {item.restored_from ? (
-                        <Pill tone="info" size="sm">{t("agent.versions.restoredBadge")}</Pill>
-                      ) : null}
+                  <TimelineContent className="flex items-start gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="text-body font-semibold text-ink">{format.relative(item.created_at)}</span>
+                        <span className="text-mini text-ink-3">{actorName(item.created_by)}</span>
+                        {item.current ? <Pill tone="ok" size="sm">{t("agent.versions.currentBadge")}</Pill> : null}
+                        {item.restored_from ? (
+                          <Pill tone="info" size="sm">{t("agent.versions.restoredBadge")}</Pill>
+                        ) : null}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {item.changes.length === 0 ? (
+                          <Tag>{t("agent.versions.initial")}</Tag>
+                        ) : (
+                          <>
+                            {item.changes.slice(0, VISIBLE_CHANGES).map((change) => (
+                              <Tag key={change}>{changeLabel(t, change)}</Tag>
+                            ))}
+                            {item.changes.length > VISIBLE_CHANGES ? (
+                              <Tag className="font-mono">+{item.changes.length - VISIBLE_CHANGES}</Tag>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      {item.changes.length === 0 ? (
-                        <Tag>{t("agent.versions.initial")}</Tag>
-                      ) : (
-                        <>
-                          {item.changes.slice(0, VISIBLE_CHANGES).map((change) => (
-                            <Tag key={change}>{changeLabel(t, change)}</Tag>
-                          ))}
-                          {item.changes.length > VISIBLE_CHANGES ? (
-                            <Tag className="font-mono">+{item.changes.length - VISIBLE_CHANGES}</Tag>
-                          ) : null}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <span className="hidden flex-none text-mini text-ink-4 tabular-nums desk:block">
-                    {format.dateTime(item.created_at)}
-                  </span>
-                  {canManage && !item.current ? (
-                    <Button size="sm" variant="ghost" onClick={() => setTarget(item)}>
-                      <RotateCcw className="ic h-3.5 w-3.5" aria-hidden="true" />
-                      {t("agent.versions.restore")}
-                    </Button>
-                  ) : null}
-                </li>
+                    <span className="hidden flex-none text-mini text-ink-4 tabular-nums desk:block">
+                      {format.dateTime(item.created_at)}
+                    </span>
+                    {canManage && !item.current ? (
+                      <Button size="sm" variant="ghost" onClick={() => setTarget(item)}>
+                        <RotateCcw className="ic h-3.5 w-3.5" aria-hidden="true" />
+                        {t("agent.versions.restore")}
+                      </Button>
+                    ) : null}
+                  </TimelineContent>
+                </TimelineItem>
               ))}
-            </ol>
+            </Timeline>
           )}
         </CardContent>
       </Card>
