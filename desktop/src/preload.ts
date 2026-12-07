@@ -388,11 +388,12 @@ function installDesktopChrome(): void {
       left: var(--podgents-wco-left, 0px);
       right: var(--podgents-wco-right, 0px);
       height: var(--podgents-wco-height, 36px);
-      z-index: 25;
+      z-index: 35;
       -webkit-app-region: drag;
     }
     html.podgents-desktop-wco.podgents-desktop-has-sidebar .podgents-drag-strip {
       left: max(68px, var(--podgents-wco-left, 0px));
+      z-index: 25;
     }
   `;
   document.head.appendChild(style);
