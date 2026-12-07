@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -468,5 +470,214 @@ func TestReconcileRespectsActiveLeaseAndExpiredBudget(t *testing.T) {
 	}
 	if status != StatusFailed || errText != "control_plane_restarted" {
 		t.Fatalf("over-budget expired run = %q %q, want failed control_plane_restarted", status, errText)
+	}
+}
+
+// TestResumeWaitsForFreeSlotBeforeClaimingLease ensures a saturated concurrency pool does not
+// claim a database lease that would sit unrenewed while waiting for a slot.
+func TestResumeWaitsForFreeSlotBeforeClaimingLease(t *testing.T) {
+	f := newResumeFixture(t, "workflow_resume_slot_full")
+	steps := []Step{
+		{ID: "step-1", Kind: StepAgent, Target: TargetFixed, AgentID: f.agentID, Instruction: "Step 1"},
+	}
+	workflowID := f.createWorkflow("Slot Guard", steps)
+
+	svc1 := New(f.pool, f.topics, nil, Options{
+		PollInterval:      30 * time.Millisecond,
+		RunTimeout:        5 * time.Minute,
+		LeaseTTL:          30 * time.Second,
+		MaxConcurrentRuns: 1,
+	})
+	run, err := svc1.RunNow(f.ctx, f.workspace, workflowID, f.userID)
+	if err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	_, topicID, work1ID := f.waitForStepWorkItem(run.ID, "step-1")
+	shutdownCtx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	svc1.Shutdown(shutdownCtx)
+	f.completeWorkItem(topicID, work1ID, "Completed while down.")
+
+	// Saturate svc2's only slot and ensure reconcile does not claim the lease.
+	svc2 := New(f.pool, f.topics, nil, Options{
+		PollInterval:      30 * time.Millisecond,
+		RunTimeout:        5 * time.Minute,
+		LeaseTTL:          30 * time.Second,
+		MaxConcurrentRuns: 1,
+	})
+	defer svc2.Shutdown(context.Background())
+	svc2.slots <- struct{}{}
+
+	svc2.reconcileInterrupted(f.ctx)
+
+	var leaseOwner string
+	if err := f.pool.QueryRow(f.ctx, `SELECT lease_owner FROM workflow_runs WHERE id = $1`, run.ID).Scan(&leaseOwner); err != nil {
+		t.Fatal(err)
+	}
+	if leaseOwner != "" {
+		t.Fatalf("claimed lease %q while all concurrency slots were occupied", leaseOwner)
+	}
+
+	// Free the slot and verify resumption now claims a per-attempt lease token and completes.
+	<-svc2.slots
+	svc2.reconcileInterrupted(f.ctx)
+
+	_, output, errText := f.waitForRunStatus(run.ID, StatusSucceeded)
+	if errText != "" || output != "Completed while down." {
+		t.Fatalf("resumed run output=%q err=%q", output, errText)
+	}
+}
+
+// lastBlockConditionLLM decides YES/NO from the latest step output block only, so a
+// condition inside an outer loop can evaluate each inner iteration independently.
+type lastBlockConditionLLM struct{}
+
+func (lastBlockConditionLLM) Enabled() bool { return true }
+
+func (lastBlockConditionLLM) GenerateText(_ context.Context, _, userPrompt string) (string, error) {
+	parts := strings.Split(userPrompt, "---")
+	latest := parts[len(parts)-1]
+	if strings.Contains(latest, "STOP_INNER") {
+		return "YES", nil
+	}
+	return "NO", nil
+}
+
+// TestResumeNestedLoopWithVaryingInnerIterations verifies that replaying a completed inner
+// loop from an earlier outer iteration never consumes rounds belonging to a later outer round.
+func TestResumeNestedLoopWithVaryingInnerIterations(t *testing.T) {
+	f := newResumeFixture(t, "workflow_resume_nested_loop")
+	steps := []Step{
+		{
+			ID:            "outer",
+			Kind:          StepLoop,
+			MaxIterations: 2,
+			Body: []Step{
+				{
+					ID:            "inner",
+					Kind:          StepLoop,
+					MaxIterations: 3,
+					Body: []Step{
+						{ID: "work", Kind: StepAgent, Target: TargetFixed, AgentID: f.agentID, Instruction: "Do inner work"},
+						{
+							ID:        "stop-inner",
+							Kind:      StepCondition,
+							Condition: "latest output contains STOP_INNER",
+							TrueSteps: []Step{{ID: "break-inner", Kind: StepBreak}},
+						},
+					},
+				},
+			},
+		},
+	}
+	workflowID := f.createWorkflow("Nested Loop", steps)
+
+	svc1 := New(f.pool, f.topics, lastBlockConditionLLM{}, Options{
+		PollInterval: 30 * time.Millisecond,
+		RunTimeout:   5 * time.Minute,
+		LeaseTTL:     30 * time.Second,
+	})
+	run, err := svc1.RunNow(f.ctx, f.workspace, workflowID, f.userID)
+	if err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+
+	waitForWorkStepNth := func(nth int) (topicID, workID string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			rows, err := f.pool.Query(f.ctx, `
+				SELECT coalesce(r.topic_id::text, ''), coalesce(s.work_item_id::text, '')
+				FROM workflow_run_steps s
+				JOIN workflow_runs r ON r.id = s.run_id
+				WHERE s.workspace_id = $1 AND s.run_id = $2 AND s.step_id = 'work'
+				ORDER BY s.created_at ASC, s.id ASC`, f.workspace, run.ID)
+			if err == nil {
+				var list [][2]string
+				for rows.Next() {
+					var tID, wID string
+					if scanErr := rows.Scan(&tID, &wID); scanErr == nil && tID != "" && wID != "" {
+						list = append(list, [2]string{tID, wID})
+					}
+				}
+				rows.Close()
+				if len(list) >= nth {
+					return list[nth-1][0], list[nth-1][1]
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for work step #%d", nth)
+		return "", ""
+	}
+
+	// Outer round 1: inner breaks after 1 iteration (summary: "rounds=0 break").
+	topicID, w1 := waitForWorkStepNth(1)
+	f.completeWorkItem(topicID, w1, "r1-i1 STOP_INNER")
+
+	// Outer round 2: inner round 1 does not break, advancing to inner round 2.
+	_, w2 := waitForWorkStepNth(2)
+	f.completeWorkItem(topicID, w2, "r2-i1 continue")
+
+	// Wait for outer round 2, inner round 2 to start, then simulate restart mid-step.
+	_, w3 := waitForWorkStepNth(3)
+
+	shutdownCtx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	svc1.Shutdown(shutdownCtx)
+
+	f.completeWorkItem(topicID, w3, "r2-i2 STOP_INNER")
+
+	svc2 := New(f.pool, f.topics, lastBlockConditionLLM{}, Options{
+		PollInterval: 30 * time.Millisecond,
+		RunTimeout:   5 * time.Minute,
+		LeaseTTL:     30 * time.Second,
+	})
+	defer svc2.Shutdown(context.Background())
+	svc2.reconcileInterrupted(f.ctx)
+
+	_, output, errText := f.waitForRunStatus(run.ID, StatusSucceeded)
+	if errText != "" || output != "r2-i2 STOP_INNER" {
+		t.Fatalf("nested loop resumed output=%q err=%q", output, errText)
+	}
+
+	var userMsgCount int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM topic_messages
+		WHERE workspace_id = $1 AND topic_id = $2 AND author_kind = 'user'`, f.workspace, topicID).Scan(&userMsgCount); err != nil {
+		t.Fatal(err)
+	}
+	if userMsgCount != 3 {
+		t.Fatalf("user messages = %d, want 3 (outer1:1 + outer2:2, no cross-round corruption)", userMsgCount)
+	}
+}
+
+// TestShutdownConcurrentLaunchIsRaceFree verifies Shutdown and launchExecute can race
+// concurrently without triggering a sync.WaitGroup panic or data race.
+func TestShutdownConcurrentLaunchIsRaceFree(t *testing.T) {
+	f := newResumeFixture(t, "workflow_shutdown_race")
+	svc := New(f.pool, f.topics, nil, Options{
+		PollInterval: 20 * time.Millisecond,
+		RunTimeout:   time.Minute,
+		LeaseTTL:     10 * time.Second,
+	})
+	var launchers sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		launchers.Add(1)
+		go func() {
+			defer launchers.Done()
+			svc.launchExecute(uuid.NewString(), uuid.NewString(), f.workspace)
+		}()
+	}
+	shutdownCtx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	svc.Shutdown(shutdownCtx)
+	launchers.Wait()
+
+	// Launching after shutdown must be ignored cleanly.
+	if svc.tryTrackRun(uuid.NewString()) {
+		t.Fatal("tryTrackRun succeeded after Shutdown")
+	}
+	if token := svc.newLeaseToken(); !strings.HasPrefix(token, svc.instanceID+":") {
+		t.Fatalf("unexpected lease token format: %q", token)
 	}
 }

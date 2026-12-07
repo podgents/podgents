@@ -70,6 +70,9 @@ type Service struct {
 	now            func() time.Time
 	slots          chan struct{}
 	instanceID     string
+	mu             sync.Mutex
+	shuttingDown   bool
+	active         map[string]bool
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 	wg             sync.WaitGroup
@@ -104,6 +107,7 @@ func New(pool *pgxpool.Pool, topics *topic.Service, llm TextGenerator, opts Opti
 		pool: pool, topics: topics, llm: llm, opts: opts, now: opts.Now,
 		slots:          make(chan struct{}, opts.MaxConcurrentRuns),
 		instanceID:     uuid.NewString(),
+		active:         map[string]bool{},
 		shutdownCtx:    shutdownCtx,
 		shutdownCancel: shutdownCancel,
 	}
@@ -112,7 +116,11 @@ func New(pool *pgxpool.Pool, topics *topic.Service, llm TextGenerator, opts Opti
 // Shutdown stops in-flight workflow executions without failing their runs and releases their
 // leases immediately so a replacement control plane can resume them on startup.
 func (s *Service) Shutdown(ctx context.Context) {
+	s.mu.Lock()
+	s.shuttingDown = true
 	s.shutdownCancel()
+	s.mu.Unlock()
+
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
@@ -127,9 +135,13 @@ func (s *Service) Shutdown(ctx context.Context) {
 	if _, err := s.pool.Exec(releaseCtx, `
 		UPDATE workflow_runs
 		SET lease_owner = '', lease_expires_at = now()
-		WHERE lease_owner = $1 AND status = 'running'`, s.instanceID); err != nil {
+		WHERE lease_owner LIKE $1 AND status = 'running'`, s.instanceID+":%"); err != nil {
 		s.logger().Error("workflow_shutdown_lease_release_failed", "error", err)
 	}
+}
+
+func (s *Service) newLeaseToken() string {
+	return s.instanceID + ":" + uuid.NewString()
 }
 
 func (s *Service) leaseRenewInterval() time.Duration {
@@ -140,26 +152,73 @@ func (s *Service) leaseRenewInterval() time.Duration {
 	return interval
 }
 
+func (s *Service) isShuttingDown() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shuttingDown
+}
+
+func (s *Service) tryAcquireSlot() bool {
+	if s.isShuttingDown() {
+		return false
+	}
+	select {
+	case s.slots <- struct{}{}:
+		if s.isShuttingDown() {
+			<-s.slots
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) isRunActive(runID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active[runID]
+}
+
+func (s *Service) tryTrackRun(runID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.shuttingDown || s.active[runID] {
+		return false
+	}
+	s.active[runID] = true
+	s.wg.Add(1)
+	return true
+}
+
+func (s *Service) untrackRun(runID string) {
+	s.mu.Lock()
+	delete(s.active, runID)
+	s.mu.Unlock()
+	s.wg.Done()
+}
+
 func (s *Service) launchExecute(runID, workflowID, workspaceID string) {
-	if s.shutdownCtx.Err() != nil {
+	if !s.tryTrackRun(runID) {
 		return
 	}
-	s.wg.Add(1)
 	go func() {
-		defer s.wg.Done()
+		defer s.untrackRun(runID)
 		s.execute(runID, workflowID, workspaceID)
 	}()
 }
 
-func (s *Service) launchResume(runID, workflowID, workspaceID string) {
-	if s.shutdownCtx.Err() != nil {
-		s.releaseLease(runID)
+// launchResume runs an already-claimed, slot-holding resumption in a tracked goroutine.
+func (s *Service) launchResume(runID, workflowID, workspaceID, leaseToken string) {
+	if !s.tryTrackRun(runID) {
+		s.releaseLease(runID, leaseToken)
+		<-s.slots
 		return
 	}
-	s.wg.Add(1)
 	go func() {
-		defer s.wg.Done()
-		s.resume(runID, workflowID, workspaceID)
+		defer s.untrackRun(runID)
+		defer func() { <-s.slots }()
+		s.resumeWithSlot(runID, workflowID, workspaceID, leaseToken)
 	}()
 }
 
@@ -989,9 +1048,11 @@ func (s *Service) reconcileInterrupted(ctx context.Context) {
 }
 
 // resumeOrphanedRuns claims running workflow executions whose lease expired while time
-// remains in their RunTimeout budget and resumes them from persisted step state.
+// remains in their RunTimeout budget and resumes them from persisted step state. A
+// concurrency slot is acquired before claiming the lease so a full pool never leaves a
+// claimed lease unrenewed while waiting for capacity.
 func (s *Service) resumeOrphanedRuns(ctx context.Context) {
-	if s.shutdownCtx.Err() != nil {
+	if s.isShuttingDown() {
 		return
 	}
 	rows, err := s.pool.Query(ctx, `
@@ -1020,21 +1081,31 @@ func (s *Service) resumeOrphanedRuns(ctx context.Context) {
 	}
 	rows.Close()
 	for _, item := range candidates {
+		if s.isRunActive(item.runID) {
+			continue
+		}
+		if !s.tryAcquireSlot() {
+			return
+		}
+		leaseToken := s.newLeaseToken()
 		tag, err := s.pool.Exec(ctx, `
 			UPDATE workflow_runs
 			SET lease_owner = $2, lease_expires_at = now() + make_interval(secs => $3)
 			WHERE workspace_id = $1 AND id = $4
 			  AND status = 'running' AND detached_at IS NULL
 			  AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()`,
-			item.workspaceID, s.instanceID, s.opts.LeaseTTL.Seconds(), item.runID)
+			item.workspaceID, leaseToken, s.opts.LeaseTTL.Seconds(), item.runID)
 		if err != nil {
+			<-s.slots
 			s.logger().Error("workflow_run_resume_claim_failed", "run_id", item.runID, "error", err)
 			continue
 		}
-		if tag.RowsAffected() == 1 {
-			s.logger().Info("workflow_run_resuming", "run_id", item.runID, "workflow_id", item.workflowID)
-			s.launchResume(item.runID, item.workflowID, item.workspaceID)
+		if tag.RowsAffected() != 1 {
+			<-s.slots
+			continue
 		}
+		s.logger().Info("workflow_run_resuming", "run_id", item.runID, "workflow_id", item.workflowID)
+		s.launchResume(item.runID, item.workflowID, item.workspaceID, leaseToken)
 	}
 }
 
@@ -1042,7 +1113,7 @@ func (s *Service) resumeOrphanedRuns(ctx context.Context) {
 // never reached execute. execute claims queued -> running atomically, so duplicate launches
 // are harmless.
 func (s *Service) resumeOrphanedQueued(ctx context.Context) {
-	if s.shutdownCtx.Err() != nil {
+	if s.isShuttingDown() {
 		return
 	}
 	rows, err := s.pool.Query(ctx, `

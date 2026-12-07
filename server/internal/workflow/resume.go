@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -293,6 +294,24 @@ func (ex *execution) ctxInterruption() error {
 		return errDetached
 	}
 	return nil
+}
+
+// parseLoopExecutedRounds extracts how many iterations a completed loop entered from its
+// recorded summary ("rounds=<N>" or "rounds=<N> break") so nested loop replay never consumes
+// rounds belonging to a later outer iteration.
+func parseLoopExecutedRounds(summary string) (int, bool) {
+	fields := strings.Fields(strings.TrimSpace(summary))
+	if len(fields) == 0 || !strings.HasPrefix(fields[0], "rounds=") {
+		return 0, false
+	}
+	completed, err := strconv.Atoi(strings.TrimPrefix(fields[0], "rounds="))
+	if err != nil || completed < 0 {
+		return 0, false
+	}
+	if len(fields) > 1 && fields[1] == "break" {
+		return completed + 1, true
+	}
+	return completed, true
 }
 
 func stepFailure(rec recordedStep) error {

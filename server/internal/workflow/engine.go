@@ -73,33 +73,28 @@ func (s *Service) execute(runID, workflowID, workspaceID string) {
 		s.finishRun(context.Background(), runID, StatusFailed, "", "workflow_not_found", time.Time{})
 		return
 	}
+	leaseToken := s.newLeaseToken()
 	claimCtx, claimCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	tag, err := s.pool.Exec(claimCtx, `UPDATE workflow_runs
 		SET status = 'running', started_at = now(), detached_at = NULL,
 		    lease_owner = $2, lease_expires_at = now() + make_interval(secs => $3)
-		WHERE id = $1 AND status = 'queued'`, runID, s.instanceID, s.opts.LeaseTTL.Seconds())
+		WHERE id = $1 AND status = 'queued'`, runID, leaseToken, s.opts.LeaseTTL.Seconds())
 	claimCancel()
 	if err != nil || tag.RowsAffected() == 0 {
 		return
 	}
-	s.runExecution(run, workflow, s.opts.RunTimeout, nil)
+	s.runExecution(run, workflow, leaseToken, s.opts.RunTimeout, nil)
 }
 
-// resume continues a running workflow whose previous owner exited while budget remained.
-// The lease must already be claimed by this instance.
-func (s *Service) resume(runID, workflowID, workspaceID string) {
-	if !s.acquireSlot() {
-		s.releaseLease(runID)
-		return
-	}
-	defer func() { <-s.slots }()
-
+// resumeWithSlot continues a running workflow whose previous owner exited while budget remained.
+// The caller must already hold both a concurrency slot and leaseToken in workflow_runs.
+func (s *Service) resumeWithSlot(runID, workflowID, workspaceID, leaseToken string) {
 	initCtx, initCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	run, err := s.loadRun(initCtx, workspaceID, runID)
 	initCancel()
 	if err != nil {
 		s.logger().Error("workflow_run_resume_load_failed", "run_id", runID, "error", err)
-		s.releaseLease(runID)
+		s.releaseLease(runID, leaseToken)
 		return
 	}
 	if run.Status != StatusRunning {
@@ -111,7 +106,7 @@ func (s *Service) resume(runID, workflowID, workspaceID string) {
 	}
 	remaining := s.opts.RunTimeout - time.Since(startedAt)
 	if remaining <= 0 {
-		s.releaseLease(runID)
+		s.releaseLease(runID, leaseToken)
 		return
 	}
 	initCtx, initCancel = context.WithTimeout(context.Background(), 15*time.Second)
@@ -126,10 +121,10 @@ func (s *Service) resume(runID, workflowID, workspaceID string) {
 	histCancel()
 	if err != nil {
 		s.logger().Error("workflow_run_resume_steps_failed", "run_id", runID, "error", err)
-		s.releaseLease(runID)
+		s.releaseLease(runID, leaseToken)
 		return
 	}
-	s.runExecution(run, workflow, remaining, history)
+	s.runExecution(run, workflow, leaseToken, remaining, history)
 }
 
 func (s *Service) acquireSlot() bool {
@@ -145,7 +140,7 @@ func (s *Service) acquireSlot() bool {
 	}
 }
 
-func (s *Service) runExecution(run Run, workflow Workflow, budget time.Duration, history *stepHistory) {
+func (s *Service) runExecution(run Run, workflow Workflow, leaseToken string, budget time.Duration, history *stepHistory) {
 	runCtx, cancelRun := context.WithTimeout(context.Background(), budget)
 	defer cancelRun()
 	execCtx, cancelExec := context.WithCancel(runCtx)
@@ -168,7 +163,7 @@ func (s *Service) runExecution(run Run, workflow Workflow, budget time.Duration,
 				cancelExec()
 				return
 			case <-ticker.C:
-				if !s.renewLease(run.ID) {
+				if !s.renewLease(run.ID, leaseToken) {
 					lostLease.Store(true)
 					cancelExec()
 					return
@@ -192,7 +187,7 @@ func (s *Service) runExecution(run Run, workflow Workflow, budget time.Duration,
 	<-leaseDone
 
 	if shuttingDown.Load() || errors.Is(err, errShutdown) {
-		s.releaseLease(run.ID)
+		s.releaseLease(run.ID, leaseToken)
 		s.logger().Info("workflow_run_yielded_for_shutdown", "run_id", run.ID, "workflow_id", workflow.ID)
 		return
 	}
@@ -214,14 +209,14 @@ func (s *Service) runExecution(run Run, workflow Workflow, budget time.Duration,
 	s.finishRun(execCtx, run.ID, StatusSucceeded, ex.last, "", time.Time{})
 }
 
-func (s *Service) renewLease(runID string) bool {
+func (s *Service) renewLease(runID, leaseToken string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE workflow_runs
 		SET lease_expires_at = now() + make_interval(secs => $3)
 		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
-		runID, s.instanceID, s.opts.LeaseTTL.Seconds())
+		runID, leaseToken, s.opts.LeaseTTL.Seconds())
 	if err != nil {
 		// Transient DB errors keep the current execution alive until the lease actually expires.
 		s.logger().Warn("workflow_run_lease_renew_failed", "run_id", runID, "error", err)
@@ -230,14 +225,14 @@ func (s *Service) renewLease(runID string) bool {
 	return tag.RowsAffected() == 1
 }
 
-func (s *Service) releaseLease(runID string) {
+func (s *Service) releaseLease(runID, leaseToken string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE workflow_runs
 		SET lease_owner = '', lease_expires_at = now()
 		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
-		runID, s.instanceID); err != nil {
+		runID, leaseToken); err != nil {
 		s.logger().Error("workflow_run_lease_release_failed", "run_id", runID, "error", err)
 	}
 }
@@ -513,7 +508,11 @@ func (ex *execution) runLoop(step Step, parentID string, iteration int) error {
 		ex.stepSeq++
 		switch rec.status {
 		case StatusSucceeded:
-			for round := 1; round <= maxIterations; round++ {
+			replayLimit := maxIterations
+			if executedRounds, parsed := parseLoopExecutedRounds(rec.output); parsed {
+				replayLimit = executedRounds
+			}
+			for round := 1; round <= replayLimit; round++ {
 				if !ex.history.hasChildInIteration(step.ID, round) {
 					break
 				}
