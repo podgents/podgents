@@ -93,6 +93,51 @@ func TestPrepareDesktopCursorRetriesAfterAnEmptyDraw(t *testing.T) {
 	}
 }
 
+func TestPrepareDesktopCursorSkipsWhenOverlayDisabled(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	t.Setenv("AGENT_DESKTOP_SESSION", "run-4")
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "0")
+
+	if enableDesktopCursor(context.Background()) {
+		t.Fatalf("enableDesktopCursor() = true, want false when PODGENTS_DESKTOP_CURSOR_OVERLAY=0")
+	}
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("calls = %q, want none", got)
+	}
+}
+
+func TestPrepareDesktopCursorRespectsLiveFlagFileWithoutRestart(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	home := t.TempDir()
+	flagPath := filepath.Join(home, ".podgents-cursor-overlay")
+	t.Setenv("AGENT_DESKTOP_HOME", home)
+	t.Setenv("AGENT_DESKTOP_SESSION", "run-5")
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "0")
+
+	if err := os.WriteFile(flagPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatalf("write flag file: %v", err)
+	}
+	executor := &Executor{}
+	executor.prepareDesktopCursor(context.Background())
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("calls while disabled = %q, want none", got)
+	}
+
+	if err := os.WriteFile(flagPath, []byte("1\n"), 0o600); err != nil {
+		t.Fatalf("enable flag file: %v", err)
+	}
+	executor.prepareDesktopCursor(context.Background())
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("calls after live enable = %q, want one", got)
+	}
+}
+
 func TestCursorDrawn(t *testing.T) {
 	cases := map[string]bool{
 		`{"data":{"rendered":true}}`:  true,

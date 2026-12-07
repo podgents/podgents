@@ -1,14 +1,13 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
 /**
- * The bundled agent-desktop CLI can draw a pointer over the desktop while an Agent works. The
- * overlay belongs to a session, so the shell starts one at boot and every tool run inherits its
- * id: each click, hover and typed field is shown at the place it targets, while the real pointer
- * and focus stay with the user. Starting a session draws nothing; the runtime turns the overlay
- * on when a run begins.
+ * The bundled agent-desktop CLI scopes snapshots, traces and optional cursor overlays to a session.
+ * The shell starts one traced session at boot across macOS, Windows and Linux so the floating live
+ * stage can observe desktop automation activity without moving the user's pointer or stealing focus.
  */
 export interface AgentCursorOptions {
   /** Bundled `agent-desktop` binary. */
@@ -21,9 +20,10 @@ export interface AgentCursorOptions {
   run?: AgentCursorRunner;
 }
 
-/** A started overlay session; closing it ends the session and the drawn cursor with it. */
+/** A started desktop automation session; closing it seals the session and ends any overlay. */
 export interface AgentCursorSession {
   id: string;
+  setOverlayEnabled?: (enabled: boolean) => void;
   close(): void;
 }
 
@@ -34,31 +34,75 @@ export type AgentCursorRunner = (
   timeoutMs: number,
 ) => Promise<string>;
 
-/** Only the builds that ship the overlay can draw a cursor. */
+/** Only macOS and Windows ship the native OS-level desktop cursor overlay. */
 export function supportsAgentCursor(platform: NodeJS.Platform): boolean {
   return platform === "darwin" || platform === "win32";
 }
 
-/** Starts the session the overlay draws from, or returns null when this build has none. */
+/** All three desktop platforms support traced agent-desktop sessions for the live stage. */
+export function supportsAgentDesktopSession(platform: NodeJS.Platform): boolean {
+  return platform === "darwin" || platform === "win32" || platform === "linux";
+}
+
+/** Starts a traced session for desktop automation, or returns null when the platform or CLI refuses. */
 export async function startAgentCursorSession(
   options: AgentCursorOptions,
 ): Promise<AgentCursorSession | null> {
-  if (!supportsAgentCursor(options.platform)) return null;
+  if (!supportsAgentDesktopSession(options.platform)) return null;
+  ensurePrivateHome(options.home, options.platform);
   const env = { ...process.env, AGENT_DESKTOP_HOME: options.home };
   const run = options.run ?? runAgentDesktop;
   const timeoutMs = options.timeoutMs ?? 10_000;
   let id: string | null = null;
   try {
-    id = sessionIdOf(await run(options.binary, ["session", "start", "--no-trace"], env, timeoutMs));
+    id = sessionIdOf(await run(options.binary, ["session", "start"], env, timeoutMs));
   } catch {
     return null;
   }
   if (!id) return null;
   const sessionId = id;
+  gcEndedSessions(run, options.binary, env, timeoutMs);
   return {
     id: sessionId,
+    setOverlayEnabled: (enabled: boolean) => {
+      if (!supportsAgentCursor(options.platform)) return;
+      const args = enabled
+        ? ["cursor-overlay", "enable", "--session", sessionId, "--size", "0.5"]
+        : ["cursor-overlay", "disable", "--session", sessionId];
+      try {
+        void run(options.binary, args, env, timeoutMs).catch(() => undefined);
+      } catch {
+        /* Overlay toggle is best-effort and never interrupts running automation. */
+      }
+    },
     close: () => endSession(run, options.binary, env, timeoutMs, sessionId),
   };
+}
+
+/** Ensures the private state directory exists with owner-only permissions before starting a session. */
+function ensurePrivateHome(home: string, platform: NodeJS.Platform): void {
+  try {
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    if (platform !== "win32") fs.chmodSync(home, 0o700);
+  } catch {
+    /* Best-effort: tests may pass non-writable virtual paths handled by a fake runner. */
+  }
+}
+
+/** Reclaims previously ended trace sessions in the background so trace directories stay bounded. */
+function gcEndedSessions(
+  run: AgentCursorRunner,
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): void {
+  try {
+    void run(binary, ["session", "gc", "--ended"], env, timeoutMs).catch(() => {
+      /* Cleanup is best-effort and never blocks session startup. */
+    });
+  } catch {
+    /* Ignore synchronous runner errors from background cleanup. */
+  }
 }
 
 /** Ends the session in the background: the shell is quitting, nothing waits for the answer. */

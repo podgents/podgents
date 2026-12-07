@@ -8,6 +8,7 @@ export function installApplicationMenu(options: {
   checkForUpdates: () => void;
   openSettings: () => void;
   changeServer: () => void;
+  toggleLiveStage: () => void;
 }): void {
   const { messages } = options;
   const isMac = process.platform === "darwin";
@@ -49,6 +50,8 @@ export function installApplicationMenu(options: {
     {
       label: messages.viewMenu,
       submenu: [
+        { label: messages.liveStage, accelerator: "CmdOrCtrl+Shift+L", click: options.toggleLiveStage },
+        { type: "separator" },
         { role: "reload" },
         ...(app.isPackaged ? [] : [{ role: "forceReload" }, { role: "toggleDevTools" }] as MenuItemConstructorOptions[]),
         { type: "separator" },

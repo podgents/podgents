@@ -26,6 +26,9 @@ import {
   type DesktopPermissionId,
 } from "./permissions";
 import { openSetupWindow } from "./setup";
+import { probeAgentDesktopTargetMeta } from "./stage-capture";
+import { StageWatcher } from "./stage-watcher";
+import { StageWindowController } from "./stage-window";
 import { SystemNotifications, type NotificationInput } from "./system-notifications";
 import { clearLeftoverBundles } from "./update-runner";
 import { UpdateService } from "./updater";
@@ -43,6 +46,8 @@ let activeServerUrl: string | null = null;
 let updater: UpdateService | null = null;
 let localRuntime: LocalRuntime | null = null;
 let permissionsService: DesktopPermissionsService | null = null;
+let stageWatcher: StageWatcher | null = null;
+let stageWindow: StageWindowController | null = null;
 let messages: DesktopMessages;
 let loadFailureOpen = false;
 let openSettingsOnLoad = false;
@@ -52,10 +57,15 @@ if (!singleInstance) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      return;
+    }
+    const base = resolveInitialServer();
+    if (base) createMainWindow(base);
+    else openServerSetup(null);
   });
   void app.whenReady().then(boot);
 }
@@ -122,7 +132,8 @@ function boot(): void {
   });
 
   const runtimeDataDir = path.join(app.getPath("userData"), "runtime");
-  const agentDesktopPath = path.join(process.resourcesPath, "runtime", "bin", "agent-desktop");
+  const agentDesktopBinaryName = process.platform === "win32" ? "agent-desktop.exe" : "agent-desktop";
+  const agentDesktopPath = path.join(process.resourcesPath, "runtime", "bin", agentDesktopBinaryName);
   const agentDesktopHome = path.join(runtimeDataDir, "agent-desktop");
   const helperNodePath = resolveDesktopNodePath(process.execPath, process.platform);
 
@@ -177,14 +188,74 @@ function boot(): void {
     execPath: process.execPath,
     dataDir: app.getPath("userData"),
     version: app.getVersion(),
-    // Agent work on this computer is drawn by the bundled overlay instead of the user's pointer.
+    desktopCursorOverlay: state.desktopCursorOverlay === true,
+    // Start a traced desktop session so the floating live stage observes agent actions across all OSes.
     agentCursor: () =>
       startAgentCursorSession({
         binary: agentDesktopPath,
         home: agentDesktopHome,
         platform: process.platform,
       }),
+    onAgentDesktopSession: (sessionId) => stageWatcher?.setAgentDesktopSessionId(sessionId),
     onStatus: (next) => sendToWindow("podgents:local-runtime:status", next),
+  });
+
+  stageWindow = new StageWindowController({
+    platform: process.platform,
+    locale: () => app.getLocale(),
+    initialEnabled: state.liveStageEnabled !== false,
+    initialDesktopCursorOverlay: state.desktopCursorOverlay === true,
+    initialBounds: state.stageBounds,
+    agentDesktopBinary: agentDesktopPath,
+    agentDesktopHome,
+    getScreenRecordingState: async () => {
+      const snapshot = await permissionsService?.snapshot();
+      const item = snapshot?.items.find((entry) => entry.id === "screen_recording");
+      return item?.state ?? "granted";
+    },
+    requestScreenRecordingPermission: async () => {
+      const result = await permissionsService?.request("screen_recording");
+      if (result?.snapshot) sendToWindow("podgents:permissions:status", result.snapshot);
+    },
+    onSavePreferences: (patch) => saveState(patch),
+    onDesktopCursorOverlayChange: (enabled) => localRuntime?.setDesktopCursorOverlay(enabled),
+    onStatusChange: (next) => sendToWindow("podgents:live-stage:status", next),
+  });
+  stageWindow.registerIpc();
+
+  stageWatcher = new StageWatcher({
+    browserNamespace: localRuntime.agentBrowserNamespace(),
+    agentDesktopHome,
+    agentDesktopSessionId: localRuntime.agentDesktopSessionId(),
+    resolveDesktopMeta: (sessionId) =>
+      probeAgentDesktopTargetMeta({
+        binary: agentDesktopPath,
+        home: agentDesktopHome,
+        sessionId,
+      }),
+    onChange: (snapshot) => stageWindow?.updateSnapshot(snapshot),
+  });
+  stageWatcher.start();
+
+  ipcMain.handle("podgents:live-stage:status", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return stageWindow?.status() ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:set-enabled", (event, enabled: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return stageWindow?.setEnabled(enabled === true) ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:set-cursor-overlay", (event, enabled: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return stageWindow?.setDesktopCursorOverlay(enabled === true) ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:open", (event, mode: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return stageWindow?.open(mode === "expanded" ? "expanded" : "mini") ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:hide", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return stageWindow?.hide(true) ?? null;
   });
   ipcMain.handle("podgents:local-runtime:status", () => localRuntime?.statusWithDeviceId());
   ipcMain.handle("podgents:local-runtime:settings:get", () => localRuntime?.settings() ?? null);
@@ -239,6 +310,7 @@ function boot(): void {
     checkForUpdates: () => void updater?.check(true),
     openSettings: () => openPlatformSettings(),
     changeServer: () => openServerSetup(mainWindow),
+    toggleLiveStage: () => void stageWindow?.toggle(),
   });
 
   app.on("activate", () => {
@@ -261,6 +333,8 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  stageWatcher?.stop();
+  stageWindow?.dispose();
   updater?.stop();
   localRuntime?.stop();
 });
@@ -382,6 +456,10 @@ function createMainWindow(base: string): void {
   });
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = null;
+    // On Windows and Linux, a hidden floating stage must not keep the app alive after the main window closes.
+    if (process.platform !== "darwin") {
+      stageWindow?.dispose();
+    }
   });
 
   window.webContents.setWindowOpenHandler(({ url }) => {

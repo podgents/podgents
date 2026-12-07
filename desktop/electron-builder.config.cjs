@@ -37,7 +37,7 @@ module.exports = {
     output: buildDir ? path.resolve(__dirname, "..", buildDir) : "release",
     buildResources: "build",
   },
-  files: ["dist/**/*", "setup/**/*", "build/icon.png", "package.json"],
+  files: ["dist/**/*", "setup/**/*", "stage/**/*", "build/icon.png", "package.json"],
   // Daemon, Pi, the bundled tools, the license notices, and the macOS installer live outside the asar.
   extraResources: [
     { from: "runtime", to: "runtime", filter: ["**/*"] },

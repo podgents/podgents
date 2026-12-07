@@ -79,6 +79,15 @@ interface NotificationShowResult {
   error?: string;
 }
 
+interface DesktopLiveStageStatus {
+  enabled: boolean;
+  visible: boolean;
+  mode: "hidden" | "collapsed" | "mini" | "expanded";
+  sessionCount: number;
+  desktopCursorOverlay: boolean;
+  supportsDesktopCursorOverlay: boolean;
+}
+
 let info: DesktopInfo = { version: "", platform: process.platform };
 try {
   const received = ipcRenderer.sendSync("podgents:info") as DesktopInfo | undefined;
@@ -166,6 +175,17 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
     settings: () => ipcRenderer.invoke("podgents:local-runtime:settings:get") as Promise<LocalRuntimeSettings>,
     saveSettings: (input: LocalRuntimeSettings) =>
       ipcRenderer.invoke("podgents:local-runtime:settings:set", input) as Promise<LocalRuntimeSettings>,
+  },
+  liveStage: {
+    status: () => ipcRenderer.invoke("podgents:live-stage:status") as Promise<DesktopLiveStageStatus>,
+    setEnabled: (enabled: boolean) =>
+      ipcRenderer.invoke("podgents:live-stage:set-enabled", enabled) as Promise<DesktopLiveStageStatus>,
+    setDesktopCursorOverlay: (enabled: boolean) =>
+      ipcRenderer.invoke("podgents:live-stage:set-cursor-overlay", enabled) as Promise<DesktopLiveStageStatus>,
+    open: (mode?: "mini" | "expanded") =>
+      ipcRenderer.invoke("podgents:live-stage:open", mode) as Promise<DesktopLiveStageStatus>,
+    hide: () => ipcRenderer.invoke("podgents:live-stage:hide") as Promise<DesktopLiveStageStatus>,
+    onStatus: (callback: (status: DesktopLiveStageStatus) => void) => subscribe("podgents:live-stage:status", callback),
   },
 });
 

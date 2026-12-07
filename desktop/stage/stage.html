@@ -1,0 +1,1400 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src ws://127.0.0.1:* ws://localhost:*; img-src data: blob:; media-src mediastream: blob:;"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PodGents Live Stage</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --chrome: #f3f6f2;
+        --chrome-2: #e8ede7;
+        --line: #d6ddd5;
+        --ink: #14201b;
+        --ink-2: #4e5c55;
+        --ink-3: #76847d;
+        --screen: #08110e;
+        --screen-grid: rgba(145, 196, 178, 0.12);
+        --screen-line: rgba(145, 196, 178, 0.18);
+        --jade: #1fa07e;
+        --jade-soft: rgba(31, 160, 126, 0.16);
+        --amber: #d99b26;
+        --err: #d9534f;
+        --btn-hover: rgba(20, 32, 27, 0.08);
+        --pill-bg: rgba(20, 32, 27, 0.06);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --chrome: #101b17;
+          --chrome-2: #16241f;
+          --line: #23362f;
+          --ink: #ebf2ee;
+          --ink-2: #b2c2ba;
+          --ink-3: #788c83;
+          --screen: #070e0c;
+          --screen-grid: rgba(114, 186, 160, 0.11);
+          --screen-line: rgba(114, 186, 160, 0.18);
+          --jade: #23b58e;
+          --jade-soft: rgba(35, 181, 142, 0.18);
+          --amber: #e6ac3a;
+          --err: #ec6d66;
+          --btn-hover: rgba(235, 242, 238, 0.1);
+          --pill-bg: rgba(235, 242, 238, 0.07);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: var(--chrome);
+        color: var(--ink);
+        font-family: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+
+      .shell {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--chrome);
+      }
+
+      body[data-mode="collapsed"] .shell {
+        border-radius: 999px;
+      }
+
+      .topbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 32px;
+        padding: 0 8px 0 10px;
+        background: var(--chrome);
+        border-bottom: 1px solid var(--line);
+        -webkit-app-region: drag;
+        flex-shrink: 0;
+      }
+
+      body[data-mode="expanded"] .topbar {
+        height: 42px;
+        padding: 0 10px 0 14px;
+        gap: 10px;
+      }
+
+      body[data-mode="collapsed"] .topbar {
+        height: 100%;
+        border-bottom: none;
+        padding: 0 8px 0 12px;
+      }
+
+      .identity {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      body[data-mode="expanded"] .identity {
+        flex: 0 1 auto;
+        max-width: 42%;
+      }
+
+      .pulse {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--ink-3);
+        flex-shrink: 0;
+        position: relative;
+      }
+
+      .pulse[data-state="live"] {
+        background: var(--jade);
+      }
+
+      .pulse[data-state="live"]::after {
+        content: "";
+        position: absolute;
+        inset: -3px;
+        border-radius: 50%;
+        border: 1.5px solid var(--jade);
+        opacity: 0.55;
+        animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
+      }
+
+      .pulse[data-state="connecting"] {
+        background: var(--amber);
+      }
+
+      .pulse[data-state="error"] {
+        background: var(--err);
+      }
+
+      @keyframes ping {
+        0% {
+          transform: scale(0.9);
+          opacity: 0.7;
+        }
+        75%,
+        100% {
+          transform: scale(1.9);
+          opacity: 0;
+        }
+      }
+
+      .title {
+        font-size: 12px;
+        font-weight: 560;
+        letter-spacing: -0.01em;
+        color: var(--ink);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .tabs {
+        display: none;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+        -webkit-app-region: no-drag;
+      }
+
+      .tabs::-webkit-scrollbar {
+        display: none;
+      }
+
+      body[data-mode="expanded"] .tabs[data-multi="true"] {
+        display: flex;
+      }
+
+      body[data-mode="expanded"] .tabs[data-multi="true"] + .single-title {
+        display: none;
+      }
+
+      .tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 26px;
+        max-width: 150px;
+        padding: 0 9px;
+        border-radius: 7px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--ink-2);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .tab:hover {
+        background: var(--btn-hover);
+      }
+
+      .tab[aria-selected="true"] {
+        background: var(--chrome-2);
+        border-color: var(--line);
+        color: var(--ink);
+      }
+
+      .tab span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .address-wrap {
+        display: none;
+        flex: 1;
+        min-width: 0;
+        justify-content: center;
+        -webkit-app-region: no-drag;
+      }
+
+      body[data-mode="expanded"] .address-wrap {
+        display: flex;
+      }
+
+      .address {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 100%;
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 999px;
+        background: var(--pill-bg);
+        color: var(--ink-2);
+        font-size: 11.5px;
+        font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+        border: none;
+        cursor: default;
+      }
+
+      .address[data-clickable="true"] {
+        cursor: pointer;
+      }
+
+      .address[data-clickable="true"]:hover {
+        background: var(--btn-hover);
+        color: var(--ink);
+      }
+
+      .address-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        -webkit-app-region: no-drag;
+        flex-shrink: 0;
+      }
+
+      .icon-btn,
+      .chip-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        border: none;
+        background: transparent;
+        color: var(--ink-2);
+        font: inherit;
+        cursor: pointer;
+        transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+      }
+
+      .icon-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+      }
+
+      .icon-btn:hover {
+        background: var(--btn-hover);
+        color: var(--ink);
+      }
+
+      .chip-btn {
+        height: 26px;
+        padding: 0 9px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: var(--chrome-2);
+        font-size: 11.5px;
+        font-weight: 540;
+        color: var(--ink);
+      }
+
+      .chip-btn:hover {
+        border-color: var(--jade);
+      }
+
+      .chip-btn[data-active="true"] {
+        background: var(--jade-soft);
+        border-color: var(--jade);
+        color: var(--jade);
+      }
+
+      .chip-btn[hidden],
+      .icon-btn[hidden] {
+        display: none;
+      }
+
+      body[data-mode="mini"] .only-expanded,
+      body[data-mode="collapsed"] .only-expanded,
+      body[data-mode="expanded"] .only-mini,
+      body[data-mode="collapsed"] .only-mini,
+      body[data-mode="mini"] .only-collapsed,
+      body[data-mode="expanded"] .only-collapsed {
+        display: none;
+      }
+
+      .stage-wrap {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        padding: 6px;
+        background: var(--chrome);
+        display: flex;
+      }
+
+      body[data-mode="expanded"] .stage-wrap {
+        padding: 10px;
+      }
+
+      body[data-mode="collapsed"] .stage-wrap {
+        display: none;
+      }
+
+      .screen {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        border-radius: 8px;
+        overflow: hidden;
+        background: var(--screen);
+        border: 1px solid var(--screen-line);
+        display: grid;
+        place-items: center;
+      }
+
+      .screen-grid {
+        position: absolute;
+        inset: 0;
+        background-image: radial-gradient(var(--screen-grid) 1px, transparent 1px);
+        background-size: 20px 20px;
+        pointer-events: none;
+      }
+
+      canvas.viewport,
+      video.viewport {
+        position: relative;
+        z-index: 1;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: none;
+        outline: none;
+      }
+
+      canvas.viewport[data-visible="true"],
+      video.viewport[data-visible="true"] {
+        display: block;
+      }
+
+      body[data-mode="mini"] .screen[data-has-session="true"] {
+        cursor: pointer;
+      }
+
+      body[data-mode="expanded"] canvas.viewport[data-interactive="true"] {
+        cursor: default;
+      }
+
+      .stage-overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        pointer-events: none;
+        overflow: hidden;
+      }
+
+      .virtual-cursor {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 22px;
+        height: 22px;
+        transform: translate(-2px, -2px);
+        opacity: 0;
+        transition: left 260ms cubic-bezier(0.22, 1, 0.36, 1), top 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+        filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
+      }
+
+      .virtual-cursor[data-visible="true"] {
+        opacity: 1;
+      }
+
+      .cursor-ripple {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 26px;
+        height: 26px;
+        margin-left: -13px;
+        margin-top: -13px;
+        border-radius: 50%;
+        border: 2px solid var(--jade);
+        opacity: 0;
+      }
+
+      .cursor-ripple[data-pulse="true"] {
+        animation: ripple 560ms ease-out forwards;
+      }
+
+      @keyframes ripple {
+        0% {
+          transform: scale(0.35);
+          opacity: 0.9;
+        }
+        100% {
+          transform: scale(1.75);
+          opacity: 0;
+        }
+      }
+
+      .fallback-card {
+        position: relative;
+        z-index: 2;
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        max-width: 82%;
+        text-align: center;
+        color: #dce9e3;
+      }
+
+      .fallback-card[data-visible="true"] {
+        display: flex;
+      }
+
+      .fallback-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 13px;
+        border-radius: 999px;
+        background: rgba(18, 33, 28, 0.85);
+        border: 1px solid rgba(114, 186, 160, 0.24);
+        font-size: 12.5px;
+        font-weight: 560;
+        color: #eef6f2;
+      }
+
+      .fallback-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px;
+      }
+
+      .action-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 11px;
+        font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+        color: #9fb8ad;
+      }
+
+      .action-pill[data-latest="true"] {
+        background: var(--jade-soft);
+        border-color: rgba(35, 181, 142, 0.4);
+        color: #79e5c6;
+      }
+
+      .cta-btn {
+        pointer-events: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 13px;
+        border-radius: 8px;
+        border: 1px solid rgba(35, 181, 142, 0.45);
+        background: rgba(31, 160, 126, 0.22);
+        color: #e9fbf5;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 560;
+        cursor: pointer;
+      }
+
+      .cta-btn:hover {
+        background: rgba(31, 160, 126, 0.34);
+      }
+
+      .hud-bar {
+        position: absolute;
+        left: 10px;
+        right: 10px;
+        bottom: 10px;
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        pointer-events: none;
+      }
+
+      .hud-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 72%;
+        height: 24px;
+        padding: 0 9px;
+        border-radius: 999px;
+        background: rgba(7, 14, 12, 0.78);
+        backdrop-filter: blur(8px);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #e5f1eb;
+        font-size: 11px;
+        font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .hud-chip[hidden] {
+        display: none;
+      }
+
+      .hud-action {
+        pointer-events: auto;
+        height: 24px;
+        padding: 0 9px;
+        border-radius: 999px;
+        border: 1px solid rgba(35, 181, 142, 0.45);
+        background: rgba(12, 27, 22, 0.85);
+        color: #a6f2db;
+        font: inherit;
+        font-size: 11px;
+        font-weight: 540;
+        cursor: pointer;
+      }
+
+      .hud-action[hidden] {
+        display: none;
+      }
+
+      .hud-action:hover {
+        background: rgba(31, 160, 126, 0.32);
+      }
+
+      .empty-state {
+        position: relative;
+        z-index: 2;
+        display: none;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: rgba(18, 33, 28, 0.78);
+        border: 1px solid rgba(114, 186, 160, 0.18);
+        color: #94aba1;
+        font-size: 12px;
+      }
+
+      .empty-state[data-visible="true"] {
+        display: inline-flex;
+      }
+    </style>
+  </head>
+  <body data-mode="mini">
+    <div class="shell" id="shell">
+      <header class="topbar">
+        <div class="identity">
+          <span class="pulse" id="pulse" data-state="idle" aria-hidden="true"></span>
+          <div class="tabs" id="tabs" role="tablist" data-multi="false"></div>
+          <span class="title single-title" id="title">Live Stage</span>
+        </div>
+
+        <div class="address-wrap">
+          <button class="address" id="address" type="button" data-clickable="false">
+            <span class="address-text" id="addressText"></span>
+          </button>
+        </div>
+
+        <div class="actions">
+          <button class="chip-btn only-expanded" id="takeoverBtn" type="button" hidden></button>
+          <button class="chip-btn only-expanded" id="focusAppBtn" type="button" hidden></button>
+
+          <button class="icon-btn only-collapsed" id="restoreBtn" type="button" aria-label="Restore">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="5 10 8 7 11 10"></polyline>
+            </svg>
+          </button>
+
+          <button class="icon-btn only-mini" id="expandBtn" type="button" aria-label="Expand">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="10 3 13 3 13 6"></polyline>
+              <polyline points="6 13 3 13 3 10"></polyline>
+              <line x1="13" y1="3" x2="9.2" y2="6.8"></line>
+              <line x1="3" y1="13" x2="6.8" y2="9.2"></line>
+            </svg>
+          </button>
+
+          <button class="icon-btn only-expanded" id="miniBtn" type="button" aria-label="Mini">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 7 13 3"></polyline>
+              <polyline points="12.5 7 9 7 9 3.5"></polyline>
+              <polyline points="7 9 3 13"></polyline>
+              <polyline points="3.5 9 7 9 7 12.5"></polyline>
+            </svg>
+          </button>
+
+          <button class="icon-btn only-mini" id="collapseBtn" type="button" aria-label="Collapse">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <line x1="3.5" y1="8" x2="12.5" y2="8"></line>
+            </svg>
+          </button>
+
+          <button class="icon-btn" id="closeBtn" type="button" aria-label="Hide">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <line x1="4" y1="4" x2="12" y2="12"></line>
+              <line x1="12" y1="4" x2="4" y2="12"></line>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="stage-wrap">
+        <div class="screen" id="screen" data-has-session="false">
+          <div class="screen-grid" aria-hidden="true"></div>
+          <canvas class="viewport" id="browserCanvas" tabindex="0" data-visible="false" data-interactive="false"></canvas>
+          <video class="viewport" id="desktopVideo" autoplay playsinline muted data-visible="false"></video>
+
+          <div class="stage-overlay" aria-hidden="true">
+            <div class="virtual-cursor" id="virtualCursor" data-visible="false">
+              <div class="cursor-ripple" id="cursorRipple"></div>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M4.5 3.5L19.5 11.2L12.7 13.4L10.3 20.2L4.5 3.5Z"
+                  fill="#23b58e"
+                  stroke="#08110e"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </div>
+          </div>
+
+          <div class="fallback-card" id="fallbackCard" data-visible="false">
+            <div class="fallback-badge" id="fallbackTitle"></div>
+            <div class="fallback-actions" id="fallbackActions"></div>
+            <button class="cta-btn" id="fallbackCta" type="button" hidden></button>
+          </div>
+
+          <div class="empty-state" id="emptyState" data-visible="true">
+            <span id="emptyLabel">Idle</span>
+          </div>
+
+          <div class="hud-bar">
+            <span class="hud-chip" id="hudChip" hidden></span>
+            <button class="hud-action" id="hudAction" type="button" hidden></button>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <script>
+      (() => {
+        const api = window.podgentsStage;
+        const params = new URLSearchParams(window.location.search);
+        const initialLocale = (params.get("locale") || navigator.language || "en").toLowerCase();
+        const isZh = initialLocale.startsWith("zh");
+
+        const copy = isZh
+          ? {
+              stage: "运行视窗",
+              idle: "等待操作",
+              expand: "展开",
+              mini: "小窗",
+              collapse: "收起",
+              restore: "还原",
+              hide: "隐藏",
+              takeover: "接管",
+              takingOver: "接管中",
+              openApp: "切到应用",
+              grantScreen: "开启屏幕录制",
+              shareWindow: "共享窗口画面",
+              connecting: "连接中",
+            }
+          : {
+              stage: "Live Stage",
+              idle: "Idle",
+              expand: "Expand",
+              mini: "Mini",
+              collapse: "Collapse",
+              restore: "Restore",
+              hide: "Hide",
+              takeover: "Take over",
+              takingOver: "Controlling",
+              openApp: "Open app",
+              grantScreen: "Enable Screen Recording",
+              shareWindow: "Share window",
+              connecting: "Connecting",
+            };
+
+        const els = {
+          shell: document.getElementById("shell"),
+          pulse: document.getElementById("pulse"),
+          tabs: document.getElementById("tabs"),
+          title: document.getElementById("title"),
+          address: document.getElementById("address"),
+          addressText: document.getElementById("addressText"),
+          takeoverBtn: document.getElementById("takeoverBtn"),
+          focusAppBtn: document.getElementById("focusAppBtn"),
+          restoreBtn: document.getElementById("restoreBtn"),
+          expandBtn: document.getElementById("expandBtn"),
+          miniBtn: document.getElementById("miniBtn"),
+          collapseBtn: document.getElementById("collapseBtn"),
+          closeBtn: document.getElementById("closeBtn"),
+          screen: document.getElementById("screen"),
+          canvas: document.getElementById("browserCanvas"),
+          video: document.getElementById("desktopVideo"),
+          cursor: document.getElementById("virtualCursor"),
+          ripple: document.getElementById("cursorRipple"),
+          fallbackCard: document.getElementById("fallbackCard"),
+          fallbackTitle: document.getElementById("fallbackTitle"),
+          fallbackActions: document.getElementById("fallbackActions"),
+          fallbackCta: document.getElementById("fallbackCta"),
+          emptyState: document.getElementById("emptyState"),
+          emptyLabel: document.getElementById("emptyLabel"),
+          hudChip: document.getElementById("hudChip"),
+          hudAction: document.getElementById("hudAction"),
+        };
+
+        els.expandBtn.title = copy.expand;
+        els.miniBtn.title = copy.mini;
+        els.collapseBtn.title = copy.collapse;
+        els.restoreBtn.title = copy.restore;
+        els.closeBtn.title = copy.hide;
+        els.emptyLabel.textContent = copy.idle;
+        els.focusAppBtn.textContent = copy.openApp;
+
+        const ctx = els.canvas.getContext("2d");
+
+        let state = {
+          mode: "mini",
+          platform: "darwin",
+          locale: initialLocale,
+          sessions: [],
+          selectedSessionId: null,
+          capturePlan: null,
+        };
+        let takeover = false;
+        let activeWs = null;
+        let activeWsPort = null;
+        let wsReconnectTimer = null;
+        let wsFrameMeta = { deviceWidth: 1280, deviceHeight: 720 };
+        let wsConnected = false;
+        let wsHasFrame = false;
+        let liveUrlOverride = "";
+        let activeStream = null;
+        let activeCaptureSourceId = null;
+        let waylandStreamActive = false;
+        let lastCursorTs = 0;
+
+        function selectedSession() {
+          if (!state.sessions || state.sessions.length === 0) return null;
+          return state.sessions.find((s) => s.id === state.selectedSessionId) || state.sessions[0] || null;
+        }
+
+        function isStreamSuspended() {
+          return state.mode === "hidden" || state.mode === "collapsed" || document.hidden;
+        }
+
+        function setModeUi(mode) {
+          document.body.dataset.mode = mode === "hidden" ? "mini" : mode;
+          if (mode !== "expanded") takeover = false;
+          updateTakeoverButton();
+          if (isStreamSuspended()) {
+            disconnectBrowserWs();
+            stopDesktopStream();
+            return;
+          }
+          if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+            sendWs({ type: "config", maxFps: mode === "expanded" ? 30 : 12 });
+          }
+        }
+
+        function updateTakeoverButton() {
+          const session = selectedSession();
+          const showBrowserTakeover = state.mode === "expanded" && session && session.kind === "browser";
+          els.takeoverBtn.hidden = !showBrowserTakeover;
+          els.takeoverBtn.dataset.active = takeover ? "true" : "false";
+          els.takeoverBtn.textContent = takeover ? copy.takingOver : copy.takeover;
+          els.canvas.dataset.interactive = showBrowserTakeover && takeover ? "true" : "false";
+
+          const showDesktopFocus = state.mode === "expanded" && session && session.kind === "desktop";
+          els.focusAppBtn.hidden = !showDesktopFocus;
+        }
+
+        function renderTabs() {
+          const sessions = state.sessions || [];
+          const multi = sessions.length > 1;
+          els.tabs.dataset.multi = multi ? "true" : "false";
+          els.tabs.textContent = "";
+          if (!multi) return;
+
+          const current = selectedSession();
+          for (const session of sessions) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "tab";
+            btn.setAttribute("role", "tab");
+            btn.setAttribute("aria-selected", current && current.id === session.id ? "true" : "false");
+            const dot = document.createElement("span");
+            dot.style.width = "6px";
+            dot.style.height = "6px";
+            dot.style.borderRadius = "50%";
+            dot.style.flexShrink = "0";
+            dot.style.background = session.kind === "browser" ? "var(--jade)" : "#5ea8e6";
+            const label = document.createElement("span");
+            label.textContent = session.title;
+            btn.append(dot, label);
+            btn.addEventListener("click", () => {
+              void api?.selectSession(session.id);
+            });
+            els.tabs.appendChild(btn);
+          }
+        }
+
+        function renderHeader() {
+          const session = selectedSession();
+          renderTabs();
+          if (!session) {
+            els.pulse.dataset.state = "idle";
+            els.title.textContent = copy.stage;
+            els.addressText.textContent = "";
+            els.address.dataset.clickable = "false";
+            els.screen.dataset.hasSession = "false";
+            updateTakeoverButton();
+            return;
+          }
+
+          els.screen.dataset.hasSession = "true";
+          els.title.textContent = session.title;
+
+          if (session.kind === "browser") {
+            const url = liveUrlOverride || session.url || "";
+            const browserLive = state.mode === "collapsed" ? session.active : wsConnected;
+            els.pulse.dataset.state = browserLive ? "live" : "connecting";
+            els.addressText.textContent = url.replace(/^https?:\/\//i, "");
+            els.address.dataset.clickable = /^https?:\/\//i.test(url) ? "true" : "false";
+            els.address.dataset.url = url;
+          } else {
+            els.pulse.dataset.state =
+              session.status === "error" ? "error" : session.active ? "live" : "idle";
+            const label = session.windowTitle && session.windowTitle !== session.appName
+              ? `${session.appName} · ${session.windowTitle}`
+              : session.appName;
+            els.addressText.textContent = label;
+            els.address.dataset.clickable = "false";
+            els.address.dataset.url = "";
+          }
+          updateTakeoverButton();
+        }
+
+        function renderVirtualCursor(session) {
+          if (!session || session.kind !== "desktop" || !session.cursor) {
+            els.cursor.dataset.visible = "false";
+            return;
+          }
+          const { x, y, ts } = session.cursor;
+          els.cursor.style.left = `${(x * 100).toFixed(2)}%`;
+          els.cursor.style.top = `${(y * 100).toFixed(2)}%`;
+          els.cursor.dataset.visible = "true";
+          if (ts > lastCursorTs) {
+            lastCursorTs = ts;
+            els.ripple.dataset.pulse = "false";
+            void els.ripple.offsetWidth;
+            els.ripple.dataset.pulse = "true";
+          }
+        }
+
+        function renderDesktopFallback(session, plan) {
+          els.fallbackCard.dataset.visible = "true";
+          els.fallbackTitle.textContent = session.windowTitle || session.appName;
+          els.fallbackActions.textContent = "";
+
+          const actions = (session.recentActions || []).slice(-4);
+          actions.forEach((entry, index) => {
+            const pill = document.createElement("span");
+            pill.className = "action-pill";
+            if (index === actions.length - 1) pill.dataset.latest = "true";
+            pill.textContent = entry.command;
+            els.fallbackActions.appendChild(pill);
+          });
+
+          if (plan && plan.mode === "permission_required") {
+            els.fallbackCta.hidden = false;
+            els.fallbackCta.textContent = copy.grantScreen;
+            els.fallbackCta.onclick = () => void api?.requestScreenRecording();
+          } else if (plan && plan.mode === "wayland_picker") {
+            els.fallbackCta.hidden = false;
+            els.fallbackCta.textContent = copy.shareWindow;
+            els.fallbackCta.onclick = () => void startWaylandShare();
+          } else {
+            els.fallbackCta.hidden = true;
+            els.fallbackCta.onclick = null;
+          }
+        }
+
+        function renderViewport() {
+          const session = selectedSession();
+          els.hudChip.hidden = true;
+          els.hudAction.hidden = true;
+
+          if (!session) {
+            disconnectBrowserWs();
+            stopDesktopStream();
+            els.canvas.dataset.visible = "false";
+            els.video.dataset.visible = "false";
+            els.fallbackCard.dataset.visible = "false";
+            els.emptyState.dataset.visible = "true";
+            els.cursor.dataset.visible = "false";
+            return;
+          }
+
+          els.emptyState.dataset.visible = "false";
+
+          if (isStreamSuspended()) {
+            disconnectBrowserWs();
+            stopDesktopStream();
+            return;
+          }
+
+          if (session.kind === "browser") {
+            stopDesktopStream();
+            els.video.dataset.visible = "false";
+            els.cursor.dataset.visible = "false";
+            connectBrowserWs(session.streamPort);
+            els.canvas.dataset.visible = wsHasFrame ? "true" : "false";
+            els.fallbackCard.dataset.visible = wsHasFrame ? "false" : "true";
+            if (!wsHasFrame) {
+              els.fallbackTitle.textContent = session.title;
+              els.fallbackActions.textContent = "";
+              const pill = document.createElement("span");
+              pill.className = "action-pill";
+              pill.dataset.latest = "true";
+              pill.textContent = copy.connecting;
+              els.fallbackActions.appendChild(pill);
+              els.fallbackCta.hidden = true;
+            }
+            return;
+          }
+
+          disconnectBrowserWs();
+          els.canvas.dataset.visible = "false";
+          renderVirtualCursor(session);
+
+          const plan = state.capturePlan;
+
+          if (plan && plan.mode === "live" && plan.sourceId) {
+            void startDesktopWindowStream(plan.sourceId);
+            if (activeStream) {
+              els.video.dataset.visible = "true";
+              els.fallbackCard.dataset.visible = "false";
+              if (session.lastCommand) {
+                els.hudChip.textContent = session.lastCommand;
+                els.hudChip.hidden = false;
+              }
+            } else {
+              els.video.dataset.visible = "false";
+              renderDesktopFallback(session, plan);
+            }
+            return;
+          }
+
+          if (plan && plan.mode === "wayland_picker" && waylandStreamActive && activeStream) {
+            els.video.dataset.visible = "true";
+            els.fallbackCard.dataset.visible = "false";
+            if (session.lastCommand) {
+              els.hudChip.textContent = session.lastCommand;
+              els.hudChip.hidden = false;
+            }
+            return;
+          }
+
+          stopDesktopStream();
+          els.video.dataset.visible = "false";
+          renderDesktopFallback(session, plan);
+        }
+
+        function sendWs(payload) {
+          if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
+          try {
+            activeWs.send(JSON.stringify(payload));
+          } catch {
+            /* Ignore transient socket send failures. */
+          }
+        }
+
+        function disconnectBrowserWs() {
+          if (wsReconnectTimer) {
+            clearTimeout(wsReconnectTimer);
+            wsReconnectTimer = null;
+          }
+          if (activeWs) {
+            try {
+              activeWs.close();
+            } catch {
+              /* Already closed. */
+            }
+            activeWs = null;
+          }
+          activeWsPort = null;
+          wsConnected = false;
+          wsHasFrame = false;
+          liveUrlOverride = "";
+        }
+
+        function connectBrowserWs(port) {
+          if (!port || (activeWs && activeWsPort === port && activeWs.readyState <= WebSocket.OPEN)) {
+            return;
+          }
+          disconnectBrowserWs();
+          activeWsPort = port;
+          const fps = state.mode === "expanded" ? 30 : 12;
+          let ws;
+          try {
+            ws = new WebSocket(`ws://127.0.0.1:${port}/?pacing=ack&maxFps=${fps}`);
+          } catch {
+            scheduleWsReconnect(port);
+            return;
+          }
+          activeWs = ws;
+
+          ws.addEventListener("open", () => {
+            if (activeWs !== ws) return;
+            wsConnected = true;
+            renderHeader();
+          });
+
+          ws.addEventListener("message", (event) => {
+            if (activeWs !== ws || typeof event.data !== "string") return;
+            let msg;
+            try {
+              msg = JSON.parse(event.data);
+            } catch {
+              return;
+            }
+            if (msg.type === "frame" && typeof msg.data === "string") {
+              if (msg.metadata && typeof msg.metadata.deviceWidth === "number") {
+                wsFrameMeta = {
+                  deviceWidth: msg.metadata.deviceWidth || 1280,
+                  deviceHeight: msg.metadata.deviceHeight || 720,
+                };
+              }
+              drawFrame(msg.data, msg.seq);
+            } else if (msg.type === "url" && typeof msg.url === "string") {
+              liveUrlOverride = msg.url;
+              renderHeader();
+            }
+          });
+
+          ws.addEventListener("close", () => {
+            if (activeWs !== ws) return;
+            wsConnected = false;
+            renderHeader();
+            scheduleWsReconnect(port);
+          });
+
+          ws.addEventListener("error", () => {
+            if (activeWs !== ws) return;
+            wsConnected = false;
+          });
+        }
+
+        function scheduleWsReconnect(port) {
+          if (wsReconnectTimer || isStreamSuspended()) return;
+          wsReconnectTimer = setTimeout(() => {
+            wsReconnectTimer = null;
+            const current = selectedSession();
+            if (current && current.kind === "browser" && current.streamPort === port) {
+              connectBrowserWs(port);
+            }
+          }, 1500);
+        }
+
+        function drawFrame(base64Jpeg, seq) {
+          const img = new Image();
+          img.onload = () => {
+            if (!ctx) return;
+            if (els.canvas.width !== img.naturalWidth || els.canvas.height !== img.naturalHeight) {
+              els.canvas.width = img.naturalWidth;
+              els.canvas.height = img.naturalHeight;
+            }
+            ctx.drawImage(img, 0, 0);
+            if (!wsHasFrame) {
+              wsHasFrame = true;
+              els.canvas.dataset.visible = "true";
+              els.fallbackCard.dataset.visible = "false";
+            }
+            if (typeof seq === "number") {
+              sendWs({ type: "ack", seq });
+            }
+          };
+          img.onerror = () => {
+            if (typeof seq === "number") sendWs({ type: "ack", seq });
+          };
+          img.src = `data:image/jpeg;base64,${base64Jpeg}`;
+        }
+
+        async function startDesktopWindowStream(sourceId) {
+          if (activeCaptureSourceId === sourceId && activeStream) return;
+          stopDesktopStream();
+          activeCaptureSourceId = sourceId;
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+              audio: false,
+              video: {
+                mandatory: {
+                  chromeMediaSource: "desktop",
+                  chromeMediaSourceId: sourceId,
+                  maxFrameRate: state.mode === "expanded" ? 24 : 10,
+                },
+              },
+            });
+            if (activeCaptureSourceId !== sourceId) {
+              stream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            activeStream = stream;
+            els.video.srcObject = stream;
+            els.video.dataset.visible = "true";
+            els.fallbackCard.dataset.visible = "false";
+          } catch {
+            activeCaptureSourceId = null;
+            stopDesktopStream();
+          }
+        }
+
+        async function startWaylandShare() {
+          try {
+            const stream = await navigator.mediaDevices.getDisplayMedia({
+              video: true,
+              audio: false,
+            });
+            stopDesktopStream();
+            activeStream = stream;
+            waylandStreamActive = true;
+            els.video.srcObject = stream;
+            els.video.dataset.visible = "true";
+            els.fallbackCard.dataset.visible = "false";
+            els.hudAction.hidden = true;
+            stream.getTracks().forEach((track) => {
+              track.addEventListener("ended", () => {
+                waylandStreamActive = false;
+                stopDesktopStream();
+                renderViewport();
+              });
+            });
+          } catch {
+            /* User cancelled the Wayland portal picker; keep fallback stage active. */
+          }
+        }
+
+        function stopDesktopStream() {
+          if (activeStream) {
+            activeStream.getTracks().forEach((track) => track.stop());
+            activeStream = null;
+          }
+          activeCaptureSourceId = null;
+          waylandStreamActive = false;
+          els.video.srcObject = null;
+        }
+
+        function mapCanvasPoint(event) {
+          const rect = els.canvas.getBoundingClientRect();
+          const cw = els.canvas.width || wsFrameMeta.deviceWidth;
+          const ch = els.canvas.height || wsFrameMeta.deviceHeight;
+          if (!rect.width || !rect.height || !cw || !ch) return null;
+          const scale = Math.min(rect.width / cw, rect.height / ch);
+          const drawW = cw * scale;
+          const drawH = ch * scale;
+          const offsetX = rect.left + (rect.width - drawW) / 2;
+          const offsetY = rect.top + (rect.height - drawH) / 2;
+          const relX = (event.clientX - offsetX) / drawW;
+          const relY = (event.clientY - offsetY) / drawH;
+          if (relX < 0 || relX > 1 || relY < 0 || relY > 1) return null;
+          return {
+            x: Math.round(relX * wsFrameMeta.deviceWidth),
+            y: Math.round(relY * wsFrameMeta.deviceHeight),
+          };
+        }
+
+        function buttonName(button) {
+          if (button === 1) return "middle";
+          if (button === 2) return "right";
+          return "left";
+        }
+
+        function keyModifiers(event) {
+          let mask = 0;
+          if (event.altKey) mask |= 1;
+          if (event.ctrlKey) mask |= 2;
+          if (event.metaKey) mask |= 4;
+          if (event.shiftKey) mask |= 8;
+          return mask;
+        }
+
+        els.canvas.addEventListener("mousedown", (event) => {
+          if (state.mode === "mini") {
+            void api?.setMode("expanded");
+            return;
+          }
+          if (!takeover) return;
+          els.canvas.focus();
+          const pt = mapCanvasPoint(event);
+          if (!pt) return;
+          sendWs({
+            type: "input_mouse",
+            eventType: "mousePressed",
+            x: pt.x,
+            y: pt.y,
+            button: buttonName(event.button),
+            clickCount: event.detail || 1,
+            modifiers: keyModifiers(event),
+          });
+        });
+
+        els.canvas.addEventListener("mouseup", (event) => {
+          if (state.mode !== "expanded" || !takeover) return;
+          const pt = mapCanvasPoint(event);
+          if (!pt) return;
+          sendWs({
+            type: "input_mouse",
+            eventType: "mouseReleased",
+            x: pt.x,
+            y: pt.y,
+            button: buttonName(event.button),
+            clickCount: event.detail || 1,
+            modifiers: keyModifiers(event),
+          });
+        });
+
+        let lastMoveSent = 0;
+        els.canvas.addEventListener("mousemove", (event) => {
+          if (state.mode !== "expanded" || !takeover) return;
+          const now = performance.now();
+          if (now - lastMoveSent < 24) return;
+          lastMoveSent = now;
+          const pt = mapCanvasPoint(event);
+          if (!pt) return;
+          sendWs({
+            type: "input_mouse",
+            eventType: "mouseMoved",
+            x: pt.x,
+            y: pt.y,
+            modifiers: keyModifiers(event),
+          });
+        });
+
+        els.canvas.addEventListener(
+          "wheel",
+          (event) => {
+            if (state.mode !== "expanded" || !takeover) return;
+            event.preventDefault();
+            const pt = mapCanvasPoint(event);
+            if (!pt) return;
+            sendWs({
+              type: "input_mouse",
+              eventType: "mouseWheel",
+              x: pt.x,
+              y: pt.y,
+              deltaX: Math.round(event.deltaX),
+              deltaY: Math.round(event.deltaY),
+              modifiers: keyModifiers(event),
+            });
+          },
+          { passive: false },
+        );
+
+        els.canvas.addEventListener("keydown", (event) => {
+          if (state.mode !== "expanded" || !takeover) return;
+          event.preventDefault();
+          sendWs({
+            type: "input_keyboard",
+            eventType: "keyDown",
+            key: event.key,
+            code: event.code,
+            text: event.key.length === 1 ? event.key : "",
+            modifiers: keyModifiers(event),
+          });
+        });
+
+        els.canvas.addEventListener("keyup", (event) => {
+          if (state.mode !== "expanded" || !takeover) return;
+          event.preventDefault();
+          sendWs({
+            type: "input_keyboard",
+            eventType: "keyUp",
+            key: event.key,
+            code: event.code,
+            modifiers: keyModifiers(event),
+          });
+        });
+
+        els.screen.addEventListener("click", (event) => {
+          if (state.mode === "mini" && event.target !== els.fallbackCta && event.target !== els.hudAction) {
+            if (selectedSession()) void api?.setMode("expanded");
+          }
+        });
+
+        els.expandBtn.addEventListener("click", () => void api?.setMode("expanded"));
+        els.miniBtn.addEventListener("click", () => void api?.setMode("mini"));
+        els.collapseBtn.addEventListener("click", () => void api?.setMode("collapsed"));
+        els.restoreBtn.addEventListener("click", () => void api?.setMode("mini"));
+        els.closeBtn.addEventListener("click", () => void api?.hide());
+        els.takeoverBtn.addEventListener("click", () => {
+          takeover = !takeover;
+          updateTakeoverButton();
+          if (takeover) els.canvas.focus();
+        });
+        els.focusAppBtn.addEventListener("click", () => void api?.focusDesktopApp());
+        els.address.addEventListener("click", () => {
+          const url = els.address.dataset.url;
+          if (url && /^https?:\/\//i.test(url)) void api?.openExternal(url);
+        });
+
+        els.shell.addEventListener("mouseenter", () => void api?.setInteracting(true));
+        els.shell.addEventListener("mouseleave", () => void api?.setInteracting(false));
+        document.addEventListener("visibilitychange", () => {
+          if (document.hidden) {
+            disconnectBrowserWs();
+            stopDesktopStream();
+          } else {
+            renderHeader();
+            renderViewport();
+          }
+        });
+
+        function applyState(next) {
+          if (!next) return;
+          const prevSession = selectedSession();
+          state = next;
+          const nextSession = selectedSession();
+          if (prevSession?.id !== nextSession?.id) {
+            liveUrlOverride = "";
+            wsHasFrame = false;
+            takeover = false;
+          }
+          setModeUi(next.mode || "mini");
+          renderHeader();
+          renderViewport();
+        }
+
+        if (api) {
+          api.onState(applyState);
+          void api.getState().then(applyState);
+        }
+      })();
+    </script>
+  </body>
+</html>

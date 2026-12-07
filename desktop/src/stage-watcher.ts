@@ -1,0 +1,705 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/**
+ * Watches local agent-browser and agent-desktop session state on disk and produces a unified
+ * snapshot for the floating live stage window across macOS, Windows, and Linux.
+ */
+
+export type StageSessionKind = "browser" | "desktop";
+
+export interface StageActionEntry {
+  command: string;
+  ts: number;
+  ok?: boolean;
+  durationMs?: number;
+  appName?: string;
+  windowId?: string;
+  windowTitle?: string;
+}
+
+export interface StageVirtualCursor {
+  /** Normalized horizontal position inside the target viewport (0..1). */
+  x: number;
+  /** Normalized vertical position inside the target viewport (0..1). */
+  y: number;
+  action: string;
+  ts: number;
+}
+
+export interface BrowserStageSession {
+  id: string;
+  kind: "browser";
+  sessionName: string;
+  title: string;
+  url: string;
+  streamPort: number;
+  engine?: string;
+  pid?: number;
+  updatedAt: number;
+  active: boolean;
+}
+
+export interface DesktopStageSession {
+  id: string;
+  kind: "desktop";
+  sessionId: string;
+  title: string;
+  appName: string;
+  windowId?: string;
+  windowTitle?: string;
+  lastCommand: string;
+  status: "running" | "idle" | "error";
+  cursor?: StageVirtualCursor;
+  recentActions: StageActionEntry[];
+  updatedAt: number;
+  active: boolean;
+}
+
+export type StageSession = BrowserStageSession | DesktopStageSession;
+
+export interface StageSnapshot {
+  sessions: StageSession[];
+  hasActiveSessions: boolean;
+  lastActivityAt: number;
+}
+
+export interface DesktopMetadataHint {
+  appName?: string;
+  windowId?: string;
+  windowTitle?: string;
+  windowBounds?: { x: number; y: number; width: number; height: number };
+}
+
+export interface StageWatcherOptions {
+  /** Directory containing agent-browser session `.stream`/`.pid`/`.target` files. */
+  browserRunDir?: string;
+  /** agent-browser namespace used when `browserRunDir` is omitted. */
+  browserNamespace?: string;
+  /** Root directory passed as `AGENT_DESKTOP_HOME`. */
+  agentDesktopHome?: string;
+  /** Initial active agent-desktop session id. */
+  agentDesktopSessionId?: string | null;
+  /** Polling interval used alongside fs.watch to catch newly created directories. */
+  pollIntervalMs?: number;
+  /** Duration a desktop session remains visible after its last observed automation command. */
+  desktopActiveTtlMs?: number;
+  /** Injectable process liveness probe for unit tests. */
+  isPidAlive?: (pid: number) => boolean;
+  /** Optional hook to enrich redacted trace events with current target window metadata. */
+  resolveDesktopMeta?: (sessionId: string) => Promise<DesktopMetadataHint | null>;
+  /** Clock provider for deterministic testing. */
+  now?: () => number;
+  /** Emitted whenever the observable stage snapshot changes. */
+  onChange: (snapshot: StageSnapshot) => void;
+}
+
+const DEFAULT_POLL_MS = 1_000;
+const DEFAULT_DESKTOP_TTL_MS = 45_000;
+const MAX_TRACE_LINE_BYTES = 256 * 1024;
+const MAX_RECENT_ACTIONS = 8;
+const META_PROBE_MIN_INTERVAL_MS = 2_000;
+
+/** Commands that represent passive shell/health probes rather than active agent automation. */
+const PASSIVE_DESKTOP_COMMANDS = new Set([
+  "status",
+  "permissions",
+  "version",
+  "skills",
+  "session",
+  "cursor-overlay",
+  "trace",
+  "help",
+]);
+
+/** Resolves the default agent-browser run directory for a namespace across macOS, Windows, and Linux. */
+export function resolveAgentBrowserRunDir(namespace: string, homeDir: string = os.homedir()): string {
+  return path.join(homeDir, ".agent-browser", "namespaces", namespace, "run");
+}
+
+/** Derives a compact user-facing title from a browser URL or session identifier. */
+export function formatBrowserTitle(url: string, sessionName: string): string {
+  const trimmed = url.trim();
+  if (trimmed && trimmed !== "about:blank") {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname) return parsed.hostname.replace(/^www\./i, "");
+    } catch {
+      /* Fall back to session name below. */
+    }
+  }
+  return sessionName;
+}
+
+/** Checks whether an OS process is currently running without terminating it. */
+export function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    return code === "EPERM";
+  }
+}
+
+export class StageWatcher {
+  private readonly browserRunDir: string;
+  private readonly agentDesktopHome: string | null;
+  private readonly pollIntervalMs: number;
+  private readonly desktopActiveTtlMs: number;
+  private readonly isPidAlive: (pid: number) => boolean;
+  private readonly resolveDesktopMeta?: (sessionId: string) => Promise<DesktopMetadataHint | null>;
+  private readonly now: () => number;
+  private readonly onChange: (snapshot: StageSnapshot) => void;
+
+  private desktopSessionId: string | null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private browserWatcher: fs.FSWatcher | null = null;
+  private desktopWatcher: fs.FSWatcher | null = null;
+  private watchedTraceDir: string | null = null;
+  private running = false;
+  private disposed = false;
+
+  private readonly traceOffsets = new Map<string, number>();
+  private desktopState: {
+    sessionId: string;
+    appName: string;
+    windowId?: string;
+    windowTitle?: string;
+    windowBounds?: { x: number; y: number; width: number; height: number };
+    lastCommand: string;
+    status: "running" | "idle" | "error";
+    cursor?: StageVirtualCursor;
+    recentActions: StageActionEntry[];
+    updatedAt: number;
+  } | null = null;
+  private lastMetaProbeAt = 0;
+  private metaProbeInFlight = false;
+  private lastFingerprint = "";
+  private currentSnapshot: StageSnapshot = {
+    sessions: [],
+    hasActiveSessions: false,
+    lastActivityAt: 0,
+  };
+
+  constructor(options: StageWatcherOptions) {
+    const namespace = options.browserNamespace?.trim() || "podgents";
+    this.browserRunDir = options.browserRunDir ?? resolveAgentBrowserRunDir(namespace);
+    this.agentDesktopHome = options.agentDesktopHome ?? null;
+    this.desktopSessionId = options.agentDesktopSessionId ?? null;
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
+    this.desktopActiveTtlMs = options.desktopActiveTtlMs ?? DEFAULT_DESKTOP_TTL_MS;
+    this.isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
+    this.resolveDesktopMeta = options.resolveDesktopMeta;
+    this.now = options.now ?? Date.now;
+    this.onChange = options.onChange;
+  }
+
+  /** Returns the latest observed snapshot without triggering disk I/O. */
+  snapshot(): StageSnapshot {
+    return this.currentSnapshot;
+  }
+
+  /** Updates the active agent-desktop session id monitored for trace activity. */
+  setAgentDesktopSessionId(sessionId: string | null): void {
+    const next = sessionId?.trim() || null;
+    if (this.desktopSessionId === next) return;
+    this.desktopSessionId = next;
+    this.traceOffsets.clear();
+    this.desktopState = null;
+    this.closeDesktopWatcher();
+    if (this.running) this.refresh();
+  }
+
+  /** Begins watching browser and desktop automation session directories. */
+  start(): void {
+    if (this.running) return;
+    this.disposed = false;
+    this.running = true;
+    this.refresh();
+    this.pollTimer = setInterval(() => {
+      this.refresh();
+    }, this.pollIntervalMs);
+    this.pollTimer.unref?.();
+  }
+
+  /** Stops all directory watchers and periodic polling. */
+  stop(): void {
+    this.running = false;
+    this.disposed = true;
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.closeBrowserWatcher();
+    this.closeDesktopWatcher();
+  }
+
+  /** Performs one synchronous scan of browser sessions and desktop trace segments. */
+  refresh(): StageSnapshot {
+    this.ensureBrowserWatcher();
+    this.ensureDesktopWatcher();
+
+    const browserSessions = this.scanBrowserSessions();
+    this.scanDesktopTrace();
+    const desktopSession = this.buildDesktopSession();
+
+    const sessions: StageSession[] = [...browserSessions];
+    if (desktopSession) sessions.push(desktopSession);
+    sessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+
+    const lastActivityAt = sessions.reduce((max, item) => Math.max(max, item.updatedAt), 0);
+    const snapshot: StageSnapshot = {
+      sessions,
+      hasActiveSessions: sessions.some((item) => item.active),
+      lastActivityAt,
+    };
+
+    const fingerprint = JSON.stringify(snapshot);
+    this.currentSnapshot = snapshot;
+    if (fingerprint !== this.lastFingerprint) {
+      this.lastFingerprint = fingerprint;
+      this.onChange(snapshot);
+    }
+    return snapshot;
+  }
+
+  private ensureBrowserWatcher(): void {
+    if (!this.running || this.browserWatcher) return;
+    if (!fs.existsSync(this.browserRunDir)) return;
+    try {
+      this.browserWatcher = fs.watch(this.browserRunDir, () => {
+        if (this.running) this.refresh();
+      });
+      this.browserWatcher.unref?.();
+      this.browserWatcher.on("error", () => this.closeBrowserWatcher());
+    } catch {
+      /* Polling remains active if fs.watch is unavailable on this filesystem. */
+    }
+  }
+
+  private closeBrowserWatcher(): void {
+    if (!this.browserWatcher) return;
+    try {
+      this.browserWatcher.close();
+    } catch {
+      /* Already closed. */
+    }
+    this.browserWatcher = null;
+  }
+
+  private ensureDesktopWatcher(): void {
+    if (!this.running || !this.agentDesktopHome || !this.desktopSessionId) return;
+    const traceDir = path.join(this.agentDesktopHome, "sessions", this.desktopSessionId, "trace");
+    if (this.desktopWatcher && this.watchedTraceDir === traceDir) return;
+    this.closeDesktopWatcher();
+    if (!fs.existsSync(traceDir)) return;
+    try {
+      this.watchedTraceDir = traceDir;
+      this.desktopWatcher = fs.watch(traceDir, () => {
+        if (this.running) this.refresh();
+      });
+      this.desktopWatcher.unref?.();
+      this.desktopWatcher.on("error", () => this.closeDesktopWatcher());
+    } catch {
+      this.watchedTraceDir = null;
+    }
+  }
+
+  private closeDesktopWatcher(): void {
+    this.watchedTraceDir = null;
+    if (!this.desktopWatcher) return;
+    try {
+      this.desktopWatcher.close();
+    } catch {
+      /* Already closed. */
+    }
+    this.desktopWatcher = null;
+  }
+
+  private scanBrowserSessions(): BrowserStageSession[] {
+    if (!fs.existsSync(this.browserRunDir)) return [];
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(this.browserRunDir);
+    } catch {
+      return [];
+    }
+
+    const sessions: BrowserStageSession[] = [];
+    for (const file of entries) {
+      if (!file.endsWith(".stream")) continue;
+      const sessionName = file.slice(0, -".stream".length);
+      if (!sessionName) continue;
+
+      const streamPath = path.join(this.browserRunDir, file);
+      const portText = readTrimmed(streamPath);
+      const streamPort = Number(portText);
+      if (!Number.isInteger(streamPort) || streamPort < 1 || streamPort > 65535) continue;
+
+      const pidPath = path.join(this.browserRunDir, `${sessionName}.pid`);
+      let pid: number | undefined;
+      if (fs.existsSync(pidPath)) {
+        const parsedPid = Number(readTrimmed(pidPath));
+        if (Number.isInteger(parsedPid) && parsedPid > 0) {
+          if (!this.isPidAlive(parsedPid)) continue;
+          pid = parsedPid;
+        }
+      }
+
+      const targetPath = path.join(this.browserRunDir, `${sessionName}.target`);
+      let url = "";
+      let updatedAt = statMtime(streamPath);
+      if (fs.existsSync(targetPath)) {
+        updatedAt = Math.max(updatedAt, statMtime(targetPath));
+        const target = readJson(targetPath);
+        if (typeof target?.url === "string") url = target.url;
+      }
+
+      const enginePath = path.join(this.browserRunDir, `${sessionName}.engine`);
+      const engine = fs.existsSync(enginePath) ? readTrimmed(enginePath) || undefined : undefined;
+
+      sessions.push({
+        id: `browser:${sessionName}`,
+        kind: "browser",
+        sessionName,
+        title: formatBrowserTitle(url, sessionName),
+        url: url || "about:blank",
+        streamPort,
+        ...(engine ? { engine } : {}),
+        ...(pid !== undefined ? { pid } : {}),
+        updatedAt: updatedAt || this.now(),
+        active: true,
+      });
+    }
+    return sessions;
+  }
+
+  private scanDesktopTrace(): void {
+    if (!this.agentDesktopHome || !this.desktopSessionId) return;
+    const sessionDir = path.join(this.agentDesktopHome, "sessions", this.desktopSessionId);
+    const traceDir = path.join(sessionDir, "trace");
+    if (!fs.existsSync(traceDir)) return;
+
+    let files: string[];
+    try {
+      files = fs.readdirSync(traceDir).filter((file) => file.endsWith(".jsonl")).sort();
+    } catch {
+      return;
+    }
+
+    let observedAutomation = false;
+    for (const file of files) {
+      const fullPath = path.join(traceDir, file);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+
+      const previousOffset = this.traceOffsets.get(fullPath) ?? 0;
+      if (stat.size <= previousOffset) continue;
+
+      const chunk = readRange(fullPath, previousOffset, stat.size);
+      if (!chunk) continue;
+      this.traceOffsets.set(fullPath, previousOffset + chunk.bytesRead);
+
+      for (const line of chunk.text.split(/\r?\n/)) {
+        if (!line.trim() || Buffer.byteLength(line, "utf8") > MAX_TRACE_LINE_BYTES) continue;
+        if (this.ingestTraceLine(line, this.desktopSessionId)) {
+          observedAutomation = true;
+        }
+      }
+    }
+
+    if (observedAutomation) {
+      this.maybeProbeDesktopMeta(this.desktopSessionId);
+    }
+  }
+
+  private ingestTraceLine(line: string, sessionId: string): boolean {
+    let record: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      record = parsed as Record<string, unknown>;
+    } catch {
+      return false;
+    }
+
+    const event = typeof record.event === "string" ? record.event : "";
+    const command = typeof record.command === "string" ? record.command.trim() : "";
+    if (!command || PASSIVE_DESKTOP_COMMANDS.has(command)) return false;
+    if (event !== "command.start" && event !== "command.end" && event !== "snapshot.saved") return false;
+
+    const ts = typeof record.ts_ms === "number" && Number.isFinite(record.ts_ms) ? record.ts_ms : this.now();
+    const appName = nonRedactedString(record.app) ?? nonRedactedString(nested(record, "target", "app"));
+    const windowId = nonRedactedString(record.window_id) ?? nonRedactedString(nested(record, "window", "id"));
+    const windowTitle =
+      nonRedactedString(record.window_title) ??
+      nonRedactedString(nested(record, "window", "title"));
+    const bounds = readBounds(record.bounds) ?? readBounds(nested(record, "target", "bounds"));
+
+    if (!this.desktopState || this.desktopState.sessionId !== sessionId) {
+      this.desktopState = {
+        sessionId,
+        appName: appName || "Desktop",
+        ...(windowId ? { windowId } : {}),
+        ...(windowTitle ? { windowTitle } : {}),
+        lastCommand: command,
+        status: "running",
+        recentActions: [],
+        updatedAt: ts,
+      };
+    }
+
+    const state = this.desktopState;
+    if (appName) state.appName = appName;
+    if (windowId && windowId !== state.windowId) {
+      state.windowId = windowId;
+      // Clear cached geometry from the previous window so virtual cursor coordinates do not skew.
+      state.windowBounds = undefined;
+    }
+    if (windowTitle) state.windowTitle = windowTitle;
+    state.lastCommand = command;
+    state.updatedAt = Math.max(state.updatedAt, ts);
+
+    if (event === "command.start") {
+      state.status = "running";
+      state.recentActions = pushAction(state.recentActions, {
+        command,
+        ts,
+        ...(appName ? { appName } : {}),
+        ...(windowId ? { windowId } : {}),
+        ...(windowTitle ? { windowTitle } : {}),
+      });
+    } else if (event === "command.end") {
+      const ok = record.ok !== false;
+      const durationMs = typeof record.duration_ms === "number" ? record.duration_ms : undefined;
+      state.status = ok ? "idle" : "error";
+      state.recentActions = updateOrPushAction(state.recentActions, {
+        command,
+        ts,
+        ok,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(appName ? { appName } : {}),
+        ...(windowId ? { windowId } : {}),
+        ...(windowTitle ? { windowTitle } : {}),
+      });
+    }
+
+    const cursor = buildVirtualCursor(command, ts, bounds, state.windowBounds);
+    if (cursor) state.cursor = cursor;
+
+    return true;
+  }
+
+  private maybeProbeDesktopMeta(sessionId: string): void {
+    if (!this.resolveDesktopMeta || this.metaProbeInFlight) return;
+    const now = this.now();
+    if (now - this.lastMetaProbeAt < META_PROBE_MIN_INTERVAL_MS) return;
+    this.lastMetaProbeAt = now;
+    this.metaProbeInFlight = true;
+    void this.resolveDesktopMeta(sessionId)
+      .then((hint) => {
+        if (!hint || !this.desktopState || this.desktopState.sessionId !== sessionId) return;
+        let changed = false;
+        if (hint.appName && hint.appName !== this.desktopState.appName) {
+          this.desktopState.appName = hint.appName;
+          changed = true;
+        }
+        if (hint.windowId && hint.windowId !== this.desktopState.windowId) {
+          this.desktopState.windowId = hint.windowId;
+          this.desktopState.windowBounds = undefined;
+          changed = true;
+        }
+        if (hint.windowTitle && hint.windowTitle !== this.desktopState.windowTitle) {
+          this.desktopState.windowTitle = hint.windowTitle;
+          changed = true;
+        }
+        if (hint.windowBounds) {
+          this.desktopState.windowBounds = hint.windowBounds;
+        }
+        if (changed && !this.disposed) this.refresh();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.metaProbeInFlight = false;
+      });
+  }
+
+  private buildDesktopSession(): DesktopStageSession | null {
+    const state = this.desktopState;
+    if (!state) return null;
+    const age = this.now() - state.updatedAt;
+    if (age > this.desktopActiveTtlMs && state.status !== "running") return null;
+    const title = state.windowTitle || state.appName || "Desktop";
+    return {
+      id: `desktop:${state.sessionId}`,
+      kind: "desktop",
+      sessionId: state.sessionId,
+      title,
+      appName: state.appName,
+      ...(state.windowId ? { windowId: state.windowId } : {}),
+      ...(state.windowTitle ? { windowTitle: state.windowTitle } : {}),
+      lastCommand: state.lastCommand,
+      status: state.status,
+      ...(state.cursor ? { cursor: state.cursor } : {}),
+      recentActions: [...state.recentActions],
+      updatedAt: state.updatedAt,
+      active: state.status === "running" || age <= this.desktopActiveTtlMs,
+    };
+  }
+}
+
+function readTrimmed(filePath: string): string {
+  try {
+    return fs.readFileSync(filePath, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+function statMtime(filePath: string): number {
+  try {
+    return Math.round(fs.statSync(filePath).mtimeMs);
+  } catch {
+    return 0;
+  }
+}
+
+function readJson(filePath: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function readRange(filePath: string, offset: number, end: number): { text: string; bytesRead: number } | null {
+  const length = Math.min(end - offset, 1024 * 1024);
+  if (length <= 0) return null;
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buffer = Buffer.alloc(length);
+    const bytesRead = fs.readSync(fd, buffer, 0, length, offset);
+    if (bytesRead <= 0) return null;
+    const raw = buffer.subarray(0, bytesRead);
+    const lastNewline = raw.lastIndexOf(0x0a);
+    // Avoid parsing a half-written JSON line while a CLI process is still flushing.
+    const completeBytes = lastNewline >= 0 ? lastNewline + 1 : bytesRead;
+    return { text: raw.subarray(0, completeBytes).toString("utf8"), bytesRead: completeBytes };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* Ignore close failures. */
+      }
+    }
+  }
+}
+
+function nonRedactedString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function nested(record: Record<string, unknown>, key: string, child: string): unknown {
+  const branch = record[key];
+  if (!branch || typeof branch !== "object" || Array.isArray(branch)) return undefined;
+  return (branch as Record<string, unknown>)[child];
+}
+
+function readBounds(value: unknown): { x: number; y: number; width: number; height: number } | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const x = raw.x;
+  const y = raw.y;
+  const width = raw.width;
+  const height = raw.height;
+  if (
+    typeof x === "number" &&
+    typeof y === "number" &&
+    typeof width === "number" &&
+    typeof height === "number" &&
+    [x, y, width, height].every(Number.isFinite) &&
+    width > 0 &&
+    height > 0
+  ) {
+    return { x, y, width, height };
+  }
+  return null;
+}
+
+function buildVirtualCursor(
+  command: string,
+  ts: number,
+  bounds: { x: number; y: number; width: number; height: number } | null,
+  windowBounds?: { x: number; y: number; width: number; height: number },
+): StageVirtualCursor | undefined {
+  if (bounds && windowBounds && windowBounds.width > 0 && windowBounds.height > 0) {
+    const cx = bounds.x + bounds.width / 2;
+    const cy = bounds.y + bounds.height / 2;
+    const nx = clampUnit((cx - windowBounds.x) / windowBounds.width);
+    const ny = clampUnit((cy - windowBounds.y) / windowBounds.height);
+    return { x: nx, y: ny, action: command, ts };
+  }
+  // When trace redacts geometry, compute a deterministic non-jittery point inside the stage canvas
+  // so interactive actions still render a clear visual cue inside the virtual viewport.
+  if (isInteractiveCommand(command)) {
+    const hash = Math.abs(Math.imul(ts ^ command.length, 2654435761)) >>> 0;
+    const x = 0.22 + ((hash % 560) / 1000);
+    const y = 0.24 + (((hash >>> 10) % 520) / 1000);
+    return { x, y, action: command, ts };
+  }
+  return undefined;
+}
+
+function isInteractiveCommand(command: string): boolean {
+  return (
+    command === "click" ||
+    command === "double-click" ||
+    command === "triple-click" ||
+    command === "right-click" ||
+    command === "type" ||
+    command === "set-value" ||
+    command === "select" ||
+    command === "toggle" ||
+    command === "check" ||
+    command === "uncheck" ||
+    command === "hover" ||
+    command === "drag" ||
+    command === "mouse-click" ||
+    command === "scroll"
+  );
+}
+
+function clampUnit(value: number): number {
+  return Math.min(0.95, Math.max(0.05, value));
+}
+
+function pushAction(list: StageActionEntry[], entry: StageActionEntry): StageActionEntry[] {
+  return [...list, entry].slice(-MAX_RECENT_ACTIONS);
+}
+
+function updateOrPushAction(list: StageActionEntry[], entry: StageActionEntry): StageActionEntry[] {
+  const next = [...list];
+  const last = next.at(-1);
+  if (last && last.command === entry.command && last.ok === undefined) {
+    next[next.length - 1] = { ...last, ...entry };
+    return next;
+  }
+  return [...next, entry].slice(-MAX_RECENT_ACTIONS);
+}

@@ -111,9 +111,41 @@ describe("桌面端本地运行时", () => {
     expect(env.PODGENTS_DAEMON_CONNECT_TOKEN).toBeUndefined();
     expect(env.PODGENTS_DESKTOP_PI_SCRIPT).toContain(path.join("runtime", "pi", "dist", "bundle", "cli.js"));
     expect(env.AGENT_BROWSER_SKILLS_DIR).toContain(path.join("runtime", "agent-browser", "skill-data"));
+    expect(env.AGENT_BROWSER_NAMESPACE).toBe("podgents");
     expect(env.AGENT_DESKTOP_HOME).toContain(path.join("runtime", "agent-desktop"));
+    expect(env.PODGENTS_DESKTOP_CURSOR_OVERLAY).toBe("0");
     expect(env.AGENT_DESKTOP_SESSION).toBeUndefined();
     expect(env.PATH?.split(":").at(0)).toContain(path.join("runtime", "bin"));
+  });
+
+  it("桌面全局光标开关实时生效且不重启正在运行的 Daemon", async () => {
+    const sent: NodeJS.ProcessEnv[] = [];
+    const sessionIds: Array<string | null> = [];
+    const setOverlayEnabled = vi.fn();
+    const kill = vi.fn(() => true);
+    const { runtime, dataDir } = makeRuntime({
+      desktopCursorOverlay: true,
+      agentCursor: vi.fn(async () => ({ id: "run-9", setOverlayEnabled, close: vi.fn() })),
+      onAgentDesktopSession: (id) => sessionIds.push(id),
+      spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        sent.push(options.env);
+        return { on: vi.fn(), kill };
+      }) as never,
+    });
+    await runtime.enable(input);
+
+    expect(sent[0]?.PODGENTS_DESKTOP_CURSOR_OVERLAY).toBe("1");
+    expect(sessionIds).toEqual(["run-9"]);
+
+    runtime.setDesktopCursorOverlay(false);
+    expect(kill).not.toHaveBeenCalled();
+    expect(setOverlayEnabled).toHaveBeenCalledWith(false);
+    expect(
+      fs.readFileSync(path.join(dataDir, "runtime", "agent-desktop", ".podgents-cursor-overlay"), "utf8").trim(),
+    ).toBe("0");
+
+    runtime.stop();
+    expect(sessionIds).toEqual(["run-9", null]);
   });
 
   it("工具进程继承光标会话，停掉运行时时一并结束", async () => {

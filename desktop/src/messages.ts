@@ -6,6 +6,7 @@ export interface DesktopMessages {
   checkUpdates: string;
   settings: string;
   changeServer: string;
+  liveStage: string;
   loadFailedTitle: string;
   loadFailedBody: string;
   retry: string;
@@ -21,6 +22,7 @@ const ZH: DesktopMessages = {
   checkUpdates: "检查更新…",
   settings: "设置…",
   changeServer: "切换实例…",
+  liveStage: "运行视窗",
   loadFailedTitle: "无法打开实例",
   loadFailedBody: "请检查网络连接和实例地址后重试。",
   retry: "重试",
@@ -36,6 +38,7 @@ const EN: DesktopMessages = {
   checkUpdates: "Check for Updates…",
   settings: "Settings…",
   changeServer: "Change Instance…",
+  liveStage: "Live Stage",
   loadFailedTitle: "Cannot open the instance",
   loadFailedBody: "Check the network connection and instance address, then try again.",
   retry: "Retry",
