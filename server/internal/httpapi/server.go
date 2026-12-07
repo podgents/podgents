@@ -414,13 +414,13 @@ func (s *Server) Routes() http.Handler {
 			// Automation recipes: agent steps, natural-language branches, loops and schedules.
 			// The same builder is used from the sidebar and from a work group; `work_group_id` scopes a recipe to the roster.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations", point(v1.PermAutomationManage), s.handleListWorkflows)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations", point(v1.PermAutomationManage), s.handleCreateWorkflow)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/duplicate", point(v1.PermAutomationManage), s.handleDuplicateWorkflow)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations", noExternal(v1.PermAutomationManage), s.handleCreateWorkflow)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/duplicate", noExternal(v1.PermAutomationManage), s.handleDuplicateWorkflow)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}", point(v1.PermAutomationManage), s.handleGetWorkflow)
-			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/automations/{workflow_id}", point(v1.PermAutomationManage), s.handleUpdateWorkflow)
-			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/automations/{workflow_id}/archive", point(v1.PermAutomationManage), s.handleArchiveWorkflow)
-			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/automations/{workflow_id}", point(v1.PermAutomationManage), s.handleDeleteWorkflow)
-			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", point(v1.PermAutomationManage), s.handleRunWorkflow)
+			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/automations/{workflow_id}", noExternal(v1.PermAutomationManage), s.handleUpdateWorkflow)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/automations/{workflow_id}/archive", noExternal(v1.PermAutomationManage), s.handleArchiveWorkflow)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/automations/{workflow_id}", noExternal(v1.PermAutomationManage), s.handleDeleteWorkflow)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", noExternal(v1.PermAutomationManage), s.handleRunWorkflow)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", point(v1.PermAutomationManage), s.handleListWorkflowRuns)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}/runs/{run_id}", point(v1.PermAutomationManage), s.handleGetWorkflowRun)
 

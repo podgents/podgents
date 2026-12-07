@@ -108,6 +108,29 @@ func TestSafeWatcherRedirectPolicy(t *testing.T) {
 		t.Fatal("expected redirect to loopback to be blocked")
 	}
 
+	// HTTPS to HTTP downgrade on the same host must be rejected.
+	downgradeReq, _ := http.NewRequest(http.MethodGet, "http://example.com/downgrade", nil)
+	downgradeReq.Header.Set("Authorization", "Bearer leaked")
+	if err := client.CheckRedirect(downgradeReq, []*http.Request{origin}); err == nil {
+		t.Fatal("expected https->http redirect downgrade to be blocked")
+	}
+
+	// Cross-scheme HTTP to HTTPS redirect on the same host strips custom headers.
+	httpOrigin, _ := http.NewRequest(http.MethodGet, "http://example.com/start", nil)
+	upgradeReq, _ := http.NewRequest(http.MethodGet, "https://example.com/next", nil)
+	upgradeReq.Header.Set("Authorization", "Bearer leaked")
+	upgradeReq.Header.Set("X-Custom", "secret")
+	upgradeReq.Header.Set("Accept", "application/json")
+	if err := client.CheckRedirect(upgradeReq, []*http.Request{httpOrigin}); err != nil {
+		t.Fatalf("unexpected error on scheme upgrade redirect: %v", err)
+	}
+	if upgradeReq.Header.Get("Authorization") != "" || upgradeReq.Header.Get("X-Custom") != "" {
+		t.Fatal("expected custom headers to be stripped on cross-scheme redirect")
+	}
+	if upgradeReq.Header.Get("Accept") != "application/json" {
+		t.Fatal("expected Accept header to be preserved on cross-scheme redirect")
+	}
+
 	// Cross-origin redirect strips custom headers.
 	crossReq, _ := http.NewRequest(http.MethodGet, "https://other.example.org/next", nil)
 	crossReq.Header.Set("Authorization", "Bearer leaked")

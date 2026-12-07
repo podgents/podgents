@@ -13,6 +13,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
+	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/machine"
 	"github.com/podgents/podgents/server/internal/topic"
 )
@@ -843,8 +844,9 @@ func (s *Service) AuthorizeTool(ctx context.Context, m machine.Credential, runID
 		return v1.RunToolResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 
-	if (run.Provenance == "watcher" || run.Provenance == "webhook") &&
-		v1.PermissionPoint(req.PermissionPoint) == v1.PermAgentManageAny {
+	pt := v1.PermissionPoint(req.PermissionPoint)
+	if auth.IsExternalProvenance(run.Provenance) &&
+		(pt == v1.PermAgentManageAny || pt == v1.PermAutomationManage) {
 		return v1.RunToolResponse{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{
 			"reason":     "external_provenance_restricted",
 			"provenance": run.Provenance,

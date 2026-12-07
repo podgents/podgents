@@ -171,10 +171,16 @@ func newSafeWatcherHTTPClient(timeout time.Duration) *http.Client {
 			if _, err := ValidateWatcherURL(req.URL.String()); err != nil {
 				return errors.New("ssrf_redirect_blocked")
 			}
-			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
-				for k := range req.Header {
-					if !strings.EqualFold(k, "User-Agent") && !strings.EqualFold(k, "Accept") {
-						req.Header.Del(k)
+			if len(via) > 0 {
+				prev := via[len(via)-1]
+				if strings.EqualFold(prev.URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+					return errors.New("ssrf_redirect_downgrade")
+				}
+				if !strings.EqualFold(req.URL.Scheme, via[0].URL.Scheme) || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+					for k := range req.Header {
+						if !strings.EqualFold(k, "User-Agent") && !strings.EqualFold(k, "Accept") {
+							req.Header.Del(k)
+						}
 					}
 				}
 			}

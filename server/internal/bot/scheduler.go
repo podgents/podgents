@@ -319,7 +319,8 @@ func (s *Service) CancelFollowup(ctx context.Context, workspaceID, agentID, wake
 	return updated, nil
 }
 
-// StartScheduler scans due followups and periodic heartbeats until ctx is cancelled.
+// StartScheduler runs wakeup scheduling and HTTP watcher probing on separate loops until ctx is cancelled
+// so slow outbound watcher probes never delay followups or periodic heartbeats.
 func (s *Service) StartScheduler(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = DefaultSchedulerInterval
@@ -327,6 +328,8 @@ func (s *Service) StartScheduler(ctx context.Context, interval time.Duration) {
 	if err := s.reconcileWakeups(ctx); err != nil {
 		s.logger.Error("bot_scheduler_reconcile_failed", "error", err)
 	}
+	go s.startHTTPWatcherLoop(ctx, interval)
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -334,17 +337,29 @@ func (s *Service) StartScheduler(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := s.ScanDue(ctx); err != nil {
+			if err := s.scanDueWakeups(ctx); err != nil {
 				s.logger.Error("bot_scheduler_scan_failed", "error", err)
 			}
 		}
 	}
 }
 
-// ScanDue runs a single synchronous pass: reconcile stale queued/running wakeups against actual
-// run/work-item state, dispatch due scheduled wakeups and periodic heartbeats, poll due HTTP
-// watchers at zero LLM tokens, and prune expired webhook replay records.
-func (s *Service) ScanDue(ctx context.Context) error {
+func (s *Service) startHTTPWatcherLoop(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.scanDueHTTPWatchers(ctx); err != nil && ctx.Err() == nil {
+				s.logger.Error("bot_http_watcher_scan_failed", "error", err)
+			}
+		}
+	}
+}
+
+func (s *Service) scanDueWakeups(ctx context.Context) error {
 	if err := s.reconcileWakeups(ctx); err != nil {
 		return err
 	}
@@ -354,10 +369,17 @@ func (s *Service) ScanDue(ctx context.Context) error {
 	if err := s.scanDueHeartbeats(ctx); err != nil {
 		return err
 	}
-	if err := s.scanDueHTTPWatchers(ctx); err != nil {
+	return s.cleanupExpiredWebhookDeliveries(ctx)
+}
+
+// ScanDue runs a single synchronous pass: reconcile stale queued/running wakeups against actual
+// run/work-item state, dispatch due scheduled wakeups and periodic heartbeats, poll due HTTP
+// watchers at zero LLM tokens, and prune expired webhook replay records.
+func (s *Service) ScanDue(ctx context.Context) error {
+	if err := s.scanDueWakeups(ctx); err != nil {
 		return err
 	}
-	return s.cleanupExpiredWebhookDeliveries(ctx)
+	return s.scanDueHTTPWatchers(ctx)
 }
 
 // reconcileWakeups converges agent_bot_wakeups rows left in queued/running when an in-process

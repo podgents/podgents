@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,7 +132,7 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 		"name": "Unauthorized", "kind": "http", "target": "https://releases.example.test/status.json",
 	}), http.StatusForbidden, "member cannot create watcher")
 
-	// Owner creates watcher with keyword & JSON field filter and low-cost slot.
+	// Owner creates watcher with custom header, keyword & JSON field filter, and low-cost slot.
 	created := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/watchers", ownerToken, map[string]any{
 		"name":             "Release Feed",
 		"kind":             "http",
@@ -139,6 +140,9 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 		"interval_minutes": 15,
 		"slot_id":          "cheap",
 		"prompt":           "Analyze failure in release feed.",
+		"config": map[string]any{
+			"headers": map[string]string{"Authorization": "Bearer watcher-secret-token"},
+		},
 		"filter": map[string]any{
 			"keywords":      []string{"critical", "degraded"},
 			"field_filters": []map[string]any{{"path": "status", "op": "equals", "value": "degraded"}},
@@ -147,16 +151,38 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 	expectStatus(t, created, http.StatusCreated, "create http watcher")
 	watcherID := str(created.body, "id")
 
-	// Regular member can read watchers list.
-	listResp := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", memberToken, nil)
-	expectStatus(t, listResp, http.StatusOK, "member list watchers")
-	if len(decodeArray(t, listResp)) != 1 {
-		t.Fatalf("expected 1 watcher, got %s", listResp.raw)
-	}
-
 	// 1st ScanDue seeds baseline at 0 tokens (skipped_unchanged, no work item).
 	if err := env.bots.ScanDue(context.Background()); err != nil {
 		t.Fatalf("ScanDue baseline: %v", err)
+	}
+
+	// Regular member can read watchers list, but sensitive target, headers, cwd, and digest are redacted.
+	listResp := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", memberToken, nil)
+	expectStatus(t, listResp, http.StatusOK, "member list watchers")
+	memberItems := decodeArray(t, listResp)
+	if len(memberItems) != 1 {
+		t.Fatalf("expected 1 watcher, got %s", listResp.raw)
+	}
+	mw := memberItems[0]
+	if str(mw, "name") != "Release Feed" || str(mw, "kind") != "http" {
+		t.Fatalf("expected watcher summary preserved for member, got %s", listResp.raw)
+	}
+	if str(mw, "target") != "" || str(mw, "last_digest") != "" {
+		t.Fatalf("expected target and last_digest redacted for non-manager, got %s", listResp.raw)
+	}
+	if strings.Contains(string(listResp.raw), "watcher-secret-token") || strings.Contains(string(listResp.raw), "releases.example.test") {
+		t.Fatalf("non-manager watcher list leaked secret/target: %s", listResp.raw)
+	}
+
+	// Owner retains full target, headers, and digest visibility.
+	ownerListResp := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", ownerToken, nil)
+	expectStatus(t, ownerListResp, http.StatusOK, "owner list watchers")
+	ownerItems := decodeArray(t, ownerListResp)
+	if len(ownerItems) != 1 || str(ownerItems[0], "target") != "https://releases.example.test/status.json" || str(ownerItems[0], "last_digest") == "" {
+		t.Fatalf("expected full watcher details for owner, got %s", ownerListResp.raw)
+	}
+	if !strings.Contains(string(ownerListResp.raw), "watcher-secret-token") {
+		t.Fatalf("expected owner to see configured header, got %s", ownerListResp.raw)
 	}
 	var workCount int
 	_ = env.pool.QueryRow(context.Background(),
@@ -566,6 +592,7 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 	env.grantAgentPermissions(ownerToken, wsID, botID, []v1.PermissionPoint{
 		v1.PermTopicMessage,
 		v1.PermAgentManageAny,
+		v1.PermAutomationManage,
 	})
 
 	enabled := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{
@@ -584,6 +611,7 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 
 	wtCreated := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/watchers", ownerToken, map[string]any{
 		"name": "External Watch", "kind": "http", "target": "https://safe.example.test/feed",
+		"config": map[string]any{"headers": map[string]string{"Authorization": "Bearer ext-hidden"}},
 	})
 	expectStatus(t, wtCreated, http.StatusCreated, "create watcher")
 	wtID := str(wtCreated.body, "id")
@@ -644,12 +672,35 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 	assertBlocked("run watcher", env.request(http.MethodPost, base+"/agents/"+botID+"/bot/watchers/"+wtID+"/run", whRunToken, nil))
 	assertBlocked("delete watcher", env.request(http.MethodDelete, base+"/agents/"+botID+"/bot/watchers/"+wtID, whRunToken, nil))
 
-	// Machine tool-request proxy also blocks workspace.agent.manage_any under external provenance.
-	assertBlocked("tool-requests proxy", env.request(http.MethodPost, "/api/v1/machines/runs/"+runID+"/tool-requests", machineToken, map[string]any{
+	// Automation mutations are also blocked under external provenance so runs cannot launder provenance via routines.
+	assertBlocked("create automation", env.request(http.MethodPost, base+"/automations", whRunToken, map[string]any{
+		"name": "Launder Routine",
+	}))
+
+	// External-provenance reads redact watcher target/headers and webhook ingest URLs.
+	extWatchers := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", whRunToken, nil)
+	expectStatus(t, extWatchers, http.StatusOK, "external list watchers")
+	if strings.Contains(string(extWatchers.raw), "ext-hidden") || strings.Contains(string(extWatchers.raw), "safe.example.test") {
+		t.Fatalf("external run leaked watcher target/headers: %s", extWatchers.raw)
+	}
+	extWebhooks := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/webhooks", whRunToken, nil)
+	expectStatus(t, extWebhooks, http.StatusOK, "external list webhooks")
+	if strings.Contains(string(extWebhooks.raw), whPath) {
+		t.Fatalf("external run leaked webhook ingest_path: %s", extWebhooks.raw)
+	}
+
+	// Machine tool-request proxy also blocks workspace.agent.manage_any and collab.automation.manage under external provenance.
+	assertBlocked("tool-requests proxy agent", env.request(http.MethodPost, "/api/v1/machines/runs/"+runID+"/tool-requests", machineToken, map[string]any{
 		"attempt_id":       attemptID,
 		"daemon_instance":  "daemon-test-1",
 		"permission_point": string(v1.PermAgentManageAny),
 		"target":           "/agents/" + botID,
+	}))
+	assertBlocked("tool-requests proxy automation", env.request(http.MethodPost, "/api/v1/machines/runs/"+runID+"/tool-requests", machineToken, map[string]any{
+		"attempt_id":       attemptID,
+		"daemon_instance":  "daemon-test-1",
+		"permission_point": string(v1.PermAutomationManage),
+		"target":           "/automations",
 	}))
 
 	// No elevation request should have been created for provenance-blocked calls.
@@ -733,4 +784,56 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 		"name": "GuardedBot", "visibility": "public", "machine_id": machineID,
 		"tool": "claude-code", "role_prompt": "Trusted updated prompt",
 	}), http.StatusOK, "human-provenance run can update agent")
+}
+
+func TestBotHTTPWatcherBoundedConcurrency(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_bot_watcher_conc_it")
+	env.setNow(time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC))
+
+	var inFlight atomic.Int32
+	var peak atomic.Int32
+	twoRunning := make(chan struct{})
+	var once sync.Once
+
+	env.bots.SetHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cur := inFlight.Add(1)
+			for {
+				p := peak.Load()
+				if cur <= p || peak.CompareAndSwap(p, cur) {
+					break
+				}
+			}
+			if cur >= 2 {
+				once.Do(func() { close(twoRunning) })
+			}
+			select {
+			case <-twoRunning:
+			case <-time.After(2 * time.Second):
+			}
+			inFlight.Add(-1)
+			return makeHTTPResp(http.StatusOK, "ok-"+r.URL.Path, nil), nil
+		}),
+	})
+
+	ownerToken, _ := env.registerUser("concurrent-owner@example.dev", "Owner")
+	wsID := str(env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Concurrent Bot WS"}).body, "id")
+	base := "/api/v1/workspaces/" + wsID
+	machineID, _ := env.enrollDualToolMachine(ownerToken, wsID, 1)
+	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "ParallelBot", "public")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, nil), http.StatusOK, "enable")
+
+	for i := range 3 {
+		expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/watchers", ownerToken, map[string]any{
+			"name": "Feed " + strconv.Itoa(i), "kind": "http",
+			"target": "https://parallel.example.test/feed-" + strconv.Itoa(i),
+		}), http.StatusCreated, "create watcher")
+	}
+
+	if err := env.bots.ScanDue(context.Background()); err != nil {
+		t.Fatalf("ScanDue: %v", err)
+	}
+	if peak.Load() < 2 {
+		t.Fatalf("expected concurrent HTTP watcher probes (peak >= 2), got peak=%d", peak.Load())
+	}
 }

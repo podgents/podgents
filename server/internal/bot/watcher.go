@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -184,11 +185,24 @@ func requireNonExternal(actor Actor) error {
 	return nil
 }
 
+// redactWatcher hides target endpoints, headers, cwd, and digests from non-managers and external runs.
+func redactWatcher(w Watcher) Watcher {
+	w.Target = ""
+	w.Config.Headers = nil
+	w.Config.CWD = ""
+	w.LastDigest = ""
+	return w
+}
+
 // ListWatchers returns all change watchers configured for a Bot ordered oldest first.
+// Target endpoints, custom headers, working directories, and digests are exposed only to
+// non-external managers or the agent creator.
 func (s *Service) ListWatchers(ctx context.Context, workspaceID, agentID string, actor Actor) ([]Watcher, error) {
-	if _, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, false); err != nil {
+	item, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, false)
+	if err != nil {
 		return nil, err
 	}
+	canInspect := !actor.IsExternalProvenance() && (actor.ManagesAny || (actor.Kind == "user" && item.CreatedBy == actor.UserID))
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+watcherColumns+`
 		FROM agent_bot_watchers
@@ -205,7 +219,11 @@ func (s *Service) ListWatchers(ctx context.Context, workspaceID, agentID string,
 		if err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
-		out = append(out, item.Watcher)
+		w := item.Watcher
+		if !canInspect {
+			w = redactWatcher(w)
+		}
+		out = append(out, w)
 	}
 	if rows.Err() != nil {
 		return nil, v1.NewAPIError(v1.ErrInternal, nil)
@@ -744,12 +762,36 @@ func (s *Service) scanDueHTTPWatchers(ctx context.Context) error {
 		return rows.Err()
 	}
 
+	if len(candidates) == 0 {
+		return nil
+	}
+	const httpWatcherConcurrency = 4
+	workers := min(httpWatcherConcurrency, len(candidates))
+	jobs := make(chan candidate)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for c := range jobs {
+				if err := s.processDueHTTPWatcher(ctx, c.workspaceID, c.agentID, c.watcherID); err != nil {
+					s.logger.Warn("bot_http_watcher_check_failed",
+						"workspace_id", c.workspaceID, "agent_id", c.agentID, "watcher_id", c.watcherID, "error", err)
+				}
+			}
+		}()
+	}
 	for _, c := range candidates {
-		if err := s.processDueHTTPWatcher(ctx, c.workspaceID, c.agentID, c.watcherID); err != nil {
-			s.logger.Warn("bot_http_watcher_check_failed",
-				"workspace_id", c.workspaceID, "agent_id", c.agentID, "watcher_id", c.watcherID, "error", err)
+		select {
+		case <-ctx.Done():
+			close(jobs)
+			wg.Wait()
+			return ctx.Err()
+		case jobs <- c:
 		}
 	}
+	close(jobs)
+	wg.Wait()
 	return nil
 }
 

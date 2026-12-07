@@ -233,7 +233,7 @@ func (s *Service) ListWebhooks(ctx context.Context, workspaceID, agentID string,
 	if err != nil {
 		return nil, err
 	}
-	isManager := actor.ManagesAny || (actor.Kind == "user" && item.CreatedBy == actor.UserID)
+	isManager := !actor.IsExternalProvenance() && (actor.ManagesAny || (actor.Kind == "user" && item.CreatedBy == actor.UserID))
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+webhookColumns+`

@@ -95,15 +95,19 @@ func probeFile(path string, maxBytes int) ([]byte, string) {
 	if clean == "" || strings.ContainsRune(clean, '\x00') {
 		return nil, "invalid_file_path"
 	}
-	f, err := os.Open(clean)
+	preInfo, err := os.Stat(clean)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, "file_not_found"
-		}
-		if errors.Is(err, os.ErrPermission) {
-			return nil, "file_permission_denied"
-		}
-		return nil, "file_open_failed: " + err.Error()
+		return nil, classifyFileOpenError(err)
+	}
+	if preInfo.IsDir() {
+		return nil, "path_is_directory"
+	}
+	if !preInfo.Mode().IsRegular() {
+		return nil, "path_not_regular_file"
+	}
+	f, err := openFileNonBlocking(clean)
+	if err != nil {
+		return nil, classifyFileOpenError(err)
 	}
 	defer f.Close()
 
@@ -114,7 +118,10 @@ func probeFile(path string, maxBytes int) ([]byte, string) {
 	if info.IsDir() {
 		return nil, "path_is_directory"
 	}
-	if info.Mode().IsRegular() && info.Size() > int64(maxBytes) {
+	if !info.Mode().IsRegular() {
+		return nil, "path_not_regular_file"
+	}
+	if info.Size() > int64(maxBytes) {
 		return nil, "file_too_large"
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
@@ -125,6 +132,16 @@ func probeFile(path string, maxBytes int) ([]byte, string) {
 		return nil, "file_too_large"
 	}
 	return data, ""
+}
+
+func classifyFileOpenError(err error) string {
+	if errors.Is(err, os.ErrNotExist) {
+		return "file_not_found"
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return "file_permission_denied"
+	}
+	return "file_open_failed: " + err.Error()
 }
 
 type boundedBuffer struct {
