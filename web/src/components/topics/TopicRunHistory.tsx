@@ -43,7 +43,7 @@ export function TopicRunHistory({ history, directory, onOpenRun }: {
                 "run-row group/run h-8 w-full min-w-0 shrink-0 items-center gap-1.5 px-1.5 text-left outline-none",
                 "transition-colors hover:bg-surface-3/70 focus-visible:shadow-ring",
               )}>
-              <AgentMark agentId={agent.id} name={agent.name} size={20} />
+              <AgentMark agentId={agent.id} name={agent.name} avatar={agent.avatar} size={20} />
               <span
                 className={cn(
                   "truncate font-medium text-ink",

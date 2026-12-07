@@ -40,6 +40,7 @@ export interface PlazaPeekSheetProps {
   projectLabel?: string;
   memberLookup: (userId: string) => PlazaMemberMeta | undefined;
   agentLookup: (agentId: string) => string | undefined;
+  agentAvatarLookup?: (agentId: string) => string | undefined;
   onClose: () => void;
   onOpenFull: (topicId: string) => void;
   onStatusChange: (topic: Topic, next: TopicStatus) => void;
@@ -61,6 +62,7 @@ export function PlazaPeekSheet({
   projectLabel,
   memberLookup,
   agentLookup,
+  agentAvatarLookup,
   onClose,
   onOpenFull,
   onStatusChange,
@@ -249,6 +251,7 @@ export function PlazaPeekSheet({
                         <AgentMark
                           agentId={participant.id}
                           name={name}
+                          avatar={participant.avatar || agentAvatarLookup?.(participant.id)}
                           size={18}
                           expression={active ? "working" : "idle"}
                           className={active ? "is-running" : undefined}
@@ -337,7 +340,13 @@ export function PlazaPeekSheet({
                               onClick={onClose}
                               className="gap-2 text-mini font-medium text-ink"
                             >
-                              <AgentMark agentId={message.author_id} name={authorName} size={20} showTitle={false} />
+                              <AgentMark
+                                agentId={message.author_id}
+                                name={authorName}
+                                avatar={participant?.avatar || agentAvatarLookup?.(message.author_id)}
+                                size={20}
+                                showTitle={false}
+                              />
                               <span className="truncate">{authorName}</span>
                             </EntityLink>
                           ) : (

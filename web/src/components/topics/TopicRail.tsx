@@ -44,6 +44,8 @@ export interface TopicRailProps {
   loading: boolean;
   currentUserId: string | null;
   projectName: (id: string) => string | undefined;
+  /** Optional fallback lookup when list rows omit participant avatars. */
+  agentAvatar?: (id: string) => string | undefined;
   onSelect: (topicId: string) => void;
   onNew: () => void;
   /** Opens the workspace-wide Topic Plaza Kanban page. */
@@ -97,6 +99,7 @@ export function TopicRail({
   loading,
   currentUserId,
   projectName,
+  agentAvatar,
   onSelect,
   onNew,
   onOpenPlaza,
@@ -270,6 +273,7 @@ export function TopicRail({
             active={topic.id === selectedId}
             currentUserId={currentUserId}
             project={topic.project_id ? projectName(topic.project_id) : undefined}
+            agentAvatar={agentAvatar}
             onSelect={onSelect}
             time={timeOf(topic)}
             busy={busyId === topic.id}
@@ -440,6 +444,7 @@ function TopicRow({
   active,
   currentUserId,
   project,
+  agentAvatar,
   time,
   busy,
   manage,
@@ -461,6 +466,7 @@ function TopicRow({
   active: boolean;
   currentUserId: string | null;
   project?: string;
+  agentAvatar?: (id: string) => string | undefined;
   time: string;
   busy: boolean;
   manage: boolean;
@@ -481,7 +487,12 @@ function TopicRow({
   const running = new Set(topic.running_agents ?? []);
   const agents = topic.participants
     .filter((item) => item.kind === "agent")
-    .map((item) => ({ id: item.id, name: item.name ?? "", running: running.has(item.id) }))
+    .map((item) => ({
+      id: item.id,
+      name: item.name ?? "",
+      avatar: item.avatar || agentAvatar?.(item.id),
+      running: running.has(item.id),
+    }))
     // Executing agents lead the stack so they are neither covered by nor hidden behind idle ones.
     .sort((a, b) => Number(b.running) - Number(a.running));
   const progress = topic.subtopic_progress;

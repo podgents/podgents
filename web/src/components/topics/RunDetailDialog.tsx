@@ -29,7 +29,9 @@ export function RunDetailDialog({ topicId, runId, config, onClose }: {
   const returnFocus = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null)
   const contentRef = useRef<HTMLDivElement>(null)
   const run = view.run
-  const agentName = (agents.data ?? []).find((agent) => agent.id === run?.agent_id)?.name ?? "Agent"
+  const agent = (agents.data ?? []).find((item) => item.id === run?.agent_id)
+  const agentName = agent?.name ?? "Agent"
+  const agentAvatar = agent?.avatar
   const machineId = run?.machine_id ?? run?.attempts?.[0]?.machine_id
   const machineName = (machines.data ?? []).find((machine) => machine.id === machineId)?.name
 
@@ -57,7 +59,7 @@ export function RunDetailDialog({ topicId, runId, config, onClose }: {
         className="flex h-[calc(100dvh-24px)] w-full max-w-[800px] flex-col gap-0 overflow-hidden rounded-xl p-0 desk:h-[min(560px,calc(100dvh-48px))]">
         <DialogTitle className="sr-only">{t("chat.run.debugTitle", { name: agentName })}</DialogTitle>
         {run ? (
-          <RunDetail run={run} config={config} agentName={agentName} machineName={machineName}
+          <RunDetail run={run} config={config} agentName={agentName} agentAvatar={agentAvatar} machineName={machineName}
             onBack={onClose} onReload={() => void view.reload()} onStop={() => void stop()} />
         ) : (
           <div className="grid min-h-0 flex-1 place-items-center p-6">

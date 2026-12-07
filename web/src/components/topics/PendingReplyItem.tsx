@@ -53,7 +53,7 @@ export function PendingReplyItem({
     <Message align="start" className="py-3 animate-rise" data-pending={pending.key} data-phase={pending.phase}>
       <MessageAvatar>
         <EntityLink kind="agent" id={pending.agentId} name={agent.name} variant="avatar">
-          <AgentAvatar who={agent.who ?? agentWho(pending.agentId)} name={agent.name} size={26} state={state} />
+          <AgentAvatar who={agent.who ?? agentWho(pending.agentId)} avatar={agent.avatar} name={agent.name} size={26} state={state} />
         </EntityLink>
       </MessageAvatar>
       <MessageContent>

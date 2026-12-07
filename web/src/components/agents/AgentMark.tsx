@@ -1,21 +1,22 @@
 import type { CSSProperties } from "react";
 
+import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { Gent } from "@/components/gent/Gent";
-import type { GentExpression } from "@/components/gent/geometry";
+import { resolveAgentAvatar, type GentExpression } from "@/components/gent/geometry";
 import { EntityLink } from "@/components/ui/entity-link";
 import { agentTint, agentWho } from "@/lib/agentIdentity";
 import { TOOL_META, type AgentTool } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 
 /**
- * Agent avatar: rounded-square Gent whose tint is stably derived from the agent ID
- * (shape distinguishes agents from humans). Represents static identity on the
- * settings page only; live presence comes from the event stream and must not be faked here.
+ * Agent avatar: rounded-square Gent (or configured custom avatar) whose fallback tint
+ * is stably derived from the agent ID (shape distinguishes agents from humans).
  */
 export function AgentMark({
   agentId,
   name,
+  avatar,
   size = 32,
   expression = "idle",
   className,
@@ -24,6 +25,7 @@ export function AgentMark({
 }: {
   agentId: string;
   name: string;
+  avatar?: string | null;
   size?: number;
   expression?: GentExpression;
   className?: string;
@@ -32,13 +34,47 @@ export function AgentMark({
   /** Turn off the native title when the parent already renders a tooltip, to avoid duplicates. */
   showTitle?: boolean;
 }) {
+  const who = agentWho(agentId);
+  const fallbackTint = agentTint(agentId);
+  const resolved = resolveAgentAvatar(avatar);
+  const small = size <= 22;
+  const tint = resolved.kind === "preset" ? resolved.appearance.tint : fallbackTint;
+
+  const rootStyle: CSSProperties =
+    resolved.kind === "custom"
+      ? ({ "--s": `${size}px`, ...style } as CSSProperties)
+      : ({ "--s": `${size}px`, "--tint": tint, ...style } as CSSProperties);
+
   return (
     <span
-      className={cn("ava ava-agent", className)}
-      style={{ "--s": `${size}px`, "--tint": agentTint(agentId), ...style } as CSSProperties}
+      className={cn("ava ava-agent", resolved.kind === "custom" && "is-custom", className)}
+      style={rootStyle}
       title={showTitle ? name : undefined}
+      data-avatar-preset={resolved.kind === "preset" ? resolved.preset : undefined}
     >
-      <Gent who={agentWho(agentId)} expression={expression} small={size <= 22} />
+      {resolved.kind === "custom" ? (
+        <EntityAvatar
+          value={resolved.value}
+          name={name}
+          size={size}
+          showTitle={false}
+          fallback={
+            <span className="grid h-full w-full place-items-center" style={{ background: fallbackTint }}>
+              <Gent who={who} expression="idle" small={small} className="mt-[2%] h-[92%] w-[92%]" />
+            </span>
+          }
+        />
+      ) : resolved.kind === "preset" ? (
+        <Gent
+          who={who}
+          appearance={resolved.appearance}
+          expression={expression !== "idle" ? expression : resolved.appearance.defaultExpression}
+          small={small}
+          hideDecor={size < 18}
+        />
+      ) : (
+        <Gent who={who} expression={expression} small={small} />
+      )}
     </span>
   );
 }
@@ -70,7 +106,7 @@ export function AgentAvatarStack({
   size = 24,
   interactive = false,
 }: {
-  agents: { id: string; name: string; running?: boolean }[];
+  agents: { id: string; name: string; avatar?: string | null; running?: boolean }[];
   size?: number;
   /** When true, each avatar navigates to the corresponding agent detail page. */
   interactive?: boolean;
@@ -84,6 +120,7 @@ export function AgentAvatarStack({
               key={agent.id}
               agentId={agent.id}
               name={agent.name}
+              avatar={agent.avatar}
               size={size}
               expression={agent.running ? "working" : "idle"}
               className={cn("-ml-1.5 first:ml-0 ring-2 ring-surface", agent.running && "is-running")}
@@ -104,6 +141,7 @@ export function AgentAvatarStack({
             <AgentMark
               agentId={agent.id}
               name={agent.name}
+              avatar={agent.avatar}
               size={size}
               expression={agent.running ? "working" : "idle"}
               className={cn("ring-2 ring-surface", agent.running && "is-running")}

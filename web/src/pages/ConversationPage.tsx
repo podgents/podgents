@@ -157,6 +157,12 @@ export function ConversationPage({
     [projectsState.data, archivedProjectsState.data],
   );
 
+  const agentAvatarMap = useMemo(
+    () => new Map((agentsState.data ?? []).map((agent) => [agent.id, agent.avatar])),
+    [agentsState.data],
+  );
+  const agentAvatar = useCallback((id: string) => agentAvatarMap.get(id), [agentAvatarMap]);
+
   const railApps = useMemo(
     () => (appsState.data ?? []).map((app) => ({ id: app.id, name: app.name, projectIds: app.project_ids })),
     [appsState.data],
@@ -275,6 +281,7 @@ export function ConversationPage({
     loading: topicList.loading,
     currentUserId,
     projectName,
+    agentAvatar,
     apps: railApps,
     filters: topicFilters,
     onFiltersChange: setTopicFilters,

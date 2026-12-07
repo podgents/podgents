@@ -127,6 +127,76 @@ func TestAvatarSettings(t *testing.T) {
 		t.Fatalf("agent avatar = %q, want emoji", got)
 	}
 
+	// Topic get, list, and subtopic summaries expose participant and owner avatars.
+	topicCreated := env.request(http.MethodPost, base+"/topics", token, map[string]any{
+		"title": "头像话题", "visibility": "public", "mode": "free",
+		"owner":        map[string]any{"kind": "agent", "id": agentID},
+		"participants": []map[string]any{{"kind": "agent", "id": agentID}},
+		"first_message": map[string]any{
+			"body_format": "markdown",
+			"body":        "hello",
+		},
+	})
+	expectStatus(t, topicCreated, http.StatusCreated, "create topic with agent avatar")
+	topicID := str(topicCreated.body, "id")
+	if ownerMap, _ := topicCreated.body["owner"].(map[string]any); str(ownerMap, "avatar") != "emoji:🪄" {
+		t.Fatalf("topic owner avatar = %q, want emoji:🪄", str(ownerMap, "avatar"))
+	}
+	assertParticipantAvatar := func(body map[string]any, label string) {
+		t.Helper()
+		items, _ := body["participants"].([]any)
+		for _, raw := range items {
+			p, _ := raw.(map[string]any)
+			if str(p, "kind") == "agent" && str(p, "id") == agentID {
+				if got := str(p, "avatar"); got != "emoji:🪄" {
+					t.Fatalf("%s participant avatar = %q, want emoji:🪄", label, got)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s missing agent participant %s", label, agentID)
+	}
+	assertParticipantAvatar(topicCreated.body, "topic detail")
+
+	topicListed := env.request(http.MethodGet, base+"/topics", token, nil)
+	expectStatus(t, topicListed, http.StatusOK, "list topics with agent avatar")
+	foundInList := false
+	if items, _ := topicListed.body["items"].([]any); len(items) > 0 {
+		for _, raw := range items {
+			item, _ := raw.(map[string]any)
+			if str(item, "id") == topicID {
+				foundInList = true
+				assertParticipantAvatar(item, "topic list")
+				if ownerMap, _ := item["owner"].(map[string]any); str(ownerMap, "avatar") != "emoji:🪄" {
+					t.Fatalf("topic list owner avatar = %q, want emoji:🪄", str(ownerMap, "avatar"))
+				}
+			}
+		}
+	}
+	if !foundInList {
+		t.Fatalf("topic %s not returned in list", topicID)
+	}
+
+	subCreated := env.request(http.MethodPost, base+"/topics/"+topicID+"/subtopics", token, map[string]any{
+		"owner":        map[string]any{"kind": "agent", "id": agentID},
+		"participants": []map[string]any{{"kind": "agent", "id": agentID}},
+		"first_message": map[string]any{
+			"body_format": "markdown",
+			"body":        "subtopic",
+		},
+	})
+	expectStatus(t, subCreated, http.StatusCreated, "create subtopic with agent avatar")
+	parentFetched := env.request(http.MethodGet, base+"/topics/"+topicID, token, nil)
+	expectStatus(t, parentFetched, http.StatusOK, "get topic with subtopic owner avatar")
+	subs, _ := parentFetched.body["subtopics"].([]any)
+	if len(subs) != 1 {
+		t.Fatalf("subtopics len = %d, want 1", len(subs))
+	}
+	subMap, _ := subs[0].(map[string]any)
+	if ownerMap, _ := subMap["owner"].(map[string]any); str(ownerMap, "avatar") != "emoji:🪄" {
+		t.Fatalf("subtopic owner avatar = %q, want emoji:🪄", str(ownerMap, "avatar"))
+	}
+
 	// --- Work group: preset avatar (shared pool) ---
 	groupCreated := env.request(http.MethodPost, base+"/work-groups", token, map[string]any{
 		"name": "头像工作群", "description": "", "members": []string{agentID},

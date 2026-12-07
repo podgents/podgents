@@ -8,7 +8,7 @@ export interface DirectoryEntry {
   kind: "user" | "agent" | "system";
   id: string;
   name: string;
-  /** Account avatar value for humans (null for agents). */
+  /** Configured avatar value for humans and agents. */
   avatar?: string | null;
   /** Agent avatar (null for humans). */
   who: GentWho | null;
@@ -41,20 +41,22 @@ export function buildDirectory(topic: Topic | null, members: Member[], agents: A
   for (const participant of topic?.participants ?? []) {
     const key = `${participant.kind}:${participant.id}`;
     if (participant.kind === "agent") {
+      const agent = agentById.get(participant.id);
       participants.set(key, {
         kind: "agent",
         id: participant.id,
-        name: participant.name || agentById.get(participant.id)?.name || participant.id.slice(0, 8),
+        name: participant.name || agent?.name || participant.id.slice(0, 8),
+        avatar: participant.avatar || agent?.avatar || null,
         who: agentWho(participant.id),
         role: participant.role,
-        agent: agentById.get(participant.id),
+        agent,
       });
     } else {
       participants.set(key, {
         kind: "user",
         id: participant.id,
         name: participant.name || userName(memberById.get(participant.id), participant.id),
-        avatar: memberById.get(participant.id)?.avatar ?? null,
+        avatar: memberById.get(participant.id)?.avatar || participant.avatar || null,
         who: null,
         role: participant.role,
       });
@@ -72,6 +74,7 @@ export function buildDirectory(topic: Topic | null, members: Member[], agents: A
         kind,
         id,
         name: agent?.name ?? id.slice(0, 8),
+        avatar: agent?.avatar || null,
         who: agentWho(id),
         role: null,
         agent,
