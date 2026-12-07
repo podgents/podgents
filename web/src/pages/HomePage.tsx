@@ -3,7 +3,6 @@ import { ArrowRight, BookOpen } from "lucide-react";
 
 import { ArchitectureShowcase } from "@/components/site/ArchitectureShowcase";
 import { ContactSection, type ContactTopic, type ContactTopicRequest } from "@/components/site/ContactSection";
-import { CrewStudio } from "@/components/site/CrewStudio";
 import { FeatureShowcases } from "@/components/site/FeatureShowcases";
 import { HeroShowcase } from "@/components/site/HeroShowcase";
 import { LicenseSection } from "@/components/site/LicenseSection";
@@ -98,7 +97,7 @@ export function HomePage({ plane }: { plane: Plane }) {
 
   const handleCelebrate = useCallback(
     (x?: number, y?: number) => {
-      burst(x, y, 36);
+      burst(x, y, 28);
     },
     [burst],
   );
@@ -136,50 +135,48 @@ export function HomePage({ plane }: { plane: Plane }) {
       />
 
       <main className="relative">
-        {/* Editorial Hero + Live Free Discussion Workspace */}
-        <section className="relative overflow-hidden pb-10 pt-7 desk:pb-14 desk:pt-10">
-          {/* Static, lightweight botanical backdrop scoped to the hero section */}
+        {/* Precision Hero + Live Interactive PodGents Application Shell */}
+        <section className="relative overflow-hidden pb-12 pt-10 desk:pb-18 desk:pt-14">
+          {/* Crisp architectural grid & ambient botanical depth */}
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
             <div
-              className="absolute -top-24 left-1/2 h-[440px] w-[960px] -translate-x-1/2 rounded-full opacity-70 blur-3xl"
+              className="absolute -top-32 left-1/2 h-[480px] w-[1040px] -translate-x-1/2 rounded-full opacity-60 blur-3xl"
               style={{
                 background:
-                  "radial-gradient(circle at 30% 42%, color-mix(in srgb, var(--jade) 18%, transparent), transparent 62%), radial-gradient(circle at 72% 38%, color-mix(in srgb, var(--terra) 14%, transparent), transparent 60%)",
+                  "radial-gradient(circle at 32% 42%, color-mix(in srgb, var(--jade) 18%, transparent), transparent 60%), radial-gradient(circle at 68% 36%, color-mix(in srgb, var(--terra) 13%, transparent), transparent 58%)",
               }}
             />
             <div
-              className="absolute inset-x-0 top-0 h-[420px] opacity-40"
+              className="absolute inset-x-0 top-0 h-[520px] opacity-45"
               style={{
-                backgroundImage: "radial-gradient(var(--line-2) 1px, transparent 1px)",
-                backgroundSize: "28px 28px",
-                maskImage: "linear-gradient(to bottom, black 25%, transparent 100%)",
-                WebkitMaskImage: "linear-gradient(to bottom, black 25%, transparent 100%)",
+                backgroundImage:
+                  "linear-gradient(to right, var(--line) 1px, transparent 1px), linear-gradient(to bottom, var(--line) 1px, transparent 1px)",
+                backgroundSize: "48px 48px",
+                maskImage: "radial-gradient(ellipse 75% 70% at 50% 15%, black 20%, transparent 100%)",
+                WebkitMaskImage: "radial-gradient(ellipse 75% 70% at 50% 15%, black 20%, transparent 100%)",
               }}
             />
           </div>
 
-          <div className="relative mx-auto max-w-[1200px] px-4 desk:px-6">
-            <div className="mx-auto flex max-w-[780px] flex-col items-center text-center">
-              <h1 className="m-0 text-[28px] font-bold leading-[1.15] tracking-[-0.03em] text-ink sm:text-[46px] desk:text-[58px]">
+          <div className="relative mx-auto max-w-[1240px] px-4 desk:px-6">
+            <div className="mx-auto flex max-w-[820px] flex-col items-center text-center">
+              <h1 className="m-0 text-[32px] font-bold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[48px] desk:text-[62px]">
                 {t("login.headlineLead")}
                 <br />
-                <span className="relative inline-block text-terra">
-                  {t("login.headlineAccent")}
-                  <HeroBrushUnderline />
-                </span>
+                <span className="text-terra">{t("login.headlineAccent")}</span>
               </h1>
 
-              <p className="m-0 mt-3.5 max-w-[560px] text-[15px] leading-[1.65] text-ink-2 desk:text-[16.5px]">
+              <p className="m-0 mt-4 max-w-[600px] text-[15.5px] leading-[1.68] text-ink-2 desk:text-[17px]">
                 {zh
                   ? "多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——26+ 编程 CLI 在同一个可自部署空间里操控一切。"
                   : "Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—26+ coding CLIs operating one self-hosted workspace."}
               </p>
 
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
                 <Button
                   variant="primary"
                   size="lg"
-                  className="h-10 rounded-pill px-6 shadow transition-transform duration-200 ease-spring hover:-translate-y-0.5 active:scale-95"
+                  className="h-10.5 rounded-pill px-6 shadow-sm transition-transform duration-200 ease-spring hover:-translate-y-0.5 active:scale-95"
                   onClick={() => navigate(isSignedIn ? "topics" : "login")}
                 >
                   {isSignedIn ? (zh ? "进入工作空间" : "Open Workspace") : zh ? "开始使用" : "Get Started"}
@@ -188,7 +185,7 @@ export function HomePage({ plane }: { plane: Plane }) {
                 <Button
                   variant="default"
                   size="lg"
-                  className="h-10 rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
+                  className="h-10.5 rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
                   onClick={() => navigate("docs/quickstart")}
                 >
                   <BookOpen className="size-4" aria-hidden="true" />
@@ -197,7 +194,7 @@ export function HomePage({ plane }: { plane: Plane }) {
                 <Button
                   variant="outline"
                   size="lg"
-                  className="h-10 rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
+                  className="h-10.5 rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
                   asChild
                 >
                   <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
@@ -208,7 +205,7 @@ export function HomePage({ plane }: { plane: Plane }) {
               </div>
             </div>
 
-            <div className="mt-7 desk:mt-8">
+            <div className="mt-8 desk:mt-9">
               <HeroShowcase onCelebrate={handleCelebrate} />
             </div>
           </div>
@@ -217,16 +214,13 @@ export function HomePage({ plane }: { plane: Plane }) {
         {/* Continuous 26+ CLI Ribbon */}
         <RuntimeMarqueeStrip />
 
-        {/* Core Product Pillars: Delivery, Auto-Ops, Unified Agent Control & Scheduling */}
+        {/* Real System Showcases: Multi-Cluster Delivery, Auto-Ops Replay, Work Groups & Quota Failover */}
         <FeatureShowcases onCelebrate={handleCelebrate} />
 
         {/* 26+ Native Runtimes & Execution Hosts */}
         <RuntimeShowcase />
 
-        {/* Brand-Native Interactive Gent Crew Showcase */}
-        <CrewStudio onCelebrate={handleCelebrate} />
-
-        {/* Deep-Forest Self-Hosting Topology */}
+        {/* Deep-Forest Self-Hosting Topology & Quick Start */}
         <ArchitectureShowcase downloadUrl={downloadUrl} />
 
         {/* Licensing Overview & FAQ */}
@@ -240,32 +234,9 @@ export function HomePage({ plane }: { plane: Plane }) {
         open={playgroundOpen}
         onClose={() => setPlaygroundOpen(false)}
         onJumpSection={jumpSection}
-        onCelebrate={() => handleCelebrate()}
       />
 
       <SiteFooter meta={meta} onJumpContact={() => jumpToContact()} />
     </div>
-  );
-}
-
-/** Brush stroke accent beneath the hero headline emphasis. */
-function HeroBrushUnderline() {
-  return (
-    <svg
-      viewBox="0 0 320 14"
-      fill="none"
-      aria-hidden="true"
-      className="pointer-events-none absolute -bottom-2 left-0 h-3 w-full text-terra opacity-65"
-      preserveAspectRatio="none"
-    >
-      <path
-        d="M3 10.5C74 3.5 224 2 317 9.5"
-        stroke="currentColor"
-        strokeWidth="4"
-        strokeLinecap="round"
-        strokeDasharray="420"
-        className="animate-line-draw"
-      />
-    </svg>
   );
 }

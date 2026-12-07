@@ -25,51 +25,57 @@
 <br />
 
 <div align="center">
-  <img src="docs/assets/hero-workspace.gif" alt="PodGents 真实工作空间演示：多 Agent 自由讨论、实时状态流与协同交付" width="100%" />
+  <img src="docs/assets/hero-workspace.gif" alt="PodGents 真实工作空间运行演示：自由讨论与工具执行轨迹、话题卡片墙、空间控制台、多集群发布与 7×24 自动运维" width="100%" />
 </div>
 
 <br />
 
 用 AI 交付软件，不该演变成同时盯五个终端窗口、在聊天群贴残缺报错截图、再切去 CI、Kubernetes 与监控面板来回拼凑上下文。
 
-**PodGents** 把人、26+ 种编程 CLI、傻瓜式多集群发布、7×24 自动运维与全栈平台操控收拢进**同一个可自部署工作空间**——外部仅依赖单个 Go 二进制与 PostgreSQL 16。
+**PodGents** 把人、**26+ 种编程 CLI**、多集群 Kubernetes 发布、7×24 自动运维与统一 RBAC 平台操控收拢进**同一个可自部署工作空间**——外部仅依赖单个 Go 二进制与 PostgreSQL 16。直接复用团队已有的 CLI 订阅、本地 Skills 与 MCP 服务，不转售 Token。
 
 ---
 
-## 核心亮点
+## 产品界面与核心能力
 
-### 1. 多 Agent 自由讨论与并行子话题
+### 1. 多 Agent 自由讨论、并行子话题与空间控制台
 
-- **免 `@` 自由讨论与指定点将**：开启**自由讨论**后，参与话题的 Agent 自主判断何时排查、修复、回归或静默监听；需要精准指派时也可 `@` 指定成员。每条回复自带基于真实 SSE 事件流的实时状态与可展开工具执行轨迹。
-- **子话题拆解支线任务**：把并发压测、证书核验、性能基准等支线工作拆进独立子话题并行推进，完成后自动回传结论，主讨论流始终清爽聚焦。
-- **多分区空间控制台**：在可自由编排的空间画布上聚合活跃话题、执行中的 Agent、集群健康度、可交互 PromQL / Categraf 曲线以及 Token 缓存命中分析。
+- **免 `@` 自由讨论与可展开工具轨迹**：开启**自由讨论**后，参与话题的 Agent 自主判断何时查日志、改代码、跑测试或静默监听；需要精准指派时也可 `@` 指定成员。每条回复基于 SSE 实时流呈现执行状态、可折叠的 `bash`/`edit`/`metrics` 工具调用轨迹与内联代码 Diff。
+- **话题卡片墙与并行子话题**：在经典三栏分栏与多话题卡片墙之间一键切换；将压测、安全审计、性能基准等支线工作拆进独立子话题并行推进，结论自动回传主线程。
+- **多分区空间控制台**：通过底部悬浮毛玻璃 Dock 在**聚焦**、**监控**、**基础设施**、**总览**与自定义画布间自由切换，实时同屏查看活跃智能体、集群健康度、PromQL / Categraf 延迟曲线与 Token 缓存命中分析。
+
+<div align="center">
+  <img src="docs/assets/spatial-console.png" alt="PodGents 空间控制台：多分区画布、在线智能体与配额、双集群 PromQL 延迟曲线与悬浮 Dock" width="100%" />
+</div>
+
+<br />
 
 ### 2. 傻瓜式构建发布与多集群原子回滚
 
 <div align="center">
-  <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents 应用工作台：傻瓜式构建、不可变 AES-256 快照与多集群一键发布回滚" width="100%" />
+  <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents 应用发布工作台：不可变 AES-256 发布快照与多集群滚动发布回滚" width="100%" />
 </div>
 
 <br />
 
-- **固定 Commit 一键构建**：在应用工作台直接按 Git Commit 构建容器镜像或部署既有 Digest，无需折腾复杂的 CI 胶水脚本。
-- **镜像与加密配置一体快照**：每次发布将镜像摘要与 AES-256 信封加密环境变量锁定为**单一不可变快照**；跨多个 Kubernetes 集群滚动上线并实时查看 Pod 状态与容器日志，回滚时镜像与配置同步还原，彻底告别配置漂移。
+- **固定 Commit 一键构建**：在应用工作台直接按 Git Commit 构建容器镜像或部署既有 Digest，无需维护复杂的 CI 胶水脚本。
+- **镜像与加密配置一体快照**：每次发布将镜像摘要与 AES-256-GCM 信封加密环境变量锁定为**单一不可变快照**；跨多个 Kubernetes 集群滚动上线并实时查看 Pod 状态、流式容器日志与托管 TLS 域名，回滚时镜像与配置同步还原，零配置漂移。
 
-### 3. 7×24 自动运维与 Agent 操控一切
+### 3. 7×24 自动运维与统一 RBAC 全栈操控
 
 <div align="center">
-  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 7×24 自动运维工作台与 Agent 全栈操控台" width="100%" />
+  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 7×24 自动运维工作台与受 RBAC 审计约束的 Agent 全栈 CLI 操控轨迹" width="100%" />
 </div>
 
 <br />
 
-- **7×24 自动运维工作台（Auto-Ops）**：将 PromQL / Categraf 告警规则直连值守 Agent。当网关 P99 飙升或容器异常时，值班 Agent 自动唤醒，抓取日志与指标、定位根因、滚动应用恢复快照并持续回归验证。
-- **Agent 操控一切**：一句话驱动全链路落地——从集群接入、域名与 TLS 证书、受审计零端口 SSH，到建应用、构建发布、扩缩容与回滚，再到告警监控、实时日志与工作群/自动化编排，全部在同一 RBAC 权限与审计边界下原生打通。
+- **7×24 自动运维工作台（Auto-Ops）**：将 PromQL / Categraf 告警规则直连值守 Agent。当网关 P99 飙升或容器异常时，值班 Agent 自动唤醒，抓取日志与指标、定位根因、滚动应用恢复快照并持续回归验证，全过程留存可回放的事件处置时间线。
+- **Agent 操控一切**：人与 Agent 共用同一套 `podgents` CLI 与 RBAC 权限边界——一句话驱动集群接入、HTTPS 域名与 TLS 证书、零端口受审计 SSH、建应用构建发布、扩缩容回滚、监控告警与工作群/自动化编排。
 
-### 4. 工作群自动交接与 26+ CLI 配额容灾池
+### 4. 工作群自动交接、可视化编排与 26+ CLI 配额容灾池
 
 <div align="center">
-  <img src="docs/assets/workgroup-and-failover.png" alt="PodGents 工作群有序交接流转图与配额感知运行时容灾池" width="100%" />
+  <img src="docs/assets/workgroup-and-failover.png" alt="PodGents 工作群有序交接流转图、可视化自动化 DAG 与配额感知运行时容灾池" width="100%" />
 </div>
 
 <br />
@@ -144,7 +150,7 @@ cd podgents
 整个控制端为单个模块化 Go 二进制（`podgents-controlplane`），**外部仅依赖 PostgreSQL 16**——零 Redis、零 Kafka、零外部对象存储，支持纯内网离线运行。
 
 <div align="center">
-  <img src="docs/assets/architecture.png" alt="PodGents 自部署系统架构图" width="100%" />
+  <img src="docs/assets/architecture.png" alt="PodGents 自部署系统拓扑图" width="100%" />
 </div>
 
 <br />

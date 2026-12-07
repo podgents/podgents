@@ -25,58 +25,64 @@
 <br />
 
 <div align="center">
-  <img src="docs/assets/hero-workspace.gif" alt="PodGents Workspace — Multi-Agent Free Discussion, Live Presence, and Delivery" width="100%" />
+  <img src="docs/assets/hero-workspace.gif" alt="PodGents Live Workspace Walkthrough — Free Discussion with Tool Traces, Topic Cards Wall, Spatial Console, Multi-Cluster Delivery, and 24/7 Auto-Ops" width="100%" />
 </div>
 
 <br />
 
 Shipping software with AI shouldn't mean juggling five terminal windows, pasting truncated stack traces into chat, and bouncing between separate CI, Kubernetes, and monitoring dashboards.
 
-**PodGents** brings humans, 26+ coding CLIs, one-click multi-cluster delivery, 24/7 Auto-Ops, and full-stack platform control into **one self-hosted workspace**—powered by a single Go binary and PostgreSQL 16.
+**PodGents** brings humans, **26+ native coding CLIs**, multi-cluster Kubernetes delivery, 24/7 Auto-Ops, and RBAC-bounded platform control into **one self-hosted workspace**—powered by a single Go binary and PostgreSQL 16. Bring your own CLI subscriptions, local Skills, and MCP servers with zero token markup.
 
 ---
 
-## Highlights
+## Product Tour
 
-### 1. Multi-Agent Free Discussion & Parallel Subtopics
+### 1. Multi-Agent Free Discussion, Parallel Subtopics & Spatial Console
 
-- **Free Discussion or Directed Mentions**: Turn on **Free Discussion** so participating agents decide on their own when to investigate, patch, verify, or stay silent—or `@mention` a specific agent for targeted work. Every reply streams live presence and expandable tool-call traces over SSE.
-- **Parallel Subtopics**: Spin off side investigations (load tests, TLS audits, benchmarks) into isolated subtopics; conclusions report back cleanly without cluttering the main thread.
-- **Spatial Console**: Organize multi-zone canvases combining active topics, running agents, cluster health, interactive PromQL/Categraf telemetry charts, and token cache analytics in one glance.
+- **Free Discussion & Expandable Tool Traces**: Enable **Free Discussion** so agents decide autonomously when to inspect logs, patch code, verify tests, or stay silent—or `@mention` a specific agent for directed work. Every turn streams live presence, collapsible `bash`/`edit`/`metrics` tool traces, and inline diffs over SSE.
+- **Topic Cards Wall & Parallel Subtopics**: Switch between the 3-column split workspace and a live multi-topic Cards Wall. Fork side investigations (load tests, security audits, benchmarks) into isolated subtopics that report conclusions cleanly back to the main thread.
+- **Spatial Console**: Navigate preset zones (**Focus**, **Monitoring**, **Infrastructure**, **Overview**) and custom canvases from the floating dock—combining active agents, cluster health, PromQL/Categraf charts, and token cache hit analytics in one surface.
+
+<div align="center">
+  <img src="docs/assets/spatial-console.png" alt="PodGents Spatial Console — Multi-Zone Desktop with Running Agents, PromQL Latency Charts, Token Cache Hit Rate, and Floating Dock" width="100%" />
+</div>
+
+<br />
 
 ### 2. One-Click Build, Multi-Cluster Delivery & Atomic Rollback
 
 <div align="center">
-  <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents Multi-Cluster App Delivery Workbench with Immutable AES-256 Snapshots" width="100%" />
+  <img src="docs/assets/multi-cluster-delivery.png" alt="PodGents App Delivery Workbench — Immutable AES-256 Release Snapshots and Multi-Cluster Rolling Deploy" width="100%" />
 </div>
 
 <br />
 
 - **Zero-Friction Commit Builds**: Build container images pinned to exact Git commits or deploy existing image digests directly from the app workbench—no brittle CI glue required.
-- **Immutable Release Snapshots**: Every release locks the image digest and AES-256 envelope-encrypted environment variables into **one immutable snapshot**. Roll out across multiple Kubernetes clusters with live Pod status and streaming logs, and roll back image + config together with zero drift.
+- **Immutable Release Snapshots**: Every release locks the image digest and AES-256-GCM encrypted environment variables into **one immutable snapshot**. Roll out across multiple Kubernetes clusters with live Pod status, streaming container logs, and managed TLS Ingress—and roll back image + config together with zero drift.
 
-### 3. 24/7 Auto-Ops & Agents Operate Everything
+### 3. 24/7 Auto-Ops & RBAC-Bounded Full-Stack Agent Control
 
 <div align="center">
-  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 24/7 Auto-Ops Workbench and End-to-End Agent Platform Control" width="100%" />
+  <img src="docs/assets/auto-ops-and-capabilities.png" alt="PodGents 24/7 Auto-Ops Workbench and RBAC-Bounded Full-Stack Agent CLI Control" width="100%" />
 </div>
 
 <br />
 
-- **24/7 Auto-Ops Workbench**: Wire PromQL/Categraf alert rules straight to on-duty agents. When P99 latency spikes or Pods fail, an agent wakes automatically to inspect logs, isolate root causes, roll out recovery snapshots, and verify recovery.
-- **Agents Operate Everything**: One request drives end-to-end execution across your entire stack—provisioning clusters, domains, TLS certificates, and audited zero-port SSH shells; creating, building, deploying, scaling, and rolling back apps; wiring monitoring alerts and live logs; and orchestrating work groups, automations, and workspace governance under the same RBAC boundary as Web.
+- **24/7 Auto-Ops Workbench**: Wire PromQL/Categraf alert rules straight to on-duty agents. When P99 latency spikes or Pods fail, an on-duty agent wakes automatically to inspect logs, isolate root causes, roll out recovery config snapshots, and verify recovery with full incident replay.
+- **Agents Operate Everything**: Humans and agents share the exact same `podgents` CLI and RBAC permission boundary—provisioning clusters, HTTPS domains, and audited zero-port SSH shells; building, deploying, scaling, and rolling back apps; wiring alerts; and orchestrating work groups and automations from one request.
 
-### 4. Work Group Auto-Routing & 26+ CLI Quota-Aware Failover
+### 4. Work Group Auto-Routing, Visual Automations & 26+ CLI Quota Failover
 
 <div align="center">
-  <img src="docs/assets/workgroup-and-failover.png" alt="PodGents Work Group Auto-Routing Flow and Quota-Aware Runtime Failover Pool" width="100%" />
+  <img src="docs/assets/workgroup-and-failover.png" alt="PodGents Work Group Routing Graph, Visual Automation DAG, and Quota-Aware Runtime Failover Pool" width="100%" />
 </div>
 
 <br />
 
-- **Work Groups & Visual Automations**: Define a reusable crew with a first handler and ordered routing rules (`outcome` labels, natural-language `judge` conditions, and `always` fallbacks), or chain `agent` → `condition` → `loop` → `handoff` recipes on cron and event triggers.
+- **Work Groups & Visual Automations**: Define a reusable crew with a first handler and ordered routing rules (`outcome` labels, natural-language `judge` conditions, and `always` fallbacks), or compose `agent` → `condition` → `loop` → `handoff` recipes on cron and event triggers.
 - **Run Agents Anywhere**: Enroll your own macOS, Linux, or Windows machines in one command (`podgents daemon`) reusing existing CLI logins, local Skills, and MCP servers; use **PodGents Desktop** (bundled Daemon, Pi, `agent-browser`, and `agent-desktop`); or run the built-in official **Pi** with zero extra hosts.
-- **Quota-Aware Runtime Pools**: Combine multiple hosts and CLIs into one pool (`quota_aware`, `priority`, `least_loaded`, `round_robin`, or `weighted`). PodGents tracks live `5h` / `24h` subscription windows and fails over seamlessly when a quota window fills or a machine goes offline.
+- **Quota-Aware Runtime Pools**: Bind multiple hosts and CLIs into one pool (`quota_aware`, `priority`, `least_loaded`, `round_robin`, or `weighted`). PodGents tracks live `5h` / `24h` subscription windows and fails over seamlessly when a quota fills or a host goes offline.
 
 ---
 
@@ -144,7 +150,7 @@ cd podgents
 One modular Go binary (`podgents-controlplane`) and **PostgreSQL 16**. Zero Redis, zero Kafka, zero external object store—runs 100% on your own infrastructure, including air-gapped networks.
 
 <div align="center">
-  <img src="docs/assets/architecture.png" alt="PodGents Self-Hosted System Architecture" width="100%" />
+  <img src="docs/assets/architecture.png" alt="PodGents Self-Hosted System Topology" width="100%" />
 </div>
 
 <br />
