@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn"
  * `https://reui.io/r/styles/radix-nova/timeline.json`), adapted for Tailwind v3,
  * `@radix-ui/react-slot`, and PodGents semantic tokens.
  *
- * MIT License — Copyright (c) 2025-2026 Keenthemes Inc.
+ * MIT License — Copyright (c) 2025 Keenthemes Inc
  */
 type TimelineContextValue = {
   activeStep: number
