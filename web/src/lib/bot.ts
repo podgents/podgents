@@ -1,4 +1,5 @@
-import { request, type ClientConfig } from "./api";
+import { baseUrl, request, type ClientConfig } from "./api";
+import { ApiFailure, parseApiFailure } from "./errors";
 import { listBotWorkflows, type Workflow } from "./workflows";
 
 /**
@@ -24,7 +25,8 @@ export type BotWakeupSource =
   | "alert"
   | "manual_wake"
   | "watcher"
-  | "webhook";
+  | "webhook"
+  | "takeover";
 
 export type BotWakeupStatus =
   | "scheduled"
@@ -98,6 +100,9 @@ export interface BotStatus {
   webhook_count?: number;
   today_zero_token_skips?: number;
   pending_approval_count: number;
+  pending_takeover_count?: number;
+  active_takeover_id?: string;
+  active_takeover_status?: BotTakeoverStatus | "";
   active_run_id?: string;
   active_run_started_at?: string;
   active_wakeup_source?: BotWakeupSource | "";
@@ -348,6 +353,144 @@ export interface BotWebhookDeliveryResult {
   event_type?: string;
   signature_verified?: boolean;
 }
+
+export type BotTakeoverStatus =
+  | "pending"
+  | "in_control"
+  | "completed"
+  | "skipped"
+  | "expired"
+  | "cancelled";
+
+export interface BotTakeover {
+  id: string;
+  workspace_id: string;
+  agent_id: string;
+  topic_id: string;
+  run_id?: string;
+  message_id?: string;
+  reason: string;
+  target_url?: string;
+  session_name: string;
+  status: BotTakeoverStatus;
+  controller_user_id?: string;
+  controller_name?: string;
+  resolved_by_user_id?: string;
+  resolved_by_name?: string;
+  note?: string;
+  resume_wakeup_id?: string;
+  created_by_kind: string;
+  created_by_id?: string;
+  origin_user_id?: string;
+  version: number;
+  expires_at: string;
+  taken_over_at?: string;
+  resolved_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BotTakeoverCreateInput {
+  reason: string;
+  target_url?: string;
+  session_name?: string;
+  expires_in_seconds?: number;
+}
+
+export interface BotTakeoverResolveInput {
+  note?: string;
+}
+
+export interface BotTakeoverFilter {
+  status?: BotTakeoverStatus | "active" | "all";
+  limit?: number;
+}
+
+export type BotStageStreamState =
+  | "waiting_daemon"
+  | "waiting_session"
+  | "live"
+  | "stopped"
+  | "error";
+
+export interface BotStageController {
+  user_id: string;
+  user_name?: string;
+  viewer_id?: string;
+  takeover_id?: string;
+  acquired_at: string;
+}
+
+export interface BotStageStatus {
+  supported: boolean;
+  reason?: string;
+  machine_id?: string;
+  machine_name?: string;
+  session_id?: string;
+  session_name: string;
+  stream_state: BotStageStreamState;
+  streaming: boolean;
+  viewer_count: number;
+  has_frame: boolean;
+  frame_url?: string;
+  frame_title?: string;
+  frame_width?: number;
+  frame_height?: number;
+  frame_at?: string;
+  controller: BotStageController | null;
+}
+
+export interface BotStageTicketInput {
+  session_name?: string;
+  takeover_id?: string;
+  max_fps?: number;
+  max_width?: number;
+  quality?: number;
+}
+
+export interface BotStageTicket {
+  ticket: string;
+  websocket_path: string;
+  session_name: string;
+  machine_id: string;
+  machine_name?: string;
+  takeover_id?: string;
+}
+
+export interface BotStageFrame {
+  seq: number;
+  data: string;
+  content_type: string;
+  width: number;
+  height: number;
+  url?: string;
+  title?: string;
+  source?: "stream" | "screenshot";
+  captured_at: string;
+}
+
+export interface BotStageInputMouse {
+  type: "input_mouse";
+  event_type: "mousePressed" | "mouseReleased" | "mouseMoved" | "mouseWheel";
+  x: number;
+  y: number;
+  button?: "left" | "middle" | "right";
+  click_count?: number;
+  delta_x?: number;
+  delta_y?: number;
+  modifiers?: number;
+}
+
+export interface BotStageInputKeyboard {
+  type: "input_keyboard";
+  event_type: "keyDown" | "keyUp" | "char";
+  key?: string;
+  code?: string;
+  text?: string;
+  modifiers?: number;
+}
+
+export type BotStageInput = BotStageInputMouse | BotStageInputKeyboard;
 
 export const MIN_WATCHER_INTERVAL_MINUTES = 5;
 export const MAX_WATCHER_INTERVAL_MINUTES = 1440;
@@ -741,4 +884,225 @@ export function testBotWebhook(
     botPath(workspaceId, agentId, `/webhooks/${encodeURIComponent(webhookId)}/test`),
     { method: "POST", body },
   );
+}
+
+export function listBotTakeovers(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  filter?: BotTakeoverFilter,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams();
+  if (filter?.status) query.set("status", filter.status);
+  if (filter?.limit && filter.limit > 0) query.set("limit", String(filter.limit));
+  const suffix = query.toString() ? `/takeovers?${query.toString()}` : "/takeovers";
+  return request<BotTakeover[]>(config, botPath(workspaceId, agentId, suffix), { signal });
+}
+
+export function requestBotTakeover(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  body: BotTakeoverCreateInput,
+) {
+  return request<BotTakeover>(config, botPath(workspaceId, agentId, "/takeovers"), {
+    method: "POST",
+    body,
+  });
+}
+
+export function startBotTakeover(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  takeoverId: string,
+) {
+  return request<BotTakeover>(
+    config,
+    botPath(workspaceId, agentId, `/takeovers/${encodeURIComponent(takeoverId)}/start`),
+    { method: "POST" },
+  );
+}
+
+export function releaseBotTakeover(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  takeoverId: string,
+) {
+  return request<BotTakeover>(
+    config,
+    botPath(workspaceId, agentId, `/takeovers/${encodeURIComponent(takeoverId)}/release`),
+    { method: "POST" },
+  );
+}
+
+export function completeBotTakeover(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  takeoverId: string,
+  body?: BotTakeoverResolveInput,
+) {
+  return request<BotTakeover>(
+    config,
+    botPath(workspaceId, agentId, `/takeovers/${encodeURIComponent(takeoverId)}/complete`),
+    { method: "POST", body },
+  );
+}
+
+export function skipBotTakeover(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  takeoverId: string,
+  body?: BotTakeoverResolveInput,
+) {
+  return request<BotTakeover>(
+    config,
+    botPath(workspaceId, agentId, `/takeovers/${encodeURIComponent(takeoverId)}/skip`),
+    { method: "POST", body },
+  );
+}
+
+export function cancelBotTakeover(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  takeoverId: string,
+  body?: BotTakeoverResolveInput,
+) {
+  return request<BotTakeover>(
+    config,
+    botPath(workspaceId, agentId, `/takeovers/${encodeURIComponent(takeoverId)}/cancel`),
+    { method: "POST", body },
+  );
+}
+
+export function getBotStageStatus(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  params?: { session_name?: string; takeover_id?: string },
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams();
+  if (params?.session_name) query.set("session_name", params.session_name);
+  if (params?.takeover_id) query.set("takeover_id", params.takeover_id);
+  const suffix = query.toString() ? `/stage?${query.toString()}` : "/stage";
+  return request<BotStageStatus>(config, botPath(workspaceId, agentId, suffix), { signal });
+}
+
+export function createBotStageTicket(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  body?: BotStageTicketInput,
+  signal?: AbortSignal,
+) {
+  return request<BotStageTicket>(config, botPath(workspaceId, agentId, "/stage/tickets"), {
+    method: "POST",
+    body: body ?? {},
+    signal,
+  });
+}
+
+/** Builds the WebSocket URL for the remote stage relay with its short-lived signed ticket. */
+export function botStageWebSocketUrl(config: ClientConfig, path: string, ticket: string): string {
+  const root = baseUrl(config) || (typeof window !== "undefined" ? window.location.origin : "");
+  const parsed = new URL(root);
+  const scheme = parsed.protocol === "https:" ? "wss" : "ws";
+  const prefix = parsed.pathname.replace(/\/+$/, "");
+  return `${scheme}://${parsed.host}${prefix}${path}?ticket=${encodeURIComponent(ticket)}`;
+}
+
+function parseFilenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      /* Fall back to quoted filename below. */
+    }
+  }
+  const plain = /filename="([^"]+)"/i.exec(header);
+  return plain?.[1]?.trim() || fallback;
+}
+
+/** Requests the current authorized remote stage frame as a binary JPEG download and triggers saving. */
+export async function downloadBotStageScreenshot(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  body?: { session_name?: string; takeover_id?: string; fresh?: boolean },
+): Promise<string> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "image/jpeg, image/png, application/json",
+  };
+  if (config.token) headers["Authorization"] = `Bearer ${config.token}`;
+  const response = await fetch(`${baseUrl(config)}${botPath(workspaceId, agentId, "/stage/screenshot")}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body ?? {}),
+  });
+  if (!response.ok) {
+    let payload: unknown = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    const parsed = parseApiFailure(payload);
+    if (parsed) throw parsed;
+    throw new ApiFailure({
+      code: "unavailable",
+      message_key: "error.unavailable",
+      retryable: true,
+      schema_version: "v1",
+      details: { status: response.status },
+    });
+  }
+  const blob = await response.blob();
+  const fallback = `bot-stage-${body?.session_name || "frame"}.jpg`;
+  const filename = parseFilenameFromDisposition(response.headers.get("Content-Disposition"), fallback);
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+  return filename;
+}
+
+/** Safely returns true only for http/https URLs suitable for opening in a new tab. */
+export function isSafeHttpUrl(raw: string | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/** Formats a URL down to a compact host + short path for inline chips and address pills. */
+export function compactUrlLabel(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.replace(/^www\./i, "");
+    const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+    const combined = host + path;
+    return combined.length > 48 ? `${combined.slice(0, 47)}…` : combined;
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, "").slice(0, 48);
+  }
 }

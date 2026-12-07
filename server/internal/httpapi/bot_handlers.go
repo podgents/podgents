@@ -18,6 +18,7 @@ func (s *Server) botActor(r *http.Request) bot.Actor {
 			Kind:       "agent",
 			ID:         principal.Run.AgentID,
 			UserID:     principal.Run.OriginUserID,
+			RunID:      principal.Run.RunID,
 			ManagesAny: s.agentHasPoint(r.Context(), principal.Run, v1.PermAgentManageAny, ""),
 			Provenance: principal.Run.Provenance,
 		}
@@ -33,11 +34,22 @@ func (s *Server) botActorForManage(r *http.Request) bot.Actor {
 			Kind:       "agent",
 			ID:         principal.Run.AgentID,
 			UserID:     principal.Run.OriginUserID,
+			RunID:      principal.Run.RunID,
 			ManagesAny: true,
 			Provenance: principal.Run.Provenance,
 		}
 	}
 	return bot.UserActor(principal.UserID, s.canManageAgents(r))
+}
+
+func resolveBotAgentID(r *http.Request) string {
+	agentID := pathParam(r, "agent_id")
+	if agentID == "self" {
+		if principal, ok := principalFrom(r.Context()); ok && principal.Run != nil && principal.Run.AgentID != "" {
+			return principal.Run.AgentID
+		}
+	}
+	return agentID
 }
 
 func (s *Server) handleGetBot(w http.ResponseWriter, r *http.Request) {
@@ -720,4 +732,164 @@ func (s *Server) handleReportBotWatcher(w http.ResponseWriter, r *http.Request) 
 	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListBotTakeovers(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	q := r.URL.Query()
+	items, err := s.Bots.ListTakeovers(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		s.botActor(r), bot.TakeoverFilter{
+			Status: strings.TrimSpace(q.Get("status")),
+			Limit:  queryLimit(q.Get("limit")),
+		})
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleRequestBotTakeover(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.TakeoverCreateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	item, err := s.Bots.RequestTakeover(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		s.botActor(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleStartBotTakeover(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	item, err := s.Bots.StartTakeover(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		pathParam(r, "takeover_id"), s.botActor(r), requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) releaseStageForTakeover(r *http.Request, wsID, agentID, takeoverID, reason string) {
+	if s.BotStage == nil {
+		return
+	}
+	if released := s.BotStage.ReleaseControlForTakeover(wsID, agentID, takeoverID, reason); released != nil && s.Bots != nil {
+		actor := s.botActor(r)
+		s.Bots.WriteStageAudit(r.Context(), wsID, actor.Kind, actor.ID, agentID,
+			"bot.stage.control_released", map[string]any{
+				"session_id":         released.SessionID,
+				"session_name":       released.SessionName,
+				"takeover_id":        takeoverID,
+				"controller_user_id": released.UserID,
+				"reason":             reason,
+				"input_count":        released.InputCount,
+				"duration_ms":        released.Duration.Milliseconds(),
+			}, requestMeta(r))
+	}
+}
+
+func (s *Server) handleReleaseBotTakeover(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	wsID := pathParam(r, "workspace_id")
+	agentID := pathParam(r, "agent_id")
+	takeoverID := pathParam(r, "takeover_id")
+	item, err := s.Bots.ReleaseTakeover(r.Context(), wsID, agentID, takeoverID, s.botActor(r), requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	s.releaseStageForTakeover(r, wsID, agentID, takeoverID, "takeover_released")
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleCompleteBotTakeover(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.TakeoverResolveInput
+	if err := decodeOptionalBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	wsID := pathParam(r, "workspace_id")
+	agentID := pathParam(r, "agent_id")
+	takeoverID := pathParam(r, "takeover_id")
+	item, err := s.Bots.CompleteTakeover(r.Context(), wsID, agentID, takeoverID, s.botActor(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	s.releaseStageForTakeover(r, wsID, agentID, takeoverID, "takeover_completed")
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleSkipBotTakeover(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.TakeoverResolveInput
+	if err := decodeOptionalBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	wsID := pathParam(r, "workspace_id")
+	agentID := pathParam(r, "agent_id")
+	takeoverID := pathParam(r, "takeover_id")
+	item, err := s.Bots.SkipTakeover(r.Context(), wsID, agentID, takeoverID, s.botActor(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	s.releaseStageForTakeover(r, wsID, agentID, takeoverID, "takeover_skipped")
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleCancelBotTakeover(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.TakeoverResolveInput
+	if err := decodeOptionalBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	wsID := pathParam(r, "workspace_id")
+	agentID := resolveBotAgentID(r)
+	takeoverID := pathParam(r, "takeover_id")
+	item, err := s.Bots.CancelTakeover(r.Context(), wsID, agentID, takeoverID, s.botActor(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	s.releaseStageForTakeover(r, wsID, agentID, takeoverID, "takeover_cancelled")
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
 }

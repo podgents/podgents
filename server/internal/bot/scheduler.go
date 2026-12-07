@@ -369,6 +369,9 @@ func (s *Service) scanDueWakeups(ctx context.Context) error {
 	if err := s.scanDueHeartbeats(ctx); err != nil {
 		return err
 	}
+	if err := s.expireDueTakeovers(ctx); err != nil {
+		return err
+	}
 	return s.cleanupExpiredWebhookDeliveries(ctx)
 }
 

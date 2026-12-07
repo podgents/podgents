@@ -25,25 +25,27 @@ import (
 
 // Options tunes Bot service behavior for production and tests.
 type Options struct {
-	Logger     *slog.Logger
-	Now        func() time.Time
-	Vault      *vault.Vault
-	PublicURL  string
-	HTTPClient *http.Client
+	Logger       *slog.Logger
+	Now          func() time.Time
+	Vault        *vault.Vault
+	PublicURL    string
+	HTTPClient   *http.Client
+	OfflineAfter time.Duration
 }
 
-// Service owns Bot configuration, status projection, memory, todos, follow-ups, watchers, webhooks, and scheduling.
+// Service owns Bot configuration, status projection, memory, todos, follow-ups, watchers, webhooks, takeovers, and scheduling.
 type Service struct {
-	pool       *pgxpool.Pool
-	agents     *agent.Service
-	topics     *topic.Service
-	pub        *events.Publisher
-	notifier   *notification.Service
-	vault      *vault.Vault
-	publicURL  string
-	httpClient *http.Client
-	logger     *slog.Logger
-	now        func() time.Time
+	pool         *pgxpool.Pool
+	agents       *agent.Service
+	topics       *topic.Service
+	pub          *events.Publisher
+	notifier     *notification.Service
+	vault        *vault.Vault
+	publicURL    string
+	httpClient   *http.Client
+	offlineAfter time.Duration
+	logger       *slog.Logger
+	now          func() time.Time
 }
 
 // New constructs a Bot service.
@@ -64,16 +66,17 @@ func New(
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	return &Service{
-		pool:       pool,
-		agents:     agents,
-		topics:     topics,
-		pub:        pub,
-		notifier:   notifier,
-		vault:      opts.Vault,
-		publicURL:  strings.TrimSuffix(strings.TrimSpace(opts.PublicURL), "/"),
-		httpClient: opts.HTTPClient,
-		logger:     logger,
-		now:        now,
+		pool:         pool,
+		agents:       agents,
+		topics:       topics,
+		pub:          pub,
+		notifier:     notifier,
+		vault:        opts.Vault,
+		publicURL:    strings.TrimSuffix(strings.TrimSpace(opts.PublicURL), "/"),
+		httpClient:   opts.HTTPClient,
+		offlineAfter: opts.OfflineAfter,
+		logger:       logger,
+		now:          now,
 	}
 }
 
@@ -946,6 +949,30 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 		return Status{}, unavailable()
 	}
 
+	// Active human takeover requests (pending or in_control, excluding expired).
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*),
+		       coalesce((
+		           SELECT id::text FROM agent_bot_takeovers
+		           WHERE workspace_id = $1 AND agent_id = $2
+		             AND status IN ('pending', 'in_control') AND expires_at > $3
+		           ORDER BY (status = 'in_control') DESC, created_at DESC
+		           LIMIT 1
+		       ), ''),
+		       coalesce((
+		           SELECT status FROM agent_bot_takeovers
+		           WHERE workspace_id = $1 AND agent_id = $2
+		             AND status IN ('pending', 'in_control') AND expires_at > $3
+		           ORDER BY (status = 'in_control') DESC, created_at DESC
+		           LIMIT 1
+		       ), '')
+		FROM agent_bot_takeovers
+		WHERE workspace_id = $1 AND agent_id = $2
+		  AND status IN ('pending', 'in_control') AND expires_at > $3`,
+		workspaceID, item.ID, now).Scan(&status.PendingTakeoverCount, &status.ActiveTakeoverID, &status.ActiveTakeoverStatus); err != nil {
+		return Status{}, unavailable()
+	}
+
 	// Autonomous wakeup count today, zero-token skips today, pending followups, and next scheduled followup.
 	var nextFollowup *time.Time
 	if err := s.pool.QueryRow(ctx, `
@@ -1043,6 +1070,7 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 		Working:          working,
 		Queued:           queued,
 		PendingApprovals: status.PendingApprovalCount,
+		PendingTakeovers: status.PendingTakeoverCount,
 		DailyWakeLimit:   cfg.DailyWakeLimit,
 		TodayWakeCount:   status.TodayWakeCount,
 		DailyTokenBudget: cfg.DailyTokenBudget,
@@ -1132,6 +1160,7 @@ func (s *Service) LoadAgentSummaries(ctx context.Context, workspaceID string, it
 	workingMap := map[string]bool{}
 	queuedMap := map[string]bool{}
 	approvalsMap := map[string]int{}
+	takeoversMap := map[string]int{}
 	nextFollowupMap := map[string]*time.Time{}
 	nextRoutineMap := map[string]*time.Time{}
 	wakeCountMap := map[string]int{}
@@ -1203,6 +1232,27 @@ func (s *Service) LoadAgentSummaries(ctx context.Context, workspaceID string, it
 			approvalsMap[id] = cnt
 		}
 		opRows.Close()
+
+		// Batch active human takeover requests.
+		tkActiveRows, err := s.pool.Query(ctx, `
+			SELECT agent_id::text, count(*)
+			FROM agent_bot_takeovers
+			WHERE workspace_id = $1 AND agent_id = ANY($2::uuid[])
+			  AND status IN ('pending', 'in_control') AND expires_at > $3
+			GROUP BY agent_id`, workspaceID, enabledIDs, now)
+		if err != nil {
+			return nil, unavailable()
+		}
+		for tkActiveRows.Next() {
+			var id string
+			var cnt int
+			if err := tkActiveRows.Scan(&id, &cnt); err != nil {
+				tkActiveRows.Close()
+				return nil, unavailable()
+			}
+			takeoversMap[id] = cnt
+		}
+		tkActiveRows.Close()
 
 		// Batch earliest scheduled wakeup and queued wakeup flags.
 		nfRows, err := s.pool.Query(ctx, `
@@ -1363,6 +1413,7 @@ func (s *Service) LoadAgentSummaries(ctx context.Context, workspaceID string, it
 				Working:          workingMap[m.agentID],
 				Queued:           queuedMap[m.agentID],
 				PendingApprovals: approvalsMap[m.agentID],
+				PendingTakeovers: takeoversMap[m.agentID],
 				DailyWakeLimit:   m.dailyWakeLimit,
 				TodayWakeCount:   wakeCountMap[m.agentID],
 				DailyTokenBudget: m.dailyTokenBudget,
@@ -1480,6 +1531,19 @@ func (s *Service) emitWebhookUpdated(ctx context.Context, workspaceID string, so
 			Action:    action,
 			Enabled:   wh.Enabled,
 			Version:   wh.Version,
+		}, meta)
+}
+
+func (s *Service) emitTakeoverUpdated(ctx context.Context, workspaceID string, source v1.EventSource, tk Takeover, action string, meta RequestMeta) {
+	s.emit(ctx, workspaceID, v1.EventBotTakeoverUpdated, source,
+		v1.Subject{AgentID: tk.AgentID, TopicID: tk.TopicID},
+		v1.BotTakeoverUpdatedPayload{
+			TakeoverID:       tk.ID,
+			Action:           action,
+			Status:           tk.Status,
+			ControllerUserID: tk.ControllerUserID,
+			ResumeWakeupID:   tk.ResumeWakeupID,
+			Version:          tk.Version,
 		}, meta)
 }
 

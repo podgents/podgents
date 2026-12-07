@@ -1,34 +1,55 @@
-import { ExternalLink, EyeOff, Maximize2, Monitor } from "lucide-react";
+import { Camera, Check, ExternalLink, EyeOff, Hand, Maximize2, Monitor } from "lucide-react";
 
 import { ToolBadge } from "@/components/agents/AgentMark";
 import { agentRuntimeLabel } from "@/components/agents/runtime";
+import { BotRemoteStageViewport } from "@/components/bot/BotRemoteStageViewport";
 import { Button } from "@/components/ui/button";
 import { EntityLink } from "@/components/ui/entity-link";
 import { StatusDot } from "@/components/ui/pill";
 import { Switch } from "@/components/ui/switch";
-import type { LiveStageController } from "@/hooks/useBot";
+import type { LiveStageController, RemoteStageController } from "@/hooks/useBot";
 import { useNow } from "@/hooks/useNow";
-import type { BotStatus } from "@/lib/bot";
+import type { BotStatus, BotTakeover } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
+import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/conversationFormat";
 import { useI18n } from "@/lib/i18n";
 
 /**
  * Right-panel Desktop tab.
- * In the Electron desktop shell it launches and controls the existing floating Live Stage window;
- * in a web browser it presents the bound runtime and persistent browser session summary.
+ * In the Electron desktop shell it preserves the floating Live Stage window controls;
+ * for remote user machines it streams live frames on demand with full-window expand,
+ * screenshot save, and exclusive takeover controls.
  */
 export function BotDesktopTab({
   agent,
   machine,
   status,
   liveStage,
+  remoteStage,
+  activeTakeover = null,
+  currentUserId = null,
+  canManage = false,
+  takeoverBusy = false,
+  onExpandRemoteStage,
+  onSaveScreenshot,
+  onCompleteTakeover,
+  onSkipTakeover,
   onOpenRun,
 }: {
   agent: Agent;
   machine?: Machine;
   status: BotStatus;
   liveStage: LiveStageController;
+  remoteStage?: RemoteStageController;
+  activeTakeover?: BotTakeover | null;
+  currentUserId?: string | null;
+  canManage?: boolean;
+  takeoverBusy?: boolean;
+  onExpandRemoteStage?: () => void;
+  onSaveScreenshot?: () => void;
+  onCompleteTakeover?: (takeover: BotTakeover, note: string) => void;
+  onSkipTakeover?: (takeover: BotTakeover, note: string) => void;
   onOpenRun?: (runId: string) => void;
 }) {
   const { t } = useI18n();
@@ -50,10 +71,170 @@ export function BotDesktopTab({
       : null;
 
   const stage = liveStage.status;
+  const isOfficial = agent.runtime_kind === "official";
+  const isLocalDesktopHost = Boolean(
+    liveStage.supported &&
+      machine?.kind !== "user" &&
+      (!machine?.owner_user_id || machine.owner_user_id === currentUserId),
+  );
+  const showRemoteCard = Boolean(remoteStage && !isOfficial && !isLocalDesktopHost);
+
+  const occupiedByOther = Boolean(remoteStage?.controller && !remoteStage.youAreController);
+  const controllerLabel =
+    remoteStage?.controller?.user_name ||
+    remoteStage?.controller?.user_id?.slice(0, 8) ||
+    activeTakeover?.controller_name ||
+    "";
+  const hasOpenTakeover = Boolean(
+    activeTakeover && (activeTakeover.status === "pending" || activeTakeover.status === "in_control"),
+  );
+  const takeoverOccupiedByOther = Boolean(
+    activeTakeover?.status === "in_control" &&
+      activeTakeover.controller_user_id &&
+      activeTakeover.controller_user_id !== currentUserId,
+  );
+  const canResolveTakeover = Boolean(hasOpenTakeover && (!takeoverOccupiedByOther || canManage));
+
+  const remoteBadge = remoteStage?.youAreController
+    ? { tone: "ok" as const, text: t("bot.desktop.inControl"), cls: "bg-ok-bg text-ok" }
+    : occupiedByOther
+      ? {
+          tone: "warn" as const,
+          text: t("bot.desktop.inControlBy", { name: controllerLabel }),
+          cls: "bg-warn-bg text-warn",
+        }
+      : hasOpenTakeover
+        ? { tone: "warn" as const, text: t("bot.desktop.needsYou"), cls: "bg-warn-bg text-warn" }
+        : remoteStage?.streamState === "live"
+          ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
+          : remoteStage?.connectionState === "connecting"
+            ? { tone: "warn" as const, text: t("bot.desktop.connecting"), cls: "bg-surface-2 text-ink-2" }
+            : { tone: "idle" as const, text: runtimeState === "offline" ? t("bot.desktop.offline") : t("bot.desktop.waitingSession"), cls: "bg-surface-2 text-ink-3" };
 
   return (
     <div className="flex flex-col gap-3">
-      {liveStage.supported ? (
+      {showRemoteCard && remoteStage ? (
+        <section
+          className={cn(
+            "overflow-hidden rounded-[12px] border bg-surface",
+            remoteStage.youAreController
+              ? "border-ok-line"
+              : hasOpenTakeover
+                ? "border-warn-line"
+                : "border-line-soft",
+          )}
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2.5">
+            <span
+              data-stage-status-badge="panel"
+              className={cn(
+                "inline-flex min-w-0 items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium",
+                remoteBadge.cls,
+              )}
+            >
+              <StatusDot tone={remoteBadge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
+              <span className="truncate">{remoteBadge.text}</span>
+            </span>
+
+            <div className="flex flex-none items-center gap-0.5">
+              {onSaveScreenshot ? (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  disabled={!remoteStage.supported || remoteStage.screenshotBusy}
+                  aria-label={t("bot.desktop.saveScreenshot")}
+                  title={t("bot.desktop.saveScreenshot")}
+                  onClick={onSaveScreenshot}
+                  className="size-7 text-ink-2 hover:text-ink"
+                >
+                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              ) : null}
+              {onExpandRemoteStage ? (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  disabled={!remoteStage.supported}
+                  aria-label={t("bot.desktop.expand")}
+                  title={t("bot.desktop.expand")}
+                  onClick={onExpandRemoteStage}
+                  className="size-7 text-ink-2 hover:text-ink"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="p-2">
+            <BotRemoteStageViewport
+              stage={remoteStage}
+              interactive
+              compact
+              onExpand={onExpandRemoteStage}
+              className="aspect-[16/10] w-full"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-line-soft px-3 py-2.5">
+            {remoteStage.youAreController ? (
+              <Button
+                size="sm"
+                variant="default"
+                disabled={remoteStage.controlBusy}
+                onClick={remoteStage.releaseControl}
+                className="h-7 flex-1 gap-1.5 border-ok-line bg-ok-bg px-2.5 text-micro text-ok hover:border-ok"
+              >
+                <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("bot.desktop.releaseControl")}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant={hasOpenTakeover ? "primary" : "default"}
+                disabled={
+                  !remoteStage.supported ||
+                  remoteStage.connectionState !== "open" ||
+                  remoteStage.controlBusy ||
+                  occupiedByOther
+                }
+                onClick={() => remoteStage.acquireControl(activeTakeover?.id)}
+                className="h-7 flex-1 gap-1.5 px-2.5 text-micro"
+              >
+                <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("bot.desktop.takeControl")}
+              </Button>
+            )}
+
+            {canResolveTakeover && activeTakeover && onCompleteTakeover ? (
+              <Button
+                size="sm"
+                variant={remoteStage.youAreController ? "primary" : "default"}
+                disabled={takeoverBusy}
+                onClick={() => onCompleteTakeover(activeTakeover, "")}
+                className="h-7 gap-1 px-2.5 text-micro"
+              >
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("bot.takeover.complete")}
+              </Button>
+            ) : null}
+
+            {canResolveTakeover && activeTakeover && onSkipTakeover ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={takeoverBusy}
+                onClick={() => onSkipTakeover(activeTakeover, "")}
+                className="h-7 px-2 text-micro text-ink-2 hover:text-ink"
+              >
+                {t("bot.takeover.skip")}
+              </Button>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {!showRemoteCard && !isOfficial && liveStage.supported ? (
         <section className="overflow-hidden rounded-[12px] border border-line-soft bg-surface">
           <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3.5 py-3">
             <div className="flex min-w-0 items-center gap-2">
@@ -219,7 +400,12 @@ export function BotDesktopTab({
         ) : null}
       </section>
 
-      {!liveStage.supported ? (
+      {!liveStage.supported && isOfficial ? (
+        <div className="flex items-center gap-2 rounded-[10px] border border-dashed border-line px-3 py-2 text-micro text-ink-4">
+          <Monitor className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
+          <span>{t("bot.desktop.officialUnsupported")}</span>
+        </div>
+      ) : !liveStage.supported && !remoteStage ? (
         <div className="flex items-center gap-2 rounded-[10px] border border-dashed border-line px-3 py-2 text-micro text-ink-4">
           <Monitor className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
           <span>{t("bot.desktop.desktopOnly")}</span>

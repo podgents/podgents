@@ -11,6 +11,7 @@ export type EventPayloads =
   | AppConfigSavedPayload
   | AppVersionCreatedPayload
   | BotMemoryUpdatedPayload
+  | BotTakeoverUpdatedPayload
   | BotTodoUpdatedPayload
   | BotUpdatedPayload
   | BotWakeupUpdatedPayload
@@ -80,6 +81,14 @@ export interface BotMemoryUpdatedPayload {
   updated_by_kind: "user" | "agent" | "system";
   version: number;
 }
+export interface BotTakeoverUpdatedPayload {
+  action: "requested" | "started" | "released" | "completed" | "skipped" | "expired" | "cancelled";
+  controller_user_id?: string;
+  resume_wakeup_id?: string;
+  status: "pending" | "in_control" | "completed" | "skipped" | "expired" | "cancelled";
+  takeover_id: string;
+  version?: number;
+}
 export interface BotTodoUpdatedPayload {
   action: "created" | "updated" | "deleted";
   status?: "open" | "done" | "cancelled";
@@ -96,7 +105,7 @@ export interface BotUpdatedPayload {
 export interface BotWakeupUpdatedPayload {
   reason?: string;
   run_id?: string;
-  source: "followup" | "routine" | "heartbeat" | "alert" | "manual_wake" | "watcher" | "webhook";
+  source: "followup" | "routine" | "heartbeat" | "alert" | "manual_wake" | "watcher" | "webhook" | "takeover";
   status:
     | "scheduled"
     | "queued"

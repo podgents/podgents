@@ -2605,6 +2605,321 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/BotWatcherRunResult" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [agent]
+      operationId: listAgentBotTakeovers
+      summary: 列出 Bot 的人工接管请求卡片
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, pending, in_control, completed, skipped, expired, cancelled, all] }
+        - name: limit
+          in: query
+          schema: { type: integer }
+      responses:
+        "200":
+          description: 接管请求列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BotTakeover" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agent]
+      operationId: requestAgentBotTakeover
+      summary: 在 Bot 主会话创建非阻塞人工接管卡片并通知负责人
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotTakeoverCreateInput" }
+      responses:
+        "201":
+          description: 已创建的接管卡片
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotTakeover" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/start:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+      - name: takeover_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: startAgentBotTakeover
+      summary: 获取 Bot 人工接管独占控制权（仅人类交互会话）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 已进入接管态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotTakeover" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/release:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+      - name: takeover_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: releaseAgentBotTakeover
+      summary: 归还独占控制权但不结束接管请求（仅人类交互会话）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 已归还控制权
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotTakeover" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/complete:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+      - name: takeover_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: completeAgentBotTakeover
+      summary: 标记接管已完成并自动入队恢复唤醒（仅人类交互会话）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotTakeoverResolveInput" }
+      responses:
+        "200":
+          description: 已完成接管
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotTakeover" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/skip:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+      - name: takeover_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: skipAgentBotTakeover
+      summary: 跳过接管并自动入队恢复唤醒（仅人类交互会话）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotTakeoverResolveInput" }
+      responses:
+        "200":
+          description: 已跳过接管
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotTakeover" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/takeovers/{takeover_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+      - name: takeover_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: cancelAgentBotTakeover
+      summary: 取消待处理的人工接管请求（不触发恢复唤醒）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotTakeoverResolveInput" }
+      responses:
+        "200":
+          description: 已取消接管
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotTakeover" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/stage:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [agent]
+      operationId: getAgentBotStage
+      summary: 查询 Bot 远程实时画面中继只读状态（不触发推流）
+      responses:
+        "200":
+          description: 中继状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotStageStatus" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/stage/tickets:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: createAgentBotStageTicket
+      summary: 签发短期 WebSocket 票据以按需连接 Bot 远程实时画面
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotStageTicketInput" }
+      responses:
+        "200":
+          description: 短期签名票据
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotStageTicket" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/stage/screenshot:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: agent_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      operationId: captureAgentBotStageScreenshot
+      summary: 获取并下载 Bot 当前远程画面截图（JPEG）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 当前帧 JPEG 截图
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
+  /bot/stage/web:
+    get:
+      tags: [agent]
+      operationId: connectBotStageWebSocket
+      summary: 使用短期签名票据升级 WebSocket 接收按需画面帧与发送单控制者输入
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "101":
+          description: WebSocket 协议升级
+        default: { $ref: "#/components/responses/Error" }
+  /machines/bot-stage/claim:
+    post:
+      tags: [machine]
+      operationId: claimMachineBotStage
+      summary: Daemon 长轮询认领活跃的 Bot 远程画面观看订阅
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 认领结果
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /machines/bot-stage/{session_id}/commands:
+    parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [machine]
+      operationId: pollMachineBotStageCommands
+      summary: Daemon 长轮询获取已授权控制者的鼠标键盘输入与流参数变更
+      responses:
+        "200":
+          description: 待执行输入与状态
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /machines/bot-stage/{session_id}/frame:
+    parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [machine]
+      operationId: uploadMachineBotStageFrame
+      summary: Daemon 上传限速压缩后的当前画面帧或等待状态心跳
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 帧接收回执与观看者状态
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /machines/bot-stage/{session_id}/close:
+    parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [machine]
+      operationId: closeMachineBotStage
+      summary: Daemon 报告远程画面中继会话结束
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 已关闭
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/topics:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -11024,6 +11339,9 @@ components:
         webhook_count: { type: integer }
         today_zero_token_skips: { type: integer }
         pending_approval_count: { type: integer }
+        pending_takeover_count: { type: integer }
+        active_takeover_id: { type: string }
+        active_takeover_status: { type: string }
         active_run_id: { type: string }
         active_run_started_at: { type: string, format: date-time }
         active_wakeup_source: { type: string }
@@ -11134,7 +11452,7 @@ components:
         id: { type: string }
         workspace_id: { type: string }
         agent_id: { type: string }
-        source: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake, watcher, webhook] }
+        source: { type: string, enum: [followup, routine, heartbeat, alert, manual_wake, watcher, webhook, takeover] }
         source_id: { type: string }
         provenance: { type: string }
         created_by_kind: { type: string, enum: [user, agent, system] }
@@ -11354,6 +11672,104 @@ components:
         delivery_id: { type: string }
         event_type: { type: string }
         signature_verified: { type: boolean }
+
+    BotTakeover:
+      type: object
+      required: [id, workspace_id, agent_id, topic_id, reason, session_name, status, created_by_kind, version, expires_at, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        agent_id: { type: string }
+        topic_id: { type: string }
+        run_id: { type: string }
+        message_id: { type: string }
+        reason: { type: string }
+        target_url: { type: string }
+        session_name: { type: string }
+        status: { type: string, enum: [pending, in_control, completed, skipped, expired, cancelled] }
+        controller_user_id: { type: string }
+        controller_name: { type: string }
+        resolved_by_user_id: { type: string }
+        resolved_by_name: { type: string }
+        note: { type: string }
+        resume_wakeup_id: { type: string }
+        created_by_kind: { type: string, enum: [user, agent, system] }
+        created_by_id: { type: string }
+        origin_user_id: { type: string }
+        version: { type: integer }
+        expires_at: { type: string, format: date-time }
+        taken_over_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    BotTakeoverCreateInput:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string }
+        target_url: { type: string }
+        session_name: { type: string }
+        expires_in_seconds: { type: integer }
+
+    BotTakeoverResolveInput:
+      type: object
+      properties:
+        note: { type: string }
+
+    BotStageController:
+      type: object
+      required: [user_id, acquired_at]
+      properties:
+        user_id: { type: string }
+        user_name: { type: string }
+        viewer_id: { type: string }
+        takeover_id: { type: string }
+        acquired_at: { type: string, format: date-time }
+
+    BotStageStatus:
+      type: object
+      required: [supported, session_name, stream_state, streaming, viewer_count, has_frame]
+      properties:
+        supported: { type: boolean }
+        reason: { type: string }
+        machine_id: { type: string }
+        machine_name: { type: string }
+        session_id: { type: string }
+        session_name: { type: string }
+        stream_state: { type: string, enum: [waiting_daemon, waiting_session, live, stopped, error] }
+        streaming: { type: boolean }
+        viewer_count: { type: integer }
+        has_frame: { type: boolean }
+        frame_url: { type: string }
+        frame_title: { type: string }
+        frame_width: { type: integer }
+        frame_height: { type: integer }
+        frame_at: { type: string, format: date-time }
+        controller:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/BotStageController"
+
+    BotStageTicketInput:
+      type: object
+      properties:
+        session_name: { type: string }
+        takeover_id: { type: string }
+        max_fps: { type: integer }
+        max_width: { type: integer }
+        quality: { type: integer }
+
+    BotStageTicket:
+      type: object
+      required: [ticket, websocket_path, session_name, machine_id]
+      properties:
+        ticket: { type: string }
+        websocket_path: { type: string }
+        session_name: { type: string }
+        machine_id: { type: string }
+        machine_name: { type: string }
+        takeover_id: { type: string }
 
     EventEnvelope:
       type: object

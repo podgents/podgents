@@ -22,7 +22,9 @@ import { BotConfigPane, botConfigDraftChanges, type BotConfigDraftSession } from
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
 import { BotPanel, type BotPanelTab } from "@/components/bot/BotPanel";
+import { BotStageDialog } from "@/components/bot/BotStageDialog";
 import { BotStateBadge } from "@/components/bot/BotStateBadge";
+import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import { GentFigure } from "@/components/gent/GentFigure";
 import { PagePad, usePageCrumb } from "@/components/shell/AppShell";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
@@ -44,11 +46,13 @@ import {
   useBotFollowups,
   useBotMemory,
   useBotRoutines,
+  useBotTakeovers,
   useBotTodos,
   useBotWakeups,
   useBotWatchers,
   useBotWebhooks,
   useLiveStage,
+  useRemoteStage,
 } from "@/hooks/useBot";
 import { catalogKey, useAgent, useAgents, useMachines } from "@/hooks/useCatalog";
 import { useEventStream, useMeta } from "@/hooks/useControlPlane";
@@ -58,10 +62,15 @@ import { agentWho } from "@/lib/agentIdentity";
 import {
   DEFAULT_QUIET_END,
   DEFAULT_QUIET_START,
+  completeBotTakeover,
   enableBot,
   pauseBot,
+  releaseBotTakeover,
   resumeBot,
+  skipBotTakeover,
+  startBotTakeover,
   wakeBot,
+  type BotTakeover,
 } from "@/lib/bot";
 import { cn } from "@/lib/cn";
 import {
@@ -133,6 +142,7 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
   const todosState = useBotTodos(session.config, agentId, { enabled: botEnabled, stream });
   const followupsState = useBotFollowups(session.config, agentId, { enabled: botEnabled, stream });
   const memoryState = useBotMemory(session.config, agentId, { enabled: botEnabled, stream });
+  const takeoversState = useBotTakeovers(session.config, agentId, { enabled: botEnabled, stream });
 
   const conversation = useConversation(session.config, homeTopicId, stream);
   const attachmentDraft = useAttachmentDraft(session.config);
@@ -141,6 +151,9 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
   const [panelOpen, setPanelOpen] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<BotPanelTab>("routines");
+  const [stageExpanded, setStageExpanded] = useState(false);
+  const [stageTarget, setStageTarget] = useState<{ sessionName: string; takeoverId?: string } | null>(null);
+  const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState<BotMemoryDraftSession | null>(null);
   const [botConfigDraft, setBotConfigDraft] = useState<BotConfigDraftSession | null>(null);
@@ -213,6 +226,103 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
   const agents = agentsState.data ?? (agent ? [agent] : []);
   const machines = machinesState.data ?? [];
   const machine = machines.find((item) => item.id === agent?.machine_id);
+
+  const takeovers = takeoversState.data ?? [];
+  const takeoverById = useMemo(() => {
+    const map = new Map<string, BotTakeover>();
+    for (const item of takeovers) map.set(item.id, item);
+    return map;
+  }, [takeovers]);
+  const activeTakeovers = useMemo(
+    () => takeovers.filter((item) => item.status === "pending" || item.status === "in_control"),
+    [takeovers],
+  );
+  const primaryActiveTakeover = useMemo(() => {
+    if (stageTarget?.takeoverId) {
+      const targeted = takeoverById.get(stageTarget.takeoverId);
+      if (targeted && (targeted.status === "pending" || targeted.status === "in_control")) {
+        return targeted;
+      }
+    }
+    return activeTakeovers.find((item) => item.status === "in_control") ?? activeTakeovers[0] ?? null;
+  }, [activeTakeovers, stageTarget?.takeoverId, takeoverById]);
+  const pendingTakeoverCount =
+    takeoversState.loading && takeovers.length === 0
+      ? (bot?.status.pending_takeover_count ?? 0)
+      : activeTakeovers.length;
+
+  const isLocalDesktopHost = Boolean(
+    liveStage.supported &&
+      machine?.kind !== "user" &&
+      (!machine?.owner_user_id || machine.owner_user_id === currentUserId),
+  );
+  const isOfficialRuntime = agent?.runtime_kind === "official";
+  const runtimeMachineState = machine?.daemon_state ?? agent?.runtime?.machine_state ?? "unknown";
+  const isOtherUsersDesktop = Boolean(
+    machine?.kind === "desktop" && machine.owner_user_id && machine.owner_user_id !== currentUserId,
+  );
+  const hasRemoteMachine = Boolean(agent && !isOfficialRuntime && (machine?.id || agent.machine_id || agent.runtime_pool?.slots?.length));
+  const remoteStageSupported = Boolean(
+    botEnabled && hasRemoteMachine && !isOtherUsersDesktop && runtimeMachineState !== "offline",
+  );
+  const remoteStageUnsupportedReason = isOfficialRuntime
+    ? "official_runtime_host"
+    : isOtherUsersDesktop
+      ? "desktop_machine_owner_only"
+      : runtimeMachineState === "offline"
+        ? "machine_offline"
+        : !hasRemoteMachine
+          ? "machine_missing"
+          : null;
+
+  const defaultBrowserSession = bot?.status.browser_session ?? "";
+  const activeStageTarget = useMemo(() => {
+    if (!stageTarget) return null;
+    if (stageTarget.takeoverId) {
+      const targeted = takeoverById.get(stageTarget.takeoverId);
+      if (targeted && targeted.status !== "pending" && targeted.status !== "in_control") {
+        return null;
+      }
+    }
+    return stageTarget;
+  }, [stageTarget, takeoverById]);
+  const effectiveStageSession =
+    activeStageTarget?.sessionName || primaryActiveTakeover?.session_name || defaultBrowserSession;
+  const desktopTabShowing = (compactPanel ? drawerOpen : panelOpen) && panelTab === "desktop";
+  const remoteStageActive = Boolean(
+    botEnabled && !isOfficialRuntime && !isLocalDesktopHost && (stageExpanded || desktopTabShowing),
+  );
+
+  const remoteStage = useRemoteStage({
+    config: session.config,
+    agentId,
+    sessionName: effectiveStageSession,
+    takeoverId: primaryActiveTakeover?.id,
+    supported: remoteStageSupported,
+    unsupportedReason: remoteStageUnsupportedReason,
+    active: remoteStageActive,
+    expanded: stageExpanded,
+    onControlError: (reason, controllerName) => {
+      if (reason === "stage_control_occupied" || reason === "takeover_already_controlled") {
+        toast({
+          message: controllerName
+            ? t("bot.takeover.occupiedToast", { name: controllerName })
+            : t("bot.takeover.occupiedGeneric"),
+          tone: "error",
+        });
+        return;
+      }
+      const key =
+        errorReasonKey("conflict", reason) ??
+        errorReasonKey("precondition_failed", reason) ??
+        errorReasonKey("forbidden", reason);
+      toast({ message: t(key ?? "error.conflict"), tone: "error" });
+    },
+    onControlChanged: () => {
+      takeoversState.reload();
+      botState.reload();
+    },
+  });
 
   const directory = useMemo(() => buildDirectory(topic, members, agents), [topic, members, agents]);
   const workStates = useMemo(
@@ -310,7 +420,7 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
   };
 
   const handleDesktopButton = () => {
-    if (liveStage.supported) {
+    if (isLocalDesktopHost) {
       void (liveStage.status?.visible ? liveStage.hide() : liveStage.open("mini"));
       return;
     }
@@ -318,6 +428,243 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
     if (compactPanel) setDrawerOpen(true);
     else setPanelOpen(true);
   };
+
+  const replaceTakeover = useCallback(
+    (updated: BotTakeover) => {
+      takeoversState.setData((prev) => {
+        if (!prev) return [updated];
+        const exists = prev.some((item) => item.id === updated.id);
+        return exists ? prev.map((item) => (item.id === updated.id ? updated : item)) : [updated, ...prev];
+      });
+    },
+    [takeoversState],
+  );
+
+  const handleOpenTakeoverScreen = useCallback(
+    (takeover: BotTakeover) => {
+      if (isLocalDesktopHost) {
+        void liveStage.open("expanded");
+        return;
+      }
+      setStageTarget({ sessionName: takeover.session_name || defaultBrowserSession, takeoverId: takeover.id });
+      setStageExpanded(true);
+    },
+    [defaultBrowserSession, isLocalDesktopHost, liveStage],
+  );
+
+  const handleTakeTakeoverScreen = useCallback(
+    async (takeover: BotTakeover) => {
+      if (!workspaceId) return;
+      if (isLocalDesktopHost) {
+        setTakeoverBusyId(takeover.id);
+        try {
+          const updated = await startBotTakeover(session.config, workspaceId, agentId, takeover.id);
+          replaceTakeover(updated);
+          botState.reload();
+          await liveStage.open("expanded");
+        } catch (error) {
+          toast({ message: localizeFailure(error), tone: "error" });
+          takeoversState.reload();
+        } finally {
+          setTakeoverBusyId(null);
+        }
+        return;
+      }
+      const nextSession = takeover.session_name || defaultBrowserSession;
+      setStageTarget({ sessionName: nextSession, takeoverId: takeover.id });
+      setStageExpanded(true);
+      if (remoteStageSupported) {
+        remoteStage.acquireControl(takeover.id, nextSession);
+      }
+    },
+    [
+      agentId,
+      botState,
+      defaultBrowserSession,
+      isLocalDesktopHost,
+      liveStage,
+      localizeFailure,
+      remoteStage,
+      remoteStageSupported,
+      replaceTakeover,
+      session.config,
+      takeoversState,
+      toast,
+      workspaceId,
+    ],
+  );
+
+  const handleReleaseTakeover = useCallback(
+    async (takeover: BotTakeover) => {
+      if (!workspaceId) return;
+      setTakeoverBusyId(takeover.id);
+      try {
+        if (remoteStage.youAreController) {
+          remoteStage.releaseControl();
+        }
+        const updated = await releaseBotTakeover(session.config, workspaceId, agentId, takeover.id);
+        replaceTakeover(updated);
+        setStageTarget((prev) => (prev?.takeoverId === takeover.id ? null : prev));
+        botState.reload();
+        toast({ message: t("bot.takeover.releasedToast") });
+      } catch (error) {
+        toast({ message: localizeFailure(error), tone: "error" });
+        takeoversState.reload();
+      } finally {
+        setTakeoverBusyId(null);
+      }
+    },
+    [agentId, botState, localizeFailure, remoteStage, replaceTakeover, session.config, t, takeoversState, toast, workspaceId],
+  );
+
+  const handleCompleteTakeover = useCallback(
+    async (takeover: BotTakeover, note: string) => {
+      if (!workspaceId) return;
+      setTakeoverBusyId(takeover.id);
+      try {
+        const updated = await completeBotTakeover(
+          session.config,
+          workspaceId,
+          agentId,
+          takeover.id,
+          note ? { note } : undefined,
+        );
+        replaceTakeover(updated);
+        setStageTarget((prev) => (prev?.takeoverId === takeover.id ? null : prev));
+        botState.reload();
+        wakeupsState.reload();
+        void conversation.actions.sync("delta");
+        toast({ message: t("bot.takeover.completedToast") });
+      } catch (error) {
+        toast({ message: localizeFailure(error), tone: "error" });
+        takeoversState.reload();
+      } finally {
+        setTakeoverBusyId(null);
+      }
+    },
+    [
+      agentId,
+      botState,
+      conversation.actions,
+      localizeFailure,
+      replaceTakeover,
+      session.config,
+      t,
+      takeoversState,
+      toast,
+      wakeupsState,
+      workspaceId,
+    ],
+  );
+
+  const handleSkipTakeover = useCallback(
+    async (takeover: BotTakeover, note: string) => {
+      if (!workspaceId) return;
+      setTakeoverBusyId(takeover.id);
+      try {
+        const updated = await skipBotTakeover(
+          session.config,
+          workspaceId,
+          agentId,
+          takeover.id,
+          note ? { note } : undefined,
+        );
+        replaceTakeover(updated);
+        setStageTarget((prev) => (prev?.takeoverId === takeover.id ? null : prev));
+        botState.reload();
+        wakeupsState.reload();
+        void conversation.actions.sync("delta");
+        toast({ message: t("bot.takeover.skippedToast") });
+      } catch (error) {
+        toast({ message: localizeFailure(error), tone: "error" });
+        takeoversState.reload();
+      } finally {
+        setTakeoverBusyId(null);
+      }
+    },
+    [
+      agentId,
+      botState,
+      conversation.actions,
+      localizeFailure,
+      replaceTakeover,
+      session.config,
+      t,
+      takeoversState,
+      toast,
+      wakeupsState,
+      workspaceId,
+    ],
+  );
+
+  const handleSaveScreenshot = useCallback(async () => {
+    try {
+      await remoteStage.saveScreenshot(primaryActiveTakeover?.id);
+      toast({ message: t("bot.desktop.screenshotSaved") });
+    } catch (error) {
+      toast({ message: localizeFailure(error), tone: "error" });
+    }
+  }, [localizeFailure, primaryActiveTakeover?.id, remoteStage, t, toast]);
+
+  const anchoredTakeoverIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of conversation.messages) {
+      const meta = (message.meta ?? {}) as Record<string, unknown>;
+      if (meta["type"] === "bot_takeover" && typeof meta["takeover_id"] === "string") {
+        ids.add(meta["takeover_id"]);
+      }
+    }
+    return ids;
+  }, [conversation.messages]);
+
+  const unanchoredActiveTakeovers = useMemo(
+    () => activeTakeovers.filter((item) => !anchoredTakeoverIds.has(item.id)),
+    [activeTakeovers, anchoredTakeoverIds],
+  );
+
+  const canOpenTakeoverScreen = isLocalDesktopHost || (!isOfficialRuntime && hasRemoteMachine && !isOtherUsersDesktop);
+
+  const renderTakeoverSystemNote = useCallback(
+    (message: { id: string; created_at: string; meta?: Record<string, unknown> }) => {
+      const meta = (message.meta ?? {}) as Record<string, unknown>;
+      if (meta["type"] !== "bot_takeover") return null;
+      const takeoverId = typeof meta["takeover_id"] === "string" ? meta["takeover_id"] : "";
+      if (!takeoverId) return null;
+      const live = takeoverById.get(takeoverId);
+      if (!live) return null;
+      const item = live;
+      return (
+        <div className="mx-4 my-2 desk:mx-6">
+          <BotTakeoverCard
+            takeover={item}
+            currentUserId={currentUserId}
+            canManage={canManage}
+            canOpenScreen={canOpenTakeoverScreen}
+            defaultSessionName={defaultBrowserSession}
+            busy={takeoverBusyId === item.id}
+            onTakeScreen={(tk) => void handleTakeTakeoverScreen(tk)}
+            onOpenScreen={handleOpenTakeoverScreen}
+            onRelease={(tk) => void handleReleaseTakeover(tk)}
+            onComplete={(tk, note) => void handleCompleteTakeover(tk, note)}
+            onSkip={(tk, note) => void handleSkipTakeover(tk, note)}
+          />
+        </div>
+      );
+    },
+    [
+      canManage,
+      canOpenTakeoverScreen,
+      currentUserId,
+      defaultBrowserSession,
+      handleCompleteTakeover,
+      handleOpenTakeoverScreen,
+      handleReleaseTakeover,
+      handleSkipTakeover,
+      handleTakeTakeoverScreen,
+      takeoverBusyId,
+      takeoverById,
+    ],
+  );
 
   const send = useCallback(
     async (text: string, mentions: string[]) => {
@@ -542,14 +889,29 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
     onReloadMemory: memoryState.reload,
     onMemoryUpdated: (next: typeof memoryState.data) => memoryState.setData(next),
     liveStage,
+    remoteStage,
+    activeTakeover: primaryActiveTakeover,
+    pendingTakeoverCount,
+    currentUserId,
+    takeoverBusy: Boolean(primaryActiveTakeover && takeoverBusyId === primaryActiveTakeover.id),
+    onExpandRemoteStage: () => {
+      setStageTarget({
+        sessionName: effectiveStageSession || defaultBrowserSession,
+        takeoverId: primaryActiveTakeover?.id,
+      });
+      setStageExpanded(true);
+    },
+    onSaveScreenshot: () => void handleSaveScreenshot(),
+    onCompleteTakeover: (tk: BotTakeover, note: string) => void handleCompleteTakeover(tk, note),
+    onSkipTakeover: (tk: BotTakeover, note: string) => void handleSkipTakeover(tk, note),
     onBotMutated: () => botState.reload(),
     onOpenRun: (runId: string) => setOpenRunId(runId),
   };
 
   const panelVisible = !compactPanel && panelOpen;
-  const desktopActive = liveStage.supported
+  const desktopActive = isLocalDesktopHost
     ? Boolean(liveStage.status?.visible)
-    : (compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop";
+    : stageExpanded || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
 
   const emptyStarter = (
     <div className="mx-auto flex max-w-[560px] flex-col items-center gap-5 px-4 py-14 text-center">
@@ -672,9 +1034,18 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
                 title={t("bot.action.desktop")}
                 aria-pressed={desktopActive}
                 onClick={handleDesktopButton}
-                className={cn("size-7 text-ink-2 hover:text-ink sm:size-8", desktopActive && "bg-surface-3 text-ink")}
+                className={cn("relative size-7 text-ink-2 hover:text-ink sm:size-8", desktopActive && "bg-surface-3 text-ink")}
               >
                 <Monitor className="h-4 w-4" aria-hidden="true" />
+                {pendingTakeoverCount > 0 || remoteStage.youAreController ? (
+                  <span
+                    className={cn(
+                      "absolute right-1.5 top-1.5 size-1.5 rounded-full",
+                      remoteStage.youAreController ? "bg-brand-500" : "bg-warn",
+                    )}
+                    aria-hidden="true"
+                  />
+                ) : null}
               </Button>
 
               {canManage ? (
@@ -761,6 +1132,29 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
                 loadingEarlier={conversation.loadingEarlier}
                 onLoadEarlier={() => void conversation.actions.loadEarlier()}
                 emptyContent={emptyStarter}
+                renderSystemNote={renderTakeoverSystemNote}
+                afterMessages={
+                  unanchoredActiveTakeovers.length > 0 ? (
+                    <div className="mx-4 mt-2 flex flex-col gap-2 desk:mx-6" aria-live="polite">
+                      {unanchoredActiveTakeovers.map((tk) => (
+                        <BotTakeoverCard
+                          key={tk.id}
+                          takeover={tk}
+                          currentUserId={currentUserId}
+                          canManage={canManage}
+                          canOpenScreen={canOpenTakeoverScreen}
+                          defaultSessionName={defaultBrowserSession}
+                          busy={takeoverBusyId === tk.id}
+                          onTakeScreen={(item) => void handleTakeTakeoverScreen(item)}
+                          onOpenScreen={handleOpenTakeoverScreen}
+                          onRelease={(item) => void handleReleaseTakeover(item)}
+                          onComplete={(item, note) => void handleCompleteTakeover(item, note)}
+                          onSkip={(item, note) => void handleSkipTakeover(item, note)}
+                        />
+                      ))}
+                    </div>
+                  ) : null
+                }
               />
               <div className="chat-composer" ref={composerRef}>
                 <Composer
@@ -896,6 +1290,25 @@ export function BotWorkbenchPage({ agentId }: { agentId: string }) {
           config={session.config}
           participants={topic?.participants}
           onClose={() => setOpenRunId(null)}
+        />
+      ) : null}
+
+      {!isLocalDesktopHost && !isOfficialRuntime ? (
+        <BotStageDialog
+          open={stageExpanded}
+          onOpenChange={(open) => {
+            setStageExpanded(open);
+            if (!open) setStageTarget(null);
+          }}
+          agentName={agent.name}
+          stage={remoteStage}
+          activeTakeover={primaryActiveTakeover}
+          currentUserId={currentUserId}
+          canManage={canManage}
+          takeoverBusy={Boolean(primaryActiveTakeover && takeoverBusyId === primaryActiveTakeover.id)}
+          onSaveScreenshot={() => void handleSaveScreenshot()}
+          onCompleteTakeover={(tk, note) => void handleCompleteTakeover(tk, note)}
+          onSkipTakeover={(tk, note) => void handleSkipTakeover(tk, note)}
         />
       ) : null}
     </>

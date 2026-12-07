@@ -1,0 +1,817 @@
+package botstage
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/podgents/podgents/daemon/internal/controlplane"
+	"github.com/podgents/podgents/daemon/internal/draingate"
+)
+
+// ControlPlane is the subset of the control-plane client used by the remote stage worker.
+type ControlPlane interface {
+	ClaimBotStage(ctx context.Context, wait time.Duration) (*controlplane.BotStageSession, error)
+	BotStageCommands(ctx context.Context, sessionID string, after int64, fps, width, quality int, screenshotSeq int64, wait time.Duration) (controlplane.BotStageCommands, error)
+	PostBotStageFrame(ctx context.Context, sessionID string, upload controlplane.BotStageFrameUpload) (controlplane.BotStageFrameAck, error)
+	PostBotStageClose(ctx context.Context, sessionID, reason, errorCode, detail string) error
+}
+
+// Options tunes the Daemon-side remote stage relay worker.
+type Options struct {
+	DataDir            string
+	Logger             *slog.Logger
+	Gate               *draingate.Gate
+	MaxSessions        int
+	ClaimWait          time.Duration
+	CommandWait        time.Duration
+	MaxFrameBytes      int
+	DiscoveryInterval  time.Duration
+	ScreenshotInterval time.Duration
+	// BrowserRunDirs overrides discovery paths (primarily for tests).
+	BrowserRunDirs []string
+	// AgentBrowserPath overrides agent-browser CLI discovery for screenshot/input fallback.
+	AgentBrowserPath string
+	// IsPIDAlive overrides OS PID checks for deterministic unit tests.
+	IsPIDAlive func(int) bool
+	// CaptureFallback overrides invoking agent-browser screenshot when no .stream port exists.
+	CaptureFallback func(ctx context.Context, session DiscoveredSession) ([]byte, bool, error)
+	// InputFallback overrides invoking agent-browser input CLI commands when no .stream port exists.
+	InputFallback func(ctx context.Context, session DiscoveredSession, cmd controlplane.BotStageInput) error
+	// Now overrides the clock in tests.
+	Now func() time.Time
+}
+
+// Worker claims active remote stage subscriptions and relays frames/inputs only while viewers watch.
+type Worker struct {
+	client ControlPlane
+	opts   Options
+}
+
+// New constructs a remote stage worker for one workspace registration.
+func New(client ControlPlane, opts Options) *Worker {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.MaxSessions <= 0 {
+		opts.MaxSessions = 2
+	}
+	if opts.ClaimWait <= 0 {
+		opts.ClaimWait = 20 * time.Second
+	}
+	if opts.CommandWait <= 0 {
+		opts.CommandWait = 20 * time.Second
+	}
+	if opts.MaxFrameBytes <= 0 {
+		opts.MaxFrameBytes = defaultMaxFrameBytes
+	}
+	if opts.DiscoveryInterval <= 0 {
+		opts.DiscoveryInterval = 1500 * time.Millisecond
+	}
+	if opts.ScreenshotInterval <= 0 {
+		opts.ScreenshotInterval = 1500 * time.Millisecond
+	}
+	if opts.IsPIDAlive == nil {
+		opts.IsPIDAlive = defaultIsPIDAlive
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	return &Worker{client: client, opts: opts}
+}
+
+// Run blocks until ctx is canceled, maintaining MaxSessions long-poll claim loops.
+func (w *Worker) Run(ctx context.Context) error {
+	var wg sync.WaitGroup
+	for i := 0; i < w.opts.MaxSessions; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.claimLoop(ctx)
+		}()
+	}
+	wg.Wait()
+	return nil
+}
+
+func (w *Worker) claimLoop(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if w.opts.Gate != nil && w.opts.Gate.Paused() {
+			w.sleep(ctx, 500*time.Millisecond)
+			continue
+		}
+		claim, err := w.client.ClaimBotStage(ctx, w.opts.ClaimWait)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
+				return
+			}
+			w.opts.Logger.Debug("bot_stage_claim_failed", "error", err.Error())
+			w.sleep(ctx, 2*time.Second)
+			continue
+		}
+		if claim == nil || claim.ID == "" {
+			continue
+		}
+		w.serveSession(ctx, *claim)
+	}
+}
+
+type sessionRuntime struct {
+	mu            sync.Mutex
+	maxFPS        int
+	maxWidth      int
+	quality       int
+	screenshotSeq int64
+	lastSentShot  int64
+	lastDigest    [32]byte
+	hasDigest     bool
+	lastSentAt    time.Time
+	activeWS      *websocket.Conn
+	wsWriteMu     sync.Mutex
+	activeDisc    DiscoveredSession
+	hasDisc       bool
+	shotSignal    chan struct{}
+}
+
+func newSessionRuntime(claim controlplane.BotStageSession) *sessionRuntime {
+	fps, width, quality := clampStreamParams(claim.MaxFPS, claim.MaxWidth, claim.Quality)
+	return &sessionRuntime{
+		maxFPS:        fps,
+		maxWidth:      width,
+		quality:       quality,
+		screenshotSeq: claim.ScreenshotSeq,
+		shotSignal:    make(chan struct{}, 1),
+	}
+}
+
+func clampStreamParams(fps, width, quality int) (int, int, int) {
+	if fps <= 0 {
+		fps = 4
+	}
+	if fps > 15 {
+		fps = 15
+	}
+	if width <= 0 {
+		width = 800
+	}
+	if width < 320 {
+		width = 320
+	}
+	if width > 1920 {
+		width = 1920
+	}
+	if quality <= 0 {
+		quality = 72
+	}
+	if quality < 40 {
+		quality = 40
+	}
+	if quality > 90 {
+		quality = 90
+	}
+	return fps, width, quality
+}
+
+func (sr *sessionRuntime) params() (int, int, int, int64) {
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	return sr.maxFPS, sr.maxWidth, sr.quality, sr.screenshotSeq
+}
+
+func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (fpsChanged bool, newFPS int) {
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	nf, nw, nq := clampStreamParams(fps, width, quality)
+	if nf != sr.maxFPS {
+		fpsChanged = true
+	}
+	sr.maxFPS, sr.maxWidth, sr.quality = nf, nw, nq
+	if shotSeq > sr.screenshotSeq {
+		sr.screenshotSeq = shotSeq
+		select {
+		case sr.shotSignal <- struct{}{}:
+		default:
+		}
+	}
+	return fpsChanged, nf
+}
+
+func (sr *sessionRuntime) setWS(conn *websocket.Conn) {
+	sr.mu.Lock()
+	sr.activeWS = conn
+	sr.mu.Unlock()
+}
+
+func (sr *sessionRuntime) sendWSJSON(payload any) bool {
+	sr.mu.Lock()
+	conn := sr.activeWS
+	sr.mu.Unlock()
+	if conn == nil {
+		return false
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	sr.wsWriteMu.Lock()
+	defer sr.wsWriteMu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return conn.WriteMessage(websocket.TextMessage, data) == nil
+}
+
+func (sr *sessionRuntime) setDiscovered(disc DiscoveredSession, ok bool) {
+	sr.mu.Lock()
+	sr.activeDisc = disc
+	sr.hasDisc = ok
+	sr.mu.Unlock()
+}
+
+func (sr *sessionRuntime) discovered() (DiscoveredSession, bool) {
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	return sr.activeDisc, sr.hasDisc
+}
+
+func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStageSession) {
+	if !IsValidSessionName(claim.SessionName) {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = w.client.PostBotStageClose(closeCtx, claim.ID, "invalid_session_name", "invalid_session_name", "invalid browser session name")
+		cancel()
+		return
+	}
+
+	sessionCtx, cancel := context.WithCancel(parent)
+	defer cancel()
+
+	rt := newSessionRuntime(claim)
+	closeReason := "daemon_stopped"
+	var closeReasonMu sync.Mutex
+	setCloseReason := func(reason string) {
+		closeReasonMu.Lock()
+		if closeReason == "daemon_stopped" && reason != "" {
+			closeReason = reason
+		}
+		closeReasonMu.Unlock()
+	}
+
+	var remoteClosed sync.Once
+	markRemoteClosed := func(reason string) {
+		remoteClosed.Do(func() {
+			setCloseReason(reason)
+			cancel()
+		})
+	}
+
+	// Poll controller input commands, stream parameter updates, screenshot requests, and stop signals.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var after int64
+		for sessionCtx.Err() == nil {
+			fps, width, quality, shotSeq := rt.params()
+			cmds, err := w.client.BotStageCommands(sessionCtx, claim.ID, after, fps, width, quality, shotSeq, w.opts.CommandWait)
+			if err != nil {
+				if sessionCtx.Err() != nil {
+					return
+				}
+				if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
+					markRemoteClosed("machine_revoked")
+					return
+				}
+				w.sleep(sessionCtx, 500*time.Millisecond)
+				continue
+			}
+			if cmds.State == "closed" {
+				markRemoteClosed("remote_closed")
+				return
+			}
+			if changed, nextFPS := rt.applyParams(cmds.MaxFPS, cmds.MaxWidth, cmds.Quality, cmds.ScreenshotSeq); changed {
+				_ = rt.sendWSJSON(map[string]any{"type": "config", "maxFps": nextFPS})
+			}
+			for _, input := range cmds.Inputs {
+				if input.Seq > after {
+					after = input.Seq
+				}
+				w.dispatchInput(sessionCtx, rt, input)
+			}
+		}
+	}()
+
+	lastWaitingBeat := time.Time{}
+	for sessionCtx.Err() == nil {
+		disc, found := DiscoverSession(claim.SessionName, w.opts.BrowserRunDirs, w.opts.IsPIDAlive)
+		rt.setDiscovered(disc, found)
+		if !found {
+			if lastWaitingBeat.IsZero() || w.opts.Now().Sub(lastWaitingBeat) >= 3*time.Second {
+				ack, err := w.client.PostBotStageFrame(sessionCtx, claim.ID, controlplane.BotStageFrameUpload{
+					Status: "waiting_session",
+				})
+				if err == nil {
+					lastWaitingBeat = w.opts.Now()
+					if ack.State == "closed" {
+						markRemoteClosed("remote_closed")
+						break
+					}
+					rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq)
+				}
+			}
+			w.sleep(sessionCtx, w.opts.DiscoveryInterval)
+			continue
+		}
+
+		if disc.StreamPort > 0 {
+			done := w.relayStreamWS(sessionCtx, claim, disc, rt, markRemoteClosed)
+			if done {
+				break
+			}
+			// Fall back briefly before re-discovering if the local stream socket bounced.
+			w.sleep(sessionCtx, 500*time.Millisecond)
+			continue
+		}
+
+		// No .stream port available: capture on-demand PNG/JPEG screenshots only while viewers are active.
+		done := w.relayScreenshotFallback(sessionCtx, claim, disc, rt, markRemoteClosed)
+		if done {
+			break
+		}
+	}
+
+	cancel()
+	wg.Wait()
+
+	closeReasonMu.Lock()
+	reason := closeReason
+	closeReasonMu.Unlock()
+	if reason != "remote_closed" {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = w.client.PostBotStageClose(closeCtx, claim.ID, reason, "", "")
+		closeCancel()
+	}
+}
+
+// relayStreamWS attaches to agent-browser's loopback .stream WebSocket, rate-limits and compresses
+// frames, and exits immediately when ctx is canceled or the control plane reports closed.
+func (w *Worker) relayStreamWS(
+	ctx context.Context,
+	claim controlplane.BotStageSession,
+	disc DiscoveredSession,
+	rt *sessionRuntime,
+	markRemoteClosed func(string),
+) bool {
+	fps, _, _, _ := rt.params()
+	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/?pacing=ack&maxFps=%d", disc.StreamPort, fps)
+	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
+	conn, _, err := dialer.DialContext(ctx, endpoint, nil)
+	if err != nil {
+		// If the session refuses .stream connections, try a single screenshot fallback before retrying discovery.
+		if pushed, viewerCount := w.pushSingleFallbackScreenshot(ctx, claim, disc, rt, markRemoteClosed); pushed && claim.ScreenshotOnly && viewerCount == 0 {
+			return true
+		}
+		return false
+	}
+	conn.SetReadLimit(16 << 20)
+	rt.setWS(conn)
+
+	// Close the local WebSocket as soon as ctx is canceled so ReadMessage unblocks immediately.
+	stopClose := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stopClose:
+		}
+	}()
+	defer func() {
+		close(stopClose)
+		rt.setWS(nil)
+		_ = conn.Close()
+	}()
+
+	liveURL := disc.URL
+	for ctx.Err() == nil {
+		msgType, data, err := conn.ReadMessage()
+		if err != nil {
+			return ctx.Err() != nil
+		}
+		if msgType != websocket.TextMessage {
+			continue
+		}
+		var msg struct {
+			Type     string `json:"type"`
+			Seq      *int64 `json:"seq,omitempty"`
+			Data     string `json:"data,omitempty"`
+			URL      string `json:"url,omitempty"`
+			Metadata *struct {
+				DeviceWidth  int `json:"deviceWidth"`
+				DeviceHeight int `json:"deviceHeight"`
+			} `json:"metadata,omitempty"`
+		}
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		switch msg.Type {
+		case "url":
+			if strings.TrimSpace(msg.URL) != "" {
+				liveURL = strings.TrimSpace(msg.URL)
+			}
+		case "frame":
+			if msg.Data == "" {
+				if msg.Seq != nil {
+					_ = rt.sendWSJSON(map[string]any{"type": "ack", "seq": *msg.Seq})
+				}
+				continue
+			}
+			curFPS, maxWidth, quality, shotSeq := rt.params()
+			now := w.opts.Now()
+			minInterval := time.Second / time.Duration(max(1, curFPS))
+
+			rt.mu.Lock()
+			forceShot := shotSeq > rt.lastSentShot
+			tooSoon := !forceShot && !rt.lastSentAt.IsZero() && now.Sub(rt.lastSentAt) < minInterval
+			rt.mu.Unlock()
+			if tooSoon {
+				if msg.Seq != nil {
+					_ = rt.sendWSJSON(map[string]any{"type": "ack", "seq": *msg.Seq})
+				}
+				continue
+			}
+
+			rawJPEG, decErr := base64.StdEncoding.DecodeString(msg.Data)
+			if decErr != nil || len(rawJPEG) == 0 {
+				if msg.Seq != nil {
+					_ = rt.sendWSJSON(map[string]any{"type": "ack", "seq": *msg.Seq})
+				}
+				continue
+			}
+			encoded, compErr := CompressFrame(rawJPEG, true, maxWidth, quality, w.opts.MaxFrameBytes)
+			if compErr != nil {
+				if msg.Seq != nil {
+					_ = rt.sendWSJSON(map[string]any{"type": "ack", "seq": *msg.Seq})
+				}
+				continue
+			}
+			frameW, frameH := encoded.Width, encoded.Height
+			if msg.Metadata != nil && msg.Metadata.DeviceWidth > 0 && msg.Metadata.DeviceHeight > 0 {
+				// Preserve logical device viewport coordinates for accurate mouse mapping.
+				frameW = msg.Metadata.DeviceWidth
+				frameH = msg.Metadata.DeviceHeight
+			}
+			digest := sha256.Sum256(encoded.Data)
+			rt.mu.Lock()
+			unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && now.Sub(rt.lastSentAt) < 10*time.Second
+			rt.mu.Unlock()
+			if unchanged {
+				if msg.Seq != nil {
+					_ = rt.sendWSJSON(map[string]any{"type": "ack", "seq": *msg.Seq})
+				}
+				continue
+			}
+
+			ack, postErr := w.client.PostBotStageFrame(ctx, claim.ID, controlplane.BotStageFrameUpload{
+				Status:      "live",
+				ContentType: "image/jpeg",
+				DataBase64:  base64.StdEncoding.EncodeToString(encoded.Data),
+				Width:       frameW,
+				Height:      frameH,
+				URL:         liveURL,
+				Title:       FormatBrowserTitle(liveURL, disc.SessionName),
+				Source:      "stream",
+			})
+			if msg.Seq != nil {
+				_ = rt.sendWSJSON(map[string]any{"type": "ack", "seq": *msg.Seq})
+			}
+			if postErr != nil {
+				if ctx.Err() != nil {
+					return true
+				}
+				continue
+			}
+			rt.mu.Lock()
+			rt.lastDigest = digest
+			rt.hasDigest = true
+			rt.lastSentAt = now
+			if shotSeq > rt.lastSentShot {
+				rt.lastSentShot = shotSeq
+			}
+			rt.mu.Unlock()
+
+			if ack.State == "closed" {
+				markRemoteClosed("remote_closed")
+				return true
+			}
+			if claim.ScreenshotOnly && ack.ViewerCount == 0 {
+				return true
+			}
+			if changed, nextFPS := rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq); changed {
+				_ = rt.sendWSJSON(map[string]any{"type": "config", "maxFps": nextFPS})
+			}
+		}
+	}
+	return true
+}
+
+func (w *Worker) relayScreenshotFallback(
+	ctx context.Context,
+	claim controlplane.BotStageSession,
+	disc DiscoveredSession,
+	rt *sessionRuntime,
+	markRemoteClosed func(string),
+) bool {
+	ticker := time.NewTicker(w.opts.ScreenshotInterval)
+	defer ticker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return true
+		}
+		// Upgrade automatically if a .stream file appears while polling screenshots.
+		if refreshed, ok := DiscoverSession(claim.SessionName, w.opts.BrowserRunDirs, w.opts.IsPIDAlive); !ok {
+			return false
+		} else if refreshed.StreamPort > 0 {
+			return false
+		} else {
+			disc = refreshed
+			rt.setDiscovered(disc, true)
+		}
+
+		pushed, viewerCount := w.pushSingleFallbackScreenshot(ctx, claim, disc, rt, markRemoteClosed)
+		if ctx.Err() != nil {
+			return true
+		}
+		if pushed && claim.ScreenshotOnly && viewerCount == 0 {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return true
+		case <-rt.shotSignal:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (w *Worker) pushSingleFallbackScreenshot(
+	ctx context.Context,
+	claim controlplane.BotStageSession,
+	disc DiscoveredSession,
+	rt *sessionRuntime,
+	markRemoteClosed func(string),
+) (bool, int) {
+	raw, isJPEG, err := w.captureScreenshot(ctx, disc)
+	if err != nil || len(raw) == 0 {
+		return false, 0
+	}
+	_, maxWidth, quality, shotSeq := rt.params()
+	encoded, err := CompressFrame(raw, isJPEG, maxWidth, quality, w.opts.MaxFrameBytes)
+	if err != nil {
+		return false, 0
+	}
+	now := w.opts.Now()
+	digest := sha256.Sum256(encoded.Data)
+	rt.mu.Lock()
+	forceShot := shotSeq > rt.lastSentShot
+	unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && now.Sub(rt.lastSentAt) < 10*time.Second
+	rt.mu.Unlock()
+	if unchanged {
+		return false, 0
+	}
+
+	ack, err := w.client.PostBotStageFrame(ctx, claim.ID, controlplane.BotStageFrameUpload{
+		Status:      "live",
+		ContentType: "image/jpeg",
+		DataBase64:  base64.StdEncoding.EncodeToString(encoded.Data),
+		Width:       encoded.Width,
+		Height:      encoded.Height,
+		URL:         disc.URL,
+		Title:       FormatBrowserTitle(disc.URL, disc.SessionName),
+		Source:      "screenshot",
+	})
+	if err != nil {
+		return false, 0
+	}
+	rt.mu.Lock()
+	rt.lastDigest = digest
+	rt.hasDigest = true
+	rt.lastSentAt = now
+	if shotSeq > rt.lastSentShot {
+		rt.lastSentShot = shotSeq
+	}
+	rt.mu.Unlock()
+
+	if ack.State == "closed" {
+		markRemoteClosed("remote_closed")
+		return true, 0
+	}
+	rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq)
+	return true, ack.ViewerCount
+}
+
+func (w *Worker) captureScreenshot(ctx context.Context, disc DiscoveredSession) ([]byte, bool, error) {
+	if w.opts.CaptureFallback != nil {
+		return w.opts.CaptureFallback(ctx, disc)
+	}
+	binary := w.resolveAgentBrowser()
+	if binary == "" {
+		return nil, false, fmt.Errorf("agent-browser not found")
+	}
+	tmpDir, err := os.MkdirTemp("", "podgents-stage-*")
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	outPath := filepath.Join(tmpDir, "frame.png")
+
+	shotCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(shotCtx, binary, "--session", disc.SessionName, "screenshot", outPath)
+	cmd.Env = sessionCommandEnv(disc)
+	if err := cmd.Run(); err != nil {
+		return nil, false, err
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, false, err
+	}
+	return data, false, nil
+}
+
+func (w *Worker) dispatchInput(ctx context.Context, rt *sessionRuntime, input controlplane.BotStageInput) {
+	switch input.Type {
+	case "input_mouse":
+		payload := map[string]any{
+			"type":      "input_mouse",
+			"eventType": input.EventType,
+			"x":         input.X,
+			"y":         input.Y,
+			"modifiers": input.Modifiers,
+		}
+		if input.Button != "" {
+			payload["button"] = input.Button
+		}
+		if input.ClickCount > 0 {
+			payload["clickCount"] = input.ClickCount
+		}
+		if input.EventType == "mouseWheel" {
+			payload["deltaX"] = input.DeltaX
+			payload["deltaY"] = input.DeltaY
+		}
+		if rt.sendWSJSON(payload) {
+			return
+		}
+	case "input_keyboard":
+		payload := map[string]any{
+			"type":      "input_keyboard",
+			"eventType": input.EventType,
+			"modifiers": input.Modifiers,
+		}
+		if input.Key != "" {
+			payload["key"] = input.Key
+		}
+		if input.Code != "" {
+			payload["code"] = input.Code
+		}
+		if input.Text != "" {
+			payload["text"] = input.Text
+		}
+		if rt.sendWSJSON(payload) {
+			return
+		}
+	default:
+		return
+	}
+
+	disc, ok := rt.discovered()
+	if !ok {
+		return
+	}
+	if w.opts.InputFallback != nil {
+		_ = w.opts.InputFallback(ctx, disc, input)
+		return
+	}
+	w.runInputCLI(ctx, disc, input)
+}
+
+func (w *Worker) runInputCLI(ctx context.Context, disc DiscoveredSession, input controlplane.BotStageInput) {
+	binary := w.resolveAgentBrowser()
+	if binary == "" {
+		return
+	}
+	runArgs := func(args ...string) {
+		full := append([]string{"--session", disc.SessionName}, args...)
+		cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(cmdCtx, binary, full...)
+		cmd.Env = sessionCommandEnv(disc)
+		_ = cmd.Run()
+	}
+	switch input.Type {
+	case "input_mouse":
+		switch input.EventType {
+		case "mousePressed":
+			btn := input.Button
+			if btn == "" {
+				btn = "left"
+			}
+			runArgs("mouse", "move", strconv.Itoa(input.X), strconv.Itoa(input.Y))
+			runArgs("mouse", "down", btn)
+		case "mouseReleased":
+			btn := input.Button
+			if btn == "" {
+				btn = "left"
+			}
+			runArgs("mouse", "up", btn)
+		case "mouseWheel":
+			runArgs("mouse", "move", strconv.Itoa(input.X), strconv.Itoa(input.Y))
+			runArgs("mouse", "wheel", strconv.Itoa(input.DeltaY), strconv.Itoa(input.DeltaX))
+		}
+	case "input_keyboard":
+		switch input.EventType {
+		case "char":
+			if input.Text != "" {
+				runArgs("keyboard", "inserttext", input.Text)
+			}
+		case "keyDown":
+			if input.Text != "" && input.Modifiers&^8 == 0 {
+				runArgs("keyboard", "type", input.Text)
+			} else if input.Key != "" {
+				runArgs("press", formatChord(input.Key, input.Modifiers))
+			}
+		}
+	}
+}
+
+func formatChord(key string, modifiers int) string {
+	var parts []string
+	if modifiers&2 != 0 {
+		parts = append(parts, "Control")
+	}
+	if modifiers&1 != 0 {
+		parts = append(parts, "Alt")
+	}
+	if modifiers&4 != 0 {
+		parts = append(parts, "Meta")
+	}
+	if modifiers&8 != 0 && len(key) > 1 {
+		parts = append(parts, "Shift")
+	}
+	parts = append(parts, key)
+	return strings.Join(parts, "+")
+}
+
+func sessionCommandEnv(disc DiscoveredSession) []string {
+	env := os.Environ()
+	if disc.Namespace != "" {
+		env = append(env, "AGENT_BROWSER_NAMESPACE="+disc.Namespace)
+	}
+	return env
+}
+
+func (w *Worker) resolveAgentBrowser() string {
+	if strings.TrimSpace(w.opts.AgentBrowserPath) != "" {
+		if fileExists(w.opts.AgentBrowserPath) {
+			return w.opts.AgentBrowserPath
+		}
+		return ""
+	}
+	if w.opts.DataDir != "" {
+		candidate := filepath.Join(w.opts.DataDir, "tools", "bin", "agent-browser")
+		if fileExists(candidate) {
+			return candidate
+		}
+		if fileExists(candidate + ".exe") {
+			return candidate + ".exe"
+		}
+	}
+	found, err := exec.LookPath("agent-browser")
+	if err != nil {
+		return ""
+	}
+	return found
+}
+
+func (w *Worker) sleep(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}

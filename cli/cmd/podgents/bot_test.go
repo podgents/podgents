@@ -440,3 +440,78 @@ func TestBotWatcherAndWebhookCommands(t *testing.T) {
 		t.Fatalf("webhook delete exit=%d stderr=%s", code, stderr)
 	}
 }
+
+func TestBotTakeoverCommands(t *testing.T) {
+	rec := &recorder{handler: func(req recordedRequest) (int, http.Header, string) {
+		switch {
+		case req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/bot/takeovers"):
+			return http.StatusCreated, nil, `{"id":"tk-1","status":"pending","reason":"2FA required","session_name":"bot-a1"}`
+		case req.Method == http.MethodGet && strings.HasSuffix(req.Path, "/bot/takeovers"):
+			return http.StatusOK, nil, `[{"id":"tk-1","status":"pending","reason":"2FA required","session_name":"bot-a1"}]`
+		case req.Method == http.MethodPost && strings.Contains(req.Path, "/bot/takeovers/tk-1/"):
+			return http.StatusOK, nil, `{"id":"tk-1","status":"completed"}`
+		}
+		return http.StatusNotFound, nil, `{}`
+	}}
+	server := rec.serve(t)
+	defer server.Close()
+	configPath := writeConfig(t, server.URL, "token-1")
+	base := []string{"--workspace", "ws-1", "--config", configPath, "--output", "json"}
+
+	// Omitting agent targets `self` for bot run tokens.
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "takeover", "request", "--reason", "Complete SSO login", "--url", "https://sso.example.com", "--session", "bot-sso", "--expires-in", "30m",
+	}, base...)); code != 0 {
+		t.Fatalf("takeover request (self) exit=%d stderr=%s", code, stderr)
+	}
+	req := lastRequest(t, rec)
+	if req.Path != "/api/v1/workspaces/ws-1/agents/self/bot/takeovers" {
+		t.Fatalf("path = %s, want self takeover path", req.Path)
+	}
+	if req.Body["reason"] != "Complete SSO login" || req.Body["target_url"] != "https://sso.example.com" || req.Body["session_name"] != "bot-sso" || req.Body["expires_in_seconds"] != float64(1800) {
+		t.Fatalf("body = %#v", req.Body)
+	}
+
+	// Explicit positional agent id works too.
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "takeover", "request", "a-1", "--reason", "Solve CAPTCHA",
+	}, base...)); code != 0 {
+		t.Fatalf("takeover request (explicit) exit=%d stderr=%s", code, stderr)
+	}
+	if req := lastRequest(t, rec); req.Path != "/api/v1/workspaces/ws-1/agents/a-1/bot/takeovers" {
+		t.Fatalf("explicit path = %s", req.Path)
+	}
+
+	// Missing --reason fails usage check.
+	if _, _, code := runCapture(t, append([]string{"bot", "takeover", "request", "a-1"}, base...)); code == 0 {
+		t.Fatal("expected missing --reason to fail")
+	}
+
+	if _, stderr, code := runCapture(t, append([]string{"bot", "takeover", "list", "a-1", "--status", "active"}, base...)); code != 0 {
+		t.Fatalf("takeover list exit=%d stderr=%s", code, stderr)
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "takeover", "start", "a-1", "tk-1"}, base...)); code != 0 {
+		t.Fatalf("takeover start exit=%d stderr=%s", code, stderr)
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "takeover", "release", "a-1", "tk-1"}, base...)); code != 0 {
+		t.Fatalf("takeover release exit=%d stderr=%s", code, stderr)
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "takeover", "complete", "a-1", "tk-1", "--note", "Signed in"}, base...)); code != 0 {
+		t.Fatalf("takeover complete exit=%d stderr=%s", code, stderr)
+	}
+	if req := lastRequest(t, rec); req.Body["note"] != "Signed in" || !strings.HasSuffix(req.Path, "/complete") {
+		t.Fatalf("complete req = %s %#v", req.Path, req.Body)
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "takeover", "skip", "a-1", "tk-1", "--note", "Try API"}, base...)); code != 0 {
+		t.Fatalf("takeover skip exit=%d stderr=%s", code, stderr)
+	}
+	if req := lastRequest(t, rec); req.Body["note"] != "Try API" || !strings.HasSuffix(req.Path, "/skip") {
+		t.Fatalf("skip req = %s %#v", req.Path, req.Body)
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "takeover", "cancel", "tk-1"}, base...)); code != 0 {
+		t.Fatalf("takeover cancel (self) exit=%d stderr=%s", code, stderr)
+	}
+	if req := lastRequest(t, rec); req.Path != "/api/v1/workspaces/ws-1/agents/self/bot/takeovers/tk-1/cancel" {
+		t.Fatalf("cancel self path = %s", req.Path)
+	}
+}

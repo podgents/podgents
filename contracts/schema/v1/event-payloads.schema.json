@@ -169,6 +169,54 @@
       "title": "BotMemoryUpdatedPayload",
       "type": "object"
     },
+    "BotTakeoverUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "requested",
+            "started",
+            "released",
+            "completed",
+            "skipped",
+            "expired",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "controller_user_id": {
+          "type": "string"
+        },
+        "resume_wakeup_id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "in_control",
+            "completed",
+            "skipped",
+            "expired",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "takeover_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "takeover_id",
+        "action",
+        "status"
+      ],
+      "title": "BotTakeoverUpdatedPayload",
+      "type": "object"
+    },
     "BotTodoUpdatedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -260,7 +308,8 @@
             "alert",
             "manual_wake",
             "watcher",
-            "webhook"
+            "webhook",
+            "takeover"
           ],
           "type": "string"
         },
@@ -1161,6 +1210,12 @@
         "agent_id"
       ]
     },
+    "bot.takeover.updated": {
+      "payload": "#/$defs/BotTakeoverUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
     "bot.todo.updated": {
       "payload": "#/$defs/BotTodoUpdatedPayload",
       "required_subject": [
@@ -1418,6 +1473,9 @@
     },
     {
       "$ref": "#/$defs/BotMemoryUpdatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotTakeoverUpdatedPayload"
     },
     {
       "$ref": "#/$defs/BotTodoUpdatedPayload"

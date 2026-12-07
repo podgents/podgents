@@ -3,15 +3,24 @@ import type { EventEnvelope } from "@contracts/event-envelope";
 
 import type { ClientConfig } from "@/lib/api";
 import {
+  botStageWebSocketUrl,
+  createBotStageTicket,
+  downloadBotStageScreenshot,
   getBot,
   getBotMemory,
   listBotFollowups,
   listBotRoutines,
+  listBotTakeovers,
   listBotTodos,
   listBotWakeups,
   listBotWatchers,
   listBotWebhooks,
   type BotMemory,
+  type BotStageController,
+  type BotStageFrame,
+  type BotStageInput,
+  type BotStageStreamState,
+  type BotTakeover,
   type BotTodo,
   type BotView,
   type BotWakeup,
@@ -32,6 +41,7 @@ const BOT_STATUS_EVENT_TYPES = new Set([
   "bot.wakeup.updated",
   "bot.watcher.updated",
   "bot.webhook.updated",
+  "bot.takeover.updated",
   "bot.todo.updated",
   "bot.memory.updated",
   "run.queued",
@@ -434,6 +444,439 @@ export function useBotWebhooks(
   );
 
   return state;
+}
+
+/** Loads human takeover cards for a Bot and refreshes on `bot.takeover.updated` SSE events. */
+export function useBotTakeovers(
+  config: ClientConfig,
+  agentId: string,
+  options?: { enabled?: boolean; stream?: BotStreamSource; limit?: number },
+) {
+  const ready = isReady(config, agentId) && (options?.enabled ?? true);
+  const workspaceId = config.workspaceId ?? "";
+  const limit = options?.limit ?? 50;
+  const state = useLiveFetch<BotTakeover[]>(baseScope(config, agentId, `takeovers:${limit}`), ready, (signal) =>
+    listBotTakeovers(config, workspaceId, agentId, { limit }, signal),
+  );
+
+  useEventRefresh(
+    options?.stream?.events,
+    options?.stream?.cursor,
+    options?.stream?.resetReason,
+    options?.stream?.resetCount,
+    ready,
+    (envelope) => envelope.type === "bot.takeover.updated" && envelope.subject?.agent_id === agentId,
+    state.reload,
+  );
+
+  return state;
+}
+
+export interface RemoteStageController {
+  supported: boolean;
+  unsupportedReason: string | null;
+  active: boolean;
+  connectionState: "idle" | "connecting" | "open" | "error";
+  streamState: BotStageStreamState;
+  sessionName: string;
+  machineName: string;
+  viewerCount: number;
+  controller: BotStageController | null;
+  youAreController: boolean;
+  frame: BotStageFrame | null;
+  frameUrl: string;
+  frameTitle: string;
+  frameWidth: number;
+  frameHeight: number;
+  errorReason: string | null;
+  controlBusy: boolean;
+  screenshotBusy: boolean;
+  acquireControl: (takeoverId?: string, sessionName?: string) => void;
+  releaseControl: () => void;
+  sendInput: (input: BotStageInput) => void;
+  requestScreenshot: () => void;
+  saveScreenshot: (takeoverId?: string) => Promise<string>;
+  reconnect: () => void;
+}
+
+export interface UseRemoteStageOptions {
+  config: ClientConfig;
+  agentId: string;
+  sessionName: string;
+  takeoverId?: string;
+  /** True when the bot runs on a user machine capable of remote stage relay. */
+  supported: boolean;
+  unsupportedReason?: string | null;
+  /** True only while a Desktop preview panel or expanded modal is actually open on screen. */
+  active: boolean;
+  /** True when rendered in the full-window expanded modal (upgrades FPS/width/quality in place). */
+  expanded: boolean;
+  onControlError?: (reason: string, controllerName?: string) => void;
+  onControlChanged?: () => void;
+}
+
+const PREVIEW_STREAM_CFG = { max_fps: 4, max_width: 800, quality: 72 };
+const EXPANDED_STREAM_CFG = { max_fps: 10, max_width: 1280, quality: 82 };
+
+/**
+ * Manages a single on-demand WebSocket connection to `/api/v1/bot/stage/web` shared across the
+ * side-panel preview and full-window expanded modal. Closes immediately when hidden or closed
+ * so the remote Daemon stops pulling browser frames.
+ */
+export function useRemoteStage({
+  config,
+  agentId,
+  sessionName,
+  takeoverId,
+  supported,
+  unsupportedReason = null,
+  active,
+  expanded,
+  onControlError,
+  onControlChanged,
+}: UseRemoteStageOptions): RemoteStageController {
+  const workspaceId = config.workspaceId ?? "";
+  const [pageHidden, setPageHidden] = useState(
+    () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  );
+  const [connectionState, setConnectionState] = useState<"idle" | "connecting" | "open" | "error">("idle");
+  const [streamState, setStreamState] = useState<BotStageStreamState>("stopped");
+  const [machineName, setMachineName] = useState("");
+  const [viewerCount, setViewerCount] = useState(0);
+  const [controller, setController] = useState<BotStageController | null>(null);
+  const [youAreController, setYouAreController] = useState(false);
+  const [frame, setFrame] = useState<BotStageFrame | null>(null);
+  const [frameUrl, setFrameUrl] = useState("");
+  const [frameTitle, setFrameTitle] = useState("");
+  const [frameWidth, setFrameWidth] = useState(0);
+  const [frameHeight, setFrameHeight] = useState(0);
+  const [errorReason, setErrorReason] = useState<string | null>(null);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [screenshotBusy, setScreenshotBusy] = useState(false);
+  const [reconnectTick, setReconnectTick] = useState(0);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const connectedSessionRef = useRef<string | null>(null);
+  const pendingAcquireRef = useRef<{ requested: boolean; takeoverId?: string; sessionName?: string }>({
+    requested: false,
+  });
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const youControlRef = useRef(youAreController);
+  youControlRef.current = youAreController;
+  const takeoverIdRef = useRef(takeoverId);
+  takeoverIdRef.current = takeoverId;
+  const onControlErrorRef = useRef(onControlError);
+  onControlErrorRef.current = onControlError;
+  const onControlChangedRef = useRef(onControlChanged);
+  onControlChangedRef.current = onControlChanged;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const handleVisibility = () => setPageHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, []);
+
+  const shouldConnect = Boolean(
+    active && supported && !pageHidden && workspaceId && config.token && agentId && sessionName,
+  );
+
+  useEffect(() => {
+    if (!shouldConnect) {
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          /* Already closed. */
+        }
+        wsRef.current = null;
+        connectedSessionRef.current = null;
+      }
+      pendingAcquireRef.current = { requested: false };
+      setConnectionState("idle");
+      setStreamState("stopped");
+      setViewerCount(0);
+      setController(null);
+      setYouAreController(false);
+      setControlBusy(false);
+      setErrorReason(null);
+      return;
+    }
+
+    let cancelled = false;
+    const abort = new AbortController();
+
+    setConnectionState("connecting");
+    setStreamState("waiting_daemon");
+    setErrorReason(null);
+
+    const initialCfg = expandedRef.current ? EXPANDED_STREAM_CFG : PREVIEW_STREAM_CFG;
+    void createBotStageTicket(
+      config,
+      workspaceId,
+      agentId,
+      {
+        session_name: sessionName,
+        ...(takeoverIdRef.current ? { takeover_id: takeoverIdRef.current } : {}),
+        ...initialCfg,
+      },
+      abort.signal,
+    )
+      .then((ticket) => {
+        if (cancelled) return;
+        if (ticket.machine_name) setMachineName(ticket.machine_name);
+        const wsUrl = botStageWebSocketUrl(config, ticket.websocket_path, ticket.ticket);
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+        connectedSessionRef.current = sessionName;
+
+        ws.addEventListener("open", () => {
+          if (cancelled || wsRef.current !== ws) return;
+          setConnectionState("open");
+          setErrorReason(null);
+          const pending = pendingAcquireRef.current;
+          if (pending.requested && (!pending.sessionName || pending.sessionName === sessionName)) {
+            const targetTakeover = pending.takeoverId ?? takeoverIdRef.current;
+            pendingAcquireRef.current = { requested: false };
+            setControlBusy(true);
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: "control_acquire",
+                  ...(targetTakeover ? { takeover_id: targetTakeover } : {}),
+                }),
+              );
+            } catch {
+              setControlBusy(false);
+            }
+          }
+        });
+
+        ws.addEventListener("message", (event) => {
+          if (cancelled || wsRef.current !== ws || typeof event.data !== "string") return;
+          let msg: Record<string, unknown>;
+          try {
+            msg = JSON.parse(event.data) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          if (msg.type === "state") {
+            const nextState = typeof msg.stream_state === "string" ? (msg.stream_state as BotStageStreamState) : "stopped";
+            setStreamState(nextState);
+            if (typeof msg.machine_name === "string" && msg.machine_name) setMachineName(msg.machine_name);
+            if (typeof msg.viewer_count === "number") setViewerCount(msg.viewer_count);
+            setController((msg.controller as BotStageController | null) ?? null);
+            setYouAreController(Boolean(msg.you_are_controller));
+            if (typeof msg.url === "string" && msg.url) setFrameUrl(msg.url);
+            if (typeof msg.title === "string" && msg.title) setFrameTitle(msg.title);
+            if (typeof msg.width === "number" && msg.width > 0) setFrameWidth(msg.width);
+            if (typeof msg.height === "number" && msg.height > 0) setFrameHeight(msg.height);
+            if (typeof msg.error_code === "string" && msg.error_code) {
+              setErrorReason(msg.error_code);
+            } else if (nextState === "live" || nextState === "waiting_session") {
+              setErrorReason(null);
+            }
+          } else if (msg.type === "frame" && typeof msg.data === "string") {
+            const nextFrame: BotStageFrame = {
+              seq: typeof msg.seq === "number" ? msg.seq : 0,
+              data: msg.data,
+              content_type: typeof msg.content_type === "string" ? msg.content_type : "image/jpeg",
+              width: typeof msg.width === "number" ? msg.width : 1280,
+              height: typeof msg.height === "number" ? msg.height : 720,
+              url: typeof msg.url === "string" ? msg.url : undefined,
+              title: typeof msg.title === "string" ? msg.title : undefined,
+              source: msg.source === "screenshot" ? "screenshot" : "stream",
+              captured_at: typeof msg.captured_at === "string" ? msg.captured_at : new Date().toISOString(),
+            };
+            setFrame(nextFrame);
+            setStreamState("live");
+            setErrorReason(null);
+            if (nextFrame.url) setFrameUrl(nextFrame.url);
+            if (nextFrame.title) setFrameTitle(nextFrame.title);
+            if (nextFrame.width > 0) setFrameWidth(nextFrame.width);
+            if (nextFrame.height > 0) setFrameHeight(nextFrame.height);
+          } else if (msg.type === "control_result") {
+            setControlBusy(false);
+            if (msg.ok === false) {
+              const reason = typeof msg.reason === "string" ? msg.reason : "stage_control_occupied";
+              const ctrl = msg.controller as { user_name?: string } | undefined;
+              onControlErrorRef.current?.(reason, ctrl?.user_name);
+            } else {
+              onControlChangedRef.current?.();
+            }
+          } else if (msg.type === "error") {
+            const code = typeof msg.code === "string" ? msg.code : "unavailable";
+            if (code !== "stage_control_required" && code !== "stage_input_invalid") {
+              setErrorReason(code);
+            }
+          }
+        });
+
+        ws.addEventListener("close", () => {
+          if (wsRef.current === ws) {
+            wsRef.current = null;
+            connectedSessionRef.current = null;
+          }
+          if (cancelled) return;
+          setYouAreController(false);
+          setControlBusy(false);
+          setConnectionState("error");
+          setStreamState((prev) => (prev === "error" ? prev : "stopped"));
+        });
+
+        ws.addEventListener("error", () => {
+          if (cancelled || wsRef.current !== ws) return;
+          setConnectionState("error");
+        });
+      })
+      .catch((error: unknown) => {
+        if (cancelled || abort.signal.aborted) return;
+        const failure = error instanceof ApiFailure ? error : null;
+        const reason = typeof failure?.details?.reason === "string" ? failure.details.reason : failure?.code ?? "unavailable";
+        setConnectionState("error");
+        setStreamState("error");
+        setErrorReason(reason);
+        setControlBusy(false);
+        pendingAcquireRef.current = { requested: false };
+      });
+
+    return () => {
+      cancelled = true;
+      abort.abort();
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          /* Already closed. */
+        }
+        wsRef.current = null;
+        connectedSessionRef.current = null;
+      }
+    };
+  }, [shouldConnect, config.baseUrl, config.token, workspaceId, agentId, sessionName, reconnectTick]);
+
+  // Adjust FPS/resolution dynamically without reconnecting when toggling expanded view or takeover.
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const cfg = expanded || youAreController ? EXPANDED_STREAM_CFG : PREVIEW_STREAM_CFG;
+    try {
+      ws.send(JSON.stringify({ type: "config", ...cfg }));
+    } catch {
+      /* Ignore transient socket write failures. */
+    }
+  }, [expanded, youAreController]);
+
+  const acquireControl = useCallback((overrideTakeoverId?: string, overrideSessionName?: string) => {
+    const targetTakeover = overrideTakeoverId ?? takeoverIdRef.current;
+    const ws = wsRef.current;
+    const sessionMatches = !overrideSessionName || overrideSessionName === connectedSessionRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && sessionMatches) {
+      setControlBusy(true);
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "control_acquire",
+            ...(targetTakeover ? { takeover_id: targetTakeover } : {}),
+          }),
+        );
+      } catch {
+        setControlBusy(false);
+      }
+      return;
+    }
+    pendingAcquireRef.current = {
+      requested: true,
+      takeoverId: targetTakeover,
+      sessionName: overrideSessionName,
+    };
+  }, []);
+
+  const releaseControl = useCallback(() => {
+    pendingAcquireRef.current = { requested: false };
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setYouAreController(false);
+      setControlBusy(false);
+      return;
+    }
+    setControlBusy(true);
+    try {
+      ws.send(JSON.stringify({ type: "control_release" }));
+    } catch {
+      setControlBusy(false);
+    }
+  }, []);
+
+  const sendInput = useCallback((input: BotStageInput) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !youControlRef.current) return;
+    try {
+      ws.send(JSON.stringify(input));
+    } catch {
+      /* Ignore transient socket send failures. */
+    }
+  }, []);
+
+  const requestScreenshot = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: "screenshot_request" }));
+    } catch {
+      /* Ignore transient socket send failures. */
+    }
+  }, []);
+
+  const saveScreenshot = useCallback(
+    async (overrideTakeoverId?: string) => {
+      if (!workspaceId) throw new Error("workspace is required");
+      setScreenshotBusy(true);
+      try {
+        return await downloadBotStageScreenshot(config, workspaceId, agentId, {
+          session_name: sessionName,
+          ...(overrideTakeoverId ?? takeoverIdRef.current
+            ? { takeover_id: overrideTakeoverId ?? takeoverIdRef.current }
+            : {}),
+        });
+      } finally {
+        setScreenshotBusy(false);
+      }
+    },
+    [config, workspaceId, agentId, sessionName],
+  );
+
+  const reconnect = useCallback(() => {
+    setReconnectTick((value) => value + 1);
+  }, []);
+
+  return {
+    supported,
+    unsupportedReason,
+    active: shouldConnect,
+    connectionState,
+    streamState,
+    sessionName,
+    machineName,
+    viewerCount,
+    controller,
+    youAreController,
+    frame,
+    frameUrl,
+    frameTitle,
+    frameWidth,
+    frameHeight,
+    errorReason,
+    controlBusy,
+    screenshotBusy,
+    acquireControl,
+    releaseControl,
+    sendInput,
+    requestScreenshot,
+    saveScreenshot,
+    reconnect,
+  };
 }
 
 export interface LiveStageController {

@@ -65,6 +65,10 @@ export interface MessageStreamProps {
   viewportId?: string
   /** Optional custom empty state rendered when no messages exist and no search query is active. */
   emptyContent?: ReactNode
+  /** Optional custom renderer for specialized system notes (e.g. Bot human-takeover cards). Return null/undefined for default rendering. */
+  renderSystemNote?: (message: Message) => ReactNode
+  /** Optional extra non-blocking cards rendered after the message stream (before elevation cards). */
+  afterMessages?: ReactNode
 }
 
 /**
@@ -100,6 +104,8 @@ export function MessageStream({
   compact = false,
   viewportId,
   emptyContent,
+  renderSystemNote,
+  afterMessages,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -256,12 +262,14 @@ export function MessageStream({
                   ) : null}
                   <MessageScrollerItem messageId={message.id}>
                     {message.author_kind === "system" ? (
-                      <SystemNote
-                        message={message}
-                        directory={directory}
-                        topic={topic}
-                        onOpenSubtopic={onOpenSubtopic}
-                      />
+                      renderSystemNote?.(message) ?? (
+                        <SystemNote
+                          message={message}
+                          directory={directory}
+                          topic={topic}
+                          onOpenSubtopic={onOpenSubtopic}
+                        />
+                      )
                     ) : (
                       <MessageItem
                         message={message}
@@ -310,6 +318,12 @@ export function MessageStream({
                 />
               </MessageScrollerItem>
             ))}
+
+            {afterMessages ? (
+              <MessageScrollerItem messageId="after-messages">
+                {afterMessages}
+              </MessageScrollerItem>
+            ) : null}
 
             {pendingOperations.length > 0 ? (
               <MessageScrollerItem messageId="operations">

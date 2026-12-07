@@ -46,7 +46,7 @@ type botPromptWakeup struct {
 }
 
 func (w botPromptWakeup) isAutonomous() bool {
-	return w.Source != "" && w.Source != "manual_wake"
+	return w.Source != "" && w.Source != "manual_wake" && w.Source != "takeover"
 }
 
 func (w botPromptWakeup) isExternalProvenance() bool {
@@ -212,6 +212,8 @@ func wakeupSourceLabel(source string) string {
 		return "变更监测（watcher）"
 	case "webhook":
 		return "Webhook（webhook）"
+	case "takeover":
+		return "人工接管恢复（takeover）"
 	default:
 		return source
 	}
@@ -330,6 +332,7 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 	b.WriteString(fmt.Sprintf("- 记忆：`podgents bot memory get|set|append|clear %s`\n", agentID))
 	b.WriteString(fmt.Sprintf("- 待办：`podgents bot todo list|add|done|remove %s`\n", agentID))
 	b.WriteString(fmt.Sprintf("- 延迟跟进：`podgents bot followup list|add|cancel %s`（`--in 20m` / `--at <RFC3339>` / `--todo <id>`）\n", agentID))
+	b.WriteString(fmt.Sprintf("- 人工接管：`podgents bot takeover request %s --reason \"...\" [--url ...] [--session %s]`（遇到登录、2FA、验证码时调用，不要死循环重试）\n", agentID, session))
 	b.WriteString(fmt.Sprintf("- 例行任务：`podgents automation create|update ... --bot %s`（支持 `--slot` / `--silent-on-no-reply`）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 浏览器固定会话：`agent-browser --session %s`（或 `AGENT_BROWSER_SESSION=%s`）\n", session, session))
 	return b.String()

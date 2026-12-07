@@ -61,12 +61,13 @@ const (
 	EventReleaseFinished      EventType = "release.finished"
 
 	// Bots.
-	EventBotUpdated        EventType = "bot.updated"
-	EventBotMemoryUpdated  EventType = "bot.memory.updated"
-	EventBotTodoUpdated    EventType = "bot.todo.updated"
-	EventBotWakeupUpdated  EventType = "bot.wakeup.updated"
-	EventBotWatcherUpdated EventType = "bot.watcher.updated"
-	EventBotWebhookUpdated EventType = "bot.webhook.updated"
+	EventBotUpdated         EventType = "bot.updated"
+	EventBotMemoryUpdated   EventType = "bot.memory.updated"
+	EventBotTodoUpdated     EventType = "bot.todo.updated"
+	EventBotWakeupUpdated   EventType = "bot.wakeup.updated"
+	EventBotWatcherUpdated  EventType = "bot.watcher.updated"
+	EventBotWebhookUpdated  EventType = "bot.webhook.updated"
+	EventBotTakeoverUpdated EventType = "bot.takeover.updated"
 )
 
 // MessageCreatedPayload: a user/Agent message was persisted. kind distinguishes human/agent/system.
@@ -352,7 +353,7 @@ type BotTodoUpdatedPayload struct {
 // BotWakeupUpdatedPayload: a bot wakeup record was created or transitioned state.
 type BotWakeupUpdatedPayload struct {
 	WakeupID string `json:"wakeup_id"`
-	Source   string `json:"source" jsonschema:"enum=followup,enum=routine,enum=heartbeat,enum=alert,enum=manual_wake,enum=watcher,enum=webhook"`
+	Source   string `json:"source" jsonschema:"enum=followup,enum=routine,enum=heartbeat,enum=alert,enum=manual_wake,enum=watcher,enum=webhook,enum=takeover"`
 	Status   string `json:"status" jsonschema:"enum=scheduled,enum=queued,enum=running,enum=completed,enum=silent,enum=skipped_quiet_hours,enum=skipped_budget,enum=skipped_done,enum=skipped_unchanged,enum=skipped_filtered,enum=failed,enum=cancelled"`
 	RunID    string `json:"run_id,omitempty"`
 	TodoID   string `json:"todo_id,omitempty"`
@@ -374,6 +375,16 @@ type BotWebhookUpdatedPayload struct {
 	Action    string `json:"action" jsonschema:"enum=created,enum=updated,enum=secret_rotated,enum=deleted"`
 	Enabled   bool   `json:"enabled"`
 	Version   int    `json:"version,omitempty"`
+}
+
+// BotTakeoverUpdatedPayload: a bot human-takeover request was created or transitioned state.
+type BotTakeoverUpdatedPayload struct {
+	TakeoverID       string `json:"takeover_id"`
+	Action           string `json:"action" jsonschema:"enum=requested,enum=started,enum=released,enum=completed,enum=skipped,enum=expired,enum=cancelled"`
+	Status           string `json:"status" jsonschema:"enum=pending,enum=in_control,enum=completed,enum=skipped,enum=expired,enum=cancelled"`
+	ControllerUserID string `json:"controller_user_id,omitempty"`
+	ResumeWakeupID   string `json:"resume_wakeup_id,omitempty"`
+	Version          int    `json:"version,omitempty"`
 }
 
 // payloadRegistry maps event types to payload prototypes. New events must be registered here,
@@ -417,12 +428,13 @@ var payloadRegistry = map[EventType]func() any{
 	EventReleaseTargetChanged: func() any { return &ReleaseTargetChangedPayload{} },
 	EventReleaseFinished:      func() any { return &ReleaseFinishedPayload{} },
 
-	EventBotUpdated:        func() any { return &BotUpdatedPayload{} },
-	EventBotMemoryUpdated:  func() any { return &BotMemoryUpdatedPayload{} },
-	EventBotTodoUpdated:    func() any { return &BotTodoUpdatedPayload{} },
-	EventBotWakeupUpdated:  func() any { return &BotWakeupUpdatedPayload{} },
-	EventBotWatcherUpdated: func() any { return &BotWatcherUpdatedPayload{} },
-	EventBotWebhookUpdated: func() any { return &BotWebhookUpdatedPayload{} },
+	EventBotUpdated:         func() any { return &BotUpdatedPayload{} },
+	EventBotMemoryUpdated:   func() any { return &BotMemoryUpdatedPayload{} },
+	EventBotTodoUpdated:     func() any { return &BotTodoUpdatedPayload{} },
+	EventBotWakeupUpdated:   func() any { return &BotWakeupUpdatedPayload{} },
+	EventBotWatcherUpdated:  func() any { return &BotWatcherUpdatedPayload{} },
+	EventBotWebhookUpdated:  func() any { return &BotWebhookUpdatedPayload{} },
+	EventBotTakeoverUpdated: func() any { return &BotTakeoverUpdatedPayload{} },
 }
 
 // requiredSubject lists the minimum subject identifiers each event requires.
@@ -466,12 +478,13 @@ var requiredSubject = map[EventType][]string{
 	EventReleaseTargetChanged: {"release_id", "target_id"},
 	EventReleaseFinished:      {"release_id"},
 
-	EventBotUpdated:        {"agent_id"},
-	EventBotMemoryUpdated:  {"agent_id"},
-	EventBotTodoUpdated:    {"agent_id"},
-	EventBotWakeupUpdated:  {"agent_id"},
-	EventBotWatcherUpdated: {"agent_id"},
-	EventBotWebhookUpdated: {"agent_id"},
+	EventBotUpdated:         {"agent_id"},
+	EventBotMemoryUpdated:   {"agent_id"},
+	EventBotTodoUpdated:     {"agent_id"},
+	EventBotWakeupUpdated:   {"agent_id"},
+	EventBotWatcherUpdated:  {"agent_id"},
+	EventBotWebhookUpdated:  {"agent_id"},
+	EventBotTakeoverUpdated: {"agent_id"},
 }
 
 // EventTypes returns registered event types sorted by name ascending (generated artifacts depend on this order).

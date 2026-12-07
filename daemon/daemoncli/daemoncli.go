@@ -35,6 +35,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/podgents/podgents/daemon/internal/botstage"
 	"github.com/podgents/podgents/daemon/internal/buildexec"
 	"github.com/podgents/podgents/daemon/internal/config"
 	"github.com/podgents/podgents/daemon/internal/controlplane"
@@ -799,6 +800,17 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		// or builds, and a paused daemon update stops new shells.
 		NewTerminal: func(workspaceID, baseURL, token string) executor.Runner {
 			return terminal.New(controlplane.New(baseURL, token, cfg.ToolTimeout), terminal.Options{
+				DataDir: cfg.DataDir,
+				Logger:  logger,
+				Gate:    gate,
+			})
+		},
+		// On-demand remote browser/desktop relay for Bot takeover; official runtime hosts are excluded.
+		NewBotStage: func(workspaceID, baseURL, token string) executor.Runner {
+			if cfg.Official {
+				return nil
+			}
+			return botstage.New(controlplane.New(baseURL, token, cfg.ToolTimeout), botstage.Options{
 				DataDir: cfg.DataDir,
 				Logger:  logger,
 				Gate:    gate,
