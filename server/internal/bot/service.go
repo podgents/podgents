@@ -120,6 +120,7 @@ type botRow struct {
 	HeartbeatEnabled         bool
 	HeartbeatIntervalMinutes int
 	HeartbeatPrompt          string
+	DesktopPreference        string
 	NextHeartbeatAt          *time.Time
 	Version                  int
 	CreatedAt                time.Time
@@ -146,11 +147,20 @@ func (r botRow) toConfig() Config {
 		HeartbeatEnabled:         r.HeartbeatEnabled,
 		HeartbeatIntervalMinutes: r.HeartbeatIntervalMinutes,
 		HeartbeatPrompt:          r.HeartbeatPrompt,
+		DesktopPreference:        normalizeDesktopPreference(r.DesktopPreference),
 		NextHeartbeatAt:          utcPtr(r.NextHeartbeatAt),
 		Version:                  r.Version,
 		CreatedAt:                &created,
 		UpdatedAt:                &updated,
 	}
+}
+
+func normalizeDesktopPreference(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if v1.IsValidDesktopPreference(trimmed) {
+		return trimmed
+	}
+	return v1.DesktopPreferenceHostFirst
 }
 
 func defaultConfig(workspaceID, agentID string) Config {
@@ -162,6 +172,7 @@ func defaultConfig(workspaceID, agentID string) Config {
 		AutonomyPaused:           false,
 		QuietHours:               DefaultQuietHours(),
 		DailyWakeLimit:           DefaultDailyWakeLimit,
+		DesktopPreference:        v1.DesktopPreferenceHostFirst,
 		DailyTokenBudget:         DefaultDailyTokenBudget,
 		MinWakeIntervalSeconds:   DefaultMinWakeIntervalSeconds,
 		HeartbeatEnabled:         false,
@@ -180,6 +191,7 @@ func loadBotRow(ctx context.Context, q rowQuerier, workspaceID, agentID string, 
 		       coalesce(b.home_topic_id::text, ''), b.wake_slot_id, b.quiet_hours,
 		       b.daily_wake_limit, b.daily_token_budget, b.min_wake_interval_seconds,
 		       b.heartbeat_enabled, b.heartbeat_interval_minutes, b.heartbeat_prompt,
+		       b.desktop_preference,
 		       b.next_heartbeat_at, b.version, b.created_at, b.updated_at
 		FROM agent_bots b
 		LEFT JOIN users u ON u.id = b.delegated_by
@@ -195,6 +207,7 @@ func loadBotRow(ctx context.Context, q rowQuerier, workspaceID, agentID string, 
 		&row.HomeTopicID, &row.WakeSlotID, &qhRaw,
 		&row.DailyWakeLimit, &row.DailyTokenBudget, &row.MinWakeIntervalSeconds,
 		&row.HeartbeatEnabled, &row.HeartbeatIntervalMinutes, &row.HeartbeatPrompt,
+		&row.DesktopPreference,
 		&row.NextHeartbeatAt, &row.Version, &row.CreatedAt, &row.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -452,13 +465,13 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 				agent_id, workspace_id, enabled, autonomy_paused, delegated_by, home_topic_id,
 				wake_slot_id, quiet_hours, daily_wake_limit, daily_token_budget,
 				min_wake_interval_seconds, heartbeat_enabled, heartbeat_interval_minutes,
-				heartbeat_prompt, next_heartbeat_at, version, created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,$16,$16)
+				heartbeat_prompt, desktop_preference, next_heartbeat_at, version, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,1,$17,$17)
 			RETURNING version`,
 			agentID, workspaceID, cfg.Enabled, cfg.AutonomyPaused, cfg.DelegatedBy, cfg.HomeTopicID,
 			cfg.WakeSlotID, qhJSON, cfg.DailyWakeLimit, cfg.DailyTokenBudget,
 			cfg.MinWakeIntervalSeconds, cfg.HeartbeatEnabled, cfg.HeartbeatIntervalMinutes,
-			cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, now).Scan(&cfg.Version); err != nil {
+			cfg.HeartbeatPrompt, normalizeDesktopPreference(cfg.DesktopPreference), cfg.NextHeartbeatAt, now).Scan(&cfg.Version); err != nil {
 			return View{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 	} else {
@@ -467,13 +480,13 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 			SET enabled = $3, autonomy_paused = $4, delegated_by = $5, home_topic_id = $6,
 			    wake_slot_id = $7, quiet_hours = $8, daily_wake_limit = $9, daily_token_budget = $10,
 			    min_wake_interval_seconds = $11, heartbeat_enabled = $12, heartbeat_interval_minutes = $13,
-			    heartbeat_prompt = $14, next_heartbeat_at = $15, version = version + 1, updated_at = $16
+			    heartbeat_prompt = $14, desktop_preference = $15, next_heartbeat_at = $16, version = version + 1, updated_at = $17
 			WHERE workspace_id = $1 AND agent_id = $2
 			RETURNING version`,
 			workspaceID, agentID, cfg.Enabled, cfg.AutonomyPaused, cfg.DelegatedBy, cfg.HomeTopicID,
 			cfg.WakeSlotID, qhJSON, cfg.DailyWakeLimit, cfg.DailyTokenBudget,
 			cfg.MinWakeIntervalSeconds, cfg.HeartbeatEnabled, cfg.HeartbeatIntervalMinutes,
-			cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, now).Scan(&cfg.Version); err != nil {
+			cfg.HeartbeatPrompt, normalizeDesktopPreference(cfg.DesktopPreference), cfg.NextHeartbeatAt, now).Scan(&cfg.Version); err != nil {
 			return View{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 	}
@@ -642,12 +655,13 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, agentID string,
 		    quiet_hours = $7, daily_wake_limit = $8, daily_token_budget = $9,
 		    min_wake_interval_seconds = $10, heartbeat_enabled = $11,
 		    heartbeat_interval_minutes = $12, heartbeat_prompt = $13,
-		    next_heartbeat_at = $14, version = version + 1, updated_at = $15
+		    desktop_preference = $14,
+		    next_heartbeat_at = $15, version = version + 1, updated_at = $16
 		WHERE workspace_id = $1 AND agent_id = $2`,
 		workspaceID, agentID, cfg.Enabled, cfg.AutonomyPaused, cfg.DelegatedBy, cfg.WakeSlotID,
 		qhJSON, cfg.DailyWakeLimit, cfg.DailyTokenBudget,
 		cfg.MinWakeIntervalSeconds, cfg.HeartbeatEnabled, cfg.HeartbeatIntervalMinutes,
-		cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, now); err != nil {
+		cfg.HeartbeatPrompt, normalizeDesktopPreference(cfg.DesktopPreference), cfg.NextHeartbeatAt, now); err != nil {
 		return View{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if err := audit.Write(ctx, tx, audit.Entry{
@@ -877,6 +891,13 @@ func applyConfigPatch(cfg *botRow, item agent.Agent, in UpdateInput) error {
 	}
 	if in.HeartbeatEnabled != nil {
 		cfg.HeartbeatEnabled = *in.HeartbeatEnabled
+	}
+	if in.DesktopPreference != nil {
+		pref := strings.TrimSpace(*in.DesktopPreference)
+		if !v1.IsValidDesktopPreference(pref) {
+			return invalid("desktop_preference", "invalid_value")
+		}
+		cfg.DesktopPreference = pref
 	}
 	if in.HeartbeatIntervalMinutes != nil {
 		if *in.HeartbeatIntervalMinutes < MinHeartbeatIntervalMinutes || *in.HeartbeatIntervalMinutes > MaxHeartbeatIntervalMinutes {

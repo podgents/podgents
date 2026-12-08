@@ -86,6 +86,7 @@ export interface BotConfig {
   heartbeat_enabled: boolean;
   heartbeat_interval_minutes: number;
   heartbeat_prompt: string;
+  desktop_preference?: BotDesktopPreference;
   next_heartbeat_at?: string;
   version: number;
   created_at?: string;
@@ -134,7 +135,13 @@ export interface BotUpdateInput {
   heartbeat_enabled?: boolean;
   heartbeat_interval_minutes?: number;
   heartbeat_prompt?: string;
+  desktop_preference?: BotDesktopPreference;
 }
+
+export type BotDesktopPreference = "host_first" | "virtual_first" | "virtual_only";
+
+export const DEFAULT_DESKTOP_PREFERENCE: BotDesktopPreference = "host_first";
+export const VIRTUAL_DESKTOP_STAGE_SESSION = "vdesktop";
 
 export interface BotWakeInput {
   prompt?: string;

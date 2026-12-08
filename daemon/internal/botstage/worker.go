@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/daemon/internal/controlplane"
 	"github.com/podgents/podgents/daemon/internal/draingate"
 )
@@ -318,7 +320,7 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 
 	lastWaitingBeat := time.Time{}
 	for sessionCtx.Err() == nil {
-		disc, found := DiscoverSession(claim.SessionName, w.opts.BrowserRunDirs, w.opts.IsPIDAlive)
+		disc, found := w.discoverSession(claim.SessionName)
 		rt.setDiscovered(disc, found)
 		if !found {
 			if lastWaitingBeat.IsZero() || w.opts.Now().Sub(lastWaitingBeat) >= 3*time.Second {
@@ -380,7 +382,11 @@ func (w *Worker) relayStreamWS(
 	fps, _, _, _ := rt.params()
 	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/?pacing=ack&maxFps=%d", disc.StreamPort, fps)
 	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, endpoint, nil)
+	var headers http.Header
+	if disc.StreamToken != "" {
+		headers = http.Header{"Authorization": []string{"Bearer " + disc.StreamToken}}
+	}
+	conn, _, err := dialer.DialContext(ctx, endpoint, headers)
 	if err != nil {
 		// If the session refuses .stream connections, try a single screenshot fallback before retrying discovery.
 		if pushed, viewerCount := w.pushSingleFallbackScreenshot(ctx, claim, disc, rt, markRemoteClosed); pushed && claim.ScreenshotOnly && viewerCount == 0 {
@@ -486,6 +492,10 @@ func (w *Worker) relayStreamWS(
 				continue
 			}
 
+			title := disc.Title
+			if title == "" {
+				title = FormatBrowserTitle(liveURL, disc.SessionName)
+			}
 			ack, postErr := w.client.PostBotStageFrame(ctx, claim.ID, controlplane.BotStageFrameUpload{
 				Status:      "live",
 				ContentType: "image/jpeg",
@@ -493,7 +503,7 @@ func (w *Worker) relayStreamWS(
 				Width:       frameW,
 				Height:      frameH,
 				URL:         liveURL,
-				Title:       FormatBrowserTitle(liveURL, disc.SessionName),
+				Title:       title,
 				Source:      "stream",
 			})
 			if msg.Seq != nil {
@@ -624,9 +634,19 @@ func (w *Worker) pushSingleFallbackScreenshot(
 	return true, ack.ViewerCount
 }
 
+func (w *Worker) discoverSession(sessionName string) (DiscoveredSession, bool) {
+	if sessionName == v1.VirtualDesktopStageSession {
+		return DiscoverVirtualDesktop(w.opts.DataDir)
+	}
+	return DiscoverSession(sessionName, w.opts.BrowserRunDirs, w.opts.IsPIDAlive)
+}
+
 func (w *Worker) captureScreenshot(ctx context.Context, disc DiscoveredSession) ([]byte, bool, error) {
 	if w.opts.CaptureFallback != nil {
 		return w.opts.CaptureFallback(ctx, disc)
+	}
+	if disc.SessionName == v1.VirtualDesktopStageSession {
+		return fetchVirtualDesktopScreenshot(ctx, disc)
 	}
 	binary := w.resolveAgentBrowser()
 	if binary == "" {

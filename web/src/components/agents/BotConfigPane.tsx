@@ -18,6 +18,7 @@ import { catalogKey } from "@/hooks/useCatalog";
 import { invalidateShared } from "@/lib/resourceCache";
 import {
   DEFAULT_DAILY_WAKE_LIMIT,
+  DEFAULT_DESKTOP_PREFERENCE,
   DEFAULT_HEARTBEAT_INTERVAL_MINUTES,
   DEFAULT_MIN_WAKE_INTERVAL_SECONDS,
   DEFAULT_QUIET_END,
@@ -29,6 +30,7 @@ import {
   disableBot,
   enableBot,
   updateBot,
+  type BotDesktopPreference,
   type BotUpdateInput,
   type BotView,
 } from "@/lib/bot";
@@ -64,6 +66,7 @@ interface BotDraft {
   heartbeatEnabled: boolean;
   heartbeatIntervalMinutes: string;
   heartbeatPrompt: string;
+  desktopPreference: BotDesktopPreference;
 }
 
 function draftFromView(view: BotView, fallbackTimeZone: string, agent: Agent): BotDraft {
@@ -81,6 +84,7 @@ function draftFromView(view: BotView, fallbackTimeZone: string, agent: Agent): B
     heartbeatEnabled: Boolean(view.heartbeat_enabled),
     heartbeatIntervalMinutes: String(view.heartbeat_interval_minutes ?? DEFAULT_HEARTBEAT_INTERVAL_MINUTES),
     heartbeatPrompt: view.heartbeat_prompt ?? "",
+    desktopPreference: view.desktop_preference ?? DEFAULT_DESKTOP_PREFERENCE,
   };
 }
 
@@ -102,6 +106,7 @@ function countDraftChanges(base: BotDraft, draft: BotDraft): number {
   if (base.heartbeatEnabled !== draft.heartbeatEnabled) count += 1;
   if (base.heartbeatIntervalMinutes !== draft.heartbeatIntervalMinutes) count += 1;
   if (base.heartbeatPrompt !== draft.heartbeatPrompt) count += 1;
+  if (base.desktopPreference !== draft.desktopPreference) count += 1;
   return count;
 }
 
@@ -132,6 +137,8 @@ export interface BotConfigPaneProps {
   canManage: boolean;
   /** Optional preloaded BotView when hosted inside the Bot workbench. */
   botView?: BotView | null;
+  /** True when the Bot's bound machine reports an enabled Linux virtual desktop. */
+  virtualDesktopEnabled?: boolean;
   /** Optional parent-held draft so unsaved edits survive switching sections and closing the drawer. */
   draftSession?: BotConfigDraftSession | null;
   onDraftSessionChange?: (next: BotConfigDraftSession | null) => void;
@@ -153,6 +160,7 @@ export function BotConfigPane({
   members,
   canManage,
   botView,
+  virtualDesktopEnabled = false,
   draftSession,
   onDraftSessionChange,
   onReloadBot,
@@ -392,6 +400,9 @@ export function BotConfigPane({
     if (draft.heartbeatPrompt !== base.heartbeatPrompt) {
       body.heartbeat_prompt = draft.heartbeatPrompt;
     }
+    if (draft.desktopPreference !== base.desktopPreference) {
+      body.desktop_preference = draft.desktopPreference;
+    }
 
     const ifMatch = targetVersion ?? activeSession.baseVersion;
     try {
@@ -599,6 +610,25 @@ export function BotConfigPane({
                   </SelectContent>
                 </Select>
               </div>
+              {virtualDesktopEnabled || draft.desktopPreference !== DEFAULT_DESKTOP_PREFERENCE ? (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-small font-medium text-ink">{t("bot.config.desktopPreference")}</span>
+                  <Select
+                    value={draft.desktopPreference}
+                    disabled={readOnly}
+                    onValueChange={(value) => update({ desktopPreference: value as BotDesktopPreference })}
+                  >
+                    <SelectTrigger aria-label={t("bot.config.desktopPreference")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="host_first">{t("bot.config.desktopPreference.hostFirst")}</SelectItem>
+                      <SelectItem value="virtual_first">{t("bot.config.desktopPreference.virtualFirst")}</SelectItem>
+                      <SelectItem value="virtual_only">{t("bot.config.desktopPreference.virtualOnly")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
             </div>
 
             <div className="flex flex-col gap-3 p-4 desk:p-5">

@@ -141,6 +141,8 @@ type HeartbeatRequest struct {
 	InfraVersion       string       `json:"infra_version,omitempty"`
 	// ToolProbeServed marks that this heartbeat's tool catalog comes from a probe the control plane asked for, not from the local cache.
 	ToolProbeServed bool `json:"tool_probe_served,omitempty"`
+	// VirtualDesktop is a read-only redacted snapshot of the machine's optional Linux virtual desktop.
+	VirtualDesktop *v1.VirtualDesktopStatus `json:"virtual_desktop,omitempty"`
 }
 
 // RepositoryCache is a workspace-level repository cache summary reported by the Daemon. It contains no local paths or credentials.

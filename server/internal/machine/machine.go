@@ -138,19 +138,20 @@ type Machine struct {
 	Version       int            `json:"version"`
 
 	// Update channel. host_id is only used to merge records on the same host, not for identity.
-	HostID                string     `json:"host_id,omitempty"`
-	UpdateCapabilities    []string   `json:"update_capabilities,omitempty"`
-	UpdatePolicy          string     `json:"update_policy"`
-	DesiredDaemonVersion  string     `json:"desired_daemon_version,omitempty"`
-	UpdateState           string     `json:"update_state"`
-	UpdateTargetVersion   string     `json:"update_target_version,omitempty"`
-	UpdateErrorCode       string     `json:"update_error_code,omitempty"`
-	UpdateAttempts        int        `json:"update_attempts"`
-	UpdateDeferredSeconds int        `json:"update_deferred_seconds"`
-	UpdateRequestedAt     *time.Time `json:"update_requested_at,omitempty"`
-	UpdateCompletedAt     *time.Time `json:"update_completed_at,omitempty"`
-	UpdateOperationID     string     `json:"update_operation_id,omitempty"`
-	InfraVersion          string     `json:"infra_version,omitempty"`
+	HostID                string                   `json:"host_id,omitempty"`
+	UpdateCapabilities    []string                 `json:"update_capabilities,omitempty"`
+	UpdatePolicy          string                   `json:"update_policy"`
+	DesiredDaemonVersion  string                   `json:"desired_daemon_version,omitempty"`
+	UpdateState           string                   `json:"update_state"`
+	UpdateTargetVersion   string                   `json:"update_target_version,omitempty"`
+	UpdateErrorCode       string                   `json:"update_error_code,omitempty"`
+	UpdateAttempts        int                      `json:"update_attempts"`
+	UpdateDeferredSeconds int                      `json:"update_deferred_seconds"`
+	UpdateRequestedAt     *time.Time               `json:"update_requested_at,omitempty"`
+	UpdateCompletedAt     *time.Time               `json:"update_completed_at,omitempty"`
+	UpdateOperationID     string                   `json:"update_operation_id,omitempty"`
+	InfraVersion          string                   `json:"infra_version,omitempty"`
+	VirtualDesktop        *v1.VirtualDesktopStatus `json:"virtual_desktop,omitempty"`
 }
 
 // ConnectToken is a one-time connect instruction. Token appears only once, in this response.
@@ -241,6 +242,8 @@ type HeartbeatInput struct {
 	Repositories []repository.Report `json:"repositories"`
 	// ToolProbeServed says this beat's tool catalog came from a requested re-detection rather than the cache.
 	ToolProbeServed bool `json:"tool_probe_served,omitempty"`
+	// VirtualDesktop is a read-only redacted mirror of the machine's optional Linux virtual desktop.
+	VirtualDesktop *v1.VirtualDesktopStatus `json:"virtual_desktop,omitempty"`
 }
 
 // UpdateState is the update phase self-reported by the Daemon. A phase only says what is happening; it is not evidence of a successful upgrade.
@@ -1367,6 +1370,10 @@ func (s *Service) Heartbeat(ctx context.Context, machineToken string, in Heartbe
 	if err != nil {
 		return HeartbeatResult{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	var vdesktopJSON []byte
+	if sanitizedVD := sanitizeVirtualDesktopStatus(in.VirtualDesktop); sanitizedVD != nil {
+		vdesktopJSON, _ = json.Marshal(sanitizedVD)
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE machines
 		SET daemon_version = $2, daemon_state = $3, last_seen_at = $4, tools = $5,
@@ -1376,11 +1383,12 @@ func (s *Service) Heartbeat(ctx context.Context, machineToken string, in Heartbe
 		    tool_probe_requested_at = CASE WHEN $12 THEN NULL ELSE tool_probe_requested_at END,
 		    tools_probed_at = CASE WHEN $12 THEN $4 ELSE tools_probed_at END,
 		    device_id = coalesce(nullif($13, ''), device_id),
-		    bundled_tools = $14
+		    bundled_tools = $14,
+		    virtual_desktop_status = COALESCE($15, virtual_desktop_status)
 		WHERE id = $1 AND workspace_id = $11`,
 		machineID, daemonVersion, state, now, toolsJSON, capacity,
 		hostID, updateCapabilities, updatePolicy, infraVersion, workspaceID, in.ToolProbeServed, deviceID,
-		bundledToolsJSON); err != nil {
+		bundledToolsJSON, vdesktopJSON); err != nil {
 		return HeartbeatResult{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	// Bindings left on an unbound duplicate of this computer follow it, so a replaced Daemon does not
@@ -1481,7 +1489,8 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 		       coalesce(m.desired_daemon_version, ''), m.update_state,
 		       coalesce(m.update_target_version, ''), coalesce(m.update_error_code, ''),
 		       m.update_attempts, m.update_deferred_seconds, m.update_requested_at, m.update_completed_at,
-		       coalesce(m.update_operation_id::text, ''), coalesce(m.infra_version, '')
+		       coalesce(m.update_operation_id::text, ''), coalesce(m.infra_version, ''),
+		       m.virtual_desktop_status
 		FROM machines m
 		LEFT JOIN users u ON u.id = m.owner_user_id
 		WHERE m.workspace_id = $1 AND m.kind IN ('user', 'desktop')
@@ -1495,7 +1504,7 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 	out := make([]Machine, 0)
 	for rows.Next() {
 		var item Machine
-		var toolsJSON, runtimeMCPJSON []byte
+		var toolsJSON, runtimeMCPJSON, vdesktopJSON []byte
 		var revokedAt *time.Time
 		if err := rows.Scan(&item.ID, &item.Kind, &item.OwnerUserID, &item.OwnerName, &item.RevocationReason,
 			&item.Name, &item.Hostname, &item.OS, &item.Arch, &item.DaemonVersion,
@@ -1505,8 +1514,14 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 			&item.DesiredDaemonVersion, &item.UpdateState,
 			&item.UpdateTargetVersion, &item.UpdateErrorCode,
 			&item.UpdateAttempts, &item.UpdateDeferredSeconds, &item.UpdateRequestedAt, &item.UpdateCompletedAt,
-			&item.UpdateOperationID, &item.InfraVersion); err != nil {
+			&item.UpdateOperationID, &item.InfraVersion, &vdesktopJSON); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if len(vdesktopJSON) > 0 {
+			var vd v1.VirtualDesktopStatus
+			if err := json.Unmarshal(vdesktopJSON, &vd); err == nil {
+				item.VirtualDesktop = &vd
+			}
 		}
 		item.Tools = []Tool{}
 		if len(toolsJSON) > 0 {

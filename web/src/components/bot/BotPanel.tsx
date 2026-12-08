@@ -1,4 +1,4 @@
-import { BotDesktopTab } from "@/components/bot/BotDesktopTab";
+import { BotDesktopTab, type BotStageSurface } from "@/components/bot/BotDesktopTab";
 import { BotMemoryTab, isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
 import { BotRoutinesTab } from "@/components/bot/BotRoutinesTab";
 import { BotTodosTab } from "@/components/bot/BotTodosTab";
@@ -69,6 +69,8 @@ export interface BotPanelProps {
   onMemoryUpdated: (next: BotMemory) => void;
   liveStage: LiveStageController;
   remoteStage?: RemoteStageController;
+  stageSurface?: BotStageSurface;
+  onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover?: BotTakeover | null;
   pendingTakeoverCount?: number;
   currentUserId?: string | null;
@@ -135,6 +137,8 @@ export function BotPanel({
   onMemoryUpdated,
   liveStage,
   remoteStage,
+  stageSurface,
+  onStageSurfaceChange,
   activeTakeover = null,
   pendingTakeoverCount = 0,
   currentUserId = null,
@@ -271,6 +275,8 @@ export function BotPanel({
             status={bot.status}
             liveStage={liveStage}
             remoteStage={remoteStage}
+            stageSurface={stageSurface}
+            onStageSurfaceChange={onStageSurfaceChange}
             activeTakeover={activeTakeover}
             currentUserId={currentUserId}
             canManage={canManageBot}

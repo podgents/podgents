@@ -74,6 +74,7 @@ func (w botPromptWakeup) isExternalProvenance() bool {
 
 type botPromptContext struct {
 	Enabled             bool
+	DesktopPreference   string
 	MemoryContent       string
 	MemoryBytes         int
 	MemoryMax           int
@@ -89,9 +90,10 @@ type botPromptContext struct {
 
 func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID, workItemID, recallCue string) (*botPromptContext, error) {
 	var enabled bool
+	var desktopPreference string
 	err := s.pool.QueryRow(ctx, `
-		SELECT enabled FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
-		workspaceID, agentID).Scan(&enabled)
+		SELECT enabled, desktop_preference FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
+		workspaceID, agentID).Scan(&enabled, &desktopPreference)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, unavailable()
 	}
@@ -137,9 +139,10 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 	}
 
 	out := &botPromptContext{
-		Enabled:   enabled,
-		MemoryMax: defaultBotMemoryMaxBytes,
-		Wakeup:    wakeup,
+		Enabled:           enabled,
+		DesktopPreference: desktopPreference,
+		MemoryMax:         defaultBotMemoryMaxBytes,
+		Wakeup:            wakeup,
 	}
 
 	var memContent, memByKind, memByID, memByName string
@@ -352,5 +355,13 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 	b.WriteString(fmt.Sprintf("- 人工接管：`podgents bot takeover request %s --reason \"...\" [--url ...] [--session %s]`（遇到登录、2FA、验证码时调用，不要死循环重试）\n", agentID, session))
 	b.WriteString(fmt.Sprintf("- 例行任务：`podgents automation create|update ... --bot %s`（支持 `--slot` / `--silent-on-no-reply`）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 浏览器固定会话：`agent-browser --session %s`（或 `AGENT_BROWSER_SESSION=%s`）\n", session, session))
+	switch ctx.DesktopPreference {
+	case "virtual_only":
+		b.WriteString("- 桌面环境策略：仅使用隔离 Linux 虚拟桌面（`vdesktop desktop/browser/run`，接管时传 `--session vdesktop`），不要操作宿主机本机桌面 `agent-desktop`\n")
+	case "virtual_first":
+		b.WriteString("- 桌面环境策略：若本机启用虚拟桌面（`PODGENTS_VIRTUAL_DESKTOP=1`），优先使用 `vdesktop desktop/browser/run`（允许 `--headed` 不抢宿主焦点）；仅需宿主机原生软件时调用 `agent-desktop`，两者可并行使用\n")
+	default:
+		b.WriteString("- 虚拟桌面（可选）：若环境变量 `PODGENTS_VIRTUAL_DESKTOP=1`，可用 `vdesktop desktop/browser/run` 操作隔离 Linux 桌面，与本机 `agent-desktop` 互不冲突、可同时使用\n")
+	}
 	return b.String()
 }

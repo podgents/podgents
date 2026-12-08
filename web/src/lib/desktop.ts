@@ -11,6 +11,7 @@ export interface PodGentsDesktopBridge {
   permissions?: DesktopPermissionsBridge;
   updates?: DesktopUpdatesBridge;
   liveStage?: DesktopLiveStageBridge;
+  virtualDesktop?: DesktopVirtualDesktopBridge;
   /** Native menu "Settings" asks the web client to open its own settings page. */
   onOpenSettings?: (listener: () => void) => () => void;
 }
@@ -33,9 +34,59 @@ export interface DesktopLiveStageBridge {
   setEnabled: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setDesktopCursorOverlay: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setForegroundApprovalRequired?: (required: boolean) => Promise<DesktopLiveStageStatus>;
-  open: (mode?: "mini" | "expanded") => Promise<DesktopLiveStageStatus>;
+  open: (mode?: "mini" | "expanded", sessionId?: string) => Promise<DesktopLiveStageStatus>;
   hide: () => Promise<DesktopLiveStageStatus>;
   onStatus?: (listener: (status: DesktopLiveStageStatus) => void) => () => void;
+}
+
+export type VirtualDesktopState =
+  | "off"
+  | "preparing"
+  | "starting"
+  | "running"
+  | "sleeping"
+  | "error"
+  | "unavailable";
+
+export type VirtualDesktopBackend = "auto" | "xvfb" | "boxlite" | "docker";
+export type VirtualDesktopProfile = "light" | "standard" | "plus";
+
+export interface VirtualDesktopStatus {
+  enabled: boolean;
+  state: VirtualDesktopState;
+  backend?: string;
+  preferred_backend?: VirtualDesktopBackend;
+  supported_backends?: string[];
+  resolution?: string;
+  profile?: VirtualDesktopProfile;
+  idle_sleep_minutes?: number;
+  mount_workspace?: boolean;
+  image?: string;
+  progress?: number;
+  error_reason?: string;
+}
+
+export interface VirtualDesktopConfigPatch {
+  enabled?: boolean;
+  backend?: VirtualDesktopBackend;
+  resolution?: string;
+  profile?: VirtualDesktopProfile;
+  idle_sleep_minutes?: number;
+  mount_workspace?: boolean;
+  image?: string;
+}
+
+/** Optional isolated Linux virtual desktop lifecycle and settings exposed by the desktop shell. */
+export interface DesktopVirtualDesktopBridge {
+  status: () => Promise<VirtualDesktopStatus>;
+  updateConfig: (patch: VirtualDesktopConfigPatch) => Promise<VirtualDesktopStatus>;
+  start: () => Promise<VirtualDesktopStatus>;
+  stop: () => Promise<VirtualDesktopStatus>;
+  restart: () => Promise<VirtualDesktopStatus>;
+  reset: () => Promise<VirtualDesktopStatus>;
+  cancelPrepare: () => Promise<boolean>;
+  openInStage: (mode?: "mini" | "expanded") => Promise<DesktopLiveStageStatus>;
+  onStatus?: (listener: (status: VirtualDesktopStatus) => void) => () => void;
 }
 
 export interface DesktopNotificationPayload {
@@ -262,4 +313,11 @@ export function desktopLiveStageBridge(): DesktopLiveStageBridge | null {
   return liveStage && typeof liveStage.status === "function" && typeof liveStage.setEnabled === "function"
     ? liveStage
     : null;
+}
+
+export function desktopVirtualDesktopBridge(): DesktopVirtualDesktopBridge | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (window as Window & { podgentsDesktop?: PodGentsDesktopBridge }).podgentsDesktop;
+  const vd = bridge?.virtualDesktop;
+  return vd && typeof vd.status === "function" && typeof vd.updateConfig === "function" ? vd : null;
 }

@@ -69,6 +69,8 @@ export interface StageWindowControllerOptions {
   initialBounds?: StageBoundsState;
   agentDesktopBinary: string;
   agentDesktopHome: string;
+  /** Supplies the loopback bearer token for the isolated Linux virtual desktop stream. */
+  getVirtualDesktopStreamAuth?: () => { port: number; token: string } | null;
   getScreenRecordingState: () => Promise<DesktopPermissionState>;
   requestScreenRecordingPermission: () => Promise<void>;
   onSavePreferences: (patch: {
@@ -348,10 +350,13 @@ export class StageWindowController {
   }
 
   /** Manually opens or switches the stage window mode (e.g. from Settings or View menu). */
-  open(targetMode: "mini" | "expanded" = "mini"): DesktopLiveStageStatus {
+  open(targetMode: "mini" | "expanded" = "mini", sessionId?: string): DesktopLiveStageStatus {
     this.dismissedAt = 0;
     this.openedForForeground = false;
     this.clearAutoHide();
+    if (sessionId && this.snapshot.sessions.some((item) => item.id === sessionId)) {
+      this.selectedSessionId = sessionId;
+    }
     this.applyMode(targetMode, true);
     const next = this.status();
     this.opts.onStatusChange(next);
@@ -642,6 +647,10 @@ export class StageWindowController {
             if (key.toLowerCase() === "origin") {
               delete headers[key];
             }
+          }
+          const auth = this.opts.getVirtualDesktopStreamAuth?.();
+          if (auth && details.url.startsWith(`ws://127.0.0.1:${auth.port}/`)) {
+            headers.Authorization = `Bearer ${auth.token}`;
           }
           callback({ requestHeaders: headers });
         },

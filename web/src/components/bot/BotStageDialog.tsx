@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Camera, Check, ExternalLink, Hand, RefreshCw, X } from "lucide-react";
 
+import type { BotStageSurface } from "@/components/bot/BotDesktopTab";
 import { BotRemoteStageViewport } from "@/components/bot/BotRemoteStageViewport";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -15,6 +16,9 @@ export interface BotStageDialogProps {
   onOpenChange: (open: boolean) => void;
   agentName: string;
   stage: RemoteStageController;
+  virtualDesktopEnabled?: boolean;
+  stageSurface?: BotStageSurface;
+  onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover: BotTakeover | null;
   currentUserId: string | null;
   canManage?: boolean;
@@ -34,6 +38,9 @@ export function BotStageDialog({
   onOpenChange,
   agentName,
   stage,
+  virtualDesktopEnabled = false,
+  stageSurface = "browser",
+  onStageSurfaceChange,
   activeTakeover,
   currentUserId,
   canManage = false,
@@ -94,6 +101,39 @@ export function BotStageDialog({
         <header className="flex h-12 flex-none items-center gap-2 border-b border-line-soft bg-surface px-3.5">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-small font-semibold text-ink">{agentName}</span>
+            {virtualDesktopEnabled && onStageSurfaceChange ? (
+              <div
+                role="tablist"
+                aria-label={t("bot.desktop.remoteTitle")}
+                className="inline-flex flex-none items-center rounded-lg bg-surface-2 p-0.5"
+              >
+                {(["browser", "virtual"] as const).map((surface) => {
+                  const selected = stageSurface === surface;
+                  return (
+                    <button
+                      key={surface}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => onStageSurfaceChange(surface)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          surface === "browser" ? "bg-[#23b58e]" : "bg-[#8b7cf6]",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>{t(`bot.desktop.surface.${surface}`)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             <span
               data-stage-status-badge="expanded"
               className={cn(

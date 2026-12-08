@@ -641,6 +641,20 @@ export interface Machine {
   update_completed_at?: string;
   update_operation_id?: string;
   infra_version?: string;
+  virtual_desktop?: {
+    enabled: boolean;
+    state: "off" | "preparing" | "starting" | "running" | "sleeping" | "error" | "unavailable";
+    backend?: string;
+    preferred_backend?: string;
+    supported_backends?: string[];
+    resolution?: string;
+    profile?: string;
+    idle_sleep_minutes?: number;
+    mount_workspace?: boolean;
+    image?: string;
+    progress?: number;
+    error_reason?: string;
+  };
 }
 
 function workspacePath(workspaceId: string, suffix = ""): string {

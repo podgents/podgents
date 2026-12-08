@@ -489,6 +489,7 @@ type Config struct {
 	HeartbeatEnabled         bool       `json:"heartbeat_enabled"`
 	HeartbeatIntervalMinutes int        `json:"heartbeat_interval_minutes"`
 	HeartbeatPrompt          string     `json:"heartbeat_prompt"`
+	DesktopPreference        string     `json:"desktop_preference"`
 	NextHeartbeatAt          *time.Time `json:"next_heartbeat_at,omitempty"`
 	Version                  int        `json:"version"`
 	CreatedAt                *time.Time `json:"created_at,omitempty"`
@@ -541,6 +542,7 @@ type UpdateInput struct {
 	HeartbeatEnabled         *bool       `json:"heartbeat_enabled,omitempty"`
 	HeartbeatIntervalMinutes *int        `json:"heartbeat_interval_minutes,omitempty"`
 	HeartbeatPrompt          *string     `json:"heartbeat_prompt,omitempty"`
+	DesktopPreference        *string     `json:"desktop_preference,omitempty"`
 	IfMatch                  *int        `json:"-"`
 }
 

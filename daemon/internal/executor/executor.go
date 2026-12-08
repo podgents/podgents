@@ -24,6 +24,7 @@ import (
 	"github.com/podgents/podgents/daemon/internal/filechanges"
 	"github.com/podgents/podgents/daemon/internal/toolchain"
 	"github.com/podgents/podgents/daemon/internal/tools"
+	"github.com/podgents/podgents/daemon/internal/vdesktop"
 	"github.com/podgents/podgents/daemon/internal/workspace"
 )
 
@@ -106,6 +107,10 @@ type Options struct {
 	CLIPath string
 	// DataDir is the daemon data directory used for managed built-in tool binaries.
 	DataDir string
+	// ConfigPath is the daemon.yaml path passed to optional local helpers like vdesktop.
+	ConfigPath string
+	// VirtualDesktopEnabled reports whether the optional isolated Linux virtual desktop is enabled.
+	VirtualDesktopEnabled func() bool
 	// ShimDir is the platform git shim directory; empty means git clone is not intercepted.
 	ShimDir string
 	// RealGit is the real git executable the shim uses for non-clone subcommands.
@@ -544,7 +549,8 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	}
 
 	// Write skills before starting: the tool discovers SKILL.md from the project dir, so it must exist first.
-	if _, _, err := materializeSkills(dir, lease.Tool, lease.Execution.Skills); err != nil {
+	runSkills := e.skillsForRun(lease.Execution.Skills)
+	if _, _, err := materializeSkills(dir, lease.Tool, runSkills); err != nil {
 		e.finishWithFailure(record, "skills", false, "skill_write_failed", "skill_write_failed", err)
 		return err
 	}
@@ -579,6 +585,7 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	env := append(environmentPairs(lease.Execution), e.runCredentialEnv(lease, record.WorkspaceID)...)
 	env = append(env, e.repositoryEnv(record.WorkspaceID)...)
 	env = append(env, e.foregroundEnv(lease)...)
+	env = append(env, e.virtualDesktopEnv(dir)...)
 	env = append(env, builtinEnv.Env...)
 	defer desktopgate.ReleaseOwnerFromEnv(lease.RunID)
 	model := lease.Model
@@ -1393,6 +1400,52 @@ func (e *Executor) runCredentialEnv(lease *v1.RunLease, workspaceID string) []st
 		env = append(env, "PODGENTS_WORKSPACE="+workspaceID)
 	}
 	return env
+}
+
+// skillsForRun appends the built-in virtual-desktop skill only while enabled on this host.
+func (e *Executor) skillsForRun(bound []v1.RunSkill) []v1.RunSkill {
+	if !e.isVirtualDesktopEnabled() {
+		return bound
+	}
+	for _, s := range bound {
+		if strings.EqualFold(strings.TrimSpace(s.Name), "virtual-desktop") {
+			return bound
+		}
+	}
+	out := make([]v1.RunSkill, 0, len(bound)+1)
+	out = append(out, bound...)
+	out = append(out, vdesktop.RunSkill())
+	return out
+}
+
+// virtualDesktopEnv exposes local virtual desktop coordinates strictly when enabled.
+func (e *Executor) virtualDesktopEnv(runDir string) []string {
+	if !e.isVirtualDesktopEnabled() || strings.TrimSpace(e.opts.DataDir) == "" {
+		return nil
+	}
+	env := []string{
+		"PODGENTS_VIRTUAL_DESKTOP=1",
+		"PODGENTS_VIRTUAL_DESKTOP_DATA_DIR=" + e.opts.DataDir,
+		"PODGENTS_VIRTUAL_DESKTOP_STATE=" + vdesktop.StatePath(e.opts.DataDir),
+	}
+	if strings.TrimSpace(e.opts.ConfigPath) != "" {
+		env = append(env, "PODGENTS_VIRTUAL_DESKTOP_CONFIG="+e.opts.ConfigPath)
+	}
+	if strings.TrimSpace(runDir) != "" {
+		env = append(env, "PODGENTS_VIRTUAL_DESKTOP_WORKSPACE="+runDir)
+	}
+	return env
+}
+
+func (e *Executor) isVirtualDesktopEnabled() bool {
+	if e.opts.VirtualDesktopEnabled != nil {
+		return e.opts.VirtualDesktopEnabled()
+	}
+	if strings.TrimSpace(e.opts.DataDir) == "" {
+		return false
+	}
+	st, ok := vdesktop.ReadState(e.opts.DataDir)
+	return ok && st.Enabled
 }
 
 // repositoryEnv passes the workspace repo cache locations to the agent tool process.

@@ -1,0 +1,297 @@
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+
+/**
+ * Coordinates the optional isolated Linux virtual desktop via the bundled Daemon CLI,
+ * streaming preparation progress to the renderer and keeping stream tokens out of main-window IPC.
+ */
+
+export type VirtualDesktopState =
+  | "off"
+  | "preparing"
+  | "starting"
+  | "running"
+  | "sleeping"
+  | "error"
+  | "unavailable";
+
+export type VirtualDesktopBackend = "auto" | "xvfb" | "boxlite" | "docker";
+export type VirtualDesktopProfile = "light" | "standard" | "plus";
+
+export interface VirtualDesktopStatus {
+  enabled: boolean;
+  state: VirtualDesktopState;
+  backend?: string;
+  preferred_backend?: VirtualDesktopBackend;
+  supported_backends?: string[];
+  resolution?: string;
+  profile?: VirtualDesktopProfile;
+  idle_sleep_minutes?: number;
+  mount_workspace?: boolean;
+  image?: string;
+  progress?: number;
+  error_reason?: string;
+}
+
+export interface VirtualDesktopConfigPatch {
+  enabled?: boolean;
+  backend?: VirtualDesktopBackend;
+  resolution?: string;
+  profile?: VirtualDesktopProfile;
+  idle_sleep_minutes?: number;
+  mount_workspace?: boolean;
+  image?: string;
+}
+
+export interface VirtualDesktopStreamAuth {
+  port: number;
+  token: string;
+}
+
+export interface VirtualDesktopControllerOptions {
+  /** Absolute path to the bundled Daemon executable (`podgents-daemon` or `podgents`). */
+  daemonBinary: string;
+  /** Daemon data directory (`<userData>/runtime`). */
+  runtimeDataDir: string;
+  /** Optional platform override for tests. */
+  platform?: NodeJS.Platform;
+  /** Optional command runner override for unit tests. */
+  exec?: (
+    command: string,
+    args: string[],
+    options: { env: NodeJS.ProcessEnv; timeout: number },
+  ) => Promise<{ stdout: string; stderr: string }>;
+  /** Invoked whenever virtual desktop status or preparation progress changes. */
+  onStatus?: (status: VirtualDesktopStatus) => void;
+}
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_TIMEOUT_MS = 45_000;
+
+export const VIRTUAL_DESKTOP_SESSION_ID = "virtual:vdesktop";
+
+/** Reads loopback x11stage port and bearer token directly from the 0600 local state file. */
+export function readVirtualDesktopStreamAuth(stateFilePath: string): VirtualDesktopStreamAuth | null {
+  try {
+    const raw = fs.readFileSync(stateFilePath, "utf8");
+    const parsed = JSON.parse(raw) as {
+      enabled?: unknown;
+      state?: unknown;
+      stream_port?: unknown;
+      stream_token?: unknown;
+    };
+    if (
+      parsed.enabled !== true ||
+      parsed.state !== "running" ||
+      typeof parsed.stream_port !== "number" ||
+      !Number.isInteger(parsed.stream_port) ||
+      parsed.stream_port <= 0 ||
+      typeof parsed.stream_token !== "string" ||
+      !parsed.stream_token
+    ) {
+      return null;
+    }
+    return { port: parsed.stream_port, token: parsed.stream_token };
+  } catch {
+    return null;
+  }
+}
+
+export class VirtualDesktopController {
+  private readonly opts: VirtualDesktopControllerOptions;
+  private readonly statePath: string;
+  private readonly configPath: string;
+  private activeChild: ChildProcess | null = null;
+  private lastStatus: VirtualDesktopStatus = {
+    enabled: false,
+    state: "off",
+    preferred_backend: "auto",
+    resolution: "1280x800",
+    profile: "standard",
+    idle_sleep_minutes: 30,
+    mount_workspace: true,
+  };
+
+  constructor(options: VirtualDesktopControllerOptions) {
+    this.opts = options;
+    this.statePath = path.join(options.runtimeDataDir, "vdesktop", "state.json");
+    this.configPath = path.join(options.runtimeDataDir, "daemon.yaml");
+  }
+
+  /** Returns the path to `<runtimeDataDir>/vdesktop/state.json`. */
+  stateFilePath(): string {
+    return this.statePath;
+  }
+
+  /** Returns the loopback bearer auth token for main-process WebSocket header injection only. */
+  streamAuth(): VirtualDesktopStreamAuth | null {
+    return readVirtualDesktopStreamAuth(this.statePath);
+  }
+
+  /** Queries current redacted status via the bundled Daemon CLI. */
+  async status(): Promise<VirtualDesktopStatus> {
+    if (!this.binaryExists()) {
+      const next: VirtualDesktopStatus = { ...this.lastStatus, state: "unavailable", error_reason: "runtime_unavailable" };
+      this.publish(next);
+      return next;
+    }
+    try {
+      const { stdout } = await this.runCli(["status"], 15_000);
+      const parsed = JSON.parse(stdout.trim()) as VirtualDesktopStatus;
+      this.publish(parsed);
+      return parsed;
+    } catch {
+      return this.lastStatus;
+    }
+  }
+
+  /** Applies a validated partial configuration update to daemon.yaml. */
+  async updateConfig(patch: VirtualDesktopConfigPatch): Promise<VirtualDesktopStatus> {
+    const { stdout } = await this.runCli(["config", "--json", JSON.stringify(patch)], 20_000);
+    const parsed = JSON.parse(stdout.trim()) as VirtualDesktopStatus;
+    this.publish(parsed);
+    return parsed;
+  }
+
+  /** Prepares (if missing) and starts the virtual desktop, emitting incremental progress events. */
+  async start(): Promise<VirtualDesktopStatus> {
+    return this.runStreamingAction("start");
+  }
+
+  /** Stops the running virtual desktop into sleeping/off state while keeping persistent files. */
+  async stop(): Promise<VirtualDesktopStatus> {
+    this.cancelPrepare();
+    const { stdout } = await this.runCli(["stop"], DEFAULT_TIMEOUT_MS);
+    const parsed = JSON.parse(stdout.trim()) as VirtualDesktopStatus;
+    this.publish(parsed);
+    return parsed;
+  }
+
+  /** Restarts the virtual desktop so updated resolution or resource profile take effect. */
+  async restart(): Promise<VirtualDesktopStatus> {
+    return this.runStreamingAction("restart");
+  }
+
+  /** Wipes the virtual desktop persistent disk volume and returns to sleeping/off state. */
+  async reset(): Promise<VirtualDesktopStatus> {
+    this.cancelPrepare();
+    const { stdout } = await this.runCli(["reset"], DEFAULT_TIMEOUT_MS);
+    const parsed = JSON.parse(stdout.trim()) as VirtualDesktopStatus;
+    this.publish(parsed);
+    return parsed;
+  }
+
+  /** Cancels any active runtime download or image pull initiated by start/restart. */
+  cancelPrepare(): boolean {
+    const child = this.activeChild;
+    if (!child || child.killed) return false;
+    this.activeChild = null;
+    child.kill("SIGTERM");
+    return true;
+  }
+
+  private binaryExists(): boolean {
+    return Boolean(this.opts.exec) || fs.existsSync(this.opts.daemonBinary);
+  }
+
+  private baseArgs(subArgs: string[]): string[] {
+    const base = path.basename(this.opts.daemonBinary).toLowerCase();
+    const prefix = base === "podgents" || base === "podgents.exe" ? ["daemon", "vdesktop"] : ["vdesktop"];
+    return [...prefix, "--config", this.configPath, "--data-dir", this.opts.runtimeDataDir, ...subArgs];
+  }
+
+  private async runCli(subArgs: string[], timeout: number): Promise<{ stdout: string; stderr: string }> {
+    const args = this.baseArgs(subArgs);
+    const runner = this.opts.exec ?? ((cmd, a, o) => execFileAsync(cmd, a, o));
+    return runner(this.opts.daemonBinary, args, { env: process.env, timeout });
+  }
+
+  private runStreamingAction(action: "start" | "restart"): Promise<VirtualDesktopStatus> {
+    this.cancelPrepare();
+    const args = this.baseArgs([action, "--stream"]);
+    this.publish({ ...this.lastStatus, state: "starting", error_reason: undefined });
+
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.opts.daemonBinary, args, {
+        env: process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      this.activeChild = child;
+
+      let buf = "";
+      let errBuf = "";
+      let finalStatus: VirtualDesktopStatus | null = null;
+
+      child.stdout.on("data", (chunk: Buffer | string) => {
+        buf += chunk.toString();
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          try {
+            const ev = JSON.parse(line) as {
+              event?: string;
+              percent?: number;
+              status?: VirtualDesktopStatus;
+            };
+            if (ev.event === "progress") {
+              const pct = typeof ev.percent === "number" ? Math.max(0, Math.min(100, Math.round(ev.percent))) : 0;
+              this.publish({
+                ...this.lastStatus,
+                enabled: true,
+                state: "preparing",
+                progress: pct,
+                error_reason: undefined,
+              });
+            } else if (ev.event === "status" && ev.status) {
+              finalStatus = ev.status;
+              this.publish(ev.status);
+            }
+          } catch {
+            /* Ignore non-JSON diagnostic lines. */
+          }
+        }
+      });
+
+      child.stderr.on("data", (chunk: Buffer | string) => {
+        if (errBuf.length < 4096) errBuf += chunk.toString();
+      });
+
+      child.on("error", (err) => {
+        if (this.activeChild === child) this.activeChild = null;
+        reject(err);
+      });
+
+      child.on("close", (code, signal) => {
+        if (this.activeChild === child) this.activeChild = null;
+        if (finalStatus) {
+          resolve(finalStatus);
+          return;
+        }
+        if (signal === "SIGTERM" || signal === "SIGINT") {
+          void this.status().then(resolve, () => resolve(this.lastStatus));
+          return;
+        }
+        if (code === 0) {
+          void this.status().then(resolve, () => resolve(this.lastStatus));
+          return;
+        }
+        const failed: VirtualDesktopStatus = {
+          ...this.lastStatus,
+          state: "error",
+          error_reason: "start_failed",
+        };
+        this.publish(failed);
+        reject(new Error(errBuf.trim() || `virtual desktop ${action} failed (exit ${code ?? -1})`));
+      });
+    });
+  }
+
+  private publish(next: VirtualDesktopStatus): void {
+    this.lastStatus = next;
+    this.opts.onStatus?.(next);
+  }
+}

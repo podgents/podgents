@@ -1,0 +1,280 @@
+package vdesktop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+)
+
+type fakeBackend struct {
+	name        string
+	probe       ProbeResult
+	prepareHook func(ctx context.Context, onProgress func(Progress)) error
+	startErr    error
+	mu          sync.Mutex
+	running     bool
+	starts      int
+	stops       int
+	resets      int
+	execs       [][]string
+	lastMount   string
+	lastCopyIn  [2]string
+	lastCopyOut [2]string
+}
+
+func (f *fakeBackend) Name() string { return f.name }
+
+func (f *fakeBackend) Probe(_ context.Context) ProbeResult {
+	p := f.probe
+	p.Backend = f.name
+	return p
+}
+
+func (f *fakeBackend) EnsurePrepared(ctx context.Context, _ Spec, onProgress func(Progress)) error {
+	if f.prepareHook != nil {
+		return f.prepareHook(ctx, onProgress)
+	}
+	if onProgress != nil {
+		onProgress(Progress{Phase: "image", Percent: 50})
+		onProgress(Progress{Phase: "ready", Percent: 100})
+	}
+	return nil
+}
+
+func (f *fakeBackend) Start(_ context.Context, _ Spec, workspaceMount string) (Instance, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.startErr != nil {
+		return Instance{}, f.startErr
+	}
+	f.starts++
+	f.running = true
+	f.lastMount = workspaceMount
+	return Instance{
+		Backend:        f.name,
+		StreamPort:     18901,
+		StreamToken:    "top-secret-stream-token",
+		Display:        ":99",
+		InstanceID:     "fake-1",
+		WorkspaceMount: workspaceMount,
+	}, nil
+}
+
+func (f *fakeBackend) Stop(_ context.Context, _ State) error {
+	f.mu.Lock()
+	f.stops++
+	f.running = false
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBackend) Reset(_ context.Context, _ State) error {
+	f.mu.Lock()
+	f.resets++
+	f.running = false
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBackend) IsRunning(_ context.Context, _ State) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.running
+}
+
+func (f *fakeBackend) Exec(_ context.Context, _ State, argv []string, _ ExecOptions) (ExecResult, error) {
+	f.mu.Lock()
+	f.execs = append(f.execs, append([]string(nil), argv...))
+	f.mu.Unlock()
+	return ExecResult{ExitCode: 0}, nil
+}
+
+func (f *fakeBackend) CopyIn(_ context.Context, _ State, hostPath, guestPath string) error {
+	f.mu.Lock()
+	f.lastCopyIn = [2]string{hostPath, guestPath}
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBackend) CopyOut(_ context.Context, _ State, guestPath, hostPath string) error {
+	f.mu.Lock()
+	f.lastCopyOut = [2]string{guestPath, hostPath}
+	f.mu.Unlock()
+	return nil
+}
+
+func TestConfigNormalizeAndValidation(t *testing.T) {
+	spec, err := Config{}.Normalize()
+	if err != nil {
+		t.Fatalf("empty normalize: %v", err)
+	}
+	if spec.Enabled || spec.PreferredBackend != "auto" || spec.Resolution != DefaultResolution || spec.IdleSleepMinutes != DefaultIdleSleepMinutes || !spec.MountWorkspace {
+		t.Fatalf("unexpected defaults: %+v", spec)
+	}
+
+	falseVal := false
+	zero := 0
+	spec2, err := Config{Enabled: true, Backend: "docker", Resolution: "1920x1080", Profile: "plus", IdleSleepMinutes: &zero, MountWorkspace: &falseVal, Image: "custom/img:1"}.Normalize()
+	if err != nil {
+		t.Fatalf("explicit normalize: %v", err)
+	}
+	if spec2.MountWorkspace || spec2.IdleSleepMinutes != 0 || spec2.CPUs != 4 || spec2.MemoryMiB != 4096 {
+		t.Fatalf("unexpected explicit spec: %+v", spec2)
+	}
+
+	for _, bad := range []Config{
+		{Backend: "vmware"},
+		{Resolution: "100x100"},
+		{Profile: "mega"},
+		{Image: "-badflag"},
+	} {
+		if _, err := bad.Normalize(); err == nil {
+			t.Fatalf("expected error for invalid config %+v", bad)
+		}
+	}
+}
+
+func TestSelectBackendPlatformMatrix(t *testing.T) {
+	// Linux prefers native Xvfb when installed.
+	sel, _, reason := SelectBackend("linux", "amd64", "auto", map[string]ProbeResult{
+		"xvfb":    {Supported: true, Available: true},
+		"boxlite": {Supported: true, NeedsDownload: true},
+		"docker":  {Supported: true, Available: true},
+	})
+	if sel != "xvfb" || reason != "" {
+		t.Fatalf("linux auto = %q (%q), want xvfb", sel, reason)
+	}
+
+	// Apple Silicon macOS prefers downloadable BoxLite without requiring Docker.
+	sel, _, reason = SelectBackend("darwin", "arm64", "auto", map[string]ProbeResult{
+		"boxlite": {Supported: true, NeedsDownload: true},
+		"docker":  {Supported: true, Available: false, MissingReason: "docker_required"},
+	})
+	if sel != "boxlite" || reason != "" {
+		t.Fatalf("darwin/arm64 auto = %q (%q), want boxlite", sel, reason)
+	}
+
+	// Intel Mac without Docker reports docker_required.
+	sel, _, reason = SelectBackend("darwin", "amd64", "auto", map[string]ProbeResult{
+		"boxlite": {Supported: false},
+		"docker":  {Supported: true, Available: false, MissingReason: "docker_required"},
+	})
+	if sel != "" || reason != "docker_required" {
+		t.Fatalf("darwin/amd64 missing docker = %q (%q), want docker_required", sel, reason)
+	}
+}
+
+func TestManagerLifecycleRedactionAndIdleSleep(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	fb := &fakeBackend{name: "docker", probe: ProbeResult{Supported: true, Available: true}}
+	viewers := 0
+	idleMins := 15
+
+	mgr, err := NewManager(ManagerOptions{
+		DataDir:        dataDir,
+		WorkspaceMount: "/tmp/ws",
+		GOOS:           "darwin",
+		GOARCH:         "amd64",
+		Config:         Config{Enabled: true, Backend: "docker", IdleSleepMinutes: &idleMins},
+		Backends:       map[string]Backend{"docker": fb},
+		ProbeHealth: func(_ context.Context, _ int) (StreamHealth, bool) {
+			return StreamHealth{OK: true, Viewers: viewers}, true
+		},
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	// Exec auto-starts the sleeping virtual desktop.
+	res, err := mgr.Exec(context.Background(), []string{"agent-desktop", "status"}, "/tmp/run-ws", ExecOptions{})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("Exec failed: %+v, err=%v", res, err)
+	}
+	if fb.starts != 1 || fb.lastMount != "/tmp/run-ws" {
+		t.Fatalf("expected 1 start with /tmp/run-ws, got starts=%d mount=%q", fb.starts, fb.lastMount)
+	}
+
+	// Local state file must be 0600 and contain stream token; PublicStatus must NOT leak it.
+	info, err := os.Stat(StatePath(dataDir))
+	if err != nil {
+		t.Fatalf("stat state.json: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("state.json mode = %o, want 0600", info.Mode().Perm())
+	}
+	pub := mgr.PublicStatus(context.Background())
+	pubJSON, _ := json.Marshal(pub)
+	if strings.Contains(string(pubJSON), "top-secret-stream-token") || strings.Contains(string(pubJSON), "/tmp/run-ws") {
+		t.Fatalf("PublicStatus leaked sensitive data: %s", string(pubJSON))
+	}
+
+	// Active viewer prevents idle sleep even past idle limit.
+	viewers = 1
+	now = now.Add(20 * time.Minute)
+	if mgr.CheckIdleOnce(context.Background()) {
+		t.Fatalf("should not sleep while a viewer is connected")
+	}
+
+	// After viewer leaves and idle timeout elapses, instance sleeps automatically.
+	viewers = 0
+	now = now.Add(16 * time.Minute)
+	if !mgr.CheckIdleOnce(context.Background()) {
+		t.Fatalf("expected idle sleep after timeout with zero viewers")
+	}
+	if st := mgr.Status(context.Background()); st.State != v1.VirtualDesktopStateSleeping || st.StreamToken != "" {
+		t.Fatalf("unexpected state after sleep: %+v", st)
+	}
+
+	// Reset delegates to backend.
+	if _, err := mgr.Reset(context.Background()); err != nil || fb.resets != 1 {
+		t.Fatalf("Reset failed: err=%v resets=%d", err, fb.resets)
+	}
+}
+
+func TestManagerCancelPrepare(t *testing.T) {
+	started := make(chan struct{})
+	fb := &fakeBackend{
+		name:  "boxlite",
+		probe: ProbeResult{Supported: true, NeedsDownload: true},
+		prepareHook: func(ctx context.Context, onProgress func(Progress)) error {
+			onProgress(Progress{Phase: "runtime", Percent: 25})
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	mgr, err := NewManager(ManagerOptions{
+		DataDir:  t.TempDir(),
+		GOOS:     "darwin",
+		GOARCH:   "arm64",
+		Config:   Config{Enabled: true, Backend: "boxlite"},
+		Backends: map[string]Backend{"boxlite": fb},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.Prepare(context.Background(), nil)
+		errCh <- err
+	}()
+	<-started
+	if !mgr.CancelPrepare() {
+		t.Fatalf("expected CancelPrepare to cancel active prepare")
+	}
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if st := mgr.Status(context.Background()); st.State != v1.VirtualDesktopStateSleeping || st.Progress != 0 {
+		t.Fatalf("expected clean sleeping state after cancel, got %+v", st)
+	}
+}
