@@ -16,6 +16,7 @@ import type { StageBoundsState } from "./lib/store";
 import type { DesktopPermissionState } from "./permissions";
 import {
   focusDesktopTargetWindow,
+  isInternalOverlayTitle,
   matchDesktopCaptureSource,
   matchDesktopScreenSource,
   resolveDesktopCapturePlan,
@@ -82,6 +83,7 @@ export interface StageWindowControllerOptions {
   onDenyForeground?: (id?: string) => boolean;
   onReclaimForeground?: () => Promise<boolean>;
   onForegroundPromptHover?: (hovered: boolean) => void;
+  extraExcludedMediaSourceIds?: () => Iterable<string>;
   onStatusChange: (status: DesktopLiveStageStatus) => void;
 }
 
@@ -594,14 +596,13 @@ export class StageWindowController {
               fetchWindowIcons: false,
             });
             const selected = this.selectedSession();
-            const exclude = new Set<string>();
-            const ownId = this.window && !this.window.isDestroyed() ? this.window.getMediaSourceId() : "";
-            if (ownId) exclude.add(ownId);
+            const exclude = this.excludedMediaSourceIds();
             const matched =
               selected && selected.kind === "desktop"
                 ? matchDesktopCaptureSource(selected, sources, exclude)
                 : null;
-            const fallback = matched ?? sources.find((item) => !exclude.has(item.id));
+            const fallback =
+              matched ?? sources.find((item) => !exclude.has(item.id) && !isInternalOverlayTitle(item.name));
             if (fallback) {
               callback({ video: fallback });
               return;
@@ -723,9 +724,7 @@ export class StageWindowController {
           thumbnailSize: { width: 0, height: 0 },
           fetchWindowIcons: false,
         });
-        const exclude = new Set<string>();
-        const ownId = this.window && !this.window.isDestroyed() ? this.window.getMediaSourceId() : "";
-        if (ownId) exclude.add(ownId);
+        const exclude = this.excludedMediaSourceIds();
         const windowMatch = matchDesktopCaptureSource(desktopTarget, sources, exclude);
         if (windowMatch) {
           matchedSource = windowMatch;
@@ -749,6 +748,16 @@ export class StageWindowController {
       matchedSource,
       sourceScope,
     });
+  }
+
+  private excludedMediaSourceIds(): Set<string> {
+    const exclude = new Set<string>();
+    const ownId = this.window && !this.window.isDestroyed() ? this.window.getMediaSourceId() : "";
+    if (ownId) exclude.add(ownId);
+    for (const id of this.opts.extraExcludedMediaSourceIds?.() ?? []) {
+      if (id) exclude.add(id);
+    }
+    return exclude;
   }
 
   private pushRenderState(): void {

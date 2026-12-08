@@ -170,4 +170,44 @@ describe("stage-capture", () => {
     expect(selectBestDesktopWindow(parsed, { windowId: "w-20" })?.id).toBe("w-20");
     expect(selectBestDesktopWindow(parsed, { appName: "PodGents", windowTitle: "PodGents Live Stage" })).toBeNull();
   });
+
+  it("excludes foreground shield backdrop and bar windows from capture matching and window selection", () => {
+    const sources = [
+      { id: "window:101:0", name: "PodGents Foreground Shield" },
+      { id: "window:102:0", name: "PodGents Foreground Shield Bar" },
+      { id: "window:303:0", name: "Notes" },
+    ];
+    expect(matchDesktopCaptureSource({ appName: "PodGents Foreground Shield" }, sources)).toBeNull();
+    expect(matchDesktopCaptureSource({ appName: "Notes" }, sources)).toEqual({
+      id: "window:303:0",
+      name: "Notes",
+    });
+
+    const windows = parseAgentDesktopWindows(
+      JSON.stringify({
+        ok: true,
+        data: [
+          {
+            id: "w-101",
+            app_name: "PodGents",
+            title: "PodGents Foreground Shield",
+            is_focused: true,
+            visible: true,
+            accessible: true,
+            bounds: { x: 0, y: 0, width: 1440, height: 900 },
+          },
+          {
+            id: "w-102",
+            app_name: "PodGents",
+            title: "PodGents Foreground Shield Bar",
+            is_focused: true,
+            visible: true,
+            accessible: true,
+            bounds: { x: 600, y: 36, width: 240, height: 56 },
+          },
+        ],
+      }),
+    );
+    expect(selectBestDesktopWindow(windows, { appName: "PodGents" })).toBeNull();
+  });
 });

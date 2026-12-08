@@ -32,6 +32,7 @@ import {
 const execFileAsync = promisify(execFile);
 import { openSetupWindow } from "./setup";
 import { ForegroundGate } from "./foreground-gate";
+import { ForegroundShieldController } from "./foreground-shield";
 import {
   captureFocusedDesktopWindow,
   focusDesktopTargetWindow,
@@ -58,6 +59,7 @@ let localRuntime: LocalRuntime | null = null;
 let permissionsService: DesktopPermissionsService | null = null;
 let stageWatcher: StageWatcher | null = null;
 let stageWindow: StageWindowController | null = null;
+let foregroundShield: ForegroundShieldController | null = null;
 let foregroundGate: ForegroundGate | null = null;
 let messages: DesktopMessages;
 let loadFailureOpen = false;
@@ -200,6 +202,9 @@ function boot(): void {
       const excludeWindowIds = new Set<string>();
       const stageId = stageWindow?.mediaSourceId();
       if (stageId) excludeWindowIds.add(stageId);
+      for (const shieldId of foregroundShield?.mediaSourceIds() ?? []) {
+        excludeWindowIds.add(shieldId);
+      }
       return captureFocusedDesktopWindow({
         binary: agentDesktopPath,
         home: agentDesktopHome,
@@ -223,8 +228,18 @@ function boot(): void {
         ...(desktop.windowTitle ? { windowTitle: desktop.windowTitle } : {}),
       };
     },
-    onStateChange: (fgState) => stageWindow?.updateForegroundState(fgState),
+    onStateChange: (fgState) => {
+      foregroundShield?.updateForegroundState(fgState);
+      stageWindow?.updateForegroundState(fgState);
+    },
   });
+
+  foregroundShield = new ForegroundShieldController({
+    platform: process.platform,
+    locale: () => app.getLocale(),
+    onStop: () => foregroundGate?.reclaim() ?? Promise.resolve(false),
+  });
+  foregroundShield.registerIpc();
 
   localRuntime = new LocalRuntime({
     resourcesPath: process.resourcesPath,
@@ -269,8 +284,12 @@ function boot(): void {
     },
     onApproveForeground: (id) => foregroundGate?.approve(id) ?? Promise.resolve(false),
     onDenyForeground: (id) => foregroundGate?.deny(id) ?? false,
-    onReclaimForeground: () => foregroundGate?.reclaim() ?? Promise.resolve(false),
+    onReclaimForeground: () => {
+      foregroundShield?.hide();
+      return foregroundGate?.reclaim() ?? Promise.resolve(false);
+    },
     onForegroundPromptHover: (hovered) => foregroundGate?.setPromptHovered(hovered),
+    extraExcludedMediaSourceIds: () => foregroundShield?.mediaSourceIds() ?? [],
     onStatusChange: (next) => sendToWindow("podgents:live-stage:status", next),
   });
   stageWindow.registerIpc();
@@ -411,6 +430,7 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   stageWatcher?.stop();
+  foregroundShield?.dispose();
   void foregroundGate?.dispose();
   stageWindow?.dispose();
   updater?.stop();
