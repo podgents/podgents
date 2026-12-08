@@ -651,7 +651,7 @@ func TestBotMemoryTodosFollowupsAndOptimisticLock(t *testing.T) {
 	agentID := env.createRunAgent(token, wsID, machineID, "MemoBot")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", token, nil), http.StatusOK, "enable")
 
-	// Memory set, optimistic lock, append, 8 KiB UTF-8 cap, clear.
+	// Memory set, optimistic lock, append, 32 KiB UTF-8 cap, clear.
 	m1 := env.request(http.MethodPut, base+"/agents/"+agentID+"/bot/memory", token, map[string]any{"content": "line 1"})
 	expectStatus(t, m1, http.StatusOK, "set memory")
 	v1Num := int(m1.body["version"].(float64))
