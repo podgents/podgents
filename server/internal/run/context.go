@@ -353,7 +353,7 @@ func (s *Service) loadPromptMessages(ctx context.Context, workspaceID, topicID s
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, sequence, author_kind, author_id, body, created_at
 		FROM topic_messages
-		WHERE workspace_id = $1 AND topic_id = $2 AND sequence <= $3
+		WHERE workspace_id = $1 AND topic_id = $2 AND sequence <= $3 AND withdrawn_at IS NULL
 		ORDER BY sequence DESC
 		LIMIT 500`, workspaceID, topicID, maxSequence)
 	if err != nil {
@@ -477,7 +477,7 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	if len(inputMessageIDs) > 0 {
 		rows, err := s.pool.Query(ctx, `
 			SELECT id, body_format, body FROM topic_messages
-			WHERE workspace_id = $1 AND topic_id = $2 AND id = ANY($3::uuid[])`,
+			WHERE workspace_id = $1 AND topic_id = $2 AND id = ANY($3::uuid[]) AND withdrawn_at IS NULL`,
 			workspaceID, topicID, inputMessageIDs)
 		if err != nil {
 			return promptContext{}, unavailable()

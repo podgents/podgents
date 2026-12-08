@@ -20,6 +20,7 @@ const (
 	EventMessageDelivered EventType = "message.delivered"
 	EventMessageProcessed EventType = "message.processed"
 	EventMessageFailed    EventType = "message.failed"
+	EventMessageWithdrawn EventType = "message.withdrawn"
 
 	// Discussion rounds.
 	EventRoundOpened EventType = "round.opened"
@@ -99,6 +100,11 @@ type MessageProcessedPayload struct {
 type MessageFailedPayload struct {
 	Code      ErrorCode `json:"code"`
 	Retryable bool      `json:"retryable"`
+}
+
+// MessageWithdrawnPayload: the author withdrew an unread message before any agent read it.
+type MessageWithdrawnPayload struct {
+	WithdrawnBy string `json:"withdrawn_by"`
 }
 
 // RoundOpenedPayload: a new discussion round opened. trigger identifies who started it.
@@ -404,6 +410,7 @@ var payloadRegistry = map[EventType]func() any{
 	EventMessageDelivered: func() any { return &MessageDeliveredPayload{} },
 	EventMessageProcessed: func() any { return &MessageProcessedPayload{} },
 	EventMessageFailed:    func() any { return &MessageFailedPayload{} },
+	EventMessageWithdrawn: func() any { return &MessageWithdrawnPayload{} },
 
 	EventRoundOpened: func() any { return &RoundOpenedPayload{} },
 	EventRoundEnded:  func() any { return &RoundEndedPayload{} },
@@ -454,6 +461,7 @@ var requiredSubject = map[EventType][]string{
 	EventMessageDelivered: {"topic_id", "message_id", "agent_id"},
 	EventMessageProcessed: {"topic_id", "message_id", "agent_id"},
 	EventMessageFailed:    {"topic_id", "message_id"},
+	EventMessageWithdrawn: {"topic_id", "message_id"},
 
 	EventRoundOpened: {"topic_id", "round_id"},
 	EventRoundEnded:  {"topic_id", "round_id"},

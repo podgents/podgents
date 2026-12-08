@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Check, Copy } from "lucide-react"
+import { Check, Clock, Copy, Undo2, Zap } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
@@ -14,6 +14,7 @@ import { referencedAttachmentIds } from "@/lib/attachmentRef"
 import type { Directory } from "./directory"
 import { MessageAttachments, imageAttachmentsOf } from "./AttachmentPreview"
 import { MessageBody } from "./MessageBody"
+import type { MessageDelivery } from "./messageDelivery"
 import { RunActivity } from "./RunActivity"
 
 /** A terminal run outcome shown as this Agent's message, with its retry entry. */
@@ -43,6 +44,11 @@ export interface MessageItemProps {
   failure?: MessageFailure
   onRetryRun?: (runId: string) => void
   retryingRunId?: string | null
+  delivery?: MessageDelivery
+  onWithdraw?: (message: MessageModel) => void
+  withdrawing?: boolean
+  onInterruptForMessage?: (runIds: string[]) => void
+  interrupting?: boolean
 }
 
 /**
@@ -63,6 +69,11 @@ export function MessageItem({
   failure,
   onRetryRun,
   retryingRunId,
+  delivery,
+  onWithdraw,
+  withdrawing = false,
+  onInterruptForMessage,
+  interrupting = false,
 }: MessageItemProps) {
   const { t } = useI18n()
   const format = useFormat()
@@ -215,6 +226,49 @@ export function MessageItem({
             />
           ))}
         </MessageCard>
+        {delivery ? (
+          <div
+            data-delivery-status={delivery.status}
+            className={cn(
+              "mt-1 flex flex-wrap items-center gap-2 text-micro text-ink-3",
+              mine ? "justify-end pe-1" : "justify-start ps-1",
+            )}
+          >
+            <span className="inline-flex items-center gap-1">
+              {delivery.status === "appended" ? (
+                <Check className="size-3 text-ok" aria-hidden="true" />
+              ) : (
+                <Clock
+                  className={cn("size-3", delivery.status === "queued" ? "text-amber" : "text-ink-4")}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{t(`chat.delivery.${delivery.status}`)}</span>
+            </span>
+            {delivery.blockingRunIds.length > 0 && onInterruptForMessage ? (
+              <button
+                type="button"
+                disabled={interrupting}
+                onClick={() => onInterruptForMessage(delivery.blockingRunIds)}
+                className="inline-flex items-center gap-0.5 font-medium text-brand-soft transition-colors hover:underline disabled:cursor-default disabled:text-ink-4 disabled:no-underline"
+              >
+                <Zap className="size-3" aria-hidden="true" />
+                <span>{t("chat.delivery.interruptNow")}</span>
+              </button>
+            ) : null}
+            {delivery.canWithdraw && onWithdraw ? (
+              <button
+                type="button"
+                disabled={withdrawing}
+                onClick={() => onWithdraw(message)}
+                className="inline-flex items-center gap-0.5 text-ink-3 transition-colors hover:text-ink disabled:cursor-default disabled:text-ink-4"
+              >
+                <Undo2 className="size-3" aria-hidden="true" />
+                <span>{t("chat.delivery.withdraw")}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </MessageContent>
     </Message>
   )

@@ -964,7 +964,7 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID, topicID, viewer
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`
 		FROM topic_messages m
-		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.sequence > $3
+		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.sequence > $3 AND m.withdrawn_at IS NULL
 		ORDER BY m.sequence
 		LIMIT $4`, workspaceID, topicID, after, limit+1)
 	if err != nil {
@@ -1008,6 +1008,209 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID, topicID, viewer
 	return result, nil
 }
 
+// PendingTargetAgentsForMessage returns agent IDs with pending work items triggered by this message.
+func (s *Service) PendingTargetAgentsForMessage(ctx context.Context, workspaceID, topicID, messageID string) ([]string, error) {
+	if _, err := uuid.Parse(messageID); err != nil {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT agent_id::text
+		FROM topic_work_items
+		WHERE workspace_id = $1 AND topic_id = $2 AND trigger_message_id = $3 AND state = 'pending'
+		ORDER BY agent_id::text`, workspaceID, topicID, messageID)
+	if err != nil {
+		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer rows.Close()
+	out := make([]string, 0, 2)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return out, nil
+}
+
+// WithdrawMessage cancels an unread user message before any agent claims or consumes it.
+// Once any triggered work item is claimed/completed, any run input is consumed, or a non-cancelled
+// run has read up to this message's sequence, withdrawal is rejected with conflict.
+func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, messageID string,
+	actor Actor, meta RequestMeta) (Message, error) {
+	if actor.Kind != "user" {
+		return Message{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "human_only"})
+	}
+	actorUserID, err := s.authorizeActor(ctx, s.pool, workspaceID, actor, v1.PermTopicMessage)
+	if err != nil {
+		return Message{}, err
+	}
+	if _, err := uuid.Parse(messageID); err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	topic, err := s.loadTopic(ctx, tx, workspaceID, topicID, false)
+	if err != nil {
+		return Message{}, err
+	}
+	if err := s.authorizeVisible(ctx, tx, topic, actorUserID); err != nil {
+		return Message{}, err
+	}
+
+	var withdrawnAt *time.Time
+	var withdrawnBy string
+	var msg Message
+	var rawMentions []string
+	var rawMeta []byte
+	err = tx.QueryRow(ctx, `
+		SELECT `+messageColumns+`, m.withdrawn_at, coalesce(m.withdrawn_by::text, '')
+		FROM topic_messages m
+		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.id = $3
+		FOR UPDATE`, workspaceID, topicID, messageID).Scan(
+		&msg.ID, &msg.TopicID, &msg.RoundID, &msg.Sequence, &msg.AuthorKind,
+		&msg.AuthorID, &msg.CausedBy, &msg.BodyFormat, &msg.Body, &rawMentions, &msg.State,
+		&rawMeta, &msg.CreatedAt, &withdrawnAt, &withdrawnBy,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Message{}, v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+	if err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	msg.CreatedAt = msg.CreatedAt.UTC()
+	msg.Mentions = rawMentions
+	if msg.Mentions == nil {
+		msg.Mentions = []string{}
+	}
+	if len(rawMeta) > 0 {
+		_ = json.Unmarshal(rawMeta, &msg.Meta)
+	}
+	msg.Attachments = []Attachment{}
+	if msg.AuthorKind != "user" || msg.AuthorID != actorUserID {
+		return Message{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_message_author"})
+	}
+	if withdrawnAt != nil {
+		utc := withdrawnAt.UTC()
+		msg.WithdrawnAt = &utc
+		msg.WithdrawnBy = withdrawnBy
+		return msg, nil
+	}
+
+	// Lock all work items for this message to serialize with run claiming and consumption.
+	workRows, err := tx.Query(ctx, `
+		SELECT state FROM topic_work_items
+		WHERE workspace_id = $1 AND topic_id = $2 AND trigger_message_id = $3
+		FOR UPDATE`, workspaceID, topicID, messageID)
+	if err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	pendingCount := 0
+	for workRows.Next() {
+		var state string
+		if err := workRows.Scan(&state); err != nil {
+			workRows.Close()
+			return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		switch state {
+		case "pending":
+			pendingCount++
+		case "claimed", "completed":
+			workRows.Close()
+			return Message{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "message_already_read"})
+		}
+	}
+	if err := workRows.Err(); err != nil {
+		workRows.Close()
+		return Message{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	workRows.Close()
+	if pendingCount == 0 {
+		return Message{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "message_already_read"})
+	}
+
+	// Lock any run_inputs referencing this message to serialize with ConsumeInput.
+	inputRows, err := tx.Query(ctx, `
+		SELECT state FROM run_inputs
+		WHERE workspace_id = $1 AND message_id = $2
+		FOR UPDATE`, workspaceID, messageID)
+	if err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	for inputRows.Next() {
+		var state string
+		if err := inputRows.Scan(&state); err != nil {
+			inputRows.Close()
+			return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if state == "consumed" {
+			inputRows.Close()
+			return Message{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "message_already_read"})
+		}
+	}
+	if err := inputRows.Err(); err != nil {
+		inputRows.Close()
+		return Message{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	inputRows.Close()
+
+	var readByRun bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM runs
+			WHERE workspace_id = $1 AND topic_id = $2 AND input_watermark >= $3 AND state <> 'cancelled')`,
+		workspaceID, topicID, msg.Sequence).Scan(&readByRun); err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	if readByRun {
+		return Message{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "message_already_read"})
+	}
+
+	now := s.now().UTC()
+	if _, err := tx.Exec(ctx, `
+		UPDATE topic_work_items SET state = 'cancelled', completed_at = $3
+		WHERE workspace_id = $1 AND topic_id = $2 AND trigger_message_id = $4 AND state = 'pending'`,
+		workspaceID, topicID, now, messageID); err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM run_inputs
+		WHERE workspace_id = $1 AND message_id = $2 AND state <> 'consumed'`,
+		workspaceID, messageID); err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE topic_messages SET withdrawn_at = $3, withdrawn_by = $4::uuid
+		WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, messageID, now, actorUserID); err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+
+	msg.WithdrawnAt = &now
+	msg.WithdrawnBy = actorUserID
+	s.emit(ctx, v1.EventEnvelope{
+		WorkspaceID: workspaceID,
+		Type:        v1.EventMessageWithdrawn,
+		Source:      v1.EventSource{Kind: v1.SourceKindUser, ID: actorUserID},
+		Subject:     v1.Subject{TopicID: topicID, RoundID: msg.RoundID, MessageID: msg.ID},
+		Causality:   v1.Causality{TraceID: meta.TraceID, InputWatermark: msg.Sequence},
+		Payload:     mustPayload(v1.MessageWithdrawnPayload{WithdrawnBy: actorUserID}),
+	})
+	s.emitSilenceIfNeeded(ctx, workspaceID, topicID)
+	return msg, nil
+}
+
 // lastMessages previews the newest message of each topic for list rows: author, a flattened
 // one-line excerpt and the attachment count. One query per page instead of one per row.
 func (s *Service) lastMessages(ctx context.Context, workspaceID string, topicIDs []string) (map[string]LastMessage, error) {
@@ -1026,7 +1229,7 @@ func (s *Service) lastMessages(ctx context.Context, workspaceID string, topicIDs
 		FROM topic_messages m
 		LEFT JOIN users u ON m.author_kind = 'user' AND u.id::text = m.author_id
 		LEFT JOIN agents a ON m.author_kind = 'agent' AND a.id::text = m.author_id
-		WHERE m.workspace_id = $1 AND m.topic_id = ANY($2::uuid[])
+		WHERE m.workspace_id = $1 AND m.topic_id = ANY($2::uuid[]) AND m.withdrawn_at IS NULL
 		ORDER BY m.topic_id, m.sequence DESC`, workspaceID, topicIDs)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)

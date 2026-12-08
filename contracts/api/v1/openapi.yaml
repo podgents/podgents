@@ -3214,6 +3214,27 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Message" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/withdraw:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/TopicID" }
+      - name: message_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [topic]
+      operationId: withdrawMessage
+      summary: 撤销未被读取的消息
+      description: 仅发送者在消息尚未被任何 Agent 读取（未认领且未消费）时可撤销；已读取时返回 409。
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 已撤销
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/topics/{topic_id}/attachments:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -8814,6 +8835,7 @@ components:
         mentions: { type: array, items: { type: string }, description: 被 @ 的用户或 Agent；Agent 必须已是参与者 }
         attachment_ids: { type: array, items: { type: string }, description: 已上传文件的标识，不接受执行机路径 }
         client_message_id: { type: string, maxLength: 128, description: 客户端消息标识；换幂等键重试时仍只产生一条消息 }
+        delivery_mode: { type: string, enum: [queue, interrupt], description: 目标 Agent 执行中时的投递策略：queue 为排队/追加，interrupt 为打断当前执行后立刻处理 }
     MessageAttachment:
       type: object
       required: [file_id, name, status]
@@ -8861,6 +8883,8 @@ components:
         mentions: { type: array, items: { type: string } }
         meta: { type: object, description: 交接/结论等结构化来源 }
         attachments: { type: array, items: { $ref: "#/components/schemas/MessageAttachment" } }
+        withdrawn_at: { type: string, format: date-time }
+        withdrawn_by: { type: string }
         created_at: { type: string, format: date-time }
     MessageList:
       type: object

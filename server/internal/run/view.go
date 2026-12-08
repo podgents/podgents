@@ -97,6 +97,10 @@ func (s *Service) ListTopicRuns(ctx context.Context, workspaceID, topicID, viewe
 	if err != nil {
 		return nil, err
 	}
+	inputsByRun, err := s.inputsForRuns(ctx, workspaceID, runIDs)
+	if err != nil {
+		return nil, err
+	}
 	previews, err := s.resultPreviews(ctx, workspaceID, topicID, runIDs)
 	if err != nil {
 		return nil, err
@@ -104,6 +108,9 @@ func (s *Service) ListTopicRuns(ctx context.Context, workspaceID, topicID, viewe
 	for index := range out {
 		if attempts := attemptsByRun[out[index].ID]; attempts != nil {
 			out[index].Attempts = attempts
+		}
+		if inputs := inputsByRun[out[index].ID]; inputs != nil {
+			out[index].Inputs = inputs
 		}
 		out[index].ResultPreview = previews[out[index].ID]
 	}
@@ -207,6 +214,31 @@ func (s *Service) listAttempts(ctx context.Context, workspaceID, runID string) (
 			return nil, unavailable()
 		}
 		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, unavailable()
+	}
+	return out, nil
+}
+
+func (s *Service) inputsForRuns(ctx context.Context, workspaceID string, runIDs []string) (map[string][]RunInput, error) {
+	out := map[string][]RunInput{}
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+inputColumns+`
+		FROM run_inputs WHERE workspace_id = $1 AND run_id = ANY($2::uuid[])
+		ORDER BY run_id, watermark, created_at`, workspaceID, runIDs)
+	if err != nil {
+		return nil, unavailable()
+	}
+	defer rows.Close()
+	for rows.Next() {
+		item, err := scanInput(rows)
+		if err != nil {
+			return nil, unavailable()
+		}
+		out[item.RunID] = append(out[item.RunID], item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, unavailable()

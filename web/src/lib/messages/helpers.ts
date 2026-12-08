@@ -84,6 +84,8 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "timeout.stage_screenshot_timeout": "error.reason.timeout.stage_screenshot_timeout",
   "forbidden.stage_session_forbidden": "error.reason.forbidden.stage_session_forbidden",
   "forbidden.desktop_machine_owner_only": "error.reason.forbidden.desktop_machine_owner_only",
+  "conflict.message_already_read": "error.reason.conflict.message_already_read",
+  "forbidden.not_message_author": "error.reason.forbidden.not_message_author",
 };
 
 export function errorReasonKey(code: string, reason: unknown): MessageKey | null {

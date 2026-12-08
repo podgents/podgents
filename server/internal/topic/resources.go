@@ -69,7 +69,7 @@ func (s *Service) listFiles(ctx context.Context, workspaceID, topicID string) ([
 		FROM topic_message_attachments a
 		JOIN topic_messages m ON m.id = a.message_id AND m.workspace_id = a.workspace_id
 		JOIN files f ON f.id = a.file_id AND f.workspace_id = a.workspace_id
-		WHERE a.workspace_id = $1 AND m.topic_id = $2 AND a.status = 'attached'
+		WHERE a.workspace_id = $1 AND m.topic_id = $2 AND a.status = 'attached' AND m.withdrawn_at IS NULL
 		GROUP BY f.id, f.name, f.content_type, f.size_bytes, f.checksum, f.deleted_at, f.uploader_id
 		ORDER BY MAX(m.sequence) DESC, MAX(a.created_at) DESC`, workspaceID, topicID)
 	if err != nil {
@@ -134,7 +134,7 @@ func (s *Service) listLinks(ctx context.Context, workspaceID, topicID string) ([
 	rows, err := s.pool.Query(ctx, `
 		SELECT m.id::text, m.body, m.sequence, m.created_at
 		FROM topic_messages m
-		WHERE m.workspace_id = $1 AND m.topic_id = $2
+		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.withdrawn_at IS NULL
 		  AND m.body_format <> 'code' AND m.body ~* 'https?://'
 		ORDER BY m.sequence DESC
 		LIMIT $3`, workspaceID, topicID, linkScanLimit)
