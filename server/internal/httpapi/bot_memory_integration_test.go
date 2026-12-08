@@ -1,0 +1,273 @@
+package httpapi_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/podgents/podgents/server/internal/llm"
+)
+
+// TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt verifies structured long-term memory
+// CRUD, supersede chains, bilingual lexical and hybrid vector recall, spacing-effect reinforcement,
+// decay/dedup consolidation, automatic associative prompt injection, and public bot write guards.
+func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_bot_mem_it")
+	ownerToken, _ := env.registerUser("mem-owner@example.dev", "Owner")
+	memberToken, memberID := env.registerUser("mem-member@example.dev", "Member")
+
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Memory Space"})
+	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
+	wsID := str(wsResp.body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	// Add member to workspace.
+	invResp := env.request(http.MethodPost, base+"/members", ownerToken, map[string]any{
+		"email": "mem-member@example.dev",
+		"role":  "member",
+	})
+	if invResp.status != http.StatusCreated && invResp.status != http.StatusOK {
+		_, err := env.pool.Exec(context.Background(), `
+			INSERT INTO workspace_members (workspace_id, user_id, role)
+			VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`, wsID, memberID)
+		if err != nil {
+			t.Fatalf("add workspace member: %v", err)
+		}
+	}
+
+	machineID, machineToken := env.enrollMachine(ownerToken, wsID, 2)
+	agentID := env.createRunAgent(ownerToken, wsID, machineID, "RecallBot")
+	enableResp := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", ownerToken, nil)
+	expectStatus(t, enableResp, http.StatusOK, "enable bot")
+	homeTopicID := str(enableResp.body, "home_topic_id")
+
+	// 1. Create semantic, procedural, and episodic entries.
+	e1 := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{
+		"kind":       "semantic",
+		"summary":    "生产发布窗口在周三晚上",
+		"content":    "核心服务默认在每周三 21:00 进行变更发布。",
+		"tags":       []string{"Release", "Ops"},
+		"importance": 4,
+	})
+	expectStatus(t, e1, http.StatusCreated, "create semantic entry")
+	e1ID := str(e1.body, "id")
+
+	e2 := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{
+		"kind":       "procedural",
+		"summary":    "Redis 延迟升高排查步骤",
+		"content":    "先检查 slowlog 和大 key，再核对连接池是否打满。",
+		"tags":       []string{"redis", "oncall"},
+		"importance": 5,
+		"pinned":     true,
+	})
+	expectStatus(t, e2, http.StatusCreated, "create procedural entry")
+	e2ID := str(e2.body, "id")
+
+	// Regular member can read and recall, but cannot mutate public bot memory.
+	expectStatus(t, env.request(http.MethodGet, base+"/agents/"+agentID+"/bot/memory/entries", memberToken, nil),
+		http.StatusOK, "member list memory entries")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", memberToken, map[string]any{
+		"kind":    "semantic",
+		"summary": "Unauthorized note",
+		"content": "Should be rejected",
+	}), http.StatusForbidden, "member cannot create public bot memory")
+
+	// 2. Supersede e1 with updated release window fact.
+	e3 := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{
+		"kind":          "semantic",
+		"summary":       "生产发布窗口改到周四晚上",
+		"content":       "核心服务改为每周四 20:00 发布，周五禁止生产变更。",
+		"tags":          []string{"release", "ops"},
+		"importance":    5,
+		"supersedes_id": e1ID,
+	})
+	expectStatus(t, e3, http.StatusCreated, "supersede e1")
+	e3ID := str(e3.body, "id")
+
+	// Active list should contain e2 and e3, not superseded e1.
+	activeResp := env.request(http.MethodGet, base+"/agents/"+agentID+"/bot/memory/entries?status=active", ownerToken, nil)
+	expectStatus(t, activeResp, http.StatusOK, "list active entries")
+	var activeEntries []map[string]any
+	if err := json.Unmarshal([]byte(activeResp.raw), &activeEntries); err != nil {
+		t.Fatalf("decode active entries: %v", err)
+	}
+	if len(activeEntries) != 2 {
+		t.Fatalf("active entries = %d, want 2", len(activeEntries))
+	}
+	supResp := env.request(http.MethodGet, base+"/agents/"+agentID+"/bot/memory/entries?status=superseded", ownerToken, nil)
+	expectStatus(t, supResp, http.StatusOK, "list superseded entries")
+	var supEntries []map[string]any
+	if err := json.Unmarshal([]byte(supResp.raw), &supEntries); err != nil {
+		t.Fatalf("decode superseded entries: %v", err)
+	}
+	if len(supEntries) != 1 || str(supEntries[0], "id") != e1ID || str(supEntries[0], "superseded_by") != e3ID {
+		t.Fatalf("superseded chain mismatch: %+v", supEntries)
+	}
+
+	// Bot status reports active memory_entry_count.
+	botView := env.request(http.MethodGet, base+"/agents/"+agentID+"/bot", ownerToken, nil)
+	expectStatus(t, botView, http.StatusOK, "get bot view")
+	statusObj, _ := botView.body["status"].(map[string]any)
+	if int(statusObj["memory_entry_count"].(float64)) != 2 {
+		t.Fatalf("memory_entry_count = %v, want 2", statusObj["memory_entry_count"])
+	}
+
+	// 3. Optimistic lock update.
+	stalePatch := env.requestWithHeaders(http.MethodPatch, base+"/agents/"+agentID+"/bot/memory/entries/"+e3ID, ownerToken,
+		map[string]any{"pinned": true}, map[string]string{"If-Match": `"99"`})
+	expectStatus(t, stalePatch, http.StatusPreconditionFailed, "stale If-Match on memory entry")
+
+	okPatch := env.requestWithHeaders(http.MethodPatch, base+"/agents/"+agentID+"/bot/memory/entries/"+e3ID, ownerToken,
+		map[string]any{"pinned": true}, map[string]string{"If-Match": `"1"`})
+	expectStatus(t, okPatch, http.StatusOK, "valid If-Match update")
+	if okPatch.body["pinned"] != true || int(okPatch.body["version"].(float64)) != 2 {
+		t.Fatalf("unexpected patched entry: %s", okPatch.raw)
+	}
+
+	// 4. Lexical recall with reinforce=false vs reinforce=true.
+	noReinf := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/recall", ownerToken, map[string]any{
+		"query":     "周四发布窗口",
+		"reinforce": false,
+	})
+	expectStatus(t, noReinf, http.StatusOK, "recall without reinforcement")
+	if str(noReinf.body, "mode") != "lexical" {
+		t.Fatalf("mode = %q, want lexical", str(noReinf.body, "mode"))
+	}
+	recalledItems, _ := noReinf.body["items"].([]any)
+	if len(recalledItems) == 0 {
+		t.Fatalf("expected recalled items for 周四发布窗口, got empty: %s", noReinf.raw)
+	}
+	firstItem := recalledItems[0].(map[string]any)["entry"].(map[string]any)
+	if str(firstItem, "id") != e3ID {
+		t.Fatalf("top recalled id = %s, want %s (superseded e1 must not win)", str(firstItem, "id"), e3ID)
+	}
+	if int(firstItem["recall_count"].(float64)) != 0 {
+		t.Fatalf("reinforce=false must not increment recall_count, got %v", firstItem["recall_count"])
+	}
+
+	withReinf := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/recall", ownerToken, map[string]any{
+		"query": "周四发布窗口",
+	})
+	expectStatus(t, withReinf, http.StatusOK, "recall with reinforcement")
+	firstReinf := withReinf.body["items"].([]any)[0].(map[string]any)["entry"].(map[string]any)
+	if int(firstReinf["recall_count"].(float64)) != 1 {
+		t.Fatalf("recall_count = %v, want 1", firstReinf["recall_count"])
+	}
+
+	// 5. Automatic associative recall inside prompt context when user messages bot_home.
+	postResp := env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/messages", ownerToken, map[string]any{
+		"body_format": "markdown",
+		"body":        "线上 Redis 延迟升高了，按我们平时的步骤怎么排查？",
+	})
+	expectStatus(t, postResp, http.StatusOK, "post home message")
+	lease := leaseOf(t, env.claim(machineToken), "claim run with associative recall")
+	dynamicPrompt := str(lease, "dynamic_context")
+	if !strings.Contains(dynamicPrompt, "相关回忆（自动联想") || !strings.Contains(dynamicPrompt, "Redis 延迟升高排查步骤") {
+		t.Fatalf("prompt dynamic missing associative recall for Redis lesson:\n%s", dynamicPrompt)
+	}
+	_ = env.startRun(machineToken, str(lease, "run_id"), str(lease, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
+	})
+	_ = env.reportResult(machineToken, str(lease, "run_id"), map[string]any{
+		"attempt_id": str(lease, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "replied", "duration_ms": 20,
+		"reply": map[string]any{"body_format": "markdown", "body": "已按 slowlog 步骤排查。"},
+	})
+
+	// 6. Hybrid vector recall + optional LLM distillation using a local mock OpenAI server.
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/embeddings") {
+			var req struct {
+				Input string `json:"input"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			vec := []float32{0.0, 1.0}
+			if strings.Contains(strings.ToLower(req.Input), "canary") || strings.Contains(req.Input, "灰度") {
+				vec = []float32{1.0, 0.0}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"embedding": vec}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `[{"kind":"procedural","summary":"灰度放量前先检查告警","content":"多次经历表明先核对核心指标再放量最稳妥。","tags":["canary"],"importance":4}]`,
+				},
+			}},
+		})
+	}))
+	defer mockLLM.Close()
+	env.bots.SetLLM(llm.New(llm.Config{
+		APIKey:         "test-key",
+		BaseURL:        mockLLM.URL,
+		DefaultModel:   "mock-chat",
+		EmbeddingModel: "mock-embed",
+	}))
+
+	// Store an English memory about canary rollouts, then recall it using a Chinese synonym ("灰度") via vector similarity!
+	eCanary := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{
+		"kind":       "procedural",
+		"summary":    "Canary rollout checks",
+		"content":    "Always verify error rate at 5% traffic before expanding canary.",
+		"tags":       []string{"rollout"},
+		"importance": 4,
+	})
+	expectStatus(t, eCanary, http.StatusCreated, "create embedded entry")
+	if eCanary.body["has_embedding"] != true {
+		t.Fatalf("expected has_embedding=true, got %s", eCanary.raw)
+	}
+	eCanaryID := str(eCanary.body, "id")
+
+	hybrid := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/recall", ownerToken, map[string]any{
+		"query":     "灰度放量注意什么",
+		"reinforce": false,
+	})
+	expectStatus(t, hybrid, http.StatusOK, "hybrid semantic recall")
+	if str(hybrid.body, "mode") != "hybrid" {
+		t.Fatalf("mode = %q, want hybrid", str(hybrid.body, "mode"))
+	}
+	hybridItems := hybrid.body["items"].([]any)
+	if len(hybridItems) == 0 || str(hybridItems[0].(map[string]any)["entry"].(map[string]any), "id") != eCanaryID {
+		t.Fatalf("expected hybrid recall to surface canary entry via vector match, got %s", hybrid.raw)
+	}
+
+	// 7. Consolidation: create near-duplicate + aged faded episodic entries, advance clock, and consolidate.
+	_ = env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{
+		"kind":       "episodic",
+		"summary":    "周二值班处理了缓存抖动",
+		"content":    "重启缓存节点后恢复正常。",
+		"importance": 2,
+	})
+	_ = env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{
+		"kind":       "episodic",
+		"summary":    "周二值班处理了缓存抖动",
+		"content":    "重启缓存节点后恢复正常",
+		"importance": 2,
+	})
+	// Advance clock by 60 days so unpinned low-importance episodic entry decays below cutoff.
+	env.advance(60 * 24 * time.Hour)
+
+	cons := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/consolidate", ownerToken, map[string]any{
+		"distill": false,
+	})
+	expectStatus(t, cons, http.StatusOK, "consolidate memory")
+	if int(cons.body["superseded_count"].(float64)) < 1 {
+		t.Fatalf("expected at least 1 duplicate superseded, got %s", cons.raw)
+	}
+	if int(cons.body["archived_count"].(float64)) < 1 {
+		t.Fatalf("expected at least 1 faded episodic entry archived, got %s", cons.raw)
+	}
+
+	// Verify permanent deletion.
+	expectStatus(t, env.request(http.MethodDelete, base+"/agents/"+agentID+"/bot/memory/entries/"+e2ID, ownerToken, nil),
+		http.StatusNoContent, "delete memory entry")
+	expectStatus(t, env.request(http.MethodDelete, base+"/agents/"+agentID+"/bot/memory/entries/"+e2ID, ownerToken, nil),
+		http.StatusNotFound, "delete already deleted memory entry")
+}

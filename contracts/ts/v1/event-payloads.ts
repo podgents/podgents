@@ -10,6 +10,7 @@ export type EventPayloads =
   | AppBuildStageChangedPayload
   | AppConfigSavedPayload
   | AppVersionCreatedPayload
+  | BotMemoryEntryUpdatedPayload
   | BotMemoryUpdatedPayload
   | BotTakeoverUpdatedPayload
   | BotTodoUpdatedPayload
@@ -73,6 +74,13 @@ export interface AppVersionCreatedPayload {
   image_ref: string;
   os?: string;
   source: "git" | "image";
+}
+export interface BotMemoryEntryUpdatedPayload {
+  action: "created" | "updated" | "deleted" | "consolidated";
+  entry_id?: string;
+  kind?: "semantic" | "episodic" | "procedural";
+  status?: "active" | "superseded" | "archived";
+  version?: number;
 }
 export interface BotMemoryUpdatedPayload {
   max_bytes: number;

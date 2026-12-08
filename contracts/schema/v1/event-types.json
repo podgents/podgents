@@ -36,6 +36,12 @@
     "required_subject": [
       "agent_id"
     ],
+    "type": "bot.memory_entry.updated"
+  },
+  {
+    "required_subject": [
+      "agent_id"
+    ],
     "type": "bot.takeover.updated"
   },
   {

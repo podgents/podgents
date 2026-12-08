@@ -1,0 +1,26 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000046",
+  "type": "bot.memory_entry.updated",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 46,
+  "occurred_at": "2026-11-03T05:31:02Z",
+  "source": {
+    "kind": "agent",
+    "id": "d1e2f3a4-0000-4000-8000-000000000003"
+  },
+  "subject": {
+    "agent_id": "d1e2f3a4-0000-4000-8000-000000000003"
+  },
+  "causality": {
+    "trace_id": "trace-0046"
+  },
+  "versions": {},
+  "payload": {
+    "entry_id": "d1e2f3a4-0000-4000-8000-000000000051",
+    "action": "created",
+    "kind": "semantic",
+    "status": "active",
+    "version": 1
+  }
+}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/audit"
 	"github.com/podgents/podgents/server/internal/events"
+	"github.com/podgents/podgents/server/internal/llm"
 	"github.com/podgents/podgents/server/internal/notification"
 	"github.com/podgents/podgents/server/internal/topic"
 	"github.com/podgents/podgents/server/internal/vault"
@@ -31,21 +33,25 @@ type Options struct {
 	PublicURL    string
 	HTTPClient   *http.Client
 	OfflineAfter time.Duration
+	LLM          *llm.Client
 }
 
 // Service owns Bot configuration, status projection, memory, todos, follow-ups, watchers, webhooks, takeovers, and scheduling.
 type Service struct {
-	pool         *pgxpool.Pool
-	agents       *agent.Service
-	topics       *topic.Service
-	pub          *events.Publisher
-	notifier     *notification.Service
-	vault        *vault.Vault
-	publicURL    string
-	httpClient   *http.Client
-	offlineAfter time.Duration
-	logger       *slog.Logger
-	now          func() time.Time
+	pool            *pgxpool.Pool
+	agents          *agent.Service
+	topics          *topic.Service
+	pub             *events.Publisher
+	notifier        *notification.Service
+	vault           *vault.Vault
+	llm             *llm.Client
+	publicURL       string
+	httpClient      *http.Client
+	offlineAfter    time.Duration
+	logger          *slog.Logger
+	now             func() time.Time
+	memoryMaintMu   sync.Mutex
+	lastMemoryMaint time.Time
 }
 
 // New constructs a Bot service.
@@ -72,6 +78,7 @@ func New(
 		pub:          pub,
 		notifier:     notifier,
 		vault:        opts.Vault,
+		llm:          opts.LLM,
 		publicURL:    strings.TrimSuffix(strings.TrimSpace(opts.PublicURL), "/"),
 		httpClient:   opts.HTTPClient,
 		offlineAfter: opts.OfflineAfter,
@@ -90,6 +97,11 @@ func (s *Service) SetClock(fn func() time.Time) {
 // SetHTTPClient overrides the HTTP client used by HTTP watchers (tests only; SSRF URL validation remains enforced).
 func (s *Service) SetHTTPClient(client *http.Client) {
 	s.httpClient = client
+}
+
+// SetLLM overrides the optional helper LLM/embedding client for memory operations (tests only).
+func (s *Service) SetLLM(client *llm.Client) {
+	s.llm = client
 }
 
 type botRow struct {
@@ -1059,6 +1071,14 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 		return Status{}, unavailable()
 	}
 
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*)
+		FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND status = 'active'`,
+		workspaceID, item.ID).Scan(&status.MemoryEntryCount); err != nil {
+		return Status{}, unavailable()
+	}
+
 	if cfg.Enabled && !cfg.AutonomyPaused {
 		status.NextWakeAt = earliestTime(nextFollowup, nextRoutine, cfg.NextHeartbeatAt)
 	}
@@ -1484,6 +1504,18 @@ func (s *Service) emitMemoryUpdated(ctx context.Context, workspaceID string, act
 			Version:       mem.Version,
 			UpdatedByKind: mem.UpdatedByKind,
 			UpdatedByID:   mem.UpdatedByID,
+		}, meta)
+}
+
+func (s *Service) emitMemoryEntryUpdated(ctx context.Context, workspaceID string, actor Actor, agentID, entryID, action, kind, status string, version int, meta RequestMeta) {
+	s.emit(ctx, workspaceID, v1.EventBotMemoryEntryUpdated, actor.eventSource(),
+		v1.Subject{AgentID: agentID},
+		v1.BotMemoryEntryUpdatedPayload{
+			EntryID: entryID,
+			Action:  action,
+			Kind:    kind,
+			Status:  status,
+			Version: version,
 		}, meta)
 }
 

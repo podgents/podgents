@@ -67,12 +67,13 @@ const (
 
 // Service is the single entry point for execution scheduling, context assembly, and recovery.
 type Service struct {
-	pool   *pgxpool.Pool
-	topics *topic.Service
-	agents *agent.Service
-	pub    *events.Publisher
-	opts   Options
-	now    func() time.Time
+	pool      *pgxpool.Pool
+	topics    *topic.Service
+	agents    *agent.Service
+	pub       *events.Publisher
+	opts      Options
+	now       func() time.Time
+	botMemory BotMemoryRecaller
 	// logStream is the in-process live broadcast of runtime logs (see logstream.go).
 	logStream *LogStream
 }
@@ -111,6 +112,9 @@ func New(pool *pgxpool.Pool, topics *topic.Service, agents *agent.Service, publi
 
 // SetClock lets tests pin the time.
 func (s *Service) SetClock(now func() time.Time) { s.now = now; s.opts.Now = now }
+
+// SetBotMemoryRecaller registers the associative long-term memory recaller for bot runs.
+func (s *Service) SetBotMemoryRecaller(r BotMemoryRecaller) { s.botMemory = r }
 
 // Options returns the effective settings (for tests and doc checks).
 func (s *Service) Options() Options { return s.opts }

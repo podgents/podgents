@@ -51,6 +51,7 @@ import {
   useBot,
   useBotFollowups,
   useBotMemory,
+  useBotMemoryEntries,
   useBotRoutines,
   useBotTakeovers,
   useBotTodos,
@@ -207,6 +208,7 @@ export function BotWorkbench({
   const todosState = useBotTodos(session.config, agentId, { enabled: inspectorDataEnabled, stream });
   const followupsState = useBotFollowups(session.config, agentId, { enabled: inspectorDataEnabled, stream });
   const memoryState = useBotMemory(session.config, agentId, { enabled: inspectorDataEnabled, stream });
+  const memoryEntriesState = useBotMemoryEntries(session.config, agentId, { enabled: inspectorDataEnabled, stream });
   const takeoversState = useBotTakeovers(session.config, agentId, { enabled: botEnabled, stream });
 
   const conversation = useConversation(session.config, homeTopicId, stream);
@@ -966,9 +968,13 @@ export function BotWorkbench({
     memory: memoryState.data,
     memoryLoading: memoryState.loading,
     memoryFailure: memoryState.failure,
+    memoryEntries: memoryEntriesState.data ?? [],
+    memoryEntriesLoading: memoryEntriesState.loading,
+    memoryEntriesFailure: memoryEntriesState.failure,
     memoryDraft,
     onMemoryDraftChange: setMemoryDraft,
     onReloadMemory: memoryState.reload,
+    onReloadMemoryEntries: memoryEntriesState.reload,
     onMemoryUpdated: (next: typeof memoryState.data) => memoryState.setData(next),
     liveStage,
     remoteStage,

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -276,7 +277,7 @@ func (s *Server) handleClearBotMemory(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	mem, err := s.Bots.ClearMemory(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	mem, err := s.Bots.ClearMemory(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), ifMatch, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -284,6 +285,143 @@ func (s *Server) handleClearBotMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, mem)
+}
+
+func (s *Server) handleListBotMemoryEntries(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	q := r.URL.Query()
+	filter := bot.MemoryEntryFilter{
+		Kind:   strings.TrimSpace(q.Get("kind")),
+		Status: strings.TrimSpace(q.Get("status")),
+		Tag:    strings.TrimSpace(q.Get("tag")),
+		Query:  strings.TrimSpace(q.Get("q")),
+	}
+	if rawPinned := strings.TrimSpace(q.Get("pinned")); rawPinned != "" {
+		b, err := strconv.ParseBool(rawPinned)
+		if err != nil {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "pinned", "reason": "invalid_bool"}))
+			return
+		}
+		filter.Pinned = &b
+	}
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		limit, err := strconv.Atoi(rawLimit)
+		if err != nil || limit < 1 {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "limit", "reason": "invalid_limit"}))
+			return
+		}
+		filter.Limit = limit
+	}
+	items, err := s.Bots.ListMemoryEntries(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r), s.botActor(r), filter)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleCreateBotMemoryEntry(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.MemoryEntryCreateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	item, err := s.Bots.CreateMemoryEntry(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		s.botActor(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleUpdateBotMemoryEntry(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	ifMatch, err := ifMatchVersion(r)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body bot.MemoryEntryUpdateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	body.IfMatch = ifMatch
+	item, err := s.Bots.UpdateMemoryEntry(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		pathParam(r, "entry_id"), s.botActor(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteBotMemoryEntry(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.Bots.DeleteMemoryEntry(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		pathParam(r, "entry_id"), s.botActor(r), requestMeta(r)); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleRecallBotMemory(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.MemoryRecallInput
+	if err := decodeOptionalBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	result, err := s.Bots.RecallMemory(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		s.botActor(r), body)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleConsolidateBotMemory(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body bot.MemoryConsolidateInput
+	if err := decodeOptionalBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	result, err := s.Bots.ConsolidateMemory(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		s.botActor(r), body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleListBotTodos(w http.ResponseWriter, r *http.Request) {

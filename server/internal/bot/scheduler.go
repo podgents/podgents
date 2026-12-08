@@ -372,6 +372,9 @@ func (s *Service) scanDueWakeups(ctx context.Context) error {
 	if err := s.expireDueTakeovers(ctx); err != nil {
 		return err
 	}
+	if err := s.maintainDecayedMemories(ctx); err != nil {
+		s.logger.Warn("bot_memory_maintenance_failed", "error", err)
+	}
 	return s.cleanupExpiredWebhookDeliveries(ctx)
 }
 

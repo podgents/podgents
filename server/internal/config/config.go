@@ -168,10 +168,11 @@ type Agent struct {
 // to the configured OpenAI-compatible endpoint; APIKey comes only from PODGENTS_LLM_API_KEY,
 // never from YAML or the repo.
 type LLM struct {
-	APIKey       string        `yaml:"-"`
-	BaseURL      string        `yaml:"base_url"`
-	DefaultModel string        `yaml:"default_model"`
-	Timeout      time.Duration `yaml:"timeout"`
+	APIKey         string        `yaml:"-"`
+	BaseURL        string        `yaml:"base_url"`
+	DefaultModel   string        `yaml:"default_model"`
+	EmbeddingModel string        `yaml:"embedding_model"`
+	Timeout        time.Duration `yaml:"timeout"`
 }
 
 // Enabled reports whether a helper model endpoint is configured.
@@ -571,6 +572,7 @@ func applyEnv(cfg *Config) error {
 	setString("PODGENTS_LLM_API_KEY", &cfg.LLM.APIKey)
 	setString("PODGENTS_LLM_BASE_URL", &cfg.LLM.BaseURL)
 	setString("PODGENTS_LLM_DEFAULT_MODEL", &cfg.LLM.DefaultModel)
+	setString("PODGENTS_LLM_EMBEDDING_MODEL", &cfg.LLM.EmbeddingModel)
 	if err := setDuration("PODGENTS_LLM_TIMEOUT", &cfg.LLM.Timeout); err != nil {
 		return err
 	}
@@ -894,7 +896,8 @@ func (c Config) Redacted() map[string]any {
 			"enabled":  c.OfficialRuntime.Enabled,
 			"capacity": c.OfficialRuntime.Capacity,
 		},
-		"llm_enabled": c.LLM.Enabled(),
-		"llm_model":   c.LLM.DefaultModel,
+		"llm_enabled":         c.LLM.Enabled(),
+		"llm_model":           c.LLM.DefaultModel,
+		"llm_embedding_model": c.LLM.EmbeddingModel,
 	}
 }

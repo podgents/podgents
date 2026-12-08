@@ -69,6 +69,9 @@ func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 			envelope.WorkspaceID, workItemID, envelope.Subject.RunID))
 
 	case v1.EventRunSucceeded:
+		if envelope.Subject.AgentID != "" {
+			s.maybeDistillRunTurn(envelope.WorkspaceID, envelope.Subject.AgentID, envelope.Subject.RunID, envelope.Causality.TraceID)
+		}
 		updated, err = scanWakeup(s.pool.QueryRow(obsCtx, `
 			UPDATE agent_bot_wakeups
 			SET run_id = $3::uuid, status = 'completed', finished_at = coalesce(finished_at, $4)

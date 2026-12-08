@@ -5,7 +5,16 @@ import { BotTodosTab } from "@/components/bot/BotTodosTab";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { LiveStageController, RemoteStageController } from "@/hooks/useBot";
 import type { ClientConfig } from "@/lib/api";
-import type { BotMemory, BotTakeover, BotTodo, BotView, BotWakeup, BotWatcher, BotWebhook } from "@/lib/bot";
+import type {
+  BotMemory,
+  BotMemoryEntry,
+  BotTakeover,
+  BotTodo,
+  BotView,
+  BotWakeup,
+  BotWatcher,
+  BotWebhook,
+} from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import type { ApiFailure } from "@/lib/errors";
@@ -50,9 +59,13 @@ export interface BotPanelProps {
   memory: BotMemory | null;
   memoryLoading: boolean;
   memoryFailure: ApiFailure | null;
+  memoryEntries?: BotMemoryEntry[];
+  memoryEntriesLoading?: boolean;
+  memoryEntriesFailure?: ApiFailure | null;
   memoryDraft?: BotMemoryDraftSession | null;
   onMemoryDraftChange?: (next: BotMemoryDraftSession | null) => void;
   onReloadMemory: () => void;
+  onReloadMemoryEntries?: () => void;
   onMemoryUpdated: (next: BotMemory) => void;
   liveStage: LiveStageController;
   remoteStage?: RemoteStageController;
@@ -112,9 +125,13 @@ export function BotPanel({
   memory,
   memoryLoading,
   memoryFailure,
+  memoryEntries = [],
+  memoryEntriesLoading = false,
+  memoryEntriesFailure = null,
   memoryDraft,
   onMemoryDraftChange,
   onReloadMemory,
+  onReloadMemoryEntries,
   onMemoryUpdated,
   liveStage,
   remoteStage,
@@ -148,6 +165,11 @@ export function BotPanel({
     pendingTakeoverCount > 0 || remoteStage?.youAreController || remoteStage?.controller,
   );
   const memoryDirty = isBotMemoryDraftDirty(memoryDraft ?? null, agent.id);
+  const activeMemoryEntryCount = memoryEntries.filter((item) => item.status === "active").length;
+  const memoryTabCount =
+    memoryEntriesLoading && memoryEntries.length === 0
+      ? (bot.status.memory_entry_count ?? 0)
+      : activeMemoryEntryCount;
 
   return (
     <Tabs
@@ -166,7 +188,7 @@ export function BotPanel({
       >
         <TabHeader value="routines" label={t("bot.workbench.tab.routines")} count={routineTabCount} />
         <TabHeader value="todos" label={t("bot.workbench.tab.todos")} count={todoTabCount} />
-        <TabHeader value="memory" label={t("bot.workbench.tab.memory")} count={0} dirty={memoryDirty} />
+        <TabHeader value="memory" label={t("bot.workbench.tab.memory")} count={memoryTabCount} dirty={memoryDirty} />
         <TabHeader
           value="desktop"
           label={t("bot.workbench.tab.desktop")}
@@ -227,13 +249,18 @@ export function BotPanel({
             memory={memory}
             loading={memoryLoading}
             failure={memoryFailure}
+            entries={memoryEntries}
+            entriesLoading={memoryEntriesLoading}
+            entriesFailure={memoryEntriesFailure}
             draftSession={memoryDraft}
             onDraftSessionChange={onMemoryDraftChange}
             onReload={onReloadMemory}
+            onReloadEntries={onReloadMemoryEntries}
             onUpdated={(next) => {
               onMemoryUpdated(next);
               onBotMutated();
             }}
+            onMutated={onBotMutated}
           />
         </TabsContent>
 
@@ -268,9 +295,8 @@ function TabHeader({ value, label, count, dirty = false }: { value: BotPanelTab;
         <span className="rounded-pill bg-surface-3 px-1.5 py-0.2 font-mono text-[10px] leading-4 text-ink-2 tabular-nums">
           {count}
         </span>
-      ) : dirty ? (
-        <span className="size-1.5 rounded-full bg-terra" aria-hidden="true" />
       ) : null}
+      {dirty ? <span className="size-1.5 rounded-full bg-terra" aria-hidden="true" /> : null}
     </TabsTrigger>
   );
 }

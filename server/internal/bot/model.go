@@ -88,6 +88,20 @@ const (
 	TakeoverCancelled = "cancelled"
 )
 
+// Long-term memory cognitive kinds recorded in agent_bot_memory_entries.
+const (
+	MemoryKindSemantic   = "semantic"
+	MemoryKindEpisodic   = "episodic"
+	MemoryKindProcedural = "procedural"
+)
+
+// Long-term memory lifecycle statuses recorded in agent_bot_memory_entries.
+const (
+	MemoryStatusActive     = "active"
+	MemoryStatusSuperseded = "superseded"
+	MemoryStatusArchived   = "archived"
+)
+
 // Default guardrail values and upper bounds.
 const (
 	DefaultDailyWakeLimit               = 48
@@ -99,6 +113,17 @@ const (
 	MinHeartbeatIntervalMinutes         = 5
 	MaxHeartbeatIntervalMinutes         = 10080
 	DefaultMemoryMaxBytes               = 8192
+	MaxMemoryEntriesPerBot              = 2000
+	MaxMemorySummaryRunes               = 200
+	MaxMemoryContentRunes               = 2000
+	MaxMemoryTags                       = 12
+	MaxMemoryTagRunes                   = 40
+	DefaultMemoryImportance             = 3
+	MinMemoryImportance                 = 1
+	MaxMemoryImportance                 = 5
+	DefaultMemoryRecallLimit            = 8
+	MaxMemoryRecallLimit                = 30
+	DefaultPromptRecallLimit            = 6
 	MaxPendingFollowups                 = 32
 	MaxTodoTitleRunes                   = 200
 	MaxTodoNoteRunes                    = 4000
@@ -201,6 +226,16 @@ var (
 		TakeoverSkipped:   true,
 		TakeoverExpired:   true,
 		TakeoverCancelled: true,
+	}
+	validMemoryKind = map[string]bool{
+		MemoryKindSemantic:   true,
+		MemoryKindEpisodic:   true,
+		MemoryKindProcedural: true,
+	}
+	validMemoryStatus = map[string]bool{
+		MemoryStatusActive:     true,
+		MemoryStatusSuperseded: true,
+		MemoryStatusArchived:   true,
 	}
 )
 
@@ -483,6 +518,7 @@ type Status struct {
 	LastWakeStatus       string     `json:"last_wake_status,omitempty"`
 	MemoryBytes          int        `json:"memory_bytes"`
 	MemoryMaxBytes       int        `json:"memory_max_bytes"`
+	MemoryEntryCount     int        `json:"memory_entry_count"`
 	BrowserSession       string     `json:"browser_session"`
 }
 
@@ -526,6 +562,108 @@ type Memory struct {
 	UpdatedByKind  string     `json:"updated_by_kind,omitempty"`
 	UpdatedByID    string     `json:"updated_by_id,omitempty"`
 	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+}
+
+// MemoryEntry is one structured long-term memory record (semantic, episodic, or procedural).
+type MemoryEntry struct {
+	ID            string     `json:"id"`
+	WorkspaceID   string     `json:"workspace_id"`
+	AgentID       string     `json:"agent_id"`
+	Kind          string     `json:"kind"`
+	Summary       string     `json:"summary"`
+	Content       string     `json:"content"`
+	Tags          []string   `json:"tags"`
+	Importance    int        `json:"importance"`
+	Pinned        bool       `json:"pinned"`
+	Status        string     `json:"status"`
+	SupersededBy  string     `json:"superseded_by,omitempty"`
+	RecallCount   int        `json:"recall_count"`
+	LastRecalled  *time.Time `json:"last_recalled_at,omitempty"`
+	Retention     float64    `json:"retention"`
+	SourceKind    string     `json:"source_kind"`
+	SourceID      string     `json:"source_id,omitempty"`
+	SourceTopicID string     `json:"source_topic_id,omitempty"`
+	SourceRunID   string     `json:"source_run_id,omitempty"`
+	Provenance    string     `json:"provenance,omitempty"`
+	HasEmbedding  bool       `json:"has_embedding"`
+	Version       int        `json:"version"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	ArchivedAt    *time.Time `json:"archived_at,omitempty"`
+}
+
+// MemoryEntryCreateInput creates a new atomic long-term memory entry.
+type MemoryEntryCreateInput struct {
+	Kind          string   `json:"kind"`
+	Summary       string   `json:"summary"`
+	Content       string   `json:"content"`
+	Tags          []string `json:"tags,omitempty"`
+	Importance    int      `json:"importance,omitempty"`
+	Pinned        bool     `json:"pinned,omitempty"`
+	SupersedesID  string   `json:"supersedes_id,omitempty"`
+	SourceTopicID string   `json:"source_topic_id,omitempty"`
+}
+
+// MemoryEntryUpdateInput partially updates an existing long-term memory entry.
+type MemoryEntryUpdateInput struct {
+	Kind       *string   `json:"kind,omitempty"`
+	Summary    *string   `json:"summary,omitempty"`
+	Content    *string   `json:"content,omitempty"`
+	Tags       *[]string `json:"tags,omitempty"`
+	Importance *int      `json:"importance,omitempty"`
+	Pinned     *bool     `json:"pinned,omitempty"`
+	Status     *string   `json:"status,omitempty"`
+	IfMatch    *int      `json:"-"`
+}
+
+// MemoryEntryFilter scopes long-term memory listing.
+type MemoryEntryFilter struct {
+	Kind   string
+	Status string
+	Tag    string
+	Pinned *bool
+	Query  string
+	Limit  int
+}
+
+// MemoryRecallInput queries long-term memory with hybrid relevance, decay, salience, and MMR.
+type MemoryRecallInput struct {
+	Query           string   `json:"query"`
+	Kind            string   `json:"kind,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	Limit           int      `json:"limit,omitempty"`
+	IncludeArchived bool     `json:"include_archived,omitempty"`
+	Reinforce       *bool    `json:"reinforce,omitempty"`
+}
+
+// MemoryRecallItem pairs a recalled memory entry with its score breakdown.
+type MemoryRecallItem struct {
+	Entry     MemoryEntry `json:"entry"`
+	Score     float64     `json:"score"`
+	Relevance float64     `json:"relevance"`
+	Retention float64     `json:"retention"`
+	Salience  float64     `json:"salience"`
+}
+
+// MemoryRecallResult is returned by POST /bot/memory/recall.
+type MemoryRecallResult struct {
+	Query          string             `json:"query"`
+	Mode           string             `json:"mode"`
+	CandidateCount int                `json:"candidate_count"`
+	Items          []MemoryRecallItem `json:"items"`
+}
+
+// MemoryConsolidateInput configures an explicit memory consolidation pass.
+type MemoryConsolidateInput struct {
+	Distill bool `json:"distill,omitempty"`
+}
+
+// MemoryConsolidateResult reports what changed during a consolidation pass.
+type MemoryConsolidateResult struct {
+	ArchivedCount   int      `json:"archived_count"`
+	SupersededCount int      `json:"superseded_count"`
+	DistilledCount  int      `json:"distilled_count"`
+	DistilledIDs    []string `json:"distilled_ids,omitempty"`
 }
 
 // Todo is one Open Work item tracked by a bot.
