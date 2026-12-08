@@ -169,6 +169,7 @@ export class ForegroundGate {
   private currentPending: PendingEntry | null = null;
   private readonly queue: PendingEntry[] = [];
   private readonly revokedLeases: string[] = [];
+  private readonly revokedOwners: string[] = [];
   private notice: Extract<ForegroundStageState, { kind: "notice" }> | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -349,7 +350,12 @@ export class ForegroundGate {
     const inheritedPrevious =
       this.active && ownerId && this.active.ownerId === ownerId ? this.active.previousWindow : null;
 
-    if (!this.requireApproval && !this.currentPending && (!this.active || inheritedPrevious !== null)) {
+    if (
+      !this.requireApproval &&
+      !(ownerId && this.revokedOwners.includes(ownerId)) &&
+      !this.currentPending &&
+      (!this.active || inheritedPrevious !== null)
+    ) {
       return this.activateImmediately({
         target,
         reason: bounded(input.reason, 240),
@@ -438,6 +444,9 @@ export class ForegroundGate {
       ttlMs: pending.ttlMs,
       timer: null,
     };
+    if (pending.ownerId) {
+      this.clearRevokedOwner(pending.ownerId);
+    }
     this.active = lease;
     this.refreshLeaseTimer(lease, pending.ttlMs);
     this.emitState();
@@ -481,6 +490,9 @@ export class ForegroundGate {
     this.active = null;
     if (lease.timer) clearTimeout(lease.timer);
     this.rememberRevoked(lease.leaseId);
+    if (lease.ownerId) {
+      this.rememberRevokedOwner(lease.ownerId);
+    }
 
     await this.restorePreviousWindow(lease.previousWindow, lease.target);
     this.showNotice("reclaimed", lease.target.appName, lease.previousWindow?.appName);
@@ -494,7 +506,10 @@ export class ForegroundGate {
     const ownerId = bounded(input.ownerId, 128);
     const app = bounded(input.app, 120);
 
-    if (leaseId && this.revokedLeases.includes(leaseId)) {
+    if (
+      (leaseId && this.revokedLeases.includes(leaseId)) ||
+      (ownerId && this.revokedOwners.includes(ownerId))
+    ) {
       return { ok: false, active: false, revoked: true };
     }
 
@@ -534,9 +549,6 @@ export class ForegroundGate {
     const shouldRestore = input.restore !== false;
 
     if (ownerId) {
-      if (this.currentPending?.ownerId === ownerId) {
-        this.cancelPending(this.currentPending.id);
-      }
       for (let i = this.queue.length - 1; i >= 0; i -= 1) {
         if (this.queue[i]?.ownerId === ownerId) {
           const [removed] = this.queue.splice(i, 1);
@@ -550,6 +562,10 @@ export class ForegroundGate {
           }
         }
       }
+      if (this.currentPending?.ownerId === ownerId) {
+        this.cancelPending(this.currentPending.id);
+      }
+      this.clearRevokedOwner(ownerId);
     }
 
     const lease = this.active;
@@ -636,7 +652,7 @@ export class ForegroundGate {
     }
     this.queue.shift();
 
-    if (!this.requireApproval) {
+    if (!this.requireApproval && !(next.ownerId && this.revokedOwners.includes(next.ownerId))) {
       void this.activateImmediately({
         target: next.target,
         reason: next.reason,
@@ -723,7 +739,6 @@ export class ForegroundGate {
     lease.timer = setTimeout(() => {
       if (this.active !== lease) return;
       this.active = null;
-      this.rememberRevoked(lease.leaseId);
       void this.restorePreviousWindow(lease.previousWindow, lease.target).then((restored) => {
         if (this.disposed) return;
         this.showNotice("restored", lease.target.appName, restored ? lease.previousWindow?.appName : undefined);
@@ -816,9 +831,17 @@ export class ForegroundGate {
   }
 
   private rememberRevoked(leaseId: string): void {
-    this.revokedLeases.push(leaseId);
-    while (this.revokedLeases.length > MAX_REVOKED_HISTORY) {
-      this.revokedLeases.shift();
+    pushBoundedUnique(this.revokedLeases, leaseId, MAX_REVOKED_HISTORY);
+  }
+
+  private rememberRevokedOwner(ownerId: string): void {
+    pushBoundedUnique(this.revokedOwners, ownerId, MAX_REVOKED_HISTORY);
+  }
+
+  private clearRevokedOwner(ownerId: string): void {
+    const idx = this.revokedOwners.indexOf(ownerId);
+    if (idx >= 0) {
+      this.revokedOwners.splice(idx, 1);
     }
   }
 
@@ -1013,6 +1036,17 @@ function bounded(value: string | undefined, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed ? trimmed.slice(0, max) : undefined;
+}
+
+function pushBoundedUnique(list: string[], value: string, max: number): void {
+  const existing = list.indexOf(value);
+  if (existing >= 0) {
+    list.splice(existing, 1);
+  }
+  list.push(value);
+  while (list.length > max) {
+    list.shift();
+  }
 }
 
 function clampMs(value: number | undefined, fallback: number, min: number, max: number): number {

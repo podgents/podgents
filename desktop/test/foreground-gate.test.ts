@@ -127,8 +127,75 @@ describe("ForegroundGate", () => {
     await expect(gate.reclaim()).resolves.toBe(true);
 
     expect(gate.check({ leaseId })).toEqual({ ok: false, active: false, revoked: true });
+    expect(gate.check({ ownerId: "run-3" })).toEqual({ ok: false, active: false, revoked: true });
     expect(focusCalls.at(-1)).toMatchObject({ appName: "Visual Studio Code", windowId: "w-101" });
     expect(gate.stageState()).toMatchObject({ kind: "notice", outcome: "reclaimed" });
+
+    // Explicit release clears owner-level revocation while keeping the reclaimed lease ID revoked.
+    await gate.release({ ownerId: "run-3" });
+    expect(gate.check({ ownerId: "run-3" })).toEqual({ ok: true, active: false, revoked: false });
+    expect(gate.check({ leaseId })).toEqual({ ok: false, active: false, revoked: true });
+  });
+
+  it("clears owner revocation after explicit re-approval and prompts even when auto-approval is off", async () => {
+    const { gate } = createGate({ initialRequireApproval: false });
+    const first = await gate.acquire({ app: "Notes", ownerId: "run-reapprove" });
+    expect(first.ok).toBe(true);
+    const oldLeaseId = first.ok ? first.lease_id : "";
+
+    await gate.reclaim();
+    expect(gate.check({ ownerId: "run-reapprove" })).toEqual({ ok: false, active: false, revoked: true });
+
+    const secondPromise = gate.acquire({ app: "Notes", ownerId: "run-reapprove" });
+    await vi.waitFor(() => expect(gate.stageState()?.kind).toBe("pending"));
+    await gate.approve();
+    const second = await secondPromise;
+    expect(second.ok).toBe(true);
+
+    expect(gate.check({ ownerId: "run-reapprove", app: "Notes" })).toMatchObject({
+      ok: true,
+      active: true,
+      revoked: false,
+      lease_id: second.ok ? second.lease_id : "",
+    });
+    expect(gate.check({ leaseId: oldLeaseId })).toEqual({ ok: false, active: false, revoked: true });
+  });
+
+  it("treats normal lease TTL expiration as inactive rather than revoked", async () => {
+    vi.useFakeTimers();
+    try {
+      const { gate, focusCalls } = createGate({ initialRequireApproval: false });
+      const acquired = await gate.acquire({ app: "Notes", ownerId: "run-ttl", ttlMs: 10_000 });
+      expect(acquired.ok).toBe(true);
+      const leaseId = acquired.ok ? acquired.lease_id : "";
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(gate.check({ leaseId })).toEqual({ ok: true, active: false, revoked: false });
+      expect(gate.check({ ownerId: "run-ttl" })).toEqual({ ok: true, active: false, revoked: false });
+      expect(focusCalls.at(-1)).toMatchObject({ appName: "Visual Studio Code", windowId: "w-101" });
+      expect(gate.stageState()).toMatchObject({ kind: "notice", outcome: "restored" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels both current pending and subsequent queued requests for the same owner on release", async () => {
+    const { gate } = createGate();
+    const first = gate.acquire({ app: "Notes", ownerId: "run-q" });
+    const second = gate.acquire({ app: "Finder", ownerId: "run-q" });
+    const other = gate.acquire({ app: "Calendar", ownerId: "run-other" });
+
+    await vi.waitFor(() => expect(gate.stageState()?.kind).toBe("pending"));
+
+    await gate.release({ ownerId: "run-q" });
+
+    await expect(first).resolves.toMatchObject({ ok: false, status: "cancelled", code: "FOREGROUND_CANCELLED" });
+    await expect(second).resolves.toMatchObject({ ok: false, status: "cancelled", code: "FOREGROUND_CANCELLED" });
+    expect(gate.stageState()).toMatchObject({ kind: "pending", appName: "Calendar" });
+
+    gate.deny();
+    await expect(other).resolves.toMatchObject({ ok: false, status: "denied" });
   });
 
   it("reuses the active lease for the same owner and app, and preserves original previous window across app switches", async () => {
