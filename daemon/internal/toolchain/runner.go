@@ -148,6 +148,25 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create tool log dir: %w", err)
 	}
+	if tool == tools.Pi && strings.TrimSpace(req.SystemPrompt) != "" {
+		promptDir := strings.TrimSpace(req.McpDir)
+		if promptDir == "" {
+			promptDir = logDir
+		}
+		if err := os.MkdirAll(promptDir, 0o700); err != nil {
+			return nil, fmt.Errorf("create system prompt dir: %w", err)
+		}
+		promptPath := filepath.Join(promptDir, "pi-system-prompt-"+runID+".md")
+		if err := os.WriteFile(promptPath, []byte(req.SystemPrompt), 0o600); err != nil {
+			return nil, fmt.Errorf("write system prompt file: %w", err)
+		}
+		req.systemPromptFile = promptPath
+		prevCleanup := plan.cleanup
+		plan.cleanup = func() {
+			_ = os.Remove(promptPath)
+			prevCleanup()
+		}
+	}
 	if tool == tools.Antigravity {
 		agyLogPath := filepath.Join(logDir, "agy-internal-"+runID+".log")
 		req.agyLogFile = agyLogPath

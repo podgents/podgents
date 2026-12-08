@@ -112,11 +112,32 @@ type RuntimeSkillToggle struct {
 	Enabled bool
 }
 
+// MaxInlineSystemPromptBytes caps system prompts passed inline via CLI flags so commands stay
+// safely below OS command-line limits; oversized prompts fall back to the user prompt channel.
+const MaxInlineSystemPromptBytes = 24 * 1024
+
+// SupportsNativeSystemPrompt reports whether the tool adapter delivers SystemPrompt through a
+// native system-prompt channel rather than prepending it to the user message.
+func SupportsNativeSystemPrompt(tool tools.Tool, prompt string) bool {
+	if strings.TrimSpace(prompt) == "" {
+		return false
+	}
+	switch tool {
+	case tools.Pi:
+		return true
+	case tools.ClaudeCode:
+		return len(prompt) <= MaxInlineSystemPromptBytes
+	default:
+		return false
+	}
+}
+
 // Request is one launch request.
 type Request struct {
-	Prompt string
-	Dir    string
-	Model  string
+	SystemPrompt string
+	Prompt       string
+	Dir          string
+	Model        string
 	// ThinkingLevel is the thinking level; ServiceTier is the fast-mode tier identifier. Empty means the tool default.
 	ThinkingLevel string
 	ServiceTier   string
@@ -154,6 +175,8 @@ type Request struct {
 	skillSettingsFile string
 	// agyLogFile is the temporary --log-file path for Antigravity post-run reconciliation.
 	agyLogFile string
+	// systemPromptFile is the temporary file holding SystemPrompt for file-backed tools (Pi).
+	systemPromptFile string
 }
 
 // DefaultLogDir returns the raw log directory for this run; the caller creates it.

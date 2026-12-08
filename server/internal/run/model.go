@@ -87,6 +87,7 @@ type Attempt struct {
 	DirReuse       string           `json:"dir_reuse,omitempty"`
 	ContextGap     string           `json:"context_gap,omitempty"`
 	PrefixHash     string           `json:"prompt_prefix_hash,omitempty"`
+	TopicStateHash string           `json:"-"`
 	FailureStage   string           `json:"failure_stage,omitempty"`
 	FailureReason  string           `json:"failure_reason,omitempty"`
 	FailureDetail  string           `json:"failure_detail,omitempty"`
@@ -135,7 +136,7 @@ const runColumns = `
 const attemptColumns = `
 	id, run_id, attempt_no, state, daemon_instance, coalesce(machine_id::text, ''), slot_id,
 	tool, tool_version, model, config_version, session_ref, session_epoch, session_reuse, dir_ref, dir_reuse,
-	context_gap, prefix_hash, failure_stage, failure_reason, failure_detail, retryable,
+	context_gap, prefix_hash, topic_state_hash, failure_stage, failure_reason, failure_detail, retryable,
 	continue_key, usage, tool_calls, coalesce(result, '{}'::jsonb),
 	late_reports, lease_expires_at, last_heartbeat_at, started_at, finished_at, created_at`
 
@@ -146,7 +147,7 @@ const attemptColumns = `
 const attemptSummaryColumns = `
 	id, run_id, attempt_no, state, daemon_instance, coalesce(machine_id::text, ''), slot_id,
 	tool, tool_version, model, config_version, session_ref, session_epoch, session_reuse, dir_ref, dir_reuse,
-	context_gap, prefix_hash, failure_stage, failure_reason, failure_detail, retryable,
+	context_gap, prefix_hash, topic_state_hash, failure_stage, failure_reason, failure_detail, retryable,
 	continue_key, usage,
 	case when jsonb_typeof(tool_calls) = 'array' then jsonb_array_length(tool_calls) else 0 end,
 	coalesce(result, '{}'::jsonb),
@@ -197,7 +198,7 @@ func scanAttempt(row scanner) (Attempt, error) {
 	err := row.Scan(&item.ID, &item.RunID, &item.AttemptNo, &item.State, &item.DaemonInstance,
 		&item.MachineID, &item.SlotID, &item.Tool, &item.ToolVersion, &item.Model, &item.ConfigVersion,
 		&item.SessionRef, &item.SessionEpoch, &item.SessionReuse, &item.DirRef, &item.DirReuse, &item.ContextGap,
-		&item.PrefixHash, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
+		&item.PrefixHash, &item.TopicStateHash, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
 		&item.Retryable, &item.ContinueKey, &usage,
 		&toolCalls, &resultJSON, &item.LateReports, &item.LeaseExpiresAt, &item.LastHeartbeatAt,
 		&item.StartedAt, &item.FinishedAt, &item.CreatedAt)
@@ -220,7 +221,7 @@ func scanAttemptSummary(row scanner) (Attempt, error) {
 	err := row.Scan(&item.ID, &item.RunID, &item.AttemptNo, &item.State, &item.DaemonInstance,
 		&item.MachineID, &item.SlotID, &item.Tool, &item.ToolVersion, &item.Model, &item.ConfigVersion,
 		&item.SessionRef, &item.SessionEpoch, &item.SessionReuse, &item.DirRef, &item.DirReuse, &item.ContextGap,
-		&item.PrefixHash, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
+		&item.PrefixHash, &item.TopicStateHash, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
 		&item.Retryable, &item.ContinueKey, &usage,
 		&item.ToolCallCount, &resultJSON, &item.LateReports, &item.LeaseExpiresAt, &item.LastHeartbeatAt,
 		&item.StartedAt, &item.FinishedAt, &item.CreatedAt)

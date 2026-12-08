@@ -51,6 +51,7 @@ type attachmentRef struct {
 type promptContext struct {
 	Prefix              string
 	PrefixHash          string
+	TopicStateHash      string
 	Dynamic             string
 	ResumePrompt        string
 	ResumeAfterSequence int64
@@ -120,33 +121,24 @@ func buildPrefix(execution *agent.Execution, budget int) string {
 			builder.WriteString(fmt.Sprintf("- %s：%s（%s）\n", capability.Name, capability.Status, capability.Note))
 		}
 	}
-	// Permission point list: tells the agent which operations this run's user granted. It is a
+	// Permission point summary: tells the agent which operations this run's user granted. It is a
 	// snapshot taken at run start and is informational only; every tool request is still checked
 	// against the latest grants, so a revoked point does not keep passing because it is listed.
-	if points := sortedPoints(execution.PermissionPoints); len(points) > 0 {
-		builder.WriteString(fmt.Sprintf("- 已授予权限点：%s（本次使用者授权，实际以每次请求的实时判定为准）。未列出的可提权点需要单次批准。\n", strings.Join(points, "、")))
+	if summary := formatPermissionSummary(execution.PermissionPoints); summary != "" {
+		builder.WriteString(fmt.Sprintf("- 已授予权限点：%s（实际以每次请求的实时判定为准；未列出的可提权点需单次批准）。\n", summary))
 	} else {
-		builder.WriteString("- 本次使用者尚未授予任何权限点：不要假定自己可以执行平台操作；需要时发起操作，" +
-			"可提权的点按返回的 operation_id 申请单次批准，不可提权的点请使用者在 Agent 页的「我的授权」里补勾。\n")
+		builder.WriteString("- 尚未授予任何权限点：不要假定可执行平台操作；需要时直接调用，" +
+			"可提权的点按返回的 `operation_id` 申请批准，不可提权的点请使用者在 Agent 页「我的授权」补勾。\n")
 	}
-	builder.WriteString("- 平台操作只走 `podgents` 命令行（人、Agent 同一个入口）：本次运行的凭据已在环境里" +
-		"（`PODGENTS_SERVER`、`PODGENTS_TOKEN`、`PODGENTS_WORKSPACE`），不需要登录，也不需要传 `--workspace`；" +
-		"`podgents help --output json` 列出全部命令与参数。不要用 curl 等方式直连 HTTP 接口或自拼 Authorization 头，" +
-		"也不要用本地 kubectl、Docker 绕过平台改集群：绕过平台的结果不计入发布与审计。\n")
-	builder.WriteString("- 凭据覆盖所有命令，能做什么只由权限点和你的本人资格决定，不按命令分档。被拒绝时先读错误里的 " +
-		"`reason`：缺少可提权的权限点返回 `elevation_required` 与 `operation_id`，等对方批准后带 " +
-		"`--operation-id <id>` 重试同一操作（批准只绑定本次目标与参数摘要，换目标或改参数就是新操作）；" +
-		"本人角色或应用授权不足返回 `role_required` / `app_not_authorized`，这不走提权；不可提权的点返回 " +
-		"`forbidden`，请使用者在 Agent 页的「我的授权」里补勾后重试。其他 reason（如 `agent_human_only`）" +
-		"表示这条命令没有对 Agent 开放，属于平台缺陷：把命令与 reason 写进回复，不要绕着走。\n")
-	builder.WriteString("- 权限点是使用者当次授予的快照，旧会话里的工具说明不构成授权；每条请求都按当时的最新授权实时判定，" +
-		"所以不要缓存“哪些能做”这类结论。\n")
-	builder.WriteString("- 克隆仓库直接使用 `git clone`：平台会复用工作空间仓库缓存并迁出独立工作树；" +
-		"工作树默认是分离 HEAD，需要分支时自行创建。\n")
-	builder.WriteString("- 只依据本上下文与工具真实输出作答；附件缺失要如实说明，不得假装已读取。\n")
-	builder.WriteString("- 交付文件用 `podgents file upload --file <路径>`（返回文件标识），再在正文里引用：" +
-		"图片写 `![说明](attachment:<file_id>)`，其它文件写 `[文件名](attachment:<file_id>)`；" +
-		"要在话题里发送文件，用 `podgents topic message post --attach <路径>`。附件落在你写的位置，不需要另发一条消息。\n")
+	builder.WriteString("- 平台操作统一走 `podgents` CLI（凭据已在 `PODGENTS_SERVER`、`PODGENTS_TOKEN`、`PODGENTS_WORKSPACE`，" +
+		"免登录免 `--workspace`，`podgents help --output json` 查命令）；禁止用 curl/kubectl/Docker 绕过平台。\n")
+	builder.WriteString("- 授权按每次请求实时判定，旧会话里的工具说明不构成授权；被拒时读 `reason`：" +
+		"可提权的点返回 `elevation_required` + `operation_id`（批准后带 `--operation-id <id>` 重试同一操作），" +
+		"`role_required`/`app_not_authorized` 不走提权，不可提权的点返回 `forbidden`（请使用者在 Agent 页「我的授权」补勾），" +
+		"`agent_human_only` 等平台限制如实回报勿绕过。\n")
+	builder.WriteString("- `git clone` 自动复用空间仓库缓存（默认分离 HEAD，需分支请自建）；只依据上下文与真实工具输出作答，附件缺失如实说明。\n")
+	builder.WriteString("- 交付文件：`podgents file upload --file <路径>` 后用 `![说明](attachment:<file_id>)` 或 `[文件名](attachment:<file_id>)` 引用；" +
+		"话题发文件用 `podgents topic message post --attach <路径>`。\n")
 	return builder.String()
 }
 
@@ -169,17 +161,121 @@ func hasAgentBrowserSkill(execution *agent.Execution) bool {
 	return false
 }
 
-// sortedPoints returns a stably ordered copy of the permission points: the same config must
-// produce a byte-identical prefix regardless of the order supplied by the database or UI.
+// sortedPoints returns a stably ordered, deduplicated copy of the permission points: the same
+// config must produce a byte-identical prefix regardless of the order supplied by the database or UI.
 func sortedPoints(points []string) []string {
+	seen := make(map[string]struct{}, len(points))
 	out := make([]string, 0, len(points))
 	for _, point := range points {
-		if point = strings.TrimSpace(point); point != "" {
-			out = append(out, point)
+		point = strings.TrimSpace(point)
+		if point == "" {
+			continue
 		}
+		if _, dup := seen[point]; dup {
+			continue
+		}
+		seen[point] = struct{}{}
+		out = append(out, point)
 	}
 	sort.Strings(out)
 	return out
+}
+
+const permissionInlineLimit = 12
+
+// formatPermissionSummary renders granted permission points compactly while preserving exact,
+// deterministic membership information so full-grant prompts do not repeat 50+ identifiers.
+func formatPermissionSummary(points []string) string {
+	unique := sortedPoints(points)
+	if len(unique) == 0 {
+		return ""
+	}
+	allSpecs := v1.PermissionSpecs()
+	knownSet := make(map[string]v1.PermissionCategory, len(allSpecs))
+	byCategory := make(map[v1.PermissionCategory][]string, len(v1.PermissionCategories))
+	for _, spec := range allSpecs {
+		name := string(spec.Point)
+		knownSet[name] = spec.Category
+		byCategory[spec.Category] = append(byCategory[spec.Category], name)
+	}
+	granted := make(map[string]bool, len(unique))
+	knownCount := 0
+	var extra []string
+	for _, p := range unique {
+		granted[p] = true
+		if _, ok := knownSet[p]; ok {
+			knownCount++
+		} else {
+			extra = append(extra, p)
+		}
+	}
+	// Full platform grant: collapse to one short phrase instead of listing every point.
+	if knownCount == len(allSpecs) && len(allSpecs) > 0 {
+		summary := fmt.Sprintf("全部 %d 项平台权限点", len(allSpecs))
+		if len(extra) > 0 {
+			summary += "、" + strings.Join(extra, "、")
+		}
+		return summary
+	}
+	// Small grant sets stay explicit.
+	if len(unique) <= permissionInlineLimit {
+		return strings.Join(unique, "、")
+	}
+	// Near-full grant sets list only the missing points.
+	missingCount := len(allSpecs) - knownCount
+	if missingCount > 0 && missingCount <= permissionInlineLimit && missingCount < knownCount {
+		missing := make([]string, 0, missingCount)
+		for _, spec := range allSpecs {
+			if !granted[string(spec.Point)] {
+				missing = append(missing, string(spec.Point))
+			}
+		}
+		sort.Strings(missing)
+		summary := fmt.Sprintf("%d/%d 项平台权限点（未授予：%s）", knownCount, len(allSpecs), strings.Join(missing, "、"))
+		if len(extra) > 0 {
+			summary += "；扩展：" + strings.Join(extra, "、")
+		}
+		return summary
+	}
+	// Medium grant sets collapse fully granted categories to wildcards and list partial ones.
+	parts := make([]string, 0, len(unique))
+	for _, cat := range v1.PermissionCategories {
+		catPoints := byCategory[cat]
+		var held []string
+		for _, p := range catPoints {
+			if granted[p] {
+				held = append(held, p)
+			}
+		}
+		if len(held) == 0 {
+			continue
+		}
+		if len(held) == len(catPoints) && len(catPoints) > 1 {
+			parts = append(parts, fmt.Sprintf("%s.*（%d项）", permissionCategoryWildcard(cat), len(catPoints)))
+			continue
+		}
+		sort.Strings(held)
+		parts = append(parts, held...)
+	}
+	parts = append(parts, extra...)
+	return strings.Join(parts, "、")
+}
+
+func permissionCategoryWildcard(cat v1.PermissionCategory) string {
+	switch cat {
+	case v1.CategoryCollab:
+		return "collab"
+	case v1.CategoryAppDelivery:
+		return "app.delivery"
+	case v1.CategoryAppOps:
+		return "app.ops"
+	case v1.CategoryInfrastructure:
+		return "infra"
+	case v1.CategoryWorkspaceAdmin:
+		return "workspace"
+	default:
+		return string(cat)
+	}
 }
 
 func truncateRunes(value string, limit int) string {
@@ -437,7 +533,7 @@ func (s *Service) pendingInputs(ctx context.Context, workspaceID, runID string) 
 //
 // inputs are the items delivered to this run; the topic history is loaded up to the watermark.
 func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID string, execution *agent.Execution,
-	run Run, inputs []RunInput, plan *botSessionPlan) (promptContext, error) {
+	run Run, inputs []RunInput, plan *sessionPlan) (promptContext, error) {
 	budget := s.opts.ContextBudgetTokens
 	if run.AttemptCount >= 1 && strings.TrimSpace(run.FailureReason) == "context_overflow" && budget > 4000 {
 		budget = budget / 2
@@ -663,6 +759,8 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 		builder.WriteString("- 本次为自主唤醒：若检查后无实质进展、无新发现且不需要人工介入，请勿发消息，仅输出 " + v1.NoReplyToken + " 保持静默。\n")
 	}
 
+	topicStateHash := hashTopicState(topicRow, participants, reposBlock)
+
 	var resumePrompt string
 	var resumeAfterSeq int64
 	if plan != nil && plan.CanResume {
@@ -673,14 +771,22 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 				deltaMessages = append(deltaMessages, msg)
 			}
 		}
-		resumePrompt = buildBotResumePrompt(execution, run, prefixHash, plan, botCtx,
-			deltaMessages, names, attachments, inputBodies, inputWatermarks,
-			leaseAttachments(orderedAttachments), canPost)
+		if topicRow.Kind == "bot_home" {
+			resumePrompt = buildBotResumePrompt(execution, run, prefixHash, plan, botCtx,
+				deltaMessages, names, attachments, inputBodies, inputWatermarks,
+				leaseAttachments(orderedAttachments), canPost)
+		} else {
+			resumePrompt = buildTopicResumePrompt(topicID, topicRow, execution, run, prefixHash,
+				topicStateHash, plan, botCtx, participants, reposBlock,
+				deltaMessages, names, attachments, inputBodies, inputWatermarks,
+				leaseAttachments(orderedAttachments), omitted, omittedOldest, omittedNewest, canPost)
+		}
 	}
 
 	return promptContext{
 		Prefix:              prefix,
 		PrefixHash:          prefixHash,
+		TopicStateHash:      topicStateHash,
 		Dynamic:             builder.String(),
 		ResumePrompt:        resumePrompt,
 		ResumeAfterSequence: resumeAfterSeq,

@@ -21,13 +21,15 @@ const (
 	rotationReasonStaleSessionRecovery = "stale_session_recovery"
 )
 
-// botSessionPlan carries session continuity and automatic recovery state into prompt assembly.
-type botSessionPlan struct {
+// sessionPlan carries session continuity and automatic recovery state into prompt assembly.
+type sessionPlan struct {
+	TopicKind           string
 	CanResume           bool
 	ForceNewSession     bool
 	RotationReason      string
 	ResumeAfterSequence int64
 	PrevPrefixHash      string
+	PrevTopicStateHash  string
 	PrevMemoryHash      string
 	PrevTodosHash       string
 }
@@ -96,19 +98,41 @@ func detectSessionResetReason(row contextRow, currentConfigVersion int, currentM
 	return ""
 }
 
-// prepareBotSessionPlanTx determines whether a bot_home run should resume its active runtime
-// session with a cache-friendly delta prompt or silently bootstrap a fresh session on config
-// drift or session failure recovery.
-func (s *Service) prepareBotSessionPlanTx(ctx context.Context, tx pgx.Tx, workspaceID string, run Run,
-	execution agent.Execution, contextRow *contextRow, now time.Time) (*botSessionPlan, error) {
+// hashTopicState hashes topic metadata, group rules, repository roster, and participants so
+// resumed turns only resend topic-level context when one of those fields actually changes.
+func hashTopicState(topic topicPromptRow, participants []promptParticipant, reposBlock string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "title=%s\nvisibility=%s\nmode=%s\nbackground=%s\ngroup=%s\ngroup_prompt=%s\n",
+		strings.TrimSpace(topic.Title),
+		strings.TrimSpace(topic.Visibility),
+		strings.TrimSpace(topic.Mode),
+		strings.TrimSpace(topic.Background),
+		strings.TrimSpace(topic.GroupName),
+		strings.TrimSpace(topic.GroupPrompt),
+	)
+	for _, rule := range topic.GroupRoutingRules {
+		fmt.Fprintf(&b, "rule=%s|%s|%s|%s|%s|%s\n",
+			rule.ID, rule.When.Kind, rule.When.Value, rule.When.Condition,
+			rule.Then.Action, strings.Join(rule.Then.AgentIDs, ","))
+	}
+	b.WriteString("repos=" + strings.TrimSpace(reposBlock) + "\n")
+	for _, p := range participants {
+		fmt.Fprintf(&b, "member=%s|%s|%s|%s|%s\n",
+			p.Kind, p.ID, p.Role, p.Name, roleLine(p.Description))
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// prepareSessionPlanTx determines whether a run should resume its active runtime session with a
+// cache-friendly delta prompt or rotate to a fresh session on config drift or failure recovery.
+func (s *Service) prepareSessionPlanTx(ctx context.Context, tx pgx.Tx, workspaceID string, run Run,
+	execution agent.Execution, contextRow *contextRow, now time.Time) (*sessionPlan, error) {
 	var topicKind string
 	if err := tx.QueryRow(ctx, `
 		SELECT kind FROM topics WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, run.TopicID).Scan(&topicKind); err != nil {
 		return nil, unavailable()
-	}
-	if topicKind != "bot_home" {
-		return nil, nil
 	}
 
 	if reason := detectSessionResetReason(*contextRow, execution.ConfigVersion, execution.Model); reason != "" {
@@ -122,16 +146,17 @@ func (s *Service) prepareBotSessionPlanTx(ctx context.Context, tx pgx.Tx, worksp
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO run_contexts (
 				workspace_id, topic_id, agent_id, tool, session_ref, dir_ref,
-				session_epoch, config_version, model, prefix_hash,
+				session_epoch, config_version, model, prefix_hash, topic_state_hash,
 				last_synced_sequence, memory_hash, todos_hash,
 				pending_rotation_reason, updated_at)
-			VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, '', 0, '', '', '', $9)
+			VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, '', '', 0, '', '', '', $9)
 			ON CONFLICT (workspace_id, topic_id, agent_id, tool) DO UPDATE
 			SET session_ref = '',
 			    session_epoch = $6,
 			    config_version = $7,
 			    model = $8,
 			    prefix_hash = '',
+			    topic_state_hash = '',
 			    last_synced_sequence = 0,
 			    memory_hash = '',
 			    todos_hash = '',
@@ -143,21 +168,28 @@ func (s *Service) prepareBotSessionPlanTx(ctx context.Context, tx pgx.Tx, worksp
 		}
 		contextRow.SessionRef = ""
 		contextRow.SessionEpoch = nextEpoch
+		contextRow.PrefixHash = ""
+		contextRow.TopicStateHash = ""
 		contextRow.LastSyncedSequence = 0
 		contextRow.PendingRotationReason = ""
 
-		return &botSessionPlan{
+		return &sessionPlan{
+			TopicKind:       topicKind,
 			CanResume:       false,
 			ForceNewSession: true,
 			RotationReason:  reason,
 		}, nil
 	}
 
-	canResume := strings.TrimSpace(contextRow.SessionRef) != ""
-	return &botSessionPlan{
+	// Only build a delta resume prompt after at least one completed turn recorded its prefix hash;
+	// an interrupted first attempt keeps SessionRef for recovery without dropping bootstrap context.
+	canResume := strings.TrimSpace(contextRow.SessionRef) != "" && strings.TrimSpace(contextRow.PrefixHash) != ""
+	return &sessionPlan{
+		TopicKind:           topicKind,
 		CanResume:           canResume,
 		ResumeAfterSequence: contextRow.LastSyncedSequence,
 		PrevPrefixHash:      contextRow.PrefixHash,
+		PrevTopicStateHash:  contextRow.TopicStateHash,
 		PrevMemoryHash:      contextRow.MemoryHash,
 		PrevTodosHash:       contextRow.TodosHash,
 	}, nil
@@ -167,96 +199,16 @@ func (s *Service) prepareBotSessionPlanTx(ctx context.Context, tx pgx.Tx, worksp
 // session. Only newly arrived messages, changed MEMORY.md or Open Work snapshots, associative
 // memory recalls, permission drift, and wakeup metadata are included so previously cached turns
 // stay byte-identical and the runtime can manage its own native compaction smoothly.
-func buildBotResumePrompt(execution *agent.Execution, run Run, prefixHash string, plan *botSessionPlan,
+func buildBotResumePrompt(execution *agent.Execution, run Run, prefixHash string, plan *sessionPlan,
 	botCtx *botPromptContext, deltaMessages []promptSource, names map[string]string,
 	attachments map[string][]attachmentRef, inputBodies []string, inputWatermarks map[string]bool,
 	orderedAttachments []v1.RunAttachment, canPost bool) string {
 	var b strings.Builder
 	b.WriteString("[续接会话 · 本轮增量输入]\n")
 
-	if plan.PrevPrefixHash != "" && plan.PrevPrefixHash != prefixHash {
-		if points := sortedPoints(execution.PermissionPoints); len(points) > 0 {
-			fmt.Fprintf(&b, "\n### 本轮授权快照更新\n已授予权限点：%s（实际以每次请求实时判定为准）。\n",
-				strings.Join(points, "、"))
-		} else {
-			b.WriteString("\n### 本轮授权快照更新\n当前使用者尚未授予平台权限点。\n")
-		}
-	}
-
-	if botCtx != nil {
-		memHash := hashMemory(botCtx.MemoryContent)
-		if plan.PrevMemoryHash != "" && memHash != plan.PrevMemoryHash {
-			remaining := botCtx.MemoryMax - botCtx.MemoryBytes
-			if remaining < 0 {
-				remaining = 0
-			}
-			fmt.Fprintf(&b, "\n### 核心记忆已更新（MEMORY.md · 已用 %d / %d 字节，剩余 %d 字节）\n",
-				botCtx.MemoryBytes, botCtx.MemoryMax, remaining)
-			if trimmed := strings.TrimSpace(botCtx.MemoryContent); trimmed != "" {
-				b.WriteString(trimmed)
-				b.WriteByte('\n')
-			} else {
-				b.WriteString("（已清空）\n")
-			}
-		}
-
-		if len(botCtx.RecalledMemories) > 0 {
-			writeRecalledMemoriesBlock(&b, execution.AgentID, botCtx)
-		}
-
-		todosHash := hashTodos(botCtx.Todos, botCtx.TotalOpenTodo)
-		if plan.PrevTodosHash != "" && todosHash != plan.PrevTodosHash {
-			fmt.Fprintf(&b, "\n### 待办清单已更新（Open Work · %d 项）\n", botCtx.TotalOpenTodo)
-			if len(botCtx.Todos) == 0 {
-				b.WriteString("（暂无未完成待办）\n")
-			} else {
-				for _, td := range botCtx.Todos {
-					writeTodoLine(&b, td)
-				}
-				if botCtx.TotalOpenTodo > len(botCtx.Todos) {
-					fmt.Fprintf(&b, "（其余 %d 项可用 `podgents bot todo list %s --status open` 查看）\n",
-						botCtx.TotalOpenTodo-len(botCtx.Todos), execution.AgentID)
-				}
-			}
-		}
-
-		if botCtx.Wakeup != nil {
-			writeWakeupBlock(&b, botCtx.Wakeup)
-		}
-	}
-
-	hasDeltaAttachments := false
-	if len(deltaMessages) > 0 {
-		b.WriteString("\n### 新消息（按话题内序号）\n")
-		for _, msg := range deltaMessages {
-			b.WriteString(messageLine(msg, names) + "\n")
-			for _, ref := range attachments[msg.MessageID] {
-				hasDeltaAttachments = true
-				state := "可读"
-				if !ref.Available {
-					state = "不可用（文件已删除，未读取）"
-				}
-				fmt.Fprintf(&b, "  - 附件 %s（%s，%s）%s\n", ref.Name, attachmentKind(ref.MimeType), shortID(ref.FileID), state)
-			}
-			if msg.Truncated {
-				b.WriteString("  （该条消息因预算被截断）\n")
-			}
-		}
-	}
-
-	if len(inputBodies) > 0 {
-		b.WriteString("\n### 新输入\n")
-		b.WriteString(strings.Join(inputBodies, "\n"))
-		for _, ref := range orderedAttachments {
-			if !inputWatermarks[ref.MessageID] {
-				continue
-			}
-			hasDeltaAttachments = true
-			fmt.Fprintf(&b, "  - 附件 %s（%s，来自 #%d）\n", ref.Name, attachmentKind(ref.MimeType), ref.Sequence)
-		}
-		b.WriteByte('\n')
-	}
-
+	writePermissionDelta(&b, execution, prefixHash, plan)
+	writeBotContextDelta(&b, execution, plan, botCtx)
+	hasDeltaAttachments := writeDeltaMessagesAndInputs(&b, deltaMessages, names, attachments, inputBodies, inputWatermarks, orderedAttachments)
 	if hasDeltaAttachments {
 		b.WriteString("\n附件已下载至工作目录并附本地路径；图片按本地文件读取，取不到的文件如实说明。\n")
 	}
@@ -272,6 +224,179 @@ func buildBotResumePrompt(execution *agent.Execution, run Run, prefixHash string
 	}
 
 	return strings.TrimSpace(b.String())
+}
+
+// buildTopicResumePrompt builds a compact delta turn prompt for a resumed standard or work-group
+// topic session. Stable prefix, topic background, roster, and already-synced history stay in the
+// resumed session; only newly arrived messages, changed topic metadata or permissions, and this
+// turn's trigger and status are sent.
+func buildTopicResumePrompt(topicID string, topicRow topicPromptRow, execution *agent.Execution,
+	run Run, prefixHash, topicStateHash string, plan *sessionPlan, botCtx *botPromptContext,
+	participants []promptParticipant, reposBlock string, deltaMessages []promptSource,
+	names map[string]string, attachments map[string][]attachmentRef, inputBodies []string,
+	inputWatermarks map[string]bool, orderedAttachments []v1.RunAttachment,
+	omitted int, omittedOldest, omittedNewest int64, canPost bool) string {
+	var b strings.Builder
+	b.WriteString("[续接会话 · 本轮增量输入]\n")
+	fmt.Fprintf(&b, "话题：%s｜状态：%s｜模式：%s｜这轮轮到你：%s（消息已带到 #%d）\n",
+		topicID, statusPrompt(topicRow.Status), shortModeLabel(topicRow.Mode),
+		triggerPrompt(run.Trigger), run.InputWatermark)
+
+	writePermissionDelta(&b, execution, prefixHash, plan)
+
+	if plan.PrevTopicStateHash != "" && plan.PrevTopicStateHash != topicStateHash {
+		b.WriteString("\n### 话题上下文已更新\n")
+		b.WriteString("标题：" + topicRow.Title + "\n")
+		b.WriteString("可见性：" + visibilityPrompt(topicRow.Visibility) + "\n")
+		b.WriteString("模式：" + modePrompt(topicRow.Mode) + "\n")
+		if strings.TrimSpace(topicRow.Background) != "" {
+			b.WriteString("\n#### 背景\n" + strings.TrimSpace(topicRow.Background) + "\n")
+		}
+		if strings.TrimSpace(topicRow.GroupPrompt) != "" {
+			b.WriteString("\n#### 工作群约定（" + topicRow.GroupName + "）\n" + strings.TrimSpace(topicRow.GroupPrompt) + "\n")
+		}
+		b.WriteString(routingPrompt(topicID, topicRow, participants))
+		b.WriteString(reposBlock)
+		b.WriteString("\n#### 成员\n")
+		b.WriteString(participantRoster(participants, execution.Name, execution.AgentID))
+	}
+
+	writeBotContextDelta(&b, execution, plan, botCtx)
+
+	if omitted > 0 && omittedNewest > plan.ResumeAfterSequence {
+		fmt.Fprintf(&b, "\n> 增量消息按预算裁剪：省略 %d 条较早消息（序号 %d–%d）。需要时请明确说明信息不足。\n",
+			omitted, omittedOldest, omittedNewest)
+	}
+
+	hasDeltaAttachments := writeDeltaMessagesAndInputs(&b, deltaMessages, names, attachments, inputBodies, inputWatermarks, orderedAttachments)
+	if hasDeltaAttachments {
+		b.WriteString("\n附件已下载至工作目录并附本地路径；图片按本地文件读取，取不到的文件如实说明。\n")
+	}
+
+	if len(deltaMessages) == 0 && len(inputBodies) == 0 && (botCtx == nil || botCtx.Wakeup == nil) {
+		fmt.Fprintf(&b, "\n当前话题序号已到 #%d，请继续跟进并按需回应。\n", run.InputWatermark)
+	}
+
+	if botCtx != nil && botCtx.Wakeup != nil && botCtx.Wakeup.isAutonomous() {
+		b.WriteString("\n若检查后无实质进展、无新发现且不需要人工介入，请勿发消息，仅输出 " + v1.NoReplyToken + " 保持静默。\n")
+	} else {
+		var actionParts []string
+		if topicRow.Mode == "free" {
+			actionParts = append(actionParts, "无需发言或别人已说完时仅输出 "+v1.NoReplyToken)
+		}
+		if canPost {
+			actionParts = append(actionParts, fmt.Sprintf("发言用 `podgents topic message post %s --body-file ./reply.md`（发完删文件）", topicID))
+		} else {
+			actionParts = append(actionParts, "无 collab.topic.message 权限时直接输出最终回复")
+		}
+		b.WriteString("\n" + strings.Join(actionParts, "；") + "。\n")
+	}
+
+	return strings.TrimSpace(b.String())
+}
+
+func shortModeLabel(mode string) string {
+	switch mode {
+	case "free":
+		return "自由发言"
+	case "directed":
+		return "指定发言"
+	default:
+		return mode
+	}
+}
+
+func writePermissionDelta(b *strings.Builder, execution *agent.Execution, prefixHash string, plan *sessionPlan) {
+	if plan == nil || plan.PrevPrefixHash == "" || plan.PrevPrefixHash == prefixHash {
+		return
+	}
+	if summary := formatPermissionSummary(execution.PermissionPoints); summary != "" {
+		fmt.Fprintf(b, "\n### 本轮授权快照更新\n已授予权限点：%s（实际以每次请求实时判定为准）。\n", summary)
+	} else {
+		b.WriteString("\n### 本轮授权快照更新\n当前使用者尚未授予平台权限点。\n")
+	}
+}
+
+func writeBotContextDelta(b *strings.Builder, execution *agent.Execution, plan *sessionPlan, botCtx *botPromptContext) {
+	if botCtx == nil {
+		return
+	}
+	memHash := hashMemory(botCtx.MemoryContent)
+	if plan != nil && plan.PrevMemoryHash != "" && memHash != plan.PrevMemoryHash {
+		remaining := botCtx.MemoryMax - botCtx.MemoryBytes
+		if remaining < 0 {
+			remaining = 0
+		}
+		fmt.Fprintf(b, "\n### 核心记忆已更新（MEMORY.md · 已用 %d / %d 字节，剩余 %d 字节）\n",
+			botCtx.MemoryBytes, botCtx.MemoryMax, remaining)
+		if trimmed := strings.TrimSpace(botCtx.MemoryContent); trimmed != "" {
+			b.WriteString(trimmed)
+			b.WriteByte('\n')
+		} else {
+			b.WriteString("（已清空）\n")
+		}
+	}
+
+	if len(botCtx.RecalledMemories) > 0 {
+		writeRecalledMemoriesBlock(b, execution.AgentID, botCtx)
+	}
+
+	todosHash := hashTodos(botCtx.Todos, botCtx.TotalOpenTodo)
+	if plan != nil && plan.PrevTodosHash != "" && todosHash != plan.PrevTodosHash {
+		fmt.Fprintf(b, "\n### 待办清单已更新（Open Work · %d 项）\n", botCtx.TotalOpenTodo)
+		if len(botCtx.Todos) == 0 {
+			b.WriteString("（暂无未完成待办）\n")
+		} else {
+			for _, td := range botCtx.Todos {
+				writeTodoLine(b, td)
+			}
+			if botCtx.TotalOpenTodo > len(botCtx.Todos) {
+				fmt.Fprintf(b, "（其余 %d 项可用 `podgents bot todo list %s --status open` 查看）\n",
+					botCtx.TotalOpenTodo-len(botCtx.Todos), execution.AgentID)
+			}
+		}
+	}
+
+	if botCtx.Wakeup != nil {
+		writeWakeupBlock(b, botCtx.Wakeup)
+	}
+}
+
+func writeDeltaMessagesAndInputs(b *strings.Builder, deltaMessages []promptSource, names map[string]string,
+	attachments map[string][]attachmentRef, inputBodies []string, inputWatermarks map[string]bool,
+	orderedAttachments []v1.RunAttachment) bool {
+	hasDeltaAttachments := false
+	if len(deltaMessages) > 0 {
+		b.WriteString("\n### 新消息（按话题内序号）\n")
+		for _, msg := range deltaMessages {
+			b.WriteString(messageLine(msg, names) + "\n")
+			for _, ref := range attachments[msg.MessageID] {
+				hasDeltaAttachments = true
+				state := "可读"
+				if !ref.Available {
+					state = "不可用（文件已删除，未读取）"
+				}
+				fmt.Fprintf(b, "  - 附件 %s（%s，%s）%s\n", ref.Name, attachmentKind(ref.MimeType), shortID(ref.FileID), state)
+			}
+			if msg.Truncated {
+				b.WriteString("  （该条消息因预算被截断）\n")
+			}
+		}
+	}
+
+	if len(inputBodies) > 0 {
+		b.WriteString("\n### 新输入\n")
+		b.WriteString(strings.Join(inputBodies, "\n"))
+		for _, ref := range orderedAttachments {
+			if !inputWatermarks[ref.MessageID] {
+				continue
+			}
+			hasDeltaAttachments = true
+			fmt.Fprintf(b, "  - 附件 %s（%s，来自 #%d）\n", ref.Name, attachmentKind(ref.MimeType), ref.Sequence)
+		}
+		b.WriteByte('\n')
+	}
+	return hasDeltaAttachments
 }
 
 func writeRecalledMemoriesBlock(b *strings.Builder, agentID string, ctx *botPromptContext) {

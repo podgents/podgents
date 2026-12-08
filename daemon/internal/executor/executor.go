@@ -576,9 +576,16 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 		attachmentsForRun = deltaAttachments
 	}
 	materialized := e.materializeAttachments(ctx, lease.RunID, dir, attachmentsForRun)
+	nativeSystemPrompt := toolchain.SupportsNativeSystemPrompt(tools.Tool(lease.Tool), lease.PromptPrefix)
+	var systemPrompt string
+	if nativeSystemPrompt {
+		systemPrompt = lease.PromptPrefix
+	}
 	var prompt string
 	if usingResumePrompt {
 		prompt = lease.ResumePrompt + attachmentPromptSection(materialized)
+	} else if nativeSystemPrompt {
+		prompt = lease.DynamicContext + attachmentPromptSection(materialized)
 	} else {
 		prompt = lease.PromptPrefix + "\n\n" + lease.DynamicContext + attachmentPromptSection(materialized)
 	}
@@ -610,7 +617,7 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 		Tool: lease.Tool, Model: model, ThinkingLevel: lease.ThinkingLevel,
 		ServiceTier: lease.ServiceTier, LaunchArgs: executionLaunchArgs(lease), Dir: dir,
 		SessionID: reuse.sessionID, Resume: reuse.sessionReuse == "resumed",
-		Prompt: prompt, Timeout: e.opts.RunTimeout, Env: env, LogDir: logDir,
+		SystemPrompt: systemPrompt, Prompt: prompt, Timeout: e.opts.RunTimeout, Env: env, LogDir: logDir,
 		RuntimeSkills: runtimeSkills, SkillsDir: skillsRoot(dir, lease.Tool),
 		NoUserSkills: e.opts.NoUserSkills,
 		Mcp:          mcpServers, McpDir: e.mcpDir(logDir), ShimDir: e.shimDirForRun(),
