@@ -54,6 +54,9 @@ func TestExecutorUsesResumePromptAndForceNewSession(t *testing.T) {
 	if strings.Contains(req.Prompt, "FULL_PREFIX_SHOULD_NOT_REPEAT") {
 		t.Fatalf("resumed prompt unexpectedly repeated full prefix: %s", req.Prompt)
 	}
+	if req.SystemPrompt != "FULL_PREFIX_SHOULD_NOT_REPEAT" {
+		t.Fatalf("claude-code must keep stable prefix on native SystemPrompt channel during resume, got %q", req.SystemPrompt)
+	}
 	if !strings.Contains(req.Prompt, "本轮增量输入") {
 		t.Fatalf("resumed prompt missing delta text: %s", req.Prompt)
 	}
@@ -93,8 +96,14 @@ func TestExecutorUsesResumePromptAndForceNewSession(t *testing.T) {
 	if req2.Resume || req2.SessionID != "" {
 		t.Fatalf("forced rotation must start fresh, got Resume=%v SessionID=%q", req2.Resume, req2.SessionID)
 	}
-	if !strings.Contains(req2.Prompt, "FRESH_BOOTSTRAP_PREFIX") || !strings.Contains(req2.Prompt, "COMPACTED_SUMMARY_CONTEXT") {
-		t.Fatalf("forced rotation must use full bootstrap prompt, got %s", req2.Prompt)
+	if req2.SystemPrompt != "FRESH_BOOTSTRAP_PREFIX" {
+		t.Fatalf("forced rotation for claude-code must pass prefix via native SystemPrompt, got %q", req2.SystemPrompt)
+	}
+	if strings.Contains(req2.Prompt, "FRESH_BOOTSTRAP_PREFIX") {
+		t.Fatalf("forced rotation for claude-code must not duplicate prefix in user Prompt: %s", req2.Prompt)
+	}
+	if !strings.Contains(req2.Prompt, "COMPACTED_SUMMARY_CONTEXT") {
+		t.Fatalf("forced rotation must use dynamic context in Prompt, got %s", req2.Prompt)
 	}
 	saved, ok := store.Session(workspaceID, "topic-1", "agent-1", "claude-code")
 	if !ok || saved.SessionID != "sess-2" {
@@ -141,5 +150,71 @@ func TestExecutorClearsSessionOnOverflowAndStaleFailure(t *testing.T) {
 	}
 	if res.Failure == nil || res.Failure.Reason != ReasonContextOverflow || res.Failure.Stage != "context" || !res.Failure.Retryable {
 		t.Fatalf("unexpected failure payload: %+v", res.Failure)
+	}
+}
+
+func TestExecutorPromptChannelFallbackForNonNativeTool(t *testing.T) {
+	workspaceID := "11111111-1111-1111-1111-111111111111"
+	client := &fakeControlPlane{}
+	session := newFakeSession()
+	session.sessionID = "thread-1"
+	eng := &recordingEngine{session: session}
+	exec, store := newTestExecutor(t, client, eng)
+
+	// Fresh codex run: no native system prompt channel, so PromptPrefix is prepended to Prompt.
+	lease1 := testLease(workspaceID)
+	lease1.Tool = "codex"
+	lease1.Execution.Tool = "codex"
+	lease1.PromptPrefix = "CODEX_PREFIX"
+	lease1.DynamicContext = "CODEX_DYNAMIC"
+
+	done1 := make(chan error, 1)
+	go func() { done1 <- exec.runLease(context.Background(), lease1) }()
+	session.events <- Event{Kind: toolchain.EventTurnCompleted}
+	session.finish(nil)
+	if err := <-done1; err != nil {
+		t.Fatalf("fresh codex runLease: %v", err)
+	}
+
+	req1 := eng.requests[0]
+	if req1.SystemPrompt != "" {
+		t.Fatalf("codex should not populate native SystemPrompt, got %q", req1.SystemPrompt)
+	}
+	if !strings.Contains(req1.Prompt, "CODEX_PREFIX") || !strings.Contains(req1.Prompt, "CODEX_DYNAMIC") {
+		t.Fatalf("fresh codex run must combine prefix and dynamic in Prompt, got %s", req1.Prompt)
+	}
+
+	// Resumed codex run: delta ResumePrompt only, neither SystemPrompt nor Prompt repeats the prefix.
+	if err := store.SaveSession(workspaceID, "topic-1", "agent-1", "codex", "thread-1", "/tmp/dir"); err != nil {
+		t.Fatal(err)
+	}
+	session2 := newFakeSession()
+	session2.sessionID = "thread-1"
+	eng.session = session2
+	lease2 := testLease(workspaceID)
+	lease2.AttemptID = "attempt-2"
+	lease2.Tool = "codex"
+	lease2.Execution.Tool = "codex"
+	lease2.SessionRef = "thread-1"
+	lease2.SessionAvailable = true
+	lease2.PromptPrefix = "CODEX_PREFIX"
+	lease2.DynamicContext = "CODEX_DYNAMIC_FULL"
+	lease2.ResumePrompt = "[续接会话 · 本轮增量输入]\n增量消息"
+	lease2.ResumeAfterSequence = 1
+
+	done2 := make(chan error, 1)
+	go func() { done2 <- exec.runLease(context.Background(), lease2) }()
+	session2.events <- Event{Kind: toolchain.EventTurnCompleted}
+	session2.finish(nil)
+	if err := <-done2; err != nil {
+		t.Fatalf("resumed codex runLease: %v", err)
+	}
+
+	req2 := eng.requests[1]
+	if req2.SystemPrompt != "" {
+		t.Fatalf("resumed codex should leave SystemPrompt empty, got %q", req2.SystemPrompt)
+	}
+	if strings.Contains(req2.Prompt, "CODEX_PREFIX") || !strings.Contains(req2.Prompt, "增量消息") {
+		t.Fatalf("resumed codex should only send delta ResumePrompt, got %s", req2.Prompt)
 	}
 }

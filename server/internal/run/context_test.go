@@ -549,3 +549,140 @@ func TestHasPermissionPoint(t *testing.T) {
 		t.Fatal("missing point must not be reported as granted")
 	}
 }
+
+// TestHashTopicStateSensitivity verifies topic status changes do not invalidate the metadata hash
+// (status is always shown in the compact resume header), while member or background changes do.
+func TestHashTopicStateSensitivity(t *testing.T) {
+	baseTopic := topicPromptRow{
+		Title: "优化提示词", Visibility: "public", Mode: "free", Status: "todo",
+		Background: "评估 token 消耗",
+	}
+	members := []promptParticipant{
+		{Kind: "user", ID: "u1", Name: "Alice", Role: "owner"},
+		{Kind: "agent", ID: "a1", Name: "Dev", Role: "member"},
+	}
+	h1 := hashTopicState(baseTopic, members, "## 仓库\n- podgents")
+
+	statusChanged := baseTopic
+	statusChanged.Status = "in_progress"
+	if h2 := hashTopicState(statusChanged, members, "## 仓库\n- podgents"); h2 != h1 {
+		t.Fatal("status-only change must not alter topicStateHash")
+	}
+
+	titleChanged := baseTopic
+	titleChanged.Title = "提示词优化方案"
+	if hashTopicState(titleChanged, members, "## 仓库\n- podgents") == h1 {
+		t.Fatal("title change must alter topicStateHash")
+	}
+
+	moreMembers := append(append([]promptParticipant{}, members...), promptParticipant{Kind: "agent", ID: "a2", Name: "Reviewer"})
+	if hashTopicState(baseTopic, moreMembers, "## 仓库\n- podgents") == h1 {
+		t.Fatal("participant change must alter topicStateHash")
+	}
+}
+
+// TestBuildTopicResumePromptDeltaAndMetadataDiff verifies standard topic resume prompts stay
+// compact on steady turns and emit targeted sections only when permissions or topic metadata change.
+func TestBuildTopicResumePromptDeltaAndMetadataDiff(t *testing.T) {
+	exec := &agent.Execution{
+		AgentID: "a1", Name: "Dev", RolePrompt: "role", Tool: "claude-code",
+		PermissionPoints: []string{"collab.topic.message", "workspace.repo.read"},
+	}
+	topic := topicPromptRow{
+		Title: "优化提示词", Visibility: "public", Mode: "free", Status: "in_progress",
+		Background: "背景说明",
+	}
+	members := []promptParticipant{
+		{Kind: "user", ID: "u1", Name: "Alice", Role: "owner"},
+		{Kind: "agent", ID: "a1", Name: "Dev", Role: "member"},
+	}
+	names := participantNames(members)
+	reposBlock := "\n## 仓库\n- podgents — https://github.com/podgents/podgents\n"
+	delta := []promptSource{{
+		MessageID: "m2", Sequence: 2, AuthorKind: "user", AuthorID: "u1",
+		Body: "可以，开始优化", CreatedAt: time.Date(2026, 12, 8, 8, 37, 0, 0, time.UTC),
+	}}
+
+	// Steady resumed turn: unchanged prefix and topic state should omit roster, background, and repos.
+	steadyPlan := &sessionPlan{
+		TopicKind:           "standard",
+		CanResume:           true,
+		ResumeAfterSequence: 1,
+		PrevPrefixHash:      "sha256:same",
+		PrevTopicStateHash:  "sha256:topic-same",
+	}
+	steady := buildTopicResumePrompt("topic-1", topic, exec, Run{TopicID: "topic-1", Trigger: "free", InputWatermark: 2},
+		"sha256:same", "sha256:topic-same", steadyPlan, nil, members, reposBlock,
+		delta, names, nil, nil, nil, nil, 0, 0, 0, true)
+	for _, want := range []string{
+		"[续接会话 · 本轮增量输入]",
+		"话题：topic-1",
+		"状态：进行中（in_progress）",
+		"#2 2026-12-08T08:37:00Z Alice：可以，开始优化",
+		v1.NoReplyToken,
+		"podgents topic message post topic-1",
+	} {
+		if !strings.Contains(steady, want) {
+			t.Fatalf("steady resume prompt missing %q:\n%s", want, steady)
+		}
+	}
+	for _, avoid := range []string{"### 话题上下文已更新", "### 本轮授权快照更新", "背景说明", "github.com/podgents"} {
+		if strings.Contains(steady, avoid) {
+			t.Fatalf("steady resume prompt should not repeat %q:\n%s", avoid, steady)
+		}
+	}
+
+	// Drift turn: changed permissions and topic metadata are disclosed inline.
+	drift := buildTopicResumePrompt("topic-1", topic, exec, Run{TopicID: "topic-1", Trigger: "mention", InputWatermark: 2},
+		"sha256:new-prefix", "sha256:new-topic", steadyPlan, nil, members, reposBlock,
+		delta, names, nil, nil, nil, nil, 2, 2, 3, false)
+	for _, want := range []string{
+		"### 本轮授权快照更新",
+		"collab.topic.message、workspace.repo.read",
+		"### 话题上下文已更新",
+		"背景说明",
+		"github.com/podgents",
+		"增量消息按预算裁剪：省略 2 条较早消息（序号 2–3）",
+		"直接输出最终回复",
+	} {
+		if !strings.Contains(drift, want) {
+			t.Fatalf("drift resume prompt missing %q:\n%s", want, drift)
+		}
+	}
+
+	// Cleared background and group prompt are explicitly disclosed on metadata drift.
+	clearedTopic := topicPromptRow{
+		Title: "优化提示词", Visibility: "public", Mode: "free", Status: "in_progress",
+		GroupName: "研发群",
+	}
+	cleared := buildTopicResumePrompt("topic-1", clearedTopic, exec, Run{TopicID: "topic-1", Trigger: "free", InputWatermark: 2},
+		"sha256:same", "sha256:cleared", steadyPlan, nil, members, "",
+		delta, names, nil, nil, nil, nil, 0, 0, 0, true)
+	for _, want := range []string{"背景：（无）", "工作群约定（研发群）：（无）"} {
+		if !strings.Contains(cleared, want) {
+			t.Fatalf("cleared metadata resume prompt missing %q:\n%s", want, cleared)
+		}
+	}
+}
+
+// TestSelectDeltaMessagesExcludesSyncedHistoryFromOmissionStats verifies delta budget trimming
+// only counts unsynced messages above afterSeq and never misreports already-synced sequences.
+func TestSelectDeltaMessagesExcludesSyncedHistoryFromOmissionStats(t *testing.T) {
+	// History is newest-first as returned by loadPromptMessages.
+	body := strings.Repeat("甲", 900) // ~300 estimated tokens per message
+	history := []promptSource{
+		{MessageID: "m5", Sequence: 5, Body: body},
+		{MessageID: "m4", Sequence: 4, Body: body},
+		{MessageID: "m3", Sequence: 3, Body: body},
+		{MessageID: "m2", Sequence: 2, Body: body},
+		{MessageID: "m1", Sequence: 1, Body: body},
+	}
+	selected, omitted, oldest, newest := selectDeltaMessages(history, 2, nil, 450)
+	if len(selected) != 1 || selected[0].Sequence != 5 {
+		t.Fatalf("selected = %+v, want only sequence 5", selected)
+	}
+	if omitted != 2 || oldest != 3 || newest != 4 {
+		t.Fatalf("omitted=%d range=%d..%d, want omitted=2 range=3..4 (excluding synced #1..#2)",
+			omitted, oldest, newest)
+	}
+}

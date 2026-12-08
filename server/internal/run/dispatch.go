@@ -424,7 +424,7 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		contextRow.DirRef = dirRef
 	}
 
-	botPlan, err := s.prepareBotSessionPlanTx(ctx, tx, m.WorkspaceID, run, execution, &contextRow, now)
+	sessionPlan, err := s.prepareSessionPlanTx(ctx, tx, m.WorkspaceID, run, execution, &contextRow, now)
 	if err != nil {
 		return nil, events, err
 	}
@@ -433,7 +433,7 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 	if err != nil {
 		return nil, events, err
 	}
-	assembled, err := s.assembleContext(ctx, m.WorkspaceID, run.TopicID, &execution, run, inputsForPrompt, botPlan)
+	assembled, err := s.assembleContext(ctx, m.WorkspaceID, run.TopicID, &execution, run, inputsForPrompt, sessionPlan)
 	if err != nil {
 		return nil, events, err
 	}
@@ -445,12 +445,12 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO run_attempts (
 			id, workspace_id, run_id, attempt_no, state, daemon_instance, machine_id, slot_id, tool,
-			tool_version, model, thinking_level, fast_mode, config_version, prefix_hash,
+			tool_version, model, thinking_level, fast_mode, config_version, prefix_hash, topic_state_hash,
 			session_ref, session_epoch, dir_ref, model_service, lease_expires_at, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,'leased',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$20)`,
+		VALUES ($1,$2,$3,$4,'leased',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21)`,
 		attemptID, m.WorkspaceID, run.ID, attemptNo, daemonInstance, m.MachineID, execution.SlotID, execution.Tool,
 		execution.ToolVersion, execution.Model, execution.ThinkingLevel, execution.FastMode,
-		execution.ConfigVersion, assembled.PrefixHash, contextRow.SessionRef, attemptEpoch, dirRef,
+		execution.ConfigVersion, assembled.PrefixHash, assembled.TopicStateHash, contextRow.SessionRef, attemptEpoch, dirRef,
 		execution.ModelService != nil, leaseExpiresAt, now); err != nil {
 		return nil, events, v1.NewAPIError(v1.ErrInternal, nil)
 	}
@@ -509,9 +509,9 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 
 	forceNewSession := false
 	rotationReason := ""
-	if botPlan != nil {
-		forceNewSession = botPlan.ForceNewSession
-		rotationReason = botPlan.RotationReason
+	if sessionPlan != nil {
+		forceNewSession = sessionPlan.ForceNewSession
+		rotationReason = sessionPlan.RotationReason
 	}
 
 	return &v1.RunLease{
@@ -575,6 +575,7 @@ type contextRow struct {
 	ConfigVersion         int
 	Model                 string
 	PrefixHash            string
+	TopicStateHash        string
 	LastSyncedSequence    int64
 	MemoryHash            string
 	TodosHash             string
@@ -585,12 +586,12 @@ func (s *Service) loadContextRow(ctx context.Context, tx pgx.Tx, workspaceID, to
 	var row contextRow
 	err := tx.QueryRow(ctx, `
 		SELECT session_ref, dir_ref, session_epoch, config_version, model, prefix_hash,
-		       last_synced_sequence, memory_hash, todos_hash, pending_rotation_reason
+		       topic_state_hash, last_synced_sequence, memory_hash, todos_hash, pending_rotation_reason
 		FROM run_contexts
 		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND tool = $4`,
 		workspaceID, topicID, agentID, tool).Scan(
 		&row.SessionRef, &row.DirRef, &row.SessionEpoch, &row.ConfigVersion, &row.Model, &row.PrefixHash,
-		&row.LastSyncedSequence, &row.MemoryHash, &row.TodosHash, &row.PendingRotationReason,
+		&row.TopicStateHash, &row.LastSyncedSequence, &row.MemoryHash, &row.TodosHash, &row.PendingRotationReason,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return contextRow{SessionEpoch: 1}, nil

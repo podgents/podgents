@@ -602,10 +602,10 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO run_contexts (
 				workspace_id, topic_id, agent_id, tool, session_ref, session_epoch, session_updated_at,
-				dir_ref, dir_updated_at, config_version, model, prefix_hash,
+				dir_ref, dir_updated_at, config_version, model, prefix_hash, topic_state_hash,
 				last_synced_sequence, memory_hash, todos_hash,
 				pending_rotation_reason, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $15, $6, $7, $6, $8, $9, $10, $11, $12, $13, '', $6)
+			VALUES ($1, $2, $3, $4, $5, $15, $6, $7, $6, $8, $9, $10, $16, $11, $12, $13, '', $6)
 			ON CONFLICT (workspace_id, topic_id, agent_id, tool) DO UPDATE
 			SET session_ref = CASE WHEN run_contexts.pending_rotation_reason <> '' THEN run_contexts.session_ref
 			                       ELSE coalesce(nullif(EXCLUDED.session_ref, ''), run_contexts.session_ref) END,
@@ -616,6 +616,7 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 			    config_version = EXCLUDED.config_version,
 			    model = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE run_contexts.model END,
 			    prefix_hash = EXCLUDED.prefix_hash,
+			    topic_state_hash = EXCLUDED.topic_state_hash,
 			    last_synced_sequence = CASE WHEN $14 THEN GREATEST(run_contexts.last_synced_sequence, EXCLUDED.last_synced_sequence)
 			                                ELSE EXCLUDED.last_synced_sequence END,
 			    memory_hash = EXCLUDED.memory_hash,
@@ -625,7 +626,7 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 			WHERE run_contexts.session_epoch = $15`,
 			m.WorkspaceID, run.TopicID, run.AgentID, attempt.Tool, sessionRef, now, dirRef,
 			attempt.ConfigVersion, attempt.Model, attempt.PrefixHash,
-			syncedSeq, memHash, todosHash, isResumed, attemptEpoch); err != nil {
+			syncedSeq, memHash, todosHash, isResumed, attemptEpoch, attempt.TopicStateHash); err != nil {
 			return v1.RunResultResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 	}

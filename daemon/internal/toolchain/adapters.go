@@ -206,6 +206,9 @@ func (claudeAdapter) command(req Request, sessionID string, resume bool, binary 
 			args = append(args, "--allowedTools", "mcp__"+server.Name)
 		}
 	}
+	if strings.TrimSpace(req.SystemPrompt) != "" {
+		args = append(args, "--append-system-prompt", req.SystemPrompt)
+	}
 	args = append(args, filterExtraArgs(req.ExtraArgs, claudeBlockedArgs)...)
 	return append([]string{binary}, args...), nil
 }
@@ -490,6 +493,11 @@ func (piAdapter) command(req Request, sessionID string, resume bool, binary stri
 	// working directory. --approve trusts project files for this run only and persists nothing.
 	if len(req.Mcp) > 0 {
 		args = append(args, "--approve")
+	}
+	if strings.TrimSpace(req.systemPromptFile) != "" {
+		args = append(args, "--append-system-prompt", req.systemPromptFile)
+	} else if strings.TrimSpace(req.SystemPrompt) != "" {
+		args = append(args, "--append-system-prompt", req.SystemPrompt)
 	}
 	args = append(args, req.ExtraArgs...)
 	return append([]string{binary}, args...), nil
