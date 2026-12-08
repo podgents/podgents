@@ -617,7 +617,9 @@ async function triggerMacScreenRecordingPrompt(): Promise<void> {
   if (process.platform !== "darwin") return;
   try {
     await Promise.race([
-      desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }),
+      desktopCapturer
+        .getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } })
+        .catch(() => []),
       delay(400),
     ]);
   } catch {

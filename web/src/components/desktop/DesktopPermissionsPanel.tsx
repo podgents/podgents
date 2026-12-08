@@ -96,7 +96,7 @@ export function DesktopPermissionsPanel({
       onSnapshot(result.snapshot);
       if (item.id === "notifications") {
         const current = result.snapshot.items.find((entry) => entry.id === "notifications");
-        if (current?.state === "granted" || (!result.needsSettings && !result.error)) {
+        if (!result.error && (current?.state === "granted" || !result.needsSettings)) {
           toast({ message: t("notifications.system.testSent") });
         } else {
           toast({ message: t("notifications.system.testFailed"), tone: "error" });

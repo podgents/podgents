@@ -77,7 +77,7 @@ function adHocSignMacApp(appPath, expectedBundleId) {
 
 /** electron-builder afterSign hook for macOS bundles. */
 async function afterSign(context) {
-  if (context.electronPlatformName !== "darwin") return;
+  if (context.electronPlatformName !== "darwin" || process.platform !== "darwin") return;
   const appName = context.packager.appInfo.productFilename;
   const bundleId = context.packager.appInfo.id || "ai.podgents.desktop";
   const appPath = path.join(context.appOutDir, `${appName}.app`);
