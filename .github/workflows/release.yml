@@ -13,11 +13,15 @@ on:
         type: boolean
         default: false
       publish_docker_hub:
-        description: Push multi-arch container image to Docker Hub
+        description: Push multi-arch container images to Docker Hub
         type: boolean
         default: true
       publish_ghcr:
-        description: Push multi-arch container image to GitHub Container Registry (ghcr.io)
+        description: Push multi-arch container images to GitHub Container Registry (ghcr.io)
+        type: boolean
+        default: true
+      publish_vdesktop:
+        description: Build and push multi-arch virtual desktop container image
         type: boolean
         default: true
       publish_desktop:
@@ -42,6 +46,13 @@ jobs:
       web_version: ${{ steps.versions.outputs.web_version }}
       daemon_version: ${{ steps.versions.outputs.daemon_version }}
       desktop_version: ${{ steps.versions.outputs.desktop_version }}
+      vdesktop_image_tag: ${{ steps.versions.outputs.vdesktop_image_tag }}
+      agent_browser_version: ${{ steps.versions.outputs.agent_browser_version }}
+      agent_desktop_version: ${{ steps.versions.outputs.agent_desktop_version }}
+      ghcr_repo: ${{ steps.versions.outputs.ghcr_repo }}
+      vdesktop_ghcr_repo: ${{ steps.versions.outputs.vdesktop_ghcr_repo }}
+      dockerhub_repo: ${{ steps.versions.outputs.dockerhub_repo }}
+      vdesktop_dockerhub_repo: ${{ steps.versions.outputs.vdesktop_dockerhub_repo }}
       tag: ${{ steps.versions.outputs.tag }}
       commit: ${{ steps.versions.outputs.commit }}
     steps:
@@ -51,6 +62,9 @@ jobs:
 
       - name: Check version consistency and read release versions
         id: versions
+        env:
+          DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+          DOCKERHUB_VDESKTOP_REPOSITORY: ${{ vars.DOCKERHUB_VDESKTOP_REPOSITORY }}
         run: |
           ./scripts/version.sh check
           product_version=$(./scripts/version.sh get product)
@@ -58,6 +72,13 @@ jobs:
           web_version=$(./scripts/version.sh get web)
           daemon_version=$(./scripts/version.sh get daemon)
           desktop_version=$(./scripts/version.sh get desktop)
+          vdesktop_image_tag=$(./scripts/version.sh vdesktop-image-tag)
+          agent_browser_version=$(./scripts/version.sh agent-browser)
+          agent_desktop_version=$(./scripts/version.sh agent-desktop)
+          ghcr_repo="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          vdesktop_ghcr_repo="${ghcr_repo}-vdesktop"
+          dockerhub_repo="${DOCKERHUB_REPOSITORY:-podgents/podgents}"
+          vdesktop_dockerhub_repo="${DOCKERHUB_VDESKTOP_REPOSITORY:-${dockerhub_repo}-vdesktop}"
           tag="v${controlplane_version}"
           commit=$(git rev-parse --short HEAD)
 
@@ -82,6 +103,13 @@ jobs:
             echo "web_version=${web_version}"
             echo "daemon_version=${daemon_version}"
             echo "desktop_version=${desktop_version}"
+            echo "vdesktop_image_tag=${vdesktop_image_tag}"
+            echo "agent_browser_version=${agent_browser_version}"
+            echo "agent_desktop_version=${agent_desktop_version}"
+            echo "ghcr_repo=${ghcr_repo}"
+            echo "vdesktop_ghcr_repo=${vdesktop_ghcr_repo}"
+            echo "dockerhub_repo=${dockerhub_repo}"
+            echo "vdesktop_dockerhub_repo=${vdesktop_dockerhub_repo}"
             echo "tag=${tag}"
             echo "commit=${commit}"
           } >> "$GITHUB_OUTPUT"
@@ -248,8 +276,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: |
-            ghcr.io/${{ github.repository }},enable=${{ inputs.publish_ghcr }}
-            ${{ vars.DOCKERHUB_REPOSITORY || 'podgents/podgents' }},enable=${{ inputs.publish_docker_hub }}
+            ${{ needs.prepare.outputs.ghcr_repo }},enable=${{ inputs.publish_ghcr }}
+            ${{ needs.prepare.outputs.dockerhub_repo }},enable=${{ inputs.publish_docker_hub }}
           labels: |
             org.opencontainers.image.title=PodGents
             org.opencontainers.image.description=Self-hosted multi-agent workspace and delivery platform
@@ -264,7 +292,7 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ needs.prepare.outputs.ghcr_repo }},push-by-digest=true,name-canonical=true,push=true
           provenance: false
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -281,7 +309,7 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          outputs: type=image,name=${{ vars.DOCKERHUB_REPOSITORY || 'podgents/podgents' }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ needs.prepare.outputs.dockerhub_repo }},push-by-digest=true,name-canonical=true,push=true
           provenance: false
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -346,8 +374,8 @@ jobs:
 
       - name: Publish multi-arch manifests
         env:
-          GHCR_IMAGE: ghcr.io/${{ github.repository }}
-          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_REPOSITORY || 'podgents/podgents' }}
+          GHCR_IMAGE: ${{ needs.prepare.outputs.ghcr_repo }}
+          DOCKERHUB_IMAGE: ${{ needs.prepare.outputs.dockerhub_repo }}
           PUBLISH_GHCR: ${{ inputs.publish_ghcr }}
           PUBLISH_DOCKER_HUB: ${{ inputs.publish_docker_hub }}
           CP_VER: ${{ needs.prepare.outputs.controlplane_version }}
@@ -375,8 +403,193 @@ jobs:
           }
 
           if [ "$PUBLISH_GHCR" = "true" ]; then
-            ghcr_image=$(printf '%s' "$GHCR_IMAGE" | tr '[:upper:]' '[:lower:]')
-            publish_manifest "$ghcr_image" "ghcr"
+            publish_manifest "$GHCR_IMAGE" "ghcr"
+          fi
+          if [ "$PUBLISH_DOCKER_HUB" = "true" ]; then
+            publish_manifest "$DOCKERHUB_IMAGE" "dockerhub"
+          fi
+
+  vdesktop-container-build:
+    name: Build virtual desktop container (${{ matrix.platform }})
+    needs: prepare
+    if: ${{ inputs.publish_vdesktop && (inputs.publish_ghcr || inputs.publish_docker_hub) }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            os: ubuntu-latest
+            slug: linux-amd64
+          - platform: linux/arm64
+            os: ubuntu-24.04-arm
+            slug: linux-arm64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Validate Docker Hub credentials
+        if: ${{ inputs.publish_docker_hub }}
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets are required when publish_docker_hub is enabled."
+            exit 1
+          fi
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ inputs.publish_ghcr }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: ${{ inputs.publish_docker_hub }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Generate virtual desktop container metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: |
+            ${{ needs.prepare.outputs.vdesktop_ghcr_repo }},enable=${{ inputs.publish_ghcr }}
+            ${{ needs.prepare.outputs.vdesktop_dockerhub_repo }},enable=${{ inputs.publish_docker_hub }}
+          labels: |
+            org.opencontainers.image.title=PodGents Virtual Desktop
+            org.opencontainers.image.description=Optional isolated Linux virtual desktop runtime image for PodGents agents
+            org.opencontainers.image.url=https://podgents.com
+            org.opencontainers.image.source=https://github.com/podgents/podgents
+            org.opencontainers.image.licenses=LicenseRef-PodGents
+
+      - name: Build and push GHCR virtual desktop image by digest
+        id: build_ghcr
+        if: ${{ inputs.publish_ghcr }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/vdesktop/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ needs.prepare.outputs.vdesktop_ghcr_repo }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AGENT_DESKTOP_VERSION=${{ needs.prepare.outputs.agent_desktop_version }}
+            AGENT_BROWSER_VERSION=${{ needs.prepare.outputs.agent_browser_version }}
+          cache-from: type=gha,scope=vdesktop-${{ matrix.slug }}
+          cache-to: type=gha,mode=max,scope=vdesktop-${{ matrix.slug }}
+
+      - name: Build and push Docker Hub virtual desktop image by digest
+        id: build_dockerhub
+        if: ${{ inputs.publish_docker_hub }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/vdesktop/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ needs.prepare.outputs.vdesktop_dockerhub_repo }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AGENT_DESKTOP_VERSION=${{ needs.prepare.outputs.agent_desktop_version }}
+            AGENT_BROWSER_VERSION=${{ needs.prepare.outputs.agent_browser_version }}
+          cache-from: type=gha,scope=vdesktop-${{ matrix.slug }}
+          cache-to: type=gha,mode=max,scope=vdesktop-${{ matrix.slug }}
+
+      - name: Export virtual desktop image digests
+        env:
+          GHCR_DIGEST: ${{ steps.build_ghcr.outputs.digest }}
+          DOCKERHUB_DIGEST: ${{ steps.build_dockerhub.outputs.digest }}
+          SLUG: ${{ matrix.slug }}
+        run: |
+          mkdir -p /tmp/digests
+          if [ -n "$GHCR_DIGEST" ]; then
+            printf '%s\n' "$GHCR_DIGEST" > "/tmp/digests/ghcr-${SLUG}"
+          fi
+          if [ -n "$DOCKERHUB_DIGEST" ]; then
+            printf '%s\n' "$DOCKERHUB_DIGEST" > "/tmp/digests/dockerhub-${SLUG}"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vdesktop-digest-${{ matrix.slug }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  vdesktop-container:
+    name: Publish multi-arch virtual desktop manifests
+    needs: [prepare, vdesktop-container-build]
+    if: ${{ inputs.publish_vdesktop && (inputs.publish_ghcr || inputs.publish_docker_hub) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vdesktop-digest-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ inputs.publish_ghcr }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: ${{ inputs.publish_docker_hub }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publish multi-arch virtual desktop manifests
+        env:
+          GHCR_IMAGE: ${{ needs.prepare.outputs.vdesktop_ghcr_repo }}
+          DOCKERHUB_IMAGE: ${{ needs.prepare.outputs.vdesktop_dockerhub_repo }}
+          PUBLISH_GHCR: ${{ inputs.publish_ghcr }}
+          PUBLISH_DOCKER_HUB: ${{ inputs.publish_docker_hub }}
+          VDESKTOP_TAG: ${{ needs.prepare.outputs.vdesktop_image_tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          tags=("${VDESKTOP_TAG}")
+          if [ "$PRERELEASE" != "true" ] && [ "$VDESKTOP_TAG" != "latest" ]; then
+            tags+=("latest")
+          fi
+
+          publish_manifest() {
+            local image=$1 prefix=$2
+            local tag_args=() sources=() f digest
+            for tag in "${tags[@]}"; do
+              tag_args+=(-t "${image}:${tag}")
+            done
+            for f in /tmp/digests/${prefix}-*; do
+              [ -f "$f" ] || { echo "::error::Missing digest files for ${prefix}"; exit 1; }
+              digest=$(tr -d '[:space:]' < "$f")
+              sources+=("${image}@${digest}")
+            done
+            docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+            docker buildx imagetools inspect "${image}:${VDESKTOP_TAG}"
+          }
+
+          if [ "$PUBLISH_GHCR" = "true" ]; then
+            publish_manifest "$GHCR_IMAGE" "ghcr"
           fi
           if [ "$PUBLISH_DOCKER_HUB" = "true" ]; then
             publish_manifest "$DOCKERHUB_IMAGE" "dockerhub"
@@ -384,13 +597,16 @@ jobs:
 
   github-release:
     name: Publish GitHub Release
-    needs: [prepare, server-and-agent, desktop, container]
+    needs: [prepare, server-and-agent, desktop, container-build, container, vdesktop-container-build, vdesktop-container]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
       needs.server-and-agent.result == 'success' &&
       (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') &&
-      (needs.container.result == 'success' || needs.container.result == 'skipped')
+      (needs.container-build.result == 'success' || needs.container-build.result == 'skipped') &&
+      (needs.container.result == 'success' || needs.container.result == 'skipped') &&
+      (needs.vdesktop-container-build.result == 'success' || needs.vdesktop-container-build.result == 'skipped') &&
+      (needs.vdesktop-container.result == 'success' || needs.vdesktop-container.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -424,13 +640,17 @@ jobs:
           WEB_VER: ${{ needs.prepare.outputs.web_version }}
           DAEMON_VER: ${{ needs.prepare.outputs.daemon_version }}
           DESKTOP_VER: ${{ needs.prepare.outputs.desktop_version }}
-          DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPOSITORY || 'podgents/podgents' }}
-          GHCR_REPO: ghcr.io/${{ github.repository }}
+          VDESKTOP_TAG: ${{ needs.prepare.outputs.vdesktop_image_tag }}
+          DOCKERHUB_REPO: ${{ needs.prepare.outputs.dockerhub_repo }}
+          GHCR_REPO: ${{ needs.prepare.outputs.ghcr_repo }}
+          VDESKTOP_DOCKERHUB_REPO: ${{ needs.prepare.outputs.vdesktop_dockerhub_repo }}
+          VDESKTOP_GHCR_REPO: ${{ needs.prepare.outputs.vdesktop_ghcr_repo }}
           GITHUB_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ inputs.prerelease }}
           PUBLISH_DOCKER_HUB: ${{ inputs.publish_docker_hub }}
           PUBLISH_GHCR: ${{ inputs.publish_ghcr }}
+          PUBLISH_VDESKTOP: ${{ inputs.publish_vdesktop }}
           PUBLISH_DESKTOP: ${{ inputs.publish_desktop }}
         run: |
           python3 - <<'PY' > release-notes.md
@@ -470,10 +690,19 @@ jobs:
           cp_ver = os.environ["CP_VER"]
           if os.environ["PUBLISH_GHCR"] == "true":
               ghcr = os.environ["GHCR_REPO"].lower()
-              images.append(f"- GitHub Container Registry: `{ghcr}:{cp_ver}`")
+              images.append(f"- Control plane (GHCR): `{ghcr}:{cp_ver}`")
           if os.environ["PUBLISH_DOCKER_HUB"] == "true":
               hub = os.environ["DOCKERHUB_REPO"]
-              images.append(f"- Docker Hub: `{hub}:{cp_ver}`")
+              images.append(f"- Control plane (Docker Hub): `{hub}:{cp_ver}`")
+
+          if os.environ["PUBLISH_VDESKTOP"] == "true":
+              vd_tag = os.environ["VDESKTOP_TAG"]
+              if os.environ["PUBLISH_GHCR"] == "true":
+                  vd_ghcr = os.environ["VDESKTOP_GHCR_REPO"].lower()
+                  images.append(f"- Virtual desktop (GHCR): `{vd_ghcr}:{vd_tag}`")
+              if os.environ["PUBLISH_DOCKER_HUB"] == "true":
+                  vd_hub = os.environ["VDESKTOP_DOCKERHUB_REPO"]
+                  images.append(f"- Virtual desktop (Docker Hub): `{vd_hub}:{vd_tag}`")
 
           if images:
               out.append("## Container Images\n\n" + "\n".join(images))

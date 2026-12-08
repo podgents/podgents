@@ -15,6 +15,8 @@
 #   scripts/version.sh pi                    print the bundled Pi version
 #   scripts/version.sh agent-browser         print the bundled agent-browser version
 #   scripts/version.sh agent-desktop         print the bundled agent-desktop version
+#   scripts/version.sh boxlite               print the pinned BoxLite version
+#   scripts/version.sh vdesktop-image-tag    print the virtual desktop OCI image tag
 #   scripts/version.sh check                 fail when versions.env or a mirrored manifest is out of sync
 #   scripts/version.sh sync                  rewrite mirrored manifests from versions.env
 #   scripts/version.sh bump <component>      increase one artifact revision
@@ -135,6 +137,15 @@ check_builtin_go_version() {
     fail "$rel $sym is '$actual', expected '$expected' (must match versions.env)"
 }
 
+# check_dockerfile_arg verifies a Dockerfile ARG default matches versions.env.
+check_dockerfile_arg() {
+  local rel=$1 arg=$2 expected=$3 file="$ROOT/$1" actual
+  actual=$(sed -nE "s/^[[:space:]]*ARG[[:space:]]+${arg}=([^[:space:]]+).*/\1/p" "$file" | head -1)
+  [ -n "$actual" ] || fail "$rel is missing ARG $arg"
+  [ "$actual" = "$expected" ] ||
+    fail "$rel ARG $arg is '$actual', expected '$expected' (must match versions.env)"
+}
+
 # add_missing_artifact_keys appends artifact keys the file does not carry yet.
 #
 # Rewriting an existing line cannot introduce a key that a later release added, so a config
@@ -216,10 +227,12 @@ sync_manifests() {
 }
 
 write_versions() {
-  local product=$1 still=$2 pi browser agent
+  local product=$1 still=$2 pi browser agent boxlite vdesktop_tag
   pi=$(read_key PI_VERSION)
   browser=$(read_key AGENT_BROWSER_VERSION)
   agent=$(read_key AGENT_DESKTOP_VERSION)
+  boxlite=$(read_key BOXLITE_VERSION)
+  vdesktop_tag=$(read_key VDESKTOP_IMAGE_TAG)
   cat >"$VERSIONS_FILE" <<EOF
 # Release versions. PRODUCT_VERSION is the shared line every artifact starts with; each artifact
 # carries its own revision that only increases when that artifact changed.
@@ -240,6 +253,10 @@ DESKTOP_REV=${still}
 PI_VERSION=${pi}
 AGENT_BROWSER_VERSION=${browser}
 AGENT_DESKTOP_VERSION=${agent}
+
+# Optional on-demand Linux virtual desktop runtime and OCI image versions.
+BOXLITE_VERSION=${boxlite}
+VDESKTOP_IMAGE_TAG=${vdesktop_tag}
 EOF
 }
 
@@ -252,21 +269,29 @@ check_all() {
     valid_component_version "$component" "$version" ||
       fail "${component} version '$version' has the wrong shape"
   done
-  for name in PI_VERSION AGENT_BROWSER_VERSION AGENT_DESKTOP_VERSION; do
+  for name in PI_VERSION AGENT_BROWSER_VERSION AGENT_DESKTOP_VERSION BOXLITE_VERSION; do
     current=$(read_key "$name")
     [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
       fail "${name} must be x.y.z, got '$current'"
   done
+  current=$(read_key VDESKTOP_IMAGE_TAG)
+  [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]] ||
+    fail "VDESKTOP_IMAGE_TAG must be x.y.z (optionally with .rev or -suffix), got '$current'"
 
   for entry in \
     "daemon/internal/tools/builtin_runtime.go:DefaultAgentBrowserVersion:AGENT_BROWSER_VERSION" \
     "daemon/internal/tools/builtin_runtime.go:DefaultAgentDesktopVersion:AGENT_DESKTOP_VERSION" \
+    "daemon/internal/vdesktop/config.go:DefaultBoxLiteVersion:BOXLITE_VERSION" \
+    "daemon/internal/vdesktop/config.go:DefaultImageTag:VDESKTOP_IMAGE_TAG" \
     "server/internal/skill/builtin.go:builtinAgentBrowserVersion:AGENT_BROWSER_VERSION" \
     "server/internal/skill/builtin.go:builtinAgentDesktopVersion:AGENT_DESKTOP_VERSION"; do
     file=${entry%%:*}
     rest=${entry#*:}
     check_builtin_go_version "$file" "${rest%%:*}" "$(read_key "${rest#*:}")"
   done
+
+  check_dockerfile_arg "deploy/vdesktop/Dockerfile" "AGENT_DESKTOP_VERSION" "$(read_key AGENT_DESKTOP_VERSION)"
+  check_dockerfile_arg "deploy/vdesktop/Dockerfile" "AGENT_BROWSER_VERSION" "$(read_key AGENT_BROWSER_VERSION)"
 
   expected=$(component_version web)
   [ "$(package_version "$ROOT/web/package.json")" = "$expected" ] ||
@@ -306,10 +331,11 @@ check_all() {
 show() {
   local commit
   commit=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
-  printf 'product       %s\ncontrolplane  %s\nweb           %s\ndaemon        %s\ndesktop       %s\npi            %s\nagent-browser %s\nagent-desktop %s\ncommit        %s\nsource        versions.env\n' \
+  printf 'product       %s\ncontrolplane  %s\nweb           %s\ndaemon        %s\ndesktop       %s\npi            %s\nagent-browser %s\nagent-desktop %s\nboxlite       %s\nvdesktop      %s\ncommit        %s\nsource        versions.env\n' \
     "$(product_version)" "$(component_version controlplane)" "$(component_version web)" \
     "$(component_version daemon)" "$(component_version desktop)" \
     "$(read_key PI_VERSION)" "$(read_key AGENT_BROWSER_VERSION)" "$(read_key AGENT_DESKTOP_VERSION)" \
+    "$(read_key BOXLITE_VERSION)" "$(read_key VDESKTOP_IMAGE_TAG)" \
     "$commit"
 }
 
@@ -369,6 +395,8 @@ case "${1:-show}" in
   pi) read_key PI_VERSION ;;
   agent-browser) read_key AGENT_BROWSER_VERSION ;;
   agent-desktop) read_key AGENT_DESKTOP_VERSION ;;
+  boxlite) read_key BOXLITE_VERSION ;;
+  vdesktop-image-tag) read_key VDESKTOP_IMAGE_TAG ;;
   show) show ;;
   check)
     check_all

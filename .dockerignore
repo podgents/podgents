@@ -18,3 +18,4 @@ brand/
 *.md
 !deploy/self-hosted/controlplane.yaml
 !THIRD_PARTY_NOTICES.md
+!deploy/vdesktop/THIRD_PARTY_NOTICES.md

@@ -60,8 +60,8 @@ make build && bin/podgents version --output json
 
 桌面端必须是 semver：npm 与 electron-builder 不接受四段号，所以 revision 放在预发布位。
 
-内置运行时（`PI_VERSION`、`AGENT_BROWSER_VERSION`、`AGENT_DESKTOP_VERSION`）记录上游 npm 包的精确版本，
-与发布线无关，只在跟随上游升级时修改。
+内置运行时（`PI_VERSION`、`AGENT_BROWSER_VERSION`、`AGENT_DESKTOP_VERSION`）与可选虚拟桌面版本
+（`BOXLITE_VERSION`、`VDESKTOP_IMAGE_TAG`）记录上游包或 OCI 镜像的固定版本，与组件 revision 分开维护。
 
 ```bash
 make version                          # 校验并打印
@@ -186,6 +186,16 @@ docker build \
   -t "podgents/podgents:$(./scripts/version.sh get controlplane)" .
 ```
 
+可选隔离 Linux 虚拟桌面镜像位于 `deploy/vdesktop/Dockerfile`，tag 读取 `VDESKTOP_IMAGE_TAG`：
+
+```bash
+docker build \
+  -f deploy/vdesktop/Dockerfile \
+  --build-arg AGENT_DESKTOP_VERSION="$(./scripts/version.sh agent-desktop)" \
+  --build-arg AGENT_BROWSER_VERSION="$(./scripts/version.sh agent-browser)" \
+  -t "ghcr.io/podgents/podgents-vdesktop:$(./scripts/version.sh vdesktop-image-tag)" .
+```
+
 ### 5.3 前端与桌面开发
 
 | 变量 | 默认 | 说明 |
@@ -215,9 +225,12 @@ make build
 5. 把控制端与桌面端产物及校验文件上传到 GitHub Releases 或静态目录。
    如需通过 GitHub Actions 发版，可在 **Actions → Release → Run workflow** 手动触发
    `.github/workflows/release.yml`：工作流会自动构建服务端/Agent 压缩包与多平台桌面端安装包，
-   将多架构容器镜像推送到 GHCR（`ghcr.io/<owner>/podgents`）和 Docker Hub（`podgents/podgents`，
-   需配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` Secrets），并创建 `v<controlplane_version>`
-   的 GitHub Release 及统一的 `SHA256SUMS`。
+   将控制端（`ghcr.io/<owner>/podgents`、`podgents/podgents`）和虚拟桌面
+   （`ghcr.io/<owner>/podgents-vdesktop`、`podgents/podgents-vdesktop`，受 `publish_vdesktop` 控制、
+   按 `VDESKTOP_IMAGE_TAG` 打标）的多架构容器镜像推送到 GHCR 和 Docker Hub（Docker Hub 需配置
+   `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` Secrets，可选通过 `DOCKERHUB_REPOSITORY` 与
+   `DOCKERHUB_VDESKTOP_REPOSITORY` 覆盖仓库名），并创建 `v<controlplane_version>` 的 GitHub Release
+   及统一的 `SHA256SUMS`。
 6. 从公网地址校验，不信任本地文件：
 
 ```bash
