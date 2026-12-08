@@ -308,10 +308,25 @@ func (e *botTestEnv) createDualSlotAgent(token, workspaceID, machineID, name, vi
 	return str(resp.body, "id")
 }
 
-// TestBotMigration0007Reversible checks that migrations 0012 through 0007 roll back cleanly and reapply.
+// TestBotMigration0007Reversible checks that migrations 0013 through 0007 roll back cleanly and reapply.
 func TestBotMigration0007Reversible(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_mig_it")
 	ctx := context.Background()
+
+	rolled13, err := env.store.MigrateDown(ctx)
+	if err != nil {
+		t.Fatalf("MigrateDown 13 failed: %v", err)
+	}
+	if rolled13 != 13 {
+		t.Fatalf("expected rollback of migration 13, got %d", rolled13)
+	}
+	var memEntriesReg *string
+	if err := env.pool.QueryRow(ctx, `SELECT to_regclass('agent_bot_memory_entries')::text`).Scan(&memEntriesReg); err != nil {
+		t.Fatalf("check agent_bot_memory_entries regclass: %v", err)
+	}
+	if memEntriesReg != nil {
+		t.Fatalf("agent_bot_memory_entries should be dropped after MigrateDown 13, got %q", *memEntriesReg)
+	}
 
 	rolled12, err := env.store.MigrateDown(ctx)
 	if err != nil {
@@ -319,13 +334,6 @@ func TestBotMigration0007Reversible(t *testing.T) {
 	}
 	if rolled12 != 12 {
 		t.Fatalf("expected rollback of migration 12, got %d", rolled12)
-	}
-	var memEntriesReg *string
-	if err := env.pool.QueryRow(ctx, `SELECT to_regclass('agent_bot_memory_entries')::text`).Scan(&memEntriesReg); err != nil {
-		t.Fatalf("check agent_bot_memory_entries regclass: %v", err)
-	}
-	if memEntriesReg != nil {
-		t.Fatalf("agent_bot_memory_entries should be dropped after MigrateDown 12, got %q", *memEntriesReg)
 	}
 
 	rolled11, err := env.store.MigrateDown(ctx)
@@ -404,8 +412,8 @@ func TestBotMigration0007Reversible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateUp after rollback failed: %v", err)
 	}
-	if len(applied) != 6 || applied[0] != 7 || applied[1] != 8 || applied[2] != 9 || applied[3] != 10 || applied[4] != 11 || applied[5] != 12 {
-		t.Fatalf("expected re-applying migrations [7 8 9 10 11 12], got %+v", applied)
+	if len(applied) != 7 || applied[0] != 7 || applied[1] != 8 || applied[2] != 9 || applied[3] != 10 || applied[4] != 11 || applied[5] != 12 || applied[6] != 13 {
+		t.Fatalf("expected re-applying migrations [7 8 9 10 11 12 13], got %+v", applied)
 	}
 }
 
