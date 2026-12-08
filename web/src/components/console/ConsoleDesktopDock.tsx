@@ -1,5 +1,6 @@
 import { Check, Layers, LayoutGrid, MoreHorizontal, Plus, RefreshCw, RotateCcw, SquarePen } from "lucide-react";
 
+import { TopbarBotDock } from "@/components/shell/BotDock";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuItem } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -177,6 +178,8 @@ export function ConsoleDesktopDock({
       ) : null}
 
       <span aria-hidden="true" className="h-4 w-px flex-none bg-line-soft" />
+
+      <TopbarBotDock compact className="size-7 rounded-full" />
 
       {onNewTopic ? (
         <Button

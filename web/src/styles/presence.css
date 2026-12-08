@@ -236,3 +236,343 @@
   opacity: 0.6;
   pointer-events: none;
 }
+
+/* ============ Topbar Bot Dock & Floating Drawer ============ */
+.bot-dock-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 3px 11px 3px 5px;
+  border-radius: 9999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2) 86%, var(--surface));
+  color: var(--ink);
+  transition:
+    transform 0.24s var(--spring),
+    border-color 0.2s var(--ease),
+    background-color 0.2s var(--ease),
+    box-shadow 0.24s var(--ease);
+}
+
+.bot-dock-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--sage-300);
+  background: color-mix(in srgb, var(--sage-50) 80%, var(--surface));
+  box-shadow: 0 4px 12px -6px color-mix(in srgb, var(--brand) 28%, transparent);
+}
+
+.bot-dock-pill:active {
+  transform: translateY(0) scale(0.97);
+}
+
+.bot-dock-pill[data-open="true"] {
+  border-color: color-mix(in srgb, var(--brand-500) 48%, var(--line));
+  background: color-mix(in srgb, var(--sage-100) 70%, var(--surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
+.bot-dock-pill[data-state="working"],
+.bot-dock-pill[data-state="queued"] {
+  border-color: var(--terra-200);
+  background: color-mix(in srgb, var(--terra-50) 75%, var(--surface));
+}
+
+.bot-dock-pill[data-state="working"]:hover,
+.bot-dock-pill[data-state="queued"]:hover {
+  border-color: color-mix(in srgb, var(--terra) 55%, var(--terra-200));
+  box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--terra) 36%, transparent);
+}
+
+.bot-dock-pill[data-state="needs_you"],
+.bot-dock-pill[data-state="budget_reached"] {
+  border-color: var(--warn-line);
+  background: color-mix(in srgb, var(--warn-bg) 72%, var(--surface));
+}
+
+.bot-dock-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 3px;
+  border-radius: 9999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2) 88%, var(--surface));
+  transition: border-color 0.2s var(--ease), box-shadow 0.22s var(--ease);
+}
+
+.bot-dock-cluster:hover {
+  border-color: var(--line-2);
+}
+
+.bot-dock-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  height: 28px;
+  padding: 2px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  transition:
+    padding 0.28s var(--spring),
+    gap 0.28s var(--spring),
+    background-color 0.2s var(--ease),
+    border-color 0.2s var(--ease),
+    transform 0.2s var(--spring);
+}
+
+.bot-dock-chip:active {
+  transform: scale(0.96);
+}
+
+.bot-dock-chip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    max-width 0.32s var(--spring),
+    opacity 0.2s var(--ease);
+}
+
+.bot-dock-chip:hover,
+.bot-dock-chip:focus-visible,
+.bot-dock-chip[data-open="true"],
+.bot-dock-chip[data-featured="true"] {
+  gap: 6px;
+  padding: 2px 9px 2px 3px;
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+.bot-dock-chip[data-open="true"] {
+  border-color: color-mix(in srgb, var(--brand-500) 44%, var(--line));
+  background: color-mix(in srgb, var(--sage-100) 65%, var(--surface));
+}
+
+.bot-dock-chip[data-state="working"]:is(:hover, :focus-visible, [data-open="true"], [data-featured="true"]),
+.bot-dock-chip[data-state="queued"]:is(:hover, :focus-visible, [data-open="true"], [data-featured="true"]) {
+  border-color: var(--terra-200);
+  background: color-mix(in srgb, var(--terra-50) 78%, var(--surface));
+}
+
+.bot-dock-chip[data-state="needs_you"]:is(:hover, :focus-visible, [data-open="true"], [data-featured="true"]),
+.bot-dock-chip[data-state="budget_reached"]:is(:hover, :focus-visible, [data-open="true"], [data-featured="true"]) {
+  border-color: var(--warn-line);
+  background: color-mix(in srgb, var(--warn-bg) 74%, var(--surface));
+}
+
+.bot-dock-chip:hover .bot-dock-chip-label,
+.bot-dock-chip:focus-visible .bot-dock-chip-label,
+.bot-dock-chip[data-open="true"] .bot-dock-chip-label,
+.bot-dock-chip[data-featured="true"] .bot-dock-chip-label {
+  max-width: 112px;
+  opacity: 1;
+}
+
+.bot-dock-compact {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 10px;
+  transition:
+    transform 0.22s var(--spring),
+    background-color 0.18s var(--ease);
+}
+
+.bot-dock-compact:hover {
+  transform: translateY(-1px);
+}
+
+.bot-dock-compact:active {
+  transform: scale(0.95);
+}
+
+/* Lively avatar micro-interactions across single pill, multi-bot chip, and compact trigger */
+.bot-dock-ava {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  transition: transform 0.28s var(--spring);
+}
+
+.bot-dock-pill:hover .bot-dock-ava,
+.bot-dock-chip:hover .bot-dock-ava,
+.bot-dock-compact:hover .bot-dock-ava {
+  transform: scale(1.1) rotate(-5deg);
+}
+
+.bot-dock-pill:hover svg.gent .ts-s0,
+.bot-dock-chip:hover svg.gent .ts-s0,
+.bot-dock-compact:hover svg.gent .ts-s0 {
+  transform: translate(-2.5px, -2.5px);
+}
+
+.bot-dock-pill:hover svg.gent .ts-s1,
+.bot-dock-chip:hover svg.gent .ts-s1,
+.bot-dock-compact:hover svg.gent .ts-s1 {
+  transform: translate(2.5px, -2.5px);
+}
+
+.bot-dock-pill:hover svg.gent .ts-s2,
+.bot-dock-chip:hover svg.gent .ts-s2,
+.bot-dock-compact:hover svg.gent .ts-s2 {
+  transform: translate(2.5px, 2.5px);
+}
+
+.bot-dock-pill:hover svg.gent .ts-s3,
+.bot-dock-chip:hover svg.gent .ts-s3,
+.bot-dock-compact:hover svg.gent .ts-s3 {
+  transform: translate(-2.5px, 2.5px);
+}
+
+/* Working orbital arc */
+.bot-dock-orbit {
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--terra);
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+  pointer-events: none;
+  animation: spin 1.15s linear infinite;
+}
+
+/* Corner live dot with subtle breathe or attention ripple */
+.bot-dock-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--surface);
+  pointer-events: none;
+}
+
+.bot-dock-dot.is-ok {
+  background: var(--jade);
+  animation: bot-dock-breathe 3.2s ease-in-out infinite;
+}
+
+.bot-dock-dot.is-run {
+  background: var(--terra);
+}
+
+.bot-dock-dot.is-warn {
+  background: var(--amber);
+}
+
+.bot-dock-dot.is-idle {
+  background: var(--ink-4);
+}
+
+.bot-dock-dot.is-off {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1.5px var(--ink-4);
+}
+
+.bot-dock-dot.is-ping::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 9999px;
+  border: 1.5px solid currentColor;
+  animation: bot-dock-ripple 2.1s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+
+.bot-dock-dot.is-warn.is-ping {
+  color: var(--amber);
+}
+
+.bot-dock-dot.is-unread {
+  background: var(--brand-500);
+  color: var(--brand-500);
+}
+
+/* Compact 3-bar kinetic wave for working Bots */
+.bot-dock-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+  color: var(--terra);
+}
+
+.bot-dock-wave i {
+  display: block;
+  width: 2.5px;
+  height: 100%;
+  border-radius: 9999px;
+  background: currentColor;
+  transform-origin: center;
+  animation: bot-dock-eq 1.1s ease-in-out infinite;
+}
+
+.bot-dock-wave i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.bot-dock-wave i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+/* Floating non-disruptive side drawer entrance */
+[data-slot="sheet-content"].bot-drawer-surface[data-state="open"] {
+  animation: bot-drawer-in 0.28s var(--ease) both;
+}
+
+@keyframes bot-dock-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.86);
+    opacity: 0.72;
+  }
+}
+
+@keyframes bot-dock-ripple {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+@keyframes bot-dock-eq {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes bot-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(20px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

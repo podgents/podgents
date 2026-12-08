@@ -33,6 +33,7 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>();
+const invalidationListeners = new Map<string, Set<() => void>>();
 
 export interface SharedReadHandle<T> {
   promise: Promise<T>;
@@ -129,6 +130,27 @@ export function peekShared<T>(key: string, options: SharedReadOptions = {}): { v
  */
 export function invalidateShared(key: string): void {
   entries.delete(key);
+  const listeners = invalidationListeners.get(key);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    listener();
+  }
+}
+
+/** Subscribes to explicit cache invalidations for one read key and returns an unsubscribe callback. */
+export function subscribeSharedInvalidation(key: string, listener: () => void): () => void {
+  let set = invalidationListeners.get(key);
+  if (!set) {
+    set = new Set();
+    invalidationListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = invalidationListeners.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) invalidationListeners.delete(key);
+  };
 }
 
 /** Drop every cached read; used on workspace or instance switches and by tests. */
@@ -137,6 +159,7 @@ export function resetSharedReads(): void {
     if (entry.settledAt === null) entry.controller.abort();
   }
   entries.clear();
+  invalidationListeners.clear();
 }
 
 /** Evict the least recently settled entry when the cache grows past its bound. */

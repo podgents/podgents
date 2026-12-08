@@ -5,6 +5,7 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { AgentPresence } from "@/components/gent/AgentPresence";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import { TopbarBotDock } from "@/components/shell/BotDock";
 import { NotificationBell } from "@/components/shell/NotificationCenter";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { Composer } from "@/components/topics/Composer";
@@ -553,6 +554,7 @@ export function TopicConversationPane({
                   </span>
                 ) : null}
                 <div className="right">
+                  <TopbarBotDock compact />
                   <NotificationBell />
                 </div>
               </div>
@@ -713,7 +715,8 @@ export function TopicConversationPane({
                 ) : null}
                 <div className="right">
                   {!embedded ? (
-                    <span className="desk:hidden">
+                    <span className="inline-flex items-center gap-1 desk:hidden">
+                      <TopbarBotDock compact />
                       <NotificationBell />
                     </span>
                   ) : null}

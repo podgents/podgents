@@ -11,6 +11,7 @@ import { ArrowUp, Columns3, PanelRight, RotateCcw, Search, SquarePen, X } from "
 
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { TopbarBotDock } from "@/components/shell/BotDock";
 import { NotificationBell } from "@/components/shell/NotificationCenter";
 import { QuickFilters } from "@/components/topics/QuickFilters";
 import { TopicCard, type CardResizeEdge } from "@/components/topics/TopicCard";
@@ -804,7 +805,8 @@ export function TopicCardsView({
               <span>{t("topics.plaza.runningBadge", { count: runningTopicCount })}</span>
             </button>
           ) : null}
-          <span className="ml-auto desk:hidden">
+          <span className="ml-auto inline-flex items-center gap-1 desk:hidden">
+            <TopbarBotDock compact />
             <NotificationBell />
           </span>
         </div>
