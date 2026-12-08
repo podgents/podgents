@@ -222,11 +222,18 @@ describe("BotMemoryTab long-term memory entries", () => {
     fireEvent.change(screen.getByPlaceholderText("回忆或检索记忆…"), { target: { value: "发布窗口" } });
     await waitFor(() => expect(screen.getByText("匹配 91%")).toBeInTheDocument());
     expect(screen.getByText("混合")).toBeInTheDocument();
-    const recallCall = fetchSpy.mock.calls.find(([u]) => String(u).endsWith("/bot/memory/recall"));
-    expect(recallCall).toBeTruthy();
-    expect(JSON.parse(String(recallCall?.[1]?.body))).toMatchObject({
+    const recallCallsBefore = fetchSpy.mock.calls.filter(([u]) => String(u).endsWith("/bot/memory/recall"));
+    expect(recallCallsBefore.length).toBe(1);
+    expect(JSON.parse(String(recallCallsBefore[0]?.[1]?.body))).toMatchObject({
       query: "发布窗口",
       reinforce: false,
+    });
+
+    // Mutating a recalled card while search is active automatically refreshes the recall results.
+    fireEvent.click(screen.getByRole("button", { name: "取消置顶" }));
+    await waitFor(() => {
+      const recallCallsAfter = fetchSpy.mock.calls.filter(([u]) => String(u).endsWith("/bot/memory/recall"));
+      expect(recallCallsAfter.length).toBe(2);
     });
   });
 });

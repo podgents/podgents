@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,6 +238,56 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 	if len(hybridItems) == 0 || str(hybridItems[0].(map[string]any)["entry"].(map[string]any), "id") != eCanaryID {
 		t.Fatalf("expected hybrid recall to surface canary entry via vector match, got %s", hybrid.raw)
 	}
+
+	// Updating text while embeddings are unavailable must clear the stale vector immediately.
+	env.bots.SetLLM(nil)
+	clearedEmb := env.request(http.MethodPatch, base+"/agents/"+agentID+"/bot/memory/entries/"+eCanaryID, ownerToken, map[string]any{
+		"summary": "Canary rollout checks (revised)",
+	})
+	expectStatus(t, clearedEmb, http.StatusOK, "update entry text clears stale embedding")
+	if clearedEmb.body["has_embedding"] != false {
+		t.Fatalf("expected stale embedding to be cleared on text edit, got %s", clearedEmb.raw)
+	}
+
+	// Post-run distillation on a public bot must enforce shared-memory write boundaries:
+	// regular member turns must never invoke distillation or insert shared memories.
+	var chatCalls atomic.Int32
+	distillMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chatCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `[{"kind":"semantic","summary":"Distilled member note","content":"Should only persist for authorized writers","tags":["distill"],"importance":3}]`,
+				},
+			}},
+		})
+	}))
+	defer distillMock.Close()
+	env.bots.SetLLM(llm.New(llm.Config{
+		APIKey:       "test-key",
+		BaseURL:      distillMock.URL,
+		DefaultModel: "mock-chat",
+	}))
+
+	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/messages", memberToken, map[string]any{
+		"body_format": "markdown",
+		"body":        "请帮我记住一条公开机器人长期记忆偏好，测试普通成员是否会触发后台提炼。",
+	}), http.StatusOK, "member post in public bot_home")
+	memLease := leaseOf(t, env.claim(machineToken), "claim member run")
+	_ = env.startRun(machineToken, str(memLease, "run_id"), str(memLease, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
+	})
+	_ = env.reportResult(machineToken, str(memLease, "run_id"), map[string]any{
+		"attempt_id": str(memLease, "attempt_id"), "daemon_instance": "daemon-test-1",
+		"state": "succeeded", "outcome": "replied", "duration_ms": 15,
+		"reply": map[string]any{"body_format": "markdown", "body": "收到，已完成你的查询请求。"},
+	})
+	time.Sleep(150 * time.Millisecond)
+	if got := chatCalls.Load(); got != 0 {
+		t.Fatalf("unauthorized member turn on public bot must not trigger distillation LLM calls, got %d", got)
+	}
+	env.bots.SetLLM(nil)
 
 	// 7. Consolidation: create near-duplicate + aged faded episodic entries, advance clock, and consolidate.
 	_ = env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{

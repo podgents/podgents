@@ -238,22 +238,43 @@ func tokenWeight(tok string) float64 {
 	return 1.0
 }
 
+// tokenCoverage measures lexical overlap between query and document token sets.
+// Combining query-side coverage with a guarded document-side coverage prevents long prompt cues
+// from diluting matches against concise memories while rejecting accidental single-token noise.
 func tokenCoverage(queryTokens []string, docTokens map[string]struct{}) float64 {
 	if len(queryTokens) == 0 || len(docTokens) == 0 {
 		return 0
 	}
-	var matched, total float64
+	var matched, totalQuery float64
 	for _, tok := range queryTokens {
 		w := tokenWeight(tok)
-		total += w
+		totalQuery += w
 		if _, ok := docTokens[tok]; ok {
 			matched += w
 		}
 	}
-	if total == 0 {
+	if totalQuery == 0 || matched == 0 {
 		return 0
 	}
-	return matched / total
+	qCov := matched / totalQuery
+	if matched < 1.8 {
+		return qCov
+	}
+	var totalDoc float64
+	for tok := range docTokens {
+		totalDoc += tokenWeight(tok)
+	}
+	if totalDoc == 0 {
+		return qCov
+	}
+	// Dampen doc-side coverage gently until multiple query terms match so long queries still rank
+	// multi-term hits ahead of shallow partial matches.
+	strength := math.Min(1.0, matched/3.0)
+	dCov := (matched / totalDoc) * strength
+	if dCov > qCov {
+		return dCov
+	}
+	return qCov
 }
 
 func tokenSet(tokens []string) map[string]struct{} {
@@ -803,12 +824,14 @@ func (s *Service) UpdateMemoryEntry(ctx context.Context, workspaceID, agentID, e
 		SET kind = $4, summary = $5, content = $6, tags = $7,
 		    importance = $8, pinned = $9, status = $10, archived_at = $11,
 		    superseded_by = CASE WHEN $10 = 'active' THEN NULL ELSE superseded_by END,
+		    embedding = CASE WHEN $13 THEN NULL ELSE embedding END,
+		    embedding_model = CASE WHEN $13 THEN '' ELSE embedding_model END,
 		    version = version + 1, updated_at = $12
 		WHERE workspace_id = $1 AND agent_id = $2 AND id = $3
 		RETURNING `+memoryEntryColumns,
 		workspaceID, agentID, entryID,
 		nextKind, nextSummary, nextContent, nextTags,
-		nextImportance, nextPinned, nextStatus, nextArchivedAt, now), now)
+		nextImportance, nextPinned, nextStatus, nextArchivedAt, now, textChanged), now)
 	if err != nil {
 		return MemoryEntry{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
@@ -1376,7 +1399,10 @@ func (s *Service) maintainDecayedMemories(ctx context.Context) error {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+memoryEntryColumns+`
 		FROM agent_bot_memory_entries
-		WHERE status = 'active' AND NOT pinned AND importance <= $1 AND updated_at < $2
+		WHERE status = 'active' AND NOT pinned AND importance <= $1
+		  AND updated_at < $2
+		  AND (last_recalled_at IS NULL OR last_recalled_at < $2)
+		ORDER BY coalesce(last_recalled_at, updated_at) ASC, id ASC
 		LIMIT 200`, DefaultMemoryImportance, now.Add(-14*24*time.Hour))
 	if err != nil {
 		return err

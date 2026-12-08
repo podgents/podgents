@@ -2,6 +2,7 @@ package bot
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,21 @@ func TestTokenizeAndLexicalMatchBilingual(t *testing.T) {
 	}
 	if miss > 0.05 {
 		t.Fatalf("expected near-zero miss score, got %f", miss)
+	}
+}
+
+func TestLongPromptCueDoesNotDiluteLexicalMatch(t *testing.T) {
+	longCue := strings.Repeat("2026-12-08 INFO worker heartbeat ok latency=4ms queue=0 host=node-a ", 12) +
+		"刚刚线上监控报警 Redis 延迟升高，帮我按平时排查步骤看看怎么处理。"
+	qToks := TokenizeMemoryText(longCue)
+
+	hit := ScoreLexicalMatch(longCue, qToks, "Redis 延迟升高排查路径", "优先检查 slowlog 与大 key，再核对连接池饱和度。", []string{"redis", "oncall"})
+	miss := ScoreLexicalMatch(longCue, qToks, "团队午餐偏好", "周五订轻食沙拉不加香菜", []string{"food"})
+	if hit < 0.25 {
+		t.Fatalf("long prompt cue diluted matching memory score to %f, want >= 0.25", hit)
+	}
+	if miss >= 0.08 {
+		t.Fatalf("unrelated memory should stay below minRel under long cue, got %f", miss)
 	}
 }
 

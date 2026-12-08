@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
 const (
@@ -34,19 +36,47 @@ func (s *Service) maybeDistillRunTurn(workspaceID, agentID, runID, traceID strin
 
 func (s *Service) distillRunTurn(ctx context.Context, workspaceID, agentID, runID, traceID string) {
 	var topicID, originUserID, provenance string
-	var homeTopicID string
+	var homeTopicID, delegatedBy, visibility, createdBy string
 	var enabled bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT r.topic_id::text, coalesce(r.origin_user_id::text, b.delegated_by::text, ''), coalesce(r.provenance, ''),
-		       coalesce(b.home_topic_id::text, ''), coalesce(b.enabled, false)
+		SELECT r.topic_id::text, coalesce(r.origin_user_id::text, ''), coalesce(r.provenance, ''),
+		       coalesce(b.home_topic_id::text, ''), coalesce(b.enabled, false),
+		       coalesce(b.delegated_by::text, ''), a.visibility, a.created_by::text
 		FROM runs r
 		JOIN agent_bots b ON b.workspace_id = r.workspace_id AND b.agent_id = r.agent_id
+		JOIN agents a ON a.workspace_id = r.workspace_id AND a.id = r.agent_id AND a.deleted_at IS NULL
 		WHERE r.workspace_id = $1 AND r.agent_id = $2 AND r.id = $3`,
-		workspaceID, agentID, runID).Scan(&topicID, &originUserID, &provenance, &homeTopicID, &enabled)
-	if err != nil || !enabled || topicID == "" || topicID != homeTopicID {
+		workspaceID, agentID, runID).Scan(
+		&topicID, &originUserID, &provenance, &homeTopicID, &enabled, &delegatedBy, &visibility, &createdBy,
+	)
+	if err != nil || !enabled || topicID == "" || topicID != homeTopicID || originUserID == "" {
 		return
 	}
 	if IsExternalProvenance(provenance) {
+		return
+	}
+
+	var managesAny bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM workspace_members m
+			LEFT JOIN workspace_roles r ON r.id = m.role_id AND r.workspace_id = m.workspace_id
+			WHERE m.workspace_id = $1 AND m.user_id = $2 AND m.removed_at IS NULL
+			  AND (
+			      m.role = 'superadmin'
+			      OR (m.role_id IS NULL AND m.role = 'admin')
+			      OR (m.role_id IS NOT NULL AND $3 = ANY(r.permission_points))
+			  )
+		)`, workspaceID, originUserID, string(v1.PermAgentManageAny)).Scan(&managesAny); err != nil {
+		return
+	}
+
+	// Enforce the same shared-memory write boundary as manual/tool writes before invoking the LLM.
+	if visibility == "public" && !managesAny && originUserID != createdBy && originUserID != delegatedBy {
+		return
+	}
+	if visibility == "private" && !managesAny && originUserID != createdBy {
 		return
 	}
 
@@ -121,7 +151,7 @@ If nothing worth remembering occurred, return [].`
 		ID:         agentID,
 		UserID:     originUserID,
 		RunID:      runID,
-		ManagesAny: true,
+		ManagesAny: managesAny,
 	}
 	saved := 0
 	for _, d := range drafts {

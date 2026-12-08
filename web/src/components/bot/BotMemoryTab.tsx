@@ -184,6 +184,7 @@ export function BotMemoryTab({
   const [recallResult, setRecallResult] = useState<BotMemoryRecallResult | null>(null);
   const [recalling, setRecalling] = useState(false);
   const [recallFailure, setRecallFailure] = useState<ApiFailure | null>(null);
+  const [recallNonce, setRecallNonce] = useState(0);
   const [editor, setEditor] = useState<EntryEditorState | null>(null);
   const [entrySaving, setEntrySaving] = useState(false);
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
@@ -276,7 +277,7 @@ export function BotMemoryTab({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [config, workspaceId, agentId, trimmedQuery, kindFilter, showHistory]);
+  }, [config, workspaceId, agentId, trimmedQuery, kindFilter, showHistory, recallNonce]);
 
   const showError = (error: unknown) => {
     const err = error instanceof ApiFailure ? error : null;
@@ -366,6 +367,9 @@ export function BotMemoryTab({
   const refreshEntries = () => {
     onReloadEntries?.();
     onMutated?.();
+    if (trimmedQuery) {
+      setRecallNonce((value) => value + 1);
+    }
   };
 
   const submitEntry = async (event: React.FormEvent) => {
