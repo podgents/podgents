@@ -63,8 +63,9 @@ as well.
 Desktop must be semver: npm and electron-builder reject four-part versions, so the revision sits in the
 prerelease position.
 
-Bundled runtime versions (`PI_VERSION`, `AGENT_BROWSER_VERSION`, `AGENT_DESKTOP_VERSION`) pin exact
-upstream npm versions and change only when following an upstream release.
+Bundled runtime versions (`PI_VERSION`, `AGENT_BROWSER_VERSION`, `AGENT_DESKTOP_VERSION`) and
+optional virtual desktop versions (`BOXLITE_VERSION`, `VDESKTOP_IMAGE_TAG`) pin exact upstream or
+OCI image versions and change independently of the component revisions.
 
 ```bash
 make version                              # verify and print
@@ -191,6 +192,17 @@ docker build \
   -t "podgents/podgents:$(./scripts/version.sh get controlplane)" .
 ```
 
+The optional isolated Linux virtual desktop image is defined in `deploy/vdesktop/Dockerfile` and
+tagged with `VDESKTOP_IMAGE_TAG`:
+
+```bash
+docker build \
+  -f deploy/vdesktop/Dockerfile \
+  --build-arg AGENT_DESKTOP_VERSION="$(./scripts/version.sh agent-desktop)" \
+  --build-arg AGENT_BROWSER_VERSION="$(./scripts/version.sh agent-browser)" \
+  -t "ghcr.io/podgents/podgents-vdesktop:$(./scripts/version.sh vdesktop-image-tag)" .
+```
+
 ### 5.3 Frontend and desktop development
 
 | Variable | Default | Meaning |
@@ -221,9 +233,12 @@ make build
 5. Upload control-plane and desktop artifacts plus checksums to GitHub Releases or a static directory.
    For automated releases from GitHub Actions, run the **Release** workflow (`.github/workflows/release.yml`)
    via **Actions → Release → Run workflow**: it builds the server/agent archives and cross-platform
-   desktop installers, pushes multi-arch container images to GHCR (`ghcr.io/<owner>/podgents`) and
-   Docker Hub (`podgents/podgents`, requires `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets),
-   and creates the `v<controlplane_version>` GitHub Release with unified `SHA256SUMS`.
+   desktop installers, pushes multi-arch control-plane (`ghcr.io/<owner>/podgents`, `podgents/podgents`)
+   and virtual desktop (`ghcr.io/<owner>/podgents-vdesktop`, `podgents/podgents-vdesktop`, controlled by
+   `publish_vdesktop` and tagged with `VDESKTOP_IMAGE_TAG`) container images to GHCR and Docker Hub
+   (Docker Hub requires `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets; optional repository overrides
+   `DOCKERHUB_REPOSITORY` and `DOCKERHUB_VDESKTOP_REPOSITORY`), and creates the `v<controlplane_version>`
+   GitHub Release with unified `SHA256SUMS`.
 6. Verify from the public URL, not from local files:
 
 ```bash
