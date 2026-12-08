@@ -18,7 +18,7 @@
   "versions": {},
   "payload": {
     "size_bytes": 128,
-    "max_bytes": 8192,
+    "max_bytes": 32768,
     "version": 2,
     "updated_by_kind": "agent",
     "updated_by_id": "d1e2f3a4-0000-4000-8000-000000000003"

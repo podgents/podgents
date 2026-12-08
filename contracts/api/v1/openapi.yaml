@@ -2140,7 +2140,7 @@ paths:
     put:
       tags: [agent]
       operationId: setAgentBotMemory
-      summary: 覆盖写入 Bot 长期记忆（默认 8192 字节上限，支持 If-Match 乐观锁）
+      summary: 覆盖写入 Bot 长期记忆（默认 32768 字节上限，支持 If-Match 乐观锁）
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
         - { $ref: "#/components/parameters/IfMatch" }

@@ -181,7 +181,7 @@ const BOT_VIEW: BotView = {
     today_zero_token_skips: 19,
     pending_approval_count: 0,
     memory_bytes: 0,
-    memory_max_bytes: 8192,
+    memory_max_bytes: 32768,
     browser_session: "bot-ag1",
   },
 };

@@ -117,13 +117,13 @@ func TestBotMemoryTodoAndFollowupCLI(t *testing.T) {
 		case req.Path == "/api/v1/auth/session":
 			return http.StatusOK, nil, `{"user":{"id":"u1"},"workspaces":[{"id":"ws-1","name":"w","role":"member"}]}`
 		case req.Method == http.MethodGet && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory":
-			return http.StatusOK, nil, `{"content":"notes","size_bytes":5,"max_bytes":8192,"version":1}`
+			return http.StatusOK, nil, `{"content":"notes","size_bytes":5,"max_bytes":32768,"version":1}`
 		case req.Method == http.MethodPut && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory":
-			return http.StatusOK, nil, `{"content":"replaced","size_bytes":8,"max_bytes":8192,"version":2}`
+			return http.StatusOK, nil, `{"content":"replaced","size_bytes":8,"max_bytes":32768,"version":2}`
 		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/append":
-			return http.StatusOK, nil, `{"content":"replaced\nmore","size_bytes":13,"max_bytes":8192,"version":3}`
+			return http.StatusOK, nil, `{"content":"replaced\nmore","size_bytes":13,"max_bytes":32768,"version":3}`
 		case req.Method == http.MethodDelete && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory":
-			return http.StatusOK, nil, `{"content":"","size_bytes":0,"max_bytes":8192,"version":4}`
+			return http.StatusOK, nil, `{"content":"","size_bytes":0,"max_bytes":32768,"version":4}`
 		case req.Method == http.MethodGet && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/entries":
 			return http.StatusOK, nil, `[{"id":"m-1","kind":"semantic","status":"active","importance":4,"pinned":true,"retention":1,"recall_count":2,"summary":"Thursday release window"}]`
 		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/entries":

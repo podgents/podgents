@@ -296,7 +296,7 @@ describe("BotWorkbenchPage interactions", () => {
         routine_count: 0,
         pending_approval_count: 0,
         memory_bytes: 0,
-        memory_max_bytes: 8192,
+        memory_max_bytes: 32768,
         browser_session: "bot-a1",
       },
     };
@@ -314,7 +314,7 @@ describe("BotWorkbenchPage interactions", () => {
       }
       if (target.endsWith("/bot/memory")) {
         return new Response(
-          JSON.stringify({ workspace_id: "ws-1", agent_id: "a1", content: "", size_bytes: 0, max_bytes: 8192, remaining_bytes: 8192, version: 0 }),
+          JSON.stringify({ workspace_id: "ws-1", agent_id: "a1", content: "", size_bytes: 0, max_bytes: 32768, remaining_bytes: 32768, version: 0 }),
           { status: 200 },
         );
       }
