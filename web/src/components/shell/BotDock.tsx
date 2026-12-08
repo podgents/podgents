@@ -413,6 +413,7 @@ function BotDrawerHost({ dock, activeBotId }: { dock: BotDockValue; activeBotId:
             <BotWorkbench
               agentId={activeBotId}
               mode="drawer"
+              stream={dock.stream}
               bots={bots}
               onSelectBot={selectBot}
               onClose={closeBot}

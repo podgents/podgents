@@ -112,6 +112,8 @@ export interface BotWorkbenchProps {
   agentId: string;
   /** Full route page or compact slide-over side drawer. */
   mode?: "page" | "drawer";
+  /** Optional shared workspace SSE stream so drawer mode reuses the dock stream instead of opening another connection. */
+  stream?: ReturnType<typeof useEventStream>;
   /** Enabled workspace Bots offered in the inline switcher when running inside the side drawer. */
   bots?: Agent[];
   onSelectBot?: (agentId: string) => void;
@@ -131,6 +133,7 @@ export interface BotWorkbenchProps {
 export function BotWorkbench({
   agentId,
   mode = "page",
+  stream: sharedStream,
   bots,
   onSelectBot,
   onClose,
@@ -145,11 +148,12 @@ export function BotWorkbench({
   const workspaceId = session.config.workspaceId ?? "";
 
   const metaState = useMeta(session.config);
-  const stream = useEventStream(
+  const ownStream = useEventStream(
     session.config,
-    Boolean(session.config.workspaceId && session.config.token),
+    !sharedStream && Boolean(session.config.workspaceId && session.config.token),
     { stallTimeoutMs: eventStreamStallTimeoutMs(metaState.meta) },
   );
+  const stream = sharedStream ?? ownStream;
 
   const agentState = useAgent(session.config, agentId);
   const agentsState = useAgents(session.config);
@@ -1285,7 +1289,7 @@ export function BotWorkbench({
                   aria-label={t("bot.dock.expandPage")}
                   title={t("bot.dock.expandPage")}
                   onClick={() => onExpandFullPage(agent.id)}
-                  className="size-7 text-ink-2 hover:text-ink sm:size-8"
+                  className="hidden size-7 text-ink-2 hover:text-ink desk:inline-flex sm:size-8"
                 >
                   <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>

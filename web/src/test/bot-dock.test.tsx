@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { EventEnvelope } from "@contracts/event-envelope";
 import type { ReactNode } from "react";
 
 import { BotDrawer, TopbarBotDock } from "@/components/shell/BotDock";
@@ -108,6 +109,9 @@ const mocks = vi.hoisted(() => ({
     version: 1,
   })),
   listBotTakeovers: vi.fn(async () => []),
+  streamEvents: [] as EventEnvelope[],
+  streamCursor: 0,
+  streamEnabledCalls: [] as boolean[],
 }));
 
 vi.mock("@/lib/session", async (importOriginal) => {
@@ -166,17 +170,20 @@ vi.mock("@/hooks/useControlPlane", async (importOriginal) => {
   return {
     ...actual,
     useMeta: () => ({ meta: null, loading: false, failure: null, reload: vi.fn() }),
-    useEventStream: () => ({
-      status: "open",
-      events: [],
-      cursor: 0,
-      heartbeatAt: null,
-      resetReason: null,
-      resetCount: 0,
-      failure: null,
-      attempts: 1,
-      retry: vi.fn(),
-    }),
+    useEventStream: (_config: unknown, enabled = true) => {
+      mocks.streamEnabledCalls.push(Boolean(enabled));
+      return {
+        status: "open",
+        events: mocks.streamEvents,
+        cursor: mocks.streamCursor,
+        heartbeatAt: null,
+        resetReason: null,
+        resetCount: 0,
+        failure: null,
+        attempts: 1,
+        retry: vi.fn(),
+      };
+    },
   };
 });
 
@@ -253,6 +260,9 @@ beforeEach(() => {
   window.localStorage.clear();
   window.location.hash = "#/apps";
   mocks.agents = [];
+  mocks.streamEvents = [];
+  mocks.streamCursor = 0;
+  mocks.streamEnabledCalls = [];
   mocks.listAgents.mockReset().mockImplementation(async () => mocks.agents);
   mocks.getBot.mockReset().mockImplementation(async (_cfg, _ws, id) => {
     const match = mocks.agents.find((item) => item.id === id);
@@ -378,5 +388,88 @@ describe("Topbar Bot Dock and Side Drawer", () => {
       expect(container.querySelector('[data-bot-dock="single"]')).not.toBeNull();
     });
     expect(screen.getByText("新启用的 Bot")).toBeInTheDocument();
+  });
+
+  it("keeps the scheduled SSE refresh when unrelated events arrive within the debounce window and reuses the dock stream in the drawer", async () => {
+    const makeEvent = (sequence: number, type: string, subject: EventEnvelope["subject"]): EventEnvelope => ({
+      event_id: `ev-${sequence}`,
+      type,
+      schema_version: "v1",
+      workspace_id: "ws-1",
+      sequence,
+      occurred_at: "2026-12-08T04:00:00Z",
+      source: { kind: "system", id: "bot" },
+      subject,
+      causality: { trace_id: `tr-${sequence}` },
+      versions: {},
+      payload: {},
+    });
+
+    mocks.agents = [makeBotAgent("bot-1", "值班助手", "sleeping")];
+    const { container, rerender } = renderDock();
+
+    const trigger = await waitFor(() => {
+      const node = container.querySelector<HTMLButtonElement>('[data-bot-dock="single"]');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(trigger).toHaveAttribute("data-state", "sleeping");
+    expect(mocks.listAgents).toHaveBeenCalledTimes(1);
+
+    // Emit a Bot state event followed immediately by an unrelated topic event within the 400ms window.
+    mocks.agents = [makeBotAgent("bot-1", "值班助手", "working")];
+    mocks.streamEvents = [makeEvent(1, "run.started", { agent_id: "bot-1" })];
+    mocks.streamCursor = 1;
+    rerender(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>
+            <CommandRegistryProvider>
+              <TooltipProvider delayDuration={0}>
+                <BotDockProvider config={CONFIG} scope="ws-1|u1" enabled>
+                  <TopbarBotDock />
+                  <BotDrawer />
+                </BotDockProvider>
+              </TooltipProvider>
+            </CommandRegistryProvider>
+          </ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    mocks.streamEvents = [
+      ...mocks.streamEvents,
+      makeEvent(2, "message.created", { topic_id: "other-topic" }),
+    ];
+    mocks.streamCursor = 2;
+    rerender(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>
+            <CommandRegistryProvider>
+              <TooltipProvider delayDuration={0}>
+                <BotDockProvider config={CONFIG} scope="ws-1|u1" enabled>
+                  <TopbarBotDock />
+                  <BotDrawer />
+                </BotDockProvider>
+              </TooltipProvider>
+            </CommandRegistryProvider>
+          </ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(container.querySelector('[data-bot-dock="single"]')).toHaveAttribute("data-state", "working");
+      },
+      { timeout: 2000 },
+    );
+
+    // Opening the drawer passes the shared dock stream so BotWorkbench keeps its own useEventStream disabled.
+    mocks.streamEnabledCalls = [];
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-bot-dock="single"]')!);
+    expect(await screen.findByText("定时简报", {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(mocks.streamEnabledCalls).toContain(false);
   });
 });

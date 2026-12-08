@@ -36,12 +36,16 @@ const BOT_DOCK_EVENT_TYPES = new Set([
   "operation.voided",
 ]);
 
+export type WorkspaceEventStream = ReturnType<typeof useEventStream>;
+
 export interface BotDockValue {
   bots: Agent[];
   loading: boolean;
   open: boolean;
   activeBotId: string | null;
   activeBot: Agent | null;
+  /** Live workspace SSE stream shared with the Bot side drawer to avoid opening a duplicate stream. */
+  stream: WorkspaceEventStream;
   openBot: (agentId?: string) => void;
   toggleBot: (agentId?: string) => void;
   selectBot: (agentId: string) => void;
@@ -204,22 +208,45 @@ export function BotDockProvider({
   );
   const lastSeqRef = useRef(0);
   const lastResetRef = useRef(0);
+  const refreshTimerRef = useRef<number | null>(null);
   const botsRef = useRef<Agent[]>(bots);
   botsRef.current = bots;
+
+  const clearScheduledRefresh = useCallback(() => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimerRef.current !== null) return;
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      refresh();
+    }, 400);
+  }, [refresh]);
 
   useEffect(() => {
     lastSeqRef.current = 0;
     lastResetRef.current = 0;
-  }, [scope]);
+    clearScheduledRefresh();
+  }, [scope, clearScheduledRefresh]);
+
+  useEffect(() => {
+    if (!enabled || bots.length === 0) clearScheduledRefresh();
+    return clearScheduledRefresh;
+  }, [enabled, bots.length, clearScheduledRefresh]);
 
   useEffect(() => {
     if (!enabled || bots.length === 0) return;
     if (stream.resetCount > lastResetRef.current) {
       lastResetRef.current = stream.resetCount;
       lastSeqRef.current = stream.cursor;
+      clearScheduledRefresh();
       refresh();
     }
-  }, [enabled, bots.length, stream.resetCount, stream.cursor, refresh]);
+  }, [enabled, bots.length, stream.resetCount, stream.cursor, clearScheduledRefresh, refresh]);
 
   useEffect(() => {
     if (!enabled || bots.length === 0 || stream.events.length === 0) return;
@@ -246,10 +273,8 @@ export function BotDockProvider({
       }
     }
     if (maxSeq > lastSeqRef.current) lastSeqRef.current = maxSeq;
-    if (!matched) return;
-    const timer = window.setTimeout(() => refresh(), 400);
-    return () => window.clearTimeout(timer);
-  }, [enabled, bots.length, stream.events, refresh]);
+    if (matched) scheduleRefresh();
+  }, [enabled, bots.length, stream.events, scheduleRefresh]);
 
   // Refresh Bot states when returning to a backgrounded tab.
   useEffect(() => {
@@ -319,13 +344,14 @@ export function BotDockProvider({
       open,
       activeBotId,
       activeBot,
+      stream,
       openBot,
       toggleBot,
       selectBot,
       closeBot,
       refresh,
     }),
-    [activeBot, activeBotId, agentsState.loading, bots, closeBot, open, openBot, refresh, selectBot, toggleBot],
+    [activeBot, activeBotId, agentsState.loading, bots, closeBot, open, openBot, refresh, selectBot, stream, toggleBot],
   );
 
   return <BotDockContext.Provider value={value}>{children}</BotDockContext.Provider>;
