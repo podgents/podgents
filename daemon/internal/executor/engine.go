@@ -22,14 +22,14 @@ type StartRequest struct {
 	// ServiceTier is the tool tier identifier for fast mode (e.g. Codex priority); empty means the standard tier.
 	ServiceTier string
 	// LaunchArgs are custom launch args from the agent config, appended item by item to the tool command line.
-	LaunchArgs []string
+	LaunchArgs   []string
 	Dir          string
 	SessionID    string
 	Resume       bool
 	SystemPrompt string
 	Prompt       string
 	Timeout      time.Duration
-	Env        []string
+	Env          []string
 	// Binary overrides the tool executable for this run (the local runtime uses the app's Pi).
 	Binary string
 	LogDir string
