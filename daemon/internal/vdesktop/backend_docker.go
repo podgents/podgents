@@ -2,6 +2,7 @@ package vdesktop
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -81,21 +82,11 @@ func (b *DockerBackend) EnsurePrepared(ctx context.Context, spec Spec, onProgres
 	if err != nil {
 		return err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("docker pull start: %w", err)
 	}
-
-	var errLines []string
-	go func() {
-		sc := bufio.NewScanner(stderr)
-		for sc.Scan() {
-			errLines = append(errLines, sc.Text())
-		}
-	}()
 
 	seenLayers := map[string]bool{}
 	doneLayers := map[string]bool{}
@@ -120,7 +111,7 @@ func (b *DockerBackend) EnsurePrepared(ctx context.Context, spec Spec, onProgres
 		}
 	}
 	if err := cmd.Wait(); err != nil {
-		detail := strings.TrimSpace(strings.Join(errLines, " "))
+		detail := strings.Join(strings.Fields(stderrBuf.String()), " ")
 		if detail != "" {
 			return fmt.Errorf("docker pull %s: %s", spec.Image, detail)
 		}

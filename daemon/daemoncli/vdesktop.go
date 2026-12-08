@@ -133,7 +133,15 @@ doneFlags:
 	}
 	cfg, _, err := loadConfig(configPath, dataDir)
 	if err != nil {
-		return 1, err
+		if !errors.Is(err, os.ErrNotExist) {
+			return 1, err
+		}
+		// Desktop runtimes store base settings in daemon.json, so daemon.yaml may not exist yet.
+		// Fall back to defaults while preserving configPath for `vdesktop config --json` to create on demand.
+		cfg, _, err = loadConfig("", dataDir)
+		if err != nil {
+			return 1, err
+		}
 	}
 	if workspaceDir == "" {
 		workspaceDir = cfg.WorkspaceRoot
@@ -400,14 +408,37 @@ func patchYAMLVirtualDesktop(path string, vd vdesktop.Config) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(out); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func hasFlag(args []string, flagName string) bool {

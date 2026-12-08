@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -276,5 +278,192 @@ func TestManagerCancelPrepare(t *testing.T) {
 	}
 	if st := mgr.Status(context.Background()); st.State != v1.VirtualDesktopStateSleeping || st.Progress != 0 {
 		t.Fatalf("expected clean sleeping state after cancel, got %+v", st)
+	}
+}
+
+func TestManagerSyncsRuntimeConfigAndSubprocessState(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	fb := &fakeBackend{name: "docker", probe: ProbeResult{Supported: true, Available: true}}
+
+	var cfgMu sync.Mutex
+	liveCfg := Config{Enabled: false}
+
+	mgr, err := NewManager(ManagerOptions{
+		DataDir:        dataDir,
+		WorkspaceMount: "/tmp/ws",
+		GOOS:           "darwin",
+		GOARCH:         "amd64",
+		Config:         liveCfg,
+		ConfigLoader: func() (Config, bool) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			return liveCfg, true
+		},
+		Backends: map[string]Backend{"docker": fb},
+		ProbeHealth: func(_ context.Context, _ int) (StreamHealth, bool) {
+			return StreamHealth{OK: true, Viewers: 0}, true
+		},
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	// Simulate another `vdesktop` subprocess enabling and starting the desktop after daemon boot.
+	idleMins := 10
+	cfgMu.Lock()
+	liveCfg = Config{Enabled: true, Backend: "docker", IdleSleepMinutes: &idleMins}
+	cfgMu.Unlock()
+
+	startedAt := now.Add(1 * time.Minute)
+	fb.mu.Lock()
+	fb.running = true
+	fb.mu.Unlock()
+	if err := WriteState(dataDir, State{
+		Enabled:        true,
+		State:          v1.VirtualDesktopStateRunning,
+		Backend:        "docker",
+		StreamPort:     18901,
+		StreamToken:    "sub-token",
+		InstanceID:     "sub-1",
+		StartedAt:      &startedAt,
+		LastActivityAt: &startedAt,
+		UpdatedAt:      startedAt,
+	}); err != nil {
+		t.Fatalf("WriteState: %v", err)
+	}
+
+	// Idle loop sleeps the subprocess-started instance without requiring a prior Status call.
+	now = startedAt.Add(11 * time.Minute)
+	if !mgr.CheckIdleOnce(context.Background()) {
+		t.Fatalf("expected CheckIdleOnce to sleep subprocess-started instance")
+	}
+	fb.mu.Lock()
+	stopsAfterIdle := fb.stops
+	fb.mu.Unlock()
+	if stopsAfterIdle != 1 {
+		t.Fatalf("expected 1 backend stop after idle sleep, got %d", stopsAfterIdle)
+	}
+
+	// Simulate another subprocess restart and verify shutdown Stop delegates to the persisted backend.
+	restartedAt := now.Add(2 * time.Minute)
+	fb.mu.Lock()
+	fb.running = true
+	fb.mu.Unlock()
+	if err := WriteState(dataDir, State{
+		Enabled:        true,
+		State:          v1.VirtualDesktopStateRunning,
+		Backend:        "docker",
+		StreamPort:     18902,
+		StreamToken:    "sub-token-2",
+		InstanceID:     "sub-2",
+		StartedAt:      &restartedAt,
+		LastActivityAt: &restartedAt,
+		UpdatedAt:      restartedAt,
+	}); err != nil {
+		t.Fatalf("WriteState restart: %v", err)
+	}
+	now = restartedAt.Add(time.Minute)
+	st, err := mgr.Stop(context.Background())
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	fb.mu.Lock()
+	stopsAfterShutdown := fb.stops
+	fb.mu.Unlock()
+	if stopsAfterShutdown != 2 || st.State != v1.VirtualDesktopStateSleeping {
+		t.Fatalf("expected second backend stop into sleeping state, got stops=%d state=%q", stopsAfterShutdown, st.State)
+	}
+}
+
+func TestWriteStateConcurrent(t *testing.T) {
+	dataDir := t.TempDir()
+	const workers = 16
+	const writesPerWorker = 15
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*writesPerWorker)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < writesPerWorker; i++ {
+				if err := WriteState(dataDir, State{
+					Enabled:    true,
+					State:      v1.VirtualDesktopStateRunning,
+					Backend:    "docker",
+					StreamPort: 18000 + id,
+				}); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent WriteState failed: %v", err)
+	}
+	st, ok := ReadState(dataDir)
+	if !ok || st.Backend != "docker" {
+		t.Fatalf("expected valid persisted state after concurrent writes, got ok=%v st=%+v", ok, st)
+	}
+	entries, err := os.ReadDir(RootDir(dataDir))
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leftover temp file after WriteState: %s", entry.Name())
+		}
+	}
+}
+
+func TestDockerBackendEnsurePreparedCapturesStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake docker binary requires POSIX sh")
+	}
+	binDir := t.TempDir()
+	fakeDocker := filepath.Join(binDir, "docker")
+	script := `#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  exit 1
+fi
+if [ "$1" = "pull" ]; then
+  echo "abcdef123456: Pulling fs layer"
+  echo "abcdef123456: Pull complete"
+  echo "Error response from daemon:" >&2
+  echo "manifest unknown" >&2
+  exit 1
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backend := &DockerBackend{
+		DataDir:  t.TempDir(),
+		LookPath: func(string) (string, error) { return fakeDocker, nil },
+	}
+	spec, err := (Config{Enabled: true, Backend: "docker", Image: "example.com/vdesktop:missing"}).Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawProgress bool
+	pullErr := backend.EnsurePrepared(context.Background(), spec, func(p Progress) {
+		if p.Phase == "image" && p.Percent >= 15 {
+			sawProgress = true
+		}
+	})
+	if pullErr == nil {
+		t.Fatal("expected docker pull error")
+	}
+	if !strings.Contains(pullErr.Error(), "manifest unknown") {
+		t.Fatalf("expected stderr detail in error, got %v", pullErr)
+	}
+	if !sawProgress {
+		t.Fatal("expected layer progress callback before failure")
 	}
 }

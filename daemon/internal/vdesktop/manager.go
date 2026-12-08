@@ -21,6 +21,7 @@ type ManagerOptions struct {
 	DataDir        string
 	WorkspaceMount string
 	Config         Config
+	ConfigLoader   func() (Config, bool)
 	SelfBinary     string
 	GOOS           string
 	GOARCH         string
@@ -43,6 +44,7 @@ type Manager struct {
 	now            func() time.Time
 	logger         *slog.Logger
 	idleCheckEvery time.Duration
+	configLoader   func() (Config, bool)
 
 	mu            sync.Mutex
 	spec          Spec
@@ -99,6 +101,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		now:            nowFn,
 		logger:         logger,
 		idleCheckEvery: checkEvery,
+		configLoader:   opts.ConfigLoader,
 		spec:           spec,
 	}
 	if persisted, ok := ReadState(opts.DataDir); ok {
@@ -106,6 +109,28 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 	m.syncSpecIntoStateLocked()
 	return m, nil
+}
+
+// ReloadConfig validates and applies updated virtual desktop settings in memory.
+func (m *Manager) ReloadConfig(cfg Config) error {
+	spec, err := cfg.Normalize()
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.spec = spec
+	m.syncSpecIntoStateLocked()
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) refreshConfig() {
+	if m.configLoader == nil {
+		return
+	}
+	if latest, ok := m.configLoader(); ok {
+		_ = m.ReloadConfig(latest)
+	}
 }
 
 // ProbeAll returns availability for every registered backend on the current host.
@@ -119,6 +144,7 @@ func (m *Manager) ProbeAll(ctx context.Context) map[string]ProbeResult {
 
 // Status refreshes live state against backend probes and returns the redacted snapshot.
 func (m *Manager) Status(ctx context.Context) State {
+	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -133,6 +159,7 @@ func (m *Manager) PublicStatus(ctx context.Context) v1.VirtualDesktopStatus {
 
 // Prepare downloads any missing runtime/image for the active backend with cancelable progress.
 func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State, error) {
+	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
 	spec := m.spec
@@ -221,8 +248,10 @@ func (m *Manager) CancelPrepare() bool {
 
 // Start prepares (if needed) and launches the isolated Linux desktop.
 func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgress func(Progress)) (State, error) {
+	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
+	m.syncPersistedStateLocked()
 	if !m.spec.Enabled {
 		m.state.State = v1.VirtualDesktopStateOff
 		m.persistLocked()
@@ -304,7 +333,9 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 // Stop puts the virtual desktop to sleep (or off when disabled) while preserving persistent user data.
 func (m *Manager) Stop(ctx context.Context) (State, error) {
 	m.CancelPrepare()
+	m.refreshConfig()
 	m.mu.Lock()
+	m.syncPersistedStateLocked()
 	st := m.state
 	backend := m.backends[st.Backend]
 	m.mu.Unlock()
@@ -337,8 +368,10 @@ func (m *Manager) Restart(ctx context.Context, workspaceOverride string, onProgr
 // Reset stops the virtual desktop and wipes its persistent home volume/directory.
 func (m *Manager) Reset(ctx context.Context) (State, error) {
 	m.CancelPrepare()
+	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
+	m.syncPersistedStateLocked()
 	st := m.state
 	name := st.Backend
 	if name == "" {
@@ -415,6 +448,7 @@ func (m *Manager) CopyOut(ctx context.Context, guestPath, hostPath, workspaceOve
 func (m *Manager) TouchActivity() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.syncPersistedStateLocked()
 	now := m.now().UTC()
 	m.state.LastActivityAt = &now
 	m.persistLocked()
@@ -422,7 +456,9 @@ func (m *Manager) TouchActivity() {
 
 // CheckIdleOnce stops the virtual desktop if it has exceeded idle_sleep_minutes with zero viewers.
 func (m *Manager) CheckIdleOnce(ctx context.Context) bool {
+	m.refreshConfig()
 	m.mu.Lock()
+	m.syncPersistedStateLocked()
 	if !m.spec.Enabled || m.spec.IdleSleepMinutes <= 0 || m.state.State != v1.VirtualDesktopStateRunning {
 		m.mu.Unlock()
 		return false
@@ -432,7 +468,8 @@ func (m *Manager) CheckIdleOnce(ctx context.Context) bool {
 	if last == nil {
 		last = m.state.StartedAt
 	}
-	idleLimit := time.Duration(m.spec.IdleSleepMinutes) * time.Minute
+	idleMinutes := m.spec.IdleSleepMinutes
+	idleLimit := time.Duration(idleMinutes) * time.Minute
 	now := m.now().UTC()
 	m.mu.Unlock()
 
@@ -447,7 +484,7 @@ func (m *Manager) CheckIdleOnce(ctx context.Context) bool {
 		m.logger.Warn("vdesktop_idle_sleep_failed", "error", err.Error())
 		return false
 	}
-	m.logger.Info("vdesktop_idle_slept", "idle_minutes", m.spec.IdleSleepMinutes)
+	m.logger.Info("vdesktop_idle_slept", "idle_minutes", idleMinutes)
 	return true
 }
 
@@ -475,14 +512,20 @@ func (m *Manager) resolveMount(spec Spec, override string) string {
 	return m.workspaceMount
 }
 
-func (m *Manager) reconcileLocked(ctx context.Context, probes map[string]ProbeResult) {
+func (m *Manager) syncPersistedStateLocked() {
 	if persisted, ok := ReadState(m.dataDir); ok {
-		// Preserve concurrent CLI updates (e.g. from `vdesktop desktop ...` subprocesses).
-		if persisted.UpdatedAt.After(m.state.UpdatedAt) {
+		// Preserve concurrent CLI updates written by `vdesktop` subprocesses.
+		if m.state.UpdatedAt.IsZero() ||
+			persisted.UpdatedAt.After(m.state.UpdatedAt) ||
+			(persisted.UpdatedAt.Equal(m.state.UpdatedAt) && m.state.Backend == "" && persisted.Backend != "") {
 			m.state = persisted
 		}
 	}
 	m.syncSpecIntoStateLocked()
+}
+
+func (m *Manager) reconcileLocked(ctx context.Context, probes map[string]ProbeResult) {
+	m.syncPersistedStateLocked()
 	selected, supported, errReason := SelectBackend(m.goos, m.goarch, m.spec.PreferredBackend, probes)
 	m.state.SupportedBackends = supported
 

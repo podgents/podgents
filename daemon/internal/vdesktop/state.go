@@ -117,18 +117,32 @@ func WriteState(dataDir string, st State) error {
 		return err
 	}
 	target := StatePath(dataDir)
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return fmt.Errorf("write vdesktop state temp: %w", err)
+	tmpFile, err := os.CreateTemp(dir, "state.*.tmp")
+	if err != nil {
+		return fmt.Errorf("create vdesktop state temp: %w", err)
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
+	tmp := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
 		return err
 	}
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("write vdesktop state temp: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("close vdesktop state temp: %w", err)
+	}
 	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
 		return fmt.Errorf("activate vdesktop state: %w", err)
 	}
+	cleanup = false
 	return nil
 }
 

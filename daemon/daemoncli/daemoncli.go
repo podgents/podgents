@@ -645,8 +645,23 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		}
 	}
 	vdesktopBinDir := filepath.Join(cfg.DataDir, "bin")
+	vdesktopConfigPath := firstNonEmpty(os.Getenv("PODGENTS_DAEMON_CONFIG"), filepath.Join(cfg.DataDir, "daemon.yaml"))
+	loadVDesktopConfig := func() (vdesktop.Config, bool) {
+		reloaded, err := config.Load(vdesktopConfigPath)
+		if err == nil {
+			return reloaded.VirtualDesktop, true
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg.VirtualDesktop, true
+		}
+		return vdesktop.Config{}, false
+	}
+	initialVDCfg := cfg.VirtualDesktop
+	if loaded, ok := loadVDesktopConfig(); ok {
+		initialVDCfg = loaded
+	}
 	if !cfg.Official && execErr == nil {
-		if cfg.VirtualDesktop.Enabled {
+		if initialVDCfg.Enabled {
 			if dir, err := vdesktop.EnsureShim(vdesktopBinDir, executable); err == nil && shimDir == "" {
 				shimDir = dir
 			}
@@ -654,13 +669,13 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 			vdesktop.RemoveShim(vdesktopBinDir)
 		}
 	}
-	vdesktopConfigPath := firstNonEmpty(os.Getenv("PODGENTS_DAEMON_CONFIG"), filepath.Join(cfg.DataDir, "daemon.yaml"))
 	var vdesktopMgr *vdesktop.Manager
 	if !cfg.Official {
 		if m, mErr := vdesktop.NewManager(vdesktop.ManagerOptions{
 			DataDir:        cfg.DataDir,
 			WorkspaceMount: cfg.WorkspaceRoot,
-			Config:         cfg.VirtualDesktop,
+			Config:         initialVDCfg,
+			ConfigLoader:   loadVDesktopConfig,
 			SelfBinary:     executable,
 			Logger:         logger,
 		}); mErr != nil {
@@ -679,42 +694,28 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		}
 	}
 	vdesktopStatusFn := func(beatCtx context.Context) *v1.VirtualDesktopStatus {
-		if cfg.Official {
+		if cfg.Official || vdesktopMgr == nil {
 			return nil
 		}
-		liveCfg := cfg.VirtualDesktop
-		if reloaded, err := config.Load(vdesktopConfigPath); err == nil {
-			liveCfg = reloaded.VirtualDesktop
-		}
-		if m, err := vdesktop.NewManager(vdesktop.ManagerOptions{
-			DataDir:        cfg.DataDir,
-			WorkspaceMount: cfg.WorkspaceRoot,
-			Config:         liveCfg,
-			SelfBinary:     executable,
-			Logger:         logger,
-		}); err == nil {
-			pub := m.PublicStatus(beatCtx)
-			return &pub
-		}
-		if vdesktopMgr != nil {
-			pub := vdesktopMgr.PublicStatus(beatCtx)
-			return &pub
-		}
-		return nil
+		pub := vdesktopMgr.PublicStatus(beatCtx)
+		return &pub
 	}
 	vdesktopEnabledFn := func() bool {
 		if cfg.Official {
 			return false
 		}
-		if reloaded, err := config.Load(vdesktopConfigPath); err == nil {
-			if reloaded.VirtualDesktop.Enabled && execErr == nil {
+		liveCfg := cfg.VirtualDesktop
+		if loaded, ok := loadVDesktopConfig(); ok {
+			liveCfg = loaded
+		}
+		if execErr == nil {
+			if liveCfg.Enabled {
 				_, _ = vdesktop.EnsureShim(vdesktopBinDir, executable)
 			} else {
 				vdesktop.RemoveShim(vdesktopBinDir)
 			}
-			return reloaded.VirtualDesktop.Enabled
 		}
-		return cfg.VirtualDesktop.Enabled
+		return liveCfg.Enabled
 	}
 	// Log the effective key budgets on one line: the tool_timeout (communication)
 	// and run_timeout (execution) limits must be readable directly from the log.

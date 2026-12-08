@@ -613,7 +613,7 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 		Prompt: prompt, Timeout: e.opts.RunTimeout, Env: env, LogDir: logDir,
 		RuntimeSkills: runtimeSkills, SkillsDir: skillsRoot(dir, lease.Tool),
 		NoUserSkills: e.opts.NoUserSkills,
-		Mcp:          mcpServers, McpDir: e.mcpDir(logDir), ShimDir: e.opts.ShimDir,
+		Mcp:          mcpServers, McpDir: e.mcpDir(logDir), ShimDir: e.shimDirForRun(),
 		ToolsDir: builtinEnv.BinDir, CLIDir: e.cliDir(), Binary: e.bundledBinary(lease),
 	})
 	if err != nil {
@@ -1435,6 +1435,18 @@ func (e *Executor) virtualDesktopEnv(runDir string) []string {
 		env = append(env, "PODGENTS_VIRTUAL_DESKTOP_WORKSPACE="+runDir)
 	}
 	return env
+}
+
+// shimDirForRun returns the PATH shim directory, falling back to <dataDir>/bin when
+// virtual desktop was enabled after daemon startup without any initial shims.
+func (e *Executor) shimDirForRun() string {
+	if e.opts.ShimDir != "" {
+		return e.opts.ShimDir
+	}
+	if e.isVirtualDesktopEnabled() && strings.TrimSpace(e.opts.DataDir) != "" {
+		return filepath.Join(e.opts.DataDir, "bin")
+	}
+	return ""
 }
 
 func (e *Executor) isVirtualDesktopEnabled() bool {
