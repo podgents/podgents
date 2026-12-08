@@ -145,11 +145,15 @@ func (b *BoxLiteBackend) Start(ctx context.Context, spec Spec, workspaceMount st
 		}
 	}
 	// Pass the stream token through a 0600 mounted file rather than command-line flags.
+	// Remove any prior path first so a symlink inside the mounted directory cannot redirect writes.
 	tokenPath := filepath.Join(secDir, "stream.token")
+	_ = os.Remove(tokenPath)
 	if err := os.WriteFile(tokenPath, []byte(token), 0o600); err != nil {
 		return Instance{}, err
 	}
 
+	// BoxLite -p accepts hostPort:boxPort without a bind-IP prefix, and auto-idmaps
+	// writable bind mounts so the non-root guest user can read the 0600 stream token.
 	args := []string{
 		"run", "-d",
 		"--name", name,
@@ -157,21 +161,35 @@ func (b *BoxLiteBackend) Start(ctx context.Context, spec Spec, workspaceMount st
 		"--memory", fmt.Sprintf("%d", spec.MemoryMiB),
 		"-e", "VDESKTOP_RESOLUTION=" + spec.Resolution,
 		"-e", "VDESKTOP_STREAM_TOKEN_FILE=/run/podgents/stream.token",
-		"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, DefaultGuestStreamPort),
+		"-p", fmt.Sprintf("%d:%d", port, DefaultGuestStreamPort),
 		"-v", homeDir + ":/home/podgents",
-		"-v", secDir + ":/run/podgents:ro",
+		"-v", secDir + ":/run/podgents",
 	}
 	if spec.MountWorkspace && strings.TrimSpace(workspaceMount) != "" {
-		args = append(args, "-v", workspaceMount+":/workspace")
+		args = append(args, "-v", filepath.Clean(workspaceMount)+":/workspace")
 	}
 	args = append(args, spec.Image)
 
 	out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput()
 	if err != nil {
+		_ = os.Remove(tokenPath)
 		return Instance{}, fmt.Errorf("boxlite run failed: %s", strings.TrimSpace(string(out)))
 	}
+	cleanupBox := func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = exec.CommandContext(cleanupCtx, bin, "stop", name).Run()
+		_ = exec.CommandContext(cleanupCtx, bin, "rm", "-f", name).Run()
+		_ = os.Remove(tokenPath)
+	}
+	// Detached boxlite runs can cancel the async container start RPC on CLI exit,
+	// leaving the OCI container in Created state; a no-op exec ensures it transitions to Running.
+	if bootOut, err := exec.CommandContext(ctx, bin, "exec", name, "--", "true").CombinedOutput(); err != nil {
+		cleanupBox()
+		return Instance{}, fmt.Errorf("boxlite start container failed: %s", strings.TrimSpace(string(bootOut)))
+	}
 	if err := waitForStreamHealth(ctx, port, 35*time.Second); err != nil {
-		_ = exec.CommandContext(context.Background(), bin, "rm", "-f", name).Run()
+		cleanupBox()
 		return Instance{}, err
 	}
 	return Instance{
@@ -235,7 +253,7 @@ func (b *BoxLiteBackend) Exec(ctx context.Context, st State, argv []string, opts
 	for _, entry := range opts.Env {
 		args = append(args, "-e", entry)
 	}
-	args = append(args, b.boxName(), "/usr/local/bin/vdesktop-env")
+	args = append(args, b.boxName(), "--", "/usr/local/bin/vdesktop-env")
 	args = append(args, argv...)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
