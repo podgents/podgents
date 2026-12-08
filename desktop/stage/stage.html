@@ -1186,13 +1186,17 @@
           }
         }
 
+        function isStreamSession(session) {
+          return Boolean(session && (session.kind === "browser" || session.kind === "virtual"));
+        }
+
         function updateTakeoverButton() {
           const session = selectedSession();
-          const showBrowserTakeover = state.mode === "expanded" && session && session.kind === "browser";
-          els.takeoverBtn.hidden = !showBrowserTakeover;
+          const showCanvasTakeover = state.mode === "expanded" && isStreamSession(session);
+          els.takeoverBtn.hidden = !showCanvasTakeover;
           els.takeoverBtn.dataset.active = takeover ? "true" : "false";
           els.takeoverBtn.textContent = takeover ? copy.takingOver : copy.takeover;
-          els.canvas.dataset.interactive = showBrowserTakeover && takeover ? "true" : "false";
+          els.canvas.dataset.interactive = showCanvasTakeover && takeover ? "true" : "false";
 
           const showDesktopFocus = state.mode === "expanded" && session && session.kind === "desktop";
           els.focusAppBtn.hidden = !showDesktopFocus;
@@ -1217,7 +1221,8 @@
             dot.style.height = "6px";
             dot.style.borderRadius = "50%";
             dot.style.flexShrink = "0";
-            dot.style.background = session.kind === "browser" ? "var(--jade)" : "#5ea8e6";
+            dot.style.background =
+              session.kind === "browser" ? "var(--jade)" : session.kind === "virtual" ? "#8b7cf6" : "#5ea8e6";
             const label = document.createElement("span");
             label.textContent = session.title;
             btn.append(dot, label);
@@ -1277,6 +1282,12 @@
             els.addressText.textContent = url.replace(/^https?:\/\//i, "");
             els.address.dataset.clickable = /^https?:\/\//i.test(url) ? "true" : "false";
             els.address.dataset.url = url;
+          } else if (session.kind === "virtual") {
+            const virtualLive = state.mode === "collapsed" ? session.active : wsConnected;
+            els.pulse.dataset.state = virtualLive ? "live" : "connecting";
+            els.addressText.textContent = session.resolution || "Linux";
+            els.address.dataset.clickable = "false";
+            els.address.dataset.url = "";
           } else {
             els.pulse.dataset.state =
               session.status === "error" ? "error" : session.active ? "live" : "idle";
@@ -1427,7 +1438,7 @@
             return;
           }
 
-          if (session && session.kind === "browser" && !hasFgLive) {
+          if (isStreamSession(session) && !hasFgLive) {
             stopDesktopStream();
             els.video.dataset.visible = "false";
             els.cursor.dataset.visible = "false";
@@ -1598,7 +1609,7 @@
           wsReconnectTimer = setTimeout(() => {
             wsReconnectTimer = null;
             const current = selectedSession();
-            if (current && current.kind === "browser" && current.streamPort === port) {
+            if (current && isStreamSession(current) && current.streamPort === port) {
               connectBrowserWs(port);
             }
           }, 1500);

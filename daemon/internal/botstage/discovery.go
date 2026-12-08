@@ -20,6 +20,7 @@ type DiscoveredSession struct {
 	RunDir      string
 	Namespace   string
 	StreamPort  int
+	StreamToken string
 	PID         int
 	URL         string
 	Title       string

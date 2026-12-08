@@ -16,6 +16,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/creack/pty v1.1.24
 	github.com/golang/snappy v1.0.0
+	github.com/jezek/xgb v1.3.1
 	github.com/prometheus/prometheus v0.313.2
 )
 

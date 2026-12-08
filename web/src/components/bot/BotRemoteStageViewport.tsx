@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { RefreshCw } from "lucide-react";
 
 import type { RemoteStageController } from "@/hooks/useBot";
-import { compactUrlLabel } from "@/lib/bot";
+import { compactUrlLabel, VIRTUAL_DESKTOP_STAGE_SESSION } from "@/lib/bot";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
@@ -149,7 +149,9 @@ export function BotRemoteStageViewport({
           : t("bot.desktop.disconnected")
         : stage.streamState === "waiting_daemon"
           ? t("bot.desktop.waitingDaemon")
-          : t("bot.desktop.waitingSession");
+          : stage.sessionName === VIRTUAL_DESKTOP_STAGE_SESSION
+            ? t("bot.desktop.virtualWaiting")
+            : t("bot.desktop.waitingSession");
 
   const showRetry = stage.supported && (stage.connectionState === "error" || stage.streamState === "error");
 

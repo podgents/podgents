@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/podgents/podgents/daemon/internal/vdesktop"
 )
 
 // Tools holds override paths for tool executables; empty means look up via PATH.
@@ -105,6 +107,8 @@ type Config struct {
 	Metrics     *Metrics          `yaml:"metrics,omitempty"`
 	// Update is the local update policy; the zero value is treated as notify.
 	Update Update `yaml:"update"`
+	// VirtualDesktop configures the optional isolated Linux virtual desktop on this machine.
+	VirtualDesktop vdesktop.Config `yaml:"virtual_desktop,omitempty"`
 	// LegacyRegistrations only detects legacy config: workspace registrations and
 	// machine credentials now live in data_dir/registrations.json (0600). The
 	// presence of this field makes startup fail explicitly rather than silently
@@ -256,6 +260,9 @@ func Load(path string) (Config, error) {
 	cfg.Update = normalizeUpdate(cfg.Update, os.Getenv)
 	if err := cfg.ValidateUpdate(); err != nil {
 		return cfg, err
+	}
+	if _, err := cfg.VirtualDesktop.Normalize(); err != nil {
+		return cfg, fmt.Errorf("invalid daemon config: %w", err)
 	}
 	if len(cfg.LegacyRegistrations) > 0 {
 		return cfg, errors.New("invalid daemon config: registrations moved out of YAML; run `podgents-daemon enroll` (stored in data_dir/registrations.json, mode 0600)")

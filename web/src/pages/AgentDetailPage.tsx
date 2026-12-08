@@ -587,6 +587,9 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
             agent={agent}
             members={members}
             canManage={canManage}
+            virtualDesktopEnabled={Boolean(
+              machines?.find((item) => item.id === agent.machine_id)?.virtual_desktop?.enabled,
+            )}
             draftSession={botConfigDraft}
             onDraftSessionChange={setBotConfigDraft}
             onChanged={() => agentState.reload()}

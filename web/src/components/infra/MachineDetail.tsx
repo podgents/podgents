@@ -160,6 +160,22 @@ export function MachineDetailPage({
                 {machine.daemon_version ? (
                   <span className="font-mono text-tiny text-ink-3">Daemon {machine.daemon_version}</span>
                 ) : null}
+                {machine.virtual_desktop?.enabled ? (
+                  <span className="inline-flex items-center gap-1 rounded-pill bg-surface-2 px-2 py-0.5 text-tiny text-ink-2">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        machine.virtual_desktop.state === "running"
+                          ? "bg-ok"
+                          : machine.virtual_desktop.state === "error"
+                            ? "bg-err"
+                            : "bg-[#8b7cf6]",
+                      )}
+                      aria-hidden="true"
+                    />
+                    {t("settings.vdesktop.title")} · {t(`settings.vdesktop.state.${machine.virtual_desktop.state === "preparing" ? "starting" : machine.virtual_desktop.state}`)}
+                  </span>
+                ) : null}
               </>
             }
             actions={

@@ -187,10 +187,22 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
       ipcRenderer.invoke("podgents:live-stage:set-cursor-overlay", enabled) as Promise<DesktopLiveStageStatus>,
     setForegroundApprovalRequired: (required: boolean) =>
       ipcRenderer.invoke("podgents:live-stage:set-foreground-approval", required) as Promise<DesktopLiveStageStatus>,
-    open: (mode?: "mini" | "expanded") =>
-      ipcRenderer.invoke("podgents:live-stage:open", mode) as Promise<DesktopLiveStageStatus>,
+    open: (mode?: "mini" | "expanded", sessionId?: string) =>
+      ipcRenderer.invoke("podgents:live-stage:open", mode, sessionId) as Promise<DesktopLiveStageStatus>,
     hide: () => ipcRenderer.invoke("podgents:live-stage:hide") as Promise<DesktopLiveStageStatus>,
     onStatus: (callback: (status: DesktopLiveStageStatus) => void) => subscribe("podgents:live-stage:status", callback),
+  },
+  virtualDesktop: {
+    status: () => ipcRenderer.invoke("podgents:vdesktop:status"),
+    updateConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke("podgents:vdesktop:config", patch),
+    start: () => ipcRenderer.invoke("podgents:vdesktop:start"),
+    stop: () => ipcRenderer.invoke("podgents:vdesktop:stop"),
+    restart: () => ipcRenderer.invoke("podgents:vdesktop:restart"),
+    reset: () => ipcRenderer.invoke("podgents:vdesktop:reset"),
+    cancelPrepare: () => ipcRenderer.invoke("podgents:vdesktop:cancel-prepare") as Promise<boolean>,
+    openInStage: (mode?: "mini" | "expanded") =>
+      ipcRenderer.invoke("podgents:vdesktop:open-stage", mode) as Promise<DesktopLiveStageStatus>,
+    onStatus: (callback: (status: unknown) => void) => subscribe("podgents:vdesktop:status", callback),
   },
 });
 

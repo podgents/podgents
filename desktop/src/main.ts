@@ -43,6 +43,11 @@ import { StageWindowController } from "./stage-window";
 import { SystemNotifications, type NotificationInput } from "./system-notifications";
 import { clearLeftoverBundles } from "./update-runner";
 import { UpdateService } from "./updater";
+import {
+  VIRTUAL_DESKTOP_SESSION_ID,
+  VirtualDesktopController,
+  type VirtualDesktopConfigPatch,
+} from "./virtual-desktop";
 import { applyWindowChrome, mainWindowChromeOptions, parseWindowChromeUpdate } from "./window-chrome";
 import { restoreBounds, trackWindowBounds } from "./window-state";
 
@@ -61,6 +66,7 @@ let stageWatcher: StageWatcher | null = null;
 let stageWindow: StageWindowController | null = null;
 let foregroundShield: ForegroundShieldController | null = null;
 let foregroundGate: ForegroundGate | null = null;
+let virtualDesktop: VirtualDesktopController | null = null;
 let messages: DesktopMessages;
 let loadFailureOpen = false;
 let openSettingsOnLoad = false;
@@ -259,6 +265,18 @@ function boot(): void {
     onStatus: (next) => sendToWindow("podgents:local-runtime:status", next),
   });
 
+  const daemonBinaryName = process.platform === "win32" ? "podgents.exe" : "podgents";
+  const daemonBinaryPath = path.join(process.resourcesPath, "runtime", "bin", daemonBinaryName);
+  virtualDesktop = new VirtualDesktopController({
+    daemonBinary: daemonBinaryPath,
+    runtimeDataDir,
+    platform: process.platform,
+    onStatus: (next) => {
+      sendToWindow("podgents:vdesktop:status", next);
+      stageWatcher?.refresh();
+    },
+  });
+
   stageWindow = new StageWindowController({
     platform: process.platform,
     locale: () => app.getLocale(),
@@ -268,6 +286,7 @@ function boot(): void {
     initialBounds: state.stageBounds,
     agentDesktopBinary: agentDesktopPath,
     agentDesktopHome,
+    getVirtualDesktopStreamAuth: () => virtualDesktop?.streamAuth() ?? null,
     getScreenRecordingState: async () => {
       const snapshot = await permissionsService?.snapshot();
       const item = snapshot?.items.find((entry) => entry.id === "screen_recording");
@@ -298,6 +317,7 @@ function boot(): void {
     browserNamespace: localRuntime.agentBrowserNamespace(),
     agentDesktopHome,
     agentDesktopSessionId: localRuntime.agentDesktopSessionId(),
+    virtualDesktopStatePath: virtualDesktop.stateFilePath(),
     resolveDesktopMeta: (sessionId, hint) =>
       probeAgentDesktopTargetMeta({
         binary: agentDesktopPath,
@@ -325,13 +345,48 @@ function boot(): void {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return stageWindow?.setForegroundApprovalRequired(required === true) ?? null;
   });
-  ipcMain.handle("podgents:live-stage:open", (event, mode: unknown) => {
+  ipcMain.handle("podgents:live-stage:open", (event, mode: unknown, sessionId?: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
-    return stageWindow?.open(mode === "expanded" ? "expanded" : "mini") ?? null;
+    const targetSession = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : undefined;
+    return stageWindow?.open(mode === "expanded" ? "expanded" : "mini", targetSession) ?? null;
   });
   ipcMain.handle("podgents:live-stage:hide", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return stageWindow?.hide(true) ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:status", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return virtualDesktop?.status() ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:config", (event, patch: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    if (!patch || typeof patch !== "object") throw new Error("Invalid virtual desktop config");
+    return virtualDesktop?.updateConfig(patch as VirtualDesktopConfigPatch) ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:start", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    return virtualDesktop?.start() ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:stop", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    return virtualDesktop?.stop() ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:restart", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    return virtualDesktop?.restart() ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:reset", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    return virtualDesktop?.reset() ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:cancel-prepare", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    return virtualDesktop?.cancelPrepare() ?? false;
+  });
+  ipcMain.handle("podgents:vdesktop:open-stage", (event, mode: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    stageWatcher?.refresh();
+    return stageWindow?.open(mode === "expanded" ? "expanded" : "mini", VIRTUAL_DESKTOP_SESSION_ID) ?? null;
   });
   ipcMain.handle("podgents:local-runtime:status", () => localRuntime?.statusWithDeviceId());
   ipcMain.handle("podgents:local-runtime:settings:get", () => localRuntime?.settings() ?? null);

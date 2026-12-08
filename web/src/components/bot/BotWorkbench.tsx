@@ -179,6 +179,7 @@ export function BotWorkbench({
   const [panelTab, setPanelTab] = useState<BotPanelTab>("routines");
   const [stageExpanded, setStageExpanded] = useState(false);
   const [stageTarget, setStageTarget] = useState<{ sessionName: string; takeoverId?: string } | null>(null);
+  const [stageSurface, setStageSurface] = useState<"browser" | "virtual">("browser");
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState<BotMemoryDraftSession | null>(null);
@@ -346,8 +347,26 @@ export function BotWorkbench({
     }
     return stageTarget;
   }, [stageTarget, takeoverById]);
+  const virtualDesktopEnabled = Boolean(machine?.virtual_desktop?.enabled);
+  const resolvedStageSurface: "browser" | "virtual" =
+    virtualDesktopEnabled &&
+    (activeStageTarget?.sessionName === "vdesktop" ||
+      (!activeStageTarget &&
+        (stageSurface === "virtual" || primaryActiveTakeover?.session_name === "vdesktop")))
+      ? "virtual"
+      : "browser";
+  const handleStageSurfaceChange = (surface: "browser" | "virtual") => {
+    setStageSurface(surface);
+    setStageTarget(
+      surface === "virtual"
+        ? { sessionName: "vdesktop" }
+        : { sessionName: defaultBrowserSession },
+    );
+  };
   const effectiveStageSession =
-    activeStageTarget?.sessionName || primaryActiveTakeover?.session_name || defaultBrowserSession;
+    resolvedStageSurface === "virtual"
+      ? "vdesktop"
+      : activeStageTarget?.sessionName || primaryActiveTakeover?.session_name || defaultBrowserSession;
   const desktopTabShowing = (compactPanel ? drawerOpen : panelOpen) && panelTab === "desktop";
   const remoteStageActive = Boolean(
     botEnabled && !isOfficialRuntime && !isLocalDesktopHost && (stageExpanded || desktopTabShowing),
@@ -978,6 +997,8 @@ export function BotWorkbench({
     onMemoryUpdated: (next: typeof memoryState.data) => memoryState.setData(next),
     liveStage,
     remoteStage,
+    stageSurface: resolvedStageSurface,
+    onStageSurfaceChange: virtualDesktopEnabled ? handleStageSurfaceChange : undefined,
     activeTakeover: primaryActiveTakeover,
     pendingTakeoverCount,
     currentUserId,
@@ -1498,6 +1519,7 @@ export function BotWorkbench({
               members={members}
               canManage={canManage}
               botView={bot}
+              virtualDesktopEnabled={virtualDesktopEnabled}
               draftSession={botConfigDraft}
               onDraftSessionChange={setBotConfigDraft}
               onReloadBot={botState.reload}
@@ -1559,6 +1581,9 @@ export function BotWorkbench({
           }}
           agentName={agent.name}
           stage={remoteStage}
+          virtualDesktopEnabled={virtualDesktopEnabled}
+          stageSurface={resolvedStageSurface}
+          onStageSurfaceChange={virtualDesktopEnabled ? handleStageSurfaceChange : undefined}
           activeTakeover={primaryActiveTakeover}
           currentUserId={currentUserId}
           canManage={canManage}

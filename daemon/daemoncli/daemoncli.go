@@ -35,6 +35,7 @@ import (
 	"syscall"
 	"time"
 
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/daemon/desktopgate"
 	"github.com/podgents/podgents/daemon/internal/botstage"
 	"github.com/podgents/podgents/daemon/internal/buildexec"
@@ -55,6 +56,7 @@ import (
 	"github.com/podgents/podgents/daemon/internal/terminal"
 	"github.com/podgents/podgents/daemon/internal/toolchain"
 	"github.com/podgents/podgents/daemon/internal/tools"
+	"github.com/podgents/podgents/daemon/internal/vdesktop"
 	"github.com/podgents/podgents/daemon/internal/workspace"
 	"github.com/podgents/podgents/daemon/repocache"
 )
@@ -159,8 +161,12 @@ func run(args []string) error {
 		return runInfra(args)
 	case "update":
 		return runUpdate(args)
+	case "vdesktop":
+		return runVDesktopCommand(args)
+	case "x11stage":
+		return runX11Stage(args)
 	default:
-		return fmt.Errorf("unknown command %q (expected run, infra, status, tools, enroll, unenroll, service, update or version)", command)
+		return fmt.Errorf("unknown command %q (expected run, infra, status, tools, enroll, unenroll, service, update, vdesktop, x11stage or version)", command)
 	}
 }
 
@@ -638,6 +644,79 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 			logger.Info("desktop_shim_ready", "dir", dir)
 		}
 	}
+	vdesktopBinDir := filepath.Join(cfg.DataDir, "bin")
+	vdesktopConfigPath := firstNonEmpty(os.Getenv("PODGENTS_DAEMON_CONFIG"), filepath.Join(cfg.DataDir, "daemon.yaml"))
+	loadVDesktopConfig := func() (vdesktop.Config, bool) {
+		reloaded, err := config.Load(vdesktopConfigPath)
+		if err == nil {
+			return reloaded.VirtualDesktop, true
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg.VirtualDesktop, true
+		}
+		return vdesktop.Config{}, false
+	}
+	initialVDCfg := cfg.VirtualDesktop
+	if loaded, ok := loadVDesktopConfig(); ok {
+		initialVDCfg = loaded
+	}
+	if !cfg.Official && execErr == nil {
+		if initialVDCfg.Enabled {
+			if dir, err := vdesktop.EnsureShim(vdesktopBinDir, executable); err == nil && shimDir == "" {
+				shimDir = dir
+			}
+		} else {
+			vdesktop.RemoveShim(vdesktopBinDir)
+		}
+	}
+	var vdesktopMgr *vdesktop.Manager
+	if !cfg.Official {
+		if m, mErr := vdesktop.NewManager(vdesktop.ManagerOptions{
+			DataDir:        cfg.DataDir,
+			WorkspaceMount: cfg.WorkspaceRoot,
+			Config:         initialVDCfg,
+			ConfigLoader:   loadVDesktopConfig,
+			SelfBinary:     executable,
+			Logger:         logger,
+		}); mErr != nil {
+			logger.Warn("vdesktop_manager_init_failed", "error", mErr.Error())
+		} else {
+			vdesktopMgr = m
+			go vdesktopMgr.RunIdleLoop(ctx)
+			defer func() {
+				// Leave sleeping/stopped cleanly when daemon exits so no orphan VM lingers.
+				if st, ok := vdesktop.ReadState(cfg.DataDir); ok && st.State == v1.VirtualDesktopStateRunning {
+					stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+					_, _ = vdesktopMgr.Stop(stopCtx)
+					stopCancel()
+				}
+			}()
+		}
+	}
+	vdesktopStatusFn := func(beatCtx context.Context) *v1.VirtualDesktopStatus {
+		if cfg.Official || vdesktopMgr == nil {
+			return nil
+		}
+		pub := vdesktopMgr.PublicStatus(beatCtx)
+		return &pub
+	}
+	vdesktopEnabledFn := func() bool {
+		if cfg.Official {
+			return false
+		}
+		liveCfg := cfg.VirtualDesktop
+		if loaded, ok := loadVDesktopConfig(); ok {
+			liveCfg = loaded
+		}
+		if execErr == nil {
+			if liveCfg.Enabled {
+				_, _ = vdesktop.EnsureShim(vdesktopBinDir, executable)
+			} else {
+				vdesktop.RemoveShim(vdesktopBinDir)
+			}
+		}
+		return liveCfg.Enabled
+	}
 	// Log the effective key budgets on one line: the tool_timeout (communication)
 	// and run_timeout (execution) limits must be readable directly from the log.
 	logger.Info("daemon_started",
@@ -720,20 +799,21 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 	}
 
 	manager := &daemonruntime.Manager{
-		Collector:       collector,
-		Store:           store,
-		Ledger:          ledger.New(cfg.DataDir),
-		Detector:        detector,
-		BundledDetector: newBundledDetector(cfg),
-		QuotaDetector:   tools.NewQuotaDetector(),
-		Config:          cfg,
-		Version:         version,
-		Logger:          logger,
-		Updater:         updater,
-		UpdatePolicy:    cfg.Update.Mode,
-		HostID:          hostID,
-		DeviceID:        config.DeviceID(),
-		InfraVersion:    infraVersion,
+		Collector:            collector,
+		Store:                store,
+		Ledger:               ledger.New(cfg.DataDir),
+		Detector:             detector,
+		BundledDetector:      newBundledDetector(cfg),
+		QuotaDetector:        tools.NewQuotaDetector(),
+		Config:               cfg,
+		Version:              version,
+		Logger:               logger,
+		Updater:              updater,
+		UpdatePolicy:         cfg.Update.Mode,
+		HostID:               hostID,
+		DeviceID:             config.DeviceID(),
+		InfraVersion:         infraVersion,
+		VirtualDesktopStatus: vdesktopStatusFn,
 		OnReady: func() {
 			// Ready only once the control plane confirms the first heartbeat: commit the activation and notify the service manager.
 			if updater != nil {
@@ -767,22 +847,24 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		NewExecutor: func(workspaceID string, client executor.ControlPlane) *executor.Executor {
 			return executor.New(client, &executor.ToolEngine{Registry: registry}, stateStore,
 				workspace.New(cfg.WorkspaceRoot), executor.Options{
-					DaemonInstance:   daemonInstance,
-					Capacity:         cfg.Capacity,
-					RunTimeout:       cfg.RunTimeout,
-					IdleTimeout:      cfg.RunIdleTimeout,
-					LogDir:           filepath.Join(cfg.DataDir, "logs"),
-					McpDir:           filepath.Join(cfg.DataDir, "mcp"),
-					DataDir:          cfg.DataDir,
-					ShimDir:          shimDir,
-					RealGit:          realGit,
-					RealAgentDesktop: realAgentDesktop,
-					RuntimeHome:      filepath.Join(cfg.DataDir, "runtimes"),
-					BundledTools:     bundledTools(cfg),
-					NoUserSkills:     cfg.Desktop,
-					Logger:           logger,
-					Gate:             gate,
-					Version:          version,
+					DaemonInstance:        daemonInstance,
+					Capacity:              cfg.Capacity,
+					RunTimeout:            cfg.RunTimeout,
+					IdleTimeout:           cfg.RunIdleTimeout,
+					LogDir:                filepath.Join(cfg.DataDir, "logs"),
+					McpDir:                filepath.Join(cfg.DataDir, "mcp"),
+					DataDir:               cfg.DataDir,
+					ConfigPath:            vdesktopConfigPath,
+					VirtualDesktopEnabled: vdesktopEnabledFn,
+					ShimDir:               shimDir,
+					RealGit:               realGit,
+					RealAgentDesktop:      realAgentDesktop,
+					RuntimeHome:           filepath.Join(cfg.DataDir, "runtimes"),
+					BundledTools:          bundledTools(cfg),
+					NoUserSkills:          cfg.Desktop,
+					Logger:                logger,
+					Gate:                  gate,
+					Version:               version,
 				})
 		},
 		// Infra steps are claimed in parallel with run scheduling: cluster/node operations

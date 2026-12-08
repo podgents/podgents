@@ -13,8 +13,12 @@ License, including its Additional Conditions, does not apply to them.
 | [agent-desktop](https://www.npmjs.com/package/agent-desktop) | Apache-2.0 |
 | [QuickJS WASI (`quickjs-wasi`)](https://www.npmjs.com/package/quickjs-wasi) | MIT |
 | [Photon (`@silvia-odwyer/photon-node`)](https://www.npmjs.com/package/@silvia-odwyer/photon-node) | Apache-2.0 |
+| [XGB (`github.com/jezek/xgb`)](https://github.com/jezek/xgb) | BSD-3-Clause |
+| [BoxLite CLI (`boxlite-ai/boxlite`, optional on-demand download)](https://github.com/boxlite-ai/boxlite) | Apache-2.0 |
 
 Pi, agent-browser, and agent-desktop versions are pinned in `versions.env`;
+BoxLite CLI (`BOXLITE_VERSION`) is downloaded on demand only when the optional
+Linux virtual desktop is enabled on supported hosts (excluding `apps/`).
 QuickJS WASI and Photon are the versions required by the pinned Pi release.
 The Apache License 2.0 text that covers the Apache-2.0 components is included in
 `LICENSE`.

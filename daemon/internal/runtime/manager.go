@@ -66,6 +66,8 @@ type Manager struct {
 	DeviceID string
 	// InfraVersion is the running version reported by the privileged executor (the root unit on this machine).
 	InfraVersion string
+	// VirtualDesktopStatus returns a redacted read-only snapshot of the optional virtual desktop.
+	VirtualDesktopStatus func(context.Context) *v1.VirtualDesktopStatus
 	// OnReady is called once after the first heartbeat is acknowledged: commit this activation and notify the service manager.
 	OnReady func()
 
@@ -522,6 +524,9 @@ func (m *Manager) heartbeat(ctx context.Context, item registration.Registration)
 	if m.Collector != nil {
 		m.Collector.RegisterWorkspace(item.WorkspaceID, item.ControlPlaneURL, item.MachineToken, item.MachineID)
 		request.CollectorStatus = m.Collector.Report(item.WorkspaceID)
+	}
+	if m.VirtualDesktopStatus != nil {
+		request.VirtualDesktop = m.VirtualDesktopStatus(callCtx)
 	}
 	response, err := client.Heartbeat(callCtx, request)
 	if err != nil {

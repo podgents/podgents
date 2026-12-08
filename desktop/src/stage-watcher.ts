@@ -7,7 +7,7 @@ import path from "node:path";
  * snapshot for the floating live stage window across macOS, Windows, and Linux.
  */
 
-export type StageSessionKind = "browser" | "desktop";
+export type StageSessionKind = "browser" | "desktop" | "virtual";
 
 export interface StageActionEntry {
   command: string;
@@ -57,7 +57,18 @@ export interface DesktopStageSession {
   active: boolean;
 }
 
-export type StageSession = BrowserStageSession | DesktopStageSession;
+export interface VirtualDesktopStageSession {
+  id: string;
+  kind: "virtual";
+  title: string;
+  backend: string;
+  resolution: string;
+  streamPort: number;
+  updatedAt: number;
+  active: boolean;
+}
+
+export type StageSession = BrowserStageSession | DesktopStageSession | VirtualDesktopStageSession;
 
 export interface StageSnapshot {
   sessions: StageSession[];
@@ -82,6 +93,8 @@ export interface StageWatcherOptions {
   agentDesktopHome?: string;
   /** Initial active agent-desktop session id. */
   agentDesktopSessionId?: string | null;
+  /** Path to `<runtimeDataDir>/vdesktop/state.json` for optional isolated Linux desktop discovery. */
+  virtualDesktopStatePath?: string | null;
   /** Polling interval used alongside fs.watch to catch newly created directories. */
   pollIntervalMs?: number;
   /** Duration a desktop session remains visible after its last observed automation command. */
@@ -213,6 +226,7 @@ export function readSnapshotRefmapMeta(
 export class StageWatcher {
   private readonly browserRunDir: string;
   private readonly agentDesktopHome: string | null;
+  private readonly virtualDesktopStatePath: string | null;
   private readonly pollIntervalMs: number;
   private readonly desktopActiveTtlMs: number;
   private readonly isPidAlive: (pid: number) => boolean;
@@ -256,6 +270,7 @@ export class StageWatcher {
     const namespace = options.browserNamespace?.trim() || "podgents";
     this.browserRunDir = options.browserRunDir ?? resolveAgentBrowserRunDir(namespace);
     this.agentDesktopHome = options.agentDesktopHome ?? null;
+    this.virtualDesktopStatePath = options.virtualDesktopStatePath ?? null;
     this.desktopSessionId = options.agentDesktopSessionId ?? null;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
     this.desktopActiveTtlMs = options.desktopActiveTtlMs ?? DEFAULT_DESKTOP_TTL_MS;
@@ -313,9 +328,11 @@ export class StageWatcher {
     const browserSessions = this.scanBrowserSessions();
     this.scanDesktopTrace();
     const desktopSession = this.buildDesktopSession();
+    const virtualSession = this.scanVirtualDesktopSession();
 
     const sessions: StageSession[] = [...browserSessions];
     if (desktopSession) sessions.push(desktopSession);
+    if (virtualSession) sessions.push(virtualSession);
     sessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
     const lastActivityAt = sessions.reduce((max, item) => Math.max(max, item.updatedAt), 0);
@@ -332,6 +349,49 @@ export class StageWatcher {
       this.onChange(snapshot);
     }
     return snapshot;
+  }
+
+  private scanVirtualDesktopSession(): VirtualDesktopStageSession | null {
+    if (!this.virtualDesktopStatePath) return null;
+    try {
+      const raw = fs.readFileSync(this.virtualDesktopStatePath, "utf8");
+      const parsed = JSON.parse(raw) as {
+        enabled?: unknown;
+        state?: unknown;
+        backend?: unknown;
+        resolution?: unknown;
+        stream_port?: unknown;
+        pid?: unknown;
+        last_activity_at?: unknown;
+        updated_at?: unknown;
+      };
+      if (parsed.enabled !== true || parsed.state !== "running") return null;
+      const port = typeof parsed.stream_port === "number" ? parsed.stream_port : 0;
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+      if (typeof parsed.pid === "number" && parsed.pid > 0 && !this.isPidAlive(parsed.pid)) {
+        return null;
+      }
+      const tsSource =
+        typeof parsed.last_activity_at === "string"
+          ? parsed.last_activity_at
+          : typeof parsed.updated_at === "string"
+            ? parsed.updated_at
+            : "";
+      const parsedTs = tsSource ? Date.parse(tsSource) : NaN;
+      const updatedAt = Number.isFinite(parsedTs) ? parsedTs : this.now();
+      return {
+        id: "virtual:vdesktop",
+        kind: "virtual",
+        title: "Linux",
+        backend: typeof parsed.backend === "string" ? parsed.backend : "",
+        resolution: typeof parsed.resolution === "string" ? parsed.resolution : "",
+        streamPort: port,
+        updatedAt,
+        active: true,
+      };
+    } catch {
+      return null;
+    }
   }
 
   private ensureBrowserWatcher(): void {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Server } from "lucide-react";
 
 import { DesktopPermissionsPanel } from "@/components/desktop/DesktopPermissionsPanel";
+import { VirtualDesktopCard } from "@/components/settings/VirtualDesktopCard";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import {
   clearStoredStandaloneWorkspace,
@@ -17,6 +18,7 @@ import {
   desktopBridge,
   desktopLiveStageBridge,
   desktopPermissionsBridge,
+  desktopVirtualDesktopBridge,
   type AppUpdateState,
   type DesktopLiveStageStatus,
   type DesktopPermissionsSnapshot,
@@ -56,6 +58,7 @@ export function DesktopPane() {
   const runtime = desktop?.localRuntime;
   const permissions = desktopPermissionsBridge();
   const liveStage = desktopLiveStageBridge();
+  const virtualDesktop = desktopVirtualDesktopBridge();
   const workspaceId = session.config.workspaceId ?? "";
   const userId = session.user?.id ?? "";
   const canLocalRuntime = session.status === "authenticated" && Boolean(workspaceId) && Boolean(userId) && session.can("infra.runtime.local");
@@ -349,7 +352,7 @@ export function DesktopPane() {
     }
   };
 
-  if (!updates && !showRuntimeCard && !permissionsSnapshot && !liveStageStatus) return null;
+  if (!updates && !showRuntimeCard && !permissionsSnapshot && !liveStageStatus && !virtualDesktop) return null;
 
   const isUnsignedMac = updateState?.unsupportedReason === "unsigned_mac";
   /** A background rebuild owns the update flow until it finishes or is cancelled. */
@@ -469,6 +472,8 @@ export function DesktopPane() {
           </CardContent>
         </Card>
       ) : null}
+
+      {virtualDesktop ? <VirtualDesktopCard bridge={virtualDesktop} /> : null}
 
       {updates ? (
         <Card>

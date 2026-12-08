@@ -64,6 +64,9 @@ func main() {
 	if daemoncli.IsDesktopShimInvocation(os.Args[0]) {
 		os.Exit(daemoncli.RunDesktopShim(os.Args[1:]))
 	}
+	if daemoncli.IsVDesktopShimInvocation(os.Args[0]) {
+		os.Exit(daemoncli.RunVDesktopShim(os.Args[1:]))
+	}
 	os.Exit(run(os.Args[1:]))
 }
 

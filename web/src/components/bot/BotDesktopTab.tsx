@@ -12,8 +12,11 @@ import { useNow } from "@/hooks/useNow";
 import type { BotStatus, BotTakeover } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import { desktopVirtualDesktopBridge } from "@/lib/desktop";
 import { formatDuration } from "@/lib/conversationFormat";
 import { useI18n } from "@/lib/i18n";
+
+export type BotStageSurface = "browser" | "virtual";
 
 /**
  * Right-panel Desktop tab.
@@ -27,6 +30,8 @@ export function BotDesktopTab({
   status,
   liveStage,
   remoteStage,
+  stageSurface = "browser",
+  onStageSurfaceChange,
   activeTakeover = null,
   currentUserId = null,
   canManage = false,
@@ -42,6 +47,8 @@ export function BotDesktopTab({
   status: BotStatus;
   liveStage: LiveStageController;
   remoteStage?: RemoteStageController;
+  stageSurface?: BotStageSurface;
+  onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover?: BotTakeover | null;
   currentUserId?: string | null;
   canManage?: boolean;
@@ -78,6 +85,10 @@ export function BotDesktopTab({
       (!machine?.owner_user_id || machine.owner_user_id === currentUserId),
   );
   const showRemoteCard = Boolean(remoteStage && !isOfficial && !isLocalDesktopHost);
+  const virtualDesktop = machine?.virtual_desktop;
+  const virtualDesktopEnabled = Boolean(virtualDesktop?.enabled);
+  const showSurfaceSwitch = Boolean(virtualDesktopEnabled && onStageSurfaceChange);
+  const localVirtualBridge = isLocalDesktopHost ? desktopVirtualDesktopBridge() : null;
 
   const occupiedByOther = Boolean(remoteStage?.controller && !remoteStage.youAreController);
   const controllerLabel =
@@ -109,7 +120,16 @@ export function BotDesktopTab({
           ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
           : remoteStage?.connectionState === "connecting"
             ? { tone: "warn" as const, text: t("bot.desktop.connecting"), cls: "bg-surface-2 text-ink-2" }
-            : { tone: "idle" as const, text: runtimeState === "offline" ? t("bot.desktop.offline") : t("bot.desktop.waitingSession"), cls: "bg-surface-2 text-ink-3" };
+            : {
+                tone: "idle" as const,
+                text:
+                  runtimeState === "offline"
+                    ? t("bot.desktop.offline")
+                    : stageSurface === "virtual"
+                      ? t("bot.desktop.virtualWaiting")
+                      : t("bot.desktop.waitingSession"),
+                cls: "bg-surface-2 text-ink-3",
+              };
 
   return (
     <div className="flex flex-col gap-3">
@@ -125,18 +145,67 @@ export function BotDesktopTab({
           )}
         >
           <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2.5">
-            <span
-              data-stage-status-badge="panel"
-              className={cn(
-                "inline-flex min-w-0 items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium",
-                remoteBadge.cls,
-              )}
-            >
-              <StatusDot tone={remoteBadge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
-              <span className="truncate">{remoteBadge.text}</span>
-            </span>
+            {showSurfaceSwitch ? (
+              <div
+                role="tablist"
+                aria-label={t("bot.desktop.remoteTitle")}
+                className="inline-flex min-w-0 items-center rounded-lg bg-surface-2 p-0.5"
+              >
+                {(["browser", "virtual"] as const).map((surface) => {
+                  const selected = stageSurface === surface;
+                  return (
+                    <button
+                      key={surface}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      data-stage-surface={surface}
+                      onClick={() => onStageSurfaceChange?.(surface)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        selected
+                          ? "bg-surface text-ink shadow-xs"
+                          : "text-ink-3 hover:text-ink-2",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          surface === "browser" ? "bg-[#23b58e]" : "bg-[#8b7cf6]",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{t(`bot.desktop.surface.${surface}`)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span
+                data-stage-status-badge="panel"
+                className={cn(
+                  "inline-flex min-w-0 items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium",
+                  remoteBadge.cls,
+                )}
+              >
+                <StatusDot tone={remoteBadge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
+                <span className="truncate">{remoteBadge.text}</span>
+              </span>
+            )}
 
             <div className="flex flex-none items-center gap-0.5">
+              {showSurfaceSwitch ? (
+                <span
+                  data-stage-status-badge="panel"
+                  className={cn(
+                    "mr-1 inline-flex items-center gap-1 rounded-pill px-1.5 py-0.5 text-[10.5px] font-medium",
+                    remoteBadge.cls,
+                  )}
+                >
+                  <StatusDot tone={remoteBadge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
+                  <span className="hidden sm:inline">{remoteBadge.text}</span>
+                </span>
+              ) : null}
               {onSaveScreenshot ? (
                 <Button
                   size="icon"
@@ -344,6 +413,36 @@ export function BotDesktopTab({
                       onCheckedChange={(checked) => void liveStage.setCursorOverlay(checked)}
                       className="scale-90"
                     />
+                  </div>
+                ) : null}
+                {virtualDesktopEnabled && localVirtualBridge ? (
+                  <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2.5">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-micro font-medium text-ink-2">
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 flex-none rounded-full",
+                          virtualDesktop?.state === "running" ? "bg-ok" : "bg-[#8b7cf6]",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{t("settings.vdesktop.title")}</span>
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-micro text-ink-2 hover:text-ink"
+                      onClick={() => {
+                        if (virtualDesktop?.state === "running") {
+                          void localVirtualBridge.openInStage("expanded");
+                        } else {
+                          void localVirtualBridge.start().then(() => localVirtualBridge.openInStage("expanded"));
+                        }
+                      }}
+                    >
+                      {virtualDesktop?.state === "running"
+                        ? t("settings.vdesktop.action.open")
+                        : t("settings.vdesktop.action.start")}
+                    </Button>
                   </div>
                 ) : null}
               </div>

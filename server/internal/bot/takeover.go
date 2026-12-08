@@ -1084,7 +1084,7 @@ func (s *Service) AuthorizeStage(ctx context.Context, workspaceID, agentID strin
 	if !ValidateBrowserSessionName(sessionName) {
 		return StageTarget{}, invalid("session_name", "invalid_session_name")
 	}
-	if sessionName != defaultSession && !isManager {
+	if sessionName != defaultSession && sessionName != v1.VirtualDesktopStageSession && !isManager {
 		var allowed bool
 		if err := s.pool.QueryRow(ctx, `
 			SELECT EXISTS (
