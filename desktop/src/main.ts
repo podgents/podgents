@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   ipcMain,
   nativeTheme,
@@ -9,7 +10,10 @@ import {
   systemPreferences,
   type MessageBoxOptions,
 } from "electron";
+import { execFile } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { startAgentCursorSession } from "./agent-cursor";
 import { bakedRepoPath, bakedServerUrl } from "./baked";
@@ -22,9 +26,10 @@ import { messagesForLocale, type DesktopMessages } from "./messages";
 import {
   DesktopPermissionsService,
   probeAgentDesktopPermissions,
-  runAgentDesktopPermissionGuide,
   type DesktopPermissionId,
 } from "./permissions";
+
+const execFileAsync = promisify(execFile);
 import { openSetupWindow } from "./setup";
 import { probeAgentDesktopTargetMeta } from "./stage-capture";
 import { StageWatcher } from "./stage-watcher";
@@ -140,6 +145,7 @@ function boot(): void {
   permissionsService = new DesktopPermissionsService({
     platform: process.platform,
     bundleId: "ai.podgents.desktop",
+    darwinRelease: os.release(),
     isNotificationSupported: () => systemNotifications.isSupported(),
     hasNotificationShown: () => systemNotifications.hasShown(),
     lastNotificationError: () => systemNotifications.lastError(),
@@ -148,10 +154,9 @@ function boot(): void {
       process.platform === "darwin" ? systemPreferences.isTrustedAccessibilityClient(prompt) : true,
     isScreenRecordingGranted: () =>
       process.platform === "darwin" ? systemPreferences.getMediaAccessStatus("screen") === "granted" : true,
+    requestScreenRecording: () => triggerMacScreenRecordingPrompt(),
     readMacAgentDesktopPermissions: () =>
       probeAgentDesktopPermissions(agentDesktopPath, agentDesktopHome, helperNodePath),
-    requestMacDesktopGuide: () =>
-      runAgentDesktopPermissionGuide(agentDesktopPath, agentDesktopHome, helperNodePath),
     openExternal: (url) => openSystemSettingsUrl(url),
     isOnboardingCompleted: () => state.permissionsOnboardingCompleted === true,
     setOnboardingCompleted: (completed) => {
@@ -600,10 +605,43 @@ function isPermissionId(value: unknown): value is DesktopPermissionId {
   return value === "notifications" || value === "accessibility" || value === "screen_recording";
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+/** Triggers a lightweight macOS screen capture query so PodGents appears in Screen Recording settings. */
+async function triggerMacScreenRecordingPrompt(): Promise<void> {
+  if (process.platform !== "darwin") return;
+  try {
+    await Promise.race([
+      desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }),
+      delay(400),
+    ]);
+  } catch {
+    // Ignore probe errors; System Settings opens right after so the user can toggle access.
+  }
+}
+
 async function openSystemSettingsUrl(url: string): Promise<void> {
   if (!/^(x-apple\.systempreferences|ms-settings):/i.test(url)) return;
+  if (process.platform === "darwin" && /^x-apple\.systempreferences:/i.test(url)) {
+    try {
+      // Raise System Settings first so the window is visible and switches between Privacy panes reliably.
+      await execFileAsync("/usr/bin/open", ["-b", "com.apple.systempreferences"], { timeout: 2_000 }).catch(
+        () => undefined,
+      );
+      await delay(150);
+      await execFileAsync("/usr/bin/open", [url], { timeout: 2_000 });
+      return;
+    } catch (error) {
+      console.error("desktop: open failed for system settings url, falling back to shell", error);
+    }
+  }
   try {
-    await shell.openExternal(url);
+    await shell.openExternal(url, { activate: true });
   } catch (error) {
     console.error("desktop: cannot open system settings url", error);
   }

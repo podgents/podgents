@@ -55,6 +55,7 @@ module.exports = {
   },
   asar: true,
   npmRebuild: false,
+  afterSign: "scripts/after-sign-mac.cjs",
   artifactName: "PodGents-${version}-${os}-${arch}.${ext}",
   mac: {
     category: "public.app-category.productivity",

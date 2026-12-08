@@ -284,7 +284,8 @@ rm -rf "$TARGET"
 ditto "$NEW_APP" "$TARGET" || die "could not copy to $TARGET"
 xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
 
-IDENTITY=$(codesign -dv --verbose=4 "$TARGET" 2>&1 | sed -n 's/^Authority=//p' | head -1)
+CODESIGN_INFO=$(codesign -dv --verbose=4 "$TARGET" 2>&1 || true)
+IDENTITY=$(printf '%s\n' "$CODESIGN_INFO" | sed -n 's/^Authority=//p' | head -1)
 if [ -n "$IDENTITY" ]; then
   if xcrun stapler validate "$TARGET" >/dev/null 2>&1; then
     ok "Signed and notarized: $IDENTITY"
@@ -292,6 +293,17 @@ if [ -n "$IDENTITY" ]; then
     warn "Signed with $IDENTITY but not notarized; quarantine removed."
   fi
 else
+  SIGN_ID=$(printf '%s\n' "$CODESIGN_INFO" | sed -n 's/^Identifier=//p' | head -1)
+  if [ "$SIGN_ID" != "ai.podgents.desktop" ] || printf '%s\n' "$CODESIGN_INFO" | grep -q "Info.plist=not bound"; then
+    step "Binding ad-hoc bundle signature"
+    if [ -d "$TARGET/Contents/Resources/runtime/bin" ]; then
+      for bin in "$TARGET/Contents/Resources/runtime/bin"/*; do
+        [ -f "$bin" ] && [ -x "$bin" ] || continue
+        codesign --force --sign - "$bin" >/dev/null 2>&1 || true
+      done
+    fi
+    codesign --force --deep --sign - "$TARGET" >/dev/null 2>&1 || warn "ad-hoc codesign failed"
+  fi
   warn "Unsigned build; quarantine removed. Re-run this script to update."
 fi
 

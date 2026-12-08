@@ -100,8 +100,32 @@ describe("桌面端统一授权引导与设置", () => {
     await waitFor(() => expect(bridge.permissions.request).toHaveBeenCalledWith("accessibility"));
     expect(await screen.findByText("1 / 3 已就绪")).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "去授权" }));
+    await waitFor(() => expect(bridge.permissions.request).toHaveBeenCalledWith("screen_recording"));
+    expect(await screen.findByText("2 / 3 已就绪")).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "稍后设置" }));
     await waitFor(() => expect(bridge.permissions.completeOnboarding).toHaveBeenCalledTimes(1));
+  });
+
+  it("权限未就绪时自动轮询更新并在全部就绪后停止轮询", async () => {
+    render(wrap(<DesktopPermissionHost enabled />));
+
+    expect(await screen.findByText("0 / 3 已就绪")).toBeInTheDocument();
+    const initialCalls = bridge.permissions.status.mock.calls.length;
+
+    snapshot = {
+      ...snapshot,
+      items: snapshot.items.map((item) => ({ ...item, state: "granted" })),
+    };
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("所有本机权限已就绪")).toBeInTheDocument();
+      },
+      { timeout: 3_500 },
+    );
+    expect(bridge.permissions.status.mock.calls.length).toBeGreaterThan(initialCalls);
   });
 
   it("全部权限已就绪时自动跳过首次引导", async () => {
