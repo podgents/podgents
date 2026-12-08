@@ -228,8 +228,13 @@ async function mountPreload(options: MockEnvOptions) {
     for (const fn of wcoListeners.get("geometrychange") ?? []) fn();
   };
 
+  const triggerResize = () => {
+    for (const fn of windowListeners.get("resize") ?? []) fn();
+  };
+
   return {
     html,
+    head,
     body,
     send,
     setLayout: (next: { hasSidebar?: boolean; headerHeight?: number; innerWidth?: number }) => {
@@ -241,6 +246,7 @@ async function mountPreload(options: MockEnvOptions) {
       if (next.innerWidth !== undefined) innerWidth = next.innerWidth;
       triggerDomMutation();
     },
+    triggerResize,
     triggerThemeChange,
     triggerGeometryChange,
   };
@@ -333,7 +339,7 @@ describe("preload desktop chrome integration", () => {
     expect(tilingEnv.html.style.getPropertyValue("--podgents-wco-right")).toBe("0px");
   });
 
-  it("keeps macOS traffic-light chrome behavior unchanged", async () => {
+  it("keeps macOS traffic-light chrome behavior and excludes overlays from drag regions", async () => {
     const macEnv = await mountPreload({
       platform: "darwin",
       hasSidebar: true,
@@ -344,5 +350,44 @@ describe("preload desktop chrome integration", () => {
     expect(macEnv.html.classList.contains("podgents-desktop-wco")).toBe(false);
     const strip = macEnv.body.children.find((el) => el.className === "podgents-drag-strip");
     expect(strip?.hidden).toBe(true);
+
+    // Narrow layout without a sidebar still hides the drag strip when a visible workspace header provides dragging.
+    macEnv.setLayout({ hasSidebar: false, headerHeight: 48 });
+    expect(strip?.hidden).toBe(true);
+
+    // Pages without a sidebar or workspace header enable the drag strip below modal z-index.
+    macEnv.setLayout({ hasSidebar: false, headerHeight: 0 });
+    expect(strip?.hidden).toBe(false);
+
+    const css = macEnv.head.children.map((el) => el.textContent).join("\n");
+    expect(css).toContain('html.podgents-desktop [data-slot="sidebar-inset"] > header { -webkit-app-region: drag; }');
+    expect(css).toContain('html.podgents-desktop [data-slot="sheet-overlay"]');
+    expect(css).toContain('html.podgents-desktop [data-slot="sheet-content"]');
+    expect(css).toContain('html.podgents-desktop [data-slot="dialog-content"]');
+    expect(css).toContain('html.podgents-desktop [data-slot="popover-content"]');
+    expect(css).toContain('html.podgents-desktop [data-slot="dropdown-menu-content"]');
+    expect(css).toContain('html.podgents-desktop [role="dialog"]');
+    expect(css).toContain("html.podgents-desktop .yarl__portal");
+    expect(css).toContain("[data-bot-dock]");
+    expect(css).toContain("z-index: 35;");
+    expect(css).not.toContain("2147483647");
+  });
+
+  it("excludes floating overlays from Windows and Linux WCO drag regions", async () => {
+    const winEnv = await mountPreload({
+      platform: "win32",
+      hasSidebar: true,
+      headerHeight: 56,
+      wco: { visible: true, rect: { x: 0, y: 0, width: 1142, height: 55 } },
+    });
+    const css = winEnv.head.children.map((el) => el.textContent).join("\n");
+    expect(css).toContain('html.podgents-desktop-wco [data-slot="sidebar"] [data-sidebar="header"]');
+    expect(css).toContain('html.podgents-desktop-wco [data-slot="sheet-overlay"]');
+    expect(css).toContain('html.podgents-desktop-wco [data-slot="sheet-content"]');
+    expect(css).toContain('html.podgents-desktop-wco [data-slot="dialog-content"]');
+    expect(css).toContain('html.podgents-desktop-wco [data-slot="popover-content"]');
+    expect(css).toContain('html.podgents-desktop-wco [data-slot="dropdown-menu-content"]');
+    expect(css).toContain('html.podgents-desktop-wco [role="dialog"]');
+    expect(css).toContain("html.podgents-desktop-wco .yarl__portal");
   });
 });

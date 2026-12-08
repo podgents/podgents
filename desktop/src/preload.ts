@@ -305,6 +305,31 @@ function readWindowControlsOverlay(
   return { active: false, left: 0, right: 0, height: 0 };
 }
 
+const HEADER_INTERACTIVE_SELECTOR =
+  ':is(button, a, input, select, textarea, [role="button"], [role="tab"], [role="combobox"], [role="menuitem"], [data-bot-dock])';
+
+const OVERLAY_NO_DRAG_SELECTORS = [
+  '[data-slot="sheet-overlay"]',
+  '[data-slot="sheet-content"]',
+  '[data-slot="dialog-overlay"]',
+  '[data-slot="dialog-content"]',
+  '[data-slot="command-dialog-content"]',
+  '[data-slot="popover-content"]',
+  '[data-slot="dropdown-menu-content"]',
+  '[data-slot="dropdown-menu-sub-content"]',
+  '[data-slot="select-content"]',
+  '[data-guide-overlay="true"]',
+  '[data-sonner-toaster]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  ".yarl__portal",
+] as const;
+
+/** Excludes floating overlays from underlying titlebar drag regions so their controls stay clickable. */
+function buildOverlayNoDragCss(scope: string): string {
+  return `${OVERLAY_NO_DRAG_SELECTORS.map((selector) => `${scope} ${selector}`).join(",\n")} {\n  -webkit-app-region: no-drag;\n}`;
+}
+
 /**
  * Integrates native window chrome into the web client across macOS, Windows, and Linux.
  * - macOS: hiddenInset traffic lights sit above the sidebar header; web headers supply drag regions.
@@ -317,16 +342,17 @@ function installDesktopChrome(): void {
     const style = document.createElement("style");
     style.textContent = `
       @media (min-width: 760px) {
-        html.podgents-desktop [data-sidebar="header"] { padding-top: 30px; -webkit-app-region: drag; }
-        html.podgents-desktop [data-sidebar="header"] :is(button, a, [role="button"]) { -webkit-app-region: no-drag; }
+        html.podgents-desktop [data-slot="sidebar"] [data-sidebar="header"] { padding-top: 30px; -webkit-app-region: drag; }
+        html.podgents-desktop [data-slot="sidebar"] [data-sidebar="header"] ${HEADER_INTERACTIVE_SELECTOR} { -webkit-app-region: no-drag; }
       }
       html.podgents-desktop [data-slot="sidebar-inset"] > header { -webkit-app-region: drag; }
-      html.podgents-desktop [data-slot="sidebar-inset"] > header :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
+      html.podgents-desktop [data-slot="sidebar-inset"] > header ${HEADER_INTERACTIVE_SELECTOR} { -webkit-app-region: no-drag; }
+      ${buildOverlayNoDragCss("html.podgents-desktop")}
       html.podgents-desktop .podgents-drag-strip {
         position: fixed;
         inset: 0 0 auto 0;
         height: 22px;
-        z-index: 2147483647;
+        z-index: 35;
         -webkit-app-region: drag;
       }
     `;
@@ -339,7 +365,7 @@ function installDesktopChrome(): void {
 
     let lastBg = "";
     const syncMacStrip = () => {
-      strip.hidden = Boolean(document.querySelector('[data-slot="sidebar"]'));
+      strip.hidden = Boolean(document.querySelector('[data-slot="sidebar"]') || findVisibleWorkspaceHeader());
     };
     const syncMacTheme = () => {
       const palette = readChromePalette();
@@ -358,6 +384,7 @@ function installDesktopChrome(): void {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
+    window.addEventListener("resize", syncMacStrip);
     window.addEventListener("load", syncMacTheme);
     window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", syncMacTheme);
     syncMacStrip();
@@ -369,18 +396,19 @@ function installDesktopChrome(): void {
 
   const style = document.createElement("style");
   style.textContent = `
-    html.podgents-desktop-wco [data-sidebar="header"] {
+    html.podgents-desktop-wco [data-slot="sidebar"] [data-sidebar="header"] {
       -webkit-app-region: drag;
     }
-    html.podgents-desktop-wco [data-sidebar="header"] :is(button, a, input, select, textarea, [role="button"]) {
+    html.podgents-desktop-wco [data-slot="sidebar"] [data-sidebar="header"] ${HEADER_INTERACTIVE_SELECTOR} {
       -webkit-app-region: no-drag;
     }
     html.podgents-desktop-wco [data-slot="sidebar-inset"] > header {
       -webkit-app-region: drag;
     }
-    html.podgents-desktop-wco [data-slot="sidebar-inset"] > header :is(button, a, input, select, textarea, [role="button"]) {
+    html.podgents-desktop-wco [data-slot="sidebar-inset"] > header ${HEADER_INTERACTIVE_SELECTOR} {
       -webkit-app-region: no-drag;
     }
+    ${buildOverlayNoDragCss("html.podgents-desktop-wco")}
     html.podgents-desktop-wco-right [data-slot="sidebar-inset"] > header {
       padding-right: calc(var(--podgents-wco-right, 138px) + 16px);
     }
@@ -392,7 +420,7 @@ function installDesktopChrome(): void {
       overflow: hidden;
     }
     @media (min-width: 761px) {
-      html.podgents-desktop-wco-left [data-sidebar="header"] {
+      html.podgents-desktop-wco-left [data-slot="sidebar"] [data-sidebar="header"] {
         padding-top: calc(var(--podgents-wco-height, 36px) + 8px);
       }
       html.podgents-desktop-wco-left [data-slot="sidebar-inset"] > header {
