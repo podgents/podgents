@@ -299,6 +299,114 @@ func TestRegistryRejectsUnknownTool(t *testing.T) {
 	}
 }
 
+func TestNativeSystemPromptSupportAndFlags(t *testing.T) {
+	if !SupportsNativeSystemPrompt(tools.ClaudeCode, "stable prefix") {
+		t.Fatal("claude-code must support native system prompt within size limit")
+	}
+	if SupportsNativeSystemPrompt(tools.ClaudeCode, strings.Repeat("a", MaxInlineSystemPromptBytes+1)) {
+		t.Fatal("oversized claude-code system prompt must fall back to user prompt")
+	}
+	if !SupportsNativeSystemPrompt(tools.Pi, strings.Repeat("a", MaxInlineSystemPromptBytes+1024)) {
+		t.Fatal("pi uses file-backed system prompt and must support large prompts")
+	}
+	if SupportsNativeSystemPrompt(tools.Codex, "stable prefix") || SupportsNativeSystemPrompt(tools.Antigravity, "stable prefix") {
+		t.Fatal("tools without verified system prompt channel must return false")
+	}
+	if SupportsNativeSystemPrompt(tools.ClaudeCode, "   ") {
+		t.Fatal("blank system prompt must return false")
+	}
+
+	claudeArgs, err := claudeAdapter{}.command(Request{
+		Dir: "/tmp", SystemPrompt: "SYSTEM_PREFIX", ExtraArgs: []string{"--max-turns", "4"},
+	}, "sid-1", true, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinedClaude := strings.Join(claudeArgs, " ")
+	if !strings.Contains(joinedClaude, "--resume sid-1") || !strings.Contains(joinedClaude, "--append-system-prompt SYSTEM_PREFIX --max-turns 4") {
+		t.Fatalf("unexpected claude args: %v", claudeArgs)
+	}
+
+	piInlineArgs, err := piAdapter{}.command(Request{Dir: "/tmp", SystemPrompt: "PI_PREFIX"}, "sid-2", false, "pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(piInlineArgs, " "), "--append-system-prompt PI_PREFIX") {
+		t.Fatalf("unexpected pi inline args: %v", piInlineArgs)
+	}
+
+	piFileArgs, err := piAdapter{}.command(Request{
+		Dir: "/tmp", SystemPrompt: "PI_PREFIX", systemPromptFile: "/tmp/pi-sys.md",
+	}, "sid-2", true, "pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinedPi := strings.Join(piFileArgs, " ")
+	if !strings.Contains(joinedPi, "--session sid-2") || !strings.Contains(joinedPi, "--append-system-prompt /tmp/pi-sys.md") {
+		t.Fatalf("unexpected pi file args: %v", piFileArgs)
+	}
+}
+
+func TestPiStartWritesAndCleansSystemPromptFile(t *testing.T) {
+	dir := t.TempDir()
+	mcpDir := filepath.Join(dir, "mcp")
+	logDir := filepath.Join(dir, "logs")
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	capturedPath := filepath.Join(dir, "captured-prompt.txt")
+	capturedArgFile := filepath.Join(dir, "captured-arg.txt")
+	fakePi := filepath.Join(dir, "fake-pi.sh")
+	script := `#!/bin/sh
+sysfile=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--append-system-prompt" ]; then
+    shift
+    sysfile="$1"
+  fi
+  shift
+done
+printf "%s" "$sysfile" > "` + capturedArgFile + `"
+if [ -f "$sysfile" ]; then
+  cat "$sysfile" > "` + capturedPath + `"
+fi
+printf '{"type":"agent_settled"}\n'
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewRegistry(nil)
+	run, err := reg.Start(context.Background(), tools.Pi, Request{
+		Binary:       fakePi,
+		Dir:          workDir,
+		McpDir:       mcpDir,
+		SystemPrompt: "PI_NATIVE_SYSTEM_PROMPT",
+		Prompt:       "turn input",
+	}, logDir)
+	if err != nil {
+		t.Fatalf("start fake pi: %v", err)
+	}
+	if err := run.Wait(); err != nil {
+		t.Fatalf("wait fake pi: %v", err)
+	}
+	gotBody, err := os.ReadFile(capturedPath)
+	if err != nil {
+		t.Fatalf("read captured system prompt: %v", err)
+	}
+	if string(gotBody) != "PI_NATIVE_SYSTEM_PROMPT" {
+		t.Fatalf("captured system prompt = %q, want PI_NATIVE_SYSTEM_PROMPT", string(gotBody))
+	}
+	argPathBytes, err := os.ReadFile(capturedArgFile)
+	if err != nil {
+		t.Fatalf("read captured arg path: %v", err)
+	}
+	if _, err := os.Stat(strings.TrimSpace(string(argPathBytes))); !os.IsNotExist(err) {
+		t.Fatalf("temporary system prompt file %q should be cleaned up on exit", string(argPathBytes))
+	}
+}
+
 // TestPiPreflightRejectsTooLongWorkdir verifies a deep data dir is rejected before launch with a deterministic reason; otherwise Pi encodes the absolute cwd into an overlong session directory name and hits ENAMETOOLONG.
 func TestPiPreflightRejectsTooLongWorkdir(t *testing.T) {
 	adapter := piAdapter{}

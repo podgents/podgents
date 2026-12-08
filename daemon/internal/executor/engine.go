@@ -22,13 +22,14 @@ type StartRequest struct {
 	// ServiceTier is the tool tier identifier for fast mode (e.g. Codex priority); empty means the standard tier.
 	ServiceTier string
 	// LaunchArgs are custom launch args from the agent config, appended item by item to the tool command line.
-	LaunchArgs []string
-	Dir        string
-	SessionID  string
-	Resume     bool
-	Prompt     string
-	Timeout    time.Duration
-	Env        []string
+	LaunchArgs   []string
+	Dir          string
+	SessionID    string
+	Resume       bool
+	SystemPrompt string
+	Prompt       string
+	Timeout      time.Duration
+	Env          []string
 	// Binary overrides the tool executable for this run (the local runtime uses the app's Pi).
 	Binary string
 	LogDir string
@@ -98,7 +99,7 @@ func (e *ToolEngine) Start(ctx context.Context, request StartRequest) (Session, 
 	}
 	tool := tools.Tool(request.Tool)
 	req := toolchain.Request{
-		Prompt: request.Prompt, Dir: request.Dir, Model: request.Model,
+		SystemPrompt: request.SystemPrompt, Prompt: request.Prompt, Dir: request.Dir, Model: request.Model,
 		ThinkingLevel: request.ThinkingLevel, ServiceTier: request.ServiceTier,
 		SessionID: request.SessionID, Timeout: request.Timeout, Env: request.Env, Binary: request.Binary,
 		ExtraArgs:     request.LaunchArgs,

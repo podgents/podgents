@@ -1,9 +1,11 @@
 package run
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
 )
 
@@ -75,5 +77,61 @@ func TestExecutionPayloadCarriesLaunchArgs(t *testing.T) {
 	// No args are sent when unset; the executor command stays unchanged.
 	if got := executionPayload(agent.Execution{Tool: "pi"}).LaunchArgs; len(got) != 0 {
 		t.Fatalf("empty launch args must stay empty: %v", got)
+	}
+}
+
+// TestFormatPermissionSummaryCompactsLargeGrantSets verifies full, near-full, and category-wide
+// grant sets are rendered compactly while remaining deterministic and lossless.
+func TestFormatPermissionSummaryCompactsLargeGrantSets(t *testing.T) {
+	allSpecs := v1.PermissionSpecs()
+	all := make([]string, 0, len(allSpecs))
+	for _, spec := range allSpecs {
+		all = append(all, string(spec.Point))
+	}
+
+	fullSummary := formatPermissionSummary(all)
+	wantFull := fmt.Sprintf("全部 %d 项平台权限点", len(allSpecs))
+	if fullSummary != wantFull {
+		t.Fatalf("full summary = %q, want %q", fullSummary, wantFull)
+	}
+	// Reversed order must produce the exact same summary.
+	reversed := make([]string, len(all))
+	for i := range all {
+		reversed[len(all)-1-i] = all[i]
+	}
+	if formatPermissionSummary(reversed) != fullSummary {
+		t.Fatal("permission summary must be order-independent")
+	}
+
+	// Near-full grant lists only the omitted points.
+	nearFull := make([]string, 0, len(all)-2)
+	for _, p := range all {
+		if p == string(v1.PermWorkspaceDelete) || p == string(v1.PermClusterDestroy) {
+			continue
+		}
+		nearFull = append(nearFull, p)
+	}
+	nearSummary := formatPermissionSummary(nearFull)
+	if !strings.Contains(nearSummary, fmt.Sprintf("%d/%d 项平台权限点", len(all)-2, len(all))) ||
+		!strings.Contains(nearSummary, "未授予：infra.cluster.destroy、workspace.delete") {
+		t.Fatalf("near-full summary = %q", nearSummary)
+	}
+
+	// Medium grant with a full category collapses that category to a wildcard.
+	var medium []string
+	for _, spec := range allSpecs {
+		if spec.Category == v1.CategoryCollab || spec.Category == v1.CategoryAppOps {
+			medium = append(medium, string(spec.Point))
+		}
+	}
+	medium = append(medium, string(v1.PermRepoRead))
+	medSummary := formatPermissionSummary(medium)
+	if !strings.Contains(medSummary, "collab.*（12项）") ||
+		!strings.Contains(medSummary, "app.ops.*（4项）") ||
+		!strings.Contains(medSummary, "workspace.repo.read") {
+		t.Fatalf("medium summary = %q", medSummary)
+	}
+	if strings.Contains(medSummary, "collab.topic.create") {
+		t.Fatalf("full category should not list individual points: %q", medSummary)
 	}
 }

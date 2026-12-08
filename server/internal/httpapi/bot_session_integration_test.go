@@ -292,3 +292,147 @@ func TestBotSessionConcurrentMessagePreservedAcrossReply(t *testing.T) {
 		t.Fatalf("intervening user message was skipped from ResumePrompt:\n%s", lease3.ResumePrompt)
 	}
 }
+
+// TestStandardTopicIncrementalSessionResume verifies standard topics reuse sessions with compact
+// delta ResumePrompts, advance sync watermarks across no-reply turns, emit topic metadata diffs
+// only when metadata changes, and rotate sessions on config drift or overflow recovery.
+func TestStandardTopicIncrementalSessionResume(t *testing.T) {
+	env := newBotTestEnv(t, "test_std_topic_session_resume")
+	token, _ := env.registerUser("std-sess@example.com", "Owner")
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", token, map[string]any{"name": "Standard Session WS"})
+	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
+	wsID := str(wsResp.body, "id")
+	machineID, machineToken := env.enrollDualToolMachine(token, wsID, 2)
+	agentID := env.createDualSlotAgent(token, wsID, machineID, "DevAgent", "private")
+
+	topicResp := env.request(http.MethodPost, "/api/v1/workspaces/"+wsID+"/topics", token, map[string]any{
+		"title":         "Token Optimization",
+		"visibility":    "public",
+		"mode":          "free",
+		"participants":  []map[string]any{{"kind": "agent", "id": agentID}},
+		"first_message": map[string]any{"body": "FIRST_TURN_UNIQUE_MARKER"},
+	})
+	expectStatus(t, topicResp, http.StatusCreated, "create standard topic")
+	topicID := str(topicResp.body, "id")
+
+	claimNext := func() *v1.RunLease {
+		t.Helper()
+		claimResp := env.request(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+			"daemon_instance": "daemon-std", "capacity": 2,
+		})
+		expectStatus(t, claimResp, http.StatusOK, "claim run")
+		return decodeLease(t, claimResp)
+	}
+
+	sendAndClaim := func(body string) *v1.RunLease {
+		t.Helper()
+		msgResp := env.request(http.MethodPost, "/api/v1/workspaces/"+wsID+"/topics/"+topicID+"/messages", token, map[string]any{
+			"body": body,
+		})
+		expectStatus(t, msgResp, http.StatusOK, "post topic message")
+		return claimNext()
+	}
+
+	startAndFinish := func(lease *v1.RunLease, reuse, dirReuse, gap, sessionRef, outcome, reply string) {
+		t.Helper()
+		startResp := env.request(http.MethodPost, "/api/v1/machines/runs/"+lease.RunID+"/started", machineToken, map[string]any{
+			"attempt_id":      lease.AttemptID,
+			"daemon_instance": "daemon-std",
+			"tool":            lease.Tool,
+			"tool_version":    "2.1.0",
+			"model":           lease.Model,
+			"session_reuse":   reuse,
+			"dir_reuse":       dirReuse,
+			"session_ref":     sessionRef,
+			"dir_ref":         lease.DirRef,
+			"context_gap":     gap,
+			"started_at":      env.now().UTC().Format(time.RFC3339),
+		})
+		expectStatus(t, startResp, http.StatusOK, "start attempt")
+		resultBody := map[string]any{
+			"attempt_id":      lease.AttemptID,
+			"daemon_instance": "daemon-std",
+			"state":           "succeeded",
+			"outcome":         outcome,
+			"duration_ms":     400,
+			"session_ref":     sessionRef,
+			"dir_ref":         lease.DirRef,
+		}
+		if outcome == "replied" {
+			resultBody["reply"] = map[string]any{"body_format": "markdown", "body": reply}
+		}
+		resResp := env.request(http.MethodPost, "/api/v1/machines/runs/"+lease.RunID+"/result", machineToken, resultBody)
+		expectStatus(t, resResp, http.StatusOK, "report result")
+	}
+
+	// Turn 1: Fresh standard topic bootstrap carries full DynamicContext and no ResumePrompt.
+	lease1 := claimNext()
+	if lease1.SessionAvailable || lease1.ResumePrompt != "" || lease1.ForceNewSession {
+		t.Fatalf("turn 1 must be fresh bootstrap: avail=%v force=%v resumeLen=%d",
+			lease1.SessionAvailable, lease1.ForceNewSession, len(lease1.ResumePrompt))
+	}
+	if !strings.Contains(lease1.DynamicContext, "FIRST_TURN_UNIQUE_MARKER") || !strings.Contains(lease1.DynamicContext, "## 成员") {
+		t.Fatalf("turn 1 bootstrap missing initial message or roster")
+	}
+	startAndFinish(lease1, "new", "new", "", "sess-std-1", "replied", "First turn reply.")
+
+	// Turn 2: Resumed standard topic emits compact delta ResumePrompt without repeating turn 1 or roster.
+	env.advance(1 * time.Minute)
+	lease2 := sendAndClaim("SECOND_TURN_DELTA_MARKER")
+	if !lease2.SessionAvailable || lease2.SessionRef != "sess-std-1" || lease2.ForceNewSession {
+		t.Fatalf("turn 2 should resume sess-std-1: avail=%v ref=%q force=%v",
+			lease2.SessionAvailable, lease2.SessionRef, lease2.ForceNewSession)
+	}
+	if lease2.ResumePrompt == "" {
+		t.Fatal("turn 2 must provide compact ResumePrompt")
+	}
+	if strings.Contains(lease2.ResumePrompt, "FIRST_TURN_UNIQUE_MARKER") ||
+		strings.Contains(lease2.ResumePrompt, "### 话题上下文已更新") ||
+		strings.Contains(lease2.ResumePrompt, "#### 成员") {
+		t.Fatalf("turn 2 ResumePrompt should not repeat synced history or unchanged metadata:\n%s", lease2.ResumePrompt)
+	}
+	if !strings.Contains(lease2.ResumePrompt, "SECOND_TURN_DELTA_MARKER") {
+		t.Fatalf("turn 2 ResumePrompt missing new message:\n%s", lease2.ResumePrompt)
+	}
+	// Agent stays silent with no_reply; sync watermark must still advance cleanly.
+	startAndFinish(lease2, "resumed", "resumed", "", "sess-std-1", "no_reply", "")
+
+	// Turn 3: Next turn after no_reply omits Turn 2 message and surfaces topic metadata changes when updated.
+	env.advance(1 * time.Minute)
+	expectStatus(t, env.requestWithHeaders(http.MethodPatch, "/api/v1/workspaces/"+wsID+"/topics/"+topicID, token, map[string]any{
+		"title": "Token Optimization v2",
+	}, map[string]string{"If-Match": "1"}), http.StatusOK, "update topic metadata")
+	lease3 := sendAndClaim("THIRD_TURN_AFTER_NOREPLY")
+	if !lease3.SessionAvailable || lease3.SessionRef != "sess-std-1" || lease3.ForceNewSession {
+		t.Fatalf("turn 3 should still resume sess-std-1: avail=%v ref=%q force=%v",
+			lease3.SessionAvailable, lease3.SessionRef, lease3.ForceNewSession)
+	}
+	if strings.Contains(lease3.ResumePrompt, "SECOND_TURN_DELTA_MARKER") {
+		t.Fatalf("turn 3 ResumePrompt should not repeat already-synced no_reply turn:\n%s", lease3.ResumePrompt)
+	}
+	if !strings.Contains(lease3.ResumePrompt, "### 话题上下文已更新") ||
+		!strings.Contains(lease3.ResumePrompt, "Token Optimization v2") ||
+		!strings.Contains(lease3.ResumePrompt, "THIRD_TURN_AFTER_NOREPLY") {
+		t.Fatalf("turn 3 ResumePrompt missing metadata diff or new message:\n%s", lease3.ResumePrompt)
+	}
+	startAndFinish(lease3, "resumed", "resumed", "", "sess-std-1", "replied", "Handled turn 3.")
+
+	// Turn 4: Agent config change rotates standard topic session cleanly via config_drift.
+	env.advance(1 * time.Minute)
+	getAgentResp := env.request(http.MethodGet, "/api/v1/workspaces/"+wsID+"/agents/"+agentID, token, nil)
+	expectStatus(t, getAgentResp, http.StatusOK, "get agent before update")
+	putResp := env.requestWithHeaders(http.MethodPut, "/api/v1/workspaces/"+wsID+"/agents/"+agentID, token, map[string]any{
+		"name":         getAgentResp.body["name"],
+		"visibility":   getAgentResp.body["visibility"],
+		"role_prompt":  "Updated dev prompt v2.",
+		"runtime_pool": getAgentResp.body["runtime_pool"],
+	}, map[string]string{"If-Match": "1"})
+	expectStatus(t, putResp, http.StatusOK, "update agent config")
+
+	lease4 := sendAndClaim("FOURTH_TURN_CONFIG_DRIFT")
+	if !lease4.ForceNewSession || lease4.RotationReason != "config_drift" || lease4.ResumePrompt != "" {
+		t.Fatalf("config drift must rotate standard topic session: force=%v reason=%q resumeLen=%d",
+			lease4.ForceNewSession, lease4.RotationReason, len(lease4.ResumePrompt))
+	}
+	startAndFinish(lease4, "rebuilt", "resumed", "session_rotated:config_drift", "sess-std-2", "replied", "Rotated on config drift.")
+}
