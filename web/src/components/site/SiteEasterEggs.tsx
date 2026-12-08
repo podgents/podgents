@@ -72,7 +72,7 @@ export function SitePlaygroundPalette({
     {
       id: "runtimes",
       icon: <Cpu className="size-4 text-sky" />,
-      label: zh ? "浏览 26+ 原生编程 CLI" : "Browse 26+ coding CLIs",
+      label: zh ? "浏览 29+ 原生编程 CLI" : "Browse 29+ coding CLIs",
       cmd: "#runtimes",
       run: () => {
         onClose();

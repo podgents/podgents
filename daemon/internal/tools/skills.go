@@ -63,7 +63,16 @@ func SkillRoots(home string, installed map[Tool]bool) map[Tool][]string {
 		if len(descriptor.UserSkills) == 0 {
 			continue
 		}
-		roots[descriptor.Tool] = []string{filepath.Join(append([]string{home}, descriptor.UserSkills...)...)}
+		userRoot := filepath.Join(append([]string{home}, descriptor.UserSkills...)...)
+		// Tools whose native UserSkills directory is the shared ~/.agents/skills library should
+		// only surface shared skills when the tool is actually installed.
+		if userRoot == shared {
+			if installed[descriptor.Tool] {
+				roots[descriptor.Tool] = []string{shared}
+			}
+			continue
+		}
+		roots[descriptor.Tool] = []string{userRoot}
 		if installed[descriptor.Tool] {
 			roots[descriptor.Tool] = append(roots[descriptor.Tool], shared)
 		}

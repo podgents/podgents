@@ -186,7 +186,7 @@ var descriptors = []Descriptor{
 	},
 	{
 		Tool: Goose, Binary: "goose", DisplayName: "Goose", Protocol: ProtocolACP, LaunchArgs: []string{"acp"},
-		ProjectSkills: []string{".agents", "skills"},
+		ProjectSkills: []string{".agents", "skills"}, UserSkills: []string{".agents", "skills"},
 	},
 }
 

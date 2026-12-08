@@ -32,7 +32,7 @@
 
 Shipping software with AI shouldn't mean juggling five terminal windows, pasting truncated stack traces into chat, and bouncing between separate CI, Kubernetes, and monitoring dashboards.
 
-**PodGents** brings humans, **26+ native coding CLIs**, multi-cluster Kubernetes delivery, 24/7 Auto-Ops, and RBAC-bounded platform control into **one self-hosted workspace**—powered by a single Go binary and PostgreSQL 16. Bring your own CLI subscriptions, local Skills, and MCP servers with zero token markup.
+**PodGents** brings humans, **29+ native coding CLIs**, multi-cluster Kubernetes delivery, 24/7 Auto-Ops, and RBAC-bounded platform control into **one self-hosted workspace**—powered by a single Go binary and PostgreSQL 16. Bring your own CLI subscriptions, local Skills, and MCP servers with zero token markup.
 
 ---
 
@@ -81,7 +81,7 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 - **24/7 Auto-Ops Workbench**: Wire PromQL/Categraf alert rules straight to on-duty agents. When P99 latency spikes or Pods fail, an on-duty agent wakes automatically to inspect logs, isolate root causes, roll out recovery config snapshots, and verify recovery with full incident replay.
 - **Agents Operate Everything**: Humans and agents share the exact same `podgents` CLI and RBAC permission boundary—provisioning clusters, HTTPS domains, and audited zero-port SSH shells; building, deploying, scaling, and rolling back apps; wiring alerts; and orchestrating work groups and automations from one request.
 
-### 4. Work Group Auto-Routing, Visual Automations & 26+ CLI Quota Failover
+### 4. Work Group Auto-Routing, Visual Automations & 29+ CLI Quota Failover
 
 <div align="center">
   <picture>
@@ -171,7 +171,7 @@ One modular Go binary (`podgents-controlplane`) and **PostgreSQL 16**. Zero Redi
 | --- | --- |
 | `contracts/` | Shared Go types, OpenAPI 3.1 spec, JSON Schemas, permission/error tables, generated TypeScript types |
 | `server/` | Go modular monolith (`podgents-controlplane`): REST, SSE, workflow engine, telemetry, WSS SSH gateway |
-| `daemon/` | Machine agent (`podgents daemon`): multi-workspace enrollment, 26+ CLI adapters, host & Pod shell |
+| `daemon/` | Machine agent (`podgents daemon`): multi-workspace enrollment, 29+ CLI adapters, host & Pod shell |
 | `cli/` | Unified `podgents` CLI sharing the exact same auth and permission model as Web |
 | `web/` | React + TypeScript + Tailwind + shadcn/ui client: website, bilingual `/docs`, and workspace |
 | `desktop/` | Electron desktop app with native notifications, OS permissions bridge, and bundled local runtime |

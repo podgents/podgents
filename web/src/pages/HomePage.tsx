@@ -157,8 +157,8 @@ export function HomePage({ plane }: { plane: Plane }) {
 
               <p className="m-0 mt-4 max-w-[600px] text-[15.5px] leading-[1.68] text-ink-2 desk:text-[17px]">
                 {zh
-                  ? "多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——26+ 编程 CLI 在同一个可自部署空间里操控一切。"
-                  : "Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—26+ coding CLIs operating one self-hosted workspace."}
+                  ? "多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——29+ 编程 CLI 在同一个可自部署空间里操控一切。"
+                  : "Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—29+ coding CLIs operating one self-hosted workspace."}
               </p>
 
               <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
@@ -200,13 +200,13 @@ export function HomePage({ plane }: { plane: Plane }) {
           </div>
         </section>
 
-        {/* Continuous 26+ CLI Ribbon */}
+        {/* Continuous 29+ CLI Ribbon */}
         <RuntimeMarqueeStrip />
 
         {/* Real Product Showcase Sections */}
         <FeatureShowcases />
 
-        {/* 26+ Native Runtimes & Execution Hosts */}
+        {/* 29+ Native Runtimes & Execution Hosts */}
         <RuntimeShowcase />
 
         {/* Deep-Forest Self-Hosting Topology & Quick Start */}
