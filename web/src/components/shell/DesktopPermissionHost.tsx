@@ -122,7 +122,7 @@ export function DesktopPermissionHost({ enabled = true }: { enabled?: boolean })
           </div>
         </div>
 
-        <DesktopPermissionsPanel snapshot={snapshot} onSnapshot={setSnapshot} />
+        <DesktopPermissionsPanel snapshot={snapshot} onSnapshot={setSnapshot} active={open} />
       </div>
     </Modal>
   );

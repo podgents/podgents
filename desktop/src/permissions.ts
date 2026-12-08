@@ -40,21 +40,24 @@ export interface DesktopPermissionActionResult {
 export interface DesktopPermissionsBackend {
   platform: NodeJS.Platform;
   bundleId: string;
+  darwinRelease?: string;
   isNotificationSupported(): boolean;
   hasNotificationShown(): boolean;
   lastNotificationError(): string | null;
   sendTestNotification(): Promise<NotificationShowResult>;
   isAccessibilityTrusted(prompt: boolean): boolean;
   isScreenRecordingGranted?: () => boolean;
+  requestScreenRecording?: () => Promise<void>;
   readMacAgentDesktopPermissions?: () => Promise<AgentDesktopPermissions | null>;
-  requestMacDesktopGuide?: () => Promise<boolean>;
   openExternal(url: string): Promise<void>;
   readMacNotificationAuth?: (bundleId: string) => Promise<"granted" | "denied" | "unknown">;
   isOnboardingCompleted(): boolean;
   setOnboardingCompleted(completed: boolean): void;
 }
 
-const MAC_SETTINGS_URLS: Record<DesktopPermissionId, string> = {
+const DARWIN_VENTURA_MAJOR = 22;
+
+const LEGACY_MAC_SETTINGS_URLS: Record<DesktopPermissionId, string> = {
   notifications: "x-apple.systempreferences:com.apple.preference.notifications",
   accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
   screen_recording: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
@@ -65,10 +68,41 @@ const WIN_SETTINGS_URLS: Partial<Record<DesktopPermissionId, string>> = {
 };
 
 /**
+ * Returns the macOS System Settings deep link for a permission.
+ * Uses native ExtensionKit URLs on macOS 13+ (Darwin >= 22) so System Settings switches panes reliably.
+ */
+export function macSettingsUrl(
+  id: DesktopPermissionId,
+  bundleId: string,
+  darwinRelease: string = os.release(),
+): string {
+  const major = Number.parseInt(darwinRelease.split(".")[0] ?? "", 10);
+  if (Number.isFinite(major) && major >= DARWIN_VENTURA_MAJOR) {
+    if (id === "notifications") {
+      return `x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=${encodeURIComponent(bundleId)}`;
+    }
+    if (id === "accessibility") {
+      return "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility";
+    }
+    return "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture";
+  }
+  return LEGACY_MAC_SETTINGS_URLS[id];
+}
+
+/**
  * Probes macOS Notification Center preferences for the desktop app bundle.
- * Falls back to "unknown" when the plist entry does not exist yet or cannot be read.
+ * Prefers `defaults export` to read live cfprefsd state, falling back to the on-disk plist.
  */
 export async function probeMacNotificationAuth(bundleId: string): Promise<"granted" | "denied" | "unknown"> {
+  try {
+    const { stdout } = await execFileAsync("defaults", ["export", "com.apple.ncprefs", "-"], {
+      timeout: 1_500,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return parseMacNotificationAuthXml(stdout, bundleId);
+  } catch {
+    // Fall back to reading the plist directly when defaults export is unavailable.
+  }
   const plistPath = path.join(os.homedir(), "Library", "Preferences", "com.apple.ncprefs.plist");
   try {
     const { stdout } = await execFileAsync("plutil", ["-convert", "xml1", "-o", "-", plistPath], {
@@ -97,14 +131,14 @@ async function runAgentDesktopCommand(
       "process.stdout.write(execFileSync(process.argv[1], process.argv.slice(2), { encoding: 'utf8' }));";
     const { stdout } = await execFileAsync(helperNodePath, ["-e", script, agentDesktopPath, ...args], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", AGENT_DESKTOP_HOME: agentDesktopHome },
-      timeout: 2_500,
+      timeout: 5_000,
       maxBuffer: 512 * 1024,
     });
     return stdout;
   }
   const { stdout } = await execFileAsync(agentDesktopPath, args, {
     env: { ...process.env, AGENT_DESKTOP_HOME: agentDesktopHome },
-    timeout: 2_500,
+    timeout: 5_000,
     maxBuffer: 512 * 1024,
   });
   return stdout;
@@ -136,27 +170,6 @@ export async function probeAgentDesktopPermissions(
     };
   } catch {
     return null;
-  }
-}
-
-/** Launches the bundled `agent-desktop` macOS permission guide when available. */
-export async function runAgentDesktopPermissionGuide(
-  agentDesktopPath: string,
-  agentDesktopHome: string,
-  helperNodePath?: string,
-): Promise<boolean> {
-  if (!fs.existsSync(agentDesktopPath)) return false;
-  try {
-    const stdout = await runAgentDesktopCommand(
-      agentDesktopPath,
-      ["permissions", "--guide"],
-      agentDesktopHome,
-      helperNodePath,
-    );
-    const parsed = JSON.parse(stdout) as { ok?: boolean };
-    return parsed.ok === true;
-  } catch {
-    return false;
   }
 }
 
@@ -269,17 +282,18 @@ export class DesktopPermissionsService {
     }
 
     if (this.backend.platform === "darwin" && (id === "accessibility" || id === "screen_recording")) {
-      const guided = (await this.backend.requestMacDesktopGuide?.()) ?? false;
-      if (!guided) {
-        if (id === "accessibility") {
-          this.backend.isAccessibilityTrusted(true);
-        } else {
-          await this.openSettings("screen_recording");
-        }
+      if (id === "accessibility") {
+        this.backend.isAccessibilityTrusted(true);
+      } else {
+        await this.backend.requestScreenRecording?.();
       }
       const snapshot = await this.snapshot();
       const current = snapshot.items.find((item) => item.id === id);
-      return { snapshot, needsSettings: current?.state !== "granted" };
+      const needsSettings = current?.state !== "granted";
+      if (needsSettings) {
+        await this.openSettings(id);
+      }
+      return { snapshot, needsSettings };
     }
 
     return { snapshot: await this.snapshot(), needsSettings: false };
@@ -288,7 +302,7 @@ export class DesktopPermissionsService {
   async openSettings(id: DesktopPermissionId): Promise<boolean> {
     const url =
       this.backend.platform === "darwin"
-        ? MAC_SETTINGS_URLS[id]
+        ? macSettingsUrl(id, this.backend.bundleId, this.backend.darwinRelease)
         : this.backend.platform === "win32"
           ? WIN_SETTINGS_URLS[id]
           : undefined;
@@ -312,6 +326,9 @@ export class DesktopPermissionsService {
     if (this.backend.platform === "darwin") {
       const probe = this.backend.readMacNotificationAuth ?? probeMacNotificationAuth;
       const macAuth = await probe(this.backend.bundleId);
+      if (macAuth === "granted") {
+        return { id: "notifications", state: "granted", canRequest: true, canOpenSettings };
+      }
       if (macAuth === "denied" || lastError) {
         return {
           id: "notifications",
@@ -321,7 +338,7 @@ export class DesktopPermissionsService {
           ...(lastError ? { error: lastError } : {}),
         };
       }
-      if (macAuth === "granted" || this.backend.hasNotificationShown()) {
+      if (this.backend.hasNotificationShown()) {
         return { id: "notifications", state: "granted", canRequest: true, canOpenSettings };
       }
       return { id: "notifications", state: "prompt", canRequest: true, canOpenSettings };

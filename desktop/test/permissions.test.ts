@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   DesktopPermissionsService,
+  macSettingsUrl,
   parseMacNotificationAuthXml,
   type DesktopPermissionsBackend,
 } from "../src/permissions";
@@ -11,11 +12,14 @@ function makeBackend(overrides: Partial<DesktopPermissionsBackend> = {}): Deskto
   return {
     platform: "darwin",
     bundleId: "ai.podgents.desktop",
+    darwinRelease: "24.6.0",
     isNotificationSupported: () => true,
     hasNotificationShown: () => false,
     lastNotificationError: () => null,
     sendTestNotification: vi.fn(async () => ({ ok: true })),
     isAccessibilityTrusted: vi.fn(() => false),
+    isScreenRecordingGranted: vi.fn(() => false),
+    requestScreenRecording: vi.fn(async () => undefined),
     openExternal: vi.fn(async () => undefined),
     readMacNotificationAuth: vi.fn<NonNullable<DesktopPermissionsBackend["readMacNotificationAuth"]>>(async () => "unknown"),
     isOnboardingCompleted: () => onboardingCompleted,
@@ -105,6 +109,16 @@ describe("DesktopPermissionsService", () => {
     expect(failedSnap.items[0]?.state).toBe("denied");
   });
 
+  it("treats macOS granted auth as ready even after an earlier failed test notification", async () => {
+    const recoveredBackend = makeBackend({
+      hasNotificationShown: () => false,
+      lastNotificationError: () => "timeout",
+      readMacNotificationAuth: async () => "granted",
+    });
+    const recoveredSnap = await new DesktopPermissionsService(recoveredBackend).snapshot();
+    expect(recoveredSnap.items[0]?.state).toBe("granted");
+  });
+
   it("prefers agent-desktop accessibility state over electron main process state", async () => {
     const deniedBackend = makeBackend({
       isAccessibilityTrusted: () => true,
@@ -144,20 +158,37 @@ describe("DesktopPermissionsService", () => {
     expect(snap.items[0]?.canOpenSettings).toBe(false);
   });
 
-  it("triggers native prompts and opens OS settings panes", async () => {
+  it("builds modern ExtensionKit settings URLs on macOS 13+ and legacy URLs on older macOS", () => {
+    expect(macSettingsUrl("notifications", "ai.podgents.desktop", "24.6.0")).toBe(
+      "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=ai.podgents.desktop",
+    );
+    expect(macSettingsUrl("accessibility", "ai.podgents.desktop", "22.0.0")).toBe(
+      "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+    );
+    expect(macSettingsUrl("screen_recording", "ai.podgents.desktop", "24.6.0")).toBe(
+      "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture",
+    );
+    expect(macSettingsUrl("notifications", "ai.podgents.desktop", "21.6.0")).toBe(
+      "x-apple.systempreferences:com.apple.preference.notifications",
+    );
+    expect(macSettingsUrl("accessibility", "ai.podgents.desktop", "21.6.0")).toBe(
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    );
+    expect(macSettingsUrl("screen_recording", "ai.podgents.desktop", "21.6.0")).toBe(
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    );
+  });
+
+  it("triggers per-permission prompts and opens the matching System Settings pane", async () => {
     const openExternal = vi.fn(async () => undefined);
-    let accessibilityTrusted = false;
-    const isAccessibilityTrusted = vi.fn((prompt: boolean) => {
-      if (prompt) accessibilityTrusted = true;
-      return accessibilityTrusted;
-    });
+    const isAccessibilityTrusted = vi.fn(() => false);
+    const requestScreenRecording = vi.fn(async () => undefined);
     const sendTestNotification = vi.fn(async () => ({ ok: false, error: "denied" }));
-    const requestMacDesktopGuide = vi.fn(async () => false);
     const backend = makeBackend({
       openExternal,
       isAccessibilityTrusted,
+      requestScreenRecording,
       sendTestNotification,
-      requestMacDesktopGuide,
       readMacNotificationAuth: async () => "denied",
     });
     const service = new DesktopPermissionsService(backend);
@@ -168,30 +199,34 @@ describe("DesktopPermissionsService", () => {
     expect(notifResult.error).toBe("denied");
 
     const accessResult = await service.request("accessibility");
-    expect(requestMacDesktopGuide).toHaveBeenCalledTimes(1);
     expect(isAccessibilityTrusted).toHaveBeenCalledWith(true);
-    expect(accessResult.needsSettings).toBe(false);
+    expect(openExternal).toHaveBeenCalledWith(
+      "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+    );
+    expect(accessResult.needsSettings).toBe(true);
 
     const screenResult = await service.request("screen_recording");
-    expect(requestMacDesktopGuide).toHaveBeenCalledTimes(2);
+    expect(requestScreenRecording).toHaveBeenCalledTimes(1);
     expect(openExternal).toHaveBeenCalledWith(
-      "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+      "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture",
     );
     expect(screenResult.needsSettings).toBe(true);
 
-    const guidedService = new DesktopPermissionsService(
+    openExternal.mockClear();
+    const grantedService = new DesktopPermissionsService(
       makeBackend({
-        isAccessibilityTrusted,
-        requestMacDesktopGuide: async () => true,
+        openExternal,
+        isAccessibilityTrusted: () => true,
+        isScreenRecordingGranted: () => true,
       }),
     );
-    isAccessibilityTrusted.mockClear();
-    await guidedService.request("accessibility");
-    expect(isAccessibilityTrusted).not.toHaveBeenCalledWith(true);
+    expect((await grantedService.request("accessibility")).needsSettings).toBe(false);
+    expect((await grantedService.request("screen_recording")).needsSettings).toBe(false);
+    expect(openExternal).not.toHaveBeenCalled();
 
-    await service.openSettings("accessibility");
+    await service.openSettings("notifications");
     expect(openExternal).toHaveBeenCalledWith(
-      "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+      "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=ai.podgents.desktop",
     );
   });
 });

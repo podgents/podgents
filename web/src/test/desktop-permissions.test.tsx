@@ -6,7 +6,11 @@ import { DesktopPane } from "@/components/settings/DesktopPane";
 import { NotificationsPane } from "@/components/settings/NotificationsPane";
 import { DesktopPermissionHost } from "@/components/shell/DesktopPermissionHost";
 import { ToastProvider } from "@/components/ui/toast";
-import type { DesktopPermissionId, DesktopPermissionsSnapshot } from "@/lib/desktop";
+import type {
+  DesktopPermissionActionResult,
+  DesktopPermissionId,
+  DesktopPermissionsSnapshot,
+} from "@/lib/desktop";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
 import { PreferencesProvider } from "@/providers/preferences";
@@ -25,7 +29,7 @@ const bridge = {
   },
   permissions: {
     status: vi.fn(async () => snapshot),
-    request: vi.fn(async (id: DesktopPermissionId) => {
+    request: vi.fn(async (id: DesktopPermissionId): Promise<DesktopPermissionActionResult> => {
       snapshot = {
         ...snapshot,
         items: snapshot.items.map((item) => (item.id === id ? { ...item, state: "granted" } : item)),
@@ -100,8 +104,53 @@ describe("桌面端统一授权引导与设置", () => {
     await waitFor(() => expect(bridge.permissions.request).toHaveBeenCalledWith("accessibility"));
     expect(await screen.findByText("1 / 3 已就绪")).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "去授权" }));
+    await waitFor(() => expect(bridge.permissions.request).toHaveBeenCalledWith("screen_recording"));
+    expect(await screen.findByText("2 / 3 已就绪")).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "稍后设置" }));
     await waitFor(() => expect(bridge.permissions.completeOnboarding).toHaveBeenCalledTimes(1));
+  });
+
+  it("权限未就绪时自动轮询更新并在全部就绪后停止轮询", async () => {
+    render(wrap(<DesktopPermissionHost enabled />));
+
+    expect(await screen.findByText("0 / 3 已就绪")).toBeInTheDocument();
+    const initialCalls = bridge.permissions.status.mock.calls.length;
+
+    snapshot = {
+      ...snapshot,
+      items: snapshot.items.map((item) => ({ ...item, state: "granted" })),
+    };
+
+    await waitFor(
+      () => {
+        expect(screen.getByText("所有本机权限已就绪")).toBeInTheDocument();
+      },
+      { timeout: 3_500 },
+    );
+    expect(bridge.permissions.status.mock.calls.length).toBeGreaterThan(initialCalls);
+  });
+
+  it("已授权通知但测试投递失败时仍提示失败", async () => {
+    snapshot = {
+      platform: "darwin",
+      onboardingCompleted: true,
+      items: [
+        { id: "notifications", state: "granted", canRequest: true, canOpenSettings: true },
+        { id: "accessibility", state: "granted", canRequest: true, canOpenSettings: true },
+        { id: "screen_recording", state: "granted", canRequest: true, canOpenSettings: true },
+      ],
+    };
+    bridge.permissions.request.mockResolvedValueOnce({
+      snapshot,
+      needsSettings: true,
+      error: "timeout",
+    });
+
+    render(wrap(<DesktopPane />));
+    fireEvent.click(await screen.findByRole("button", { name: "测试通知" }));
+    expect(await screen.findByText(/系统通知未能弹出/)).toBeInTheDocument();
   });
 
   it("全部权限已就绪时自动跳过首次引导", async () => {

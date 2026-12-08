@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Accessibility,
   BellRing,
@@ -34,21 +34,57 @@ const STATE_TONE: Record<DesktopPermissionState, PillTone> = {
   unsupported: "neutral",
 };
 
+const POLL_INTERVAL_MS = 1_500;
+
 /**
  * Unified OS permission list for the desktop shell and bundled runtime.
- * Granted items stay compact; pending or blocked items show numbered visual steps.
+ * Granted items stay compact; pending or blocked items show numbered visual steps and poll
+ * automatically so toggling switches in System Settings reflects live.
  */
 export function DesktopPermissionsPanel({
   snapshot,
   onSnapshot,
+  active = true,
 }: {
   snapshot: DesktopPermissionsSnapshot;
   onSnapshot: (next: DesktopPermissionsSnapshot) => void;
+  active?: boolean;
 }) {
   const { t } = useI18n();
   const { toast } = useToast();
   const bridge = desktopPermissionsBridge();
   const [busyId, setBusyId] = useState<DesktopPermissionId | null>(null);
+  const onSnapshotRef = useRef(onSnapshot);
+  onSnapshotRef.current = onSnapshot;
+
+  const hasPending = snapshot.items.some(
+    (item) => item.state !== "granted" && item.state !== "unsupported",
+  );
+
+  useEffect(() => {
+    if (!bridge || !active || !hasPending) return;
+    let cancelled = false;
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      try {
+        const next = await bridge.status();
+        if (!cancelled) onSnapshotRef.current(next);
+      } catch {
+        /* Keep the previous snapshot on transient IPC failures. */
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [bridge, active, hasPending]);
 
   if (!bridge) return null;
 
@@ -60,7 +96,7 @@ export function DesktopPermissionsPanel({
       onSnapshot(result.snapshot);
       if (item.id === "notifications") {
         const current = result.snapshot.items.find((entry) => entry.id === "notifications");
-        if (!result.needsSettings && !result.error && current?.state === "granted") {
+        if (!result.error && (current?.state === "granted" || !result.needsSettings)) {
           toast({ message: t("notifications.system.testSent") });
         } else {
           toast({ message: t("notifications.system.testFailed"), tone: "error" });
@@ -120,7 +156,7 @@ export function DesktopPermissionsPanel({
               </div>
 
               <div className="flex flex-none items-center gap-1.5">
-                {item.canRequest && item.state !== "unsupported" ? (
+                {item.canRequest && item.state !== "unsupported" && (!granted || item.id === "notifications") ? (
                   <Button
                     size="sm"
                     variant={granted ? "default" : "primary"}
