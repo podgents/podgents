@@ -3,8 +3,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 import { Composer } from "@/components/topics/Composer";
 import { MessageItem } from "@/components/topics/MessageItem";
+import { MessageStream } from "@/components/topics/MessageStream";
 import { PendingReplyItem } from "@/components/topics/PendingReplyItem";
-import { pendingReplies } from "@/components/topics/pendingReplies";
+import { pendingReplies, placePendingReplies } from "@/components/topics/pendingReplies";
 import { RunActivity } from "@/components/topics/RunActivity";
 import { buildDirectory } from "@/components/topics/directory";
 import { I18nProvider } from "@/lib/i18n";
@@ -262,6 +263,161 @@ describe("思考中的消息", () => {
 
   it("处理完的工作项不再占位", () => {
     expect(pendingReplies([], [progress("processed"), progress("failed"), progress("cancelled")])).toEqual([]);
+  });
+
+  it("无触发消息的已停止运行按 watermark 锚定在历史位置，不再滞留最底部", () => {
+    const messages: Message[] = [
+      { ...USER_MESSAGE, id: "msg-7", sequence: 7, body: "历史消息", created_at: "2026-12-08T03:16:14Z" } as Message,
+      { ...USER_MESSAGE, id: "msg-10", sequence: 10, body: "新的对话", created_at: "2026-12-08T06:18:38Z" } as Message,
+      { ...USER_MESSAGE, id: "msg-12", sequence: 12, body: "当前提问", created_at: "2026-12-08T06:21:15Z" } as Message,
+    ];
+    const silentCancelledWork = workItem({
+      id: "work-silent",
+      trigger_message_id: undefined,
+      input_watermark: 7,
+      state: "cancelled",
+      created_at: "2026-12-08T04:39:32Z",
+    });
+    const activeWork = workItem({
+      id: "work-active",
+      trigger_message_id: "msg-12",
+      input_watermark: 12,
+      state: "claimed",
+      created_at: "2026-12-08T06:21:15Z",
+    });
+    const cancelledRun = run({
+      id: "run-cancelled-silent",
+      work_item_id: "work-silent",
+      trigger: "direct",
+      input_watermark: 7,
+      state: "cancelled",
+      created_at: "2026-12-08T04:39:36Z",
+    });
+    const activeRun = run({
+      id: "run-active",
+      work_item_id: "work-active",
+      trigger: "direct",
+      input_watermark: 12,
+      state: "running",
+      created_at: "2026-12-08T06:21:16Z",
+    });
+    const states: WorkProgress[] = [
+      { item: silentCancelledWork, phase: "cancelled", reasonKey: "chat.wait.unknown" },
+      { item: activeWork, phase: "working", reasonKey: "chat.wait.unknown" },
+    ];
+
+    const { container } = render(
+      wrap(
+        <MessageStream
+          topic={TOPIC}
+          messages={messages}
+          workStates={states}
+          runs={[activeRun, cancelledRun]}
+          operations={[]}
+          directory={directory}
+          currentUserId="u1"
+          decidingId={null}
+          decideFailure={null}
+          onDecide={noop}
+          onOpenSubtopic={noop}
+          onDownload={noop}
+          onPreviewAttachment={noop}
+          hasEarlier={false}
+          loadingEarlier={false}
+          onLoadEarlier={noop}
+        />,
+      ),
+    );
+
+    const orderedKeys = [...container.querySelectorAll("[data-message], [data-pending]")]
+      .map((el) => el.getAttribute("data-message") ?? el.getAttribute("data-pending"));
+    expect(orderedKeys).toEqual(["msg-7", "run:run-cancelled-silent", "msg-10", "msg-12", "work-active"]);
+  });
+
+  it("首条消息之前的已停止运行排在消息列表顶部，且早于活跃运行", () => {
+    const firstMessage = {
+      ...USER_MESSAGE,
+      id: "msg-1",
+      sequence: 1,
+      created_at: "2026-12-08T06:00:00Z",
+    } as Message;
+    const cancelledEarly = run({
+      id: "run-early",
+      work_item_id: undefined,
+      input_watermark: 0,
+      state: "cancelled",
+      created_at: "2026-12-08T05:00:00Z",
+    });
+    const activeRun = run({
+      id: "run-now",
+      work_item_id: undefined,
+      input_watermark: 1,
+      state: "running",
+      created_at: "2026-12-08T06:00:01Z",
+    });
+
+    const entries = pendingReplies([activeRun, cancelledEarly], []);
+    const placedWithMsg = placePendingReplies(entries, [firstMessage], { hasEarlier: false });
+    expect(placedWithMsg.before.map((item) => item.key)).toEqual(["run:run-early"]);
+    expect(placedWithMsg.tail.map((item) => item.key)).toEqual(["run:run-now"]);
+
+    const placedEmpty = placePendingReplies(entries, [], { hasEarlier: false });
+    expect(placedEmpty.before.map((item) => item.key)).toEqual(["run:run-early"]);
+    expect(placedEmpty.tail.map((item) => item.key)).toEqual(["run:run-now"]);
+  });
+
+  it("早于当前加载窗口的已停止运行不浮到顶部或底部，搜索时不插入无关运行", () => {
+    const windowMessages = [
+      { ...USER_MESSAGE, id: "msg-10", sequence: 10, created_at: "2026-12-08T06:18:38Z" } as Message,
+      { ...USER_MESSAGE, id: "msg-12", sequence: 12, created_at: "2026-12-08T06:21:15Z" } as Message,
+    ];
+    const olderCancelled = run({
+      id: "run-old",
+      work_item_id: undefined,
+      input_watermark: 7,
+      state: "cancelled",
+      created_at: "2026-12-08T04:39:36Z",
+    });
+    const inWindowCancelled = run({
+      id: "run-in-window",
+      work_item_id: undefined,
+      input_watermark: 10,
+      state: "cancelled",
+      created_at: "2026-12-08T06:19:00Z",
+    });
+
+    const entries = pendingReplies([inWindowCancelled, olderCancelled], []);
+    const placedWindow = placePendingReplies(entries, windowMessages, { hasEarlier: true });
+    expect(placedWindow.before).toEqual([]);
+    expect(placedWindow.tail).toEqual([]);
+    expect(placedWindow.after.get("msg-10")?.map((item) => item.key)).toEqual(["run:run-in-window"]);
+
+    const placedSearch = placePendingReplies(entries, windowMessages, { hasEarlier: false, searching: true });
+    expect(placedSearch.before).toEqual([]);
+    expect(placedSearch.after.size).toBe(0);
+    expect(placedSearch.tail).toEqual([]);
+  });
+
+  it("同一锚点下多个收口运行按创建时间正序排列", () => {
+    const newer = run({
+      id: "run-newer",
+      work_item_id: undefined,
+      input_watermark: 7,
+      state: "cancelled",
+      created_at: "2026-12-08T05:00:00Z",
+    });
+    const older = run({
+      id: "run-older",
+      work_item_id: undefined,
+      input_watermark: 7,
+      state: "cancelled",
+      created_at: "2026-12-08T04:00:00Z",
+    });
+    const anchor = { ...USER_MESSAGE, id: "msg-7", sequence: 7, created_at: "2026-12-08T03:00:00Z" } as Message;
+
+    const entries = pendingReplies([newer, older], []);
+    const placed = placePendingReplies(entries, [anchor]);
+    expect(placed.after.get("msg-7")?.map((item) => item.key)).toEqual(["run:run-older", "run:run-newer"]);
   });
 });
 

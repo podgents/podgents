@@ -27,7 +27,7 @@ import { ElevationCard } from "./ElevationCard"
 import { HistoryRail } from "./HistoryRail"
 import { MessageItem, type MessageFailure } from "./MessageItem"
 import { PendingReplyItem } from "./PendingReplyItem"
-import { pendingReplies, type PendingReply } from "./pendingReplies"
+import { pendingReplies, placePendingReplies } from "./pendingReplies"
 
 export interface MessageStreamProps {
   topic: Topic
@@ -151,18 +151,11 @@ export function MessageStream({
     // Free mode leaves the conversation to messages alone; progress lives in the header's agent avatars.
     return conversationOnly ? [] : pendingReplies(runs, workStates, new Set(latestRunNote.keys()))
   }, [conversationOnly, runs, workStates, latestRunNote])
-  // Settled runs follow their triggering message; the rest (active, queued) stay at the end of the stream.
-  const pendingAfter = useMemo(() => {
-    const map = new Map<string, PendingReply[]>()
-    for (const entry of pending) {
-      if (!entry.afterMessageId) continue
-      const list = map.get(entry.afterMessageId) ?? []
-      list.push(entry)
-      map.set(entry.afterMessageId, list)
-    }
-    return map
-  }, [pending])
-  const pendingTail = useMemo(() => pending.filter((entry) => !entry.afterMessageId), [pending])
+  // Settled runs anchor to their triggering message or sequence watermark; active/queued runs stay at the tail.
+  const { before: pendingBefore, after: pendingAfter, tail: pendingTail } = useMemo(
+    () => placePendingReplies(pending, messages, { hasEarlier, searching }),
+    [pending, messages, hasEarlier, searching],
+  )
 
   const pendingOperations = useMemo(() => {
     const now = Date.now()
@@ -250,6 +243,18 @@ export function MessageStream({
             <MessageScrollerItem messageId="earlier">
               <AutoLoadMore hasMore={hasEarlier} loading={loadingEarlier} onLoadMore={onLoadEarlier} className="mx-6 mt-2" />
             </MessageScrollerItem>
+
+            {pendingBefore.map((entry) => (
+              <MessageScrollerItem key={entry.key} messageId={`pending:${entry.key}`}>
+                <PendingReplyItem
+                  pending={entry}
+                  directory={directory}
+                  config={config}
+                  onStopRun={onStopRun}
+                  onOpenRun={onOpenRun}
+                />
+              </MessageScrollerItem>
+            ))}
 
             {messages.map((message, index) => {
               const anchored = pendingAfter.get(message.id) ?? []
