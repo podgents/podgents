@@ -60,6 +60,8 @@ func sanitizeVirtualDesktopStatus(in *v1.VirtualDesktopStatus) *v1.VirtualDeskto
 		MountWorkspace:    in.MountWorkspace,
 		Image:             trimBounded(in.Image, 256),
 		Progress:          progress,
+		ProgressPhase:     trimBounded(in.ProgressPhase, 32),
+		CanSetup:          in.CanSetup,
 		ErrorReason:       trimBounded(in.ErrorReason, 64),
 	}
 }

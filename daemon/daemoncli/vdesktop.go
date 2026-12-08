@@ -120,7 +120,7 @@ func runVDesktop(args []string) (int, error) {
 	}
 doneFlags:
 	if len(args) == 0 {
-		return 2, errors.New("expected subcommand: status, probe, prepare, start, stop, restart, reset, config, desktop, browser, run, copy-in, copy-out")
+		return 2, errors.New("expected subcommand: status, probe, setup, prepare, start, stop, restart, reset, config, desktop, browser, run, copy-in, copy-out")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -180,6 +180,23 @@ doneFlags:
 			"status": mgr.PublicStatus(ctx),
 			"probes": mgr.ProbeAll(ctx),
 		})
+		return 0, nil
+	case "setup":
+		stream := hasFlag(rest, "--stream")
+		var cb func(vdesktop.Progress)
+		if stream {
+			cb = emitProgress
+		}
+		st, err := mgr.Setup(ctx, cb)
+		if stream {
+			line, _ := json.Marshal(map[string]any{"event": "status", "status": st.PublicStatus()})
+			fmt.Println(string(line))
+		} else {
+			writeJSON(st.PublicStatus())
+		}
+		if err != nil {
+			return 1, err
+		}
 		return 0, nil
 	case "prepare":
 		stream := hasFlag(rest, "--stream")

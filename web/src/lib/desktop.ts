@@ -63,6 +63,8 @@ export interface VirtualDesktopStatus {
   mount_workspace?: boolean;
   image?: string;
   progress?: number;
+  progress_phase?: string;
+  can_setup?: boolean;
   error_reason?: string;
 }
 
@@ -80,6 +82,10 @@ export interface VirtualDesktopConfigPatch {
 export interface DesktopVirtualDesktopBridge {
   status: () => Promise<VirtualDesktopStatus>;
   updateConfig: (patch: VirtualDesktopConfigPatch) => Promise<VirtualDesktopStatus>;
+  /** Automatically installs, upgrades, starts, or repairs local Docker prerequisites. */
+  setup?: () => Promise<VirtualDesktopStatus>;
+  /** Opens the official Docker Desktop download page in the system browser. */
+  openDockerDownload?: () => Promise<boolean>;
   start: () => Promise<VirtualDesktopStatus>;
   stop: () => Promise<VirtualDesktopStatus>;
   restart: () => Promise<VirtualDesktopStatus>;

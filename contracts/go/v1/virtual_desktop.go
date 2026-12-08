@@ -23,6 +23,24 @@ const (
 	VirtualDesktopBackendDocker  = "docker"
 )
 
+// Machine-readable error reasons returned when a virtual desktop backend requires setup or attention.
+const (
+	VirtualDesktopReasonDockerRequired          = "docker_required"
+	VirtualDesktopReasonDockerNotRunning        = "docker_not_running"
+	VirtualDesktopReasonDockerOutdated          = "docker_outdated"
+	VirtualDesktopReasonDockerWindowsContainers = "docker_windows_containers"
+	VirtualDesktopReasonDockerContextInvalid    = "docker_context_invalid"
+	VirtualDesktopReasonDockerConfigCorrupt     = "docker_config_corrupt"
+	VirtualDesktopReasonDockerPermissionDenied  = "docker_permission_denied"
+	VirtualDesktopReasonDockerWSLRequired       = "docker_wsl_required"
+	VirtualDesktopReasonDockerRestartRequired   = "docker_restart_required"
+	VirtualDesktopReasonDockerReloginRequired   = "docker_relogin_required"
+	VirtualDesktopReasonDockerVirtDisabled      = "docker_virtualization_disabled"
+	VirtualDesktopReasonDockerOSUnsupported     = "docker_os_unsupported"
+	VirtualDesktopReasonDockerLowDisk           = "docker_low_disk"
+	VirtualDesktopReasonDockerElevationCanceled = "docker_elevation_canceled"
+)
+
 // Bot desktop routing preferences controlling default choice between host and virtual desktop.
 const (
 	DesktopPreferenceHostFirst    = "host_first"
@@ -44,6 +62,8 @@ type VirtualDesktopStatus struct {
 	MountWorkspace    bool     `json:"mount_workspace,omitempty"`
 	Image             string   `json:"image,omitempty"`
 	Progress          int      `json:"progress,omitempty"`
+	ProgressPhase     string   `json:"progress_phase,omitempty"`
+	CanSetup          bool     `json:"can_setup,omitempty"`
 	ErrorReason       string   `json:"error_reason,omitempty"`
 }
 

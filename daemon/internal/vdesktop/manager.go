@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type ManagerOptions struct {
 	GOARCH         string
 	Backends       map[string]Backend
 	ProbeHealth    func(ctx context.Context, port int) (StreamHealth, bool)
+	IsPIDAlive     func(pid int) bool
 	Now            func() time.Time
 	Logger         *slog.Logger
 	IdleCheckEvery time.Duration
@@ -41,6 +43,7 @@ type Manager struct {
 	goarch         string
 	backends       map[string]Backend
 	probeHealth    func(ctx context.Context, port int) (StreamHealth, bool)
+	isPIDAliveFn   func(pid int) bool
 	now            func() time.Time
 	logger         *slog.Logger
 	idleCheckEvery time.Duration
@@ -71,12 +74,16 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		backends = map[string]Backend{
 			v1.VirtualDesktopBackendXvfb:    &XvfbBackend{DataDir: opts.DataDir, SelfBinary: opts.SelfBinary, GOOS: goos},
 			v1.VirtualDesktopBackendBoxLite: &BoxLiteBackend{DataDir: opts.DataDir, GOOS: goos, GOARCH: goarch},
-			v1.VirtualDesktopBackendDocker:  &DockerBackend{DataDir: opts.DataDir},
+			v1.VirtualDesktopBackendDocker:  &DockerBackend{DataDir: opts.DataDir, GOOS: goos, GOARCH: goarch},
 		}
 	}
 	probeHealth := opts.ProbeHealth
 	if probeHealth == nil {
 		probeHealth = ProbeStreamHealth
+	}
+	aliveFn := opts.IsPIDAlive
+	if aliveFn == nil {
+		aliveFn = isPIDAlive
 	}
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -98,6 +105,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		goarch:         goarch,
 		backends:       backends,
 		probeHealth:    probeHealth,
+		isPIDAliveFn:   aliveFn,
 		now:            nowFn,
 		logger:         logger,
 		idleCheckEvery: checkEvery,
@@ -181,6 +189,7 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 	m.prepareCancel = cancel
 	m.state.Backend = selected
 	m.state.State = v1.VirtualDesktopStatePreparing
+	m.state.PreparingPID = os.Getpid()
 	m.state.Progress = 0
 	m.state.ProgressPhase = "runtime"
 	m.state.ErrorReason = ""
@@ -209,6 +218,7 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.state.PreparingPID = 0
 	if err != nil {
 		if errors.Is(err, context.Canceled) || prepCtx.Err() != nil {
 			m.state.State = idleStateFor(m.spec.Enabled)
@@ -244,6 +254,147 @@ func (m *Manager) CancelPrepare() bool {
 	}
 	cancel()
 	return true
+}
+
+// Setup runs automated host prerequisite setup or repair (such as installing, upgrading, starting,
+// or fixing Docker on Windows) and emits cancelable progress updates.
+func (m *Manager) Setup(ctx context.Context, onProgress func(Progress)) (State, error) {
+	m.refreshConfig()
+	probes := m.ProbeAll(ctx)
+	m.mu.Lock()
+	m.syncPersistedStateLocked()
+	spec := m.spec
+	targetName, setupBackend := m.resolveSetupBackendLocked(spec.PreferredBackend, probes)
+	if setupBackend == nil {
+		m.reconcileLocked(ctx, probes)
+		st := m.state
+		m.mu.Unlock()
+		return st, fmt.Errorf("automatic setup is unavailable for this platform")
+	}
+	if m.prepareCancel != nil {
+		m.prepareCancel()
+	}
+	setupCtx, cancel := context.WithCancel(ctx)
+	m.prepareCancel = cancel
+	m.state.Backend = targetName
+	m.state.State = v1.VirtualDesktopStatePreparing
+	m.state.PreparingPID = os.Getpid()
+	m.state.Progress = 5
+	m.state.ProgressPhase = "setup"
+	m.state.CanSetup = false
+	m.state.ErrorReason = ""
+	m.state.ErrorDetail = ""
+	m.persistLocked()
+	m.mu.Unlock()
+
+	defer func() {
+		cancel()
+		m.mu.Lock()
+		m.prepareCancel = nil
+		m.mu.Unlock()
+	}()
+
+	setupErr := setupBackend.Setup(setupCtx, func(p Progress) {
+		m.mu.Lock()
+		m.state.State = v1.VirtualDesktopStatePreparing
+		m.state.Progress = clampPercent(p.Percent)
+		m.state.ProgressPhase = p.Phase
+		m.persistLocked()
+		m.mu.Unlock()
+		if onProgress != nil {
+			onProgress(p)
+		}
+	})
+
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	afterProbes := m.ProbeAll(probeCtx)
+	probeCancel()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.state.PreparingPID = 0
+	m.state.Progress = 0
+	m.state.ProgressPhase = ""
+	if setupErr != nil {
+		if errors.Is(setupErr, context.Canceled) || setupCtx.Err() != nil {
+			m.state.State = idleStateFor(m.spec.Enabled)
+			m.reconcileLocked(context.Background(), afterProbes)
+			m.persistLocked()
+			return m.state, context.Canceled
+		}
+		var sErr *SetupError
+		if errors.As(setupErr, &sErr) {
+			m.state.State = idleStateFor(m.spec.Enabled)
+			m.reconcileLocked(context.Background(), afterProbes)
+			if sErr.Reason == v1.VirtualDesktopReasonDockerElevationCanceled {
+				m.state.ErrorReason = v1.VirtualDesktopReasonDockerElevationCanceled
+				m.state.ErrorDetail = sErr.Detail
+				m.state.CanSetup = primaryCanSetup(m.goos, m.goarch, m.spec.PreferredBackend, afterProbes)
+				m.persistLocked()
+				return m.state, sErr
+			}
+			m.state.State = v1.VirtualDesktopStateUnavailable
+			m.state.ErrorReason = sErr.Reason
+			m.state.ErrorDetail = sErr.Detail
+			switch sErr.Reason {
+			case v1.VirtualDesktopReasonDockerRestartRequired,
+				v1.VirtualDesktopReasonDockerReloginRequired,
+				v1.VirtualDesktopReasonDockerOSUnsupported,
+				v1.VirtualDesktopReasonDockerVirtDisabled,
+				v1.VirtualDesktopReasonDockerLowDisk:
+				m.state.CanSetup = false
+			default:
+				m.state.CanSetup = primaryCanSetup(m.goos, m.goarch, m.spec.PreferredBackend, afterProbes)
+			}
+			m.persistLocked()
+			return m.state, sErr
+		}
+		m.state.State = v1.VirtualDesktopStateError
+		m.state.ErrorReason = "setup_failed"
+		m.state.ErrorDetail = setupErr.Error()
+		m.state.CanSetup = primaryCanSetup(m.goos, m.goarch, m.spec.PreferredBackend, afterProbes)
+		m.persistLocked()
+		return m.state, setupErr
+	}
+	m.state.State = idleStateFor(m.spec.Enabled)
+	m.state.ErrorReason = ""
+	m.state.ErrorDetail = ""
+	m.reconcileLocked(ctx, afterProbes)
+	m.persistLocked()
+	return m.state, nil
+}
+
+func (m *Manager) resolveSetupBackendLocked(preferred string, probes map[string]ProbeResult) (string, SetupBackend) {
+	if preferred != "" && preferred != v1.VirtualDesktopBackendAuto {
+		if sb, ok := m.backends[preferred].(SetupBackend); ok {
+			if p, has := probes[preferred]; has && p.Supported && (p.Available || p.CanSetup) {
+				return preferred, sb
+			}
+		}
+		return "", nil
+	}
+	for _, name := range PlatformBackendOrder(m.goos, m.goarch) {
+		p, has := probes[name]
+		if !has || !p.Supported {
+			continue
+		}
+		if sb, ok := m.backends[name].(SetupBackend); ok && (p.Available || p.CanSetup) {
+			return name, sb
+		}
+	}
+	return "", nil
+}
+
+func primaryCanSetup(goos, goarch, preferred string, probes map[string]ProbeResult) bool {
+	if preferred != "" && preferred != v1.VirtualDesktopBackendAuto {
+		p, ok := probes[preferred]
+		return ok && p.Supported && p.CanSetup
+	}
+	order := PlatformBackendOrder(goos, goarch)
+	if len(order) == 0 {
+		return false
+	}
+	p, ok := probes[order[0]]
+	return ok && p.Supported && p.CanSetup
 }
 
 // Start prepares (if needed) and launches the isolated Linux desktop.
@@ -290,6 +441,7 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 	m.mu.Lock()
 	m.state.Backend = selected
 	m.state.State = v1.VirtualDesktopStateStarting
+	m.state.PreparingPID = os.Getpid()
 	m.state.ErrorReason = ""
 	m.state.ErrorDetail = ""
 	m.persistLocked()
@@ -298,6 +450,7 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 	inst, err := backend.Start(ctx, spec, mount)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.state.PreparingPID = 0
 	if err != nil {
 		m.state.State = v1.VirtualDesktopStateError
 		m.state.ErrorReason = "start_failed"
@@ -529,25 +682,45 @@ func (m *Manager) reconcileLocked(ctx context.Context, probes map[string]ProbeRe
 	selected, supported, errReason := SelectBackend(m.goos, m.goarch, m.spec.PreferredBackend, probes)
 	m.state.SupportedBackends = supported
 
+	recoveredStale := false
 	if m.state.State == v1.VirtualDesktopStatePreparing || m.state.State == v1.VirtualDesktopStateStarting {
-		return
+		// Recover cleanly when a setup/prepare subprocess was terminated abruptly (for example TerminateProcess on Windows).
+		if m.state.PreparingPID > 0 && !m.isPIDAliveFn(m.state.PreparingPID) {
+			m.state.PreparingPID = 0
+			m.state.Progress = 0
+			m.state.ProgressPhase = ""
+			m.state.State = idleStateFor(m.spec.Enabled)
+			recoveredStale = true
+		} else {
+			return
+		}
 	}
 	if !m.spec.Enabled {
 		if selected == "" {
 			m.state.State = v1.VirtualDesktopStateUnavailable
 			m.state.ErrorReason = errReason
+			m.state.CanSetup = primaryCanSetup(m.goos, m.goarch, m.spec.PreferredBackend, probes)
 		} else {
 			m.state.Backend = selected
 			m.state.State = v1.VirtualDesktopStateOff
 			m.state.ErrorReason = ""
+			m.state.CanSetup = false
+		}
+		if recoveredStale {
+			m.persistLocked()
 		}
 		return
 	}
 	if selected == "" {
 		m.state.State = v1.VirtualDesktopStateUnavailable
 		m.state.ErrorReason = errReason
+		m.state.CanSetup = primaryCanSetup(m.goos, m.goarch, m.spec.PreferredBackend, probes)
+		if recoveredStale {
+			m.persistLocked()
+		}
 		return
 	}
+	m.state.CanSetup = false
 	activeBackend := m.state.Backend
 	if activeBackend == "" {
 		activeBackend = selected
@@ -556,12 +729,20 @@ func (m *Manager) reconcileLocked(ctx context.Context, probes map[string]ProbeRe
 	if b := m.backends[activeBackend]; b != nil && m.state.StreamPort > 0 && b.IsRunning(ctx, m.state) {
 		m.state.State = v1.VirtualDesktopStateRunning
 		m.state.ErrorReason = ""
+		if recoveredStale {
+			m.persistLocked()
+		}
 		return
 	}
 	m.clearRuntimeFieldsLocked()
 	m.state.Backend = selected
-	if m.state.State != v1.VirtualDesktopStateError {
+	if m.state.State != v1.VirtualDesktopStateError || m.state.ErrorReason == "setup_failed" {
 		m.state.State = v1.VirtualDesktopStateSleeping
+		m.state.ErrorReason = ""
+		m.state.ErrorDetail = ""
+	}
+	if recoveredStale {
+		m.persistLocked()
 	}
 }
 
@@ -580,6 +761,7 @@ func (m *Manager) clearRuntimeFieldsLocked() {
 	m.state.StreamToken = ""
 	m.state.Display = ""
 	m.state.PID = 0
+	m.state.PreparingPID = 0
 	m.state.AuxPIDs = nil
 	m.state.DBusAddress = ""
 	m.state.ATSPIAddress = ""

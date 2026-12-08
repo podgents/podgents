@@ -30,12 +30,14 @@ type State struct {
 	Image             string     `json:"image,omitempty"`
 	Progress          int        `json:"progress,omitempty"`
 	ProgressPhase     string     `json:"progress_phase,omitempty"`
+	CanSetup          bool       `json:"can_setup,omitempty"`
 	ErrorReason       string     `json:"error_reason,omitempty"`
 	ErrorDetail       string     `json:"error_detail,omitempty"`
 	StreamPort        int        `json:"stream_port,omitempty"`
 	StreamToken       string     `json:"stream_token,omitempty"`
 	Display           string     `json:"display,omitempty"`
 	PID               int        `json:"pid,omitempty"`
+	PreparingPID      int        `json:"preparing_pid,omitempty"`
 	AuxPIDs           []int      `json:"aux_pids,omitempty"`
 	DBusAddress       string     `json:"dbus_address,omitempty"`
 	ATSPIAddress      string     `json:"atspi_address,omitempty"`
@@ -73,6 +75,8 @@ func (s State) PublicStatus() v1.VirtualDesktopStatus {
 		MountWorkspace:    s.MountWorkspace,
 		Image:             s.Image,
 		Progress:          progress,
+		ProgressPhase:     s.ProgressPhase,
+		CanSetup:          s.CanSetup,
 		ErrorReason:       s.ErrorReason,
 	}
 }

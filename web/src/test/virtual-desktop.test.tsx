@@ -41,6 +41,11 @@ function makeBridge(initial: VirtualDesktopStatus) {
       };
       return current;
     }),
+    setup: vi.fn(async () => {
+      current = { ...current, state: current.enabled ? "sleeping" : "off", can_setup: false, error_reason: undefined };
+      return current;
+    }),
+    openDockerDownload: vi.fn(async () => true),
     start: vi.fn(async () => {
       current = { ...current, enabled: true, state: "running", progress: 100 };
       return current;
@@ -197,6 +202,110 @@ describe("VirtualDesktopCard", () => {
     render(wrap(<VirtualDesktopCard bridge={bridge} />));
     expect(await screen.findByText("需安装 Docker")).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "虚拟桌面" })).toBeDisabled();
+  });
+
+  it("guides Windows Docker install with confirmation, then auto-enables and starts", async () => {
+    const bridge = makeBridge({
+      enabled: false,
+      state: "unavailable",
+      can_setup: true,
+      error_reason: "docker_required",
+    });
+
+    render(wrap(<VirtualDesktopCard bridge={bridge} />));
+    const installBtn = await screen.findByRole("button", { name: "安装 Docker" });
+    fireEvent.click(installBtn);
+
+    expect(await screen.findByText("自动安装 Docker Desktop")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "官网下载" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+    await waitFor(() => {
+      expect(bridge.setup).toHaveBeenCalledTimes(1);
+      expect(bridge.updateConfig).toHaveBeenCalledWith({ enabled: true });
+      expect(bridge.start).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("starts stopped Docker and switches Windows containers immediately without confirmation", async () => {
+    const stoppedBridge = makeBridge({
+      enabled: false,
+      state: "unavailable",
+      can_setup: true,
+      error_reason: "docker_not_running",
+    });
+    const { unmount } = render(wrap(<VirtualDesktopCard bridge={stoppedBridge} />));
+    fireEvent.click(await screen.findByRole("button", { name: "启动 Docker" }));
+    await waitFor(() => expect(stoppedBridge.setup).toHaveBeenCalledTimes(1));
+    unmount();
+
+    const modeBridge = makeBridge({
+      enabled: false,
+      state: "unavailable",
+      can_setup: true,
+      error_reason: "docker_windows_containers",
+    });
+    render(wrap(<VirtualDesktopCard bridge={modeBridge} />));
+    fireEvent.click(await screen.findByRole("button", { name: "切换模式" }));
+    await waitFor(() => expect(modeBridge.setup).toHaveBeenCalledTimes(1));
+  });
+
+  it("renders phase progress while setup runs before enabled and handles restart/virtualization states", async () => {
+    const dlBridge = makeBridge({
+      enabled: false,
+      state: "preparing",
+      progress: 42,
+      progress_phase: "download",
+    });
+    const { unmount: unmountDl } = render(wrap(<VirtualDesktopCard bridge={dlBridge} />));
+    expect(await screen.findByText("下载 Docker · 42%")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "虚拟桌面" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(dlBridge.cancelPrepare).toHaveBeenCalledTimes(1);
+    unmountDl();
+
+    const restartBridge = makeBridge({
+      enabled: false,
+      state: "unavailable",
+      error_reason: "docker_restart_required",
+    });
+    const { unmount: unmountRestart } = render(wrap(<VirtualDesktopCard bridge={restartBridge} />));
+    expect(await screen.findByText("重启电脑后生效")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+    await waitFor(() => expect(restartBridge.status).toHaveBeenCalledTimes(2));
+    unmountRestart();
+
+    const virtBridge = makeBridge({
+      enabled: false,
+      state: "unavailable",
+      error_reason: "docker_virtualization_disabled",
+    });
+    const { unmount: unmountVirt } = render(wrap(<VirtualDesktopCard bridge={virtBridge} />));
+    fireEvent.click(await screen.findByRole("button", { name: "指引" }));
+    expect(await screen.findByText("开启硬件虚拟化")).toBeInTheDocument();
+    unmountVirt();
+
+    const errBridge = makeBridge({
+      enabled: false,
+      state: "error",
+      error_reason: "setup_failed",
+    });
+    render(wrap(<VirtualDesktopCard bridge={errBridge} />));
+    expect(await screen.findByText("异常")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "官网下载" }));
+    expect(errBridge.openDockerDownload).toHaveBeenCalledTimes(1);
+
+    // Returning focus to the window after installing Docker manually rechecks setup_failed automatically.
+    vi.mocked(errBridge.status).mockResolvedValueOnce({
+      enabled: false,
+      state: "off",
+      backend: "docker",
+    });
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(screen.queryByText("异常")).not.toBeInTheDocument();
+      expect(screen.getByRole("switch", { name: "虚拟桌面" })).not.toBeDisabled();
+    });
   });
 });
 

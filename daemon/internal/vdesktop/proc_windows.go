@@ -2,14 +2,30 @@
 
 package vdesktop
 
-import "os"
+import (
+	"errors"
+	"os"
+
+	"golang.org/x/sys/windows"
+)
+
+const winStillActive = 259
 
 func isPIDAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	_, err := os.FindProcess(pid)
-	return err == nil
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		// Access denied indicates an active process owned by another/elevated token.
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer windows.CloseHandle(handle)
+	var exitCode uint32
+	if err := windows.GetExitCodeProcess(handle, &exitCode); err != nil {
+		return false
+	}
+	return exitCode == winStillActive
 }
 
 func stopPID(pid int) {

@@ -19,8 +19,34 @@ type ProbeResult struct {
 	Supported     bool   `json:"supported"`
 	Available     bool   `json:"available"`
 	NeedsDownload bool   `json:"needs_download,omitempty"`
+	CanSetup      bool   `json:"can_setup,omitempty"`
 	MissingReason string `json:"missing_reason,omitempty"`
 	Detail        string `json:"detail,omitempty"`
+}
+
+// SetupError carries a stable machine-readable reason when automated backend setup pauses or fails.
+type SetupError struct {
+	Reason string
+	Detail string
+	Err    error
+}
+
+func (e *SetupError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("%s: %s", e.Reason, e.Detail)
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("%s: %v", e.Reason, e.Err)
+	}
+	return e.Reason
+}
+
+func (e *SetupError) Unwrap() error { return e.Err }
+
+// SetupBackend is optionally implemented by backends that can automatically install,
+// start, upgrade, or repair host runtime prerequisites when invoked by the user.
+type SetupBackend interface {
+	Setup(ctx context.Context, onProgress func(Progress)) error
 }
 
 // Progress reports incremental preparation progress (runtime download or image pull).

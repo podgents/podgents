@@ -44,6 +44,7 @@ import { SystemNotifications, type NotificationInput } from "./system-notificati
 import { clearLeftoverBundles } from "./update-runner";
 import { UpdateService } from "./updater";
 import {
+  DOCKER_DESKTOP_DOWNLOAD_URL,
   VIRTUAL_DESKTOP_SESSION_ID,
   VirtualDesktopController,
   type VirtualDesktopConfigPatch,
@@ -362,6 +363,15 @@ function boot(): void {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
     if (!patch || typeof patch !== "object") throw new Error("Invalid virtual desktop config");
     return virtualDesktop?.updateConfig(patch as VirtualDesktopConfigPatch) ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:setup", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    return virtualDesktop?.setup() ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:open-docker-download", async (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    await openExternal(DOCKER_DESKTOP_DOWNLOAD_URL);
+    return true;
   });
   ipcMain.handle("podgents:vdesktop:start", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");

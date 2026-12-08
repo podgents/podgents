@@ -195,6 +195,8 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
   virtualDesktop: {
     status: () => ipcRenderer.invoke("podgents:vdesktop:status"),
     updateConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke("podgents:vdesktop:config", patch),
+    setup: () => ipcRenderer.invoke("podgents:vdesktop:setup"),
+    openDockerDownload: () => ipcRenderer.invoke("podgents:vdesktop:open-docker-download") as Promise<boolean>,
     start: () => ipcRenderer.invoke("podgents:vdesktop:start"),
     stop: () => ipcRenderer.invoke("podgents:vdesktop:stop"),
     restart: () => ipcRenderer.invoke("podgents:vdesktop:restart"),

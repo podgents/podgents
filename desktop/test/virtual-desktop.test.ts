@@ -5,9 +5,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { StageWatcher } from "../src/stage-watcher";
 import {
+  DOCKER_DESKTOP_DOWNLOAD_URL,
   readVirtualDesktopStreamAuth,
   VIRTUAL_DESKTOP_SESSION_ID,
   VirtualDesktopController,
+  type VirtualDesktopStatus,
 } from "../src/virtual-desktop";
 
 describe("virtual desktop shell integration", () => {
@@ -99,5 +101,82 @@ describe("virtual desktop shell integration", () => {
     expect(calls[0]?.slice(0, 2)).toEqual(["daemon", "vdesktop"]);
     expect(calls[0]).toContain("config");
     expect(onStatus).toHaveBeenCalledWith(next);
+  });
+
+  it("streams setup progress phases without prematurely flipping enabled and returns final restart status", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-setup-"));
+    const fakeBin = path.join(dir, "podgents");
+    fs.writeFileSync(
+      fakeBin,
+      [
+        "#!/bin/sh",
+        'echo \'{"event":"progress","phase":"download","percent":42}\'',
+        'echo \'{"event":"status","status":{"enabled":false,"state":"unavailable","error_reason":"docker_restart_required","can_setup":false}}\'',
+        "exit 1",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+
+    const emitted: VirtualDesktopStatus[] = [];
+    const controller = new VirtualDesktopController({
+      daemonBinary: fakeBin,
+      runtimeDataDir: dir,
+      onStatus: (st) => emitted.push(st),
+    });
+
+    const result = await controller.setup();
+    expect(DOCKER_DESKTOP_DOWNLOAD_URL.startsWith("https://www.docker.com/")).toBe(true);
+    expect(result).toMatchObject({
+      enabled: false,
+      state: "unavailable",
+      error_reason: "docker_restart_required",
+      can_setup: false,
+    });
+    expect(emitted.some((st) => st.state === "preparing" && st.progress_phase === "download" && st.progress === 42 && !st.enabled)).toBe(true);
+  });
+
+  it("treats cancelPrepare exit with non-zero code and null signal (Windows TerminateProcess semantics) as cancel", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-cancel-"));
+    const fakeBin = path.join(dir, "podgents");
+    // Trap SIGTERM and exit 1 so Node reports signal=null, code=1 just like Windows TerminateProcess.
+    fs.writeFileSync(
+      fakeBin,
+      [
+        "#!/bin/sh",
+        "trap 'exit 1' TERM",
+        'for a in "$@"; do',
+        '  if [ "$a" = "status" ]; then',
+        '    echo \'{"enabled":false,"state":"unavailable","error_reason":"docker_required","can_setup":true}\'',
+        "    exit 0",
+        "  fi",
+        "done",
+        'echo \'{"event":"progress","phase":"download","percent":25}\'',
+        "while true; do sleep 0.1; done",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+
+    let cancelTriggered = false;
+    const controller = new VirtualDesktopController({
+      daemonBinary: fakeBin,
+      runtimeDataDir: dir,
+      onStatus: (st) => {
+        if (!cancelTriggered && st.state === "preparing" && st.progress === 25) {
+          cancelTriggered = true;
+          expect(controller.cancelPrepare()).toBe(true);
+        }
+      },
+    });
+
+    const result = await controller.setup();
+    expect(cancelTriggered).toBe(true);
+    expect(result).toMatchObject({
+      enabled: false,
+      state: "unavailable",
+      error_reason: "docker_required",
+      can_setup: true,
+    });
   });
 });
