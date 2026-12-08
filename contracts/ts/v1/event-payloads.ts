@@ -10,6 +10,7 @@ export type EventPayloads =
   | AppBuildStageChangedPayload
   | AppConfigSavedPayload
   | AppVersionCreatedPayload
+  | BotContextUpdatedPayload
   | BotMemoryEntryUpdatedPayload
   | BotMemoryUpdatedPayload
   | BotTakeoverUpdatedPayload
@@ -74,6 +75,13 @@ export interface AppVersionCreatedPayload {
   image_ref: string;
   os?: string;
   source: "git" | "image";
+}
+export interface BotContextUpdatedPayload {
+  action: "compacted" | "rotated" | "reset" | "updated";
+  covered_through_sequence?: number;
+  reason?: string;
+  session_epoch?: number;
+  version?: number;
 }
 export interface BotMemoryEntryUpdatedPayload {
   action: "created" | "updated" | "deleted" | "consolidated";
@@ -257,6 +265,7 @@ export interface Usage {
   cache_creation_tokens?: number;
   cache_read_tokens?: number;
   completeness: "complete" | "partial" | "missing";
+  context_tokens?: number;
   input_tokens?: number;
   output_tokens?: number;
 }

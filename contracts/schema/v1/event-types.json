@@ -30,6 +30,12 @@
     "required_subject": [
       "agent_id"
     ],
+    "type": "bot.context.updated"
+  },
+  {
+    "required_subject": [
+      "agent_id"
+    ],
     "type": "bot.memory.updated"
   },
   {

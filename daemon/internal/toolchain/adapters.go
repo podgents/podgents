@@ -235,7 +235,8 @@ type claudeEvent struct {
 	Errors    []string        `json:"errors"`
 	Usage     json.RawMessage `json:"usage"`
 	Message   struct {
-		Role    string `json:"role"`
+		Role    string          `json:"role"`
+		Usage   json.RawMessage `json:"usage"`
 		Content []struct {
 			Type      string          `json:"type"`
 			Text      string          `json:"text"`
@@ -297,7 +298,12 @@ func (claudeAdapter) parse(line string, run *Run) []Event {
 			run.setResult(text)
 			events = append(events, Event{At: now, Kind: EventAssistantMessage, RawType: "assistant.message", Text: text})
 		}
-		if usage, ok := normalizeClaudeUsage(event.Usage); ok {
+		rawUsage := event.Message.Usage
+		if len(rawUsage) == 0 || string(rawUsage) == "null" {
+			rawUsage = event.Usage
+		}
+		if usage, ok := normalizeClaudeUsage(rawUsage); ok {
+			usage.ContextTokens = usage.InputTokens
 			run.setUsage(usage)
 			events = append(events, Event{At: now, Kind: EventUsage, RawType: "assistant.usage", Usage: &usage})
 		}

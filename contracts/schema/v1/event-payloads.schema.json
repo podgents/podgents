@@ -134,6 +134,38 @@
       "title": "AppVersionCreatedPayload",
       "type": "object"
     },
+    "BotContextUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "compacted",
+            "rotated",
+            "reset",
+            "updated"
+          ],
+          "type": "string"
+        },
+        "covered_through_sequence": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "session_epoch": {
+          "type": "integer"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "BotContextUpdatedPayload",
+      "type": "object"
+    },
     "BotMemoryEntryUpdatedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1202,6 +1234,9 @@
           ],
           "type": "string"
         },
+        "context_tokens": {
+          "type": "integer"
+        },
         "input_tokens": {
           "type": "integer"
         },
@@ -1244,6 +1279,12 @@
       "required_subject": [
         "app_id",
         "app_version_id"
+      ]
+    },
+    "bot.context.updated": {
+      "payload": "#/$defs/BotContextUpdatedPayload",
+      "required_subject": [
+        "agent_id"
       ]
     },
     "bot.memory.updated": {
@@ -1518,6 +1559,9 @@
     },
     {
       "$ref": "#/$defs/AppVersionCreatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotContextUpdatedPayload"
     },
     {
       "$ref": "#/$defs/BotMemoryUpdatedPayload"

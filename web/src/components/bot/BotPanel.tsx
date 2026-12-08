@@ -6,6 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { LiveStageController, RemoteStageController } from "@/hooks/useBot";
 import type { ClientConfig } from "@/lib/api";
 import type {
+  BotContextView,
   BotMemory,
   BotMemoryEntry,
   BotTakeover,
@@ -62,6 +63,8 @@ export interface BotPanelProps {
   memoryEntries?: BotMemoryEntry[];
   memoryEntriesLoading?: boolean;
   memoryEntriesFailure?: ApiFailure | null;
+  context?: BotContextView | null;
+  onContextUpdated?: (next: BotContextView) => void;
   memoryDraft?: BotMemoryDraftSession | null;
   onMemoryDraftChange?: (next: BotMemoryDraftSession | null) => void;
   onReloadMemory: () => void;
@@ -128,6 +131,8 @@ export function BotPanel({
   memoryEntries = [],
   memoryEntriesLoading = false,
   memoryEntriesFailure = null,
+  context,
+  onContextUpdated,
   memoryDraft,
   onMemoryDraftChange,
   onReloadMemory,
@@ -252,6 +257,12 @@ export function BotPanel({
             entries={memoryEntries}
             entriesLoading={memoryEntriesLoading}
             entriesFailure={memoryEntriesFailure}
+            context={context}
+            contextStatus={bot.status.context}
+            onContextUpdated={(next) => {
+              onContextUpdated?.(next);
+              onBotMutated();
+            }}
             draftSession={memoryDraft}
             onDraftSessionChange={onMemoryDraftChange}
             onReload={onReloadMemory}

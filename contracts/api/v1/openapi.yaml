@@ -2122,6 +2122,55 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/BotWakeup" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/context:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: getAgentBotContext
+      summary: 查询 Bot 当前会话上下文状态、缓存命中率与滚动交接摘要
+      responses:
+        "200":
+          description: Bot 上下文状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotContextView" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/context/compact:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: compactAgentBotContext
+      summary: 手动压缩 Bot 对话上下文并安排下一轮无缝续接新会话
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200":
+          description: 压缩后的上下文状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotContextView" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/context/reset:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: resetAgentBotContext
+      summary: 开启全新 Bot 对话会话（清空滚动摘要并推进历史隔离线，保留长期记忆）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200":
+          description: 重置后的上下文状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotContextView" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/agents/{agent_id}/bot/memory:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -11489,10 +11538,52 @@ components:
         memory_max_bytes: { type: integer }
         memory_entry_count: { type: integer }
         browser_session: { type: string }
+        context: { $ref: "#/components/schemas/BotContextStatus" }
+
+    BotContextStatus:
+      type: object
+      required: [session_epoch, session_active, context_tokens, context_window, soft_limit_tokens, turn_count, last_input_tokens, last_cache_read_tokens, summary_present, summary_covered_through, history_floor_sequence, compaction_count, total_rotations]
+      properties:
+        session_epoch: { type: integer, minimum: 1 }
+        session_active: { type: boolean }
+        tool: { type: string }
+        model: { type: string }
+        context_tokens: { type: integer, format: int64 }
+        context_window: { type: integer, format: int64 }
+        soft_limit_tokens: { type: integer, format: int64 }
+        turn_count: { type: integer }
+        last_input_tokens: { type: integer, format: int64 }
+        last_cache_read_tokens: { type: integer, format: int64 }
+        cache_hit_ratio: { type: number }
+        summary_present: { type: boolean }
+        summary_covered_through: { type: integer, format: int64 }
+        history_floor_sequence: { type: integer, format: int64 }
+        compaction_count: { type: integer }
+        compactor_kind: { type: string }
+        total_rotations: { type: integer }
+        session_started_at: { type: string, format: date-time }
+        last_activity_at: { type: string, format: date-time }
+        last_compacted_at: { type: string, format: date-time }
+        last_rotated_at: { type: string, format: date-time }
+        last_rotation_reason: { type: string }
+        pending_rotation_reason: { type: string }
+
+    BotContextView:
+      allOf:
+        - { $ref: "#/components/schemas/BotContextStatus" }
+        - type: object
+          required: [summary, version, auto_compact, configured_soft_limit_tokens, idle_refresh_minutes]
+          properties:
+            summary: { type: string }
+            version: { type: integer }
+            auto_compact: { type: boolean }
+            configured_soft_limit_tokens: { type: integer }
+            idle_refresh_minutes: { type: integer }
+            updated_at: { type: string, format: date-time }
 
     BotView:
       type: object
-      required: [agent_id, workspace_id, configured, enabled, autonomy_paused, wake_slot_id, quiet_hours, daily_wake_limit, daily_token_budget, min_wake_interval_seconds, heartbeat_enabled, heartbeat_interval_minutes, heartbeat_prompt, version, status]
+      required: [agent_id, workspace_id, configured, enabled, autonomy_paused, wake_slot_id, quiet_hours, daily_wake_limit, daily_token_budget, min_wake_interval_seconds, heartbeat_enabled, heartbeat_interval_minutes, heartbeat_prompt, context_auto_compact, context_soft_limit_tokens, context_idle_refresh_minutes, version, status]
       properties:
         agent_id: { type: string }
         workspace_id: { type: string }
@@ -11511,6 +11602,9 @@ components:
         heartbeat_interval_minutes: { type: integer, minimum: 5 }
         heartbeat_prompt: { type: string }
         next_heartbeat_at: { type: string, format: date-time }
+        context_auto_compact: { type: boolean }
+        context_soft_limit_tokens: { type: integer, minimum: 0 }
+        context_idle_refresh_minutes: { type: integer, minimum: 0 }
         version: { type: integer }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -11530,6 +11624,9 @@ components:
         heartbeat_enabled: { type: boolean }
         heartbeat_interval_minutes: { type: integer, minimum: 5 }
         heartbeat_prompt: { type: string }
+        context_auto_compact: { type: boolean }
+        context_soft_limit_tokens: { type: integer, minimum: 0 }
+        context_idle_refresh_minutes: { type: integer, minimum: 0 }
 
     BotMemory:
       type: object

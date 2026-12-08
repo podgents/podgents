@@ -182,18 +182,23 @@ func (s *Service) Started(ctx context.Context, m machine.Credential, runID strin
 		WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, run.ID, now); err != nil {
 		return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	attemptEpoch := attempt.SessionEpoch
+	if attemptEpoch < 1 {
+		attemptEpoch = 1
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO run_contexts (workspace_id, topic_id, agent_id, tool, session_ref,
-			session_updated_at, dir_ref, dir_updated_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$6,$6)
+			session_epoch, session_updated_at, dir_ref, dir_updated_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$8,$6,$7,$6,$6)
 		ON CONFLICT (workspace_id, topic_id, agent_id, tool) DO UPDATE
-		SET session_ref = CASE WHEN EXCLUDED.session_ref <> '' THEN EXCLUDED.session_ref
+		SET session_ref = CASE WHEN run_contexts.pending_rotation_reason = '' AND EXCLUDED.session_ref <> '' THEN EXCLUDED.session_ref
 		                       ELSE run_contexts.session_ref END,
-		    session_updated_at = CASE WHEN EXCLUDED.session_ref <> '' THEN EXCLUDED.session_updated_at
+		    session_updated_at = CASE WHEN run_contexts.pending_rotation_reason = '' AND EXCLUDED.session_ref <> '' THEN EXCLUDED.session_updated_at
 		                              ELSE run_contexts.session_updated_at END,
 		    dir_ref = EXCLUDED.dir_ref, dir_updated_at = EXCLUDED.dir_updated_at,
-		    updated_at = EXCLUDED.updated_at`,
-		m.WorkspaceID, run.TopicID, run.AgentID, attempt.Tool, sessionRef, now, dirRef); err != nil {
+		    updated_at = EXCLUDED.updated_at
+		WHERE run_contexts.session_epoch = $8`,
+		m.WorkspaceID, run.TopicID, run.AgentID, attempt.Tool, sessionRef, now, dirRef, attemptEpoch); err != nil {
 		return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -396,22 +401,43 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 		return v1.RunResultResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 
-	// The tool may report a new session reference at the end of execution: update the resume anchor separately for later verification.
-	if sessionRef := strings.TrimSpace(req.SessionRef); sessionRef != "" {
-		dirRef := strings.TrimSpace(req.DirRef)
-		if dirRef == "" {
-			dirRef = attempt.DirRef
-		}
+	// Session recovery failures invalidate the broken session reference so the immediate retry
+	// cleanly rotates to a compacted fresh session without putting a healthy slot in cooldown.
+	attemptEpoch := attempt.SessionEpoch
+	if attemptEpoch < 1 {
+		attemptEpoch = 1
+	}
+	failReason := failureReason(req)
+	if req.State == v1.AttemptResultFailed && isSessionRecoveryReason(failReason) {
+		rotReason := rotationReasonForFailure(failReason)
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO run_contexts (workspace_id, topic_id, agent_id, tool, session_ref,
-				session_updated_at, dir_ref, dir_updated_at, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$6,$6)
-			ON CONFLICT (workspace_id, topic_id, agent_id, tool) DO UPDATE
-			SET session_ref = EXCLUDED.session_ref, session_updated_at = EXCLUDED.session_updated_at,
-			    dir_ref = EXCLUDED.dir_ref, dir_updated_at = EXCLUDED.dir_updated_at,
-			    updated_at = EXCLUDED.updated_at`,
-			m.WorkspaceID, run.TopicID, run.AgentID, attempt.Tool, sessionRef, now, dirRef); err != nil {
+			UPDATE run_contexts
+			SET session_ref = '',
+			    pending_rotation_reason = $5,
+			    updated_at = $6
+			WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND tool = $4
+			  AND session_epoch = $7`,
+			m.WorkspaceID, run.TopicID, run.AgentID, attempt.Tool, rotReason, now, attemptEpoch); err != nil {
 			return v1.RunResultResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+	} else if req.State != v1.AttemptResultSucceeded {
+		if sessionRef := strings.TrimSpace(req.SessionRef); sessionRef != "" {
+			dirRef := strings.TrimSpace(req.DirRef)
+			if dirRef == "" {
+				dirRef = attempt.DirRef
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO run_contexts (workspace_id, topic_id, agent_id, tool, session_ref,
+					session_epoch, session_updated_at, dir_ref, dir_updated_at, updated_at)
+				VALUES ($1,$2,$3,$4,$5,$8,$6,$7,$6,$6)
+				ON CONFLICT (workspace_id, topic_id, agent_id, tool) DO UPDATE
+				SET session_ref = EXCLUDED.session_ref, session_updated_at = EXCLUDED.session_updated_at,
+				    dir_ref = EXCLUDED.dir_ref, dir_updated_at = EXCLUDED.dir_updated_at,
+				    updated_at = EXCLUDED.updated_at
+				WHERE run_contexts.session_epoch = $8 AND run_contexts.pending_rotation_reason = ''`,
+				m.WorkspaceID, run.TopicID, run.AgentID, attempt.Tool, sessionRef, now, dirRef, attemptEpoch); err != nil {
+				return v1.RunResultResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
+			}
 		}
 	}
 
@@ -474,7 +500,7 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 				attemptedSlots = append(attemptedSlots, attempt.SlotID)
 			}
 		}
-		eligibleForFailover := isFailoverReason(reason) || failureRetryable(req)
+		eligibleForFailover := !isSessionRecoveryReason(reason) && (isFailoverReason(reason) || failureRetryable(req))
 		hasBackup, policy, err := s.hasFailoverCandidateTx(ctx, tx, m.WorkspaceID, run.AgentID, attemptedSlots, now)
 		if err != nil {
 			return v1.RunResultResponse{}, err
@@ -494,9 +520,11 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 	}
 	retryQueued := req.State == v1.AttemptResultFailed && !failoverQueued && autoRetryable(req) && run.AttemptCount < s.opts.RetryMaxAttempts
 
+	var replySequence int64
 	if req.State == v1.AttemptResultSucceeded && spoke {
 		outcome = "replied"
 		resultMessageID = posted.ID
+		replySequence = posted.Sequence
 		// The message is already the visible reply; close the work item and mark the triggering
 		// message processed here, exactly as the fallback reply path does through AppendAgentMessage.
 		if err := s.topics.CompleteRunReply(ctx, m.WorkspaceID, topic.CompleteRunReplyInput{
@@ -515,6 +543,7 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 			return v1.RunResultResponse{}, err
 		}
 		resultMessageID = message.ID
+		replySequence = message.Sequence
 	} else if req.State == v1.AttemptResultSucceeded && outcome == "no_reply" {
 		if _, err := s.topics.RecordNoReply(ctx, m.WorkspaceID, topic.NoReplyInput{
 			TopicID: run.TopicID, AgentID: run.AgentID, WorkID: run.WorkItemID, RunID: run.ID,
@@ -532,6 +561,96 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 		// Terminal failure/unknown result: close the work item as terminally failed instead of leaving it claimed forever.
 		if err := s.topics.FailWorkTx(ctx, tx, m.WorkspaceID, run.WorkItemID, false); err != nil {
 			return v1.RunResultResponse{}, err
+		}
+	}
+
+	if req.State == v1.AttemptResultSucceeded {
+		syncedSeq := run.InputWatermark
+		var maxConsumed int64
+		if err := tx.QueryRow(ctx, `
+			SELECT coalesce(max(watermark), 0)
+			FROM run_inputs
+			WHERE workspace_id = $1 AND run_id = $2 AND state = 'consumed'`,
+			m.WorkspaceID, run.ID).Scan(&maxConsumed); err == nil && maxConsumed > syncedSeq {
+			syncedSeq = maxConsumed
+		}
+		if replySequence > syncedSeq {
+			// Only advance past replySequence when no unconsumed intervening message arrived
+			// while this run was executing; otherwise keep syncedSeq at the consumed watermark
+			// so the concurrent message is never skipped by the next resumed delta prompt.
+			var hasIntervening bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM topic_messages
+					WHERE workspace_id = $1 AND topic_id = $2
+					  AND sequence > $3 AND sequence < $4
+				)`, m.WorkspaceID, run.TopicID, syncedSeq, replySequence).Scan(&hasIntervening); err == nil && !hasIntervening {
+				syncedSeq = replySequence
+			}
+		}
+		var contextTokens, inputTokens, cacheReadTokens int64
+		if req.Usage != nil {
+			if req.Usage.InputTokens != nil && *req.Usage.InputTokens > 0 {
+				inputTokens = *req.Usage.InputTokens
+			}
+			if req.Usage.CacheReadTokens != nil && *req.Usage.CacheReadTokens > 0 {
+				cacheReadTokens = *req.Usage.CacheReadTokens
+			}
+			if req.Usage.ContextTokens != nil && *req.Usage.ContextTokens > 0 {
+				contextTokens = *req.Usage.ContextTokens
+			} else if inputTokens > 0 {
+				contextTokens = inputTokens
+			}
+		}
+		memHash, todosHash, digestErr := s.computeCurrentBotDigestsTx(ctx, tx, m.WorkspaceID, run.AgentID)
+		if digestErr != nil {
+			return v1.RunResultResponse{}, digestErr
+		}
+		isResumed := attempt.SessionReuse == "resumed"
+		dirRef := strings.TrimSpace(req.DirRef)
+		if dirRef == "" {
+			dirRef = attempt.DirRef
+		}
+		sessionRef := strings.TrimSpace(req.SessionRef)
+		// Guard against concurrent ResetContext (which bumps session_epoch) and CompactContext
+		// (which sets pending_rotation_reason) while this run was in flight.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO run_contexts (
+				workspace_id, topic_id, agent_id, tool, session_ref, session_epoch, session_updated_at,
+				dir_ref, dir_updated_at, config_version, model, prefix_hash,
+				last_synced_sequence, memory_hash, todos_hash,
+				context_tokens, turn_count, last_input_tokens, last_cache_read_tokens,
+				session_started_at, last_activity_at, pending_rotation_reason, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $18, $6, $7, $6, $8, $9, $10, $11, $12, $13, $14, 1, $15, $16, $6, $6, '', $6)
+			ON CONFLICT (workspace_id, topic_id, agent_id, tool) DO UPDATE
+			SET session_ref = CASE WHEN run_contexts.pending_rotation_reason <> '' THEN run_contexts.session_ref
+			                       ELSE coalesce(nullif(EXCLUDED.session_ref, ''), run_contexts.session_ref) END,
+			    session_updated_at = CASE WHEN run_contexts.pending_rotation_reason = '' AND EXCLUDED.session_ref <> '' THEN EXCLUDED.session_updated_at
+			                              ELSE run_contexts.session_updated_at END,
+			    dir_ref = EXCLUDED.dir_ref,
+			    dir_updated_at = EXCLUDED.dir_updated_at,
+			    config_version = EXCLUDED.config_version,
+			    model = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE run_contexts.model END,
+			    prefix_hash = EXCLUDED.prefix_hash,
+			    last_synced_sequence = CASE WHEN $17 THEN GREATEST(run_contexts.last_synced_sequence, EXCLUDED.last_synced_sequence)
+			                                ELSE EXCLUDED.last_synced_sequence END,
+			    memory_hash = EXCLUDED.memory_hash,
+			    todos_hash = EXCLUDED.todos_hash,
+			    context_tokens = CASE WHEN EXCLUDED.context_tokens > 0 THEN EXCLUDED.context_tokens ELSE run_contexts.context_tokens END,
+			    turn_count = CASE WHEN $17 THEN run_contexts.turn_count + 1 ELSE 1 END,
+			    last_input_tokens = EXCLUDED.last_input_tokens,
+			    last_cache_read_tokens = EXCLUDED.last_cache_read_tokens,
+			    session_started_at = CASE WHEN run_contexts.session_started_at IS NULL OR NOT $17 THEN EXCLUDED.session_started_at
+			                              ELSE run_contexts.session_started_at END,
+			    last_activity_at = EXCLUDED.last_activity_at,
+			    pending_rotation_reason = run_contexts.pending_rotation_reason,
+			    updated_at = EXCLUDED.updated_at
+			WHERE run_contexts.session_epoch = $18`,
+			m.WorkspaceID, run.TopicID, run.AgentID, attempt.Tool, sessionRef, now, dirRef,
+			attempt.ConfigVersion, attempt.Model, attempt.PrefixHash,
+			syncedSeq, memHash, todosHash,
+			contextTokens, inputTokens, cacheReadTokens, isResumed, attemptEpoch); err != nil {
+			return v1.RunResultResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 	}
 
@@ -554,7 +673,11 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 		terminalState = string(v1.RunQueued)
 	} else if retryQueued {
 		// Bounded retry: keep prevAttemptedSlots (without excluding the retrying slot itself) and clear target_slot_id.
+		// Session recovery retries run immediately with a freshly rotated session.
 		nextAttemptAt := now.Add(s.retryBackoff(run.AttemptCount))
+		if isSessionRecoveryReason(failReason) {
+			nextAttemptAt = now
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE runs SET state = 'queued', waiting_reason = '', target_slot_id = '', current_attempt_id = NULL,
 			       attempted_slot_ids = $10,

@@ -17,11 +17,14 @@ import { useBot } from "@/hooks/useBot";
 import { catalogKey } from "@/hooks/useCatalog";
 import { invalidateShared } from "@/lib/resourceCache";
 import {
+  DEFAULT_CONTEXT_IDLE_REFRESH_MINUTES,
   DEFAULT_DAILY_WAKE_LIMIT,
   DEFAULT_HEARTBEAT_INTERVAL_MINUTES,
   DEFAULT_MIN_WAKE_INTERVAL_SECONDS,
   DEFAULT_QUIET_END,
   DEFAULT_QUIET_START,
+  MAX_CONTEXT_IDLE_REFRESH_MINUTES,
+  MAX_CONTEXT_SOFT_LIMIT_TOKENS,
   MAX_DAILY_WAKE_LIMIT,
   MAX_HEARTBEAT_INTERVAL_MINUTES,
   MAX_MIN_WAKE_INTERVAL_SECONDS,
@@ -64,6 +67,9 @@ interface BotDraft {
   heartbeatEnabled: boolean;
   heartbeatIntervalMinutes: string;
   heartbeatPrompt: string;
+  contextAutoCompact: boolean;
+  contextSoftLimitTokens: string;
+  contextIdleRefreshMinutes: string;
 }
 
 function draftFromView(view: BotView, fallbackTimeZone: string, agent: Agent): BotDraft {
@@ -81,6 +87,9 @@ function draftFromView(view: BotView, fallbackTimeZone: string, agent: Agent): B
     heartbeatEnabled: Boolean(view.heartbeat_enabled),
     heartbeatIntervalMinutes: String(view.heartbeat_interval_minutes ?? DEFAULT_HEARTBEAT_INTERVAL_MINUTES),
     heartbeatPrompt: view.heartbeat_prompt ?? "",
+    contextAutoCompact: view.context_auto_compact ?? true,
+    contextSoftLimitTokens: String(view.context_soft_limit_tokens ?? 0),
+    contextIdleRefreshMinutes: String(view.context_idle_refresh_minutes ?? DEFAULT_CONTEXT_IDLE_REFRESH_MINUTES),
   };
 }
 
@@ -102,6 +111,9 @@ function countDraftChanges(base: BotDraft, draft: BotDraft): number {
   if (base.heartbeatEnabled !== draft.heartbeatEnabled) count += 1;
   if (base.heartbeatIntervalMinutes !== draft.heartbeatIntervalMinutes) count += 1;
   if (base.heartbeatPrompt !== draft.heartbeatPrompt) count += 1;
+  if (base.contextAutoCompact !== draft.contextAutoCompact) count += 1;
+  if (base.contextSoftLimitTokens !== draft.contextSoftLimitTokens) count += 1;
+  if (base.contextIdleRefreshMinutes !== draft.contextIdleRefreshMinutes) count += 1;
   return count;
 }
 
@@ -265,6 +277,14 @@ export function BotConfigPane({
     ) {
       return t("bot.config.invalidRange");
     }
+    const softLimit = parseNonNegInt(draft.contextSoftLimitTokens);
+    if (softLimit === null || softLimit > MAX_CONTEXT_SOFT_LIMIT_TOKENS) {
+      return t("bot.config.invalidRange");
+    }
+    const idleRefresh = parseNonNegInt(draft.contextIdleRefreshMinutes);
+    if (idleRefresh === null || idleRefresh > MAX_CONTEXT_IDLE_REFRESH_MINUTES) {
+      return t("bot.config.invalidRange");
+    }
     return undefined;
   }, [draft, t]);
 
@@ -391,6 +411,16 @@ export function BotConfigPane({
     }
     if (draft.heartbeatPrompt !== base.heartbeatPrompt) {
       body.heartbeat_prompt = draft.heartbeatPrompt;
+    }
+    if (draft.contextAutoCompact !== base.contextAutoCompact) {
+      body.context_auto_compact = draft.contextAutoCompact;
+    }
+    if (draft.contextSoftLimitTokens !== base.contextSoftLimitTokens) {
+      body.context_soft_limit_tokens = parseNonNegInt(draft.contextSoftLimitTokens) ?? 0;
+    }
+    if (draft.contextIdleRefreshMinutes !== base.contextIdleRefreshMinutes) {
+      body.context_idle_refresh_minutes =
+        parseNonNegInt(draft.contextIdleRefreshMinutes) ?? DEFAULT_CONTEXT_IDLE_REFRESH_MINUTES;
     }
 
     const ifMatch = targetVersion ?? activeSession.baseVersion;
@@ -770,6 +800,55 @@ export function BotConfigPane({
                     placeholder={t("bot.config.heartbeatPromptPlaceholder")}
                     onChange={(event) => update({ heartbeatPrompt: event.target.value })}
                   />
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex flex-col gap-3 p-4 desk:p-5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-small font-medium text-ink">{t("bot.config.context")}</span>
+                <Switch
+                  checked={draft.contextAutoCompact}
+                  disabled={readOnly}
+                  aria-label={t("bot.config.contextAutoCompact")}
+                  onCheckedChange={(checked) => update({ contextAutoCompact: checked })}
+                />
+              </div>
+              {draft.contextAutoCompact ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="bot-context-soft-limit" className="text-micro text-ink-3">
+                      {t("bot.config.contextSoftLimit")}
+                    </label>
+                    <Input
+                      id="bot-context-soft-limit"
+                      type="number"
+                      min={0}
+                      max={MAX_CONTEXT_SOFT_LIMIT_TOKENS}
+                      step={4000}
+                      inputMode="numeric"
+                      value={draft.contextSoftLimitTokens}
+                      disabled={readOnly}
+                      placeholder={t("bot.config.zeroAuto")}
+                      onChange={(event) => update({ contextSoftLimitTokens: event.target.value })}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="bot-context-idle-refresh" className="text-micro text-ink-3">
+                      {t("bot.config.contextIdleRefresh")}
+                    </label>
+                    <Input
+                      id="bot-context-idle-refresh"
+                      type="number"
+                      min={0}
+                      max={MAX_CONTEXT_IDLE_REFRESH_MINUTES}
+                      inputMode="numeric"
+                      value={draft.contextIdleRefreshMinutes}
+                      disabled={readOnly}
+                      placeholder={t("bot.config.zeroOff")}
+                      onChange={(event) => update({ contextIdleRefreshMinutes: event.target.value })}
+                    />
+                  </div>
                 </div>
               ) : null}
             </div>

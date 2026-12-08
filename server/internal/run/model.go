@@ -81,6 +81,7 @@ type Attempt struct {
 	Model          string           `json:"model,omitempty"`
 	ConfigVersion  int              `json:"config_version"`
 	SessionRef     string           `json:"session_ref,omitempty"`
+	SessionEpoch   int              `json:"session_epoch,omitempty"`
 	SessionReuse   string           `json:"session_reuse,omitempty"`
 	DirRef         string           `json:"dir_ref,omitempty"`
 	DirReuse       string           `json:"dir_reuse,omitempty"`
@@ -133,7 +134,7 @@ const runColumns = `
 
 const attemptColumns = `
 	id, run_id, attempt_no, state, daemon_instance, coalesce(machine_id::text, ''), slot_id,
-	tool, tool_version, model, config_version, session_ref, session_reuse, dir_ref, dir_reuse,
+	tool, tool_version, model, config_version, session_ref, session_epoch, session_reuse, dir_ref, dir_reuse,
 	context_gap, prefix_hash, failure_stage, failure_reason, failure_detail, retryable,
 	continue_key, usage, tool_calls, coalesce(result, '{}'::jsonb),
 	late_reports, lease_expires_at, last_heartbeat_at, started_at, finished_at, created_at`
@@ -144,7 +145,7 @@ const attemptColumns = `
 // is kept so progress badges stay accurate; `GET /runs/{run_id}` is the read path for the trace.
 const attemptSummaryColumns = `
 	id, run_id, attempt_no, state, daemon_instance, coalesce(machine_id::text, ''), slot_id,
-	tool, tool_version, model, config_version, session_ref, session_reuse, dir_ref, dir_reuse,
+	tool, tool_version, model, config_version, session_ref, session_epoch, session_reuse, dir_ref, dir_reuse,
 	context_gap, prefix_hash, failure_stage, failure_reason, failure_detail, retryable,
 	continue_key, usage,
 	case when jsonb_typeof(tool_calls) = 'array' then jsonb_array_length(tool_calls) else 0 end,
@@ -195,7 +196,7 @@ func scanAttempt(row scanner) (Attempt, error) {
 	var usage, toolCalls, resultJSON []byte
 	err := row.Scan(&item.ID, &item.RunID, &item.AttemptNo, &item.State, &item.DaemonInstance,
 		&item.MachineID, &item.SlotID, &item.Tool, &item.ToolVersion, &item.Model, &item.ConfigVersion,
-		&item.SessionRef, &item.SessionReuse, &item.DirRef, &item.DirReuse, &item.ContextGap,
+		&item.SessionRef, &item.SessionEpoch, &item.SessionReuse, &item.DirRef, &item.DirReuse, &item.ContextGap,
 		&item.PrefixHash, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
 		&item.Retryable, &item.ContinueKey, &usage,
 		&toolCalls, &resultJSON, &item.LateReports, &item.LeaseExpiresAt, &item.LastHeartbeatAt,
@@ -218,7 +219,7 @@ func scanAttemptSummary(row scanner) (Attempt, error) {
 	var usage, resultJSON []byte
 	err := row.Scan(&item.ID, &item.RunID, &item.AttemptNo, &item.State, &item.DaemonInstance,
 		&item.MachineID, &item.SlotID, &item.Tool, &item.ToolVersion, &item.Model, &item.ConfigVersion,
-		&item.SessionRef, &item.SessionReuse, &item.DirRef, &item.DirReuse, &item.ContextGap,
+		&item.SessionRef, &item.SessionEpoch, &item.SessionReuse, &item.DirRef, &item.DirReuse, &item.ContextGap,
 		&item.PrefixHash, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
 		&item.Retryable, &item.ContinueKey, &usage,
 		&item.ToolCallCount, &resultJSON, &item.LateReports, &item.LeaseExpiresAt, &item.LastHeartbeatAt,

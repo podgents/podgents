@@ -855,6 +855,12 @@ func commandTable() []command {
 				{Name: "distill", Kind: cli.FlagBool, Summary: "distill older episodic entries when helper LLM is configured"},
 			},
 			Run: runBotMemoryConsolidate, Scope: "write", Output: "single"},
+		{Path: []string{"bot", "context", "get"}, Args: 1, Summary: "inspect active bot session occupancy, cache ratio and rolling summary",
+			Run: runBotContextGet, Scope: "read", Output: "single"},
+		{Path: []string{"bot", "context", "compact"}, Args: 1, Summary: "compact bot conversation history into rolling summary and rotate session seamlessly",
+			Run: runBotContextCompact, Scope: "write", Output: "single"},
+		{Path: []string{"bot", "context", "reset"}, Args: 1, Summary: "start a fresh bot conversation session boundary while keeping MEMORY.md and todos",
+			Run: runBotContextReset, Scope: "write", Output: "single"},
 		{Path: []string{"bot", "todo", "list"}, Args: 1, Summary: "list open-work todos for a bot",
 			Flags: []cli.FlagDef{
 				{Name: "status", Kind: cli.FlagString, Summary: "open, done, cancelled or all"},

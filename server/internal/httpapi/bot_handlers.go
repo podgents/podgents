@@ -213,6 +213,50 @@ func (s *Server) handleGetBotMemory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, mem)
 }
 
+func (s *Server) handleGetBotContext(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	view, err := s.Bots.GetContext(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"), s.botActor(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleCompactBotContext(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	view, err := s.Bots.CompactContext(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		s.botActor(r), requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleResetBotContext(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	view, err := s.Bots.ResetContext(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+		s.botActor(r), requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, view)
+}
+
 func (s *Server) handleSetBotMemory(w http.ResponseWriter, r *http.Request) {
 	if s.Bots == nil {
 		s.failErr(w, r, s.serviceUnavailable())

@@ -7,6 +7,7 @@ import {
   createBotStageTicket,
   downloadBotStageScreenshot,
   getBot,
+  getBotContext,
   getBotMemory,
   listBotFollowups,
   listBotMemoryEntries,
@@ -16,6 +17,7 @@ import {
   listBotWakeups,
   listBotWatchers,
   listBotWebhooks,
+  type BotContextView,
   type BotMemory,
   type BotMemoryEntry,
   type BotStageController,
@@ -47,6 +49,7 @@ const BOT_STATUS_EVENT_TYPES = new Set([
   "bot.todo.updated",
   "bot.memory.updated",
   "bot.memory_entry.updated",
+  "bot.context.updated",
   "run.queued",
   "run.started",
   "run.succeeded",
@@ -293,6 +296,35 @@ export function useBotMemoryEntries(
     options?.stream?.resetCount,
     ready,
     (envelope) => envelope.type === "bot.memory_entry.updated" && envelope.subject?.agent_id === agentId,
+    state.reload,
+  );
+
+  return state;
+}
+
+/** Loads active Bot session continuity state and rolling summary, staying live on context and run events. */
+export function useBotContext(
+  config: ClientConfig,
+  agentId: string,
+  options?: { enabled?: boolean; stream?: BotStreamSource },
+) {
+  const ready = isReady(config, agentId) && (options?.enabled ?? true);
+  const workspaceId = config.workspaceId ?? "";
+  const state = useLiveFetch<BotContextView>(baseScope(config, agentId, "context"), ready, (signal) =>
+    getBotContext(config, workspaceId, agentId, signal),
+  );
+
+  useEventRefresh(
+    options?.stream?.events,
+    options?.stream?.cursor,
+    options?.stream?.resetReason,
+    options?.stream?.resetCount,
+    ready,
+    (envelope) =>
+      (envelope.type === "bot.context.updated" ||
+        envelope.type === "run.succeeded" ||
+        envelope.type === "run.no_reply") &&
+      envelope.subject?.agent_id === agentId,
     state.reload,
   );
 

@@ -419,25 +419,37 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		return nil, events, err
 	}
 	dirRef := canonicalDirRef(run.WorkspaceID, run.TopicID, run.AgentID, execution.WorkDir)
+	if contextRow.DirRef == "" {
+		contextRow.DirRef = dirRef
+	}
+
+	botPlan, err := s.prepareBotSessionPlanTx(ctx, tx, m.WorkspaceID, run, execution, &contextRow, now)
+	if err != nil {
+		return nil, events, err
+	}
 
 	inputsForPrompt, err := s.pendingInputs(ctx, m.WorkspaceID, run.ID)
 	if err != nil {
 		return nil, events, err
 	}
-	assembled, err := s.assembleContext(ctx, m.WorkspaceID, run.TopicID, &execution, run, inputsForPrompt)
+	assembled, err := s.assembleContext(ctx, m.WorkspaceID, run.TopicID, &execution, run, inputsForPrompt, botPlan)
 	if err != nil {
 		return nil, events, err
 	}
 
+	attemptEpoch := contextRow.SessionEpoch
+	if attemptEpoch < 1 {
+		attemptEpoch = 1
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO run_attempts (
 			id, workspace_id, run_id, attempt_no, state, daemon_instance, machine_id, slot_id, tool,
 			tool_version, model, thinking_level, fast_mode, config_version, prefix_hash,
-			session_ref, dir_ref, model_service, lease_expires_at, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,'leased',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)`,
+			session_ref, session_epoch, dir_ref, model_service, lease_expires_at, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,'leased',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$20)`,
 		attemptID, m.WorkspaceID, run.ID, attemptNo, daemonInstance, m.MachineID, execution.SlotID, execution.Tool,
 		execution.ToolVersion, execution.Model, execution.ThinkingLevel, execution.FastMode,
-		execution.ConfigVersion, assembled.PrefixHash, contextRow.SessionRef, dirRef,
+		execution.ConfigVersion, assembled.PrefixHash, contextRow.SessionRef, attemptEpoch, dirRef,
 		execution.ModelService != nil, leaseExpiresAt, now); err != nil {
 		return nil, events, v1.NewAPIError(v1.ErrInternal, nil)
 	}
@@ -494,6 +506,13 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		},
 	)
 
+	forceNewSession := false
+	rotationReason := ""
+	if botPlan != nil {
+		forceNewSession = botPlan.ForceNewSession
+		rotationReason = botPlan.RotationReason
+	}
+
 	return &v1.RunLease{
 		RunID: run.ID, AttemptID: attemptID, TopicID: run.TopicID, RoundID: run.RoundID,
 		AgentID: run.AgentID, SlotID: execution.SlotID, MachineID: m.MachineID, CorrelationID: run.CorrelationID,
@@ -504,8 +523,12 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		ConfigVersion: execution.ConfigVersion, Execution: executionPayload(execution),
 		OriginUserID: run.OriginUserID,
 		PromptPrefix: assembled.Prefix, PromptPrefixHash: assembled.PrefixHash,
-		DynamicContext: assembled.Dynamic,
-		SessionRef:     contextRow.SessionRef, SessionAvailable: contextRow.SessionRef != "",
+		DynamicContext:      assembled.Dynamic,
+		ResumePrompt:        assembled.ResumePrompt,
+		ResumeAfterSequence: assembled.ResumeAfterSequence,
+		ForceNewSession:     forceNewSession,
+		RotationReason:      rotationReason,
+		SessionRef:          contextRow.SessionRef, SessionAvailable: contextRow.SessionRef != "",
 		DirRef: dirRef, DirAvailable: contextRow.DirRef == dirRef && dirRef != "",
 		AppendSupported: m.SupportsCapability(execution.Tool, "append_input"),
 		Inputs:          leaseInputs, Sources: assembled.Sources, Attachments: assembled.Attachments,
@@ -545,18 +568,42 @@ func executionPayload(execution agent.Execution) *v1.RunExecution {
 }
 
 type contextRow struct {
-	SessionRef string
-	DirRef     string
+	SessionRef            string
+	DirRef                string
+	SessionEpoch          int
+	ConfigVersion         int
+	Model                 string
+	PrefixHash            string
+	LastSyncedSequence    int64
+	MemoryHash            string
+	TodosHash             string
+	ContextTokens         int64
+	ContextWindow         int64
+	TurnCount             int
+	LastInputTokens       int64
+	LastCacheReadTokens   int64
+	SessionStartedAt      *time.Time
+	LastActivityAt        *time.Time
+	PendingRotationReason string
 }
 
 func (s *Service) loadContextRow(ctx context.Context, tx pgx.Tx, workspaceID, topicID, agentID, tool string) (contextRow, error) {
 	var row contextRow
 	err := tx.QueryRow(ctx, `
-		SELECT session_ref, dir_ref FROM run_contexts
+		SELECT session_ref, dir_ref, session_epoch, config_version, model, prefix_hash,
+		       last_synced_sequence, memory_hash, todos_hash, context_tokens, context_window,
+		       turn_count, last_input_tokens, last_cache_read_tokens,
+		       session_started_at, last_activity_at, pending_rotation_reason
+		FROM run_contexts
 		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND tool = $4`,
-		workspaceID, topicID, agentID, tool).Scan(&row.SessionRef, &row.DirRef)
+		workspaceID, topicID, agentID, tool).Scan(
+		&row.SessionRef, &row.DirRef, &row.SessionEpoch, &row.ConfigVersion, &row.Model, &row.PrefixHash,
+		&row.LastSyncedSequence, &row.MemoryHash, &row.TodosHash, &row.ContextTokens, &row.ContextWindow,
+		&row.TurnCount, &row.LastInputTokens, &row.LastCacheReadTokens,
+		&row.SessionStartedAt, &row.LastActivityAt, &row.PendingRotationReason,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return contextRow{}, nil
+		return contextRow{SessionEpoch: 1}, nil
 	}
 	if err != nil {
 		return contextRow{}, unavailable()

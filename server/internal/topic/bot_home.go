@@ -165,6 +165,11 @@ func (p BotNoticePost) MessageID() string {
 	return p.result.Message.ID
 }
 
+// Sequence returns the persisted message sequence number in the topic.
+func (p BotNoticePost) Sequence() int64 {
+	return p.result.Message.Sequence
+}
+
 // PostBotNoticeTx appends a non-triggering system message to a topic inside the caller's
 // transaction. It never creates agent work items or blocks ordinary chat.
 func (s *Service) PostBotNoticeTx(

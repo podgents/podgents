@@ -473,53 +473,95 @@ func IsAgentOffline(a agent.Agent) bool {
 
 // Config is the persisted agent_bots configuration record.
 type Config struct {
-	AgentID                  string     `json:"agent_id"`
-	WorkspaceID              string     `json:"workspace_id"`
-	Configured               bool       `json:"configured"`
-	Enabled                  bool       `json:"enabled"`
-	AutonomyPaused           bool       `json:"autonomy_paused"`
-	DelegatedBy              string     `json:"delegated_by,omitempty"`
-	DelegatedByName          string     `json:"delegated_by_name,omitempty"`
-	HomeTopicID              string     `json:"home_topic_id,omitempty"`
-	WakeSlotID               string     `json:"wake_slot_id"`
-	QuietHours               QuietHours `json:"quiet_hours"`
-	DailyWakeLimit           int        `json:"daily_wake_limit"`
-	DailyTokenBudget         int64      `json:"daily_token_budget"`
-	MinWakeIntervalSeconds   int        `json:"min_wake_interval_seconds"`
-	HeartbeatEnabled         bool       `json:"heartbeat_enabled"`
-	HeartbeatIntervalMinutes int        `json:"heartbeat_interval_minutes"`
-	HeartbeatPrompt          string     `json:"heartbeat_prompt"`
-	NextHeartbeatAt          *time.Time `json:"next_heartbeat_at,omitempty"`
-	Version                  int        `json:"version"`
-	CreatedAt                *time.Time `json:"created_at,omitempty"`
-	UpdatedAt                *time.Time `json:"updated_at,omitempty"`
+	AgentID                   string     `json:"agent_id"`
+	WorkspaceID               string     `json:"workspace_id"`
+	Configured                bool       `json:"configured"`
+	Enabled                   bool       `json:"enabled"`
+	AutonomyPaused            bool       `json:"autonomy_paused"`
+	DelegatedBy               string     `json:"delegated_by,omitempty"`
+	DelegatedByName           string     `json:"delegated_by_name,omitempty"`
+	HomeTopicID               string     `json:"home_topic_id,omitempty"`
+	WakeSlotID                string     `json:"wake_slot_id"`
+	QuietHours                QuietHours `json:"quiet_hours"`
+	DailyWakeLimit            int        `json:"daily_wake_limit"`
+	DailyTokenBudget          int64      `json:"daily_token_budget"`
+	MinWakeIntervalSeconds    int        `json:"min_wake_interval_seconds"`
+	HeartbeatEnabled          bool       `json:"heartbeat_enabled"`
+	HeartbeatIntervalMinutes  int        `json:"heartbeat_interval_minutes"`
+	HeartbeatPrompt           string     `json:"heartbeat_prompt"`
+	NextHeartbeatAt           *time.Time `json:"next_heartbeat_at,omitempty"`
+	ContextAutoCompact        bool       `json:"context_auto_compact"`
+	ContextSoftLimitTokens    int        `json:"context_soft_limit_tokens"`
+	ContextIdleRefreshMinutes int        `json:"context_idle_refresh_minutes"`
+	Version                   int        `json:"version"`
+	CreatedAt                 *time.Time `json:"created_at,omitempty"`
+	UpdatedAt                 *time.Time `json:"updated_at,omitempty"`
+}
+
+// ContextStatus summarizes the active Bot conversation session occupancy, cache efficiency, and rolling summary.
+type ContextStatus struct {
+	SessionEpoch          int        `json:"session_epoch"`
+	SessionActive         bool       `json:"session_active"`
+	Tool                  string     `json:"tool,omitempty"`
+	Model                 string     `json:"model,omitempty"`
+	ContextTokens         int64      `json:"context_tokens"`
+	ContextWindow         int64      `json:"context_window"`
+	SoftLimitTokens       int64      `json:"soft_limit_tokens"`
+	TurnCount             int        `json:"turn_count"`
+	LastInputTokens       int64      `json:"last_input_tokens"`
+	LastCacheReadTokens   int64      `json:"last_cache_read_tokens"`
+	CacheHitRatio         *float64   `json:"cache_hit_ratio,omitempty"`
+	SummaryPresent        bool       `json:"summary_present"`
+	SummaryCoveredThrough int64      `json:"summary_covered_through"`
+	HistoryFloorSequence  int64      `json:"history_floor_sequence"`
+	CompactionCount       int        `json:"compaction_count"`
+	CompactorKind         string     `json:"compactor_kind,omitempty"`
+	TotalRotations        int        `json:"total_rotations"`
+	SessionStartedAt      *time.Time `json:"session_started_at,omitempty"`
+	LastActivityAt        *time.Time `json:"last_activity_at,omitempty"`
+	LastCompactedAt       *time.Time `json:"last_compacted_at,omitempty"`
+	LastRotatedAt         *time.Time `json:"last_rotated_at,omitempty"`
+	LastRotationReason    string     `json:"last_rotation_reason,omitempty"`
+	PendingRotationReason string     `json:"pending_rotation_reason,omitempty"`
+}
+
+// ContextView is the full Bot context management inspection payload including the rolling handoff summary.
+type ContextView struct {
+	ContextStatus
+	Summary                   string     `json:"summary"`
+	Version                   int        `json:"version"`
+	AutoCompact               bool       `json:"auto_compact"`
+	ConfiguredSoftLimitTokens int        `json:"configured_soft_limit_tokens"`
+	IdleRefreshMinutes        int        `json:"idle_refresh_minutes"`
+	UpdatedAt                 *time.Time `json:"updated_at,omitempty"`
 }
 
 // Status holds the fact-derived operational projection for a bot.
 type Status struct {
-	State                string     `json:"state"`
-	NextWakeAt           *time.Time `json:"next_wake_at,omitempty"`
-	TodayWakeCount       int        `json:"today_wake_count"`
-	TodayTokenUsage      int64      `json:"today_token_usage"`
-	OpenTodoCount        int        `json:"open_todo_count"`
-	PendingFollowupCount int        `json:"pending_followup_count"`
-	RoutineCount         int        `json:"routine_count"`
-	WatcherCount         int        `json:"watcher_count"`
-	WebhookCount         int        `json:"webhook_count"`
-	TodayZeroTokenSkips  int        `json:"today_zero_token_skips"`
-	PendingApprovalCount int        `json:"pending_approval_count"`
-	PendingTakeoverCount int        `json:"pending_takeover_count"`
-	ActiveTakeoverID     string     `json:"active_takeover_id,omitempty"`
-	ActiveTakeoverStatus string     `json:"active_takeover_status,omitempty"`
-	ActiveRunID          string     `json:"active_run_id,omitempty"`
-	ActiveRunStartedAt   *time.Time `json:"active_run_started_at,omitempty"`
-	ActiveWakeupSource   string     `json:"active_wakeup_source,omitempty"`
-	LastWakeAt           *time.Time `json:"last_wake_at,omitempty"`
-	LastWakeStatus       string     `json:"last_wake_status,omitempty"`
-	MemoryBytes          int        `json:"memory_bytes"`
-	MemoryMaxBytes       int        `json:"memory_max_bytes"`
-	MemoryEntryCount     int        `json:"memory_entry_count"`
-	BrowserSession       string     `json:"browser_session"`
+	State                string         `json:"state"`
+	NextWakeAt           *time.Time     `json:"next_wake_at,omitempty"`
+	TodayWakeCount       int            `json:"today_wake_count"`
+	TodayTokenUsage      int64          `json:"today_token_usage"`
+	OpenTodoCount        int            `json:"open_todo_count"`
+	PendingFollowupCount int            `json:"pending_followup_count"`
+	RoutineCount         int            `json:"routine_count"`
+	WatcherCount         int            `json:"watcher_count"`
+	WebhookCount         int            `json:"webhook_count"`
+	TodayZeroTokenSkips  int            `json:"today_zero_token_skips"`
+	PendingApprovalCount int            `json:"pending_approval_count"`
+	PendingTakeoverCount int            `json:"pending_takeover_count"`
+	ActiveTakeoverID     string         `json:"active_takeover_id,omitempty"`
+	ActiveTakeoverStatus string         `json:"active_takeover_status,omitempty"`
+	ActiveRunID          string         `json:"active_run_id,omitempty"`
+	ActiveRunStartedAt   *time.Time     `json:"active_run_started_at,omitempty"`
+	ActiveWakeupSource   string         `json:"active_wakeup_source,omitempty"`
+	LastWakeAt           *time.Time     `json:"last_wake_at,omitempty"`
+	LastWakeStatus       string         `json:"last_wake_status,omitempty"`
+	MemoryBytes          int            `json:"memory_bytes"`
+	MemoryMaxBytes       int            `json:"memory_max_bytes"`
+	MemoryEntryCount     int            `json:"memory_entry_count"`
+	BrowserSession       string         `json:"browser_session"`
+	Context              *ContextStatus `json:"context,omitempty"`
 }
 
 // View combines persisted bot configuration with live derived status.
@@ -530,18 +572,21 @@ type View struct {
 
 // UpdateInput updates bot configuration fields selectively.
 type UpdateInput struct {
-	Enabled                  *bool       `json:"enabled,omitempty"`
-	AutonomyPaused           *bool       `json:"autonomy_paused,omitempty"`
-	DelegatedBy              *string     `json:"delegated_by,omitempty"`
-	WakeSlotID               *string     `json:"wake_slot_id,omitempty"`
-	QuietHours               *QuietHours `json:"quiet_hours,omitempty"`
-	DailyWakeLimit           *int        `json:"daily_wake_limit,omitempty"`
-	DailyTokenBudget         *int64      `json:"daily_token_budget,omitempty"`
-	MinWakeIntervalSeconds   *int        `json:"min_wake_interval_seconds,omitempty"`
-	HeartbeatEnabled         *bool       `json:"heartbeat_enabled,omitempty"`
-	HeartbeatIntervalMinutes *int        `json:"heartbeat_interval_minutes,omitempty"`
-	HeartbeatPrompt          *string     `json:"heartbeat_prompt,omitempty"`
-	IfMatch                  *int        `json:"-"`
+	Enabled                   *bool       `json:"enabled,omitempty"`
+	AutonomyPaused            *bool       `json:"autonomy_paused,omitempty"`
+	DelegatedBy               *string     `json:"delegated_by,omitempty"`
+	WakeSlotID                *string     `json:"wake_slot_id,omitempty"`
+	QuietHours                *QuietHours `json:"quiet_hours,omitempty"`
+	DailyWakeLimit            *int        `json:"daily_wake_limit,omitempty"`
+	DailyTokenBudget          *int64      `json:"daily_token_budget,omitempty"`
+	MinWakeIntervalSeconds    *int        `json:"min_wake_interval_seconds,omitempty"`
+	HeartbeatEnabled          *bool       `json:"heartbeat_enabled,omitempty"`
+	HeartbeatIntervalMinutes  *int        `json:"heartbeat_interval_minutes,omitempty"`
+	HeartbeatPrompt           *string     `json:"heartbeat_prompt,omitempty"`
+	ContextAutoCompact        *bool       `json:"context_auto_compact,omitempty"`
+	ContextSoftLimitTokens    *int        `json:"context_soft_limit_tokens,omitempty"`
+	ContextIdleRefreshMinutes *int        `json:"context_idle_refresh_minutes,omitempty"`
+	IfMatch                   *int        `json:"-"`
 }
 
 // WakeInput triggers an immediate manual wake in the bot's home topic.

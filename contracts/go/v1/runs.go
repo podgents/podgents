@@ -226,6 +226,15 @@ type RunLease struct {
 	// DynamicContext is this round's dynamic content (messages, attachments, background,
 	// unprocessed input).
 	DynamicContext string `json:"dynamic_context"`
+	// ResumePrompt is an optional delta prompt used when the daemon resumes an active session,
+	// avoiding re-sending static instructions and already-seen history while preserving cache hits.
+	ResumePrompt string `json:"resume_prompt,omitempty"`
+	// ResumeAfterSequence is the highest message sequence already synced into the active session.
+	ResumeAfterSequence int64 `json:"resume_after_sequence,omitempty"`
+	// ForceNewSession instructs the daemon to clear any cached local session and start fresh.
+	ForceNewSession bool `json:"force_new_session,omitempty"`
+	// RotationReason records why a fresh session was requested when ForceNewSession is set.
+	RotationReason string `json:"rotation_reason,omitempty"`
 	// SessionRef/DirRef are the suggested sessions and directories to continue; the daemon
 	// verifies them and reports the actual result.
 	SessionRef       string `json:"session_ref,omitempty"`
