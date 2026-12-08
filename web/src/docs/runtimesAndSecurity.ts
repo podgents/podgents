@@ -6,15 +6,15 @@ export const RUNTIMES_AND_SECURITY_DOCS: DocPage[] = [
     sectionId: "runtimes",
     repoPath: "docs/AGENT-RUNTIMES.md",
     title: {
-      "zh-CN": "26+ Agent 运行时与运行时池",
-      en: "26+ Agent Runtimes & Runtime Pool",
+      "zh-CN": "29+ Agent 运行时与运行时池",
+      en: "29+ Agent Runtimes & Runtime Pool",
     },
     summary: {
       "zh-CN": "原生结构化协议支持清单、五种运行时池调度策略与跨工具自动故障转移。",
-      en: "Complete native protocol matrix for 26 CLIs, five Runtime Pool schedulers, and automatic failover.",
+      en: "Complete native protocol matrix for 29 CLIs, five Runtime Pool schedulers, and automatic failover.",
     },
     body: {
-      "zh-CN": `## 支持的 26 种 Agent CLI
+      "zh-CN": `## 支持的 29 种 Agent CLI
 
 PodGents 不做脆弱的终端屏幕抓取，而是为每种 CLI 对接原生结构化协议，精准提取工具调用、思考过程、Token 用量与会话恢复标识：
 
@@ -23,7 +23,7 @@ PodGents 不做脆弱的终端屏幕抓取，而是为每种 CLI 对接原生结
 | **Claude \`stream-json\`** | Claude Code (\`claude\`)、CodeBuddy Code (\`codebuddy\`)、Qoder CLI (\`qodercli\`)、Qoder CN CLI (\`qoderclicn\`)、Qwen Code (\`qwen\`) |
 | **Codex \`app-server\`** | OpenAI Codex (\`codex\`) |
 | **Pi RPC** | Pi (\`pi\`) — 同时内置于控制端官方运行时与桌面端本地运行时 |
-| **ACP v1** | Gemini CLI (\`gemini\`)、Kimi Code CLI (\`kimi\`)、Hermes (\`hermes\`)、Reasonix (\`reasonix\`)、Kiro CLI (\`kiro-cli\`)、TRAE CLI (\`traecli\`)、Grok Build CLI (\`grok\`)、QwenPaw (\`qwenpaw\`)、MiniMax Code (\`mcode\`)、DimCode (\`dim\`)、ZeroClaw (\`zeroclaw\`) |
+| **ACP v1** | Gemini CLI (\`gemini\`)、Kimi Code CLI (\`kimi\`)、Hermes (\`hermes\`)、Reasonix (\`reasonix\`)、Kiro CLI (\`kiro-cli\`)、TRAE CLI (\`traecli\`)、Grok Build CLI (\`grok\`)、QwenPaw (\`qwenpaw\`)、MiniMax Code (\`mcode\`)、DimCode (\`dim\`)、ZeroClaw (\`zeroclaw\`)、Cline CLI (\`cline\`)、Kilo Code CLI (\`kilo\`)、Goose (\`goose\`) |
 | **原生 JSON / Stream** | Cursor Agent (\`cursor-agent\`)、Antigravity (\`agy\`)、GitHub Copilot CLI (\`copilot\`)、OpenCode (\`opencode\`)、DevEco Code (\`deveco\`)、CodeArts Agent (\`codearts\`)、OpenClaw (\`openclaw\`)、DSH (\`dsh\`) |
 
 ## 三种执行承载环境
@@ -45,7 +45,7 @@ PodGents 不做脆弱的终端屏幕抓取，而是为每种 CLI 对接原生结
 | \`quota_aware\` | 结合各工具实时探测的订阅/额度窗口，避开即将耗尽的槽位 |
 
 开启故障转移（\`failover.enabled\`）后，遇到机器断线、工具触发配额上限或执行失败时，调度器自动把异常槽位放入冷却期并无缝切换到健康备槽，保证话题不中断。`,
-      en: `## 26 Native Agent CLI Integrations
+      en: `## 29 Native Agent CLI Integrations
 
 Rather than fragile PTY scraping, PodGents speaks native structured protocols to capture tool invocations, thinking frames, token usage, and session resume IDs cleanly:
 
@@ -54,7 +54,7 @@ Rather than fragile PTY scraping, PodGents speaks native structured protocols to
 | **Claude \`stream-json\`** | Claude Code (\`claude\`), CodeBuddy Code (\`codebuddy\`), Qoder CLI (\`qodercli\`), Qoder CN CLI (\`qoderclicn\`), Qwen Code (\`qwen\`) |
 | **Codex \`app-server\`** | OpenAI Codex (\`codex\`) |
 | **Pi RPC** | Pi (\`pi\`) — also bundled in both the control plane and Desktop app |
-| **ACP v1** | Gemini CLI (\`gemini\`), Kimi Code CLI (\`kimi\`), Hermes (\`hermes\`), Reasonix (\`reasonix\`), Kiro CLI (\`kiro-cli\`), TRAE CLI (\`traecli\`), Grok Build CLI (\`grok\`), QwenPaw (\`qwenpaw\`), MiniMax Code (\`mcode\`), DimCode (\`dim\`), ZeroClaw (\`zeroclaw\`) |
+| **ACP v1** | Gemini CLI (\`gemini\`), Kimi Code CLI (\`kimi\`), Hermes (\`hermes\`), Reasonix (\`reasonix\`), Kiro CLI (\`kiro-cli\`), TRAE CLI (\`traecli\`), Grok Build CLI (\`grok\`), QwenPaw (\`qwenpaw\`), MiniMax Code (\`mcode\`), DimCode (\`dim\`), ZeroClaw (\`zeroclaw\`), Cline CLI (\`cline\`), Kilo Code CLI (\`kilo\`), Goose (\`goose\`) |
 | **Native JSON / Stream** | Cursor Agent (\`cursor-agent\`), Antigravity (\`agy\`), GitHub Copilot CLI (\`copilot\`), OpenCode (\`opencode\`), DevEco Code (\`deveco\`), CodeArts Agent (\`codearts\`), OpenClaw (\`openclaw\`), DSH (\`dsh\`) |
 
 ## Three Execution Targets

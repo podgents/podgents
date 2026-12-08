@@ -42,7 +42,7 @@ type RequestMeta = identity.RequestMeta
 
 // Tool and capability names must match contracts/go/v1/tools and SUPPORT-MATRIX.
 var (
-	knownTools        = map[string]bool{"claude-code": true, "codex": true, "pi": true, "gemini": true, "qoder": true, "qoderclicn": true, "cursor": true, "codebuddy": true, "qwen": true, "kimi": true, "copilot": true, "opencode": true, "deveco": true, "codearts": true, "openclaw": true, "hermes": true, "reasonix": true, "kiro": true, "traecli": true, "grok": true, "antigravity": true, "qwenpaw": true, "mcode": true, "dsh": true, "dim": true, "zeroclaw": true}
+	knownTools        = map[string]bool{"claude-code": true, "codex": true, "pi": true, "gemini": true, "qoder": true, "qoderclicn": true, "cursor": true, "codebuddy": true, "qwen": true, "kimi": true, "copilot": true, "opencode": true, "deveco": true, "codearts": true, "openclaw": true, "hermes": true, "reasonix": true, "kiro": true, "traecli": true, "grok": true, "antigravity": true, "qwenpaw": true, "mcode": true, "dsh": true, "dim": true, "zeroclaw": true, "cline": true, "kilo": true, "goose": true}
 	knownCapabilities = map[string]bool{
 		"append_input": true, "resume_session": true, "tool_events": true,
 		"usage_report": true, "model_select": true, "mcp": true, "skills": true,

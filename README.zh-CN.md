@@ -7,11 +7,11 @@
 
 ### 把 AI 助手，变成并肩交付的团队。
 
-**多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——26+ 编程 CLI 在同一个可自部署空间里操控一切。**
+**多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——29+ 编程 CLI 在同一个可自部署空间里操控一切。**
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-173f35?style=flat-square" alt="License: Source-Available" /></a>
-  <a href="https://podgents.com/docs/runtimes"><img src="https://img.shields.io/badge/Agent_CLIs-26_Adapters-d36b49?style=flat-square" alt="26 Agent CLI Adapters" /></a>
+  <a href="https://podgents.com/docs/runtimes"><img src="https://img.shields.io/badge/Agent_CLIs-29_Adapters-d36b49?style=flat-square" alt="29 Agent CLI Adapters" /></a>
   <a href="https://podgents.com/docs/self-hosting"><img src="https://img.shields.io/badge/架构-Go_1.26_%2B_PostgreSQL_16-1fa07e?style=flat-square" alt="Go 1.26 + PostgreSQL 16" /></a>
   <a href="https://podgents.com"><img src="https://img.shields.io/badge/自部署-零_Redis_%2F_Kafka-0e2620?style=flat-square" alt="零 Redis / Kafka" /></a>
 </p>
@@ -100,14 +100,14 @@
 
 ## 支持的 Agent 运行时
 
-PodGents 内置 **26 种编程 CLI** 原生协议适配器（详见 [`docs/AGENT-RUNTIMES.zh-CN.md`](docs/AGENT-RUNTIMES.zh-CN.md) 或 [podgents.com/docs/runtimes](https://podgents.com/docs/runtimes)）：
+PodGents 内置 **29 种编程 CLI** 原生协议适配器（详见 [`docs/AGENT-RUNTIMES.zh-CN.md`](docs/AGENT-RUNTIMES.zh-CN.md) 或 [podgents.com/docs/runtimes](https://podgents.com/docs/runtimes)）：
 
 | 执行协议 | 支持的 CLI 工具 |
 | --- | --- |
 | **Claude `stream-json`** | Claude Code、CodeBuddy Code、Qoder CLI、Qoder CN CLI、Qwen Code |
 | **Codex `app-server`** | OpenAI Codex |
 | **Pi RPC** | Pi（同时内置于控制端与桌面端） |
-| **ACP v1** | Gemini CLI、Kimi Code CLI、Hermes、Reasonix、Kiro CLI、TRAE CLI、Grok Build CLI、QwenPaw、MiniMax Code、DimCode、ZeroClaw |
+| **ACP v1** | Gemini CLI、Kimi Code CLI、Hermes、Reasonix、Kiro CLI、TRAE CLI、Grok Build CLI、QwenPaw、MiniMax Code、DimCode、ZeroClaw、Cline CLI、Kilo Code CLI、Goose |
 | **原生 JSON / Stream** | Cursor Agent、Antigravity、GitHub Copilot CLI、OpenCode、DevEco Code、CodeArts Agent、OpenClaw、DSH |
 
 ---

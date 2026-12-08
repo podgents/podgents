@@ -438,16 +438,31 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		run.setSession(session.sessionID)
 	}
 	if session.model != "" && a.supportsSetModel() {
-		session.sendLocked("session/set_model", map[string]any{
-			"sessionId": session.sessionID, "modelId": session.model,
-		})
+		modelConfigID := ""
+		for _, opt := range payload.ConfigOptions {
+			if strings.EqualFold(strings.TrimSpace(opt.Category), "model") || strings.EqualFold(strings.TrimSpace(opt.ID), "model") {
+				modelConfigID = strings.TrimSpace(opt.ID)
+				break
+			}
+		}
+		if modelConfigID != "" {
+			session.sendLocked("session/set_config_option", map[string]any{
+				"sessionId": session.sessionID,
+				"configId":  modelConfigID,
+				"value":     session.model,
+			})
+		} else {
+			session.sendLocked("session/set_model", map[string]any{
+				"sessionId": session.sessionID, "modelId": session.model,
+			})
+		}
 	}
 	if session.thinkingLevel != "" && a.tool != tools.Grok {
 		configID := ""
 		for _, opt := range payload.ConfigOptions {
 			id := strings.ToLower(strings.TrimSpace(opt.ID))
 			cat := strings.ToLower(strings.TrimSpace(opt.Category))
-			if id == "effort" || id == "thinking" || id == "thought_level" || id == "reasoning_effort" ||
+			if id == "effort" || id == "thinking" || id == "thought_level" || id == "thinking_effort" || id == "reasoning_effort" ||
 				cat == "thought_level" || cat == "effort" || cat == "thinking" {
 				configID = strings.TrimSpace(opt.ID)
 				break
@@ -832,9 +847,9 @@ func parseKimiWireLogUsage(path string) (Usage, bool) {
 // acpMcpServers maps platform MCP connections to ACP session/new parameters.
 //
 // In ACP v1, headers is an array of {name, value} objects (always non-null).
-// ZeroClaw does not support mcpServers injection and always receives an empty slice.
+// ZeroClaw and Cline do not wire mcpServers injection over ACP and receive an empty slice.
 func acpMcpServers(tool tools.Tool, servers []McpServer) []map[string]any {
-	if tool == tools.ZeroClaw || len(servers) == 0 {
+	if tool == tools.ZeroClaw || tool == tools.Cline || len(servers) == 0 {
 		return []map[string]any{}
 	}
 	out := make([]map[string]any, 0, len(servers))

@@ -176,6 +176,18 @@ var descriptors = []Descriptor{
 		Tool: ZeroClaw, Binary: "zeroclaw", DisplayName: "ZeroClaw", Protocol: ProtocolACP, LaunchArgs: []string{"acp"},
 		ProjectSkills: []string{".agent_context", "skills"},
 	},
+	{
+		Tool: Cline, Binary: "cline", DisplayName: "Cline CLI", Protocol: ProtocolACP, LaunchArgs: []string{"--acp", "--auto-approve", "true"},
+		ProjectSkills: []string{".cline", "skills"}, UserSkills: []string{".cline", "skills"},
+	},
+	{
+		Tool: Kilo, Binary: "kilo", DisplayName: "Kilo Code CLI", Protocol: ProtocolACP, LaunchArgs: []string{"acp"},
+		ProjectSkills: []string{".kilo", "skills"}, UserSkills: []string{".kilo", "skills"},
+	},
+	{
+		Tool: Goose, Binary: "goose", DisplayName: "Goose", Protocol: ProtocolACP, LaunchArgs: []string{"acp"},
+		ProjectSkills: []string{".agents", "skills"},
+	},
 }
 
 // Descriptors returns all tool descriptors (read-only copy; callers must not modify it).

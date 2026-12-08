@@ -7,11 +7,11 @@
 
 ### Turn coding agents into a team that ships.
 
-**Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—26+ coding CLIs operating one self-hosted workspace.**
+**Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—29+ coding CLIs operating one self-hosted workspace.**
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-173f35?style=flat-square" alt="License: Source-Available" /></a>
-  <a href="https://podgents.com/docs/runtimes"><img src="https://img.shields.io/badge/Agent_CLIs-26_Adapters-d36b49?style=flat-square" alt="26 Agent CLI Adapters" /></a>
+  <a href="https://podgents.com/docs/runtimes"><img src="https://img.shields.io/badge/Agent_CLIs-29_Adapters-d36b49?style=flat-square" alt="29 Agent CLI Adapters" /></a>
   <a href="https://podgents.com/docs/self-hosting"><img src="https://img.shields.io/badge/Stack-Go_1.26_%2B_PostgreSQL_16-1fa07e?style=flat-square" alt="Go 1.26 + PostgreSQL 16" /></a>
   <a href="https://podgents.com"><img src="https://img.shields.io/badge/Self--Hosted-Zero_Redis_%2F_Kafka-0e2620?style=flat-square" alt="Zero Redis or Kafka" /></a>
 </p>
@@ -100,14 +100,14 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 
 ## Supported Agent Runtimes
 
-PodGents ships native protocol adapters for **26 coding CLIs** (see [`docs/AGENT-RUNTIMES.md`](docs/AGENT-RUNTIMES.md) or [podgents.com/docs/runtimes](https://podgents.com/docs/runtimes)):
+PodGents ships native protocol adapters for **29 coding CLIs** (see [`docs/AGENT-RUNTIMES.md`](docs/AGENT-RUNTIMES.md) or [podgents.com/docs/runtimes](https://podgents.com/docs/runtimes)):
 
 | Protocol | Supported CLIs |
 | --- | --- |
 | **Claude `stream-json`** | Claude Code, CodeBuddy Code, Qoder CLI, Qoder CN CLI, Qwen Code |
 | **Codex `app-server`** | OpenAI Codex |
 | **Pi RPC** | Pi (also bundled in Control Plane & Desktop app) |
-| **ACP v1** | Gemini CLI, Kimi Code CLI, Hermes, Reasonix, Kiro CLI, TRAE CLI, Grok Build CLI, QwenPaw, MiniMax Code, DimCode, ZeroClaw |
+| **ACP v1** | Gemini CLI, Kimi Code CLI, Hermes, Reasonix, Kiro CLI, TRAE CLI, Grok Build CLI, QwenPaw, MiniMax Code, DimCode, ZeroClaw, Cline CLI, Kilo Code CLI, Goose |
 | **Native JSON / Stream** | Cursor Agent, Antigravity, GitHub Copilot CLI, OpenCode, DevEco Code, CodeArts Agent, OpenClaw, DSH |
 
 ---

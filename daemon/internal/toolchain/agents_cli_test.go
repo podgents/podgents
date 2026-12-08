@@ -34,6 +34,15 @@ func TestOpencodeFamilyEvents(t *testing.T) {
 	if len(events) != 1 || events[0].Kind != EventError {
 		t.Fatalf("error event must surface: %+v", events)
 	}
+	// OpenCode v2 emits part.id instead of part.callID and error.message instead of error.data.message.
+	events = adapter.parse(`{"type":"tool_use","part":{"type":"tool_use","tool":"read","id":"p-v2","state":{"status":"completed","input":{"path":"go.mod"}}}}`, run)
+	if len(events) != 2 || events[0].ToolCall.ID != "p-v2" || events[1].ToolCall.ID != "p-v2" {
+		t.Fatalf("v2 tool_use part.id must map to tool_call_id: %+v", events)
+	}
+	events = adapter.parse(`{"type":"error","error":{"type":"APIError","message":"rate limited"}}`, run)
+	if len(events) != 1 || events[0].Kind != EventError || events[0].Error != "rate limited" {
+		t.Fatalf("v2 error.message must surface: %+v", events)
+	}
 }
 
 // TestOpencodeFamilyCommand covers launch and resume arguments.

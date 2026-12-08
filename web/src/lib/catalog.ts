@@ -38,7 +38,10 @@ export type AgentTool =
   | "mcode"
   | "dsh"
   | "dim"
-  | "zeroclaw";
+  | "zeroclaw"
+  | "cline"
+  | "kilo"
+  | "goose";
 export type VariableOperation = "keep" | "set" | "clear";
 
 /** Stable identifier for what changed in a config version; the UI supplies localized labels. */
@@ -1122,6 +1125,9 @@ export const TOOL_META: Record<AgentTool, { name: string }> = {
   "dsh": { name: "DSH" },
   "dim": { name: "DimCode" },
   "zeroclaw": { name: "ZeroClaw" },
+  "cline": { name: "Cline CLI" },
+  "kilo": { name: "Kilo Code CLI" },
+  "goose": { name: "Goose" },
 };
 
 export const AGENT_TOOLS: AgentTool[] = [
@@ -1151,4 +1157,7 @@ export const AGENT_TOOLS: AgentTool[] = [
   "dsh",
   "dim",
   "zeroclaw",
+  "cline",
+  "kilo",
+  "goose",
 ];

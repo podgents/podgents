@@ -50,7 +50,10 @@ type StatsTool =
   | "mcode"
   | "dsh"
   | "dim"
-  | "zeroclaw";
+  | "zeroclaw"
+  | "cline"
+  | "kilo"
+  | "goose";
 export type StatsDimension = "agent" | "tool" | "project" | "app" | "environment";
 type StatsDeliveryScope = "all_apps" | "authorized_apps" | "no_app_access";
 

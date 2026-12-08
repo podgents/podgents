@@ -3,7 +3,7 @@ package stats
 import "strconv"
 
 // knownTools lists the execution tool codes allowed by the contract (tool enum in contracts/api/v1/openapi.yaml).
-var knownTools = []string{"claude-code", "codex", "pi", "gemini", "qoder", "qoderclicn", "cursor", "codebuddy", "qwen", "kimi", "copilot", "opencode", "deveco", "codearts", "openclaw", "hermes", "reasonix", "kiro", "traecli", "grok", "antigravity", "qwenpaw", "mcode", "dsh", "dim", "zeroclaw"}
+var knownTools = []string{"claude-code", "codex", "pi", "gemini", "qoder", "qoderclicn", "cursor", "codebuddy", "qwen", "kimi", "copilot", "opencode", "deveco", "codearts", "openclaw", "hermes", "reasonix", "kiro", "traecli", "grok", "antigravity", "qwenpaw", "mcode", "dsh", "dim", "zeroclaw", "cline", "kilo", "goose"}
 
 // marshalNumber emits a JSON number without redundant decimals, so 1284 does not become 1284.0.
 func marshalNumber(value float64) ([]byte, error) {

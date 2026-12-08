@@ -49,6 +49,9 @@ const TOOLS: FilterOption[] = [
   { id: "dsh", name: "DSH" },
   { id: "dim", name: "DimCode" },
   { id: "zeroclaw", name: "ZeroClaw" },
+  { id: "cline", name: "Cline CLI" },
+  { id: "kilo", name: "Kilo Code CLI" },
+  { id: "goose", name: "Goose" },
 ];
 
 const PRESETS: { value: StatsRangePreset; labelKey: "stats.range.today" | "stats.range.7d" | "stats.range.30d" | "stats.range.custom" }[] = [
