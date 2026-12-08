@@ -19,6 +19,7 @@ import {
 import { LogoMark } from "@/components/brand/Logo"
 import { CrumbContext, useCrumbEntity, usePageCrumb } from "@/components/shell/crumbs"
 import { CommandPalette, useCommandShortcut } from "@/components/shell/CommandPalette"
+import { BotDrawer, TopbarBotDock } from "@/components/shell/BotDock"
 import { NotificationBell, NotificationDrawer } from "@/components/shell/NotificationCenter"
 import { DEFAULT_NAV, visibleNav } from "@/components/shell/nav"
 import { NewTopicButton } from "@/components/shell/NewTopicButton"
@@ -125,6 +126,7 @@ export function AppFrame({
             </Breadcrumb>
             <span className="flex-1" />
             <TopbarSearch onClick={() => setPaletteOpen(true)} />
+            <TopbarBotDock />
             <NotificationBell />
             <span data-guide="topbar-new-topic" className="inline-flex">
               <NewTopicButton />
@@ -144,6 +146,7 @@ export function AppFrame({
             <span className="min-w-0 flex-1 truncate text-body-lg font-semibold text-ink">
               {trail[trail.length - 1] ?? t("app.name")}
             </span>
+            <TopbarBotDock compact />
             <NotificationBell />
             <NewTopicButton iconOnly />
             <Button size="icon" variant="ghost" aria-label={t("cmdk.open")} onClick={() => setPaletteOpen(true)}>
@@ -156,6 +159,7 @@ export function AppFrame({
 
         <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
         <NotificationDrawer />
+        <BotDrawer />
       </SidebarProvider>
     </CrumbContext.Provider>
   )
@@ -169,7 +173,7 @@ function TopbarSearch({ onClick }: { onClick: () => void }) {
       data-guide="topbar-search"
       onClick={onClick}
       className={cn(
-        "flex h-[34px] w-[300px] items-center gap-2 rounded-[10px] border border-line bg-surface px-2.5 text-mini text-ink-3",
+        "flex h-[34px] w-[196px] flex-none items-center gap-2 rounded-[10px] border border-line bg-surface px-2.5 text-mini text-ink-3 lg:w-[256px] xl:w-[300px]",
         "transition-colors duration-150 hover:border-line-2 hover:text-ink-2 focus-visible:outline-none focus-visible:shadow-ring",
       )}
     >

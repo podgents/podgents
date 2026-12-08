@@ -130,10 +130,11 @@ export function CommandRegistryProvider({ children }: { children: ReactNode }) {
 /** Registers page-specific commands while the caller is mounted. */
 export function useCommands(items: CommandItem[]) {
   const registry = useContext(RegistryContext);
+  const register = registry?.register;
   useEffect(() => {
-    if (!registry || items.length === 0) return;
-    return registry.register(items);
-  }, [registry, items]);
+    if (!register || items.length === 0) return;
+    return register(items);
+  }, [register, items]);
 }
 
 const SETTINGS_ENTRIES: {
