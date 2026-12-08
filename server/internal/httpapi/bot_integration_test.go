@@ -667,13 +667,16 @@ func TestBotMemoryTodosFollowupsAndOptimisticLock(t *testing.T) {
 		t.Fatalf("unexpected appended memory: %s", m2.raw)
 	}
 
-	// Exact 8192 bytes succeeds; 8193 bytes fails (using 3-byte UTF-8 rune to verify byte, not rune, cap).
-	exact8k := strings.Repeat("a", bot.DefaultMemoryMaxBytes)
+	// Exact 32768 bytes succeeds; 32769 bytes fails (using 3-byte UTF-8 rune to verify byte, not rune, cap).
+	if got := int(m2.body["max_bytes"].(float64)); got != bot.DefaultMemoryMaxBytes {
+		t.Fatalf("memory max_bytes = %d, want %d", got, bot.DefaultMemoryMaxBytes)
+	}
+	exactLimit := strings.Repeat("a", bot.DefaultMemoryMaxBytes)
 	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+agentID+"/bot/memory", token,
-		map[string]any{"content": exact8k}), http.StatusOK, "exact 8192 bytes")
-	over8k := strings.Repeat("中", 2731) // 2731 * 3 = 8193 bytes
+		map[string]any{"content": exactLimit}), http.StatusOK, "exact 32768 bytes")
+	overLimit := strings.Repeat("中", bot.DefaultMemoryMaxBytes/3+1) // 10923 * 3 = 32769 bytes
 	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+agentID+"/bot/memory", token,
-		map[string]any{"content": over8k}), http.StatusBadRequest, "over 8192 UTF-8 bytes")
+		map[string]any{"content": overLimit}), http.StatusBadRequest, "over 32768 UTF-8 bytes")
 
 	cleared := env.request(http.MethodDelete, base+"/agents/"+agentID+"/bot/memory", token, nil)
 	expectStatus(t, cleared, http.StatusOK, "clear memory")

@@ -686,3 +686,29 @@ func TestSelectDeltaMessagesExcludesSyncedHistoryFromOmissionStats(t *testing.T)
 			omitted, oldest, newest)
 	}
 }
+
+// TestBotPromptMemoryBudgetDisplay verifies the default 32 KB byte budget is rendered accurately
+// in both full bootstrap sections and resumed delta memory updates.
+func TestBotPromptMemoryBudgetDisplay(t *testing.T) {
+	if defaultBotMemoryMaxBytes != 32768 {
+		t.Fatalf("defaultBotMemoryMaxBytes = %d, want 32768", defaultBotMemoryMaxBytes)
+	}
+	content := strings.Repeat("中", 4000) // 12000 UTF-8 bytes (> 8 KB, within 32 KB)
+	ctx := &botPromptContext{
+		Enabled:       true,
+		MemoryContent: content,
+		MemoryBytes:   len(content),
+		MemoryMax:     defaultBotMemoryMaxBytes,
+	}
+	section := renderBotPromptSection("agent-1", "bot_home", ctx)
+	wantMeta := "已用 12000 / 32768 字节，剩余 20768 字节"
+	if !strings.Contains(section, wantMeta) {
+		t.Fatalf("renderBotPromptSection missing %q:\n%s", wantMeta, section)
+	}
+
+	var delta strings.Builder
+	writeBotContextDelta(&delta, &agent.Execution{AgentID: "agent-1"}, &sessionPlan{PrevMemoryHash: "sha256:old"}, ctx)
+	if !strings.Contains(delta.String(), wantMeta) {
+		t.Fatalf("writeBotContextDelta missing %q:\n%s", wantMeta, delta.String())
+	}
+}

@@ -153,7 +153,7 @@ function sampleBotView(overrides: Partial<BotView> = {}): BotView {
       routine_count: 1,
       pending_approval_count: 0,
       memory_bytes: 64,
-      memory_max_bytes: 8192,
+      memory_max_bytes: 32768,
       browser_session: "bot-bot1",
     },
     ...overrides,
@@ -484,8 +484,8 @@ describe("BotPanel tabs and badge visibility", () => {
           agent_id: "bot-1",
           content: "",
           size_bytes: 0,
-          max_bytes: 8192,
-          remaining_bytes: 8192,
+          max_bytes: 32768,
+          remaining_bytes: 32768,
           version: 0,
         }}
         memoryLoading={false}

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DEFAULT_MEMORY_MAX_BYTES,
   botStateTone,
   cancelBotFollowup,
   clearBotMemory,
@@ -60,6 +61,8 @@ describe("bot routing and helpers", () => {
     expect(formatBytesCompact(1024)).toBe("1 KB");
     expect(formatBytesCompact(1536)).toBe("1.5 KB");
     expect(formatBytesCompact(8192)).toBe("8 KB");
+    expect(formatBytesCompact(DEFAULT_MEMORY_MAX_BYTES)).toBe("32 KB");
+    expect(DEFAULT_MEMORY_MAX_BYTES).toBe(32768);
   });
 
   it("maps derived bot states and skipped wakeup statuses", () => {

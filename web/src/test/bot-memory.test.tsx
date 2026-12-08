@@ -20,8 +20,8 @@ const CORE_MEMORY: BotMemory = {
   agent_id: "bot-1",
   content: "# Core\n- Always verify canary error rate before expanding traffic.",
   size_bytes: 67,
-  max_bytes: 8192,
-  remaining_bytes: 8125,
+  max_bytes: 32768,
+  remaining_bytes: 32701,
   version: 2,
   updated_at: "2026-12-08T02:00:00Z",
 };
@@ -235,5 +235,30 @@ describe("BotMemoryTab long-term memory entries", () => {
       const recallCallsAfter = fetchSpy.mock.calls.filter(([u]) => String(u).endsWith("/bot/memory/recall"));
       expect(recallCallsAfter.length).toBe(2);
     });
+  });
+
+  it("displays 32 KB default capacity and accepts core memory larger than 8 KB", () => {
+    const content12k = "中".repeat(4000); // 12000 UTF-8 bytes
+    wrap(
+      <BotMemoryTab
+        config={CONFIG}
+        agentId="bot-1"
+        memory={null}
+        loading={false}
+        failure={null}
+        entries={[]}
+        onReload={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("0 B / 32 KB")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuemax", "32768");
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getByLabelText("MEMORY.md"), { target: { value: content12k } });
+    expect(screen.getByText("12 KB / 32 KB")).toBeInTheDocument();
+    expect(screen.queryByText(/超出/)).toBeNull();
+    expect(screen.getByRole("button", { name: "保存" })).not.toBeDisabled();
   });
 });

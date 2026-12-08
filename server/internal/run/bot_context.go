@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	defaultBotMemoryMaxBytes  = 8192
+	defaultBotMemoryMaxBytes  = 32768
 	maxPromptBotTodos         = 50
 	maxPromptRecalledMemories = 6
 	maxPromptMemoryTokens     = 700

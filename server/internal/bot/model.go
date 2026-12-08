@@ -112,7 +112,7 @@ const (
 	DefaultHeartbeatIntervalMinutes     = 60
 	MinHeartbeatIntervalMinutes         = 5
 	MaxHeartbeatIntervalMinutes         = 10080
-	DefaultMemoryMaxBytes               = 8192
+	DefaultMemoryMaxBytes               = 32768
 	MaxMemoryEntriesPerBot              = 2000
 	MaxMemorySummaryRunes               = 200
 	MaxMemoryContentRunes               = 2000

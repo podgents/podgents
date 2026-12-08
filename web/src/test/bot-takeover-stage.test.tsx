@@ -100,7 +100,7 @@ const BOT_STATUS: BotStatus = {
   today_token_usage: 1200,
   today_zero_token_skips: 4,
   memory_bytes: 512,
-  memory_max_bytes: 8192,
+  memory_max_bytes: 32768,
 };
 
 function makeTakeover(overrides: Partial<BotTakeover> = {}): BotTakeover {
