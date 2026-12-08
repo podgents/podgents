@@ -284,3 +284,33 @@ func TestQwenAndQoderCNCapabilitiesArePopulated(t *testing.T) {
 		}
 	}
 }
+
+func TestClineKiloGooseCapabilitiesFollowACP(t *testing.T) {
+	clineHelp := "--acp  Run in Agent Client Protocol (ACP) mode\n--auto-approve <boolean>  Auto-approve tool calls\n"
+	cline := fakeToolDetector(Cline, "cline", clineHelp, "").Detect(context.Background(), Cline)
+	for _, capName := range []CapabilityName{CapabilityResumeSession, CapabilityToolEvents, CapabilityModelSelect, CapabilitySkills} {
+		if status := capabilityStatus(cline, capName); status != StatusSupported {
+			t.Fatalf("cline capability %s = %q, want supported", capName, status)
+		}
+	}
+	for _, capName := range []CapabilityName{CapabilityMCP, CapabilityUsageReport, CapabilityAppendInput} {
+		if status := capabilityStatus(cline, capName); status != StatusUnsupported {
+			t.Fatalf("cline capability %s = %q, want unsupported", capName, status)
+		}
+	}
+
+	acpHelp := "Usage: tool acp [options]\n  --help     Show help\n  --version  Show version\n"
+	for _, tool := range []Tool{Kilo, Goose} {
+		detection := fakeToolDetector(tool, DefaultBinary(tool), acpHelp, "").Detect(context.Background(), tool)
+		for _, capName := range []CapabilityName{
+			CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityModelSelect, CapabilityMCP, CapabilitySkills,
+		} {
+			if status := capabilityStatus(detection, capName); status != StatusSupported {
+				t.Fatalf("%s capability %s = %q, want supported", tool, capName, status)
+			}
+		}
+		if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
+			t.Fatalf("%s append = %q, want unsupported", tool, status)
+		}
+	}
+}

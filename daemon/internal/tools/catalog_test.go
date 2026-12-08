@@ -302,3 +302,20 @@ func TestDiscoverACPModelsViaSessionNew(t *testing.T) {
 		t.Fatalf("models = %+v", models)
 	}
 }
+
+func TestDiscoverACPModelsViaConfigOptions(t *testing.T) {
+	detector := New(nil, nil, time.Second)
+	detector.RunRPC = func(_ context.Context, _ string, _, _, _ []string) (string, error) {
+		return strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`,
+			`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"provider","type":"select","currentValue":"openrouter","options":[{"value":"openrouter","name":"OpenRouter"}]},{"id":"model","category":"model","type":"select","currentValue":"anthropic/claude-sonnet-4","options":[{"group":"Anthropic","name":"Anthropic","options":[{"value":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4"}]}]},{"id":"thinking_effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}`,
+		}, "\n"), nil
+	}
+	models := detector.discoverModels(context.Background(), Kimi, "/opt/fake/kimi", "")
+	if len(models) != 1 || models[0].ID != "anthropic/claude-sonnet-4" || models[0].Label != "Claude Sonnet 4" {
+		t.Fatalf("models = %+v", models)
+	}
+	if strings.Join(models[0].ThinkingLevels, ",") != "low,medium,high" || models[0].DefaultThinkingLevel != "medium" {
+		t.Fatalf("thinking levels not attached from configOptions: %+v", models[0])
+	}
+}

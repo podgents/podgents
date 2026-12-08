@@ -61,6 +61,9 @@ const (
 	DSH         Tool = "dsh"
 	Dim         Tool = "dim"
 	ZeroClaw    Tool = "zeroclaw"
+	Cline       Tool = "cline"
+	Kilo        Tool = "kilo"
+	Goose       Tool = "goose"
 )
 
 // All returns all supported tools (order comes from the descriptor table).
@@ -602,20 +605,35 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		switch tool {
 		case QwenPaw, MiniMaxCode, ZeroClaw:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusUnsupported, Note: "该工具 ACP 实现不支持 session/set_model 动态切模型"}
+		case Goose:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model）"}
 		}
 		mcpCap := Capability{Name: CapabilityMCP, Status: StatusSupported, Note: "session/new 的 mcpServers（HTTP 传输）"}
 		if tool == ZeroClaw {
 			mcpCap = Capability{Name: CapabilityMCP, Status: StatusUnsupported, Note: "zeroclaw ACP 不支持 mcpServers 注入"}
+		} else if tool == Cline {
+			mcpCap = Capability{Name: CapabilityMCP, Status: StatusUnsupported, Note: "cline ACP 当前未接入 mcpServers 注入"}
+		}
+		usageCap := Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 usage 通知（工具不报时为缺失）"}
+		if tool == Cline {
+			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusUnsupported, Note: "cline ACP 当前不通过 usage_update 或 PromptResponse 上报 Token 用量"}
 		}
 		skills := Capability{Name: CapabilitySkills, Status: StatusUnsupported, Note: "当前协议未确认原生技能机制"}
-		if tool == Gemini {
+		switch tool {
+		case Gemini:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 gemini skills；项目 .gemini/skills、全局 ~/.gemini/skills"}
+		case Cline:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 cline skills；项目 .cline/skills、全局 ~/.cline/skills"}
+		case Kilo:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 kilo skills；项目 .kilo/skills、全局 ~/.kilo/skills"}
+		case Goose:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 goose skills；项目 .agents/skills、全局 ~/.agents/skills"}
 		}
 		return []Capability{
 			appendCap,
 			{Name: CapabilityResumeSession, Status: StatusSupported, Note: resumeNote},
 			{Name: CapabilityToolEvents, Status: StatusSupported, Note: "session/update 的 tool_call / tool_call_update 通知"},
-			{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 usage 通知（工具不报时为缺失）"},
+			usageCap,
 			modelCap,
 			mcpCap,
 			skills,

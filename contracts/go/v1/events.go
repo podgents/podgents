@@ -135,7 +135,7 @@ type RunLeasedPayload struct {
 
 // RunStartedPayload: the run actually started.
 type RunStartedPayload struct {
-	Tool         string `json:"tool" jsonschema:"enum=claude-code, enum=codex, enum=pi, enum=gemini, enum=qoder, enum=qoderclicn, enum=cursor, enum=codebuddy, enum=qwen, enum=kimi, enum=copilot, enum=opencode, enum=deveco, enum=codearts, enum=openclaw, enum=hermes, enum=reasonix, enum=kiro, enum=traecli, enum=grok, enum=antigravity, enum=qwenpaw, enum=mcode, enum=dsh, enum=dim, enum=zeroclaw"`
+	Tool         string `json:"tool" jsonschema:"enum=claude-code, enum=codex, enum=pi, enum=gemini, enum=qoder, enum=qoderclicn, enum=cursor, enum=codebuddy, enum=qwen, enum=kimi, enum=copilot, enum=opencode, enum=deveco, enum=codearts, enum=openclaw, enum=hermes, enum=reasonix, enum=kiro, enum=traecli, enum=grok, enum=antigravity, enum=qwenpaw, enum=mcode, enum=dsh, enum=dim, enum=zeroclaw, enum=cline, enum=kilo, enum=goose"`
 	ToolVersion  string `json:"tool_version"`
 	Model        string `json:"model"`
 	SessionReuse string `json:"session_reuse" jsonschema:"enum=resumed,enum=rebuilt,enum=new"`

@@ -25,7 +25,7 @@
 | OpenCode | `opencode` | OpenCode NDJSON | 已验证 | — | — | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
-| Antigravity | `agy` | Antigravity stream-json | 已验证 | 1.5.12 | 2026-11-19 | 厂商 CLI |
+| Antigravity | `agy` | Antigravity stream-json | 已验证 | 1.5.25 | 2026-12-08 | 厂商 CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | 已验证 | — | — | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | 已验证 | — | — | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | 已验证 | — | — | `@moonshot-ai/kimi-code` |
@@ -40,6 +40,9 @@
 | DSH | `dsh` | DSH stdio v2 | 已验证 | — | — | 厂商 CLI |
 | DimCode | `dim` | ACP v1 | 已验证 | — | — | `dimcode` |
 | ZeroClaw | `zeroclaw` | ACP v1 | 已验证 | — | — | `zeroclaw` |
+| Cline CLI | `cline` | ACP v1 | 已验证 | — | — | `cline` |
+| Kilo Code CLI | `kilo` | ACP v1 | 已验证 | — | — | `@kilocode/cli` |
+| Goose | `goose` | ACP v1 | 已验证 | — | — | `aaif-goose/goose` |
 
 “已核验版本”是最近一次在本机真实运行确认过的版本号；最低支持版本是兼容下界，由
 `daemon/configs/daemon.example.yaml` 的 `min_versions` 固化，当前对四个工具设门
@@ -105,7 +108,7 @@
 - 启动：`run --format json`，权限参数按工具取 `--dangerously-skip-permissions` 或 `--auto`。
 - 注意 OpenCode 与 DevEco 的 MCP 配置走 `OPENCODE_CONFIG_CONTENT` 环境变量，不落盘。
 - 选项：`--session`、`--model`。
-- 事件：`step_start`、`text`、`tool_use`、`step_finish`、`error`。
+- 事件：`step_start`、`text`、`tool_use`（取 `part.callID`，v2 回退 `part.id`）、`step_finish`、`error`（取 `error.data.message`，v2 回退 `error.message`）。
 
 ### Antigravity
 
@@ -150,14 +153,24 @@
   `tool_call`、`tool_call_update`、`usage_update`。
 - 非交互授权：`session/request_permission` 由客户端自动选 allow 选项（优先会话级 allow，
   否则 `allow_once` / `allow*`，最后回退首个选项），因此不需要人工批准；Gemini、TRAE、
-  Kiro、Grok 另外在启动参数里直接关掉审批。
+  Kiro、Grok 另外在启动参数里直接关掉审批；Cline 传 `--acp --auto-approve true`。
 - 无运行中追加入口；续接先试 `session/load`，失败回退 `session/resume`。
-- 模型与思考配置方法失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw 不支持 `session/set_model`，
-  故不探测模型表）。
+- 模型目录与切换：同时解析 `models.availableModels` 与 `configOptions`（`category: "model"` /
+  `"thought_level"`）。会话建立后若 `session/new` 返回了 `model` 配置项，则优先用
+  `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo），否则走
+  `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw
+  不支持动态切模型，故不探测模型表）。
 - Gemini CLI：启动 `--acp --approval-mode yolo --skip-trust`。`initialize` 声明 protocolVersion 1、
   `loadSession` 与 authMethods；`session/new` 返回 `sessionId`、`modes`、`models.availableModels`，
   `session/set_model` 生效；技能目录为项目 `.gemini/skills` 与全局 `~/.gemini/skills`，
   模型目录用 `gemini --list-models`。未登录时 `session/prompt` 由上游返回 400。
+- Cline CLI：`--acp --auto-approve true`，支持 `loadSession`、`session/set_model` 与
+  `session/set_config_option`，技能位于 `.cline/skills` / `~/.cline/skills`。上游 ACP 暂未把
+  `mcpServers` 接入 `ClineCore` 且会丢弃 `usage` 事件，因此 `mcp` 与 `usage_report` 标为不支持。
+- Kilo Code CLI：`acp`，支持 `loadSession`、`mcpServers`（HTTP/SSE）、`configOptions`（`model`
+  与 `effort`）、`usage_update` + `PromptResponse` 用量及 `.kilo/skills` / `~/.kilo/skills` 技能目录。
+- Goose：`acp`，支持 `loadSession`、`mcpServers`（HTTP）、`PromptResponse.usage`、`configOptions`
+  （`model` 与 `thinking_effort`，走 `session/set_config_option`）及 `.agents/skills` / `~/.agents/skills`。
 
 ### 探测命令
 
@@ -189,3 +202,14 @@
 - 上游是否有可跟踪的发布说明或源码，出问题时能否定位协议变化？
 
 四项以上为“否”时先不接入，记录为候选并说明缺口。
+
+### 候选观察清单
+
+| 候选工具 | 上游仓库 / 包 | 当前结论 | 主要缺口 / 备注 |
+| --- | --- | --- | --- |
+| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.1`) | 候选 | 提供 `vibe-acp` ACP v1 入口，待核验实机帧输出与安装路径 |
+| Continue CLI | `continuedev/continue` (`@continuedev/cli`) | 候选 | 具备 `--headless --format json --resume --auto`，待核验 JSON 事件结构 |
+| OpenHands | `OpenHands/OpenHands` | 候选 | 尚未完整核验无头 CLI 协议形态与本地轻量分发方式 |
+| Crush | `charmbracelet/crush` (`v0.105.0`) | 暂不接入 | `run` 非交互模式仅输出纯文本 stdout，无结构化 JSON / ACP 事件流 |
+| Aider | `Aider-AI/aider` | 暂不接入 | 无结构化 JSON / ACP 工具调用事件协议 |
+| Factory Droid / Auggie / Amp | 闭源商业 CLI | 暂不接入 | 缺少本机运行时或公开可核验的结构化协议细节 |

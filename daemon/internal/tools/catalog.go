@@ -276,9 +276,72 @@ func (d *Detector) discoverACPModels(ctx context.Context, path string, launchArg
 	return parseACPModelCatalog(output)
 }
 
+// acpConfigSelectChoice accepts both flat ACP select options and nested option groups.
+type acpConfigSelectChoice struct {
+	Value   string `json:"value"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Label   string `json:"label"`
+	Options []struct {
+		Value string `json:"value"`
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Label string `json:"label"`
+	} `json:"options"`
+}
+
+func flattenACPConfigChoices(choices []acpConfigSelectChoice) []acpConfigSelectChoice {
+	out := make([]acpConfigSelectChoice, 0, len(choices))
+	for _, choice := range choices {
+		if len(choice.Options) > 0 {
+			for _, nested := range choice.Options {
+				out = append(out, acpConfigSelectChoice{
+					Value: nested.Value,
+					ID:    nested.ID,
+					Name:  nested.Name,
+					Label: nested.Label,
+				})
+			}
+			continue
+		}
+		out = append(out, choice)
+	}
+	return out
+}
+
+func isACPModelConfigOption(id, category string) bool {
+	return strings.EqualFold(strings.TrimSpace(category), "model") || strings.EqualFold(strings.TrimSpace(id), "model")
+}
+
+func isACPThinkingConfigOption(id, category string) bool {
+	cat := strings.ToLower(strings.TrimSpace(category))
+	if cat == "thought_level" || cat == "effort" || cat == "thinking" {
+		return true
+	}
+	lowerID := strings.ToLower(strings.TrimSpace(id))
+	return lowerID == "effort" || lowerID == "thinking" || lowerID == "thought_level" || lowerID == "thinking_effort" || lowerID == "reasoning_effort"
+}
+
 func parseACPModelCatalog(output string) []ModelOption {
 	models := make([]ModelOption, 0, 8)
 	seen := map[string]bool{}
+	var thinkingLevels []string
+	defaultThinking := ""
+	addModel := func(rawID, rawName, rawLabel string) {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		label := strings.TrimSpace(rawName)
+		if label == "" {
+			label = strings.TrimSpace(rawLabel)
+		}
+		if label == id {
+			label = ""
+		}
+		models = append(models, ModelOption{ID: id, Label: label})
+	}
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "{") {
@@ -295,6 +358,12 @@ func parseACPModelCatalog(output string) []ModelOption {
 						Label   string `json:"label"`
 					} `json:"availableModels"`
 				} `json:"models"`
+				ConfigOptions []struct {
+					ID           string                  `json:"id"`
+					Category     string                  `json:"category"`
+					CurrentValue string                  `json:"currentValue"`
+					Options      []acpConfigSelectChoice `json:"options"`
+				} `json:"configOptions"`
 			} `json:"result"`
 		}
 		if err := json.Unmarshal([]byte(line), &frame); err != nil {
@@ -308,18 +377,43 @@ func parseACPModelCatalog(output string) []ModelOption {
 			if id == "" {
 				id = strings.TrimSpace(item.ID)
 			}
-			if id == "" || seen[id] {
-				continue
+			addModel(id, item.Name, item.Label)
+		}
+		for _, opt := range frame.Result.ConfigOptions {
+			choices := flattenACPConfigChoices(opt.Options)
+			switch {
+			case isACPModelConfigOption(opt.ID, opt.Category):
+				for _, choice := range choices {
+					id := strings.TrimSpace(choice.Value)
+					if id == "" {
+						id = strings.TrimSpace(choice.ID)
+					}
+					addModel(id, choice.Name, choice.Label)
+				}
+			case isACPThinkingConfigOption(opt.ID, opt.Category):
+				for _, choice := range choices {
+					val := strings.TrimSpace(choice.Value)
+					if val == "" {
+						val = strings.TrimSpace(choice.ID)
+					}
+					if val != "" && !containsString(thinkingLevels, val) {
+						thinkingLevels = append(thinkingLevels, val)
+					}
+				}
+				if def := strings.TrimSpace(opt.CurrentValue); def != "" && defaultThinking == "" {
+					defaultThinking = def
+				}
 			}
-			seen[id] = true
-			label := strings.TrimSpace(item.Name)
-			if label == "" {
-				label = strings.TrimSpace(item.Label)
+		}
+	}
+	if len(thinkingLevels) > 0 {
+		for i := range models {
+			if len(models[i].ThinkingLevels) == 0 {
+				models[i].ThinkingLevels = append([]string{}, thinkingLevels...)
 			}
-			if label == id {
-				label = ""
+			if models[i].DefaultThinkingLevel == "" && containsString(models[i].ThinkingLevels, defaultThinking) {
+				models[i].DefaultThinkingLevel = defaultThinking
 			}
-			models = append(models, ModelOption{ID: id, Label: label})
 		}
 	}
 	return models

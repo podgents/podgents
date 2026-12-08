@@ -224,6 +224,40 @@ func TestACPGrokCommandAndSteerAppend(t *testing.T) {
 	}
 }
 
+// TestACPConfigOptionsModelAndThinking covers ACP v1 servers that configure model and effort via configOptions.
+func TestACPConfigOptionsModelAndThinking(t *testing.T) {
+	var out bytes.Buffer
+	run := &Run{Tool: tools.Kimi, state: newRunState(), queue: newEventQueue()}
+	adapter := acpAdapter{tool: tools.Kimi, args: []string{"acp"}}
+	adapter.prepareSession(Request{Dir: "/work", Model: "anthropic/claude-sonnet-4", ThinkingLevel: "high"}, "", false, run)
+	if err := adapter.writeSessionInitial(run, &out, "check config options"); err != nil {
+		t.Fatalf("initial: %v", err)
+	}
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-cfg","configOptions":[{"id":"model","category":"model"},{"id":"thinking_effort","category":"thought_level"}]}}`, run)
+
+	frames := parseACPOutput(t, out.String())
+	if len(frames) < 5 {
+		t.Fatalf("expected 5 frames, got %d: %v", len(frames), frames)
+	}
+	modelFrame := frames[2]
+	if modelFrame["method"] != "session/set_config_option" {
+		t.Fatalf("expected session/set_config_option for model, got %v", modelFrame)
+	}
+	modelParams, _ := modelFrame["params"].(map[string]any)
+	if modelParams["configId"] != "model" || modelParams["value"] != "anthropic/claude-sonnet-4" {
+		t.Fatalf("unexpected model config params: %v", modelParams)
+	}
+	thinkFrame := frames[3]
+	if thinkFrame["method"] != "session/set_config_option" {
+		t.Fatalf("expected session/set_config_option for thinking, got %v", thinkFrame)
+	}
+	thinkParams, _ := thinkFrame["params"].(map[string]any)
+	if thinkParams["configId"] != "thinking_effort" || thinkParams["value"] != "high" {
+		t.Fatalf("unexpected thinking config params: %v", thinkParams)
+	}
+}
+
 func parseACPOutput(t *testing.T, raw string) []map[string]any {
 	t.Helper()
 	frames := make([]map[string]any, 0, 4)

@@ -70,6 +70,7 @@ type opencodeEvent struct {
 		Text   string `json:"text"`
 		Tool   string `json:"tool"`
 		CallID string `json:"callID"`
+		ID     string `json:"id"`
 		Reason string `json:"reason"`
 		State  *struct {
 			Status string          `json:"status"`
@@ -92,8 +93,9 @@ type opencodeEvent struct {
 		} `json:"tokens"`
 	} `json:"part"`
 	Error *struct {
-		Name string `json:"name"`
-		Data struct {
+		Name    string `json:"name"`
+		Message string `json:"message"`
+		Data    struct {
 			Message string `json:"message"`
 		} `json:"data"`
 	} `json:"error"`
@@ -146,22 +148,26 @@ func (a opencodeAdapter) parse(line string, run *Run) []Event {
 				durationMS = event.Part.State.Time.End - event.Part.State.Time.Start
 			}
 		}
+		callID := event.Part.CallID
+		if callID == "" {
+			callID = event.Part.ID
+		}
 		if status == "started" {
-			run.markToolStarted(event.Part.CallID)
+			run.markToolStarted(callID)
 			return []Event{{
 				At: now, Kind: EventToolStarted, RawType: "opencode.tool_use",
 				ToolCall: &ToolCall{
-					ID: event.Part.CallID, Name: event.Part.Tool, Status: "started",
+					ID: callID, Name: event.Part.Tool, Status: "started",
 					ArgsDigest: argsDigest, Summary: summary,
 				},
 			}}
 		}
 		events := make([]Event, 0, 2)
-		if run.markToolStarted(event.Part.CallID) {
+		if run.markToolStarted(callID) {
 			events = append(events, Event{
 				At: now, Kind: EventToolStarted, RawType: "opencode.tool_use",
 				ToolCall: &ToolCall{
-					ID: event.Part.CallID, Name: event.Part.Tool, Status: "started",
+					ID: callID, Name: event.Part.Tool, Status: "started",
 					ArgsDigest: argsDigest, Summary: summary,
 				},
 			})
@@ -169,7 +175,7 @@ func (a opencodeAdapter) parse(line string, run *Run) []Event {
 		events = append(events, Event{
 			At: now, Kind: EventToolFinished, RawType: "opencode.tool_use",
 			ToolCall: &ToolCall{
-				ID: event.Part.CallID, Name: event.Part.Tool, Status: status,
+				ID: callID, Name: event.Part.Tool, Status: status,
 				ArgsDigest: argsDigest, Summary: summary,
 				ResultDigest: resultDigest, Result: resultStr, DurationMS: durationMS,
 			},
@@ -198,8 +204,12 @@ func (a opencodeAdapter) parse(line string, run *Run) []Event {
 		return []Event{{At: now, Kind: EventUsage, RawType: "opencode.step_finish", Usage: usagePointer(total)}}
 	case "error":
 		message := "opencode reported an error"
-		if event.Error != nil && event.Error.Data.Message != "" {
-			message = event.Error.Data.Message
+		if event.Error != nil {
+			if event.Error.Data.Message != "" {
+				message = event.Error.Data.Message
+			} else if event.Error.Message != "" {
+				message = event.Error.Message
+			}
 		}
 		run.markFailed(message)
 		return []Event{{At: now, Kind: EventError, RawType: "opencode.error", Error: truncate(message, 400)}}

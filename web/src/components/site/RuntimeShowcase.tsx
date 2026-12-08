@@ -42,11 +42,15 @@ export const SUPPORTED_RUNTIMES: RuntimeItem[] = [
   { tool: "qwenpaw", name: "QwenPaw", protocol: "ACP v1", group: "acp" },
   { tool: "dim", name: "DimCode", protocol: "ACP v1", group: "acp" },
   { tool: "zeroclaw", name: "ZeroClaw", protocol: "ACP v1", group: "acp" },
+  { tool: "cline", name: "Cline CLI", protocol: "ACP v1", group: "acp" },
+  { tool: "kilo", name: "Kilo Code CLI", protocol: "ACP v1", group: "acp" },
+  { tool: "goose", name: "Goose", protocol: "ACP v1", group: "acp" },
   { tool: "dsh", name: "DSH", protocol: "native", group: "native" },
 ];
 
-const MARQUEE_ROW_A = SUPPORTED_RUNTIMES.slice(0, 13);
-const MARQUEE_ROW_B = SUPPORTED_RUNTIMES.slice(13);
+const MARQUEE_SPLIT = Math.ceil(SUPPORTED_RUNTIMES.length / 2);
+const MARQUEE_ROW_A = SUPPORTED_RUNTIMES.slice(0, MARQUEE_SPLIT);
+const MARQUEE_ROW_B = SUPPORTED_RUNTIMES.slice(MARQUEE_SPLIT);
 
 /** Continuous edge-faded dual-row marquee ribbon showcasing native coding CLI integrations. */
 export function RuntimeMarqueeStrip() {
@@ -143,7 +147,7 @@ export function RuntimeShowcase() {
         <div className="flex flex-col gap-8">
           <div>
             <h2 className="m-0 text-[28px] font-bold leading-[1.16] tracking-[-0.025em] text-ink desk:text-[38px]">
-              {zh ? "26 种编程 CLI，原生协议直连" : "26 coding CLIs, wired over native protocols."}
+              {zh ? `${SUPPORTED_RUNTIMES.length} 种编程 CLI，原生协议直连` : `${SUPPORTED_RUNTIMES.length} coding CLIs, wired over native protocols.`}
             </h2>
             <p className="m-0 mt-3 text-[15.5px] leading-[1.7] text-ink-2">
               {zh

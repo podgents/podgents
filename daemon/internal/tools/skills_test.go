@@ -153,3 +153,18 @@ func TestDiscoverSkillsDetectsUpstreamSource(t *testing.T) {
 		t.Fatalf("git SourceURL = %q", got)
 	}
 }
+
+func TestSkillRootsGooseSharedLibraryRequiresInstalled(t *testing.T) {
+	home := t.TempDir()
+	shared := filepath.Join(home, ".agents", "skills")
+
+	withoutGoose := SkillRoots(home, nil)
+	if len(withoutGoose[Goose]) != 0 {
+		t.Fatalf("uninstalled goose must not inherit shared library: %#v", withoutGoose[Goose])
+	}
+
+	withGoose := SkillRoots(home, map[Tool]bool{Goose: true})
+	if len(withGoose[Goose]) != 1 || withGoose[Goose][0] != shared {
+		t.Fatalf("installed goose user skill roots = %#v, want [%q]", withGoose[Goose], shared)
+	}
+}

@@ -29,7 +29,7 @@ Rules:
 | OpenCode | `opencode` | OpenCode NDJSON | verified | - | - | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | verified | - | - | vendor CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | verified | - | - | vendor CLI |
-| Antigravity | `agy` | Antigravity stream-json | verified | 1.5.12 | 2026-11-19 | vendor CLI |
+| Antigravity | `agy` | Antigravity stream-json | verified | 1.5.25 | 2026-12-08 | vendor CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | verified | - | - | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | verified | - | - | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | verified | - | - | `@moonshot-ai/kimi-code` |
@@ -44,6 +44,9 @@ Rules:
 | DSH | `dsh` | DSH stdio v2 | verified | - | - | vendor CLI |
 | DimCode | `dim` | ACP v1 | verified | - | - | `dimcode` |
 | ZeroClaw | `zeroclaw` | ACP v1 | verified | - | - | `zeroclaw` |
+| Cline CLI | `cline` | ACP v1 | verified | - | - | `cline` |
+| Kilo Code CLI | `kilo` | ACP v1 | verified | - | - | `@kilocode/cli` |
+| Goose | `goose` | ACP v1 | verified | - | - | `aaif-goose/goose` |
 
 `Verified Version` is the last version confirmed by a real local run. The minimum supported version
 is a separate compatibility floor, pinned in `daemon/configs/daemon.example.yaml` `min_versions`.
@@ -113,7 +116,7 @@ row here.
   `--auto`).
 - OpenCode and DevEco read MCP configuration from `OPENCODE_CONFIG_CONTENT`, not from disk.
 - Options: `--session`, `--model`.
-- Events: `step_start`, `text`, `tool_use`, `step_finish`, `error`.
+- Events: `step_start`, `text`, `tool_use` (`part.callID`, falling back to `part.id` on v2), `step_finish`, `error` (`error.data.message`, falling back to `error.message` on v2).
 
 ### Antigravity
 
@@ -164,15 +167,28 @@ row here.
   `agent_thought_chunk`, `tool_call`, `tool_call_update`, `usage_update`.
 - Non-interactive approval: `session/request_permission` is answered automatically (prefer a
   session-level allow, then `allow_once` / `allow*`, then the first option). Gemini, TRAE, Kiro and Grok
-  also disable approval through launch flags.
+  also disable approval through launch flags; Cline passes `--acp --auto-approve true`.
 - No steering. Continuation tries `session/load` first, then `session/resume`.
-- Model and thinking configuration failures do not stop the session (QwenPaw, MiniMax and ZeroClaw do
-  not support `session/set_model`, so no catalog is probed).
+- Model catalog & switching: probes both `models.availableModels` and `configOptions`
+  (`category: "model"` / `"thought_level"`). At runtime `session/set_config_option` is preferred when
+  `session/new` advertises a `model` config option (used by Goose, Kimi 2.x, Cline and Kilo), falling
+  back to `session/set_model`. Configuration failures do not stop the session (QwenPaw, MiniMax and
+  ZeroClaw do not support dynamic model switching, so no catalog is probed).
 - Gemini CLI: `--acp --approval-mode yolo --skip-trust`. `initialize` declares protocolVersion 1,
   `loadSession` and authMethods; `session/new` returns `sessionId`, `modes` and
   `models.availableModels`, and `session/set_model` takes effect. Skills come from project
   `.gemini/skills` and global `~/.gemini/skills`; the catalog uses `gemini --list-models`. An
   unauthenticated `session/prompt` returns 400.
+- Cline CLI: `--acp --auto-approve true`; supports `loadSession`, `session/set_model` and
+  `session/set_config_option`; discovers skills in `.cline/skills` / `~/.cline/skills`. Upstream ACP
+  currently does not wire `mcpServers` into `ClineCore` and drops `usage` events, so `mcp` and
+  `usage_report` are marked unsupported.
+- Kilo Code CLI: `acp`; supports `loadSession`, `mcpServers` (HTTP/SSE), `configOptions`
+  (`model` and `effort`), `usage_update` + `PromptResponse` usage, and skills in `.kilo/skills` /
+  `~/.kilo/skills`.
+- Goose: `acp`; supports `loadSession`, `mcpServers` (HTTP), `PromptResponse.usage`, `configOptions`
+  (`model` and `thinking_effort` via `session/set_config_option`), and skills in `.agents/skills` /
+  `~/.agents/skills`.
 
 ### Probing
 
@@ -205,3 +221,14 @@ Answer these before implementing an adapter:
 - Are release notes or source available upstream so protocol changes can be diagnosed?
 
 Four or more "no" answers means do not integrate yet; record it as a candidate with the gaps.
+
+### Candidate watchlist
+
+| Candidate | Upstream | Status | Primary gap / note |
+| --- | --- | --- | --- |
+| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.1`) | Candidate | Ships `vibe-acp` ACP v1 entrypoint; needs protocol-frame and install-path verification |
+| Continue CLI | `continuedev/continue` (`@continuedev/cli`) | Candidate | Supports `--headless --format json --resume --auto`; JSON event schema unverified |
+| OpenHands | `OpenHands/OpenHands` | Candidate | Headless CLI protocol and local distribution footprint not yet verified |
+| Crush | `charmbracelet/crush` (`v0.105.0`) | Deferred | Non-interactive `run` prints plain text only; no structured JSON/ACP event stream |
+| Aider | `Aider-AI/aider` | Deferred | Interactive/batch text workflow without structured JSON/ACP tool events |
+| Factory Droid / Auggie / Amp | Proprietary CLIs | Deferred | Closed-source CLIs without local runtime or published protocol verification |
