@@ -120,12 +120,6 @@ func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 			envelope.WorkspaceID, workItemID, envelope.Subject.RunID, now))
 	}
 
-	if envelope.Type == v1.EventRunSucceeded || envelope.Type == v1.EventRunNoReply {
-		if envelope.Subject.AgentID != "" {
-			s.ScheduleProactiveCompaction(envelope.WorkspaceID, envelope.Subject.AgentID)
-		}
-	}
-
 	if errors.Is(err, pgx.ErrNoRows) || err != nil {
 		return
 	}

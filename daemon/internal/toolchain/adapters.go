@@ -303,7 +303,6 @@ func (claudeAdapter) parse(line string, run *Run) []Event {
 			rawUsage = event.Usage
 		}
 		if usage, ok := normalizeClaudeUsage(rawUsage); ok {
-			usage.ContextTokens = usage.InputTokens
 			run.setUsage(usage)
 			events = append(events, Event{At: now, Kind: EventUsage, RawType: "assistant.usage", Usage: &usage})
 		}

@@ -204,7 +204,6 @@ export interface Usage {
   output_tokens?: number;
   cache_read_tokens?: number;
   cache_creation_tokens?: number;
-  context_tokens?: number;
   completeness: "complete" | "partial" | "missing";
 }
 

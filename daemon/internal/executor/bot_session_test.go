@@ -18,7 +18,6 @@ func TestExecutorUsesResumePromptAndForceNewSession(t *testing.T) {
 		InputTokens:          40000,
 		OutputTokens:         800,
 		CacheReadInputTokens: 36000,
-		ContextTokens:        18500,
 		Completeness:         toolchain.CompletenessComplete,
 	}
 	eng := &recordingEngine{session: session}
@@ -60,13 +59,13 @@ func TestExecutorUsesResumePromptAndForceNewSession(t *testing.T) {
 	}
 
 	client.mu.Lock()
-	if len(client.results) != 1 || client.results[0].Usage == nil || client.results[0].Usage.ContextTokens == nil {
+	if len(client.results) != 1 || client.results[0].Usage == nil || client.results[0].Usage.CacheReadTokens == nil {
 		client.mu.Unlock()
-		t.Fatalf("expected context_tokens in reported usage: %+v", client.results)
+		t.Fatalf("expected cache_read_tokens in reported usage: %+v", client.results)
 	}
-	if got := *client.results[0].Usage.ContextTokens; got != 18500 {
+	if got := *client.results[0].Usage.CacheReadTokens; got != 36000 {
 		client.mu.Unlock()
-		t.Fatalf("context_tokens = %d, want 18500", got)
+		t.Fatalf("cache_read_tokens = %d, want 36000", got)
 	}
 	client.mu.Unlock()
 

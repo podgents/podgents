@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { BotContextCard } from "@/components/bot/BotContextCard";
 import { ConfirmDialog } from "@/components/settings/shared";
 import { Markdown } from "@/components/topics/Markdown";
 import { Button } from "@/components/ui/button";
@@ -36,8 +35,6 @@ import {
   setBotMemory,
   updateBotMemoryEntry,
   utf8ByteLength,
-  type BotContextStatus,
-  type BotContextView,
   type BotMemory,
   type BotMemoryEntry,
   type BotMemoryKind,
@@ -127,9 +124,6 @@ export function BotMemoryTab({
   entries = [],
   entriesLoading = false,
   entriesFailure = null,
-  context,
-  contextStatus,
-  onContextUpdated,
   draftSession,
   onDraftSessionChange,
   onReload,
@@ -145,9 +139,6 @@ export function BotMemoryTab({
   entries?: BotMemoryEntry[];
   entriesLoading?: boolean;
   entriesFailure?: ApiFailure | null;
-  context?: BotContextView | null;
-  contextStatus?: BotContextStatus | null;
-  onContextUpdated?: (next: BotContextView) => void;
   /** Optional parent-held draft so unsaved edits survive tab switches and panel collapse. */
   draftSession?: BotMemoryDraftSession | null;
   onDraftSessionChange?: (next: BotMemoryDraftSession | null) => void;
@@ -525,16 +516,6 @@ export function BotMemoryTab({
 
   return (
     <div className="flex flex-col gap-4">
-      {context || contextStatus ? (
-        <BotContextCard
-          config={config}
-          agentId={agentId}
-          context={context ?? null}
-          fallbackStatus={contextStatus}
-          onUpdated={(next) => onContextUpdated?.(next)}
-        />
-      ) : null}
-
       {/* Core Memory (MEMORY.md) */}
       <section className="flex flex-col gap-2">
         <div className="flex flex-col gap-1.5 rounded-[12px] border border-line-soft bg-surface px-3 py-2.5">

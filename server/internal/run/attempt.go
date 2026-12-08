@@ -588,20 +588,6 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 				syncedSeq = replySequence
 			}
 		}
-		var contextTokens, inputTokens, cacheReadTokens int64
-		if req.Usage != nil {
-			if req.Usage.InputTokens != nil && *req.Usage.InputTokens > 0 {
-				inputTokens = *req.Usage.InputTokens
-			}
-			if req.Usage.CacheReadTokens != nil && *req.Usage.CacheReadTokens > 0 {
-				cacheReadTokens = *req.Usage.CacheReadTokens
-			}
-			if req.Usage.ContextTokens != nil && *req.Usage.ContextTokens > 0 {
-				contextTokens = *req.Usage.ContextTokens
-			} else if inputTokens > 0 {
-				contextTokens = inputTokens
-			}
-		}
 		memHash, todosHash, digestErr := s.computeCurrentBotDigestsTx(ctx, tx, m.WorkspaceID, run.AgentID)
 		if digestErr != nil {
 			return v1.RunResultResponse{}, digestErr
@@ -612,16 +598,14 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 			dirRef = attempt.DirRef
 		}
 		sessionRef := strings.TrimSpace(req.SessionRef)
-		// Guard against concurrent ResetContext (which bumps session_epoch) and CompactContext
-		// (which sets pending_rotation_reason) while this run was in flight.
+		// Guard against stale attempts from an older session_epoch or pending recovery rotation.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO run_contexts (
 				workspace_id, topic_id, agent_id, tool, session_ref, session_epoch, session_updated_at,
 				dir_ref, dir_updated_at, config_version, model, prefix_hash,
 				last_synced_sequence, memory_hash, todos_hash,
-				context_tokens, turn_count, last_input_tokens, last_cache_read_tokens,
-				session_started_at, last_activity_at, pending_rotation_reason, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $18, $6, $7, $6, $8, $9, $10, $11, $12, $13, $14, 1, $15, $16, $6, $6, '', $6)
+				pending_rotation_reason, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $15, $6, $7, $6, $8, $9, $10, $11, $12, $13, '', $6)
 			ON CONFLICT (workspace_id, topic_id, agent_id, tool) DO UPDATE
 			SET session_ref = CASE WHEN run_contexts.pending_rotation_reason <> '' THEN run_contexts.session_ref
 			                       ELSE coalesce(nullif(EXCLUDED.session_ref, ''), run_contexts.session_ref) END,
@@ -632,24 +616,16 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 			    config_version = EXCLUDED.config_version,
 			    model = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE run_contexts.model END,
 			    prefix_hash = EXCLUDED.prefix_hash,
-			    last_synced_sequence = CASE WHEN $17 THEN GREATEST(run_contexts.last_synced_sequence, EXCLUDED.last_synced_sequence)
+			    last_synced_sequence = CASE WHEN $14 THEN GREATEST(run_contexts.last_synced_sequence, EXCLUDED.last_synced_sequence)
 			                                ELSE EXCLUDED.last_synced_sequence END,
 			    memory_hash = EXCLUDED.memory_hash,
 			    todos_hash = EXCLUDED.todos_hash,
-			    context_tokens = CASE WHEN EXCLUDED.context_tokens > 0 THEN EXCLUDED.context_tokens ELSE run_contexts.context_tokens END,
-			    turn_count = CASE WHEN $17 THEN run_contexts.turn_count + 1 ELSE 1 END,
-			    last_input_tokens = EXCLUDED.last_input_tokens,
-			    last_cache_read_tokens = EXCLUDED.last_cache_read_tokens,
-			    session_started_at = CASE WHEN run_contexts.session_started_at IS NULL OR NOT $17 THEN EXCLUDED.session_started_at
-			                              ELSE run_contexts.session_started_at END,
-			    last_activity_at = EXCLUDED.last_activity_at,
 			    pending_rotation_reason = run_contexts.pending_rotation_reason,
 			    updated_at = EXCLUDED.updated_at
-			WHERE run_contexts.session_epoch = $18`,
+			WHERE run_contexts.session_epoch = $15`,
 			m.WorkspaceID, run.TopicID, run.AgentID, attempt.Tool, sessionRef, now, dirRef,
 			attempt.ConfigVersion, attempt.Model, attempt.PrefixHash,
-			syncedSeq, memHash, todosHash,
-			contextTokens, inputTokens, cacheReadTokens, isResumed, attemptEpoch); err != nil {
+			syncedSeq, memHash, todosHash, isResumed, attemptEpoch); err != nil {
 			return v1.RunResultResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 	}

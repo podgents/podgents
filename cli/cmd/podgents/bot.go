@@ -513,54 +513,6 @@ func runBotMemoryConsolidate(inv *invocation) int {
 	return inv.outputRecord(raw)
 }
 
-func runBotContextGet(inv *invocation) int {
-	ws, err := inv.ws()
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	agentID, err := inv.arg(0, "agent")
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	raw, _, err := inv.call(http.MethodGet, botBasePath(ws, agentID)+"/context", nil, nil)
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	return inv.outputRecord(raw)
-}
-
-func runBotContextCompact(inv *invocation) int {
-	ws, err := inv.ws()
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	agentID, err := inv.arg(0, "agent")
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/context/compact", nil, map[string]any{})
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	return inv.outputRecord(raw)
-}
-
-func runBotContextReset(inv *invocation) int {
-	ws, err := inv.ws()
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	agentID, err := inv.arg(0, "agent")
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/context/reset", nil, map[string]any{})
-	if err != nil {
-		return inv.out.Error(err)
-	}
-	return inv.outputRecord(raw)
-}
-
 func runBotTodoList(inv *invocation) int {
 	ws, err := inv.ws()
 	if err != nil {

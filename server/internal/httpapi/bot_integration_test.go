@@ -308,10 +308,18 @@ func (e *botTestEnv) createDualSlotAgent(token, workspaceID, machineID, name, vi
 	return str(resp.body, "id")
 }
 
-// TestBotMigration0007Reversible checks that migrations 0014 through 0007 roll back cleanly and reapply.
+// TestBotMigration0007Reversible checks that migrations 0015 through 0007 roll back cleanly and reapply.
 func TestBotMigration0007Reversible(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_mig_it")
 	ctx := context.Background()
+
+	rolled15, err := env.store.MigrateDown(ctx)
+	if err != nil {
+		t.Fatalf("MigrateDown 15 failed: %v", err)
+	}
+	if rolled15 != 15 {
+		t.Fatalf("expected rollback of migration 15, got %d", rolled15)
+	}
 
 	rolled14, err := env.store.MigrateDown(ctx)
 	if err != nil {
@@ -427,8 +435,8 @@ func TestBotMigration0007Reversible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateUp after rollback failed: %v", err)
 	}
-	if len(applied) != 8 || applied[0] != 7 || applied[1] != 8 || applied[2] != 9 || applied[3] != 10 || applied[4] != 11 || applied[5] != 12 || applied[6] != 13 || applied[7] != 14 {
-		t.Fatalf("expected re-applying migrations [7 8 9 10 11 12 13 14], got %+v", applied)
+	if len(applied) != 9 || applied[0] != 7 || applied[1] != 8 || applied[2] != 9 || applied[3] != 10 || applied[4] != 11 || applied[5] != 12 || applied[6] != 13 || applied[7] != 14 || applied[8] != 15 {
+		t.Fatalf("expected re-applying migrations [7 8 9 10 11 12 13 14 15], got %+v", applied)
 	}
 }
 
