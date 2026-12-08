@@ -24,6 +24,7 @@ export interface DesktopLiveStageStatus {
   sessionCount: number;
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
+  foregroundApprovalRequired?: boolean;
 }
 
 /** Floating live stage window controls exposed by the desktop shell. */
@@ -31,6 +32,7 @@ export interface DesktopLiveStageBridge {
   status: () => Promise<DesktopLiveStageStatus>;
   setEnabled: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setDesktopCursorOverlay: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
+  setForegroundApprovalRequired?: (required: boolean) => Promise<DesktopLiveStageStatus>;
   open: (mode?: "mini" | "expanded") => Promise<DesktopLiveStageStatus>;
   hide: () => Promise<DesktopLiveStageStatus>;
   onStatus?: (listener: (status: DesktopLiveStageStatus) => void) => () => void;

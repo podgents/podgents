@@ -4,7 +4,10 @@ import {
   detectLinuxDisplayServer,
   extractNumericWindowId,
   matchDesktopCaptureSource,
+  matchDesktopScreenSource,
+  parseAgentDesktopWindows,
   resolveDesktopCapturePlan,
+  selectBestDesktopWindow,
 } from "../src/stage-capture";
 
 describe("stage-capture", () => {
@@ -100,5 +103,71 @@ describe("stage-capture", () => {
         matchedSource: null,
       }),
     ).toEqual({ mode: "fallback_stage" });
+  });
+
+  it("ignores screen sources during window matching and selects display fallback separately", () => {
+    const sources = [
+      { id: "screen:0:0", name: "Built-in Retina Display" },
+      { id: "window:100:0", name: "PodGents Live Stage" },
+    ];
+    expect(matchDesktopCaptureSource({ appName: "Built-in" }, sources)).toBeNull();
+    expect(matchDesktopScreenSource(sources)).toEqual({ id: "screen:0:0", name: "Built-in Retina Display" });
+    expect(
+      resolveDesktopCapturePlan({
+        platform: "darwin",
+        screenRecordingState: "granted",
+        matchedSource: sources[0]!,
+        sourceScope: "screen",
+      }),
+    ).toEqual({
+      mode: "live",
+      sourceId: "screen:0:0",
+      sourceName: "Built-in Retina Display",
+      scope: "screen",
+    });
+  });
+
+  it("parses agent-desktop 1.4 list-windows arrays and picks the best non-stage visible window", () => {
+    const raw = JSON.stringify({
+      ok: true,
+      command: "list-windows",
+      data: [
+        {
+          id: "w-10",
+          app_name: "PodGents",
+          title: "PodGents Live Stage",
+          pid: 100,
+          is_focused: true,
+          visible: true,
+          accessible: true,
+          bounds: { x: 0, y: 0, width: 344, height: 228 },
+        },
+        {
+          id: "w-20",
+          app_name: "Notes",
+          title: "",
+          pid: 200,
+          is_focused: false,
+          visible: true,
+          accessible: true,
+          bounds: { x: 0, y: 0, width: 400, height: 300 },
+        },
+        {
+          id: "w-21",
+          app_name: "Notes",
+          title: "Weekly Plan",
+          pid: 200,
+          is_focused: false,
+          visible: true,
+          accessible: true,
+          bounds: { x: 100, y: 100, width: 900, height: 700 },
+        },
+      ],
+    });
+    const parsed = parseAgentDesktopWindows(raw);
+    expect(parsed).toHaveLength(3);
+    expect(selectBestDesktopWindow(parsed, { appName: "Notes" })?.id).toBe("w-21");
+    expect(selectBestDesktopWindow(parsed, { windowId: "w-20" })?.id).toBe("w-20");
+    expect(selectBestDesktopWindow(parsed, { appName: "PodGents", windowTitle: "PodGents Live Stage" })).toBeNull();
   });
 });

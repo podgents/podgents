@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { formatBrowserTitle, resolveAgentBrowserRunDir, StageWatcher } from "../src/stage-watcher";
+import {
+  formatBrowserTitle,
+  readSnapshotRefmapMeta,
+  resolveAgentBrowserRunDir,
+  StageWatcher,
+} from "../src/stage-watcher";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -163,6 +168,91 @@ describe("StageWatcher", () => {
     // After the active TTL elapses without further commands, the desktop session expires cleanly.
     clock += 60_000;
     expect(watcher.refresh().sessions).toHaveLength(0);
+    watcher.stop();
+  });
+
+  it("ingests commandless snapshot.saved events, reads refmap metadata, and clears stale windows on app switch", async () => {
+    const browserRunDir = makeTempDir("podgents-stage-empty-");
+    const desktopHome = makeTempDir("podgents-stage-desktop-");
+    const sessionId = "run-99";
+    const sessionDir = path.join(desktopHome, "sessions", sessionId);
+    const traceDir = path.join(sessionDir, "trace");
+    const snap1Dir = path.join(sessionDir, "snapshots", "snap-notes");
+    fs.mkdirSync(traceDir, { recursive: true });
+    fs.mkdirSync(snap1Dir, { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, "latest_snapshot_id"), "snap-notes\n");
+    fs.writeFileSync(
+      path.join(snap1Dir, "refmap.json"),
+      JSON.stringify({
+        counter: 2,
+        inner: {
+          e1: { source_app: "Dock", source_surface: "dock", source_window_title: "Dock", pid: 10 },
+          e2: { source_app: "Notes", source_surface: "window", source_window_title: "Roadmap", pid: 777 },
+        },
+      }),
+    );
+
+    expect(readSnapshotRefmapMeta(desktopHome, sessionId)).toEqual({
+      appName: "Notes",
+      windowTitle: "Roadmap",
+      pid: 777,
+    });
+
+    const resolveDesktopMeta = vi.fn(async (_sid: string, hint?: { appName?: string }) =>
+      hint?.appName === "Notes"
+        ? { appName: "Notes", windowId: "w-777", windowTitle: "Roadmap" }
+        : { appName: "Slack", windowId: "w-888", windowTitle: "General" },
+    );
+
+    let clock = 1_700_000_050_000;
+    const watcher = new StageWatcher({
+      browserRunDir,
+      agentDesktopHome: desktopHome,
+      agentDesktopSessionId: sessionId,
+      resolveDesktopMeta,
+      now: () => clock,
+      onChange: () => undefined,
+    });
+
+    const traceFile = path.join(traceDir, "2001-1.jsonl");
+    fs.writeFileSync(
+      traceFile,
+      [
+        JSON.stringify({ event: "command.start", command: "snapshot", ts_ms: clock }),
+        JSON.stringify({ event: "snapshot.saved", app: "Notes", snapshot_id: "snap-notes", ref_count: 2, ts_ms: clock + 10 }),
+        JSON.stringify({ event: "command.end", command: "snapshot", ok: true, duration_ms: 15, ts_ms: clock + 20 }),
+      ].join("\n") + "\n",
+    );
+
+    const first = watcher.refresh();
+    expect(first.sessions[0]).toMatchObject({
+      kind: "desktop",
+      appName: "Notes",
+      windowTitle: "Roadmap",
+    });
+
+    await vi.waitFor(() => {
+      const s = watcher.snapshot().sessions[0];
+      expect(s?.kind === "desktop" && s.windowId).toBe("w-777");
+    });
+
+    // Switch to another app within the throttle window and verify immediate re-probe.
+    clock += 200;
+    fs.appendFileSync(
+      traceFile,
+      JSON.stringify({ event: "snapshot.saved", app: "Slack", snapshot_id: "snap-slack", ref_count: 1, ts_ms: clock }) + "\n",
+    );
+    const switching = watcher.refresh();
+    expect(switching.sessions[0]).toMatchObject({
+      kind: "desktop",
+      appName: "Slack",
+    });
+    expect(switching.sessions[0]?.kind === "desktop" && switching.sessions[0].windowId).toBeUndefined();
+
+    await vi.waitFor(() => {
+      const s = watcher.snapshot().sessions[0];
+      expect(s?.kind === "desktop" && s.windowId).toBe("w-888");
+    });
     watcher.stop();
   });
 });

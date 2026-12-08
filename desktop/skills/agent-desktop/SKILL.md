@@ -37,6 +37,24 @@ Map first with `snapshot --skeleton --app Slack -i --compact`, then drill into o
 `type`, `set-value`, and `clipboard-set` accept `--stdin`, which keeps text out of the process
 arguments. Use that for secrets, and pass text through a separate command rather than a batch.
 
+## Foreground actions
+
+Stay headless by default. When an action requires the foreground (`POLICY_DENIED`, focus checks,
+`--headed`, `focus-window`, `launch --activate`, double-click, hover, drag, or pointer input),
+PodGents asks the user before switching apps and restores their previous window automatically.
+
+For multi-step foreground sequences on the same app, acquire one lease so the user is only asked
+once, then release it as soon as the foreground steps finish:
+
+```bash
+podgents desktop foreground request --app Notes --reason "Export report"
+# run the required --headed commands
+podgents desktop foreground release
+```
+
+If the response reports `FOREGROUND_DENIED`, `FOREGROUND_TIMEOUT`, or `FOREGROUND_REVOKED`, stop
+retrying foreground actions and let the user know.
+
 ## Permissions
 
 On macOS the CLI needs the Accessibility grant. `agent-desktop permissions --guide` walks through

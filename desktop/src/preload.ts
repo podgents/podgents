@@ -86,6 +86,7 @@ interface DesktopLiveStageStatus {
   sessionCount: number;
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
+  foregroundApprovalRequired: boolean;
 }
 
 let info: DesktopInfo = { version: "", platform: process.platform };
@@ -184,6 +185,8 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
       ipcRenderer.invoke("podgents:live-stage:set-enabled", enabled) as Promise<DesktopLiveStageStatus>,
     setDesktopCursorOverlay: (enabled: boolean) =>
       ipcRenderer.invoke("podgents:live-stage:set-cursor-overlay", enabled) as Promise<DesktopLiveStageStatus>,
+    setForegroundApprovalRequired: (required: boolean) =>
+      ipcRenderer.invoke("podgents:live-stage:set-foreground-approval", required) as Promise<DesktopLiveStageStatus>,
     open: (mode?: "mini" | "expanded") =>
       ipcRenderer.invoke("podgents:live-stage:open", mode) as Promise<DesktopLiveStageStatus>,
     hide: () => ipcRenderer.invoke("podgents:live-stage:hide") as Promise<DesktopLiveStageStatus>,

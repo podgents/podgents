@@ -31,7 +31,12 @@ import {
 
 const execFileAsync = promisify(execFile);
 import { openSetupWindow } from "./setup";
-import { probeAgentDesktopTargetMeta } from "./stage-capture";
+import { ForegroundGate } from "./foreground-gate";
+import {
+  captureFocusedDesktopWindow,
+  focusDesktopTargetWindow,
+  probeAgentDesktopTargetMeta,
+} from "./stage-capture";
 import { StageWatcher } from "./stage-watcher";
 import { StageWindowController } from "./stage-window";
 import { SystemNotifications, type NotificationInput } from "./system-notifications";
@@ -53,6 +58,7 @@ let localRuntime: LocalRuntime | null = null;
 let permissionsService: DesktopPermissionsService | null = null;
 let stageWatcher: StageWatcher | null = null;
 let stageWindow: StageWindowController | null = null;
+let foregroundGate: ForegroundGate | null = null;
 let messages: DesktopMessages;
 let loadFailureOpen = false;
 let openSettingsOnLoad = false;
@@ -188,12 +194,45 @@ function boot(): void {
     return snapshot;
   });
 
+  foregroundGate = new ForegroundGate({
+    initialRequireApproval: state.foregroundApprovalRequired !== false,
+    captureFocusedWindow: () => {
+      const excludeWindowIds = new Set<string>();
+      const stageId = stageWindow?.mediaSourceId();
+      if (stageId) excludeWindowIds.add(stageId);
+      return captureFocusedDesktopWindow({
+        binary: agentDesktopPath,
+        home: agentDesktopHome,
+        excludeWindowIds,
+      });
+    },
+    focusWindow: (target) =>
+      focusDesktopTargetWindow({
+        binary: agentDesktopPath,
+        home: agentDesktopHome,
+        windowId: target.windowId,
+        appName: target.appName,
+        windowTitle: target.windowTitle,
+      }),
+    resolveFallbackTarget: () => {
+      const desktop = stageWatcher?.snapshot().sessions.find((item) => item.kind === "desktop");
+      if (!desktop || desktop.kind !== "desktop") return null;
+      return {
+        appName: desktop.appName,
+        ...(desktop.windowId ? { windowId: desktop.windowId } : {}),
+        ...(desktop.windowTitle ? { windowTitle: desktop.windowTitle } : {}),
+      };
+    },
+    onStateChange: (fgState) => stageWindow?.updateForegroundState(fgState),
+  });
+
   localRuntime = new LocalRuntime({
     resourcesPath: process.resourcesPath,
     execPath: process.execPath,
     dataDir: app.getPath("userData"),
     version: app.getVersion(),
     desktopCursorOverlay: state.desktopCursorOverlay === true,
+    foregroundBridge: () => foregroundGate?.credentials() ?? null,
     // Start a traced desktop session so the floating live stage observes agent actions across all OSes.
     agentCursor: () =>
       startAgentCursorSession({
@@ -210,6 +249,7 @@ function boot(): void {
     locale: () => app.getLocale(),
     initialEnabled: state.liveStageEnabled !== false,
     initialDesktopCursorOverlay: state.desktopCursorOverlay === true,
+    initialForegroundApprovalRequired: state.foregroundApprovalRequired !== false,
     initialBounds: state.stageBounds,
     agentDesktopBinary: agentDesktopPath,
     agentDesktopHome,
@@ -224,6 +264,13 @@ function boot(): void {
     },
     onSavePreferences: (patch) => saveState(patch),
     onDesktopCursorOverlayChange: (enabled) => localRuntime?.setDesktopCursorOverlay(enabled),
+    onForegroundApprovalChange: (required) => {
+      foregroundGate?.setApprovalRequired(required);
+    },
+    onApproveForeground: (id) => foregroundGate?.approve(id) ?? Promise.resolve(false),
+    onDenyForeground: (id) => foregroundGate?.deny(id) ?? false,
+    onReclaimForeground: () => foregroundGate?.reclaim() ?? Promise.resolve(false),
+    onForegroundPromptHover: (hovered) => foregroundGate?.setPromptHovered(hovered),
     onStatusChange: (next) => sendToWindow("podgents:live-stage:status", next),
   });
   stageWindow.registerIpc();
@@ -232,11 +279,12 @@ function boot(): void {
     browserNamespace: localRuntime.agentBrowserNamespace(),
     agentDesktopHome,
     agentDesktopSessionId: localRuntime.agentDesktopSessionId(),
-    resolveDesktopMeta: (sessionId) =>
+    resolveDesktopMeta: (sessionId, hint) =>
       probeAgentDesktopTargetMeta({
         binary: agentDesktopPath,
         home: agentDesktopHome,
         sessionId,
+        hint,
       }),
     onChange: (snapshot) => stageWindow?.updateSnapshot(snapshot),
   });
@@ -253,6 +301,10 @@ function boot(): void {
   ipcMain.handle("podgents:live-stage:set-cursor-overlay", (event, enabled: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return stageWindow?.setDesktopCursorOverlay(enabled === true) ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:set-foreground-approval", (event, required: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return stageWindow?.setForegroundApprovalRequired(required === true) ?? null;
   });
   ipcMain.handle("podgents:live-stage:open", (event, mode: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
@@ -296,11 +348,19 @@ function boot(): void {
     if (!id) throw new Error("Invalid workspace id");
     return localRuntime?.stopStandaloneDaemon(id) ?? { outcome: "not_found" };
   });
-  // The runtime starts with the app: the desktop is meant to be a local execution host by default.
-  // A failed start must not keep the shell from opening; the Agent page reports the missing runtime.
-  void localRuntime.start().catch(() => {
-    /* The runtime stays offline until the next launch or a new enrollment. */
-  });
+  // Start the loopback foreground approval bridge before spawning the daemon so agent runs inherit it.
+  void foregroundGate
+    .start()
+    .catch((error) => {
+      console.error("desktop: foreground gate failed to start", error);
+    })
+    .finally(() => {
+      // The runtime starts with the app: the desktop is meant to be a local execution host by default.
+      // A failed start must not keep the shell from opening; the Agent page reports the missing runtime.
+      void localRuntime?.start().catch(() => {
+        /* The runtime stays offline until the next launch or a new enrollment. */
+      });
+    });
 
   // An update that ran inside the checkout packaged there; its unpacked bundle would be listed
   // by macOS as a second PodGents.
@@ -351,6 +411,7 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   stageWatcher?.stop();
+  void foregroundGate?.dispose();
   stageWindow?.dispose();
   updater?.stop();
   localRuntime?.stop();

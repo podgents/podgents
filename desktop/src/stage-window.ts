@@ -11,12 +11,15 @@ import {
 import path from "node:path";
 
 import { supportsAgentCursor } from "./agent-cursor";
+import type { ForegroundStageState } from "./foreground-gate";
 import type { StageBoundsState } from "./lib/store";
 import type { DesktopPermissionState } from "./permissions";
 import {
   focusDesktopTargetWindow,
   matchDesktopCaptureSource,
+  matchDesktopScreenSource,
   resolveDesktopCapturePlan,
+  type CaptureSourceScope,
   type DesktopCapturePlan,
 } from "./stage-capture";
 import {
@@ -43,6 +46,7 @@ export interface DesktopLiveStageStatus {
   sessionCount: number;
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
+  foregroundApprovalRequired: boolean;
 }
 
 export interface StageRenderState {
@@ -52,6 +56,7 @@ export interface StageRenderState {
   sessions: StageSession[];
   selectedSessionId: string | null;
   capturePlan: DesktopCapturePlan | null;
+  foreground: ForegroundStageState | null;
 }
 
 export interface StageWindowControllerOptions {
@@ -59,6 +64,7 @@ export interface StageWindowControllerOptions {
   locale: () => string;
   initialEnabled: boolean;
   initialDesktopCursorOverlay: boolean;
+  initialForegroundApprovalRequired?: boolean;
   initialBounds?: StageBoundsState;
   agentDesktopBinary: string;
   agentDesktopHome: string;
@@ -67,9 +73,15 @@ export interface StageWindowControllerOptions {
   onSavePreferences: (patch: {
     liveStageEnabled?: boolean;
     desktopCursorOverlay?: boolean;
+    foregroundApprovalRequired?: boolean;
     stageBounds?: StageBoundsState;
   }) => void;
   onDesktopCursorOverlayChange: (enabled: boolean) => void;
+  onForegroundApprovalChange?: (required: boolean) => void;
+  onApproveForeground?: (id?: string) => Promise<boolean>;
+  onDenyForeground?: (id?: string) => boolean;
+  onReclaimForeground?: () => Promise<boolean>;
+  onForegroundPromptHover?: (hovered: boolean) => void;
   onStatusChange: (status: DesktopLiveStageStatus) => void;
 }
 
@@ -84,11 +96,14 @@ export class StageWindowController {
   private window: BrowserWindow | null = null;
   private enabled: boolean;
   private desktopCursorOverlay: boolean;
+  private foregroundApprovalRequired: boolean;
   private savedBounds: StageBoundsState;
   private mode: StageMode = "hidden";
   private snapshot: StageSnapshot = { sessions: [], hasActiveSessions: false, lastActivityAt: 0 };
   private selectedSessionId: string | null = null;
   private capturePlan: DesktopCapturePlan | null = null;
+  private foreground: ForegroundStageState | null = null;
+  private openedForForeground = false;
   private interacting = false;
   private dismissedAt = 0;
   private disposing = false;
@@ -96,6 +111,7 @@ export class StageWindowController {
   private captureTimer: ReturnType<typeof setInterval> | null = null;
   private ipcRegistered = false;
   private displayMediaConfigured = false;
+  private webRequestConfigured = false;
   private lastMiniBounds: Rectangle | null = null;
 
   constructor(options: StageWindowControllerOptions) {
@@ -103,6 +119,7 @@ export class StageWindowController {
     this.platform = options.platform ?? process.platform;
     this.enabled = options.initialEnabled;
     this.desktopCursorOverlay = options.initialDesktopCursorOverlay;
+    this.foregroundApprovalRequired = options.initialForegroundApprovalRequired !== false;
     this.savedBounds = { ...(options.initialBounds ?? {}) };
   }
 
@@ -142,6 +159,9 @@ export class StageWindowController {
 
     ipcMain.handle("podgents:stage:hide", (event) => {
       if (!isStageSender(event.sender)) return false;
+      if (this.foreground?.kind === "pending") {
+        this.opts.onDenyForeground?.(this.foreground.id);
+      }
       this.hide(true);
       return true;
     });
@@ -149,9 +169,27 @@ export class StageWindowController {
     ipcMain.handle("podgents:stage:interacting", (event, active: unknown) => {
       if (!isStageSender(event.sender)) return false;
       this.interacting = active === true;
+      this.opts.onForegroundPromptHover?.(this.interacting);
       if (this.interacting) this.clearAutoHide();
       else this.scheduleAutoHideIfIdle();
       return this.interacting;
+    });
+
+    ipcMain.handle("podgents:stage:approve-foreground", async (event, id: unknown) => {
+      if (!isStageSender(event.sender)) return false;
+      const requestId = typeof id === "string" && id.trim() ? id.trim() : undefined;
+      return (await this.opts.onApproveForeground?.(requestId)) ?? false;
+    });
+
+    ipcMain.handle("podgents:stage:deny-foreground", (event, id: unknown) => {
+      if (!isStageSender(event.sender)) return false;
+      const requestId = typeof id === "string" && id.trim() ? id.trim() : undefined;
+      return this.opts.onDenyForeground?.(requestId) ?? false;
+    });
+
+    ipcMain.handle("podgents:stage:reclaim-foreground", async (event) => {
+      if (!isStageSender(event.sender)) return false;
+      return (await this.opts.onReclaimForeground?.()) ?? false;
     });
 
     ipcMain.handle("podgents:stage:refresh-capture", async (event) => {
@@ -176,9 +214,9 @@ export class StageWindowController {
       return focusDesktopTargetWindow({
         binary: this.opts.agentDesktopBinary,
         home: this.opts.agentDesktopHome,
-        sessionId: selected.sessionId,
         windowId: selected.windowId,
         appName: selected.appName,
+        windowTitle: selected.windowTitle,
       });
     });
 
@@ -203,7 +241,83 @@ export class StageWindowController {
       sessionCount: this.snapshot.sessions.length,
       desktopCursorOverlay: this.desktopCursorOverlay,
       supportsDesktopCursorOverlay: supportsAgentCursor(this.platform),
+      foregroundApprovalRequired: this.foregroundApprovalRequired,
     };
+  }
+
+  /** Returns the Electron media source ID of the stage window when instantiated. */
+  mediaSourceId(): string | null {
+    if (!this.window || this.window.isDestroyed()) return null;
+    try {
+      return this.window.getMediaSourceId() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Enables or disables requiring confirmation before agents focus native foreground apps. */
+  setForegroundApprovalRequired(required: boolean): DesktopLiveStageStatus {
+    this.foregroundApprovalRequired = required === true;
+    this.opts.onSavePreferences({ foregroundApprovalRequired: this.foregroundApprovalRequired });
+    this.opts.onForegroundApprovalChange?.(this.foregroundApprovalRequired);
+    const next = this.status();
+    this.opts.onStatusChange(next);
+    return next;
+  }
+
+  /** Applies the latest foreground approval/lease state and surfaces pending requests without stealing focus. */
+  updateForegroundState(next: ForegroundStageState | null): void {
+    this.foreground = next;
+    if (next?.kind === "pending") {
+      this.clearAutoHide();
+      if (this.mode === "hidden") {
+        this.openedForForeground = !this.enabled;
+        this.applyMode("mini", false);
+      } else if (this.mode === "collapsed") {
+        this.applyMode("mini", false);
+      } else {
+        void this.refreshCapturePlan().then(() => this.pushRenderState());
+      }
+      this.opts.onStatusChange(this.status());
+      return;
+    }
+
+    if (next?.kind === "active") {
+      this.clearAutoHide();
+      if (this.mode === "hidden" && (this.enabled || this.openedForForeground)) {
+        this.applyMode("mini", false);
+      } else if (this.mode !== "hidden") {
+        void this.refreshCapturePlan().then(() => this.pushRenderState());
+      }
+      this.opts.onStatusChange(this.status());
+      return;
+    }
+
+    if (next?.kind === "notice") {
+      if (this.mode !== "hidden") {
+        this.pushRenderState();
+      }
+      return;
+    }
+
+    if (
+      this.openedForForeground &&
+      !this.enabled &&
+      !this.snapshot.hasActiveSessions &&
+      this.mode === "mini" &&
+      !this.interacting
+    ) {
+      this.openedForForeground = false;
+      this.hide(false);
+      return;
+    }
+    this.openedForForeground = false;
+    if (this.mode !== "hidden") {
+      void this.refreshCapturePlan().then(() => this.pushRenderState());
+      if (!this.snapshot.hasActiveSessions) {
+        this.scheduleAutoHideIfIdle();
+      }
+    }
   }
 
   /** Enables or disables automatic floating stage display when agents automate the computer. */
@@ -234,6 +348,7 @@ export class StageWindowController {
   /** Manually opens or switches the stage window mode (e.g. from Settings or View menu). */
   open(targetMode: "mini" | "expanded" = "mini"): DesktopLiveStageStatus {
     this.dismissedAt = 0;
+    this.openedForForeground = false;
     this.clearAutoHide();
     this.applyMode(targetMode, true);
     const next = this.status();
@@ -252,6 +367,9 @@ export class StageWindowController {
   hide(userInitiated = false): DesktopLiveStageStatus {
     this.clearAutoHide();
     this.stopCaptureLoop();
+    this.openedForForeground = false;
+    this.interacting = false;
+    this.opts.onForegroundPromptHover?.(false);
     if (userInitiated) {
       this.dismissedAt = Math.max(Date.now(), this.snapshot.lastActivityAt);
     }
@@ -320,6 +438,7 @@ export class StageWindowController {
       sessions: this.snapshot.sessions,
       selectedSessionId: this.selectedSession()?.id ?? null,
       capturePlan: this.capturePlan,
+      foreground: this.foreground,
     };
   }
 
@@ -406,6 +525,7 @@ export class StageWindowController {
     window.setMenuBarVisibility(false);
     this.applyWorkspaceVisibility(window, true);
     this.configureDisplayMedia(window);
+    this.configureLoopbackStreamHeaders(window);
 
     window.on("moved", () => {
       if (this.mode !== "mini" || window.isDestroyed()) return;
@@ -429,6 +549,9 @@ export class StageWindowController {
     window.on("close", (event) => {
       if (!this.disposing && this.window === window) {
         event.preventDefault();
+        if (this.foreground?.kind === "pending") {
+          this.opts.onDenyForeground?.(this.foreground.id);
+        }
         this.hide(true);
       }
     });
@@ -495,6 +618,38 @@ export class StageWindowController {
     }
   }
 
+  /**
+   * Strips the opaque `Origin: null` header sent by `file://` pages on loopback WebSocket upgrades
+   * so agent-browser's same-origin loopback stream accepts connections from the isolated stage window.
+   */
+  private configureLoopbackStreamHeaders(window: BrowserWindow): void {
+    if (this.webRequestConfigured) return;
+    this.webRequestConfigured = true;
+    try {
+      const targetSession = window.webContents.session;
+      if (typeof targetSession.webRequest?.onBeforeSendHeaders !== "function") return;
+      targetSession.webRequest.onBeforeSendHeaders(
+        { urls: ["ws://127.0.0.1/*", "ws://localhost/*"] },
+        (details, callback) => {
+          const ownContentsId = this.window && !this.window.isDestroyed() ? this.window.webContents.id : -1;
+          if (details.webContentsId !== ownContentsId) {
+            callback({ requestHeaders: details.requestHeaders });
+            return;
+          }
+          const headers = { ...details.requestHeaders };
+          for (const key of Object.keys(headers)) {
+            if (key.toLowerCase() === "origin") {
+              delete headers[key];
+            }
+          }
+          callback({ requestHeaders: headers });
+        },
+      );
+    } catch {
+      /* Ignore if webRequest interception is unavailable in the Electron runtime. */
+    }
+  }
+
   private applyWorkspaceVisibility(window: BrowserWindow, floating: boolean): void {
     if (this.platform !== "darwin" && this.platform !== "linux") return;
     try {
@@ -520,7 +675,8 @@ export class StageWindowController {
     this.captureTimer = setInterval(() => {
       if (this.mode === "hidden") return;
       const selected = this.selectedSession();
-      if (selected?.kind !== "desktop") return;
+      const hasForegroundTarget = this.foreground?.kind === "pending" || this.foreground?.kind === "active";
+      if (selected?.kind !== "desktop" && !hasForegroundTarget) return;
       void this.refreshCapturePlan().then(() => this.pushRenderState());
     }, CAPTURE_REFRESH_INTERVAL_MS);
     this.captureTimer.unref?.();
@@ -534,7 +690,23 @@ export class StageWindowController {
 
   private async refreshCapturePlan(): Promise<void> {
     const selected = this.selectedSession();
-    if (!selected || selected.kind !== "desktop") {
+    const fgTarget =
+      this.foreground && (this.foreground.kind === "pending" || this.foreground.kind === "active")
+        ? {
+            appName: this.foreground.appName,
+            windowId: this.foreground.windowId,
+            windowTitle: this.foreground.windowTitle,
+          }
+        : null;
+    const desktopTarget =
+      selected?.kind === "desktop"
+        ? selected
+        : fgTarget && !selected
+          ? fgTarget
+          : fgTarget && (fgTarget.windowId || (fgTarget.appName && fgTarget.appName.toLowerCase() !== "desktop"))
+            ? fgTarget
+            : null;
+    if (!desktopTarget) {
       this.capturePlan = null;
       return;
     }
@@ -543,17 +715,28 @@ export class StageWindowController {
       this.platform === "darwin" ? await this.opts.getScreenRecordingState().catch(() => "prompt" as const) : "granted";
 
     let matchedSource = null;
+    let sourceScope: CaptureSourceScope | undefined;
     if (this.platform !== "darwin" || screenRecordingState === "granted") {
       try {
         const sources = await desktopCapturer.getSources({
-          types: ["window"],
+          types: ["window", "screen"],
           thumbnailSize: { width: 0, height: 0 },
           fetchWindowIcons: false,
         });
         const exclude = new Set<string>();
         const ownId = this.window && !this.window.isDestroyed() ? this.window.getMediaSourceId() : "";
         if (ownId) exclude.add(ownId);
-        matchedSource = matchDesktopCaptureSource(selected, sources, exclude);
+        const windowMatch = matchDesktopCaptureSource(desktopTarget, sources, exclude);
+        if (windowMatch) {
+          matchedSource = windowMatch;
+          sourceScope = "window";
+        } else {
+          const screenMatch = matchDesktopScreenSource(sources, exclude);
+          if (screenMatch) {
+            matchedSource = screenMatch;
+            sourceScope = "screen";
+          }
+        }
       } catch {
         matchedSource = null;
       }
@@ -564,6 +747,7 @@ export class StageWindowController {
       env: process.env,
       screenRecordingState,
       matchedSource,
+      sourceScope,
     });
   }
 
@@ -575,10 +759,17 @@ export class StageWindowController {
   private scheduleAutoHideIfIdle(): void {
     if (this.mode === "hidden" || this.mode === "expanded" || this.interacting) return;
     if (this.snapshot.hasActiveSessions) return;
+    if (this.foreground?.kind === "pending" || this.foreground?.kind === "active") return;
     if (this.autoHideTimer) return;
     this.autoHideTimer = setTimeout(() => {
       this.autoHideTimer = null;
-      if (!this.snapshot.hasActiveSessions && this.mode !== "expanded" && !this.interacting) {
+      if (
+        !this.snapshot.hasActiveSessions &&
+        this.foreground?.kind !== "pending" &&
+        this.foreground?.kind !== "active" &&
+        this.mode !== "expanded" &&
+        !this.interacting
+      ) {
         this.hide(false);
       }
     }, AUTO_HIDE_DELAY_MS);
