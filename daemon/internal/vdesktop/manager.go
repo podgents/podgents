@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type ManagerOptions struct {
 	GOARCH         string
 	Backends       map[string]Backend
 	ProbeHealth    func(ctx context.Context, port int) (StreamHealth, bool)
+	IsPIDAlive     func(pid int) bool
 	Now            func() time.Time
 	Logger         *slog.Logger
 	IdleCheckEvery time.Duration
@@ -41,6 +43,7 @@ type Manager struct {
 	goarch         string
 	backends       map[string]Backend
 	probeHealth    func(ctx context.Context, port int) (StreamHealth, bool)
+	isPIDAliveFn   func(pid int) bool
 	now            func() time.Time
 	logger         *slog.Logger
 	idleCheckEvery time.Duration
@@ -78,6 +81,10 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if probeHealth == nil {
 		probeHealth = ProbeStreamHealth
 	}
+	aliveFn := opts.IsPIDAlive
+	if aliveFn == nil {
+		aliveFn = isPIDAlive
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -98,6 +105,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		goarch:         goarch,
 		backends:       backends,
 		probeHealth:    probeHealth,
+		isPIDAliveFn:   aliveFn,
 		now:            nowFn,
 		logger:         logger,
 		idleCheckEvery: checkEvery,
@@ -181,6 +189,7 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 	m.prepareCancel = cancel
 	m.state.Backend = selected
 	m.state.State = v1.VirtualDesktopStatePreparing
+	m.state.PreparingPID = os.Getpid()
 	m.state.Progress = 0
 	m.state.ProgressPhase = "runtime"
 	m.state.ErrorReason = ""
@@ -209,6 +218,7 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.state.PreparingPID = 0
 	if err != nil {
 		if errors.Is(err, context.Canceled) || prepCtx.Err() != nil {
 			m.state.State = idleStateFor(m.spec.Enabled)
@@ -268,6 +278,7 @@ func (m *Manager) Setup(ctx context.Context, onProgress func(Progress)) (State, 
 	m.prepareCancel = cancel
 	m.state.Backend = targetName
 	m.state.State = v1.VirtualDesktopStatePreparing
+	m.state.PreparingPID = os.Getpid()
 	m.state.Progress = 5
 	m.state.ProgressPhase = "setup"
 	m.state.CanSetup = false
@@ -300,6 +311,7 @@ func (m *Manager) Setup(ctx context.Context, onProgress func(Progress)) (State, 
 	probeCancel()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.state.PreparingPID = 0
 	m.state.Progress = 0
 	m.state.ProgressPhase = ""
 	if setupErr != nil {
@@ -429,6 +441,7 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 	m.mu.Lock()
 	m.state.Backend = selected
 	m.state.State = v1.VirtualDesktopStateStarting
+	m.state.PreparingPID = os.Getpid()
 	m.state.ErrorReason = ""
 	m.state.ErrorDetail = ""
 	m.persistLocked()
@@ -437,6 +450,7 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 	inst, err := backend.Start(ctx, spec, mount)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.state.PreparingPID = 0
 	if err != nil {
 		m.state.State = v1.VirtualDesktopStateError
 		m.state.ErrorReason = "start_failed"
@@ -668,8 +682,18 @@ func (m *Manager) reconcileLocked(ctx context.Context, probes map[string]ProbeRe
 	selected, supported, errReason := SelectBackend(m.goos, m.goarch, m.spec.PreferredBackend, probes)
 	m.state.SupportedBackends = supported
 
+	recoveredStale := false
 	if m.state.State == v1.VirtualDesktopStatePreparing || m.state.State == v1.VirtualDesktopStateStarting {
-		return
+		// Recover cleanly when a setup/prepare subprocess was terminated abruptly (for example TerminateProcess on Windows).
+		if m.state.PreparingPID > 0 && !m.isPIDAliveFn(m.state.PreparingPID) {
+			m.state.PreparingPID = 0
+			m.state.Progress = 0
+			m.state.ProgressPhase = ""
+			m.state.State = idleStateFor(m.spec.Enabled)
+			recoveredStale = true
+		} else {
+			return
+		}
 	}
 	if !m.spec.Enabled {
 		if selected == "" {
@@ -682,12 +706,18 @@ func (m *Manager) reconcileLocked(ctx context.Context, probes map[string]ProbeRe
 			m.state.ErrorReason = ""
 			m.state.CanSetup = false
 		}
+		if recoveredStale {
+			m.persistLocked()
+		}
 		return
 	}
 	if selected == "" {
 		m.state.State = v1.VirtualDesktopStateUnavailable
 		m.state.ErrorReason = errReason
 		m.state.CanSetup = primaryCanSetup(m.goos, m.goarch, m.spec.PreferredBackend, probes)
+		if recoveredStale {
+			m.persistLocked()
+		}
 		return
 	}
 	m.state.CanSetup = false
@@ -699,12 +729,20 @@ func (m *Manager) reconcileLocked(ctx context.Context, probes map[string]ProbeRe
 	if b := m.backends[activeBackend]; b != nil && m.state.StreamPort > 0 && b.IsRunning(ctx, m.state) {
 		m.state.State = v1.VirtualDesktopStateRunning
 		m.state.ErrorReason = ""
+		if recoveredStale {
+			m.persistLocked()
+		}
 		return
 	}
 	m.clearRuntimeFieldsLocked()
 	m.state.Backend = selected
-	if m.state.State != v1.VirtualDesktopStateError {
+	if m.state.State != v1.VirtualDesktopStateError || m.state.ErrorReason == "setup_failed" {
 		m.state.State = v1.VirtualDesktopStateSleeping
+		m.state.ErrorReason = ""
+		m.state.ErrorDetail = ""
+	}
+	if recoveredStale {
+		m.persistLocked()
 	}
 }
 
@@ -723,6 +761,7 @@ func (m *Manager) clearRuntimeFieldsLocked() {
 	m.state.StreamToken = ""
 	m.state.Display = ""
 	m.state.PID = 0
+	m.state.PreparingPID = 0
 	m.state.AuxPIDs = nil
 	m.state.DBusAddress = ""
 	m.state.ATSPIAddress = ""

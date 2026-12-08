@@ -135,4 +135,48 @@ describe("virtual desktop shell integration", () => {
     });
     expect(emitted.some((st) => st.state === "preparing" && st.progress_phase === "download" && st.progress === 42 && !st.enabled)).toBe(true);
   });
+
+  it("treats cancelPrepare exit with non-zero code and null signal (Windows TerminateProcess semantics) as cancel", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-cancel-"));
+    const fakeBin = path.join(dir, "podgents");
+    // Trap SIGTERM and exit 1 so Node reports signal=null, code=1 just like Windows TerminateProcess.
+    fs.writeFileSync(
+      fakeBin,
+      [
+        "#!/bin/sh",
+        "trap 'exit 1' TERM",
+        'for a in "$@"; do',
+        '  if [ "$a" = "status" ]; then',
+        '    echo \'{"enabled":false,"state":"unavailable","error_reason":"docker_required","can_setup":true}\'',
+        "    exit 0",
+        "  fi",
+        "done",
+        'echo \'{"event":"progress","phase":"download","percent":25}\'',
+        "while true; do sleep 0.1; done",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+
+    let cancelTriggered = false;
+    const controller = new VirtualDesktopController({
+      daemonBinary: fakeBin,
+      runtimeDataDir: dir,
+      onStatus: (st) => {
+        if (!cancelTriggered && st.state === "preparing" && st.progress === 25) {
+          cancelTriggered = true;
+          expect(controller.cancelPrepare()).toBe(true);
+        }
+      },
+    });
+
+    const result = await controller.setup();
+    expect(cancelTriggered).toBe(true);
+    expect(result).toMatchObject({
+      enabled: false,
+      state: "unavailable",
+      error_reason: "docker_required",
+      can_setup: true,
+    });
+  });
 });

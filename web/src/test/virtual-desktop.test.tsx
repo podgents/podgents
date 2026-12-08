@@ -294,6 +294,18 @@ describe("VirtualDesktopCard", () => {
     expect(await screen.findByText("异常")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "官网下载" }));
     expect(errBridge.openDockerDownload).toHaveBeenCalledTimes(1);
+
+    // Returning focus to the window after installing Docker manually rechecks setup_failed automatically.
+    vi.mocked(errBridge.status).mockResolvedValueOnce({
+      enabled: false,
+      state: "off",
+      backend: "docker",
+    });
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(screen.queryByText("异常")).not.toBeInTheDocument();
+      expect(screen.getByRole("switch", { name: "虚拟桌面" })).not.toBeDisabled();
+    });
   });
 });
 

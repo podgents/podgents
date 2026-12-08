@@ -749,3 +749,116 @@ func TestWindowsDockerSetupRepairsConfigContextAndPermission(t *testing.T) {
 		}
 	})
 }
+
+func TestWindowsDockerSetupWingetUACCancelSkipsFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{"win32 ERROR_CANCELLED", 1223},
+		{"signed HRESULT 0x800704c7", -2147023673},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			downloads := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				downloads++
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			fh := newFakeDockerHost(t)
+			fh.winInfo = windowsHostInfo{Probed: true, Build: 22631, Edition: "Core", ProductType: 1}
+			fh.paths["wsl.exe"] = `C:\Windows\System32\wsl.exe`
+			fh.paths["winget.exe"] = `C:\Windows\System32\winget.exe`
+			fh.runFn = func(_ context.Context, name string, _ ...string) ([]byte, int, error) {
+				if strings.HasSuffix(name, "wsl.exe") {
+					return encodeUTF16LE("Default Version: 2\n", true), 0, nil
+				}
+				return []byte("canceled"), tc.code, errors.New("canceled")
+			}
+
+			b := &DockerBackend{
+				DataDir:      t.TempDir(),
+				GOOS:         "windows",
+				GOARCH:       "amd64",
+				InstallerURL: srv.URL + "/installer.exe",
+				HTTPClient:   srv.Client(),
+				hostImpl:     fh,
+			}
+			err := b.Setup(context.Background(), nil)
+			var sErr *SetupError
+			if !errors.As(err, &sErr) || sErr.Reason != v1.VirtualDesktopReasonDockerElevationCanceled {
+				t.Fatalf("expected docker_elevation_canceled, got %v", err)
+			}
+			if downloads != 0 || len(fh.elevatedLog) != 0 {
+				t.Fatalf("must not fall back to download/elevate after winget UAC cancel (downloads=%d elevated=%d)", downloads, len(fh.elevatedLog))
+			}
+		})
+	}
+}
+
+func TestManagerRecoversStalePreparingPIDAndSetupFailed(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
+	if err := WriteState(dataDir, State{
+		Enabled:       false,
+		State:         v1.VirtualDesktopStatePreparing,
+		Backend:       "docker",
+		PreparingPID:  424242,
+		Progress:      42,
+		ProgressPhase: "download",
+		UpdatedAt:     now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	alive := true
+	fb := &fakeBackend{
+		name:  "docker",
+		probe: ProbeResult{Supported: true, Available: false, CanSetup: true, MissingReason: v1.VirtualDesktopReasonDockerRequired},
+	}
+	mgr, err := NewManager(ManagerOptions{
+		DataDir:    dataDir,
+		GOOS:       "windows",
+		GOARCH:     "amd64",
+		Backends:   map[string]Backend{"docker": fb},
+		IsPIDAlive: func(pid int) bool { return pid == 424242 && alive },
+		Now:        func() time.Time { return now.Add(time.Second) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if st := mgr.Status(context.Background()); st.State != v1.VirtualDesktopStatePreparing || st.Progress != 42 {
+		t.Fatalf("alive preparing process must remain preparing, got %+v", st)
+	}
+
+	// Simulate abrupt TerminateProcess exit on Windows.
+	alive = false
+	st := mgr.Status(context.Background())
+	if st.State != v1.VirtualDesktopStateUnavailable || st.ErrorReason != v1.VirtualDesktopReasonDockerRequired || !st.CanSetup || st.Progress != 0 || st.PreparingPID != 0 {
+		t.Fatalf("expected stale preparing recovered cleanly, got %+v", st)
+	}
+	persisted, ok := ReadState(dataDir)
+	if !ok || persisted.State != v1.VirtualDesktopStateUnavailable || persisted.PreparingPID != 0 {
+		t.Fatalf("expected repaired state persisted to disk, got ok=%v st=%+v", ok, persisted)
+	}
+
+	// Verify setup_failed clears automatically once Docker becomes available even when enabled=true.
+	if err := mgr.ReloadConfig(Config{Enabled: true, Backend: "docker"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteState(dataDir, State{
+		Enabled:     true,
+		State:       v1.VirtualDesktopStateError,
+		Backend:     "docker",
+		ErrorReason: "setup_failed",
+		UpdatedAt:   now.Add(2 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fb.probe = ProbeResult{Supported: true, Available: true}
+	if recovered := mgr.Status(context.Background()); recovered.State != v1.VirtualDesktopStateSleeping || recovered.ErrorReason != "" {
+		t.Fatalf("expected setup_failed cleared into sleeping, got %+v", recovered)
+	}
+}

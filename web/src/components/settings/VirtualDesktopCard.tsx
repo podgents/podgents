@@ -93,7 +93,9 @@ export function VirtualDesktopCard({
   }, [bridge]);
 
   // Refresh availability silently when returning to the window after installing/starting Docker or toggling BIOS settings.
-  const shouldWatchFocus = status?.state === "unavailable" && !busy;
+  const shouldWatchFocus =
+    (status?.state === "unavailable" || (status?.state === "error" && status?.error_reason === "setup_failed")) &&
+    !busy;
   useEffect(() => {
     if (!shouldWatchFocus) return;
     let active = true;

@@ -109,6 +109,7 @@ export class VirtualDesktopController {
   private readonly statePath: string;
   private readonly configPath: string;
   private activeChild: ChildProcess | null = null;
+  private readonly canceledChildren = new WeakSet<ChildProcess>();
   private lastStatus: VirtualDesktopStatus = {
     enabled: false,
     state: "off",
@@ -193,11 +194,12 @@ export class VirtualDesktopController {
     return parsed;
   }
 
-  /** Cancels any active runtime download or image pull initiated by start/restart. */
+  /** Cancels any active runtime download or image pull initiated by setup/start/restart. */
   cancelPrepare(): boolean {
     const child = this.activeChild;
     if (!child || child.killed) return false;
     this.activeChild = null;
+    this.canceledChildren.add(child);
     child.kill("SIGTERM");
     return true;
   }
@@ -294,7 +296,7 @@ export class VirtualDesktopController {
           resolve(finalStatus);
           return;
         }
-        if (signal === "SIGTERM" || signal === "SIGINT") {
+        if (this.canceledChildren.has(child) || signal === "SIGTERM" || signal === "SIGINT") {
           void this.status().then(resolve, () => resolve(this.lastStatus));
           return;
         }

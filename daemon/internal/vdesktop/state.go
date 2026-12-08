@@ -37,6 +37,7 @@ type State struct {
 	StreamToken       string     `json:"stream_token,omitempty"`
 	Display           string     `json:"display,omitempty"`
 	PID               int        `json:"pid,omitempty"`
+	PreparingPID      int        `json:"preparing_pid,omitempty"`
 	AuxPIDs           []int      `json:"aux_pids,omitempty"`
 	DBusAddress       string     `json:"dbus_address,omitempty"`
 	ATSPIAddress      string     `json:"atspi_address,omitempty"`

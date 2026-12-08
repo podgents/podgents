@@ -32,6 +32,10 @@ const (
 	maxDockerInstallerBytes = 2 << 30
 	// winExitRebootRequired matches Windows ERROR_SUCCESS_REBOOT_REQUIRED (3010).
 	winExitRebootRequired = 3010
+	// winExitUserCancelled matches Windows ERROR_CANCELLED (1223) when the user declines UAC.
+	winExitUserCancelled uint32 = 1223
+	// winHResultUserCancelled matches HRESULT_FROM_WIN32(ERROR_CANCELLED) (0x800704c7 / -2147023673).
+	winHResultUserCancelled uint32 = 0x800704c7
 	// winExitDockerAlreadyCurrent is returned by Docker Desktop Installer when the target version is already installed.
 	winExitDockerAlreadyCurrent = 3
 	// dockerDesktopDownloadTimeout caps a slow corporate/home download of Docker Desktop Installer.exe.
@@ -390,6 +394,11 @@ func isDockerPermissionError(text string) bool {
 		strings.Contains(text, "拒绝访问")
 }
 
+func isWinUACCancelExitCode(code int) bool {
+	u := uint32(code)
+	return u == winExitUserCancelled || u == winHResultUserCancelled
+}
+
 func isDockerWSLError(text string) bool {
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "0x800701bc") ||
@@ -688,7 +697,7 @@ func (b *DockerBackend) ensureWindowsWSL2(ctx context.Context, resumeAfterReboot
 
 	if wslPath, err := h.LookPath("wsl.exe"); err == nil && wslPath != "" {
 		code, canceled, runErr := h.RunElevated(ctx, wslPath, "--install", "--no-distribution")
-		if canceled {
+		if canceled || isWinUACCancelExitCode(code) {
 			return &SetupError{Reason: v1.VirtualDesktopReasonDockerElevationCanceled, Detail: "administrator approval canceled"}
 		}
 		if code == winExitRebootRequired {
@@ -735,7 +744,7 @@ func (b *DockerBackend) ensureWindowsWSL2(ctx context.Context, resumeAfterReboot
 			"/all",
 			"/norestart",
 		)
-		if canceled {
+		if canceled || isWinUACCancelExitCode(code) {
 			return &SetupError{Reason: v1.VirtualDesktopReasonDockerElevationCanceled, Detail: "administrator approval canceled"}
 		}
 		if code == winExitRebootRequired {
@@ -859,6 +868,9 @@ func (b *DockerBackend) installOrUpgradeWindowsDocker(
 			"--silent",
 			"--override", overrideArgs,
 		)
+		if isWinUACCancelExitCode(code) {
+			return &SetupError{Reason: v1.VirtualDesktopReasonDockerElevationCanceled, Detail: "administrator approval canceled"}
+		}
 		if code == winExitRebootRequired {
 			_ = writePendingDockerSetup(b.DataDir, pendingDockerSetup{
 				Reason:    v1.VirtualDesktopReasonDockerRestartRequired,
