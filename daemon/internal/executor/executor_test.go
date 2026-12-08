@@ -750,24 +750,29 @@ func TestRunLeaseReportsDeterministicPathFailure(t *testing.T) {
 	}
 }
 
-// TestClassifyToolFailure separates timeout, over-long path and a normal exit.
+// TestClassifyToolFailure separates timeout, over-long path, context overflow, stale session, and a normal exit.
 func TestClassifyToolFailure(t *testing.T) {
 	cases := []struct {
 		name        string
 		err         error
 		text        string
+		resumed     bool
 		wantReason  string
+		wantStage   string
 		wantRetries bool
 	}{
 		{"path", errors.New("exit status 1"),
-			"Error: ENAMETOOLONG: name too long, mkdir '/Users/x/sessions/--very-long--'", ReasonWorkdirTooLong, false},
-		{"timeout", context.DeadlineExceeded, "", ReasonToolTimeout, true},
-		{"plain", errors.New("exit status 2"), "boom", ReasonToolExited, true},
+			"Error: ENAMETOOLONG: name too long, mkdir '/Users/x/sessions/--very-long--'", false, ReasonWorkdirTooLong, "tool", false},
+		{"timeout", context.DeadlineExceeded, "", false, ReasonToolTimeout, "tool", true},
+		{"overflow", errors.New("exit status 1"), "prompt is too long: 215432 tokens > 200000 maximum", true, ReasonContextOverflow, "context", true},
+		{"stale_resumed", errors.New("exit status 1"), "No conversation found with session ID abc", true, ReasonStaleSession, "context", true},
+		{"stale_not_resumed", errors.New("exit status 1"), "No conversation found with session ID abc", false, ReasonToolExited, "tool", true},
+		{"plain", errors.New("exit status 2"), "boom", false, ReasonToolExited, "tool", true},
 	}
 	for _, tc := range cases {
-		reason, retryable := classifyToolFailure(tc.err, tc.text)
-		if reason != tc.wantReason || retryable != tc.wantRetries {
-			t.Fatalf("%s: got %q/%v, want %q/%v", tc.name, reason, retryable, tc.wantReason, tc.wantRetries)
+		reason, stage, retryable, _ := classifyToolFailure(tc.err, tc.text, tc.resumed)
+		if reason != tc.wantReason || stage != tc.wantStage || retryable != tc.wantRetries {
+			t.Fatalf("%s: got %q/%q/%v, want %q/%q/%v", tc.name, reason, stage, retryable, tc.wantReason, tc.wantStage, tc.wantRetries)
 		}
 	}
 }

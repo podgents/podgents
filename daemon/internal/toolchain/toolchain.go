@@ -65,6 +65,7 @@ type Usage struct {
 	OutputTokens          int64          `json:"output_tokens"`
 	CacheReadInputTokens  int64          `json:"cache_read_input_tokens,omitempty"`
 	CacheWriteInputTokens int64          `json:"cache_write_input_tokens,omitempty"`
+	ContextTokens         int64          `json:"context_tokens,omitempty"`
 	TotalTokens           int64          `json:"total_tokens"`
 	Completeness          string         `json:"completeness"`
 	Raw                   map[string]any `json:"raw,omitempty"`

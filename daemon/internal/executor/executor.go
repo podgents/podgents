@@ -47,6 +47,8 @@ const (
 	ReasonQuotaExceeded   = "quota_exceeded"
 	ReasonRateLimited     = "rate_limited"
 	ReasonAuthExpired     = "auth_expired"
+	ReasonContextOverflow = "context_overflow"
+	ReasonStaleSession    = "stale_session"
 )
 
 // ControlPlane is the minimal control-plane protocol the executor needs
@@ -511,7 +513,11 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 			reason == "dir_not_recorded" || reason == "required_when_rebuilding_session" ||
 			reason == "required_when_recreating_dir" {
 			// The server cannot verify the resume: retry once by rebuilding and disclose the gap.
+			// Also update reuse so the tool actually starts a fresh session with the full bootstrap prompt.
+			reuse.sessionReuse = "rebuilt"
+			reuse.sessionID = ""
 			startedReq.SessionReuse = "rebuilt"
+			startedReq.SessionRef = ""
 			startedReq.DirReuse = "recreated"
 			startedReq.ContextGap = "server_required_rebuild"
 			_, err = e.startRun(ctx, lease, startedReq)
@@ -544,9 +550,29 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 		e.finishWithFailure(record, "skills", true, "retry_run", "builtin_cli_unavailable", err)
 		return err
 	}
+	if lease.ForceNewSession {
+		_ = e.store.ClearSession(record.WorkspaceID, record.TopicID, record.AgentID, record.Tool)
+	}
 	// Materialize attachments, then put local paths in the prompt: images and text are read as local files.
-	materialized := e.materializeAttachments(ctx, lease.RunID, dir, lease.Attachments)
-	prompt := lease.PromptPrefix + "\n\n" + lease.DynamicContext + attachmentPromptSection(materialized)
+	// When resuming an active session with a delta ResumePrompt, scope attachments to newly arrived messages.
+	usingResumePrompt := reuse.sessionReuse == "resumed" && strings.TrimSpace(lease.ResumePrompt) != ""
+	attachmentsForRun := lease.Attachments
+	if usingResumePrompt && lease.ResumeAfterSequence > 0 {
+		deltaAttachments := make([]v1.RunAttachment, 0, len(lease.Attachments))
+		for _, att := range lease.Attachments {
+			if att.Sequence == 0 || att.Sequence > lease.ResumeAfterSequence {
+				deltaAttachments = append(deltaAttachments, att)
+			}
+		}
+		attachmentsForRun = deltaAttachments
+	}
+	materialized := e.materializeAttachments(ctx, lease.RunID, dir, attachmentsForRun)
+	var prompt string
+	if usingResumePrompt {
+		prompt = lease.ResumePrompt + attachmentPromptSection(materialized)
+	} else {
+		prompt = lease.PromptPrefix + "\n\n" + lease.DynamicContext + attachmentPromptSection(materialized)
+	}
 	env := append(environmentPairs(lease.Execution), e.runCredentialEnv(lease, record.WorkspaceID)...)
 	env = append(env, e.repositoryEnv(record.WorkspaceID)...)
 	env = append(env, builtinEnv.Env...)
@@ -796,7 +822,7 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 		case waitErr := <-waitCh:
 			drainEvents()
 			logs.Flush(ctx)
-			return e.finishAttempt(ctx, record, lease, session, waitErr, stop, lastActivity, toolCalls, errorText, changes)
+			return e.finishAttempt(ctx, record, lease, session, reuse.sessionReuse == "resumed", waitErr, stop, lastActivity, toolCalls, errorText, changes)
 		}
 	}
 }
@@ -885,7 +911,7 @@ func isNoReply(reply string) bool {
 }
 
 func (e *Executor) finishAttempt(ctx context.Context, record AttemptRecord, lease *v1.RunLease,
-	session Session, waitErr error, stop stopReason, lastActivity time.Time, toolCalls []v1.RunToolCall,
+	session Session, resumed bool, waitErr error, stop stopReason, lastActivity time.Time, toolCalls []v1.RunToolCall,
 	errorText string, changes filechanges.Snapshot) error {
 	duration := time.Since(record.StartedAt).Milliseconds()
 	if duration < 0 {
@@ -923,17 +949,16 @@ func (e *Executor) finishAttempt(ctx context.Context, record AttemptRecord, leas
 		}
 	case waitErr != nil:
 		result.State = v1.AttemptResultFailed
-		reason, retryable := classifyToolFailure(waitErr, errorText)
-		continueKey := "retry_run"
-		if !retryable {
-			// Deterministic failures get no continue entry: repeating yields the same error.
-			continueKey = ""
-		}
+		reason, stage, retryable, continueKey := classifyToolFailure(waitErr, errorText, resumed)
 		result.Failure = &v1.RunFailure{
-			Stage: "tool", Reason: reason, Retryable: retryable, ContinueKey: continueKey,
+			Stage: stage, Reason: reason, Retryable: retryable, ContinueKey: continueKey,
 		}
 		if strings.TrimSpace(errorText) != "" {
 			result.Failure.Detail = redactFailureDetail(errorText)
+		}
+		if reason == ReasonContextOverflow || reason == ReasonStaleSession {
+			result.SessionRef = ""
+			_ = e.store.ClearSession(record.WorkspaceID, record.TopicID, record.AgentID, record.Tool)
 		}
 	default:
 		reply := strings.TrimSpace(session.Result())
@@ -951,8 +976,10 @@ func (e *Executor) finishAttempt(ctx context.Context, record AttemptRecord, leas
 		e.logger().Error("persist_result_failed", "error", err.Error(), "run_id", lease.RunID)
 		return err
 	}
-	_ = e.store.SaveSession(record.WorkspaceID, record.TopicID, record.AgentID, record.Tool,
-		result.SessionRef, result.DirRef)
+	if result.SessionRef != "" {
+		_ = e.store.SaveSession(record.WorkspaceID, record.TopicID, record.AgentID, record.Tool,
+			result.SessionRef, result.DirRef)
+	}
 	e.submitPending(ctx)
 	return nil
 }
@@ -1090,13 +1117,19 @@ func (e *Executor) contextReuse(record AttemptRecord, lease *v1.RunLease, dir st
 	dirExisted bool) (reuseDecision, string) {
 	decision := reuseDecision{sessionReuse: "new", dirReuse: "new"}
 	sessionRecord, hasSession := e.store.Session(record.WorkspaceID, record.TopicID, record.AgentID, record.Tool)
-	if sessionRecord.SessionID != "" {
-		decision.sessionID = sessionRecord.SessionID
-		decision.sessionReuse = "rebuilt"
-	}
-	if lease.SessionAvailable && lease.SessionRef != "" && sessionRecord.SessionID == lease.SessionRef {
-		decision.sessionID = lease.SessionRef
-		decision.sessionReuse = "resumed"
+	if lease.ForceNewSession {
+		if sessionRecord.SessionID != "" || lease.RotationReason != "" {
+			decision.sessionReuse = "rebuilt"
+		}
+	} else {
+		if sessionRecord.SessionID != "" {
+			decision.sessionID = sessionRecord.SessionID
+			decision.sessionReuse = "rebuilt"
+		}
+		if lease.SessionAvailable && lease.SessionRef != "" && sessionRecord.SessionID == lease.SessionRef {
+			decision.sessionID = lease.SessionRef
+			decision.sessionReuse = "resumed"
+		}
 	}
 	if dirExisted {
 		decision.dirReuse = "resumed"
@@ -1104,7 +1137,9 @@ func (e *Executor) contextReuse(record AttemptRecord, lease *v1.RunLease, dir st
 		decision.dirReuse = "recreated"
 	}
 	gaps := make([]string, 0, 2)
-	if decision.sessionReuse != "resumed" && hasSession {
+	if lease.ForceNewSession && lease.RotationReason != "" {
+		gaps = append(gaps, "session_rotated:"+lease.RotationReason)
+	} else if decision.sessionReuse != "resumed" && hasSession {
 		gaps = append(gaps, "session_rebuilt")
 	}
 	if decision.dirReuse == "recreated" {
@@ -1569,37 +1604,88 @@ func classifyStartFailure(err error) (reason, stage, continueKey string, retryab
 
 // classifyToolFailure maps tool process exits to stable reason codes.
 // Deterministic errors like path length and permissions must not be retried, or they repeat.
-func classifyToolFailure(waitErr error, errorText string) (reason string, retryable bool) {
+func classifyToolFailure(waitErr error, errorText string, resumed bool) (reason, stage string, retryable bool, continueKey string) {
 	message := waitErr.Error() + "\n" + errorText
 	lower := strings.ToLower(message)
 	switch {
 	case errors.Is(waitErr, context.DeadlineExceeded) || strings.Contains(lower, "timed out"):
-		return ReasonToolTimeout, true
+		return ReasonToolTimeout, "tool", true, "retry_run"
 	case strings.Contains(message, "ENAMETOOLONG") || errors.Is(waitErr, toolchain.ErrWorkdirTooLong):
-		return ReasonWorkdirTooLong, false
+		return ReasonWorkdirTooLong, "tool", false, ""
+	case isContextOverflowMessage(lower):
+		return ReasonContextOverflow, "context", true, "rotate_session"
+	case resumed && isStaleSessionMessage(lower):
+		return ReasonStaleSession, "context", true, "rotate_session"
 	case strings.Contains(lower, "usage_limit_reached") ||
 		strings.Contains(lower, "insufficient_quota") ||
 		strings.Contains(lower, "quota exceeded") ||
 		strings.Contains(lower, "credit balance is too low") ||
 		strings.Contains(lower, "billing hard limit"):
-		return ReasonQuotaExceeded, true
+		return ReasonQuotaExceeded, "tool", true, "retry_run"
 	case strings.Contains(lower, "rate_limit") ||
 		strings.Contains(lower, "rate limit") ||
 		strings.Contains(lower, "too many requests") ||
 		strings.Contains(lower, "http 429") ||
 		strings.Contains(lower, "status 429") ||
 		strings.Contains(lower, "error 429"):
-		return ReasonRateLimited, true
+		return ReasonRateLimited, "tool", true, "retry_run"
 	case strings.Contains(lower, "authentication_error") ||
 		strings.Contains(lower, "invalid_api_key") ||
 		strings.Contains(lower, "token expired") ||
 		strings.Contains(lower, "not logged in") ||
 		strings.Contains(lower, "unauthorized") ||
 		strings.Contains(lower, "http 401"):
-		return ReasonAuthExpired, true
+		return ReasonAuthExpired, "tool", true, "retry_run"
 	default:
-		return ReasonToolExited, true
+		return ReasonToolExited, "tool", true, "retry_run"
 	}
+}
+
+func isContextOverflowMessage(lower string) bool {
+	patterns := []string{
+		"context_length_exceeded",
+		"context length exceeded",
+		"maximum context length",
+		"prompt is too long",
+		"prompt too long",
+		"input is too long",
+		"exceeds the context window",
+		"exceeds context window",
+		"context window exceeded",
+		"context_window_exceeded",
+		"token limit exceeded",
+		"too many tokens",
+		"max_tokens_exceeded",
+		"request_too_large",
+	}
+	for _, p := range patterns {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStaleSessionMessage(lower string) bool {
+	patterns := []string{
+		"session not found",
+		"no conversation found",
+		"conversation not found",
+		"unknown session",
+		"invalid session",
+		"session does not exist",
+		"session expired",
+		"thread not found",
+		"failed to resume session",
+		"cannot resume session",
+		"could not resume",
+	}
+	for _, p := range patterns {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // Failure text may contain tokens and env vars: keep only diagnostic content before recording it.

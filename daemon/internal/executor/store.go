@@ -291,6 +291,21 @@ func (s *Store) SaveSession(workspaceID, topicID, agentID, tool, sessionID, dir 
 	return s.persistLocked()
 }
 
+// ClearSession removes the cached tool session ID for a topic + agent + tool while keeping the directory record.
+func (s *Store) ClearSession(workspaceID, topicID, agentID, tool string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := sessionKey(workspaceID, topicID, agentID, tool)
+	record, ok := s.data.Sessions[key]
+	if !ok || record.SessionID == "" {
+		return nil
+	}
+	record.SessionID = ""
+	record.SessionUpdated = time.Now().UTC()
+	s.data.Sessions[key] = record
+	return s.persistLocked()
+}
+
 func sessionKey(workspaceID, topicID, agentID, tool string) string {
 	return workspaceID + "|" + topicID + "|" + agentID + "|" + tool
 }

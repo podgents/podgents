@@ -24,10 +24,10 @@ func TestAttemptSummaryProjectionOmitsToolCalls(t *testing.T) {
 	}
 	// One destination per column: both scans are written positionally, so a drifting projection would
 	// silently shift every field after it.
-	if got, want := columnCount(attemptColumns), 31; got != want {
+	if got, want := columnCount(attemptColumns), 32; got != want {
 		t.Fatalf("detail projection has %d columns, want %d", got, want)
 	}
-	if got, want := columnCount(attemptSummaryColumns), 31; got != want {
+	if got, want := columnCount(attemptSummaryColumns), 32; got != want {
 		t.Fatalf("list projection has %d columns, want %d", got, want)
 	}
 }
@@ -53,7 +53,7 @@ func TestScanAttemptSummaryReadsToolCallCount(t *testing.T) {
 func TestScanAttemptReportsToolCallCount(t *testing.T) {
 	values := attemptSummaryValues(0)
 	// Detail projection: the count column is replaced by the trace JSON.
-	values[23] = []byte(`[{"name":"bash"},{"name":"read"}]`)
+	values[24] = []byte(`[{"name":"bash"},{"name":"read"}]`)
 
 	attempt, err := scanAttempt(fakeRow{values: values})
 	if err != nil {
@@ -106,6 +106,7 @@ func attemptSummaryValues(count int) []any {
 		"model",            // model
 		3,                  // config_version
 		"session",          // session_ref
+		1,                  // session_epoch
 		"new",              // session_reuse
 		"dir",              // dir_ref
 		"new",              // dir_reuse

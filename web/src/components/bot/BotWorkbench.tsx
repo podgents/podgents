@@ -24,6 +24,7 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { AgentMark } from "@/components/agents/AgentMark";
 import { BotConfigPane, botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
+import { BotContextRing } from "@/components/bot/BotContextRing";
 import { isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
 import { BotPanel, type BotPanelTab } from "@/components/bot/BotPanel";
 import { BotStageDialog } from "@/components/bot/BotStageDialog";
@@ -49,6 +50,7 @@ import { useBelow } from "@/hooks/use-mobile";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import {
   useBot,
+  useBotContext,
   useBotFollowups,
   useBotMemory,
   useBotMemoryEntries,
@@ -209,6 +211,7 @@ export function BotWorkbench({
   const followupsState = useBotFollowups(session.config, agentId, { enabled: inspectorDataEnabled, stream });
   const memoryState = useBotMemory(session.config, agentId, { enabled: inspectorDataEnabled, stream });
   const memoryEntriesState = useBotMemoryEntries(session.config, agentId, { enabled: inspectorDataEnabled, stream });
+  const contextState = useBotContext(session.config, agentId, { enabled: inspectorDataEnabled, stream });
   const takeoversState = useBotTakeovers(session.config, agentId, { enabled: botEnabled, stream });
 
   const conversation = useConversation(session.config, homeTopicId, stream);
@@ -696,6 +699,15 @@ export function BotWorkbench({
   const renderTakeoverSystemNote = useCallback(
     (message: { id: string; created_at: string; meta?: Record<string, unknown> }) => {
       const meta = (message.meta ?? {}) as Record<string, unknown>;
+      if (meta["type"] === "bot_context_reset") {
+        return (
+          <div className="mx-4 my-3 flex items-center gap-3 text-micro text-ink-4 desk:mx-6" role="separator">
+            <span className="h-px flex-1 bg-line-soft" aria-hidden="true" />
+            <span>{t("bot.context.resetMarker")}</span>
+            <span className="h-px flex-1 bg-line-soft" aria-hidden="true" />
+          </div>
+        );
+      }
       if (meta["type"] !== "bot_takeover") return null;
       const takeoverId = typeof meta["takeover_id"] === "string" ? meta["takeover_id"] : "";
       if (!takeoverId) return null;
@@ -732,6 +744,7 @@ export function BotWorkbench({
       handleTakeTakeoverScreen,
       takeoverBusyId,
       takeoverById,
+      t,
     ],
   );
 
@@ -971,6 +984,11 @@ export function BotWorkbench({
     memoryEntries: memoryEntriesState.data ?? [],
     memoryEntriesLoading: memoryEntriesState.loading,
     memoryEntriesFailure: memoryEntriesState.failure,
+    context: contextState.data,
+    onContextUpdated: (next: typeof contextState.data) => {
+      contextState.setData(next);
+      void conversation.actions.sync("delta");
+    },
     memoryDraft,
     onMemoryDraftChange: setMemoryDraft,
     onReloadMemory: memoryState.reload,
@@ -1191,6 +1209,15 @@ export function BotWorkbench({
             />
 
             <div className="ml-auto flex flex-none items-center gap-0.5 sm:gap-1">
+              <BotContextRing
+                context={contextState.data ?? bot.status.context}
+                onClick={() => {
+                  setPanelTab("memory");
+                  if (compactPanel) setDrawerOpen(true);
+                  else setPanelOpen(true);
+                }}
+                className="mr-0.5"
+              />
               {canManage ? (
                 <Button
                   size={isDrawer ? "icon" : "sm"}

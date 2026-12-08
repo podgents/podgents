@@ -49,10 +49,12 @@ type attachmentRef struct {
 
 // promptContext is the result of one assembly.
 type promptContext struct {
-	Prefix     string
-	PrefixHash string
-	Dynamic    string
-	Sources    []v1.ContextSource
+	Prefix              string
+	PrefixHash          string
+	Dynamic             string
+	ResumePrompt        string
+	ResumeAfterSequence int64
+	Sources             []v1.ContextSource
 	// Attachments are the files referenced by this turn's context; the executor fetches them
 	// into the working directory so tools can read images and text as local files.
 	Attachments     []v1.RunAttachment
@@ -435,8 +437,14 @@ func (s *Service) pendingInputs(ctx context.Context, workspaceID, runID string) 
 //
 // inputs are the items delivered to this run; the topic history is loaded up to the watermark.
 func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID string, execution *agent.Execution,
-	run Run, inputs []RunInput) (promptContext, error) {
+	run Run, inputs []RunInput, plan *botSessionPlan) (promptContext, error) {
 	budget := s.opts.ContextBudgetTokens
+	if run.AttemptCount >= 1 && strings.TrimSpace(run.FailureReason) == "context_overflow" && budget > 4000 {
+		budget = budget / 2
+		if budget < 4000 {
+			budget = 4000
+		}
+	}
 	prefix := buildPrefix(execution, budget)
 	sum := sha256.Sum256([]byte(prefix))
 	prefixHash := "sha256:" + hex.EncodeToString(sum[:])
@@ -455,6 +463,27 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	history, err := s.loadPromptMessages(ctx, workspaceID, topicID, run.InputWatermark)
 	if err != nil {
 		return promptContext{}, err
+	}
+	if plan != nil && plan.HistoryFloor > 0 {
+		filtered := make([]promptSource, 0, len(history))
+		for _, msg := range history {
+			if msg.Sequence > plan.HistoryFloor {
+				filtered = append(filtered, msg)
+			}
+		}
+		history = filtered
+	}
+	if plan != nil && strings.TrimSpace(plan.Summary) != "" && plan.CoveredThrough > 0 && len(history) > 0 {
+		// History is ordered newest-first. Keep all messages after CoveredThrough, plus at least
+		// the latest 4 messages as immediate conversational anchors.
+		const minAnchors = 4
+		trimmed := make([]promptSource, 0, len(history))
+		for i, msg := range history {
+			if msg.Sequence > plan.CoveredThrough || i < minAnchors {
+				trimmed = append(trimmed, msg)
+			}
+		}
+		history = trimmed
 	}
 
 	inputMessageIDs := make([]string, 0, len(inputs))
@@ -504,8 +533,8 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 		}
 		reposBlock = repositoryRoster(repositories)
 	}
-	intro := promptIntro(topicID, topicRow, run, firstRun, len(inputBodies),
-		hasPermissionPoint(execution.PermissionPoints, v1.PermTopicMessage))
+	canPost := hasPermissionPoint(execution.PermissionPoints, v1.PermTopicMessage)
+	intro := promptIntro(topicID, topicRow, run, firstRun, len(inputBodies), canPost)
 	// Bot memory, associative recall, open todos, and wakeup provenance are injected strictly into
 	// Dynamic so the stable Prefix and PrefixHash remain cacheable across memory/todo edits.
 	recallCueParts := make([]string, 0, 3)
@@ -521,7 +550,7 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	if botErr != nil {
 		return promptContext{}, botErr
 	}
-	botBlock := renderBotPromptSection(execution.AgentID, topicRow.Kind, botCtx)
+	botBlock := renderBotPromptSection(execution.AgentID, topicRow.Kind, botCtx, plan)
 
 	// Messages are added newest to oldest until the dynamic budget is exhausted; the newest one
 	// is always kept. The intro, bot context, and repository sections are already fixed, so their
@@ -655,15 +684,32 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 		builder.WriteString("- 本次为自主唤醒：若检查后无实质进展、无新发现且不需要人工介入，请勿发消息，仅输出 " + v1.NoReplyToken + " 保持静默。\n")
 	}
 
+	var resumePrompt string
+	var resumeAfterSeq int64
+	if plan != nil && plan.CanResume {
+		resumeAfterSeq = plan.ResumeAfterSequence
+		deltaMessages := make([]promptSource, 0, len(selected))
+		for _, msg := range selected {
+			if msg.Sequence > resumeAfterSeq {
+				deltaMessages = append(deltaMessages, msg)
+			}
+		}
+		resumePrompt = buildBotResumePrompt(execution, run, prefixHash, plan, botCtx,
+			deltaMessages, names, attachments, inputBodies, inputWatermarks,
+			leaseAttachments(orderedAttachments), canPost)
+	}
+
 	return promptContext{
-		Prefix:          prefix,
-		PrefixHash:      prefixHash,
-		Dynamic:         builder.String(),
-		Sources:         sources,
-		Attachments:     leaseAttachments(orderedAttachments),
-		TrimmedMessages: omitted,
-		EstimatedTokens: estimateTokens(prefix) + used,
-		BudgetTokens:    budget,
+		Prefix:              prefix,
+		PrefixHash:          prefixHash,
+		Dynamic:             builder.String(),
+		ResumePrompt:        resumePrompt,
+		ResumeAfterSequence: resumeAfterSeq,
+		Sources:             sources,
+		Attachments:         leaseAttachments(orderedAttachments),
+		TrimmedMessages:     omitted,
+		EstimatedTokens:     estimateTokens(prefix) + used,
+		BudgetTokens:        budget,
 	}, nil
 }
 
