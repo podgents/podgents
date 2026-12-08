@@ -34,8 +34,6 @@ const (
 	ProtocolACP Protocol = "acp"
 	// ProtocolOpenCode is the opencode NDJSON event protocol (run --format json).
 	ProtocolOpenCode Protocol = "opencode"
-	// ProtocolAntigravity is agy's print+stream-json protocol (-p … --output-format stream-json).
-	ProtocolAntigravity Protocol = "antigravity"
 	// ProtocolOpenClaw is openclaw's one-shot JSON result protocol (agent --json --session-id).
 	ProtocolOpenClaw Protocol = "openclaw"
 	// ProtocolCopilot is GitHub Copilot CLI's headless JSONL protocol (--output-format json --allow-all --no-ask-user).
@@ -153,7 +151,8 @@ var descriptors = []Descriptor{
 		ProjectSkills: []string{".grok", "skills"}, UserSkills: []string{".grok", "skills"},
 	},
 	{
-		Tool: Antigravity, Binary: "agy", DisplayName: "Antigravity", Protocol: ProtocolAntigravity,
+		Tool: Antigravity, Binary: "agy", DisplayName: "Antigravity", Protocol: ProtocolACP,
+		LaunchArgs:    []string{"acp", "--dangerously-skip-permissions"},
 		ProjectSkills: []string{".agents", "skills"}, UserSkills: []string{".gemini", "antigravity-cli", "skills"},
 	},
 	{

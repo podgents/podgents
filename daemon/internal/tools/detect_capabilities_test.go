@@ -222,6 +222,7 @@ func TestAntigravityDetectionAuthModelsAndCapabilities(t *testing.T) {
 		"  --effort                        Reasoning effort (low|medium|high|xhigh|max)",
 		"  --model                         Model for the current CLI session",
 		"  --output-format                 Output format (text, json, stream-json)",
+		"  acp                             Start the Agent Client Protocol (ACP) stdio server",
 		"  mcp                             Manage MCP servers",
 		"  models                          List available models",
 	}, "\n")
@@ -254,15 +255,15 @@ func TestAntigravityDetectionAuthModelsAndCapabilities(t *testing.T) {
 	if len(detection.Models) != 2 || detection.Models[0].ID != "gemini-4-neon-high" {
 		t.Fatalf("models = %+v", detection.Models)
 	}
-	for _, capName := range []CapabilityName{
-		CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityModelSelect, CapabilitySkills,
-	} {
+	for _, capName := range CapabilityNames {
 		if status := capabilityStatus(detection, capName); status != StatusSupported {
 			t.Fatalf("antigravity capability %s = %q, want supported", capName, status)
 		}
 	}
-	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
-		t.Fatalf("antigravity append = %q, want unsupported", status)
+
+	legacy := fakeToolDetector(Antigravity, "agy", "Usage of agy:\n  --print  Run a single prompt\n  --model  Select model\n", "").Detect(context.Background(), Antigravity)
+	if status := capabilityStatus(legacy, CapabilityAppendInput); status != StatusUnsupported {
+		t.Fatalf("legacy agy without acp must report unsupported, got %q", status)
 	}
 }
 

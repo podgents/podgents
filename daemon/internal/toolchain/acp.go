@@ -40,7 +40,7 @@ func (a acpAdapter) Tool() tools.Tool  { return a.tool }
 func (a acpAdapter) stdinDriven() bool { return true }
 
 func (a acpAdapter) appendSupported() bool {
-	return a.tool == tools.Kiro || a.tool == tools.Grok
+	return a.tool == tools.Kiro || a.tool == tools.Grok || a.tool == tools.Antigravity
 }
 
 var acpBlockedArgs = map[string]int{
@@ -49,7 +49,36 @@ var acpBlockedArgs = map[string]int{
 	"stdio": 0,
 }
 
+var antigravityACPBlockedArgs = map[string]int{
+	"acp": 0, "--acp": 0, "--stdio": 0,
+	"--add-dir": 1, "--dangerously-skip-permissions": 0,
+	"-p": 1, "--print": 1, "--prompt": 1,
+	"-i": 1, "--prompt-interactive": 1,
+	"-c": 0, "--continue": 0,
+	"--conversation": 1, "--model": 1, "--effort": 1,
+	"--output-format": 1, "--input-format": 1, "--print-timeout": 1,
+	"--settings": 1,
+	"-tools":     1, "--tools": 1,
+	"--allowedTools": 1, "--allowed-tools": 1,
+	"--disallowedTools": 1, "--disallowed-tools": 1,
+	"--permission-mode": 1, "--mcp-config": 1, "--strict-mcp-config": 0,
+	"--session-id": 1, "--session": 1, "--resume": 1, "-r": 1,
+	"--yolo": 0, "--force": 0, "-f": 0,
+	"--approve-mcps": 0, "--approve": 0,
+	"--thinking": 1, "--reasoning-effort": 1,
+	"--max-turns": 1, "--append-system-prompt": 1, "--system-prompt": 1,
+	"--no-skills": 0, "--skill": 1,
+}
+
 func (a acpAdapter) command(req Request, sessionID string, resume bool, binary string) ([]string, error) {
+	if a.tool == tools.Antigravity {
+		args := append([]string{}, a.args...)
+		if dir := strings.TrimSpace(req.Dir); dir != "" {
+			args = append(args, "--add-dir", dir)
+		}
+		args = append(args, filterExtraArgs(req.ExtraArgs, antigravityACPBlockedArgs)...)
+		return append([]string{binary}, args...), nil
+	}
 	extra := filterExtraArgs(req.ExtraArgs, acpBlockedArgs)
 	args := append([]string{}, a.args...)
 	if a.tool == tools.Grok && len(args) > 0 && args[len(args)-1] == "stdio" {
@@ -86,6 +115,11 @@ func (a acpAdapter) prepareSession(req Request, sessionID string, resume bool, r
 	})
 }
 
+type acpConfigCall struct {
+	method string
+	params map[string]any
+}
+
 // acpSession is the state of one ACP run.
 type acpSession struct {
 	mu sync.Mutex
@@ -103,6 +137,10 @@ type acpSession struct {
 	// queue holds pending inputs; once the session exists they are sent in
 	// order as session/prompt.
 	queue            []string
+	pendingConfigs   []acpConfigCall
+	awaitingConfig   bool
+	activePrompts    int
+	promptUsageSeen  bool
 	sessionID        string
 	replayingHistory bool
 	triedAltResume   bool
@@ -139,7 +177,30 @@ func (a acpAdapter) writeSessionAppend(run *Run, w io.Writer, text string) error
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	if session.w == nil || session.sessionID == "" || session.finished {
+	if session.w == nil || session.finished {
+		return ErrInputClosed
+	}
+	if a.tool == tools.Antigravity {
+		if session.sessionID == "" || session.awaitingConfig {
+			session.queue = append(session.queue, text)
+			return nil
+		}
+		session.activePrompts++
+		session.nextID++
+		id := session.nextID
+		session.inflight[id] = "session/prompt"
+		frame := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "session/prompt",
+			"params": map[string]any{
+				"sessionId": session.sessionID,
+				"prompt":    []map[string]any{{"type": "text", "text": text}},
+			},
+		}
+		return writeJSONLine(session.w, frame)
+	}
+	if session.sessionID == "" {
 		return ErrInputClosed
 	}
 	var frame map[string]any
@@ -232,6 +293,7 @@ type acpUpdate struct {
 	SessionUpdate string          `json:"sessionUpdate"`
 	Content       json.RawMessage `json:"content"`
 	ToolCallID    string          `json:"toolCallId"`
+	Name          string          `json:"name"`
 	Title         string          `json:"title"`
 	Kind          string          `json:"kind"`
 	Status        string          `json:"status"`
@@ -299,11 +361,19 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 		// Non-fatal configuration methods: if an ACP runtime rejects set_model, set_config_option,
 		// or Kiro's effort command, keep the session alive and continue with the prompt.
 		if method == "session/set_model" || method == "session/set_config_option" || method == "_kiro.dev/commands/execute" {
+			a.afterConfigStep(session)
 			return nil
 		}
 		// Fallback between session/load and session/resume; if both fail, report the resume failure.
 		if method == "session/load" || method == "session/resume" {
 			return a.onResumeError(session, method, frame.Error.Message, run, now)
+		}
+		if method == "session/prompt" {
+			session.mu.Lock()
+			if session.activePrompts > 0 {
+				session.activePrompts--
+			}
+			session.mu.Unlock()
 		}
 		run.markFailed(frame.Error.Message)
 		return []Event{{At: now, Kind: EventError, RawType: "acp.error", Error: truncate(frame.Error.Message, 400)}}
@@ -313,6 +383,9 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 		return a.afterInitialize(session, run, now)
 	case "session/new", "session/load", "session/resume":
 		return a.afterSession(session, frame.Result, run, now)
+	case "session/set_model", "session/set_config_option", "_kiro.dev/commands/execute":
+		a.afterConfigStep(session)
+		return nil
 	case "session/prompt":
 		return a.afterPrompt(frame.Result, run, now)
 	}
@@ -364,7 +437,7 @@ func selectACPPermissionOption(params json.RawMessage) string {
 
 func acpResumeMethod(tool tools.Tool) string {
 	switch tool {
-	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN:
+	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity:
 		return "session/resume"
 	default:
 		return "session/load"
@@ -437,6 +510,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 	if session.sessionID != "" {
 		run.setSession(session.sessionID)
 	}
+	configCalls := make([]acpConfigCall, 0, 2)
 	if session.model != "" && a.supportsSetModel() {
 		modelConfigID := ""
 		for _, opt := range payload.ConfigOptions {
@@ -446,14 +520,20 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			}
 		}
 		if modelConfigID != "" {
-			session.sendLocked("session/set_config_option", map[string]any{
-				"sessionId": session.sessionID,
-				"configId":  modelConfigID,
-				"value":     session.model,
+			configCalls = append(configCalls, acpConfigCall{
+				method: "session/set_config_option",
+				params: map[string]any{
+					"sessionId": session.sessionID,
+					"configId":  modelConfigID,
+					"value":     session.model,
+				},
 			})
 		} else {
-			session.sendLocked("session/set_model", map[string]any{
-				"sessionId": session.sessionID, "modelId": session.model,
+			configCalls = append(configCalls, acpConfigCall{
+				method: "session/set_model",
+				params: map[string]any{
+					"sessionId": session.sessionID, "modelId": session.model,
+				},
 			})
 		}
 	}
@@ -469,31 +549,73 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			}
 		}
 		if configID != "" {
-			session.sendLocked("session/set_config_option", map[string]any{
-				"sessionId": session.sessionID,
-				"configId":  configID,
-				"value":     session.thinkingLevel,
+			configCalls = append(configCalls, acpConfigCall{
+				method: "session/set_config_option",
+				params: map[string]any{
+					"sessionId": session.sessionID,
+					"configId":  configID,
+					"value":     session.thinkingLevel,
+				},
 			})
 		} else if a.tool == tools.Kiro {
-			session.sendLocked("_kiro.dev/commands/execute", map[string]any{
-				"sessionId": session.sessionID,
-				"command": map[string]any{
-					"command": "effort",
-					"args":    map[string]any{"level": session.thinkingLevel},
+			configCalls = append(configCalls, acpConfigCall{
+				method: "_kiro.dev/commands/execute",
+				params: map[string]any{
+					"sessionId": session.sessionID,
+					"command": map[string]any{
+						"command": "effort",
+						"args":    map[string]any{"level": session.thinkingLevel},
+					},
 				},
 			})
 		}
 	}
-	if len(session.queue) == 0 {
+	// Antigravity processes ACP JSON-RPC requests concurrently, so model and thought_level
+	// config updates must complete sequentially before the first prompt is dispatched.
+	if a.tool == tools.Antigravity && len(configCalls) > 0 {
+		session.awaitingConfig = true
+		session.pendingConfigs = configCalls[1:]
+		first := configCalls[0]
+		session.sendLocked(first.method, first.params)
 		return nil
 	}
-	text := session.queue[0]
-	session.queue = session.queue[1:]
-	session.sendLocked("session/prompt", map[string]any{
-		"sessionId": session.sessionID,
-		"prompt":    []map[string]any{{"type": "text", "text": text}},
-	})
+	for _, call := range configCalls {
+		session.sendLocked(call.method, call.params)
+	}
+	a.flushQueuedPromptsLocked(session)
 	return nil
+}
+
+// afterConfigStep advances serialized ACP configuration calls and sends queued prompts once done.
+func (a acpAdapter) afterConfigStep(session *acpSession) {
+	if session == nil {
+		return
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if !session.awaitingConfig {
+		return
+	}
+	if len(session.pendingConfigs) > 0 {
+		next := session.pendingConfigs[0]
+		session.pendingConfigs = session.pendingConfigs[1:]
+		session.sendLocked(next.method, next.params)
+		return
+	}
+	session.awaitingConfig = false
+	a.flushQueuedPromptsLocked(session)
+}
+
+func (a acpAdapter) flushQueuedPromptsLocked(session *acpSession) {
+	for len(session.queue) > 0 {
+		text := session.queue[0]
+		session.queue = session.queue[1:]
+		session.activePrompts++
+		session.sendLocked("session/prompt", map[string]any{
+			"sessionId": session.sessionID,
+			"prompt":    []map[string]any{{"type": "text", "text": text}},
+		})
+	}
 }
 
 func (a acpAdapter) supportsSetModel() bool {
@@ -508,21 +630,46 @@ func (a acpAdapter) supportsSetModel() bool {
 // afterPrompt handles the prompt response: extracts any terminal usage, checks stopReason, and completes the turn.
 func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time) []Event {
 	session, _ := run.protocolState().(*acpSession)
+	usageUpdated := false
+	if usage, ok := extractACPPromptResultUsage(result); ok {
+		if session != nil {
+			session.mu.Lock()
+			alreadySeen := session.promptUsageSeen
+			session.promptUsageSeen = true
+			session.mu.Unlock()
+			if alreadySeen {
+				run.addUsage(usage)
+			} else {
+				run.setUsage(usage)
+			}
+		} else {
+			run.setUsage(usage)
+		}
+		usageUpdated = true
+	} else if a.tool == tools.Kimi && (run.Usage().Completeness == "" || run.Usage().Completeness == CompletenessMissing) {
+		if usage, ok := readKimiSessionWireUsage(run.SessionID()); ok {
+			run.setUsage(usage)
+			usageUpdated = true
+		}
+	}
 	if session != nil {
 		session.mu.Lock()
 		if session.finished {
 			session.mu.Unlock()
 			return nil
 		}
+		if session.activePrompts > 0 {
+			session.activePrompts--
+		}
+		if session.activePrompts > 0 {
+			session.mu.Unlock()
+			if usageUpdated {
+				return []Event{{At: now, Kind: EventUsage, RawType: "acp.usage", Usage: usagePointer(run.Usage())}}
+			}
+			return nil
+		}
 		session.finished = true
 		session.mu.Unlock()
-	}
-	if usage, ok := extractACPPromptResultUsage(result); ok {
-		run.setUsage(usage)
-	} else if a.tool == tools.Kimi && (run.Usage().Completeness == "" || run.Usage().Completeness == CompletenessMissing) {
-		if usage, ok := readKimiSessionWireUsage(run.SessionID()); ok {
-			run.setUsage(usage)
-		}
 	}
 	var stopPayload struct {
 		StopReason string `json:"stopReason"`
@@ -652,6 +799,9 @@ func extractACPContentText(raw json.RawMessage) string {
 }
 
 func acpToolName(update acpUpdate, fallback string) string {
+	if strings.TrimSpace(update.Name) != "" {
+		return truncate(update.Name, 120)
+	}
 	if strings.TrimSpace(update.Title) != "" {
 		return truncate(update.Title, 120)
 	}

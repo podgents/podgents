@@ -29,14 +29,16 @@ args = ["--token", "secret"]
 [mcp_servers.remote]
 url = "https://secret.example/mcp"
 `)
+	writeFile(t, filepath.Join(home, ".gemini/config/mcp_config.json"), `{"mcpServers":{"agy-docs":{"serverUrl":"https://secret.example/mcp","headers":{"Authorization":"Bearer s3cr3t"}}}}`)
 
 	items := DiscoverMCPServers(home)
 	want := map[Tool]map[string]string{
-		ClaudeCode: {"pencil": "http", "playwright": "stdio"},
-		Pi:         {"computer-use": "stdio"},
-		Codex:      {"playwright": "stdio", "remote": "http"},
+		ClaudeCode:  {"pencil": "http", "playwright": "stdio"},
+		Pi:          {"computer-use": "stdio"},
+		Codex:       {"playwright": "stdio", "remote": "http"},
+		Antigravity: {"agy-docs": "http"},
 	}
-	if len(items) != 5 {
+	if len(items) != 6 {
 		t.Fatalf("items = %#v", items)
 	}
 	for _, item := range items {
@@ -67,4 +69,3 @@ func TestDiscoverMCPServersMissingConfigIsEmpty(t *testing.T) {
 		t.Fatalf("items = %#v", items)
 	}
 }
-

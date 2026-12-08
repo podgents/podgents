@@ -63,63 +63,6 @@ func TestOpencodeFamilyCommand(t *testing.T) {
 	}
 }
 
-// TestAntigravityCommandAndParse covers agy 1.5.12 print arguments and native stream-json events.
-func TestAntigravityCommandAndParse(t *testing.T) {
-	args, err := antigravityAdapter{}.command(Request{Prompt: "跑测试", Model: "gemini-3.8-flash-low", ThinkingLevel: "high"}, "conv-1", true, "agy")
-	if err != nil {
-		t.Fatalf("command: %v", err)
-	}
-	joined := strings.Join(args, " ")
-	for _, want := range []string{"-p 跑测试", "--output-format stream-json", "--model gemini-3.8-flash-low", "--effort high", "--conversation conv-1"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("missing %q in %v", want, args)
-		}
-	}
-	run := &Run{Tool: tools.Antigravity, state: &runState{}, queue: newEventQueue()}
-	adapter := antigravityAdapter{}
-
-	// Native agy 1.5.12 init + tool start/finish + streaming text delta + result.
-	if events := adapter.parse(`{"event":"init","conversation_id":"conv-real","init":{"model":"gemini-3.8-flash-low"}}`, run); len(events) != 0 {
-		t.Fatalf("init should only record conversation id: %+v", events)
-	}
-	if run.SessionID() != "conv-real" {
-		t.Fatalf("session id = %q, want conv-real", run.SessionID())
-	}
-
-	events := adapter.parse(`{"event":"step_update","step_update":{"conversation_id":"conv-real","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"VERSION"}}}}`, run)
-	if len(events) != 1 || events[0].Kind != EventToolStarted || events[0].ToolCall.Name != "read_file" {
-		t.Fatalf("tool ACTIVE must emit EventToolStarted: %+v", events)
-	}
-
-	events = adapter.parse(`{"event":"step_update","step_update":{"conversation_id":"conv-real","step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","output":"1 lines, 6 bytes"}}}`, run)
-	if len(events) != 1 || events[0].Kind != EventToolFinished || events[0].ToolCall.Status != "succeeded" {
-		t.Fatalf("tool DONE must emit EventToolFinished: %+v", events)
-	}
-
-	events = adapter.parse(`{"event":"step_update","step_update":{"conversation_id":"conv-real","step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"0.1.1"}}`, run)
-	if len(events) != 1 || events[0].Kind != EventAssistantMessage || events[0].Text != "0.1.1" {
-		t.Fatalf("text_delta must emit EventAssistantMessage: %+v", events)
-	}
-
-	events = adapter.parse(`{"event":"result","result":{"conversation_id":"conv-real","status":"SUCCESS","response":"0.1.1\n","usage":{"input_tokens":100,"output_tokens":10,"cache_read_tokens":50,"total_tokens":110}}}`, run)
-	if len(events) != 1 || events[0].Kind != EventTurnCompleted {
-		t.Fatalf("result SUCCESS must complete the turn: %+v", events)
-	}
-	if events[0].Usage == nil || events[0].Usage.InputTokens != 150 || events[0].Usage.CacheReadInputTokens != 50 || events[0].Usage.OutputTokens != 10 {
-		t.Fatalf("usage must include cache_read_tokens in InputTokens: %+v", events[0].Usage)
-	}
-	if run.Result() != "0.1.1\n" {
-		t.Fatalf("result = %q", run.Result())
-	}
-
-	// Compatibility fallback for Claude-shaped stream-json lines.
-	compatRun := &Run{Tool: tools.Antigravity, state: &runState{}, queue: newEventQueue()}
-	events = adapter.parse(`{"type":"result","subtype":"success","result":"完成","usage":{"input_tokens":3,"output_tokens":2}}`, compatRun)
-	if len(events) != 1 || events[0].Kind != EventTurnCompleted {
-		t.Fatalf("claude-shaped fallback must still work: %+v", events)
-	}
-}
-
 // TestOpenClawCommandAndParse covers the openclaw agent call and JSON result parsing.
 func TestOpenClawCommandAndParse(t *testing.T) {
 	args, err := openclawAdapter{}.command(Request{Prompt: "总结", Model: "agent-1"}, "sid-1", false, "openclaw")
@@ -139,60 +82,6 @@ func TestOpenClawCommandAndParse(t *testing.T) {
 	}
 	if run.SessionID() != "s9" || run.Result() != "做好了" {
 		t.Fatalf("session/result not captured: %q %q", run.SessionID(), run.Result())
-	}
-}
-
-func TestAntigravityFiltersBlockedArgsAndDeduplicatesStepUsageAndToolErrors(t *testing.T) {
-	// Cross-tool flags like -tools / --allowedTools that previously crashed agy with exit code 2 must be filtered.
-	args, err := antigravityAdapter{}.command(Request{
-		Prompt:    "check",
-		Dir:       "/tmp/work",
-		Model:     "gemini-3.8-flash-low",
-		ExtraArgs: []string{"-tools", "Bash,Read", "--allowedTools", "mcp__x", "--permission-mode", "bypassPermissions", "--verbose"},
-	}, "", false, "agy")
-	if err != nil {
-		t.Fatalf("command: %v", err)
-	}
-	joined := strings.Join(args, " ")
-	for _, forbidden := range []string{"-tools", "Bash,Read", "--allowedTools", "--permission-mode"} {
-		if strings.Contains(joined, forbidden) {
-			t.Fatalf("antigravity must filter incompatible flag %q, got %v", forbidden, args)
-		}
-	}
-	if !strings.Contains(joined, "--add-dir /tmp/work") || !strings.Contains(joined, "--print-timeout") || !strings.Contains(joined, "--verbose") {
-		t.Fatalf("expected --add-dir, --print-timeout, and valid extra flag --verbose in %v", args)
-	}
-
-	run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
-	adapter := antigravityAdapter{}
-
-	// Duplicate ACTIVE snapshots for the same step_index must emit EventToolStarted only once,
-	// and CommandLine must normalize to command for Summary.
-	ev1 := adapter.parse(`{"event":"step_update","step_update":{"conversation_id":"c1","step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 2"}}}}`, run)
-	ev2 := adapter.parse(`{"event":"step_update","step_update":{"conversation_id":"c1","step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 2"}}}}`, run)
-	if len(ev1) != 1 || ev1[0].Kind != EventToolStarted || ev1[0].ToolCall.Summary != "sleep 2" {
-		t.Fatalf("first ACTIVE must emit EventToolStarted with normalized CommandLine summary: %+v", ev1)
-	}
-	if len(ev2) != 0 {
-		t.Fatalf("duplicate ACTIVE for same step_index must not re-emit EventToolStarted: %+v", ev2)
-	}
-
-	// Object-shaped tool_info.error (real agy wire format) must unmarshal and mark the tool call failed.
-	ev3 := adapter.parse(`{"event":"step_update","step_update":{"conversation_id":"c1","step_index":5,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","output":{"exit_code":1},"error":{"type":"EXEC_ERR","message":"command failed"}}}}`, run)
-	if len(ev3) != 1 || ev3[0].Kind != EventToolFinished || ev3[0].ToolCall.Status != "failed" || ev3[0].ToolCall.Result != "command failed" {
-		t.Fatalf("object tool_info.error must be parsed into failed EventToolFinished: %+v", ev3)
-	}
-
-	// Resumed conversation usage: step_update DONE reports current turn step usage (input=2000, cache_read=255, output=8),
-	// while result.usage reports cumulative conversation usage across all turns (input=13233, output=36).
-	// The turn must report only the current turn's step usage (2255 input, 8 output), never the cumulative total.
-	adapter.parse(`{"event":"step_update","step_update":{"conversation_id":"c1","step_index":6,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":2000,"output_tokens":8,"cache_read_tokens":255,"total_tokens":2263}}}`, run)
-	doneEv := adapter.parse(`{"event":"result","result":{"conversation_id":"c1","status":"DONE","response":"PODGENTS_OK","usage":{"input_tokens":12978,"output_tokens":36,"cache_read_tokens":255,"total_tokens":13269}}}`, run)
-	if len(doneEv) != 1 || doneEv[0].Kind != EventTurnCompleted || doneEv[0].Usage == nil {
-		t.Fatalf("expected EventTurnCompleted with usage: %+v", doneEv)
-	}
-	if doneEv[0].Usage.InputTokens != 2255 || doneEv[0].Usage.OutputTokens != 8 {
-		t.Fatalf("resumed turn usage must come from step_update (2255/8), not cumulative result.usage: %+v", doneEv[0].Usage)
 	}
 }
 
@@ -261,39 +150,5 @@ func TestOpenClawMultilinePrettyJSONAndQwenCopilotDSHAdapters(t *testing.T) {
 	dshDone := dsh.parse(`{"v":2,"type":"turn_completed","session_id":"dsh-1","output":"PODGENTS_OK","usage":{"input_tokens":30,"output_tokens":5,"cache_read_tokens":10}}`, dshRun)
 	if dshRun.SessionID() != "dsh-1" || dshRun.Result() != "PODGENTS_OK" || dshRun.Usage().InputTokens != 40 || len(dshDone) != 1 || dshDone[0].Kind != EventTurnCompleted {
 		t.Fatalf("dsh parse mismatch: session=%q result=%q usage=%+v done=%+v", dshRun.SessionID(), dshRun.Result(), dshRun.Usage(), dshDone)
-	}
-}
-
-// TestAntigravityStderrIdleSignal verifies only the explicit idle marker emits EventToolIdle
-// while periodic diagnostic stderr lines remain silent in the event stream.
-func TestAntigravityStderrIdleSignal(t *testing.T) {
-	queue := newEventQueue()
-	run := &Run{
-		Tool:   tools.Antigravity,
-		state:  newRunState(),
-		queue:  queue,
-		events: queue.out,
-	}
-	stderr := strings.Join([]string{
-		"CVDisplayLinkCreateWithCGDisplay failed",
-		"periodic background task poll status=running",
-		"root agent idle; waiting up to 24h0m0s for 1 background task(s)",
-		"another diagnostic stderr line",
-	}, "\n") + "\n"
-	run.consumeStderr(strings.NewReader(stderr), antigravityAdapter{})
-	run.queue.close()
-
-	var events []Event
-	for item := range run.events {
-		events = append(events, item)
-	}
-	if len(events) != 1 {
-		t.Fatalf("expected exactly 1 idle event from stderr, got %+v", events)
-	}
-	if events[0].Kind != EventToolIdle || events[0].Text != "24h0m0s" || events[0].RawType != "antigravity.root_agent_idle" {
-		t.Fatalf("unexpected idle event: %+v", events[0])
-	}
-	if !strings.Contains(run.state.stderr.String(), "periodic background task poll") {
-		t.Fatalf("diagnostic stderr must still be buffered: %q", run.state.stderr.String())
 	}
 }

@@ -45,12 +45,13 @@ func MCPConfigPaths(home string) map[Tool][]string {
 			filepath.Join(home, ".codebuddy", "mcp.json"),
 			filepath.Join(home, ".codebuddy.json"),
 		},
-		Qwen:     {filepath.Join(home, ".qwen", "settings.json")},
-		Qoder:    {filepath.Join(home, ".qoder.json")},
-		QoderCN:  {filepath.Join(home, ".qoder-cn.json")},
-		OpenCode: {filepath.Join(home, ".config", "opencode", "opencode.json")},
-		CodeArts: {filepath.Join(home, ".codeartsdoer", "codearts_cli.json")},
-		OpenClaw: {filepath.Join(home, ".openclaw", "openclaw.json")},
+		Qwen:        {filepath.Join(home, ".qwen", "settings.json")},
+		Qoder:       {filepath.Join(home, ".qoder.json")},
+		QoderCN:     {filepath.Join(home, ".qoder-cn.json")},
+		OpenCode:    {filepath.Join(home, ".config", "opencode", "opencode.json")},
+		CodeArts:    {filepath.Join(home, ".codeartsdoer", "codearts_cli.json")},
+		OpenClaw:    {filepath.Join(home, ".openclaw", "openclaw.json")},
+		Antigravity: {filepath.Join(home, ".gemini", "config", "mcp_config.json")},
 	}
 }
 
@@ -107,9 +108,10 @@ func sortMCPServers(items []MCPServer) []MCPServer {
 }
 
 type jsonMCPEntry struct {
-	Type    string          `json:"type"`
-	Command json.RawMessage `json:"command"`
-	URL     string          `json:"url"`
+	Type      string          `json:"type"`
+	Command   json.RawMessage `json:"command"`
+	URL       string          `json:"url"`
+	ServerURL string          `json:"serverUrl"`
 }
 
 // parseJSONMCPServers reads {"mcpServers": ...}, {"mcp": ...} (OpenCode/CodeArts), or {"mcp": {"servers": ...}} (OpenClaw).
@@ -148,7 +150,7 @@ func parseJSONMCPServers(data []byte) []MCPServer {
 		case transport == "local":
 			transport = "stdio"
 		case transport != "":
-		case entry.URL != "":
+		case entry.URL != "" || entry.ServerURL != "":
 			transport = "http"
 		case len(entry.Command) > 0 && string(entry.Command) != "null" && string(entry.Command) != `""` && string(entry.Command) != "[]":
 			transport = "stdio"
