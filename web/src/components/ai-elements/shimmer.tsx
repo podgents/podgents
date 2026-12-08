@@ -5,8 +5,8 @@ import { cn } from "@/lib/cn"
 /**
  * Shimmer text (shadcn AI Elements · Shimmer).
  *
- * Use where something is "in progress": a thinking label, a step title still being written.
- * The animation only moves `background-position`; global rules stop it under reduced motion, and the text stays readable.
+ * Keeps the label visible in a muted base color while sweeping a highlight across it
+ * via `background-position`; global rules stop the motion under reduced motion.
  */
 export function Shimmer({
   children,
@@ -17,15 +17,15 @@ export function Shimmer({
   as?: ElementType
   className?: string
 }) {
+  const base = "color-mix(in srgb, var(--ink) 52%, var(--surface))"
   return (
     <Component
       data-slot="ai-shimmer"
       className={cn("animate-shimmer inline-block bg-clip-text text-transparent", className)}
       style={{
-        backgroundImage:
-          "linear-gradient(90deg, var(--ink-4) 0%, var(--ink-4) 35%, var(--ink) 50%, var(--ink-4) 65%, var(--ink-4) 100%)",
-        backgroundSize: "400px 100%",
-        backgroundRepeat: "no-repeat",
+        backgroundImage: `linear-gradient(90deg, ${base} 0%, ${base} 60%, var(--ink) 78%, ${base} 96%, ${base} 100%)`,
+        backgroundSize: "200% 100%",
+        backgroundRepeat: "repeat",
       }}
     >
       {children}
