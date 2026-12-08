@@ -32,6 +32,8 @@ export interface VirtualDesktopStatus {
   mount_workspace?: boolean;
   image?: string;
   progress?: number;
+  progress_phase?: string;
+  can_setup?: boolean;
   error_reason?: string;
 }
 
@@ -69,6 +71,9 @@ export interface VirtualDesktopControllerOptions {
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 45_000;
+
+/** Official Docker Desktop download page opened when manual fallback is needed. */
+export const DOCKER_DESKTOP_DOWNLOAD_URL = "https://www.docker.com/products/docker-desktop/";
 
 export const VIRTUAL_DESKTOP_SESSION_ID = "virtual:vdesktop";
 
@@ -155,6 +160,11 @@ export class VirtualDesktopController {
     return parsed;
   }
 
+  /** Automatically installs, upgrades, starts, or repairs Docker prerequisites with progress streaming. */
+  async setup(): Promise<VirtualDesktopStatus> {
+    return this.runStreamingAction("setup");
+  }
+
   /** Prepares (if missing) and starts the virtual desktop, emitting incremental progress events. */
   async start(): Promise<VirtualDesktopStatus> {
     return this.runStreamingAction("start");
@@ -208,10 +218,21 @@ export class VirtualDesktopController {
     return runner(this.opts.daemonBinary, args, { env: process.env, timeout });
   }
 
-  private runStreamingAction(action: "start" | "restart"): Promise<VirtualDesktopStatus> {
+  private runStreamingAction(action: "setup" | "start" | "restart"): Promise<VirtualDesktopStatus> {
     this.cancelPrepare();
     const args = this.baseArgs([action, "--stream"]);
-    this.publish({ ...this.lastStatus, state: "starting", error_reason: undefined });
+    if (action === "setup") {
+      this.publish({
+        ...this.lastStatus,
+        state: "preparing",
+        progress: 5,
+        progress_phase: "setup",
+        can_setup: false,
+        error_reason: undefined,
+      });
+    } else {
+      this.publish({ ...this.lastStatus, state: "starting", error_reason: undefined });
+    }
 
     return new Promise((resolve, reject) => {
       const child = spawn(this.opts.daemonBinary, args, {
@@ -234,6 +255,7 @@ export class VirtualDesktopController {
           try {
             const ev = JSON.parse(line) as {
               event?: string;
+              phase?: string;
               percent?: number;
               status?: VirtualDesktopStatus;
             };
@@ -241,9 +263,10 @@ export class VirtualDesktopController {
               const pct = typeof ev.percent === "number" ? Math.max(0, Math.min(100, Math.round(ev.percent))) : 0;
               this.publish({
                 ...this.lastStatus,
-                enabled: true,
+                enabled: action === "setup" ? this.lastStatus.enabled : true,
                 state: "preparing",
                 progress: pct,
+                progress_phase: typeof ev.phase === "string" ? ev.phase : this.lastStatus.progress_phase,
                 error_reason: undefined,
               });
             } else if (ev.event === "status" && ev.status) {
@@ -282,7 +305,9 @@ export class VirtualDesktopController {
         const failed: VirtualDesktopStatus = {
           ...this.lastStatus,
           state: "error",
-          error_reason: "start_failed",
+          progress: 0,
+          progress_phase: undefined,
+          error_reason: action === "setup" ? "setup_failed" : "start_failed",
         };
         this.publish(failed);
         reject(new Error(errBuf.trim() || `virtual desktop ${action} failed (exit ${code ?? -1})`));

@@ -46,6 +46,15 @@ const RESOLUTION_OPTIONS = [
 const PROFILE_OPTIONS: VirtualDesktopProfile[] = ["light", "standard", "plus"];
 const IDLE_SLEEP_OPTIONS = [15, 30, 60, 0];
 
+type SetupConfirmKind = "install" | "upgrade" | "wsl" | "permission" | null;
+
+const RECHECK_REASONS = new Set([
+  "docker_restart_required",
+  "docker_relogin_required",
+  "docker_low_disk",
+  "docker_virtualization_disabled",
+]);
+
 /**
  * Minimal machine-level card controlling the optional isolated Linux virtual desktop.
  * Stays collapsed to a single row while disabled; exposes only essential controls when enabled.
@@ -63,6 +72,8 @@ export function VirtualDesktopCard({
   const [status, setStatus] = useState<VirtualDesktopStatus | null>(initialStatus);
   const [busy, setBusy] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
+  const [setupConfirm, setSetupConfirm] = useState<SetupConfirmKind>(null);
+  const [virtGuideOpen, setVirtGuideOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -81,12 +92,33 @@ export function VirtualDesktopCard({
     };
   }, [bridge]);
 
+  // Refresh availability silently when returning to the window after installing/starting Docker or toggling BIOS settings.
+  const shouldWatchFocus = status?.state === "unavailable" && !busy;
+  useEffect(() => {
+    if (!shouldWatchFocus) return;
+    let active = true;
+    const onFocus = () => {
+      void bridge
+        .status()
+        .then((next) => {
+          if (active && next) setStatus(next);
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [bridge, shouldWatchFocus]);
+
   if (!status || status.error_reason === "runtime_unavailable") return null;
 
   const unavailable = status.state === "unavailable";
   const preparing = status.state === "preparing";
   const starting = status.state === "starting";
   const running = status.state === "running";
+  const isError = status.state === "error";
   const transitioning = preparing || starting;
   const percent = Math.max(0, Math.min(100, status.progress ?? 0));
   const supportedBackends = status.supported_backends ?? [];
@@ -137,24 +169,146 @@ export function VirtualDesktopCard({
     }
   };
 
+  const runSetup = async () => {
+    if (busy || !bridge.setup) return;
+    setSetupConfirm(null);
+    setBusy(true);
+    try {
+      const result = await bridge.setup();
+      if (result) setStatus(result);
+      if (result?.error_reason === "docker_elevation_canceled") {
+        toast({ message: t("settings.vdesktop.dockerAuthCanceled") });
+        const refreshed = await bridge.status().catch(() => null);
+        if (refreshed) setStatus(refreshed);
+        return;
+      }
+      if (
+        result?.error_reason === "docker_restart_required" ||
+        result?.error_reason === "docker_relogin_required"
+      ) {
+        return;
+      }
+      if (result && result.state !== "unavailable" && result.state !== "error") {
+        let current = result;
+        if (!current.enabled) {
+          current = await bridge.updateConfig({ enabled: true });
+          if (current) setStatus(current);
+        }
+        if (current.enabled && current.state !== "running" && current.state !== "unavailable") {
+          setBusy(false);
+          void bridge
+            .start()
+            .then((started) => {
+              if (started) setStatus(started);
+            })
+            .catch(() => {
+              toast({ message: t("settings.vdesktop.actionFailed"), tone: "error" });
+            });
+          return;
+        }
+      }
+    } catch {
+      toast({ message: t("settings.vdesktop.actionFailed"), tone: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reason = status.error_reason ?? "";
   const unavailableLabel =
-    status.error_reason === "docker_required"
+    reason === "docker_required"
       ? t("settings.vdesktop.needDocker")
-      : status.error_reason === "xvfb_required"
-        ? t("settings.vdesktop.needXvfb")
-        : status.error_reason === "kvm_required"
-          ? t("settings.vdesktop.needKvm")
-          : t("settings.vdesktop.state.unavailable");
+      : reason === "docker_not_running"
+        ? t("settings.vdesktop.dockerStopped")
+        : reason === "docker_outdated"
+          ? t("settings.vdesktop.dockerOutdated")
+          : reason === "docker_windows_containers"
+            ? t("settings.vdesktop.dockerWindowsMode")
+            : reason === "docker_context_invalid" || reason === "docker_config_corrupt"
+              ? t("settings.vdesktop.dockerConfigIssue")
+              : reason === "docker_permission_denied"
+                ? t("settings.vdesktop.dockerPermission")
+                : reason === "docker_wsl_required"
+                  ? t("settings.vdesktop.dockerWsl")
+                  : reason === "docker_restart_required"
+                    ? t("settings.vdesktop.dockerRestart")
+                    : reason === "docker_relogin_required"
+                      ? t("settings.vdesktop.dockerRelogin")
+                      : reason === "docker_virtualization_disabled"
+                        ? t("settings.vdesktop.dockerVirt")
+                        : reason === "docker_os_unsupported"
+                          ? t("settings.vdesktop.dockerOsUnsupported")
+                          : reason === "docker_low_disk"
+                            ? t("settings.vdesktop.dockerLowDisk")
+                            : reason === "docker_elevation_canceled"
+                              ? t("settings.vdesktop.dockerAuthCanceled")
+                              : reason === "xvfb_required"
+                                ? t("settings.vdesktop.needXvfb")
+                                : reason === "kvm_required"
+                                  ? t("settings.vdesktop.needKvm")
+                                  : t("settings.vdesktop.state.unavailable");
+
+  const setupAction = (() => {
+    if (!unavailable || !status.can_setup || !bridge.setup) return null;
+    switch (reason) {
+      case "docker_required":
+        return { label: t("settings.vdesktop.action.installDocker"), confirm: "install" as SetupConfirmKind };
+      case "docker_outdated":
+        return { label: t("settings.vdesktop.action.upgradeDocker"), confirm: "upgrade" as SetupConfirmKind };
+      case "docker_wsl_required":
+        return { label: t("settings.vdesktop.action.enableWsl"), confirm: "wsl" as SetupConfirmKind };
+      case "docker_permission_denied":
+        return { label: t("settings.vdesktop.action.fixPermission"), confirm: "permission" as SetupConfirmKind };
+      case "docker_not_running":
+        return { label: t("settings.vdesktop.action.startDocker"), confirm: null };
+      case "docker_windows_containers":
+        return { label: t("settings.vdesktop.action.switchLinux"), confirm: null };
+      case "docker_context_invalid":
+      case "docker_config_corrupt":
+        return { label: t("settings.vdesktop.action.repairDocker"), confirm: null };
+      case "docker_elevation_canceled":
+        return { label: t("settings.vdesktop.action.retry"), confirm: null };
+      default:
+        return null;
+    }
+  })();
+
+  const showRecheck = unavailable && !setupAction && RECHECK_REASONS.has(reason);
+  const showVirtGuide = unavailable && reason === "docker_virtualization_disabled";
+
+  const preparingText = (() => {
+    switch (status.progress_phase) {
+      case "wsl":
+        return t("settings.vdesktop.phase.wsl", { percent });
+      case "download":
+        return t("settings.vdesktop.phase.download", { percent });
+      case "install":
+        return t("settings.vdesktop.phase.install", { percent });
+      case "config":
+        return t("settings.vdesktop.phase.config", { percent });
+      case "permission":
+        return t("settings.vdesktop.phase.permission", { percent });
+      case "docker_start":
+        return t("settings.vdesktop.phase.docker_start", { percent });
+      case "image":
+        return t("settings.vdesktop.phase.image", { percent });
+      default:
+        return t("settings.vdesktop.state.preparing", { percent });
+    }
+  })();
 
   const statusPill = preparing
-    ? { tone: "run" as const, text: t("settings.vdesktop.state.preparing", { percent }), cls: "bg-surface-2 text-ink-2" }
+    ? { tone: "run" as const, text: preparingText, cls: "bg-surface-2 text-ink-2" }
     : starting
       ? { tone: "run" as const, text: t("settings.vdesktop.state.starting"), cls: "bg-surface-2 text-ink-2" }
       : running
         ? { tone: "ok" as const, text: t("settings.vdesktop.state.running"), cls: "bg-ok-bg text-ok" }
-        : status.state === "error"
+        : isError
           ? { tone: "err" as const, text: t("settings.vdesktop.state.error"), cls: "bg-err-bg text-err" }
           : { tone: "idle" as const, text: t("settings.vdesktop.state.sleeping"), cls: "bg-surface-2 text-ink-3" };
+
+  const isSetupError = isError && reason === "setup_failed";
+  const showStatusControls = status.enabled || transitioning || isError;
 
   const currentRes = status.resolution || "1280x800";
   const currentProfile = status.profile || "standard";
@@ -169,7 +323,7 @@ export function VirtualDesktopCard({
   return (
     <>
       <Card className="overflow-hidden" data-testid="virtual-desktop-card">
-        <CardHeader className={cn("relative", !status.enabled && "border-b-0")}>
+        <CardHeader className={cn("relative", (!status.enabled || unavailable || preparing) && "border-b-0")}>
           <div className="flex min-w-0 items-center gap-2">
             <CardTitle>{t("settings.vdesktop.title")}</CardTitle>
             <span className="inline-flex items-center rounded-pill bg-surface-2 px-2 py-0.5 font-mono text-[11px] font-medium text-ink-3">
@@ -179,8 +333,47 @@ export function VirtualDesktopCard({
 
           <div className="ml-auto flex items-center gap-2">
             {unavailable ? (
-              <span className="text-mini text-ink-3">{unavailableLabel}</span>
-            ) : status.enabled ? (
+              <>
+                <span className="text-mini text-ink-3">{unavailableLabel}</span>
+                {setupAction ? (
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      if (setupAction.confirm) {
+                        setSetupConfirm(setupAction.confirm);
+                      } else {
+                        void runSetup();
+                      }
+                    }}
+                  >
+                    {setupAction.label}
+                  </Button>
+                ) : null}
+                {showVirtGuide ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setVirtGuideOpen(true)}
+                    className="h-7 px-2 text-micro text-ink-2"
+                  >
+                    {t("settings.vdesktop.action.guide")}
+                  </Button>
+                ) : null}
+                {showRecheck ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void runAction(() => bridge.status())}
+                    className="h-7 px-2 text-micro text-ink-2"
+                  >
+                    {t("settings.vdesktop.action.recheck")}
+                  </Button>
+                ) : null}
+              </>
+            ) : showStatusControls ? (
               <>
                 <span
                   data-vdesktop-state={status.state}
@@ -202,6 +395,25 @@ export function VirtualDesktopCard({
                   >
                     {t("settings.vdesktop.action.cancel")}
                   </Button>
+                ) : isSetupError ? (
+                  <>
+                    {bridge.openDockerDownload ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void bridge.openDockerDownload?.()}
+                        className="h-7 px-2 text-micro text-ink-2"
+                      >
+                        {t("settings.vdesktop.action.downloadManual")}
+                      </Button>
+                    ) : null}
+                    {bridge.setup ? (
+                      <Button size="sm" disabled={busy} onClick={() => void runSetup()}>
+                        {t("settings.vdesktop.action.retry")}
+                      </Button>
+                    ) : null}
+                  </>
                 ) : running ? (
                   <Button
                     size="sm"
@@ -222,7 +434,7 @@ export function VirtualDesktopCard({
                   </Button>
                 )}
 
-                {!transitioning ? (
+                {status.enabled && !transitioning ? (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -288,7 +500,7 @@ export function VirtualDesktopCard({
 
             <Switch
               checked={status.enabled}
-              disabled={busy || (unavailable && !status.enabled)}
+              disabled={busy || ((unavailable || transitioning || isSetupError) && !status.enabled)}
               aria-label={t("settings.vdesktop.title")}
               onCheckedChange={(checked) => {
                 if (!checked && transitioning) {
@@ -401,6 +613,64 @@ export function VirtualDesktopCard({
           </CardContent>
         ) : null}
       </Card>
+
+      <Dialog open={setupConfirm !== null} onOpenChange={(open) => !open && setSetupConfirm(null)}>
+        <DialogContent className="max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>
+              {setupConfirm ? t(`settings.vdesktop.setupConfirm.${setupConfirm}Title`) : ""}
+            </DialogTitle>
+            <DialogDescription>
+              {setupConfirm ? t(`settings.vdesktop.setupConfirm.${setupConfirm}Body`) : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            {(setupConfirm === "install" || setupConfirm === "upgrade") && bridge.openDockerDownload ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="mr-auto text-ink-2"
+                onClick={() => {
+                  setSetupConfirm(null);
+                  void bridge.openDockerDownload?.();
+                }}
+              >
+                {t("settings.vdesktop.action.downloadManual")}
+              </Button>
+            ) : null}
+            <Button size="sm" variant="ghost" onClick={() => setSetupConfirm(null)}>
+              {t("settings.vdesktop.action.cancel")}
+            </Button>
+            <Button size="sm" disabled={busy} onClick={() => void runSetup()}>
+              {t("settings.vdesktop.setupConfirm.continue")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={virtGuideOpen} onOpenChange={setVirtGuideOpen}>
+        <DialogContent className="max-w-[400px]">
+          <DialogHeader>
+            <DialogTitle>{t("settings.vdesktop.virtGuide.title")}</DialogTitle>
+            <DialogDescription>{t("settings.vdesktop.virtGuide.body")}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button size="sm" variant="ghost" onClick={() => setVirtGuideOpen(false)}>
+              {t("settings.vdesktop.virtGuide.close")}
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setVirtGuideOpen(false);
+                void runAction(() => bridge.status());
+              }}
+            >
+              {t("settings.vdesktop.action.recheck")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={resetOpen} onOpenChange={setResetOpen}>
         <DialogContent className="max-w-[400px]">

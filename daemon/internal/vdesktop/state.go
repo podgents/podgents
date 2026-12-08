@@ -30,6 +30,7 @@ type State struct {
 	Image             string     `json:"image,omitempty"`
 	Progress          int        `json:"progress,omitempty"`
 	ProgressPhase     string     `json:"progress_phase,omitempty"`
+	CanSetup          bool       `json:"can_setup,omitempty"`
 	ErrorReason       string     `json:"error_reason,omitempty"`
 	ErrorDetail       string     `json:"error_detail,omitempty"`
 	StreamPort        int        `json:"stream_port,omitempty"`
@@ -73,6 +74,8 @@ func (s State) PublicStatus() v1.VirtualDesktopStatus {
 		MountWorkspace:    s.MountWorkspace,
 		Image:             s.Image,
 		Progress:          progress,
+		ProgressPhase:     s.ProgressPhase,
+		CanSetup:          s.CanSetup,
 		ErrorReason:       s.ErrorReason,
 	}
 }
