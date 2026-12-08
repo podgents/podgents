@@ -49,15 +49,16 @@ interface SheetContentProps
   extends React.ComponentPropsWithoutRef<typeof SheetPrimitive.Content>,
     VariantProps<typeof sheetVariants> {
   showClose?: boolean
+  overlayClassName?: string
 }
 
 const SheetContent = React.forwardRef<React.ElementRef<typeof SheetPrimitive.Content>, SheetContentProps>(
-  ({ side = "right", className, children, showClose = true, ...props }, ref) => {
+  ({ side = "right", className, overlayClassName, children, showClose = true, ...props }, ref) => {
     const i18n = useI18nOptional();
     const closeLabel = i18n?.t("common.close") ?? translate(DEFAULT_LOCALE, "common.close");
     return (
       <SheetPortal>
-        <SheetOverlay />
+        <SheetOverlay className={overlayClassName} />
         <SheetPrimitive.Content
           ref={ref}
           data-slot="sheet-content"
