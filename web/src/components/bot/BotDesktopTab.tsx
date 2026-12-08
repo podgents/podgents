@@ -322,6 +322,18 @@ export function BotDesktopTab({
                     className="scale-90"
                   />
                 </div>
+                {liveStage.setForegroundApprovalRequired ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-micro font-medium text-ink-2">{t("bot.desktop.foregroundApproval")}</span>
+                    <Switch
+                      checked={stage.foregroundApprovalRequired !== false}
+                      disabled={liveStage.busy}
+                      aria-label={t("bot.desktop.foregroundApproval")}
+                      onCheckedChange={(checked) => void liveStage.setForegroundApprovalRequired?.(checked)}
+                      className="scale-90"
+                    />
+                  </div>
+                ) : null}
                 {stage.supportsDesktopCursorOverlay ? (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-micro font-medium text-ink-2">{t("bot.desktop.cursorOverlay")}</span>

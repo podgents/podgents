@@ -3,24 +3,44 @@ import fs from "node:fs";
 import { promisify } from "node:util";
 
 import type { DesktopPermissionState } from "./permissions";
-import type { DesktopMetadataHint, DesktopStageSession } from "./stage-watcher";
+import { readSnapshotRefmapMeta, type DesktopMetadataHint, type DesktopStageSession } from "./stage-watcher";
 
 const execFileAsync = promisify(execFile);
 
 /**
- * Cross-platform window capture matching and fallback planning for mirroring native desktop apps
- * inside the floating live stage on macOS (ScreenCaptureKit), Windows (WGC), and Linux (X11/Wayland).
+ * Cross-platform window capture matching, display fallback planning, and focus management for
+ * mirroring native desktop apps inside the floating live stage on macOS (ScreenCaptureKit),
+ * Windows (WGC), and Linux (X11/Wayland).
  */
 
 export type LinuxDisplayServer = "wayland" | "x11" | "unknown";
+export type CaptureSourceScope = "window" | "screen";
 
 export interface CaptureSourceCandidate {
   id: string;
   name: string;
 }
 
+export interface DesktopWindowInfo {
+  id: string;
+  appName: string;
+  title: string;
+  pid?: number;
+  isFocused: boolean;
+  visible: boolean;
+  accessible: boolean;
+  bounds?: { x: number; y: number; width: number; height: number };
+}
+
+export interface DesktopWindowTarget {
+  appName: string;
+  windowId?: string;
+  windowTitle?: string;
+  pid?: number;
+}
+
 export type DesktopCapturePlan =
-  | { mode: "live"; sourceId: string; sourceName: string }
+  | { mode: "live"; sourceId: string; sourceName: string; scope?: CaptureSourceScope }
   | { mode: "permission_required"; permissionId: "screen_recording" }
   | { mode: "wayland_picker" }
   | { mode: "fallback_stage" };
@@ -30,6 +50,7 @@ export interface ResolveCapturePlanInput {
   env?: NodeJS.ProcessEnv;
   screenRecordingState?: DesktopPermissionState;
   matchedSource: CaptureSourceCandidate | null;
+  sourceScope?: CaptureSourceScope;
 }
 
 const STAGE_WINDOW_TITLE_TOKEN = "podgents live stage";
@@ -73,6 +94,7 @@ export function matchDesktopCaptureSource(
 ): CaptureSourceCandidate | null {
   const candidates = sources.filter(
     (source) =>
+      !source.id.toLowerCase().startsWith("screen:") &&
       !excludeSourceIds.has(source.id) &&
       !source.name.toLowerCase().includes(STAGE_WINDOW_TITLE_TOKEN),
   );
@@ -108,30 +130,37 @@ export function matchDesktopCaptureSource(
   return null;
 }
 
+/** Picks a display capture source when no individual application window matches yet. */
+export function matchDesktopScreenSource(
+  sources: CaptureSourceCandidate[],
+  excludeSourceIds: ReadonlySet<string> = new Set(),
+): CaptureSourceCandidate | null {
+  return (
+    sources.find(
+      (source) => source.id.toLowerCase().startsWith("screen:") && !excludeSourceIds.has(source.id),
+    ) ?? null
+  );
+}
+
 /** Computes the capture strategy for the current platform and OS permission state. */
 export function resolveDesktopCapturePlan(input: ResolveCapturePlanInput): DesktopCapturePlan {
+  const livePlan = (source: CaptureSourceCandidate): DesktopCapturePlan => ({
+    mode: "live",
+    sourceId: source.id,
+    sourceName: source.name,
+    ...(input.sourceScope ? { scope: input.sourceScope } : {}),
+  });
+
   if (input.platform === "darwin") {
     if (input.screenRecordingState === "denied" || input.screenRecordingState === "prompt") {
       return { mode: "permission_required", permissionId: "screen_recording" };
     }
-    if (input.matchedSource) {
-      return {
-        mode: "live",
-        sourceId: input.matchedSource.id,
-        sourceName: input.matchedSource.name,
-      };
-    }
+    if (input.matchedSource) return livePlan(input.matchedSource);
     return { mode: "fallback_stage" };
   }
 
   if (input.platform === "win32") {
-    if (input.matchedSource) {
-      return {
-        mode: "live",
-        sourceId: input.matchedSource.id,
-        sourceName: input.matchedSource.name,
-      };
-    }
+    if (input.matchedSource) return livePlan(input.matchedSource);
     return { mode: "fallback_stage" };
   }
 
@@ -140,116 +169,296 @@ export function resolveDesktopCapturePlan(input: ResolveCapturePlanInput): Deskt
     if (displayServer === "wayland") {
       return { mode: "wayland_picker" };
     }
-    if (input.matchedSource) {
-      return {
-        mode: "live",
-        sourceId: input.matchedSource.id,
-        sourceName: input.matchedSource.name,
-      };
-    }
+    if (input.matchedSource) return livePlan(input.matchedSource);
     return { mode: "fallback_stage" };
   }
 
   return { mode: "fallback_stage" };
 }
 
+/** Parses `agent-desktop list-windows` JSON output across array and wrapped envelope shapes. */
+export function parseAgentDesktopWindows(stdout: string): DesktopWindowInfo[] {
+  let parsed: { ok?: unknown; data?: unknown };
+  try {
+    parsed = JSON.parse(stdout) as { ok?: unknown; data?: unknown };
+  } catch {
+    return [];
+  }
+  if (!parsed || parsed.ok === false || !parsed.data) return [];
+  const list = Array.isArray(parsed.data)
+    ? parsed.data
+    : typeof parsed.data === "object" && Array.isArray((parsed.data as { windows?: unknown }).windows)
+      ? (parsed.data as { windows: unknown[] }).windows
+      : [];
+
+  const result: DesktopWindowInfo[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    const appName = typeof raw.app_name === "string" ? raw.app_name.trim() : "";
+    const title = typeof raw.title === "string" ? raw.title.trim() : "";
+    if (!id && !appName && !title) continue;
+    const pid = typeof raw.pid === "number" && Number.isInteger(raw.pid) && raw.pid > 0 ? raw.pid : undefined;
+    const rawBounds = raw.bounds as Record<string, unknown> | undefined;
+    const bounds =
+      rawBounds &&
+      typeof rawBounds.x === "number" &&
+      typeof rawBounds.y === "number" &&
+      typeof rawBounds.width === "number" &&
+      typeof rawBounds.height === "number" &&
+      [rawBounds.x, rawBounds.y, rawBounds.width, rawBounds.height].every(Number.isFinite) &&
+      rawBounds.width > 0 &&
+      rawBounds.height > 0
+        ? { x: rawBounds.x, y: rawBounds.y, width: rawBounds.width, height: rawBounds.height }
+        : undefined;
+    result.push({
+      id,
+      appName,
+      title,
+      ...(pid ? { pid } : {}),
+      isFocused: raw.is_focused === true,
+      visible: raw.visible !== false,
+      accessible: raw.accessible !== false,
+      ...(bounds ? { bounds } : {}),
+    });
+  }
+  return result;
+}
+
+/** Selects the closest visible application window matching a target hint, skipping the stage window. */
+export function selectBestDesktopWindow(
+  windows: DesktopWindowInfo[],
+  hint?: DesktopMetadataHint | null,
+): DesktopWindowInfo | null {
+  const candidates = windows.filter(
+    (win) =>
+      win.visible &&
+      !win.title.toLowerCase().includes(STAGE_WINDOW_TITLE_TOKEN) &&
+      (!win.bounds || (win.bounds.width >= 32 && win.bounds.height >= 32)),
+  );
+  if (candidates.length === 0) return null;
+
+  const targetNumericId = extractNumericWindowId(hint?.windowId);
+  if (targetNumericId) {
+    const byHandle = candidates.find((win) => extractNumericWindowId(win.id) === targetNumericId);
+    if (byHandle) return byHandle;
+  }
+
+  const normalizedApp = normalizeLabel(hint?.appName);
+  const normalizedTitle = normalizeLabel(hint?.windowTitle);
+  const targetPid = hint?.pid;
+
+  const areaOf = (win: DesktopWindowInfo): number =>
+    win.bounds ? win.bounds.width * win.bounds.height : 0;
+  const rankPool = (pool: DesktopWindowInfo[]): DesktopWindowInfo | null => {
+    if (pool.length === 0) return null;
+    return [...pool].sort((a, b) => {
+      if (a.isFocused !== b.isFocused) return a.isFocused ? -1 : 1;
+      if (Boolean(a.title) !== Boolean(b.title)) return a.title ? -1 : 1;
+      if (a.accessible !== b.accessible) return a.accessible ? -1 : 1;
+      return areaOf(b) - areaOf(a);
+    })[0] ?? null;
+  };
+
+  const appPool =
+    normalizedApp && normalizedApp !== "desktop"
+      ? candidates.filter((win) => normalizeLabel(win.appName) === normalizedApp)
+      : targetPid
+        ? candidates.filter((win) => win.pid === targetPid)
+        : [];
+  const fuzzyAppPool =
+    appPool.length > 0 || !normalizedApp || normalizedApp === "desktop"
+      ? appPool
+      : candidates.filter((win) => {
+          const name = normalizeLabel(win.appName);
+          return name.includes(normalizedApp) || normalizedApp.includes(name);
+        });
+
+  if (normalizedTitle) {
+    const scope = fuzzyAppPool.length > 0 ? fuzzyAppPool : candidates;
+    const exactTitle = scope.filter((win) => normalizeLabel(win.title) === normalizedTitle);
+    if (exactTitle.length > 0) return rankPool(exactTitle);
+    const partialTitle = scope.filter((win) => {
+      const title = normalizeLabel(win.title);
+      return Boolean(title) && (title.includes(normalizedTitle) || normalizedTitle.includes(title));
+    });
+    if (partialTitle.length > 0) return rankPool(partialTitle);
+  }
+
+  if (fuzzyAppPool.length > 0) return rankPool(fuzzyAppPool);
+  return null;
+}
+
 /**
- * Queries the bundled agent-desktop CLI for the latest observed snapshot target window when trace
- * events redact window titles or omit geometry.
+ * Lists visible OS windows through the bundled agent-desktop CLI without attaching to the active
+ * agent session so internal probes never write entries into the watched automation trace.
+ */
+export async function listAgentDesktopWindows(options: {
+  binary: string;
+  home: string;
+  appName?: string;
+  timeoutMs?: number;
+}): Promise<DesktopWindowInfo[]> {
+  if (!fs.existsSync(options.binary)) return [];
+  const args = ["list-windows"];
+  if (options.appName && normalizeLabel(options.appName) !== "desktop") {
+    args.push("--app", options.appName.trim());
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env, AGENT_DESKTOP_HOME: options.home };
+  delete env.AGENT_DESKTOP_SESSION;
+  try {
+    const { stdout } = await execFileAsync(options.binary, args, {
+      env,
+      timeout: options.timeoutMs ?? 2_500,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return parseAgentDesktopWindows(stdout);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Resolves the active snapshot target window using the on-disk refmap and `list-windows` so the
+ * floating live stage locks onto the exact OS window handle across agent-desktop 1.4+ traces.
  */
 export async function probeAgentDesktopTargetMeta(options: {
   binary: string;
   home: string;
   sessionId: string;
+  hint?: DesktopMetadataHint;
   timeoutMs?: number;
 }): Promise<DesktopMetadataHint | null> {
-  if (!fs.existsSync(options.binary)) return null;
-  try {
-    const { stdout } = await execFileAsync(
-      options.binary,
-      ["--session", options.sessionId, "status"],
-      {
-        env: { ...process.env, AGENT_DESKTOP_HOME: options.home },
-        timeout: options.timeoutMs ?? 2_500,
-        maxBuffer: 512 * 1024,
-      },
-    );
-    const parsed = JSON.parse(stdout) as {
-      ok?: boolean;
-      data?: {
-        latest_snapshot?: {
-          app?: unknown;
-          window?: { id?: unknown; title?: unknown; bounds?: unknown };
-          window_id?: unknown;
-          window_title?: unknown;
-        };
-      };
-    };
-    if (!parsed.ok || !parsed.data?.latest_snapshot) return null;
-    const snap = parsed.data.latest_snapshot;
-    const appName = typeof snap.app === "string" && snap.app.trim() ? snap.app.trim() : undefined;
-    const windowId =
-      typeof snap.window?.id === "string" && snap.window.id.trim()
-        ? snap.window.id.trim()
-        : typeof snap.window_id === "string" && snap.window_id.trim()
-          ? snap.window_id.trim()
-          : undefined;
-    const windowTitle =
-      typeof snap.window?.title === "string" && snap.window.title.trim()
-        ? snap.window.title.trim()
-        : typeof snap.window_title === "string" && snap.window_title.trim()
-          ? snap.window_title.trim()
-          : undefined;
-    const rawBounds = snap.window?.bounds as Record<string, unknown> | undefined;
-    const windowBounds =
-      rawBounds &&
-      typeof rawBounds.x === "number" &&
-      typeof rawBounds.y === "number" &&
-      typeof rawBounds.width === "number" &&
-      typeof rawBounds.height === "number"
-        ? { x: rawBounds.x, y: rawBounds.y, width: rawBounds.width, height: rawBounds.height }
-        : undefined;
-    if (!appName && !windowId && !windowTitle) return null;
-    return {
-      ...(appName ? { appName } : {}),
-      ...(windowId ? { windowId } : {}),
-      ...(windowTitle ? { windowTitle } : {}),
-      ...(windowBounds ? { windowBounds } : {}),
-    };
-  } catch {
-    return null;
+  const refMeta = readSnapshotRefmapMeta(options.home, options.sessionId);
+  const mergedHint: DesktopMetadataHint = {
+    ...(refMeta ?? {}),
+    ...(options.hint?.appName ? { appName: options.hint.appName } : {}),
+    ...(options.hint?.windowId ? { windowId: options.hint.windowId } : {}),
+    ...(options.hint?.windowTitle ? { windowTitle: options.hint.windowTitle } : {}),
+    ...(options.hint?.pid ? { pid: options.hint.pid } : {}),
+  };
+  const hasApp = Boolean(mergedHint.appName && normalizeLabel(mergedHint.appName) !== "desktop");
+  const hasTarget = hasApp || Boolean(mergedHint.windowId || mergedHint.windowTitle || mergedHint.pid);
+  if (!hasTarget) return null;
+
+  let windows = await listAgentDesktopWindows({
+    binary: options.binary,
+    home: options.home,
+    ...(hasApp ? { appName: mergedHint.appName } : {}),
+    timeoutMs: options.timeoutMs,
+  });
+  let matched = selectBestDesktopWindow(windows, mergedHint);
+  if (!matched && hasApp && (mergedHint.windowId || mergedHint.windowTitle || mergedHint.pid)) {
+    windows = await listAgentDesktopWindows({
+      binary: options.binary,
+      home: options.home,
+      timeoutMs: options.timeoutMs,
+    });
+    matched = selectBestDesktopWindow(windows, mergedHint);
   }
+
+  if (!matched) {
+    return mergedHint.appName || mergedHint.windowTitle || mergedHint.windowId ? mergedHint : null;
+  }
+  return {
+    ...(matched.appName || mergedHint.appName ? { appName: matched.appName || mergedHint.appName } : {}),
+    ...(matched.id ? { windowId: matched.id } : {}),
+    ...(matched.title || mergedHint.windowTitle ? { windowTitle: matched.title || mergedHint.windowTitle } : {}),
+    ...(matched.pid || mergedHint.pid ? { pid: matched.pid || mergedHint.pid } : {}),
+    ...(matched.bounds ? { windowBounds: matched.bounds } : {}),
+  };
 }
 
-/** Brings the real native app window forward when the user explicitly requests takeover. */
+/** Captures the currently focused user window while excluding the floating live stage window. */
+export async function captureFocusedDesktopWindow(options: {
+  binary: string;
+  home: string;
+  excludeWindowIds?: ReadonlySet<string>;
+  excludePids?: ReadonlySet<number>;
+  timeoutMs?: number;
+}): Promise<DesktopWindowTarget | null> {
+  const windows = await listAgentDesktopWindows({
+    binary: options.binary,
+    home: options.home,
+    timeoutMs: options.timeoutMs,
+  });
+  const excludedNumeric = new Set<string>();
+  for (const raw of options.excludeWindowIds ?? []) {
+    const id = extractNumericWindowId(raw) ?? raw.trim();
+    if (id) excludedNumeric.add(id);
+  }
+  const focused = windows.find((win) => {
+    if (!win.isFocused || !win.visible) return false;
+    if (win.title.toLowerCase().includes(STAGE_WINDOW_TITLE_TOKEN)) return false;
+    const numeric = extractNumericWindowId(win.id);
+    if (numeric && excludedNumeric.has(numeric)) return false;
+    if (win.pid && options.excludePids?.has(win.pid)) return false;
+    return Boolean(win.appName || win.id);
+  });
+  if (!focused) return null;
+  return {
+    appName: focused.appName || focused.title || "App",
+    ...(focused.id ? { windowId: focused.id } : {}),
+    ...(focused.title ? { windowTitle: focused.title } : {}),
+    ...(focused.pid ? { pid: focused.pid } : {}),
+  };
+}
+
+/**
+ * Brings a native app window forward without polluting the agent trace session.
+ * Retries by application name when an exact window handle no longer exists.
+ */
 export async function focusDesktopTargetWindow(options: {
   binary: string;
   home: string;
   sessionId?: string | null;
   windowId?: string;
   appName?: string;
+  windowTitle?: string;
+  timeoutMs?: number;
 }): Promise<boolean> {
   if (!fs.existsSync(options.binary)) return false;
-  const args: string[] = ["--headed"];
-  if (options.sessionId) args.push("--session", options.sessionId);
-  args.push("focus-window");
+  const runFocus = async (targetArgs: string[]): Promise<boolean> => {
+    const args: string[] = ["--headed"];
+    if (options.sessionId) args.push("--session", options.sessionId);
+    args.push("focus-window", ...targetArgs);
+    const env: NodeJS.ProcessEnv = { ...process.env, AGENT_DESKTOP_HOME: options.home };
+    if (!options.sessionId) delete env.AGENT_DESKTOP_SESSION;
+    try {
+      const { stdout } = await execFileAsync(options.binary, args, {
+        env,
+        timeout: options.timeoutMs ?? 5_000,
+        maxBuffer: 256 * 1024,
+      });
+      if (stdout.trim()) {
+        const parsed = JSON.parse(stdout) as { ok?: unknown };
+        if (parsed.ok === false) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const hasApp = Boolean(options.appName && normalizeLabel(options.appName) !== "desktop");
   if (options.windowId) {
-    args.push("--window-id", options.windowId);
-  } else if (options.appName && options.appName !== "Desktop") {
-    args.push("--app", options.appName);
-  } else {
+    if (await runFocus(["--window-id", options.windowId])) return true;
+    if (hasApp) return runFocus(["--app", options.appName!.trim()]);
     return false;
   }
-  try {
-    await execFileAsync(options.binary, args, {
-      env: { ...process.env, AGENT_DESKTOP_HOME: options.home },
-      timeout: 5_000,
-      maxBuffer: 256 * 1024,
-    });
-    return true;
-  } catch {
-    return false;
+  if (hasApp) {
+    if (options.windowTitle) {
+      if (await runFocus(["--app", options.appName!.trim(), "--title", options.windowTitle.trim()])) {
+        return true;
+      }
+    }
+    return runFocus(["--app", options.appName!.trim()]);
   }
+  if (options.windowTitle) {
+    return runFocus(["--title", options.windowTitle.trim()]);
+  }
+  return false;
 }
 
 function normalizeLabel(value: string | undefined): string {

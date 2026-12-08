@@ -918,6 +918,7 @@ export interface LiveStageController {
   hide: () => Promise<void>;
   setEnabled: (enabled: boolean) => Promise<void>;
   setCursorOverlay: (enabled: boolean) => Promise<void>;
+  setForegroundApprovalRequired?: (required: boolean) => Promise<void>;
 }
 
 /** Connects to the Electron desktop shell's floating Live Stage window when available. */
@@ -976,6 +977,11 @@ export function useLiveStage(): LiveStageController {
     (enabled: boolean) => run(() => bridge!.setDesktopCursorOverlay(enabled)),
     [bridge, run],
   );
+  const setForegroundApprovalRequired = useMemo(() => {
+    const fn = bridge?.setForegroundApprovalRequired;
+    if (typeof fn !== "function") return undefined;
+    return (required: boolean) => run(() => fn(required));
+  }, [bridge, run]);
 
   return {
     supported: Boolean(bridge),
@@ -985,5 +991,6 @@ export function useLiveStage(): LiveStageController {
     hide,
     setEnabled,
     setCursorOverlay,
+    ...(setForegroundApprovalRequired ? { setForegroundApprovalRequired } : {}),
   };
 }

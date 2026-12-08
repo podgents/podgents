@@ -25,6 +25,11 @@ contextBridge.exposeInMainWorld("podgentsStage", {
   requestScreenRecording: () =>
     ipcRenderer.invoke("podgents:stage:request-screen-recording") as Promise<boolean>,
   focusDesktopApp: () => ipcRenderer.invoke("podgents:stage:focus-desktop-app") as Promise<boolean>,
+  approveForeground: (id?: string) =>
+    ipcRenderer.invoke("podgents:stage:approve-foreground", id) as Promise<boolean>,
+  denyForeground: (id?: string) =>
+    ipcRenderer.invoke("podgents:stage:deny-foreground", id) as Promise<boolean>,
+  reclaimForeground: () => ipcRenderer.invoke("podgents:stage:reclaim-foreground") as Promise<boolean>,
   openExternal: (url: string) =>
     ipcRenderer.invoke("podgents:stage:open-external", url) as Promise<boolean>,
 });

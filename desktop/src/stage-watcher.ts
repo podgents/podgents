@@ -69,6 +69,7 @@ export interface DesktopMetadataHint {
   appName?: string;
   windowId?: string;
   windowTitle?: string;
+  pid?: number;
   windowBounds?: { x: number; y: number; width: number; height: number };
 }
 
@@ -88,7 +89,7 @@ export interface StageWatcherOptions {
   /** Injectable process liveness probe for unit tests. */
   isPidAlive?: (pid: number) => boolean;
   /** Optional hook to enrich redacted trace events with current target window metadata. */
-  resolveDesktopMeta?: (sessionId: string) => Promise<DesktopMetadataHint | null>;
+  resolveDesktopMeta?: (sessionId: string, hint?: DesktopMetadataHint) => Promise<DesktopMetadataHint | null>;
   /** Clock provider for deterministic testing. */
   now?: () => number;
   /** Emitted whenever the observable stage snapshot changes. */
@@ -98,8 +99,11 @@ export interface StageWatcherOptions {
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_DESKTOP_TTL_MS = 45_000;
 const MAX_TRACE_LINE_BYTES = 256 * 1024;
+const MAX_REFMAP_BYTES = 4 * 1024 * 1024;
 const MAX_RECENT_ACTIONS = 8;
 const META_PROBE_MIN_INTERVAL_MS = 2_000;
+const SNAPSHOT_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const NON_WINDOW_SURFACES = new Set(["dock", "menubar", "menu-bar-extras"]);
 
 /** Commands that represent passive shell/health probes rather than active agent automation. */
 const PASSIVE_DESKTOP_COMMANDS = new Set([
@@ -144,13 +148,75 @@ export function defaultIsPidAlive(pid: number): boolean {
   }
 }
 
+/**
+ * Reads target app, window title, and PID from an agent-desktop session snapshot refmap on disk.
+ * Falls back to `latest_snapshot_id` when no explicit snapshot identifier is supplied.
+ */
+export function readSnapshotRefmapMeta(
+  agentDesktopHome: string,
+  sessionId: string,
+  snapshotId?: string,
+): DesktopMetadataHint | null {
+  if (!agentDesktopHome || !sessionId || !SNAPSHOT_ID_PATTERN.test(sessionId)) return null;
+  const sessionDir = path.join(agentDesktopHome, "sessions", sessionId);
+  const resolvedId = snapshotId?.trim() || readTrimmed(path.join(sessionDir, "latest_snapshot_id"));
+  if (!resolvedId || !SNAPSHOT_ID_PATTERN.test(resolvedId)) return null;
+
+  const refmapPath = path.join(sessionDir, "snapshots", resolvedId, "refmap.json");
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(refmapPath);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_REFMAP_BYTES) return null;
+
+  const parsed = readJson(refmapPath);
+  const inner = parsed?.inner;
+  if (!inner || typeof inner !== "object" || Array.isArray(inner)) return null;
+
+  let appName: string | undefined;
+  let windowTitle: string | undefined;
+  let pid: number | undefined;
+  let fallbackApp: string | undefined;
+  let fallbackPid: number | undefined;
+  for (const rawEntry of Object.values(inner as Record<string, unknown>)) {
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+    const entry = rawEntry as Record<string, unknown>;
+    const surface = nonRedactedString(entry.source_surface)?.toLowerCase() ?? "";
+    const entryApp = nonRedactedString(entry.source_app);
+    const entryTitle = nonRedactedString(entry.source_window_title);
+    const entryPid = typeof entry.pid === "number" && Number.isInteger(entry.pid) && entry.pid > 0 ? entry.pid : undefined;
+
+    if (!NON_WINDOW_SURFACES.has(surface)) {
+      const promoteTitled = Boolean(entryTitle && !windowTitle);
+      if (entryApp && (!appName || promoteTitled)) appName = entryApp;
+      if (promoteTitled) windowTitle = entryTitle;
+      if (entryPid && (!pid || promoteTitled)) pid = entryPid;
+      if (appName && windowTitle && pid) break;
+    } else if (!fallbackApp && entryApp) {
+      fallbackApp = entryApp;
+      if (entryPid) fallbackPid = entryPid;
+    }
+  }
+
+  const finalApp = appName ?? fallbackApp;
+  const finalPid = pid ?? (appName ? undefined : fallbackPid);
+  if (!finalApp && !windowTitle && !finalPid) return null;
+  return {
+    ...(finalApp ? { appName: finalApp } : {}),
+    ...(windowTitle ? { windowTitle } : {}),
+    ...(finalPid ? { pid: finalPid } : {}),
+  };
+}
+
 export class StageWatcher {
   private readonly browserRunDir: string;
   private readonly agentDesktopHome: string | null;
   private readonly pollIntervalMs: number;
   private readonly desktopActiveTtlMs: number;
   private readonly isPidAlive: (pid: number) => boolean;
-  private readonly resolveDesktopMeta?: (sessionId: string) => Promise<DesktopMetadataHint | null>;
+  private readonly resolveDesktopMeta?: (sessionId: string, hint?: DesktopMetadataHint) => Promise<DesktopMetadataHint | null>;
   private readonly now: () => number;
   private readonly onChange: (snapshot: StageSnapshot) => void;
 
@@ -165,9 +231,11 @@ export class StageWatcher {
   private readonly traceOffsets = new Map<string, number>();
   private desktopState: {
     sessionId: string;
+    snapshotId?: string;
     appName: string;
     windowId?: string;
     windowTitle?: string;
+    pid?: number;
     windowBounds?: { x: number; y: number; width: number; height: number };
     lastCommand: string;
     status: "running" | "idle" | "error";
@@ -391,6 +459,7 @@ export class StageWatcher {
     }
 
     let observedAutomation = false;
+    let forceMetaProbe = false;
     for (const file of files) {
       const fullPath = path.join(traceDir, file);
       let stat: fs.Stats;
@@ -410,33 +479,108 @@ export class StageWatcher {
 
       for (const line of chunk.text.split(/\r?\n/)) {
         if (!line.trim() || Buffer.byteLength(line, "utf8") > MAX_TRACE_LINE_BYTES) continue;
-        if (this.ingestTraceLine(line, this.desktopSessionId)) {
-          observedAutomation = true;
-        }
+        const result = this.ingestTraceLine(line, this.desktopSessionId);
+        if (result.observed) observedAutomation = true;
+        if (result.targetChanged) forceMetaProbe = true;
       }
     }
 
     if (observedAutomation) {
-      this.maybeProbeDesktopMeta(this.desktopSessionId);
+      this.maybeProbeDesktopMeta(this.desktopSessionId, forceMetaProbe);
     }
   }
 
-  private ingestTraceLine(line: string, sessionId: string): boolean {
+  private ingestTraceLine(line: string, sessionId: string): { observed: boolean; targetChanged: boolean } {
     let record: Record<string, unknown>;
     try {
       const parsed = JSON.parse(line) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { observed: false, targetChanged: false };
+      }
       record = parsed as Record<string, unknown>;
     } catch {
-      return false;
+      return { observed: false, targetChanged: false };
     }
 
     const event = typeof record.event === "string" ? record.event : "";
-    const command = typeof record.command === "string" ? record.command.trim() : "";
-    if (!command || PASSIVE_DESKTOP_COMMANDS.has(command)) return false;
-    if (event !== "command.start" && event !== "command.end" && event !== "snapshot.saved") return false;
+    if (event !== "command.start" && event !== "command.end" && event !== "snapshot.saved") {
+      return { observed: false, targetChanged: false };
+    }
 
     const ts = typeof record.ts_ms === "number" && Number.isFinite(record.ts_ms) ? record.ts_ms : this.now();
+
+    if (event === "snapshot.saved") {
+      const snapshotId = nonRedactedString(record.snapshot_id);
+      const traceApp = nonRedactedString(record.app) ?? nonRedactedString(nested(record, "target", "app"));
+      const refMeta = this.agentDesktopHome
+        ? readSnapshotRefmapMeta(this.agentDesktopHome, sessionId, snapshotId)
+        : null;
+      const appName = refMeta?.appName ?? traceApp;
+      const windowId = nonRedactedString(record.window_id) ?? nonRedactedString(nested(record, "window", "id"));
+      const windowTitle =
+        refMeta?.windowTitle ??
+        nonRedactedString(record.window_title) ??
+        nonRedactedString(nested(record, "window", "title"));
+      const pid = refMeta?.pid;
+      if (!appName && !windowId && !windowTitle && !snapshotId) {
+        return { observed: false, targetChanged: false };
+      }
+
+      let targetChanged = false;
+      if (!this.desktopState || this.desktopState.sessionId !== sessionId) {
+        this.desktopState = {
+          sessionId,
+          ...(snapshotId ? { snapshotId } : {}),
+          appName: appName || "Desktop",
+          ...(windowId ? { windowId } : {}),
+          ...(windowTitle ? { windowTitle } : {}),
+          ...(pid ? { pid } : {}),
+          lastCommand: "snapshot",
+          status: "running",
+          recentActions: [],
+          updatedAt: ts,
+        };
+        targetChanged = true;
+      } else {
+        const state = this.desktopState;
+        if (snapshotId && snapshotId !== state.snapshotId) {
+          state.snapshotId = snapshotId;
+          targetChanged = true;
+        }
+        if (appName && appName.toLowerCase() !== state.appName.toLowerCase()) {
+          state.appName = appName;
+          state.windowId = undefined;
+          state.windowTitle = undefined;
+          state.windowBounds = undefined;
+          state.pid = undefined;
+          targetChanged = true;
+        } else if (appName) {
+          state.appName = appName;
+        }
+        if (windowId && windowId !== state.windowId) {
+          state.windowId = windowId;
+          state.windowBounds = undefined;
+          targetChanged = true;
+        }
+        if (windowTitle && windowTitle !== state.windowTitle) {
+          state.windowTitle = windowTitle;
+          targetChanged = true;
+        }
+        if (pid && pid !== state.pid) {
+          state.pid = pid;
+          targetChanged = true;
+        }
+        state.updatedAt = Math.max(state.updatedAt, ts);
+      }
+
+      return { observed: true, targetChanged };
+    }
+
+    const command = typeof record.command === "string" ? record.command.trim() : "";
+    if (!command || PASSIVE_DESKTOP_COMMANDS.has(command)) {
+      return { observed: false, targetChanged: false };
+    }
+
     const appName = nonRedactedString(record.app) ?? nonRedactedString(nested(record, "target", "app"));
     const windowId = nonRedactedString(record.window_id) ?? nonRedactedString(nested(record, "window", "id"));
     const windowTitle =
@@ -444,6 +588,7 @@ export class StageWatcher {
       nonRedactedString(nested(record, "window", "title"));
     const bounds = readBounds(record.bounds) ?? readBounds(nested(record, "target", "bounds"));
 
+    let targetChanged = false;
     if (!this.desktopState || this.desktopState.sessionId !== sessionId) {
       this.desktopState = {
         sessionId,
@@ -455,16 +600,42 @@ export class StageWatcher {
         recentActions: [],
         updatedAt: ts,
       };
+      targetChanged = true;
     }
 
     const state = this.desktopState;
-    if (appName) state.appName = appName;
+    if (appName && appName.toLowerCase() !== state.appName.toLowerCase()) {
+      state.appName = appName;
+      state.windowId = undefined;
+      state.windowTitle = undefined;
+      state.windowBounds = undefined;
+      state.pid = undefined;
+      targetChanged = true;
+    } else if (appName) {
+      state.appName = appName;
+    }
     if (windowId && windowId !== state.windowId) {
       state.windowId = windowId;
       // Clear cached geometry from the previous window so virtual cursor coordinates do not skew.
       state.windowBounds = undefined;
+      targetChanged = true;
     }
-    if (windowTitle) state.windowTitle = windowTitle;
+    if (windowTitle && windowTitle !== state.windowTitle) {
+      state.windowTitle = windowTitle;
+      targetChanged = true;
+    }
+    if (this.agentDesktopHome && state.appName === "Desktop" && !state.windowTitle) {
+      const refMeta = readSnapshotRefmapMeta(this.agentDesktopHome, sessionId);
+      if (refMeta?.appName) {
+        state.appName = refMeta.appName;
+        targetChanged = true;
+      }
+      if (refMeta?.windowTitle) {
+        state.windowTitle = refMeta.windowTitle;
+        targetChanged = true;
+      }
+      if (refMeta?.pid) state.pid = refMeta.pid;
+    }
     state.lastCommand = command;
     state.updatedAt = Math.max(state.updatedAt, ts);
 
@@ -495,16 +666,25 @@ export class StageWatcher {
     const cursor = buildVirtualCursor(command, ts, bounds, state.windowBounds);
     if (cursor) state.cursor = cursor;
 
-    return true;
+    return { observed: true, targetChanged };
   }
 
-  private maybeProbeDesktopMeta(sessionId: string): void {
+  private maybeProbeDesktopMeta(sessionId: string, force = false): void {
     if (!this.resolveDesktopMeta || this.metaProbeInFlight) return;
     const now = this.now();
-    if (now - this.lastMetaProbeAt < META_PROBE_MIN_INTERVAL_MS) return;
+    if (!force && now - this.lastMetaProbeAt < META_PROBE_MIN_INTERVAL_MS) return;
     this.lastMetaProbeAt = now;
     this.metaProbeInFlight = true;
-    void this.resolveDesktopMeta(sessionId)
+    const current = this.desktopState && this.desktopState.sessionId === sessionId ? this.desktopState : null;
+    const probeHint: DesktopMetadataHint | undefined = current
+      ? {
+          ...(current.appName && current.appName !== "Desktop" ? { appName: current.appName } : {}),
+          ...(current.windowId ? { windowId: current.windowId } : {}),
+          ...(current.windowTitle ? { windowTitle: current.windowTitle } : {}),
+          ...(current.pid ? { pid: current.pid } : {}),
+        }
+      : undefined;
+    void this.resolveDesktopMeta(sessionId, probeHint)
       .then((hint) => {
         if (!hint || !this.desktopState || this.desktopState.sessionId !== sessionId) return;
         let changed = false;
@@ -520,6 +700,9 @@ export class StageWatcher {
         if (hint.windowTitle && hint.windowTitle !== this.desktopState.windowTitle) {
           this.desktopState.windowTitle = hint.windowTitle;
           changed = true;
+        }
+        if (hint.pid && hint.pid !== this.desktopState.pid) {
+          this.desktopState.pid = hint.pid;
         }
         if (hint.windowBounds) {
           this.desktopState.windowBounds = hint.windowBounds;

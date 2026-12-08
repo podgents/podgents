@@ -28,6 +28,8 @@ export interface PersistedState {
   liveStageEnabled?: boolean;
   /** System-wide OS cursor overlay; absent means off so the cursor stays inside the live stage. */
   desktopCursorOverlay?: boolean;
+  /** Ask for confirmation before agents switch foreground focus to a native app; absent means enabled. */
+  foregroundApprovalRequired?: boolean;
   /** Last remembered mini position and expanded size for the floating live stage window. */
   stageBounds?: StageBoundsState;
 }

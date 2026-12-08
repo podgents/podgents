@@ -18,6 +18,7 @@ import (
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/daemon/desktopgate"
 	"github.com/podgents/podgents/daemon/internal/controlplane"
 	"github.com/podgents/podgents/daemon/internal/draingate"
 	"github.com/podgents/podgents/daemon/internal/filechanges"
@@ -109,6 +110,8 @@ type Options struct {
 	ShimDir string
 	// RealGit is the real git executable the shim uses for non-clone subcommands.
 	RealGit string
+	// RealAgentDesktop is the real agent-desktop executable invoked by the foreground approval shim.
+	RealAgentDesktop string
 	// RuntimeHome stores per-Agent tool homes for the bundled-Pi runtimes; empty disables injecting the
 	// workspace model endpoint.
 	RuntimeHome string
@@ -575,7 +578,9 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	}
 	env := append(environmentPairs(lease.Execution), e.runCredentialEnv(lease, record.WorkspaceID)...)
 	env = append(env, e.repositoryEnv(record.WorkspaceID)...)
+	env = append(env, e.foregroundEnv(lease)...)
 	env = append(env, builtinEnv.Env...)
+	defer desktopgate.ReleaseOwnerFromEnv(lease.RunID)
 	model := lease.Model
 	officialEnv, officialModel, err := e.officialRuntimeEnv(lease, record.WorkspaceID)
 	if err != nil {
@@ -1401,6 +1406,22 @@ func (e *Executor) repositoryEnv(workspaceID string) []string {
 		"PODGENTS_REPO_ROOT=" + root,
 		"PODGENTS_REAL_GIT=" + e.opts.RealGit,
 	}
+}
+
+// foregroundEnv scopes local foreground approval leases to this run so unreleased leases restore
+// user focus automatically when the run finishes or is cancelled.
+func (e *Executor) foregroundEnv(lease *v1.RunLease) []string {
+	if strings.TrimSpace(os.Getenv(desktopgate.EnvURL)) == "" || strings.TrimSpace(os.Getenv(desktopgate.EnvToken)) == "" {
+		return nil
+	}
+	var env []string
+	if lease != nil && strings.TrimSpace(lease.RunID) != "" {
+		env = append(env, desktopgate.EnvOwner+"="+lease.RunID)
+	}
+	if strings.TrimSpace(e.opts.RealAgentDesktop) != "" {
+		env = append(env, desktopgate.EnvRealBin+"="+e.opts.RealAgentDesktop)
+	}
+	return env
 }
 
 // officialProviderID is the provider entry written into the tool's model configuration. It is a

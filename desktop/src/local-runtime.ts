@@ -139,6 +139,8 @@ export interface LocalRuntimeOptions {
   agentBrowserNamespace?: string;
   /** Whether the OS-level desktop cursor overlay should draw over the user's primary desktop. */
   desktopCursorOverlay?: boolean;
+  /** Returns local loopback credentials for the desktop foreground approval bridge when running. */
+  foregroundBridge?: () => { url: string; token: string } | null;
   /** Invoked whenever the bundled agent-desktop session id changes. */
   onAgentDesktopSession?: (sessionId: string | null) => void;
   /** Invoked whenever local runtime state changes (enrollment, disconnect, daemon revocation, exit). */
@@ -956,6 +958,14 @@ export class LocalRuntime {
     // variable stays off so a shell-level value cannot make runs report to another session.
     if (this.agentCursor) env.AGENT_DESKTOP_SESSION = this.agentCursor.id;
     else delete env.AGENT_DESKTOP_SESSION;
+    const bridge = this.opts.foregroundBridge?.() ?? null;
+    if (bridge?.url && bridge.token) {
+      env.PODGENTS_FOREGROUND_URL = bridge.url;
+      env.PODGENTS_FOREGROUND_TOKEN = bridge.token;
+    } else {
+      delete env.PODGENTS_FOREGROUND_URL;
+      delete env.PODGENTS_FOREGROUND_TOKEN;
+    }
     delete env.ELECTRON_RUN_AS_NODE;
     // The Daemon itself never needs the one-time enrollment token.
     delete env.PODGENTS_DAEMON_CONNECT_TOKEN;

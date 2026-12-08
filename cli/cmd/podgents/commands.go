@@ -42,6 +42,29 @@ func commandTable() []command {
 		{Path: []string{"help"}, Args: -1, Summary: "list commands (human or --output json catalog)",
 			Run: runHelp, Output: "single"},
 
+		// --- local desktop foreground access ---
+		{Path: []string{"desktop", "foreground", "request"},
+			Summary: "request user approval to switch to a foreground app and hold a temporary lease",
+			Flags: []cli.FlagDef{
+				{Name: "app", Kind: cli.FlagString, Summary: "target application name"},
+				{Name: "window-id", Kind: cli.FlagString, Summary: "target window identifier from agent-desktop list-windows"},
+				{Name: "title", Kind: cli.FlagString, Summary: "target window title"},
+				{Name: "reason", Kind: cli.FlagString, Summary: "concise summary of the foreground action"},
+				{Name: "wait-timeout", Kind: cli.FlagDuration, Default: "2m", Summary: "how long to wait for user approval (5s-5m)"},
+				{Name: "ttl", Kind: cli.FlagDuration, Default: "90s", Summary: "lease duration before automatic restore (10s-5m)"},
+			},
+			Run: runDesktopForegroundRequest, Output: "single"},
+		{Path: []string{"desktop", "foreground", "release"},
+			Summary: "release the active foreground lease and return focus to the user's previous app",
+			Flags: []cli.FlagDef{
+				{Name: "lease", Kind: cli.FlagString, Summary: "lease identifier returned by request (defaults to current run)"},
+				{Name: "no-restore", Kind: cli.FlagBool, Summary: "release the lease without switching back to the previous window"},
+			},
+			Run: runDesktopForegroundRelease, Output: "single"},
+		{Path: []string{"desktop", "foreground", "status"},
+			Summary: "show the local desktop foreground approval state",
+			Run:     runDesktopForegroundStatus, Output: "single"},
+
 		// --- auth and profile ---
 		{Path: []string{"login"}, Summary: "sign in (browser pairing by default, or --password)",
 			Flags: []cli.FlagDef{

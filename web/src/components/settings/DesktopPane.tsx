@@ -427,6 +427,27 @@ export function DesktopPane() {
               />
             </div>
 
+            {typeof liveStage.setForegroundApprovalRequired === "function" ? (
+              <div className="flex items-center gap-4">
+                <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.foregroundApproval")}</b>
+                <Switch
+                  checked={liveStageStatus.foregroundApprovalRequired !== false}
+                  onCheckedChange={(next) => {
+                    setLiveStageStatus((current) =>
+                      current ? { ...current, foregroundApprovalRequired: next } : current,
+                    );
+                    void liveStage
+                      .setForegroundApprovalRequired?.(next)
+                      .then((updated) => {
+                        if (updated) setLiveStageStatus(updated);
+                      })
+                      .catch(() => undefined);
+                  }}
+                  aria-label={t("settings.desktop.foregroundApproval")}
+                />
+              </div>
+            ) : null}
+
             {liveStageStatus.supportsDesktopCursorOverlay ? (
               <div className="flex items-center gap-4">
                 <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.desktopCursorOverlay")}</b>

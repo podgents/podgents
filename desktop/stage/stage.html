@@ -144,8 +144,41 @@
         background: var(--amber);
       }
 
+      .pulse[data-state="attention"] {
+        background: var(--amber);
+      }
+
+      .pulse[data-state="attention"]::after {
+        content: "";
+        position: absolute;
+        inset: -3px;
+        border-radius: 50%;
+        border: 1.5px solid var(--amber);
+        opacity: 0.65;
+        animation: ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+      }
+
       .pulse[data-state="error"] {
         background: var(--err);
+      }
+
+      .topbar-timer {
+        display: inline-flex;
+        align-items: center;
+        height: 20px;
+        padding: 0 7px;
+        border-radius: 999px;
+        background: rgba(217, 155, 38, 0.14);
+        border: 1px solid rgba(217, 155, 38, 0.34);
+        color: var(--amber);
+        font-size: 10.5px;
+        font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        flex-shrink: 0;
+      }
+
+      .topbar-timer[hidden] {
+        display: none;
       }
 
       @keyframes ping {
@@ -364,6 +397,17 @@
         border: 1px solid var(--screen-line);
         display: grid;
         place-items: center;
+        transition: border-color 0.18s ease, box-shadow 0.18s ease;
+      }
+
+      .screen[data-fg="pending"] {
+        border-color: rgba(230, 172, 58, 0.5);
+        box-shadow: inset 0 0 0 1px rgba(230, 172, 58, 0.24);
+      }
+
+      .screen[data-fg="active"] {
+        border-color: rgba(35, 181, 142, 0.6);
+        box-shadow: inset 0 0 0 1px rgba(35, 181, 142, 0.3);
       }
 
       .screen-grid {
@@ -376,7 +420,8 @@
 
       canvas.viewport,
       video.viewport {
-        position: relative;
+        position: absolute;
+        inset: 0;
         z-index: 1;
         width: 100%;
         height: 100%;
@@ -526,6 +571,192 @@
         background: rgba(31, 160, 126, 0.34);
       }
 
+      .cta-btn[hidden] {
+        display: none;
+      }
+
+      .fg-backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 4;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+        background: rgba(6, 13, 11, 0.72);
+        backdrop-filter: blur(8px);
+      }
+
+      .fg-backdrop[data-visible="true"] {
+        display: flex;
+      }
+
+      .fg-card {
+        width: min(296px, 100%);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 14px;
+        border-radius: 12px;
+        background: rgba(12, 24, 20, 0.94);
+        border: 1px solid rgba(230, 172, 58, 0.34);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        color: #ebf4f0;
+        text-align: left;
+      }
+
+      body[data-mode="expanded"] .fg-card {
+        width: min(368px, 100%);
+        padding: 18px;
+        gap: 12px;
+      }
+
+      .fg-route {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 100%;
+        font-size: 11px;
+        color: #9bb5aa;
+      }
+
+      .fg-route[hidden] {
+        display: none;
+      }
+
+      .fg-chip {
+        max-width: 44%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.07);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        color: #cfe0d8;
+      }
+
+      .fg-chip[data-target="true"] {
+        background: rgba(230, 172, 58, 0.14);
+        border-color: rgba(230, 172, 58, 0.34);
+        color: #f6d17d;
+        font-weight: 560;
+      }
+
+      .fg-swap {
+        flex-shrink: 0;
+        color: #7c968b;
+      }
+
+      .fg-head {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+
+      .fg-title {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        color: #f2f8f5;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      body[data-mode="expanded"] .fg-title {
+        font-size: 15.5px;
+      }
+
+      .fg-reason {
+        margin: 0;
+        font-size: 12px;
+        line-height: 1.35;
+        color: #9cb4aa;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .fg-reason[hidden] {
+        display: none;
+      }
+
+      .fg-actions {
+        display: grid;
+        grid-template-columns: 1fr 1.25fr;
+        gap: 8px;
+        margin-top: 2px;
+      }
+
+      .fg-btn {
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 8px;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 560;
+        cursor: pointer;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.06);
+        color: #d7e5de;
+        transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+
+      .fg-btn:hover {
+        background: rgba(255, 255, 255, 0.12);
+        color: #f5fbf8;
+      }
+
+      .fg-btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+
+      .fg-btn[data-tone="primary"] {
+        border-color: rgba(35, 181, 142, 0.75);
+        background: #1fa07e;
+        color: #061410;
+      }
+
+      .fg-btn[data-tone="primary"]:hover {
+        background: #25b891;
+        color: #04100d;
+      }
+
+      .hud-chip[data-tone="ok"] {
+        border-color: rgba(35, 181, 142, 0.45);
+        background: rgba(11, 29, 23, 0.88);
+        color: #9ff1d8;
+        font-family: inherit;
+        font-weight: 520;
+      }
+
+      .hud-chip[data-tone="warn"] {
+        border-color: rgba(230, 172, 58, 0.42);
+        background: rgba(29, 23, 10, 0.88);
+        color: #f5d384;
+        font-family: inherit;
+        font-weight: 520;
+      }
+
+      .hud-action[data-tone="reclaim"] {
+        border-color: rgba(35, 181, 142, 0.55);
+        background: rgba(14, 38, 30, 0.92);
+        color: #aef4de;
+        max-width: 62%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .hud-action[data-tone="reclaim"]:hover {
+        background: rgba(31, 160, 126, 0.36);
+        color: #e9fcf6;
+      }
+
       .hud-bar {
         position: absolute;
         left: 10px;
@@ -564,6 +795,7 @@
 
       .hud-action {
         pointer-events: auto;
+        margin-left: auto;
         height: 24px;
         padding: 0 9px;
         border-radius: 999px;
@@ -619,6 +851,7 @@
         </div>
 
         <div class="actions">
+          <span class="topbar-timer" id="fgTimer" hidden></span>
           <button class="chip-btn only-expanded" id="takeoverBtn" type="button" hidden></button>
           <button class="chip-btn only-expanded" id="focusAppBtn" type="button" hidden></button>
 
@@ -692,6 +925,27 @@
             <span id="emptyLabel">Idle</span>
           </div>
 
+          <div class="fg-backdrop" id="fgBackdrop" data-visible="false" role="dialog" aria-modal="true" aria-labelledby="fgTitle">
+            <div class="fg-card" id="fgCard">
+              <div class="fg-route" id="fgRoute" hidden>
+                <span class="fg-chip" id="fgFromChip"></span>
+                <svg class="fg-swap" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 5.5h10M10.5 3L13 5.5 10.5 8"></path>
+                  <path d="M13 10.5H3M5.5 8L3 10.5 5.5 13"></path>
+                </svg>
+                <span class="fg-chip" id="fgToChip" data-target="true"></span>
+              </div>
+              <div class="fg-head">
+                <h2 class="fg-title" id="fgTitle"></h2>
+                <p class="fg-reason" id="fgReason" hidden></p>
+              </div>
+              <div class="fg-actions">
+                <button class="fg-btn" id="fgDenyBtn" type="button"></button>
+                <button class="fg-btn" id="fgAllowBtn" type="button" data-tone="primary"></button>
+              </div>
+            </div>
+          </div>
+
           <div class="hud-bar">
             <span class="hud-chip" id="hudChip" hidden></span>
             <button class="hud-action" id="hudAction" type="button" hidden></button>
@@ -722,6 +976,32 @@
               grantScreen: "开启屏幕录制",
               shareWindow: "共享窗口画面",
               connecting: "连接中",
+              desktopFallback: "当前桌面",
+              switchTo: (app) => `切到 ${app}`,
+              allowSwitch: "允许切换",
+              denySwitch: "拒绝",
+              returnTo: (app) => (app ? `切回 ${app}` : "结束并切回"),
+              returnedTo: (app) => (app ? `已切回 ${app}` : "已恢复原窗口"),
+              deniedNotice: "已拒绝切换",
+              expiredNotice: "请求已超时",
+              commands: {
+                "focus-window": "切换至前台窗口",
+                launch: "打开并显示应用",
+                "double-click": "双击目标元素",
+                "triple-click": "三击选中内容",
+                "right-click": "打开右键菜单",
+                hover: "悬停查看",
+                drag: "拖拽操作",
+                "mouse-move": "移动指针",
+                "mouse-click": "前台点击",
+                "mouse-down": "按下鼠标",
+                "mouse-up": "释放鼠标",
+                "mouse-wheel": "滚动画面",
+                click: "前台点击",
+                type: "前台输入文本",
+                press: "发送快捷键",
+                batch: "执行连续前台操作",
+              },
             }
           : {
               stage: "Live Stage",
@@ -737,6 +1017,32 @@
               grantScreen: "Enable Screen Recording",
               shareWindow: "Share window",
               connecting: "Connecting",
+              desktopFallback: "Desktop",
+              switchTo: (app) => `Switch to ${app}`,
+              allowSwitch: "Allow",
+              denySwitch: "Deny",
+              returnTo: (app) => (app ? `Return to ${app}` : "Stop & return"),
+              returnedTo: (app) => (app ? `Returned to ${app}` : "Focus restored"),
+              deniedNotice: "Switch declined",
+              expiredNotice: "Request timed out",
+              commands: {
+                "focus-window": "Bring window forward",
+                launch: "Open app in foreground",
+                "double-click": "Double-click target",
+                "triple-click": "Triple-click target",
+                "right-click": "Open context menu",
+                hover: "Hover target",
+                drag: "Drag element",
+                "mouse-move": "Move pointer",
+                "mouse-click": "Pointer click",
+                "mouse-down": "Press pointer",
+                "mouse-up": "Release pointer",
+                "mouse-wheel": "Scroll viewport",
+                click: "Foreground click",
+                type: "Type text",
+                press: "Send shortcut",
+                batch: "Foreground sequence",
+              },
             };
 
         const els = {
@@ -766,6 +1072,16 @@
           emptyLabel: document.getElementById("emptyLabel"),
           hudChip: document.getElementById("hudChip"),
           hudAction: document.getElementById("hudAction"),
+          fgTimer: document.getElementById("fgTimer"),
+          fgBackdrop: document.getElementById("fgBackdrop"),
+          fgCard: document.getElementById("fgCard"),
+          fgRoute: document.getElementById("fgRoute"),
+          fgFromChip: document.getElementById("fgFromChip"),
+          fgToChip: document.getElementById("fgToChip"),
+          fgTitle: document.getElementById("fgTitle"),
+          fgReason: document.getElementById("fgReason"),
+          fgDenyBtn: document.getElementById("fgDenyBtn"),
+          fgAllowBtn: document.getElementById("fgAllowBtn"),
         };
 
         els.expandBtn.title = copy.expand;
@@ -775,6 +1091,8 @@
         els.closeBtn.title = copy.hide;
         els.emptyLabel.textContent = copy.idle;
         els.focusAppBtn.textContent = copy.openApp;
+        els.fgDenyBtn.textContent = copy.denySwitch;
+        els.fgAllowBtn.textContent = copy.allowSwitch;
 
         const ctx = els.canvas.getContext("2d");
 
@@ -785,6 +1103,7 @@
           sessions: [],
           selectedSessionId: null,
           capturePlan: null,
+          foreground: null,
         };
         let takeover = false;
         let activeWs = null;
@@ -796,8 +1115,53 @@
         let liveUrlOverride = "";
         let activeStream = null;
         let activeCaptureSourceId = null;
+        let pendingCaptureSourceId = null;
         let waylandStreamActive = false;
         let lastCursorTs = 0;
+        let fgBusy = false;
+        let fgTicker = null;
+
+        function displayAppName(raw) {
+          const text = typeof raw === "string" ? raw.trim() : "";
+          if (!text || text.toLowerCase() === "desktop") return copy.desktopFallback;
+          return text;
+        }
+
+        function formatForegroundReason(fg) {
+          if (fg.reason && fg.reason.trim()) return fg.reason.trim();
+          if (fg.windowTitle && fg.windowTitle.trim() && fg.windowTitle.trim() !== fg.appName) {
+            return fg.windowTitle.trim();
+          }
+          if (fg.command && copy.commands[fg.command]) return copy.commands[fg.command];
+          return "";
+        }
+
+        function syncForegroundTimer() {
+          const fg = state.foreground;
+          if (!fg || fg.kind !== "pending") {
+            els.fgTimer.hidden = true;
+            if (fgTicker) {
+              clearInterval(fgTicker);
+              fgTicker = null;
+            }
+            return;
+          }
+          const paint = () => {
+            const current = state.foreground;
+            if (!current || current.kind !== "pending") {
+              els.fgTimer.hidden = true;
+              return;
+            }
+            const remaining = Math.max(0, Math.ceil((current.expiresAt - Date.now()) / 1000));
+            const suffix = current.queuedCount > 0 ? ` · +${current.queuedCount}` : "";
+            els.fgTimer.textContent = `${remaining}s${suffix}`;
+            els.fgTimer.hidden = false;
+          };
+          paint();
+          if (!fgTicker) {
+            fgTicker = setInterval(paint, 1000);
+          }
+        }
 
         function selectedSession() {
           if (!state.sessions || state.sessions.length === 0) return null;
@@ -866,13 +1230,39 @@
 
         function renderHeader() {
           const session = selectedSession();
+          const fg = state.foreground;
           renderTabs();
-          if (!session) {
-            els.pulse.dataset.state = "idle";
-            els.title.textContent = copy.stage;
-            els.addressText.textContent = "";
+          syncForegroundTimer();
+
+          els.collapseBtn.hidden = Boolean(fg && fg.kind === "pending");
+
+          if (fg && fg.kind === "pending") {
+            const target = displayAppName(fg.appName);
+            els.pulse.dataset.state = "attention";
+            els.title.textContent = fg.agentName ? `${fg.agentName} · ${target}` : target;
+            els.addressText.textContent = fg.windowTitle && fg.windowTitle !== fg.appName ? `${target} · ${fg.windowTitle}` : target;
             els.address.dataset.clickable = "false";
+            els.address.dataset.url = "";
             els.screen.dataset.hasSession = "false";
+            updateTakeoverButton();
+            return;
+          }
+
+          if (!session) {
+            if (fg && fg.kind === "active") {
+              const target = displayAppName(fg.appName);
+              els.pulse.dataset.state = "live";
+              els.title.textContent = target;
+              els.addressText.textContent = fg.windowTitle && fg.windowTitle !== fg.appName ? `${target} · ${fg.windowTitle}` : target;
+              els.screen.dataset.hasSession = "true";
+            } else {
+              els.pulse.dataset.state = "idle";
+              els.title.textContent = copy.stage;
+              els.addressText.textContent = "";
+              els.screen.dataset.hasSession = "false";
+            }
+            els.address.dataset.clickable = "false";
+            els.address.dataset.url = "";
             updateTakeoverButton();
             return;
           }
@@ -945,12 +1335,78 @@
           }
         }
 
+        function renderForegroundOverlay() {
+          const fg = state.foreground;
+          els.screen.dataset.fg = fg && (fg.kind === "pending" || fg.kind === "active") ? fg.kind : "none";
+          els.hudAction.hidden = true;
+          els.hudAction.dataset.tone = "";
+          els.hudAction.onclick = null;
+          els.hudChip.dataset.tone = "";
+
+          if (!fg) {
+            els.fgBackdrop.dataset.visible = "false";
+            return;
+          }
+
+          if (fg.kind === "pending") {
+            const target = displayAppName(fg.appName);
+            const fromApp = fg.previousApp && fg.previousApp.trim() ? fg.previousApp.trim() : "";
+            const showRoute = Boolean(fromApp && fromApp.toLowerCase() !== target.toLowerCase());
+            els.fgRoute.hidden = !showRoute;
+            if (showRoute) {
+              els.fgFromChip.textContent = fromApp;
+              els.fgToChip.textContent = target;
+            }
+            els.fgTitle.textContent = copy.switchTo(target);
+            const reason = formatForegroundReason(fg);
+            els.fgReason.textContent = reason;
+            els.fgReason.hidden = !reason;
+            els.fgAllowBtn.disabled = fgBusy;
+            els.fgDenyBtn.disabled = fgBusy;
+            els.fgBackdrop.dataset.visible = "true";
+            return;
+          }
+
+          els.fgBackdrop.dataset.visible = "false";
+
+          if (fg.kind === "active") {
+            const fromApp = fg.previousApp && fg.previousApp.trim() ? fg.previousApp.trim() : "";
+            els.hudAction.textContent = copy.returnTo(fromApp);
+            els.hudAction.dataset.tone = "reclaim";
+            els.hudAction.hidden = false;
+            els.hudAction.onclick = (event) => {
+              event.stopPropagation();
+              void api?.reclaimForeground();
+            };
+            return;
+          }
+
+          if (fg.kind === "notice") {
+            if (fg.outcome === "restored" || fg.outcome === "reclaimed") {
+              els.hudChip.textContent = copy.returnedTo(fg.previousApp);
+              els.hudChip.dataset.tone = "ok";
+              els.hudChip.hidden = false;
+            } else if (fg.outcome === "denied") {
+              els.hudChip.textContent = copy.deniedNotice;
+              els.hudChip.dataset.tone = "warn";
+              els.hudChip.hidden = false;
+            } else if (fg.outcome === "expired") {
+              els.hudChip.textContent = copy.expiredNotice;
+              els.hudChip.dataset.tone = "warn";
+              els.hudChip.hidden = false;
+            }
+          }
+        }
+
         function renderViewport() {
           const session = selectedSession();
+          const fg = state.foreground;
+          const hasFgLive = Boolean(fg && (fg.kind === "pending" || fg.kind === "active"));
           els.hudChip.hidden = true;
+          els.hudChip.dataset.tone = "";
           els.hudAction.hidden = true;
 
-          if (!session) {
+          if (!session && !hasFgLive) {
             disconnectBrowserWs();
             stopDesktopStream();
             els.canvas.dataset.visible = "false";
@@ -958,6 +1414,7 @@
             els.fallbackCard.dataset.visible = "false";
             els.emptyState.dataset.visible = "true";
             els.cursor.dataset.visible = "false";
+            renderForegroundOverlay();
             return;
           }
 
@@ -966,10 +1423,11 @@
           if (isStreamSuspended()) {
             disconnectBrowserWs();
             stopDesktopStream();
+            renderForegroundOverlay();
             return;
           }
 
-          if (session.kind === "browser") {
+          if (session && session.kind === "browser" && !hasFgLive) {
             stopDesktopStream();
             els.video.dataset.visible = "false";
             els.cursor.dataset.visible = "false";
@@ -986,12 +1444,25 @@
               els.fallbackActions.appendChild(pill);
               els.fallbackCta.hidden = true;
             }
+            renderForegroundOverlay();
             return;
           }
 
           disconnectBrowserWs();
           els.canvas.dataset.visible = "false";
-          renderVirtualCursor(session);
+          const desktopSession =
+            session && session.kind === "desktop"
+              ? session
+              : fg && (fg.kind === "pending" || fg.kind === "active")
+                ? {
+                    kind: "desktop",
+                    appName: displayAppName(fg.appName),
+                    windowTitle: fg.windowTitle,
+                    lastCommand: fg.command || "",
+                    recentActions: fg.command ? [{ command: fg.command }] : [],
+                  }
+                : null;
+          renderVirtualCursor(desktopSession);
 
           const plan = state.capturePlan;
 
@@ -1000,30 +1471,41 @@
             if (activeStream) {
               els.video.dataset.visible = "true";
               els.fallbackCard.dataset.visible = "false";
-              if (session.lastCommand) {
-                els.hudChip.textContent = session.lastCommand;
+              if (desktopSession?.lastCommand && (!fg || fg.kind !== "pending")) {
+                els.hudChip.textContent = desktopSession.lastCommand;
                 els.hudChip.hidden = false;
               }
             } else {
               els.video.dataset.visible = "false";
-              renderDesktopFallback(session, plan);
+              if (desktopSession && (!fg || fg.kind !== "pending")) {
+                renderDesktopFallback(desktopSession, plan);
+              } else {
+                els.fallbackCard.dataset.visible = "false";
+              }
             }
+            renderForegroundOverlay();
             return;
           }
 
           if (plan && plan.mode === "wayland_picker" && waylandStreamActive && activeStream) {
             els.video.dataset.visible = "true";
             els.fallbackCard.dataset.visible = "false";
-            if (session.lastCommand) {
-              els.hudChip.textContent = session.lastCommand;
+            if (desktopSession?.lastCommand && (!fg || fg.kind !== "pending")) {
+              els.hudChip.textContent = desktopSession.lastCommand;
               els.hudChip.hidden = false;
             }
+            renderForegroundOverlay();
             return;
           }
 
           stopDesktopStream();
           els.video.dataset.visible = "false";
-          renderDesktopFallback(session, plan);
+          if (desktopSession && (!fg || fg.kind !== "pending")) {
+            renderDesktopFallback(desktopSession, plan);
+          } else {
+            els.fallbackCard.dataset.visible = "false";
+          }
+          renderForegroundOverlay();
         }
 
         function sendWs(payload) {
@@ -1148,8 +1630,8 @@
 
         async function startDesktopWindowStream(sourceId) {
           if (activeCaptureSourceId === sourceId && activeStream) return;
-          stopDesktopStream();
-          activeCaptureSourceId = sourceId;
+          if (pendingCaptureSourceId === sourceId) return;
+          pendingCaptureSourceId = sourceId;
           try {
             const stream = await navigator.mediaDevices.getUserMedia({
               audio: false,
@@ -1161,17 +1643,37 @@
                 },
               },
             });
-            if (activeCaptureSourceId !== sourceId) {
+            if (pendingCaptureSourceId !== sourceId || isStreamSuspended()) {
               stream.getTracks().forEach((t) => t.stop());
               return;
             }
+            if (activeStream) {
+              activeStream.getTracks().forEach((t) => t.stop());
+            }
+            pendingCaptureSourceId = null;
+            activeCaptureSourceId = sourceId;
             activeStream = stream;
             els.video.srcObject = stream;
+            void els.video.play().catch(() => undefined);
             els.video.dataset.visible = "true";
             els.fallbackCard.dataset.visible = "false";
+            const current = selectedSession();
+            if (
+              current?.kind === "desktop" &&
+              current.lastCommand &&
+              (!state.foreground || state.foreground.kind === "active")
+            ) {
+              els.hudChip.textContent = current.lastCommand;
+              els.hudChip.dataset.tone = "";
+              els.hudChip.hidden = false;
+            }
           } catch {
-            activeCaptureSourceId = null;
-            stopDesktopStream();
+            if (pendingCaptureSourceId === sourceId) {
+              pendingCaptureSourceId = null;
+            }
+            if (!activeStream) {
+              activeCaptureSourceId = null;
+            }
           }
         }
 
@@ -1201,6 +1703,7 @@
         }
 
         function stopDesktopStream() {
+          pendingCaptureSourceId = null;
           if (activeStream) {
             activeStream.getTracks().forEach((track) => track.stop());
             activeStream = null;
@@ -1342,8 +1845,49 @@
         });
 
         els.screen.addEventListener("click", (event) => {
-          if (state.mode === "mini" && event.target !== els.fallbackCta && event.target !== els.hudAction) {
-            if (selectedSession()) void api?.setMode("expanded");
+          if (state.foreground?.kind === "pending") return;
+          if (
+            state.mode === "mini" &&
+            event.target !== els.fallbackCta &&
+            event.target !== els.hudAction &&
+            !els.fgBackdrop.contains(event.target)
+          ) {
+            if (selectedSession() || state.foreground?.kind === "active") void api?.setMode("expanded");
+          }
+        });
+
+        async function resolveForegroundPrompt(approved) {
+          const fg = state.foreground;
+          if (!fg || fg.kind !== "pending" || fgBusy) return;
+          fgBusy = true;
+          els.fgAllowBtn.disabled = true;
+          els.fgDenyBtn.disabled = true;
+          try {
+            if (approved) await api?.approveForeground(fg.id);
+            else await api?.denyForeground(fg.id);
+          } finally {
+            fgBusy = false;
+            els.fgAllowBtn.disabled = false;
+            els.fgDenyBtn.disabled = false;
+          }
+        }
+
+        els.fgAllowBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          void resolveForegroundPrompt(true);
+        });
+        els.fgDenyBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          void resolveForegroundPrompt(false);
+        });
+        document.addEventListener("keydown", (event) => {
+          if (state.foreground?.kind !== "pending") return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            void resolveForegroundPrompt(false);
+          } else if (event.key === "Enter" && !event.isComposing) {
+            event.preventDefault();
+            void resolveForegroundPrompt(true);
           }
         });
 

@@ -35,6 +35,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/podgents/podgents/daemon/desktopgate"
 	"github.com/podgents/podgents/daemon/internal/botstage"
 	"github.com/podgents/podgents/daemon/internal/buildexec"
 	"github.com/podgents/podgents/daemon/internal/config"
@@ -610,15 +611,31 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 	// mirrors and materialize worktrees; without the shim it degrades to a plain clone.
 	realGit, _ := exec.LookPath("git")
 	shimDir := ""
+	executable, execErr := os.Executable()
 	if realGit != "" {
-		executable, err := os.Executable()
-		if err != nil {
-			logger.Warn("repo_shim_unavailable", "error", err.Error())
+		if execErr != nil {
+			logger.Warn("repo_shim_unavailable", "error", execErr.Error())
 		} else if dir, err := repocache.EnsureGitShim(filepath.Join(cfg.DataDir, "bin"), executable); err != nil {
 			logger.Warn("repo_shim_unavailable", "error", err.Error())
 		} else {
 			shimDir = dir
 			logger.Info("repo_shim_ready", "dir", dir, "git", realGit)
+		}
+	}
+	// Desktop foreground gate: intercept foreground-requiring agent-desktop invocations when the
+	// desktop shell exposes its loopback approval bridge.
+	realAgentDesktop := ""
+	if strings.TrimSpace(os.Getenv(desktopgate.EnvURL)) != "" && strings.TrimSpace(os.Getenv(desktopgate.EnvToken)) != "" {
+		if resolved, err := desktopgate.ResolveRealBinary("", os.Getenv("PATH")); err == nil {
+			realAgentDesktop = resolved
+		}
+		if execErr != nil {
+			logger.Warn("desktop_shim_unavailable", "error", execErr.Error())
+		} else if dir, err := desktopgate.EnsureShim(filepath.Join(cfg.DataDir, "bin"), executable); err != nil {
+			logger.Warn("desktop_shim_unavailable", "error", err.Error())
+		} else {
+			shimDir = dir
+			logger.Info("desktop_shim_ready", "dir", dir)
 		}
 	}
 	// Log the effective key budgets on one line: the tool_timeout (communication)
@@ -757,8 +774,9 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 					LogDir:         filepath.Join(cfg.DataDir, "logs"),
 					McpDir:         filepath.Join(cfg.DataDir, "mcp"),
 					DataDir:        cfg.DataDir,
-					ShimDir:        shimDir,
-					RealGit:        realGit,
+					ShimDir:          shimDir,
+					RealGit:          realGit,
+					RealAgentDesktop: realAgentDesktop,
 					RuntimeHome:    filepath.Join(cfg.DataDir, "runtimes"),
 					BundledTools:   bundledTools(cfg),
 					NoUserSkills:   cfg.Desktop,
@@ -871,6 +889,12 @@ func IsGitShimInvocation(argv0 string) bool {
 
 // RunGitShim runs the git shim; only `clone` goes through the workspace repo cache.
 func RunGitShim(args []string) int { return repocache.RunGitShim(args) }
+
+// IsDesktopShimInvocation reports whether this process was started as `agent-desktop`.
+func IsDesktopShimInvocation(argv0 string) bool { return desktopgate.IsShimInvocation(argv0) }
+
+// RunDesktopShim enforces user approval and automatic focus restore for foreground desktop actions.
+func RunDesktopShim(args []string) int { return desktopgate.RunShim(args) }
 
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {

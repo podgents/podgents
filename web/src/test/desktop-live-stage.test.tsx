@@ -25,6 +25,10 @@ const bridge = {
       stageStatus = { ...stageStatus, desktopCursorOverlay };
       return stageStatus;
     }),
+    setForegroundApprovalRequired: vi.fn(async (foregroundApprovalRequired: boolean) => {
+      stageStatus = { ...stageStatus, foregroundApprovalRequired };
+      return stageStatus;
+    }),
     open: vi.fn(async (mode: "mini" | "expanded" = "mini") => {
       stageStatus = { ...stageStatus, visible: true, mode };
       return stageStatus;
@@ -57,12 +61,14 @@ beforeEach(() => {
     sessionCount: 0,
     desktopCursorOverlay: false,
     supportsDesktopCursorOverlay: true,
+    foregroundApprovalRequired: true,
   };
   (window as Window & { podgentsDesktop?: typeof bridge }).podgentsDesktop = bridge;
   for (const fn of [
     bridge.liveStage.status,
     bridge.liveStage.setEnabled,
     bridge.liveStage.setDesktopCursorOverlay,
+    bridge.liveStage.setForegroundApprovalRequired,
     bridge.liveStage.open,
     bridge.liveStage.hide,
   ]) {
@@ -88,6 +94,11 @@ describe("桌面端运行视窗设置", () => {
     const autoSwitch = screen.getByRole("switch", { name: "自动弹出小窗" });
     fireEvent.click(autoSwitch);
     await waitFor(() => expect(bridge.liveStage.setEnabled).toHaveBeenCalledWith(false));
+
+    const approvalSwitch = screen.getByRole("switch", { name: "前台操作前询问" });
+    expect(approvalSwitch).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(approvalSwitch);
+    await waitFor(() => expect(bridge.liveStage.setForegroundApprovalRequired).toHaveBeenCalledWith(false));
 
     const cursorSwitch = screen.getByRole("switch", { name: "主桌面光标" });
     fireEvent.click(cursorSwitch);
