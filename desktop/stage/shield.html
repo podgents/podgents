@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PodGents Foreground Shield</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --veil: rgba(8, 17, 14, 0.11);
+        --vignette: rgba(8, 17, 14, 0.18);
+        --edge: rgba(31, 160, 126, 0.82);
+        --glow-inner: rgba(31, 160, 126, 0.28);
+        --glow-outer: rgba(31, 160, 126, 0.11);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --veil: rgba(4, 10, 8, 0.19);
+          --vignette: rgba(4, 10, 8, 0.30);
+          --edge: rgba(35, 181, 142, 0.86);
+          --glow-inner: rgba(35, 181, 142, 0.32);
+          --glow-outer: rgba(35, 181, 142, 0.13);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: transparent;
+        pointer-events: none;
+        user-select: none;
+      }
+
+      .shield {
+        position: fixed;
+        inset: 0;
+        background:
+          radial-gradient(ellipse 86% 80% at 50% 50%, var(--veil) 52%, var(--vignette) 100%);
+        animation: fade-in 180ms ease-out both;
+      }
+
+      .frame {
+        position: fixed;
+        inset: 0;
+        border: 2.5px solid var(--edge);
+        box-shadow:
+          inset 0 0 22px var(--glow-inner),
+          inset 0 0 64px var(--glow-outer);
+        animation: breathe 4.2s ease-in-out infinite;
+      }
+
+      @keyframes fade-in {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+
+      @keyframes breathe {
+        0%,
+        100% {
+          opacity: 0.78;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .shield,
+        .frame {
+          animation: none;
+          opacity: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shield" aria-hidden="true">
+      <div class="frame"></div>
+    </div>
+  </body>
+</html>

@@ -53,7 +53,17 @@ export interface ResolveCapturePlanInput {
   sourceScope?: CaptureSourceScope;
 }
 
-const STAGE_WINDOW_TITLE_TOKEN = "podgents live stage";
+const INTERNAL_OVERLAY_TITLE_TOKENS = [
+  "podgents live stage",
+  "podgents foreground shield",
+];
+
+/** Reports whether a window title belongs to an internal PodGents floating overlay window. */
+export function isInternalOverlayTitle(title: string | undefined): boolean {
+  if (!title) return false;
+  const normalized = title.toLowerCase();
+  return INTERNAL_OVERLAY_TITLE_TOKENS.some((token) => normalized.includes(token));
+}
 
 /** Detects whether a Linux desktop session uses Wayland or X11. */
 export function detectLinuxDisplayServer(env: NodeJS.ProcessEnv = process.env): LinuxDisplayServer {
@@ -96,7 +106,7 @@ export function matchDesktopCaptureSource(
     (source) =>
       !source.id.toLowerCase().startsWith("screen:") &&
       !excludeSourceIds.has(source.id) &&
-      !source.name.toLowerCase().includes(STAGE_WINDOW_TITLE_TOKEN),
+      !isInternalOverlayTitle(source.name),
   );
   if (candidates.length === 0) return null;
 
@@ -234,7 +244,7 @@ export function selectBestDesktopWindow(
   const candidates = windows.filter(
     (win) =>
       win.visible &&
-      !win.title.toLowerCase().includes(STAGE_WINDOW_TITLE_TOKEN) &&
+      !isInternalOverlayTitle(win.title) &&
       (!win.bounds || (win.bounds.width >= 32 && win.bounds.height >= 32)),
   );
   if (candidates.length === 0) return null;
@@ -390,7 +400,7 @@ export async function captureFocusedDesktopWindow(options: {
   }
   const focused = windows.find((win) => {
     if (!win.isFocused || !win.visible) return false;
-    if (win.title.toLowerCase().includes(STAGE_WINDOW_TITLE_TOKEN)) return false;
+    if (isInternalOverlayTitle(win.title)) return false;
     const numeric = extractNumericWindowId(win.id);
     if (numeric && excludedNumeric.has(numeric)) return false;
     if (win.pid && options.excludePids?.has(win.pid)) return false;
