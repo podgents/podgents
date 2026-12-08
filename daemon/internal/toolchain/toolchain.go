@@ -152,8 +152,6 @@ type Request struct {
 	mcpFile string
 	// skillSettingsFile is the private Claude skill toggle config file for this run; empty means nothing is disabled.
 	skillSettingsFile string
-	// agyLogFile is the temporary --log-file path for Antigravity post-run reconciliation.
-	agyLogFile string
 }
 
 // DefaultLogDir returns the raw log directory for this run; the caller creates it.
@@ -389,8 +387,6 @@ func NewRegistry(paths map[tools.Tool]string) *Registry {
 			registry.adapters[descriptor.Tool] = acpAdapter{tool: descriptor.Tool, args: descriptor.LaunchArgs}
 		case tools.ProtocolOpenCode:
 			registry.adapters[descriptor.Tool] = opencodeAdapter{tool: descriptor.Tool, args: descriptor.LaunchArgs}
-		case tools.ProtocolAntigravity:
-			registry.adapters[descriptor.Tool] = antigravityAdapter{}
 		case tools.ProtocolOpenClaw:
 			registry.adapters[descriptor.Tool] = openclawAdapter{}
 		case tools.ProtocolCopilot:

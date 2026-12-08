@@ -106,6 +106,13 @@
   },
   {
     "required_subject": [
+      "topic_id",
+      "message_id"
+    ],
+    "type": "message.withdrawn"
+  },
+  {
+    "required_subject": [
       "operation_id"
     ],
     "type": "operation.decided"

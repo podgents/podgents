@@ -38,6 +38,7 @@ import { Composer } from "@/components/topics/Composer";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { buildDirectory } from "@/components/topics/directory";
+import { deriveMessageDeliveries, interruptibleActiveRuns } from "@/components/topics/messageDelivery";
 import { EntityLink } from "@/components/ui/entity-link";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -60,6 +61,7 @@ import {
   updateTopic,
   type Message,
   type MessageAttachment,
+  type MessageDeliveryMode,
   type Topic,
   type TopicStatus,
   type TopicUpdate,
@@ -484,7 +486,7 @@ export const TopicCard = memo(function TopicCard({
     }
   };
 
-  const sendMessage = async (text: string, mentions: string[]) => {
+  const sendMessage = async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
     acknowledge();
     setSending(true);
     setSendError(null);
@@ -492,8 +494,12 @@ export const TopicCard = memo(function TopicCard({
       await conversation.actions.send(text, {
         mentions,
         clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        deliveryMode,
       });
       attachmentDraft.reset();
+      if (deliveryMode === "interrupt") {
+        void conversation.actions.sync("delta");
+      }
       onTopicUpdated();
       return true;
     } catch (error) {
@@ -503,6 +509,47 @@ export const TopicCard = memo(function TopicCard({
       setSending(false);
     }
   };
+
+  const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
+  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const withdrawUserMessage = async (message: Message) => {
+    if (withdrawingMessageId) return;
+    setWithdrawingMessageId(message.id);
+    try {
+      await conversation.actions.withdraw(message.id);
+      if (message.body?.trim()) {
+        setComposerActive(true);
+        setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+      }
+      onTopicUpdated();
+    } catch (error) {
+      toast({
+        message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.delivery.withdrawFailed"),
+      });
+      void conversation.actions.sync("delta");
+    } finally {
+      setWithdrawingMessageId(null);
+    }
+  };
+
+  const deliveries = useMemo(
+    () =>
+      deriveMessageDeliveries(
+        effectiveMessages,
+        conversation.workItems,
+        conversation.runs,
+        agents,
+        machines,
+        currentUserId,
+      ),
+    [effectiveMessages, conversation.workItems, conversation.runs, agents, machines, currentUserId],
+  );
+
+  const canInterruptComposer = useCallback(
+    (mentions: string[]) =>
+      interruptibleActiveRuns(topic, conversation.runs, agents, machines, mentions).length > 0,
+    [topic, conversation.runs, agents, machines],
+  );
 
   const submitQuickReply = async () => {
     const trimmed = quickDraft.trim();
@@ -1096,6 +1143,11 @@ export const TopicCard = memo(function TopicCard({
               hasEarlier={conversation.hasEarlier}
               loadingEarlier={conversation.loadingEarlier}
               onLoadEarlier={() => void conversation.actions.loadEarlier()}
+              deliveries={deliveries}
+              onWithdrawMessage={(message) => void withdrawUserMessage(message)}
+              withdrawingMessageId={withdrawingMessageId}
+              onInterruptForMessage={(runIds) => void stopRuns(runIds)}
+              interruptingRuns={stopPending}
             />
           )}
         </div>
@@ -1147,6 +1199,8 @@ export const TopicCard = memo(function TopicCard({
                 draftId={topic.id}
                 onRestoreAttachments={attachmentDraft.restore}
                 onSend={sendMessage}
+                canInterrupt={canInterruptComposer}
+                restoreDraftRequest={restoreDraftRequest}
                 onSubmitted={() => {
                   setAutoMention(false);
                   setMentionRequest(null);

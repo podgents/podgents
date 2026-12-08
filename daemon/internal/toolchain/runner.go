@@ -148,15 +148,6 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create tool log dir: %w", err)
 	}
-	if tool == tools.Antigravity {
-		agyLogPath := filepath.Join(logDir, "agy-internal-"+runID+".log")
-		req.agyLogFile = agyLogPath
-		prevCleanup := plan.cleanup
-		plan.cleanup = func() {
-			_ = os.Remove(agyLogPath)
-			prevCleanup()
-		}
-	}
 
 	args, err := adapter.command(req, sessionID, resume, binary)
 	if err != nil {
@@ -347,9 +338,6 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 		// result/usage event is not dropped.
 		<-stdoutDone
 		<-stderrDone
-		if tool == tools.Antigravity && req.agyLogFile != "" {
-			reconcileAntigravityExit(run, req.agyLogFile, err == nil)
-		}
 		run.mu.Lock()
 		stderr := run.state.stderr.String()
 		failure := run.state.failure

@@ -589,16 +589,21 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 	// Text-mode tools: only "single run + plain-text output" is wired up; there are no structured events, usage, or append entry points.
 	// These tools still run, but the capability matrix must honestly state what is not wired up and must not infer from strings in --help.
 	if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP {
+		if tool == Antigravity && !strings.Contains(strings.ToLower(help), "acp") {
+			return unsupportedCapabilities("当前版本未暴露 acp 子命令")
+		}
 		// ACP provides structured message/tool/usage notifications and session resume; model selection and in-app injection also go through protocol methods.
 		appendCap := Capability{Name: CapabilityAppendInput, Status: StatusUnsupported, Note: "ACP 没有轮次内追加入口（session/prompt 是一次完整轮次）"}
 		if tool == Kiro {
 			appendCap = Capability{Name: CapabilityAppendInput, Status: StatusSupported, Note: "ACP _session/steer 扩展支持运行中追加"}
 		} else if tool == Grok {
 			appendCap = Capability{Name: CapabilityAppendInput, Status: StatusSupported, Note: "ACP _x.ai/interject 扩展支持运行中追加"}
+		} else if tool == Antigravity {
+			appendCap = Capability{Name: CapabilityAppendInput, Status: StatusSupported, Note: "ACP 并发 session/prompt 支持运行中追加"}
 		}
 		resumeNote := "ACP session/load 续接同一会话"
 		switch tool {
-		case Kimi, Hermes, Reasonix, ZeroClaw:
+		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity:
 			resumeNote = "ACP session/resume 续接同一会话"
 		}
 		modelCap := Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_model"}
@@ -607,6 +612,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusUnsupported, Note: "该工具 ACP 实现不支持 session/set_model 动态切模型"}
 		case Goose:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model）"}
+		case Antigravity:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / thought_level）"}
 		}
 		mcpCap := Capability{Name: CapabilityMCP, Status: StatusSupported, Note: "session/new 的 mcpServers（HTTP 传输）"}
 		if tool == ZeroClaw {
@@ -617,11 +624,15 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		usageCap := Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 usage 通知（工具不报时为缺失）"}
 		if tool == Cline {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusUnsupported, Note: "cline ACP 当前不通过 usage_update 或 PromptResponse 上报 Token 用量"}
+		} else if tool == Antigravity {
+			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/prompt 结果与 usage_update 含用量"}
 		}
 		skills := Capability{Name: CapabilitySkills, Status: StatusUnsupported, Note: "当前协议未确认原生技能机制"}
 		switch tool {
 		case Gemini:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 gemini skills；项目 .gemini/skills、全局 ~/.gemini/skills"}
+		case Antigravity:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "工作目录 .agents/skills 与全局 ~/.gemini/antigravity-cli/skills 自动发现"}
 		case Cline:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 cline skills；项目 .cline/skills、全局 ~/.cline/skills"}
 		case Kilo:
@@ -819,35 +830,6 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			add(CapabilityMCP, StatusUnsupported, note("当前版本未暴露 --mcp-config"))
 		}
 		add(CapabilitySkills, StatusUnsupported, note("未接入原生技能控制机制"))
-	case Antigravity:
-		add(CapabilityAppendInput, StatusUnsupported, note("print 模式一次性执行，无运行中追加入口"))
-		if has("--conversation") {
-			add(CapabilityResumeSession, StatusSupported, note("--conversation <id> 续接同一对话"))
-		} else {
-			add(CapabilityResumeSession, StatusUnsupported, note("当前版本未暴露 --conversation"))
-		}
-		if has("--output-format", "stream-json") {
-			add(CapabilityToolEvents, StatusSupported, note("stream-json 的 step_update 事件含工具调用"))
-			add(CapabilityUsageReport, StatusSupported, note("stream-json 的 step_update/result 事件含用量"))
-		} else {
-			add(CapabilityToolEvents, StatusUnsupported, note("当前版本未暴露 --output-format stream-json"))
-			add(CapabilityUsageReport, StatusUnsupported, note("当前版本未暴露 --output-format stream-json"))
-		}
-		if has("--model") {
-			if has("--effort") {
-				add(CapabilityModelSelect, StatusSupported, note("--model；--effort 控制思考等级"))
-			} else {
-				add(CapabilityModelSelect, StatusSupported, note("--model"))
-			}
-		} else {
-			add(CapabilityModelSelect, StatusUnsupported, note("当前版本未暴露 --model"))
-		}
-		add(CapabilityMCP, StatusUnsupported, note("运行期按 Agent 动态 MCP 注入尚未接入"))
-		if has("--disable-slash-commands") || has("--settings") {
-			add(CapabilitySkills, StatusSupported, note("工作目录 .agents/skills 与全局 ~/.gemini/antigravity-cli/skills 自动发现"))
-		} else {
-			add(CapabilitySkills, StatusUnsupported, note("当前版本未暴露原生技能开关"))
-		}
 	case Cursor:
 		// Cursor Agent only supports one-shot --print execution: the prompt is an argument and there is no append entry point.
 		add(CapabilityAppendInput, StatusUnsupported, note("--print 一次性执行，无运行中追加入口"))

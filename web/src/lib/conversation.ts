@@ -172,6 +172,8 @@ export interface Message {
   mentions?: string[];
   meta?: Record<string, unknown>;
   attachments?: MessageAttachment[];
+  withdrawn_at?: string;
+  withdrawn_by?: string;
   created_at: string;
 }
 
@@ -458,12 +460,15 @@ export interface TopicUpdate {
   archived?: boolean;
 }
 
+export type MessageDeliveryMode = "queue" | "interrupt";
+
 interface MessageWrite {
   body_format: "markdown" | "code" | "attachment_only";
   body?: string;
   mentions?: string[];
   attachment_ids?: string[];
   client_message_id?: string;
+  delivery_mode?: MessageDeliveryMode;
 }
 
 interface UploadedFile {
@@ -569,6 +574,18 @@ export function postMessage(
     idempotencyKey: key,
     signal,
   });
+}
+
+/** Withdraw an unread user message before any agent claims or consumes it. */
+export function withdrawMessage(config: ClientConfig, topicId: string, messageId: string, key?: string) {
+  return request<Message>(
+    config,
+    workspacePath(requireWorkspace(config), `/topics/${encodeURIComponent(topicId)}/messages/${encodeURIComponent(messageId)}/withdraw`),
+    {
+      method: "POST",
+      idempotencyKey: key,
+    },
+  );
 }
 
 export function createSubtopic(

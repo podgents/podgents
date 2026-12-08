@@ -1383,6 +1383,12 @@ func normalizeMessageInput(in *MessageInput) error {
 	if len(in.ClientMessageID) > 128 || hasControlChars(in.ClientMessageID) {
 		return invalid("client_message_id", "invalid_client_message_id")
 	}
+	in.DeliveryMode = strings.TrimSpace(in.DeliveryMode)
+	switch in.DeliveryMode {
+	case "", "queue", "interrupt":
+	default:
+		return invalid("delivery_mode", "invalid_delivery_mode")
+	}
 	if in.BodyFormat == "attachment_only" && len(in.AttachmentIDs) == 0 {
 		return invalid("body_format", "attachments_required")
 	}

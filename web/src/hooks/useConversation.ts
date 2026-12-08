@@ -10,7 +10,9 @@ import {
   listTopicWorkItems,
   listTopics,
   postMessage,
+  withdrawMessage,
   type Message,
+  type MessageDeliveryMode,
   type Operation,
   type Run,
   type Topic,
@@ -187,7 +189,16 @@ export function useTopicList(
 }
 
 interface ConversationActions {
-  send: (body: string, options?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string }) => Promise<Message | null>;
+  send: (
+    body: string,
+    options?: {
+      attachmentIds?: string[];
+      mentions?: string[];
+      clientMessageId?: string;
+      deliveryMode?: MessageDeliveryMode;
+    },
+  ) => Promise<Message | null>;
+  withdraw: (messageId: string) => Promise<Message | null>;
   decide: (operation: Operation, decision: "approved" | "rejected", note?: string) => Promise<Operation | null>;
   sync: (mode?: "full" | "delta") => Promise<void>;
   /** Re-read decide eligibility for escalation requests (after role/app authorization changes or a rejection). */
@@ -461,11 +472,20 @@ export function useConversation(
     const fresh = stream.events.filter((event) => event.sequence > seenCursorRef.current);
     seenCursorRef.current = stream.cursor;
     let relevant = false;
+    const withdrawnIds = new Set<string>();
     for (const event of fresh) {
       const subject = event.subject ?? {};
       if (subject.run_id && event.type.startsWith("operation.")) operationRunsRef.current.add(subject.run_id);
+      if (event.type === "message.withdrawn" && subject.topic_id === topicId && subject.message_id) {
+        withdrawnIds.add(subject.message_id);
+      }
       if (subject.topic_id === topicId) relevant = true;
       else if (event.type.startsWith("operation.")) relevant = true;
+    }
+    if (withdrawnIds.size > 0) {
+      const filtered = messagesRef.current.filter((item) => !withdrawnIds.has(item.id));
+      messagesRef.current = filtered;
+      setMessages(filtered);
     }
     if (!relevant) return;
     const timer = window.setTimeout(() => void sync("delta"), 300);
@@ -487,10 +507,24 @@ export function useConversation(
         mentions: options?.mentions,
         attachment_ids: options?.attachmentIds,
         client_message_id: options?.clientMessageId,
+        delivery_mode: options?.deliveryMode,
       });
       // Optimistic insert: show your own message before SSE arrives; SSE overwrites the same row by id.
       setMessages((current) => mergeMessages(current, [message]));
       return message;
+    },
+    [config.baseUrl, config.workspaceId, config.token, topicId],
+  );
+
+  const withdraw = useCallback<ConversationActions["withdraw"]>(
+    async (messageId) => {
+      if (!isReady(config) || !topicId) return null;
+      const withdrawn = await withdrawMessage(config, topicId, messageId);
+      const next = messagesRef.current.filter((item) => item.id !== messageId);
+      messagesRef.current = next;
+      setMessages(next);
+      void syncRef.current?.("delta");
+      return withdrawn;
     },
     [config.baseUrl, config.workspaceId, config.token, topicId],
   );
@@ -546,7 +580,7 @@ export function useConversation(
     failure,
     hasEarlier,
     loadingEarlier: loadingEarlierVisible,
-    actions: { send, decide, sync, refreshOperations, loadEarlier },
+    actions: { send, withdraw, decide, sync, refreshOperations, loadEarlier },
   };
 }
 

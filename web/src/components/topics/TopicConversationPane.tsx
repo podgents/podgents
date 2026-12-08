@@ -19,6 +19,7 @@ import { TopicDetail } from "@/components/topics/TopicDetail";
 import { TopicDetailSkeleton } from "@/components/topics/TopicDetailSkeleton";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { buildDirectory } from "@/components/topics/directory";
+import { deriveMessageDeliveries, interruptibleActiveRuns } from "@/components/topics/messageDelivery";
 import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
@@ -42,7 +43,9 @@ import {
   retryRun,
   startSubtopic,
   updateTopic,
+  type Message,
   type MessageAttachment,
+  type MessageDeliveryMode,
   type ParticipantKind,
   type Topic,
   type TopicStatus,
@@ -291,15 +294,19 @@ export function TopicConversationPane({
     return conversation.messages.filter((message) => (message.body ?? "").toLowerCase().includes(term));
   }, [conversation.messages, searching, query]);
 
-  const send = async (text: string, mentions: string[]) => {
+  const send = async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
     setSending(true);
     setSendError(null);
     try {
       await conversation.actions.send(text, {
         mentions,
         clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        deliveryMode,
       });
       attachmentDraft.reset();
+      if (deliveryMode === "interrupt") {
+        void conversation.actions.sync("delta");
+      }
       onTopicMutated?.();
       return true;
     } catch (error) {
@@ -310,6 +317,46 @@ export function TopicConversationPane({
       setSending(false);
     }
   };
+
+  const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
+  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const withdrawUserMessage = async (message: Message) => {
+    if (withdrawingMessageId) return;
+    setWithdrawingMessageId(message.id);
+    try {
+      await conversation.actions.withdraw(message.id);
+      if (message.body?.trim()) {
+        setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+      }
+      onTopicMutated?.();
+    } catch (error) {
+      toast({
+        message: localizeFailure(error instanceof ApiFailure ? error : null, "chat.delivery.withdrawFailed"),
+      });
+      void conversation.actions.sync("delta");
+    } finally {
+      setWithdrawingMessageId(null);
+    }
+  };
+
+  const deliveries = useMemo(
+    () =>
+      deriveMessageDeliveries(
+        conversation.messages,
+        conversation.workItems,
+        conversation.runs,
+        agents,
+        machines,
+        currentUserId,
+      ),
+    [conversation.messages, conversation.workItems, conversation.runs, agents, machines, currentUserId],
+  );
+
+  const canInterruptComposer = useCallback(
+    (mentions: string[]) =>
+      interruptibleActiveRuns(topic, conversation.runs, agents, machines, mentions).length > 0,
+    [topic, conversation.runs, agents, machines],
+  );
 
   const [cancellingAll, setCancellingAll] = useState(false);
   const cancelAll = async () => {
@@ -869,6 +916,11 @@ export function TopicConversationPane({
                 hasEarlier={conversation.hasEarlier}
                 loadingEarlier={conversation.loadingEarlier}
                 onLoadEarlier={() => void conversation.actions.loadEarlier()}
+                deliveries={deliveries}
+                onWithdrawMessage={(message) => void withdrawUserMessage(message)}
+                withdrawingMessageId={withdrawingMessageId}
+                onInterruptForMessage={(runIds) => void stopRuns(runIds)}
+                interruptingRuns={stopPending}
               />
               <div className="chat-composer" ref={composerRef}>
                 <Composer
@@ -885,6 +937,8 @@ export function TopicConversationPane({
                   draftId={topic.id}
                   onRestoreAttachments={attachmentDraft.restore}
                   onSend={send}
+                  canInterrupt={canInterruptComposer}
+                  restoreDraftRequest={restoreDraftRequest}
                   onOpenSubtopic={() => setSubtopicOpen(true)}
                 />
               </div>

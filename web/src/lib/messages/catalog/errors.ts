@@ -137,6 +137,8 @@ export const errorsMessages = {
     "error.reason.invalid_argument.blocked_ip": "禁止监测内网或保留 IP 地址。",
     "error.reason.invalid_argument.unsupported_scheme": "仅支持 http 或 https 地址。",
     "error.reason.invalid_argument.userinfo_not_allowed": "URL 中不允许携带用户名或密码。",
+    "error.reason.conflict.message_already_read": "消息已被读取，无法撤销。",
+    "error.reason.forbidden.not_message_author": "只有消息发送者可以撤销。",
   },
   en: {
     "error.agent_usage_denied": "Only the creator can trigger a private agent",
@@ -273,5 +275,7 @@ export const errorsMessages = {
     "error.reason.timeout.stage_screenshot_timeout": "Timed out waiting for a remote screenshot.",
     "error.reason.forbidden.stage_session_forbidden": "Not allowed to view this browser session.",
     "error.reason.forbidden.desktop_machine_owner_only": "Only the owner can view or control a personal desktop machine.",
+    "error.reason.conflict.message_already_read": "This message has already been read and cannot be withdrawn.",
+    "error.reason.forbidden.not_message_author": "Only the message author can withdraw it.",
   },
 };

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowUp, AtSign, CornerDownRight, Maximize2, Minimize2, Paperclip, Square, Text } from "lucide-react"
+import { ArrowUp, AtSign, CornerDownRight, Maximize2, Minimize2, Paperclip, Square, Text, Zap } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { applyRichTextAction } from "@/lib/richText"
@@ -9,7 +9,7 @@ import { useI18n } from "@/lib/i18n"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/cn"
 
-import type { MessageAttachment } from "@/lib/conversation"
+import type { MessageAttachment, MessageDeliveryMode } from "@/lib/conversation"
 import { draftAttachmentsOf, readDraft, writeDraft } from "@/lib/composerDraft"
 import type { PresenceState } from "@/lib/presence"
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft"
@@ -46,7 +46,11 @@ export interface ComposerProps {
   /** Restore the attachments referenced by the draft into the composer (server files; only id and name needed). */
   onRestoreAttachments?: (items: DraftAttachment[]) => void
   /** Returns true when sent; false leaves the body and attachments in place. */
-  onSend: (text: string, mentions: string[]) => void | Promise<boolean>
+  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => void | Promise<boolean>
+  /** Reports whether sending with the given mentions targets an active non-appendable run that can be interrupted. */
+  canInterrupt?: (mentions: string[]) => boolean
+  /** Restores withdrawn text into the composer when it is currently empty. */
+  restoreDraftRequest?: { text: string; seq: number } | null
   onOpenSubtopic: () => void
   /** Compact mode for tiled topic cards: tighter shell padding and smaller minimum editor height. */
   compact?: boolean
@@ -96,6 +100,8 @@ export function Composer({
   draftId,
   onRestoreAttachments,
   onSend,
+  canInterrupt,
+  restoreDraftRequest = null,
   onOpenSubtopic,
   compact = false,
   autoFocus = false,
@@ -156,6 +162,17 @@ export function Composer({
     editorRef.current?.focus()
   }, [mentionRequest, change])
 
+  const lastRestoreSeqRef = useRef<number>(0)
+  useEffect(() => {
+    if (!restoreDraftRequest || restoreDraftRequest.seq === lastRestoreSeqRef.current) return
+    lastRestoreSeqRef.current = restoreDraftRequest.seq
+    const current = (editorRef.current?.getMarkdown() ?? "").trim()
+    if (current.length > 0 || !restoreDraftRequest.text.trim()) return
+    editorRef.current?.setMarkdown(restoreDraftRequest.text, restoreDraftRequest.text.length)
+    change(restoreDraftRequest.text)
+    editorRef.current?.focus()
+  }, [restoreDraftRequest, change])
+
   const candidates = useMemo(() => {
     const query = mentionQuery.trim().toLowerCase()
     return directory.participants.filter((entry) => (query ? entry.name.toLowerCase().includes(query) : true))
@@ -177,12 +194,13 @@ export function Composer({
   // Attachments without text are allowed: the references in the body are content.
   const uploading = attachments.some((item) => item.status === "uploading")
   const canSend = (value.trim().length > 0 || attachments.length > 0) && !uploading && !sending
+  const showInterrupt = canSend && Boolean(canInterrupt?.(mentionsInText))
 
-  const submit = async () => {
+  const submit = async (deliveryMode?: MessageDeliveryMode) => {
     if (!canSend) return
     // The body is already Markdown with references (attachments in place); send it as is.
     const body = editorRef.current?.getMarkdown() ?? value
-    const result = onSend(body, mentionsInText)
+    const result = deliveryMode ? onSend(body, mentionsInText, deliveryMode) : onSend(body, mentionsInText)
     // Keep everything on a failed send so a retry uses the same content.
     if (result && (await result) === false) return
     // Text typed while awaiting the receipt must not be cleared with it.
@@ -396,10 +414,30 @@ export function Composer({
                 <CornerDownRight className="ic" aria-hidden="true" />
               </Button>
               <div className="ms-auto flex items-center gap-2">
-                {compact && canSend && !sending ? (
+                {compact && canSend && !sending && !showInterrupt ? (
                   <kbd className="hidden border-0 bg-transparent p-0 text-[10.5px] text-ink-4 opacity-75 desk:inline" aria-hidden="true">
                     ⌘↵
                   </kbd>
+                ) : null}
+                {showInterrupt ? (
+                  <Button
+                    type="button"
+                    size={compact ? "icon" : "sm"}
+                    variant="ghost"
+                    aria-label={t("chat.sendInterrupt")}
+                    title={t("chat.sendInterrupt")}
+                    disabled={!canSend}
+                    onClick={() => void submit("interrupt")}
+                    className={cn(
+                      "rounded-full border border-line-2 bg-surface text-ink-2 shadow-none",
+                      "transition-[transform,color,background-color] duration-150 ease-ease",
+                      "hover:bg-surface-3 hover:text-ink active:scale-95",
+                      compact ? "size-8" : "h-8 gap-1 px-2.5 text-tiny font-medium",
+                    )}
+                  >
+                    <Zap className="size-3.5 text-amber" aria-hidden="true" />
+                    {compact ? null : <span>{t("chat.sendInterrupt")}</span>}
+                  </Button>
                 ) : null}
                 {showStop ? (
                   <Button
@@ -421,10 +459,10 @@ export function Composer({
                   <Button
                     size="icon"
                     variant="primary"
-                    aria-label={t("chat.send")}
-                    title={t("chat.send")}
+                    aria-label={showInterrupt ? t("chat.sendQueued") : t("chat.send")}
+                    title={showInterrupt ? t("chat.sendQueued") : t("chat.send")}
                     disabled={!canSend}
-                    onClick={submit}
+                    onClick={() => void submit()}
                     className={cn(
                       "size-8 rounded-full border-0 bg-brand-solid text-on-brand shadow-none",
                       "transition-[transform,background-color] duration-150 ease-ease",
@@ -500,7 +538,7 @@ export function Composer({
       {failure ? (
         <div className="mt-1.5 flex items-center gap-1.5 text-tiny text-err" role="alert">
           <span>{failure}</span>
-          <Button size="sm" variant="ghost" onClick={submit} className="h-6 px-1.5">
+          <Button size="sm" variant="ghost" onClick={() => void submit()} className="h-6 px-1.5">
             {t("common.refresh")}
           </Button>
         </div>
