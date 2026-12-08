@@ -22,6 +22,7 @@ export type EventPayloads =
   | MessageDeliveredPayload
   | MessageFailedPayload
   | MessageProcessedPayload
+  | MessageWithdrawnPayload
   | OperationDecidedPayload
   | OperationExpiredPayload
   | OperationRequestedPayload
@@ -163,6 +164,9 @@ export interface MessageProcessedPayload {
   reply: boolean;
   run_id?: string;
   watermark: number;
+}
+export interface MessageWithdrawnPayload {
+  withdrawn_by: string;
 }
 export interface OperationDecidedPayload {
   approver_role: "superadmin" | "admin" | "member";

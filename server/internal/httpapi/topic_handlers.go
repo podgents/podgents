@@ -207,10 +207,35 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := principalFrom(r.Context())
+	workspaceID := pathParam(r, "workspace_id")
+	topicID := pathParam(r, "topic_id")
+	actor := topicActor(principal)
 	// Run credentials speak for an agent: author is the agent, originator remains the run initiator,
 	// and the message is stamped with the run so the run's result can refer to it.
-	item, err := s.Topics.PostMessage(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "topic_id"), topicActor(principal), body, requestMeta(r))
+	item, err := s.Topics.PostMessage(r.Context(), workspaceID,
+		topicID, actor, body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	if strings.TrimSpace(body.DeliveryMode) == "interrupt" && actor.Kind == "user" && s.Runs != nil {
+		if targets, tErr := s.Topics.PendingTargetAgentsForMessage(r.Context(), workspaceID, topicID, item.ID); tErr == nil && len(targets) > 0 {
+			_ = s.Runs.InterruptActiveForMessage(r.Context(), workspaceID, topicID, principal.UserID, targets, item.Sequence)
+		}
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+// handleWithdrawMessage cancels an unread user message before any agent reads it.
+func (s *Server) handleWithdrawMessage(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.WithdrawMessage(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), pathParam(r, "message_id"), topicActor(principal), requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return

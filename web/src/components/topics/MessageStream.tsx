@@ -26,6 +26,7 @@ import type { Directory } from "./directory"
 import { ElevationCard } from "./ElevationCard"
 import { HistoryRail } from "./HistoryRail"
 import { MessageItem, type MessageFailure } from "./MessageItem"
+import type { MessageDelivery } from "./messageDelivery"
 import { PendingReplyItem } from "./PendingReplyItem"
 import { pendingReplies, placePendingReplies } from "./pendingReplies"
 
@@ -69,6 +70,12 @@ export interface MessageStreamProps {
   renderSystemNote?: (message: Message) => ReactNode
   /** Optional extra non-blocking cards rendered after the message stream (before elevation cards). */
   afterMessages?: ReactNode
+  /** Per-message delivery status and actions for user messages. */
+  deliveries?: Map<string, MessageDelivery>
+  onWithdrawMessage?: (message: Message) => void
+  withdrawingMessageId?: string | null
+  onInterruptForMessage?: (runIds: string[]) => void
+  interruptingRuns?: boolean
 }
 
 /**
@@ -106,6 +113,11 @@ export function MessageStream({
   emptyContent,
   renderSystemNote,
   afterMessages,
+  deliveries,
+  onWithdrawMessage,
+  withdrawingMessageId,
+  onInterruptForMessage,
+  interruptingRuns = false,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -288,6 +300,11 @@ export function MessageStream({
                         failure={failureOf(message)}
                         onRetryRun={onRetryRun}
                         retryingRunId={retryingRunId}
+                        delivery={deliveries?.get(message.id)}
+                        onWithdraw={onWithdrawMessage}
+                        withdrawing={withdrawingMessageId === message.id}
+                        onInterruptForMessage={onInterruptForMessage}
+                        interrupting={interruptingRuns}
                       />
                     )}
                   </MessageScrollerItem>

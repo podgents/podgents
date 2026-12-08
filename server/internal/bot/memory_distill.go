@@ -97,7 +97,7 @@ func (s *Service) distillRunTurn(ctx context.Context, workspaceID, agentID, runI
 	err = s.pool.QueryRow(ctx, `
 		SELECT body
 		FROM topic_messages
-		WHERE workspace_id = $1 AND topic_id = $2 AND author_kind = 'user' AND sequence < $3
+		WHERE workspace_id = $1 AND topic_id = $2 AND author_kind = 'user' AND withdrawn_at IS NULL AND sequence < $3
 		ORDER BY sequence DESC
 		LIMIT 1`, workspaceID, topicID, replySeq).Scan(&userBody)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

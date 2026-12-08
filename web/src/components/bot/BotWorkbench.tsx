@@ -38,6 +38,7 @@ import { MessageStream } from "@/components/topics/MessageStream";
 import { RunDetailDialog } from "@/components/topics/RunDetailDialog";
 import { SubtopicDialog } from "@/components/topics/SubtopicDialog";
 import { buildDirectory } from "@/components/topics/directory";
+import { deriveMessageDeliveries, interruptibleActiveRuns } from "@/components/topics/messageDelivery";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuItem, MenuLabel } from "@/components/ui/menu";
 import { StatusDot } from "@/components/ui/pill";
@@ -87,7 +88,9 @@ import {
   downloadFile,
   isActiveRun,
   retryRun,
+  type Message,
   type MessageAttachment,
+  type MessageDeliveryMode,
 } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -755,15 +758,19 @@ export function BotWorkbench({
   );
 
   const send = useCallback(
-    async (text: string, mentions: string[]) => {
+    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
       setSending(true);
       setSendError(null);
       try {
         await conversation.actions.send(text, {
           mentions,
           clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+          deliveryMode,
         });
         attachmentDraft.reset();
+        if (deliveryMode === "interrupt") {
+          void conversation.actions.sync("delta");
+        }
         botState.reload();
         invalidateAgentCaches();
         return true;
@@ -775,6 +782,47 @@ export function BotWorkbench({
       }
     },
     [conversation.actions, attachmentDraft, botState, invalidateAgentCaches, localizeFailure],
+  );
+
+  const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
+  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const withdrawUserMessage = useCallback(
+    async (message: Message) => {
+      if (withdrawingMessageId) return;
+      setWithdrawingMessageId(message.id);
+      try {
+        await conversation.actions.withdraw(message.id);
+        if (message.body?.trim()) {
+          setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+        }
+        botState.reload();
+      } catch (error) {
+        toast({ message: localizeFailure(error, "chat.delivery.withdrawFailed") });
+        void conversation.actions.sync("delta");
+      } finally {
+        setWithdrawingMessageId(null);
+      }
+    },
+    [withdrawingMessageId, conversation.actions, botState, toast, localizeFailure],
+  );
+
+  const deliveries = useMemo(
+    () =>
+      deriveMessageDeliveries(
+        conversation.messages,
+        conversation.workItems,
+        conversation.runs,
+        agents,
+        machines,
+        currentUserId,
+      ),
+    [conversation.messages, conversation.workItems, conversation.runs, agents, machines, currentUserId],
+  );
+
+  const canInterruptComposer = useCallback(
+    (mentions: string[]) =>
+      interruptibleActiveRuns(topic, conversation.runs, agents, machines, mentions, { botHome: true }).length > 0,
+    [topic, conversation.runs, agents, machines],
   );
 
   const stopRuns = async (runIds: string[]) => {
@@ -1384,6 +1432,11 @@ export function BotWorkbench({
                 hasEarlier={conversation.hasEarlier}
                 loadingEarlier={conversation.loadingEarlier}
                 onLoadEarlier={() => void conversation.actions.loadEarlier()}
+                deliveries={deliveries}
+                onWithdrawMessage={(message) => void withdrawUserMessage(message)}
+                withdrawingMessageId={withdrawingMessageId}
+                onInterruptForMessage={(runIds) => void stopRuns(runIds)}
+                interruptingRuns={stopPending}
                 emptyContent={emptyStarter}
                 renderSystemNote={renderTakeoverSystemNote}
                 afterMessages={
@@ -1424,6 +1477,8 @@ export function BotWorkbench({
                   draftId={topic.id}
                   onRestoreAttachments={attachmentDraft.restore}
                   onSend={send}
+                  canInterrupt={canInterruptComposer}
+                  restoreDraftRequest={restoreDraftRequest}
                   onOpenSubtopic={() => setSubtopicOpen(true)}
                   placeholder={t("bot.workbench.composerPlaceholder", { name: agent.name })}
                 />

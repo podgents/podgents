@@ -433,6 +433,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/attachments", point(v1.PermTopicMessage), s.handleListTopicAttachments)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/resources", point(v1.PermTopicMessage), s.handleListTopicResources)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/messages", point(v1.PermTopicMessage), s.handlePostMessage)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/withdraw", point(v1.PermTopicMessage), s.handleWithdrawMessage)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/handoffs", point(v1.PermTopicMessage), s.handleHandoff)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/rounds/{round_id}/end", point(v1.PermTopicMessage), s.handleEndRound)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/subtopics", point(v1.PermSubtopicCreate), s.handleCreateSubtopic)

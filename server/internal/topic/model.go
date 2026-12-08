@@ -190,6 +190,8 @@ type Message struct {
 	State       string         `json:"state"`
 	Meta        map[string]any `json:"meta,omitempty"`
 	Attachments []Attachment   `json:"attachments"`
+	WithdrawnAt *time.Time     `json:"withdrawn_at,omitempty"`
+	WithdrawnBy string         `json:"withdrawn_by,omitempty"`
 	CreatedAt   time.Time      `json:"created_at"`
 }
 
@@ -236,6 +238,9 @@ type MessageInput struct {
 	AttachmentIDs []string `json:"attachment_ids"`
 	// ClientMessageID is a client-generated message identifier; it prevents duplicate messages across idempotency-key retries (EX-05, TP-06).
 	ClientMessageID string `json:"client_message_id"`
+	// DeliveryMode controls handling when targeted agents are currently executing:
+	// "" / "queue" uses the runtime's default (append or queue next); "interrupt" cancels active runs so this message runs immediately.
+	DeliveryMode string `json:"delivery_mode,omitempty"`
 	// BodyRefs are files referenced in the body (`attachment:<id>`), parsed by
 	// normalizeMessageInput. They attach to the message like explicit attachment_ids, but an
 	// unavailable file drops only that reference instead of failing the whole message (a body

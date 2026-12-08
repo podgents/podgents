@@ -271,6 +271,7 @@ func (s *Service) claimNewTx(ctx context.Context, tx pgx.Tx, m machine.Credentia
 		      )
 		  )
 		  AND a.enabled AND a.deleted_at IS NULL AND t.deleted_at IS NULL
+		  AND (m.id IS NULL OR m.withdrawn_at IS NULL)
 		  AND NOT EXISTS (
 		      SELECT 1 FROM runs x
 		      WHERE x.workspace_id = w.workspace_id AND x.topic_id = w.topic_id
@@ -624,6 +625,7 @@ func (s *Service) inputsForLease(ctx context.Context, workspaceID, runID string)
 		LEFT JOIN users u ON m.author_kind = 'user' AND u.id::text = m.author_id
 		LEFT JOIN agents a ON m.author_kind = 'agent' AND a.id::text = m.author_id
 		WHERE i.workspace_id = $1 AND i.run_id = $2 AND i.state = 'delivered'
+		  AND (m.id IS NULL OR m.withdrawn_at IS NULL)
 		ORDER BY i.watermark, i.created_at`, workspaceID, runID)
 	if err != nil {
 		return nil, unavailable()
@@ -666,6 +668,7 @@ func (s *Service) attachInputsTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		FROM runs r
 		LEFT JOIN run_attempts a ON a.id = r.current_attempt_id
 		WHERE r.workspace_id = $1 AND r.machine_id = $2 AND r.state IN ('leased', 'running')
+		  AND r.cancel_requested_at IS NULL
 		ORDER BY r.created_at
 		FOR UPDATE OF r`, m.WorkspaceID, m.MachineID)
 	if err != nil {
@@ -701,15 +704,25 @@ func (s *Service) attachInputsTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		for _, work := range candidates {
 			// Delivery is not claiming: the work item stays pending (shown as "pending/delivered").
 			// Only consume acknowledgement advances the watermark; unconsumed inputs at run end stay queued for the next run.
-			if _, err := tx.Exec(ctx, `
+			// Recheck pending & non-withdrawn state under FOR SHARE (m -> w order matching WithdrawMessage)
+			// so a concurrent withdrawal cannot slip past READ COMMITTED snapshots and be resurrected.
+			tag, err := tx.Exec(ctx, `
 				INSERT INTO run_inputs (workspace_id, run_id, work_item_id, message_id, watermark, mode, state)
-				VALUES ($1,$2,$3,NULLIF($4,'')::uuid,$5,$6,'delivered')
+				SELECT $1, $2, w.id, w.trigger_message_id, $4, $5, 'delivered'
+				FROM topic_messages m
+				JOIN topic_work_items w ON w.trigger_message_id = m.id AND w.workspace_id = m.workspace_id
+				WHERE w.workspace_id = $1 AND w.id = $3 AND w.state = 'pending' AND m.withdrawn_at IS NULL
+				FOR SHARE OF m, w
 				ON CONFLICT (workspace_id, work_item_id) DO UPDATE
 				SET run_id = EXCLUDED.run_id, mode = EXCLUDED.mode, state = 'delivered',
 				    consumed_at = NULL
 				WHERE run_inputs.state = 'requeued'`,
-				m.WorkspaceID, item.ID, work.ID, work.TriggerMessageID, work.InputWatermark, mode); err != nil {
+				m.WorkspaceID, item.ID, work.ID, work.InputWatermark, mode)
+			if err != nil {
 				return nil, v1.NewAPIError(v1.ErrInternal, nil)
+			}
+			if tag.RowsAffected() == 0 {
+				continue
 			}
 			events = append(events, v1.EventEnvelope{
 				WorkspaceID: m.WorkspaceID,
@@ -738,9 +751,11 @@ func (s *Service) pendingWorkTx(ctx context.Context, tx pgx.Tx, workspaceID, top
 		       w.input_watermark, w.origin_user_id, w.state, w.outcome, w.created_at, w.claimed_at, w.completed_at
 		FROM topic_work_items w
 		JOIN topic_rounds rd ON rd.id = w.round_id AND rd.workspace_id = w.workspace_id
+		JOIN topic_messages m ON m.id = w.trigger_message_id AND m.workspace_id = w.workspace_id
 		WHERE w.workspace_id = $1 AND w.topic_id = $2 AND w.agent_id = $3
 		  AND w.round_id = $4 AND w.state = 'pending' AND w.input_watermark > $5
 		  AND w.trigger_message_id IS NOT NULL
+		  AND m.withdrawn_at IS NULL
 		  AND rd.state = 'open'
 		ORDER BY w.input_watermark, w.created_at
 		LIMIT 10`, workspaceID, topicID, agentID, roundID, afterWatermark)

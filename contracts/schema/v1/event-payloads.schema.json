@@ -559,6 +559,20 @@
       "title": "MessageProcessedPayload",
       "type": "object"
     },
+    "MessageWithdrawnPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "withdrawn_by": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "withdrawn_by"
+      ],
+      "title": "MessageWithdrawnPayload",
+      "type": "object"
+    },
     "OperationDecidedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1324,6 +1338,13 @@
         "agent_id"
       ]
     },
+    "message.withdrawn": {
+      "payload": "#/$defs/MessageWithdrawnPayload",
+      "required_subject": [
+        "topic_id",
+        "message_id"
+      ]
+    },
     "operation.decided": {
       "payload": "#/$defs/OperationDecidedPayload",
       "required_subject": [
@@ -1554,6 +1575,9 @@
     },
     {
       "$ref": "#/$defs/MessageProcessedPayload"
+    },
+    {
+      "$ref": "#/$defs/MessageWithdrawnPayload"
     },
     {
       "$ref": "#/$defs/OperationDecidedPayload"

@@ -92,6 +92,45 @@ func (s *Service) Cancel(ctx context.Context, workspaceID, runID, actorUserID st
 	return settled, true, nil
 }
 
+// InterruptActiveForMessage requests cancellation of prior active runs for the given target agents
+// so a newly posted message (at beforeSequence) is claimed immediately once the interrupted run settles.
+func (s *Service) InterruptActiveForMessage(ctx context.Context, workspaceID, topicID, actorUserID string,
+	agentIDs []string, beforeSequence int64) error {
+	if len(agentIDs) == 0 {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text FROM runs
+		WHERE workspace_id = $1 AND topic_id = $2
+		  AND agent_id = ANY($3::uuid[])
+		  AND state IN ('leased', 'running', 'waiting')
+		  AND input_watermark < $4
+		ORDER BY created_at`, workspaceID, topicID, agentIDs, beforeSequence)
+	if err != nil {
+		return unavailable()
+	}
+	ids := make([]string, 0, len(agentIDs))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return unavailable()
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return unavailable()
+	}
+	rows.Close()
+	for _, runID := range ids {
+		if _, _, err := s.Cancel(ctx, workspaceID, runID, actorUserID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Control is the executor's lightweight control-plane query: it only reports whether the run should be cancelled.
 // It writes no lease, needs no idempotency key, and grants no ability to advance the run.
 func (s *Service) Control(ctx context.Context, m machine.Credential, runID, attemptID string) (v1.RunControlResponse, error) {

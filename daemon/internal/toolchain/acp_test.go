@@ -258,6 +258,106 @@ func TestACPConfigOptionsModelAndThinking(t *testing.T) {
 	}
 }
 
+// TestACPAntigravityCommandSerializedConfigMCPAndMidTurnAppend covers Antigravity's ACP flow:
+// filtered launch args, serialized model+thought_level config updates, HTTP MCP injection,
+// mid-turn concurrent session/prompt append with accumulated usage, and tool name extraction.
+func TestACPAntigravityCommandSerializedConfigMCPAndMidTurnAppend(t *testing.T) {
+	adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp", "--dangerously-skip-permissions"}}
+	if !adapter.appendSupported() {
+		t.Fatal("antigravity ACP must report appendSupported=true")
+	}
+	args, err := adapter.command(Request{
+		Dir:       "/tmp/work",
+		ExtraArgs: []string{"-tools", "Bash", "--allowedTools", "mcp__x", "--sandbox"},
+	}, "", false, "agy")
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, forbidden := range []string{"-tools", "Bash", "--allowedTools"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("incompatible flag %q must be stripped: %v", forbidden, args)
+		}
+	}
+	for _, want := range []string{"acp --dangerously-skip-permissions", "--add-dir /tmp/work", "--sandbox"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %v", want, args)
+		}
+	}
+
+	var out bytes.Buffer
+	run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+	servers := []McpServer{{Name: "podgents_api_12345678", Endpoint: "http://127.0.0.1:9001/mcp", Secret: "tok-agy"}}
+	adapter.prepareSession(Request{Dir: "/tmp/work", Model: "gemini-4-hydrogen-low", ThinkingLevel: "medium", Mcp: servers}, "conv-1", true, run)
+	if err := adapter.writeSessionInitial(run, &out, "initial prompt"); err != nil {
+		t.Fatalf("initial: %v", err)
+	}
+
+	// initialize -> session/resume with HTTP MCP servers
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+	frames := parseACPOutput(t, out.String())
+	if frames[1]["method"] != "session/resume" {
+		t.Fatalf("antigravity resume must use session/resume, got %v", frames[1])
+	}
+	resumeParams, _ := frames[1]["params"].(map[string]any)
+	mcpList, _ := resumeParams["mcpServers"].([]any)
+	if len(mcpList) != 1 {
+		t.Fatalf("expected 1 mcpServer in session/resume, got %v", mcpList)
+	}
+
+	// session/resume response -> only the first config option (model) is sent before waiting
+	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-1","configOptions":[{"id":"model","category":"model"},{"id":"thought_level","category":"thought_level"}]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 3 || frames[2]["method"] != "session/set_config_option" {
+		t.Fatalf("expected serialized first config option only, got %v", frames)
+	}
+	// Model config response -> sends thought_level next
+	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"configOptions":[]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 4 || frames[3]["method"] != "session/set_config_option" {
+		t.Fatalf("expected serialized second config option, got %v", frames)
+	}
+	// Thought level response -> sends initial session/prompt (id=5)
+	adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"configOptions":[]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 5 || frames[4]["method"] != "session/prompt" {
+		t.Fatalf("expected session/prompt after config options, got %v", frames)
+	}
+
+	// Tool call with explicit name and title preserves both name and summary.
+	toolEvents := adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","name":"run_command","title":"sleep 2","kind":"execute"}}}`, run)
+	if len(toolEvents) != 1 || toolEvents[0].ToolCall.Name != "run_command" || toolEvents[0].ToolCall.Summary != "sleep 2" {
+		t.Fatalf("unexpected tool_call mapping: %+v", toolEvents)
+	}
+
+	// Mid-turn append sends concurrent session/prompt (id=6).
+	if err := adapter.writeSessionAppend(run, &out, "steered update"); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 6 || frames[5]["method"] != "session/prompt" {
+		t.Fatalf("expected concurrent session/prompt for append, got %v", frames)
+	}
+
+	// First prompt (id=5) settles early when steered: must NOT emit EventTurnCompleted while id=6 is active.
+	midEvents := adapter.parse(`{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":20,"cachedReadTokens":50}}}`, run)
+	for _, ev := range midEvents {
+		if ev.Kind == EventTurnCompleted {
+			t.Fatalf("must not complete turn while appended prompt is still active: %+v", midEvents)
+		}
+	}
+
+	// Final steered prompt (id=6) completes the turn and sums usage across both segments.
+	adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"DONE"}}}}`, run)
+	finalEvents := adapter.parse(`{"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn","usage":{"inputTokens":40,"outputTokens":10,"cachedReadTokens":100}}}`, run)
+	if len(finalEvents) != 1 || finalEvents[0].Kind != EventTurnCompleted {
+		t.Fatalf("final prompt response must complete the turn: %+v", finalEvents)
+	}
+	if finalEvents[0].Usage == nil || finalEvents[0].Usage.InputTokens != 290 || finalEvents[0].Usage.OutputTokens != 30 || finalEvents[0].Usage.CacheReadInputTokens != 150 {
+		t.Fatalf("unexpected summed usage across steered turn: %+v", finalEvents[0].Usage)
+	}
+}
+
 func parseACPOutput(t *testing.T, raw string) []map[string]any {
 	t.Helper()
 	frames := make([]map[string]any, 0, 4)
