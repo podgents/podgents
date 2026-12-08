@@ -649,4 +649,40 @@ func TestBuildTopicResumePromptDeltaAndMetadataDiff(t *testing.T) {
 			t.Fatalf("drift resume prompt missing %q:\n%s", want, drift)
 		}
 	}
+
+	// Cleared background and group prompt are explicitly disclosed on metadata drift.
+	clearedTopic := topicPromptRow{
+		Title: "优化提示词", Visibility: "public", Mode: "free", Status: "in_progress",
+		GroupName: "研发群",
+	}
+	cleared := buildTopicResumePrompt("topic-1", clearedTopic, exec, Run{TopicID: "topic-1", Trigger: "free", InputWatermark: 2},
+		"sha256:same", "sha256:cleared", steadyPlan, nil, members, "",
+		delta, names, nil, nil, nil, nil, 0, 0, 0, true)
+	for _, want := range []string{"背景：（无）", "工作群约定（研发群）：（无）"} {
+		if !strings.Contains(cleared, want) {
+			t.Fatalf("cleared metadata resume prompt missing %q:\n%s", want, cleared)
+		}
+	}
+}
+
+// TestSelectDeltaMessagesExcludesSyncedHistoryFromOmissionStats verifies delta budget trimming
+// only counts unsynced messages above afterSeq and never misreports already-synced sequences.
+func TestSelectDeltaMessagesExcludesSyncedHistoryFromOmissionStats(t *testing.T) {
+	// History is newest-first as returned by loadPromptMessages.
+	body := strings.Repeat("甲", 900) // ~300 estimated tokens per message
+	history := []promptSource{
+		{MessageID: "m5", Sequence: 5, Body: body},
+		{MessageID: "m4", Sequence: 4, Body: body},
+		{MessageID: "m3", Sequence: 3, Body: body},
+		{MessageID: "m2", Sequence: 2, Body: body},
+		{MessageID: "m1", Sequence: 1, Body: body},
+	}
+	selected, omitted, oldest, newest := selectDeltaMessages(history, 2, nil, 450)
+	if len(selected) != 1 || selected[0].Sequence != 5 {
+		t.Fatalf("selected = %+v, want only sequence 5", selected)
+	}
+	if omitted != 2 || oldest != 3 || newest != 4 {
+		t.Fatalf("omitted=%d range=%d..%d, want omitted=2 range=3..4 (excluding synced #1..#2)",
+			omitted, oldest, newest)
+	}
 }

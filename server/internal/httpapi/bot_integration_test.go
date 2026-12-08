@@ -313,7 +313,7 @@ func TestBotMigration0007Reversible(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_mig_it")
 	ctx := context.Background()
 
-	// Roll back any migrations newer than 0015 first and verify 0017 drops topic_state_hash cleanly.
+	// Roll back any migrations newer than 0015 first and verify 0018 drops topic_state_hash cleanly.
 	var topRolled, rolled15 int64
 	for {
 		rolled, err := env.store.MigrateDown(ctx)
@@ -323,7 +323,7 @@ func TestBotMigration0007Reversible(t *testing.T) {
 		if topRolled == 0 {
 			topRolled = rolled
 		}
-		if rolled == 17 {
+		if rolled == 18 {
 			var hasTopicStateCol bool
 			if err := env.pool.QueryRow(ctx, `
 				SELECT EXISTS (
@@ -333,7 +333,7 @@ func TestBotMigration0007Reversible(t *testing.T) {
 				t.Fatalf("check topic_state_hash column: %v", err)
 			}
 			if hasTopicStateCol {
-				t.Fatal("topic_state_hash column should be dropped after rolling back migration 17")
+				t.Fatal("topic_state_hash column should be dropped after rolling back migration 18")
 			}
 		}
 		if rolled <= 15 {

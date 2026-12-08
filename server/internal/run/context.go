@@ -675,12 +675,38 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 			AuthorKind: message.AuthorKind, AuthorID: message.AuthorID, Truncated: message.Truncated,
 		})
 	}
-	// Attachments can be on history messages or on pending inputs, so collect both; otherwise a
-	// newly sent image would be missing from the context.
+	participants, err := s.loadPromptParticipants(ctx, workspaceID, topicID)
+	if err != nil {
+		return promptContext{}, err
+	}
+	names := participantNames(participants)
+	topicStateHash := hashTopicState(topicRow, participants, reposBlock)
+
+	var deltaMessages []promptSource
+	var deltaOmitted int
+	var deltaOmittedOldest, deltaOmittedNewest int64
+	var resumeAfterSeq int64
+	if plan != nil && plan.CanResume {
+		resumeAfterSeq = plan.ResumeAfterSequence
+		deltaBudget := budget - estimateTokens(strings.Join(inputBodies, "\n")) - 256
+		if plan.PrevTopicStateHash != "" && plan.PrevTopicStateHash != topicStateHash {
+			deltaBudget -= estimateTokens(topicRow.Background) + estimateTokens(topicRow.GroupPrompt) + estimateTokens(reposBlock)
+		}
+		deltaMessages, deltaOmitted, deltaOmittedOldest, deltaOmittedNewest =
+			selectDeltaMessages(history, resumeAfterSeq, inputWatermarks, deltaBudget)
+	}
+
+	// Attachments can be on history messages, delta messages, or pending inputs, so collect all.
 	attachmentMessageIDs := append([]string{}, messageIDs...)
 	seenMessage := map[string]bool{}
 	for _, id := range messageIDs {
 		seenMessage[id] = true
+	}
+	for _, msg := range deltaMessages {
+		if msg.MessageID != "" && !seenMessage[msg.MessageID] {
+			attachmentMessageIDs = append(attachmentMessageIDs, msg.MessageID)
+			seenMessage[msg.MessageID] = true
+		}
 	}
 	for _, id := range inputMessageIDs {
 		if id != "" && !seenMessage[id] {
@@ -693,12 +719,6 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 		return promptContext{}, err
 	}
 	orderedAttachments := flattenAttachments(attachments)
-
-	participants, err := s.loadPromptParticipants(ctx, workspaceID, topicID)
-	if err != nil {
-		return promptContext{}, err
-	}
-	names := participantNames(participants)
 
 	var builder strings.Builder
 	builder.WriteString(intro)
@@ -759,18 +779,8 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 		builder.WriteString("- 本次为自主唤醒：若检查后无实质进展、无新发现且不需要人工介入，请勿发消息，仅输出 " + v1.NoReplyToken + " 保持静默。\n")
 	}
 
-	topicStateHash := hashTopicState(topicRow, participants, reposBlock)
-
 	var resumePrompt string
-	var resumeAfterSeq int64
 	if plan != nil && plan.CanResume {
-		resumeAfterSeq = plan.ResumeAfterSequence
-		deltaMessages := make([]promptSource, 0, len(selected))
-		for _, msg := range selected {
-			if msg.Sequence > resumeAfterSeq {
-				deltaMessages = append(deltaMessages, msg)
-			}
-		}
 		if topicRow.Kind == "bot_home" {
 			resumePrompt = buildBotResumePrompt(execution, run, prefixHash, plan, botCtx,
 				deltaMessages, names, attachments, inputBodies, inputWatermarks,
@@ -779,7 +789,7 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 			resumePrompt = buildTopicResumePrompt(topicID, topicRow, execution, run, prefixHash,
 				topicStateHash, plan, botCtx, participants, reposBlock,
 				deltaMessages, names, attachments, inputBodies, inputWatermarks,
-				leaseAttachments(orderedAttachments), omitted, omittedOldest, omittedNewest, canPost)
+				leaseAttachments(orderedAttachments), deltaOmitted, deltaOmittedOldest, deltaOmittedNewest, canPost)
 		}
 	}
 

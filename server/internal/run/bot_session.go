@@ -251,9 +251,13 @@ func buildTopicResumePrompt(topicID string, topicRow topicPromptRow, execution *
 		b.WriteString("模式：" + modePrompt(topicRow.Mode) + "\n")
 		if strings.TrimSpace(topicRow.Background) != "" {
 			b.WriteString("\n#### 背景\n" + strings.TrimSpace(topicRow.Background) + "\n")
+		} else {
+			b.WriteString("背景：（无）\n")
 		}
 		if strings.TrimSpace(topicRow.GroupPrompt) != "" {
 			b.WriteString("\n#### 工作群约定（" + topicRow.GroupName + "）\n" + strings.TrimSpace(topicRow.GroupPrompt) + "\n")
+		} else if strings.TrimSpace(topicRow.GroupName) != "" {
+			b.WriteString("工作群约定（" + topicRow.GroupName + "）：（无）\n")
 		}
 		b.WriteString(routingPrompt(topicID, topicRow, participants))
 		b.WriteString(reposBlock)
@@ -263,7 +267,7 @@ func buildTopicResumePrompt(topicID string, topicRow topicPromptRow, execution *
 
 	writeBotContextDelta(&b, execution, plan, botCtx)
 
-	if omitted > 0 && omittedNewest > plan.ResumeAfterSequence {
+	if omitted > 0 {
 		fmt.Fprintf(&b, "\n> 增量消息按预算裁剪：省略 %d 条较早消息（序号 %d–%d）。需要时请明确说明信息不足。\n",
 			omitted, omittedOldest, omittedNewest)
 	}
@@ -293,6 +297,52 @@ func buildTopicResumePrompt(topicID string, topicRow topicPromptRow, execution *
 	}
 
 	return strings.TrimSpace(b.String())
+}
+
+// selectDeltaMessages selects only unsynced messages (sequence > afterSeq) within the given
+// token budget, newest first, returning them in chronological order along with exact omission stats.
+func selectDeltaMessages(history []promptSource, afterSeq int64, inputWatermarks map[string]bool,
+	budget int) ([]promptSource, int, int64, int64) {
+	if budget < 400 {
+		budget = 400
+	}
+	selected := make([]promptSource, 0, len(history))
+	used := 0
+	var omitted int
+	var omittedNewest, omittedOldest int64
+	for _, message := range history {
+		if message.Sequence <= afterSeq {
+			continue
+		}
+		if inputWatermarks[message.MessageID] {
+			continue
+		}
+		cost := estimateTokens(message.Body) + 12
+		if len(selected) > 0 && used+cost > budget {
+			omitted++
+			if omittedNewest == 0 {
+				omittedNewest = message.Sequence
+			}
+			omittedOldest = message.Sequence
+			continue
+		}
+		if len(selected) == 0 && used+cost > budget {
+			remaining := budget - used
+			if remaining < 16 {
+				remaining = 16
+			}
+			message.Body = truncateRunes(message.Body, remaining*3)
+			message.Truncated = true
+			cost = estimateTokens(message.Body)
+		}
+		used += cost
+		selected = append(selected, message)
+	}
+	// Reverse to chronological order (history is ordered newest-first).
+	for i, j := 0, len(selected)-1; i < j; i, j = i+1, j-1 {
+		selected[i], selected[j] = selected[j], selected[i]
+	}
+	return selected, omitted, omittedOldest, omittedNewest
 }
 
 func shortModeLabel(mode string) string {
