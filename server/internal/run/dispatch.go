@@ -577,13 +577,6 @@ type contextRow struct {
 	LastSyncedSequence    int64
 	MemoryHash            string
 	TodosHash             string
-	ContextTokens         int64
-	ContextWindow         int64
-	TurnCount             int
-	LastInputTokens       int64
-	LastCacheReadTokens   int64
-	SessionStartedAt      *time.Time
-	LastActivityAt        *time.Time
 	PendingRotationReason string
 }
 
@@ -591,16 +584,12 @@ func (s *Service) loadContextRow(ctx context.Context, tx pgx.Tx, workspaceID, to
 	var row contextRow
 	err := tx.QueryRow(ctx, `
 		SELECT session_ref, dir_ref, session_epoch, config_version, model, prefix_hash,
-		       last_synced_sequence, memory_hash, todos_hash, context_tokens, context_window,
-		       turn_count, last_input_tokens, last_cache_read_tokens,
-		       session_started_at, last_activity_at, pending_rotation_reason
+		       last_synced_sequence, memory_hash, todos_hash, pending_rotation_reason
 		FROM run_contexts
 		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND tool = $4`,
 		workspaceID, topicID, agentID, tool).Scan(
 		&row.SessionRef, &row.DirRef, &row.SessionEpoch, &row.ConfigVersion, &row.Model, &row.PrefixHash,
-		&row.LastSyncedSequence, &row.MemoryHash, &row.TodosHash, &row.ContextTokens, &row.ContextWindow,
-		&row.TurnCount, &row.LastInputTokens, &row.LastCacheReadTokens,
-		&row.SessionStartedAt, &row.LastActivityAt, &row.PendingRotationReason,
+		&row.LastSyncedSequence, &row.MemoryHash, &row.TodosHash, &row.PendingRotationReason,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return contextRow{SessionEpoch: 1}, nil

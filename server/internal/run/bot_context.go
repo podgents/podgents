@@ -293,7 +293,7 @@ func memoryKindLabel(kind string) string {
 	}
 }
 
-func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext, plan *botSessionPlan) string {
+func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) string {
 	if ctx == nil {
 		return ""
 	}
@@ -318,43 +318,7 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext, pl
 	}
 
 	if len(ctx.RecalledMemories) > 0 {
-		b.WriteString(fmt.Sprintf("\n### 相关回忆（自动联想 · %d / %d 条）\n", len(ctx.RecalledMemories), ctx.MemoryEntryTotal))
-		usedTokens := 0
-		for _, m := range ctx.RecalledMemories {
-			meta := make([]string, 0, 5)
-			meta = append(meta, fmt.Sprintf("重要度 %d/5", m.Importance))
-			if m.Pinned {
-				meta = append(meta, "置顶")
-			}
-			if m.Provenance == "watcher" || m.Provenance == "webhook" {
-				meta = append(meta, "外部来源")
-			}
-			if !m.UpdatedAt.IsZero() {
-				meta = append(meta, m.UpdatedAt.UTC().Format("2006-01-02"))
-			}
-			if len(m.Tags) > 0 {
-				tags := make([]string, 0, len(m.Tags))
-				for _, tag := range m.Tags {
-					tags = append(tags, "#"+tag)
-				}
-				meta = append(meta, strings.Join(tags, " "))
-			}
-			line := fmt.Sprintf("- [%s] [%s] %s（%s）\n", m.ID, memoryKindLabel(m.Kind), m.Summary, strings.Join(meta, "，"))
-			body := ""
-			if trimmed := strings.TrimSpace(m.Content); trimmed != "" {
-				body = "  " + truncateRunes(strings.Join(strings.Fields(trimmed), " "), 260) + "\n"
-			}
-			cost := estimateTokens(line) + estimateTokens(body)
-			if usedTokens > 0 && usedTokens+cost > maxPromptMemoryTokens {
-				break
-			}
-			usedTokens += cost
-			b.WriteString(line)
-			b.WriteString(body)
-		}
-		if ctx.MemoryEntryTotal > len(ctx.RecalledMemories) {
-			b.WriteString(fmt.Sprintf("（更多记忆可用 `podgents bot memory recall %s --query \"...\"` 检索）\n", agentID))
-		}
+		writeRecalledMemoriesBlock(&b, agentID, ctx)
 	} else if ctx.MemoryEntryTotal > 0 {
 		b.WriteString(fmt.Sprintf("\n### 长期记忆库（%d 条）\n（本次未自动联想命中，可用 `podgents bot memory recall %s --query \"...\"` 主动检索）\n",
 			ctx.MemoryEntryTotal, agentID))
@@ -373,16 +337,6 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext, pl
 		}
 	}
 
-	if plan != nil && strings.TrimSpace(plan.Summary) != "" {
-		if plan.CoveredThrough > 0 {
-			b.WriteString(fmt.Sprintf("\n### 对话延续摘要（自动压缩 · 覆盖至 #%d）\n", plan.CoveredThrough))
-		} else {
-			b.WriteString("\n### 对话延续摘要（自动压缩）\n")
-		}
-		b.WriteString(strings.TrimSpace(plan.Summary))
-		b.WriteString("\n")
-	}
-
 	if ctx.Wakeup != nil {
 		writeWakeupBlock(&b, ctx.Wakeup)
 	} else if topicKind == "bot_home" {
@@ -395,7 +349,6 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext, pl
 	b.WriteString(fmt.Sprintf("- 长期记忆库：`podgents bot memory remember|recall|list|update|forget %s`（支持 semantic/episodic/procedural、--supersedes 替代旧事实、--pin 置顶）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 待办：`podgents bot todo list|add|done|remove %s`\n", agentID))
 	b.WriteString(fmt.Sprintf("- 延迟跟进：`podgents bot followup list|add|cancel %s`（`--in 20m` / `--at <RFC3339>` / `--todo <id>`）\n", agentID))
-	b.WriteString(fmt.Sprintf("- 上下文会话：`podgents bot context get|compact|reset %s`（平台会自动续接与压缩，通常无需手动干预）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 人工接管：`podgents bot takeover request %s --reason \"...\" [--url ...] [--session %s]`（遇到登录、2FA、验证码时调用，不要死循环重试）\n", agentID, session))
 	b.WriteString(fmt.Sprintf("- 例行任务：`podgents automation create|update ... --bot %s`（支持 `--slot` / `--silent-on-no-reply`）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 浏览器固定会话：`agent-browser --session %s`（或 `AGENT_BROWSER_SESSION=%s`）\n", session, session))

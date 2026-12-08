@@ -209,9 +209,5 @@ func usagePayload(usage toolchain.Usage) *v1.Usage {
 		value := usage.CacheWriteInputTokens
 		payload.CacheCreationTokens = &value
 	}
-	if usage.ContextTokens > 0 {
-		value := usage.ContextTokens
-		payload.ContextTokens = &value
-	}
 	return payload
 }

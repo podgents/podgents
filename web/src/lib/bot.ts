@@ -87,46 +87,8 @@ export interface BotConfig {
   heartbeat_interval_minutes: number;
   heartbeat_prompt: string;
   next_heartbeat_at?: string;
-  context_auto_compact?: boolean;
-  context_soft_limit_tokens?: number;
-  context_idle_refresh_minutes?: number;
   version: number;
   created_at?: string;
-  updated_at?: string;
-}
-
-export interface BotContextStatus {
-  session_epoch: number;
-  session_active: boolean;
-  tool?: string;
-  model?: string;
-  context_tokens: number;
-  context_window: number;
-  soft_limit_tokens: number;
-  turn_count: number;
-  last_input_tokens: number;
-  last_cache_read_tokens: number;
-  cache_hit_ratio?: number;
-  summary_present: boolean;
-  summary_covered_through: number;
-  history_floor_sequence: number;
-  compaction_count: number;
-  compactor_kind?: string;
-  total_rotations: number;
-  session_started_at?: string;
-  last_activity_at?: string;
-  last_compacted_at?: string;
-  last_rotated_at?: string;
-  last_rotation_reason?: string;
-  pending_rotation_reason?: string;
-}
-
-export interface BotContextView extends BotContextStatus {
-  summary: string;
-  version: number;
-  auto_compact: boolean;
-  configured_soft_limit_tokens: number;
-  idle_refresh_minutes: number;
   updated_at?: string;
 }
 
@@ -154,7 +116,6 @@ export interface BotStatus {
   memory_max_bytes: number;
   memory_entry_count?: number;
   browser_session: string;
-  context?: BotContextStatus;
 }
 
 export interface BotView extends BotConfig {
@@ -173,9 +134,6 @@ export interface BotUpdateInput {
   heartbeat_enabled?: boolean;
   heartbeat_interval_minutes?: number;
   heartbeat_prompt?: string;
-  context_auto_compact?: boolean;
-  context_soft_limit_tokens?: number;
-  context_idle_refresh_minutes?: number;
 }
 
 export interface BotWakeInput {
@@ -639,9 +597,6 @@ export const DEFAULT_HEARTBEAT_INTERVAL_MINUTES = 60;
 export const MIN_HEARTBEAT_INTERVAL_MINUTES = 5;
 export const MAX_HEARTBEAT_INTERVAL_MINUTES = 10080;
 export const DEFAULT_MEMORY_MAX_BYTES = 8192;
-export const DEFAULT_CONTEXT_IDLE_REFRESH_MINUTES = 45;
-export const MAX_CONTEXT_IDLE_REFRESH_MINUTES = 1440;
-export const MAX_CONTEXT_SOFT_LIMIT_TOKENS = 2_000_000;
 export const DEFAULT_QUIET_START = "22:00";
 export const DEFAULT_QUIET_END = "08:00";
 
@@ -888,24 +843,6 @@ export function consolidateBotMemory(
   return request<BotMemoryConsolidateResult>(config, botPath(workspaceId, agentId, "/memory/consolidate"), {
     method: "POST",
     body: body ?? {},
-  });
-}
-
-export function getBotContext(config: ClientConfig, workspaceId: string, agentId: string, signal?: AbortSignal) {
-  return request<BotContextView>(config, botPath(workspaceId, agentId, "/context"), { signal });
-}
-
-export function compactBotContext(config: ClientConfig, workspaceId: string, agentId: string) {
-  return request<BotContextView>(config, botPath(workspaceId, agentId, "/context/compact"), {
-    method: "POST",
-    body: {},
-  });
-}
-
-export function resetBotContext(config: ClientConfig, workspaceId: string, agentId: string) {
-  return request<BotContextView>(config, botPath(workspaceId, agentId, "/context/reset"), {
-    method: "POST",
-    body: {},
   });
 }
 

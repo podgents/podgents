@@ -464,27 +464,6 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	if err != nil {
 		return promptContext{}, err
 	}
-	if plan != nil && plan.HistoryFloor > 0 {
-		filtered := make([]promptSource, 0, len(history))
-		for _, msg := range history {
-			if msg.Sequence > plan.HistoryFloor {
-				filtered = append(filtered, msg)
-			}
-		}
-		history = filtered
-	}
-	if plan != nil && strings.TrimSpace(plan.Summary) != "" && plan.CoveredThrough > 0 && len(history) > 0 {
-		// History is ordered newest-first. Keep all messages after CoveredThrough, plus at least
-		// the latest 4 messages as immediate conversational anchors.
-		const minAnchors = 4
-		trimmed := make([]promptSource, 0, len(history))
-		for i, msg := range history {
-			if msg.Sequence > plan.CoveredThrough || i < minAnchors {
-				trimmed = append(trimmed, msg)
-			}
-		}
-		history = trimmed
-	}
 
 	inputMessageIDs := make([]string, 0, len(inputs))
 	inputBodies := make([]string, 0, len(inputs))
@@ -550,7 +529,7 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	if botErr != nil {
 		return promptContext{}, botErr
 	}
-	botBlock := renderBotPromptSection(execution.AgentID, topicRow.Kind, botCtx, plan)
+	botBlock := renderBotPromptSection(execution.AgentID, topicRow.Kind, botCtx)
 
 	// Messages are added newest to oldest until the dynamic budget is exhausted; the newest one
 	// is always kept. The intro, bot context, and repository sections are already fixed, so their

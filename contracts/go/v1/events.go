@@ -69,7 +69,6 @@ const (
 	EventBotWatcherUpdated     EventType = "bot.watcher.updated"
 	EventBotWebhookUpdated     EventType = "bot.webhook.updated"
 	EventBotTakeoverUpdated    EventType = "bot.takeover.updated"
-	EventBotContextUpdated     EventType = "bot.context.updated"
 )
 
 // MessageCreatedPayload: a user/Agent message was persisted. kind distinguishes human/agent/system.
@@ -190,8 +189,6 @@ type Usage struct {
 	OutputTokens        *int64 `json:"output_tokens,omitempty"`
 	CacheReadTokens     *int64 `json:"cache_read_tokens,omitempty"`
 	CacheCreationTokens *int64 `json:"cache_creation_tokens,omitempty"`
-	// ContextTokens is the latest single-step context occupancy in tokens for session budgeting.
-	ContextTokens *int64 `json:"context_tokens,omitempty"`
 	// Completeness partial means some fields are missing; stats must not fill them with 0.
 	Completeness string `json:"completeness" jsonschema:"enum=complete,enum=partial,enum=missing"`
 }
@@ -400,15 +397,6 @@ type BotTakeoverUpdatedPayload struct {
 	Version          int    `json:"version,omitempty"`
 }
 
-// BotContextUpdatedPayload: a bot's rolling context summary or session lifecycle state changed.
-type BotContextUpdatedPayload struct {
-	Action                 string `json:"action" jsonschema:"enum=compacted,enum=rotated,enum=reset,enum=updated"`
-	Reason                 string `json:"reason,omitempty"`
-	SessionEpoch           int    `json:"session_epoch,omitempty"`
-	CoveredThroughSequence int64  `json:"covered_through_sequence,omitempty"`
-	Version                int    `json:"version,omitempty"`
-}
-
 // payloadRegistry maps event types to payload prototypes. New events must be registered here,
 // otherwise validation and JSON Schema generation fail, preventing events without a contract.
 var payloadRegistry = map[EventType]func() any{
@@ -458,7 +446,6 @@ var payloadRegistry = map[EventType]func() any{
 	EventBotWatcherUpdated:     func() any { return &BotWatcherUpdatedPayload{} },
 	EventBotWebhookUpdated:     func() any { return &BotWebhookUpdatedPayload{} },
 	EventBotTakeoverUpdated:    func() any { return &BotTakeoverUpdatedPayload{} },
-	EventBotContextUpdated:     func() any { return &BotContextUpdatedPayload{} },
 }
 
 // requiredSubject lists the minimum subject identifiers each event requires.
@@ -510,7 +497,6 @@ var requiredSubject = map[EventType][]string{
 	EventBotWatcherUpdated:     {"agent_id"},
 	EventBotWebhookUpdated:     {"agent_id"},
 	EventBotTakeoverUpdated:    {"agent_id"},
-	EventBotContextUpdated:     {"agent_id"},
 }
 
 // EventTypes returns registered event types sorted by name ascending (generated artifacts depend on this order).

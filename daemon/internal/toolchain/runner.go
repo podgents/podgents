@@ -519,13 +519,6 @@ func (r *Run) setResult(text string) {
 
 func (r *Run) setUsage(usage Usage) {
 	r.mu.Lock()
-	if usage.ContextTokens <= 0 {
-		if r.state.usage.ContextTokens > 0 {
-			usage.ContextTokens = r.state.usage.ContextTokens
-		} else if usage.InputTokens > 0 {
-			usage.ContextTokens = usage.InputTokens
-		}
-	}
 	r.state.usage = usage
 	r.mu.Unlock()
 }
@@ -639,20 +632,11 @@ func (r *Run) recordStepUsage(stepIndex int, usage Usage) Usage {
 	}
 	r.state.stepUsages[stepIndex] = usage
 	total := Usage{Completeness: CompletenessComplete}
-	highestStep := -1
-	for idx, step := range r.state.stepUsages {
+	for _, step := range r.state.stepUsages {
 		total.InputTokens += step.InputTokens
 		total.OutputTokens += step.OutputTokens
 		total.CacheReadInputTokens += step.CacheReadInputTokens
 		total.CacheWriteInputTokens += step.CacheWriteInputTokens
-		if idx >= highestStep {
-			highestStep = idx
-			if step.ContextTokens > 0 {
-				total.ContextTokens = step.ContextTokens
-			} else if step.InputTokens > 0 {
-				total.ContextTokens = step.InputTokens
-			}
-		}
 		if step.Completeness == CompletenessPartial {
 			total.Completeness = CompletenessPartial
 		}
@@ -676,11 +660,6 @@ func (r *Run) addUsage(delta Usage) Usage {
 	total.OutputTokens += delta.OutputTokens
 	total.CacheReadInputTokens += delta.CacheReadInputTokens
 	total.CacheWriteInputTokens += delta.CacheWriteInputTokens
-	if delta.ContextTokens > 0 {
-		total.ContextTokens = delta.ContextTokens
-	} else if delta.InputTokens > 0 {
-		total.ContextTokens = delta.InputTokens
-	}
 	total.TotalTokens = total.InputTokens + total.OutputTokens
 	if delta.Completeness == CompletenessComplete || total.Completeness == CompletenessComplete {
 		total.Completeness = CompletenessComplete

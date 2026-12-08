@@ -18,7 +18,6 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/audit"
-	"github.com/podgents/podgents/server/internal/botctx"
 	"github.com/podgents/podgents/server/internal/events"
 	"github.com/podgents/podgents/server/internal/llm"
 	"github.com/podgents/podgents/server/internal/notification"
@@ -53,8 +52,6 @@ type Service struct {
 	now             func() time.Time
 	memoryMaintMu   sync.Mutex
 	lastMemoryMaint time.Time
-	compactMu       sync.Mutex
-	compacting      map[string]struct{}
 }
 
 // New constructs a Bot service.
@@ -87,7 +84,6 @@ func New(
 		offlineAfter: opts.OfflineAfter,
 		logger:       logger,
 		now:          now,
-		compacting:   make(map[string]struct{}),
 	}
 }
 
@@ -109,76 +105,67 @@ func (s *Service) SetLLM(client *llm.Client) {
 }
 
 type botRow struct {
-	AgentID                   string
-	WorkspaceID               string
-	Enabled                   bool
-	AutonomyPaused            bool
-	DelegatedBy               string
-	DelegatedByName           string
-	HomeTopicID               string
-	WakeSlotID                string
-	QuietHours                QuietHours
-	DailyWakeLimit            int
-	DailyTokenBudget          int64
-	MinWakeIntervalSeconds    int
-	HeartbeatEnabled          bool
-	HeartbeatIntervalMinutes  int
-	HeartbeatPrompt           string
-	NextHeartbeatAt           *time.Time
-	ContextAutoCompact        bool
-	ContextSoftLimitTokens    int
-	ContextIdleRefreshMinutes int
-	Version                   int
-	CreatedAt                 time.Time
-	UpdatedAt                 time.Time
+	AgentID                  string
+	WorkspaceID              string
+	Enabled                  bool
+	AutonomyPaused           bool
+	DelegatedBy              string
+	DelegatedByName          string
+	HomeTopicID              string
+	WakeSlotID               string
+	QuietHours               QuietHours
+	DailyWakeLimit           int
+	DailyTokenBudget         int64
+	MinWakeIntervalSeconds   int
+	HeartbeatEnabled         bool
+	HeartbeatIntervalMinutes int
+	HeartbeatPrompt          string
+	NextHeartbeatAt          *time.Time
+	Version                  int
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
 }
 
 func (r botRow) toConfig() Config {
 	created := r.CreatedAt.UTC()
 	updated := r.UpdatedAt.UTC()
 	return Config{
-		AgentID:                   r.AgentID,
-		WorkspaceID:               r.WorkspaceID,
-		Configured:                true,
-		Enabled:                   r.Enabled,
-		AutonomyPaused:            r.AutonomyPaused,
-		DelegatedBy:               r.DelegatedBy,
-		DelegatedByName:           r.DelegatedByName,
-		HomeTopicID:               r.HomeTopicID,
-		WakeSlotID:                r.WakeSlotID,
-		QuietHours:                r.QuietHours,
-		DailyWakeLimit:            r.DailyWakeLimit,
-		DailyTokenBudget:          r.DailyTokenBudget,
-		MinWakeIntervalSeconds:    r.MinWakeIntervalSeconds,
-		HeartbeatEnabled:          r.HeartbeatEnabled,
-		HeartbeatIntervalMinutes:  r.HeartbeatIntervalMinutes,
-		HeartbeatPrompt:           r.HeartbeatPrompt,
-		NextHeartbeatAt:           utcPtr(r.NextHeartbeatAt),
-		ContextAutoCompact:        r.ContextAutoCompact,
-		ContextSoftLimitTokens:    r.ContextSoftLimitTokens,
-		ContextIdleRefreshMinutes: r.ContextIdleRefreshMinutes,
-		Version:                   r.Version,
-		CreatedAt:                 &created,
-		UpdatedAt:                 &updated,
+		AgentID:                  r.AgentID,
+		WorkspaceID:              r.WorkspaceID,
+		Configured:               true,
+		Enabled:                  r.Enabled,
+		AutonomyPaused:           r.AutonomyPaused,
+		DelegatedBy:              r.DelegatedBy,
+		DelegatedByName:          r.DelegatedByName,
+		HomeTopicID:              r.HomeTopicID,
+		WakeSlotID:               r.WakeSlotID,
+		QuietHours:               r.QuietHours,
+		DailyWakeLimit:           r.DailyWakeLimit,
+		DailyTokenBudget:         r.DailyTokenBudget,
+		MinWakeIntervalSeconds:   r.MinWakeIntervalSeconds,
+		HeartbeatEnabled:         r.HeartbeatEnabled,
+		HeartbeatIntervalMinutes: r.HeartbeatIntervalMinutes,
+		HeartbeatPrompt:          r.HeartbeatPrompt,
+		NextHeartbeatAt:          utcPtr(r.NextHeartbeatAt),
+		Version:                  r.Version,
+		CreatedAt:                &created,
+		UpdatedAt:                &updated,
 	}
 }
 
 func defaultConfig(workspaceID, agentID string) Config {
 	return Config{
-		AgentID:                   agentID,
-		WorkspaceID:               workspaceID,
-		Configured:                false,
-		Enabled:                   false,
-		AutonomyPaused:            false,
-		QuietHours:                DefaultQuietHours(),
-		DailyWakeLimit:            DefaultDailyWakeLimit,
-		DailyTokenBudget:          DefaultDailyTokenBudget,
-		MinWakeIntervalSeconds:    DefaultMinWakeIntervalSeconds,
-		HeartbeatEnabled:          false,
-		HeartbeatIntervalMinutes:  DefaultHeartbeatIntervalMinutes,
-		ContextAutoCompact:        true,
-		ContextSoftLimitTokens:    0,
-		ContextIdleRefreshMinutes: botctx.DefaultIdleRefreshMinutes,
+		AgentID:                  agentID,
+		WorkspaceID:              workspaceID,
+		Configured:               false,
+		Enabled:                  false,
+		AutonomyPaused:           false,
+		QuietHours:               DefaultQuietHours(),
+		DailyWakeLimit:           DefaultDailyWakeLimit,
+		DailyTokenBudget:         DefaultDailyTokenBudget,
+		MinWakeIntervalSeconds:   DefaultMinWakeIntervalSeconds,
+		HeartbeatEnabled:         false,
+		HeartbeatIntervalMinutes: DefaultHeartbeatIntervalMinutes,
 	}
 }
 
@@ -193,8 +180,7 @@ func loadBotRow(ctx context.Context, q rowQuerier, workspaceID, agentID string, 
 		       coalesce(b.home_topic_id::text, ''), b.wake_slot_id, b.quiet_hours,
 		       b.daily_wake_limit, b.daily_token_budget, b.min_wake_interval_seconds,
 		       b.heartbeat_enabled, b.heartbeat_interval_minutes, b.heartbeat_prompt,
-		       b.next_heartbeat_at, b.context_auto_compact, b.context_soft_limit_tokens,
-		       b.context_idle_refresh_minutes, b.version, b.created_at, b.updated_at
+		       b.next_heartbeat_at, b.version, b.created_at, b.updated_at
 		FROM agent_bots b
 		LEFT JOIN users u ON u.id = b.delegated_by
 		WHERE b.workspace_id = $1 AND b.agent_id = $2`
@@ -209,8 +195,7 @@ func loadBotRow(ctx context.Context, q rowQuerier, workspaceID, agentID string, 
 		&row.HomeTopicID, &row.WakeSlotID, &qhRaw,
 		&row.DailyWakeLimit, &row.DailyTokenBudget, &row.MinWakeIntervalSeconds,
 		&row.HeartbeatEnabled, &row.HeartbeatIntervalMinutes, &row.HeartbeatPrompt,
-		&row.NextHeartbeatAt, &row.ContextAutoCompact, &row.ContextSoftLimitTokens,
-		&row.ContextIdleRefreshMinutes, &row.Version, &row.CreatedAt, &row.UpdatedAt,
+		&row.NextHeartbeatAt, &row.Version, &row.CreatedAt, &row.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return botRow{}, false, nil
@@ -411,18 +396,15 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 		cfg = existing
 	} else {
 		cfg = botRow{
-			AgentID:                   agentID,
-			WorkspaceID:               workspaceID,
-			DelegatedBy:               actor.UserID,
-			QuietHours:                DefaultQuietHours(),
-			DailyWakeLimit:            DefaultDailyWakeLimit,
-			DailyTokenBudget:          DefaultDailyTokenBudget,
-			MinWakeIntervalSeconds:    DefaultMinWakeIntervalSeconds,
-			HeartbeatEnabled:          false,
-			HeartbeatIntervalMinutes:  DefaultHeartbeatIntervalMinutes,
-			ContextAutoCompact:        true,
-			ContextSoftLimitTokens:    0,
-			ContextIdleRefreshMinutes: botctx.DefaultIdleRefreshMinutes,
+			AgentID:                  agentID,
+			WorkspaceID:              workspaceID,
+			DelegatedBy:              actor.UserID,
+			QuietHours:               DefaultQuietHours(),
+			DailyWakeLimit:           DefaultDailyWakeLimit,
+			DailyTokenBudget:         DefaultDailyTokenBudget,
+			MinWakeIntervalSeconds:   DefaultMinWakeIntervalSeconds,
+			HeartbeatEnabled:         false,
+			HeartbeatIntervalMinutes: DefaultHeartbeatIntervalMinutes,
 		}
 	}
 	if visibility == "private" && cfg.DelegatedBy != createdBy {
@@ -470,15 +452,13 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 				agent_id, workspace_id, enabled, autonomy_paused, delegated_by, home_topic_id,
 				wake_slot_id, quiet_hours, daily_wake_limit, daily_token_budget,
 				min_wake_interval_seconds, heartbeat_enabled, heartbeat_interval_minutes,
-				heartbeat_prompt, next_heartbeat_at, context_auto_compact, context_soft_limit_tokens,
-				context_idle_refresh_minutes, version, created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,1,$19,$19)
+				heartbeat_prompt, next_heartbeat_at, version, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,$16,$16)
 			RETURNING version`,
 			agentID, workspaceID, cfg.Enabled, cfg.AutonomyPaused, cfg.DelegatedBy, cfg.HomeTopicID,
 			cfg.WakeSlotID, qhJSON, cfg.DailyWakeLimit, cfg.DailyTokenBudget,
 			cfg.MinWakeIntervalSeconds, cfg.HeartbeatEnabled, cfg.HeartbeatIntervalMinutes,
-			cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, cfg.ContextAutoCompact, cfg.ContextSoftLimitTokens,
-			cfg.ContextIdleRefreshMinutes, now).Scan(&cfg.Version); err != nil {
+			cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, now).Scan(&cfg.Version); err != nil {
 			return View{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 	} else {
@@ -487,16 +467,13 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 			SET enabled = $3, autonomy_paused = $4, delegated_by = $5, home_topic_id = $6,
 			    wake_slot_id = $7, quiet_hours = $8, daily_wake_limit = $9, daily_token_budget = $10,
 			    min_wake_interval_seconds = $11, heartbeat_enabled = $12, heartbeat_interval_minutes = $13,
-			    heartbeat_prompt = $14, next_heartbeat_at = $15, context_auto_compact = $16,
-			    context_soft_limit_tokens = $17, context_idle_refresh_minutes = $18,
-			    version = version + 1, updated_at = $19
+			    heartbeat_prompt = $14, next_heartbeat_at = $15, version = version + 1, updated_at = $16
 			WHERE workspace_id = $1 AND agent_id = $2
 			RETURNING version`,
 			workspaceID, agentID, cfg.Enabled, cfg.AutonomyPaused, cfg.DelegatedBy, cfg.HomeTopicID,
 			cfg.WakeSlotID, qhJSON, cfg.DailyWakeLimit, cfg.DailyTokenBudget,
 			cfg.MinWakeIntervalSeconds, cfg.HeartbeatEnabled, cfg.HeartbeatIntervalMinutes,
-			cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, cfg.ContextAutoCompact, cfg.ContextSoftLimitTokens,
-			cfg.ContextIdleRefreshMinutes, now).Scan(&cfg.Version); err != nil {
+			cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, now).Scan(&cfg.Version); err != nil {
 			return View{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 	}
@@ -665,15 +642,12 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, agentID string,
 		    quiet_hours = $7, daily_wake_limit = $8, daily_token_budget = $9,
 		    min_wake_interval_seconds = $10, heartbeat_enabled = $11,
 		    heartbeat_interval_minutes = $12, heartbeat_prompt = $13,
-		    next_heartbeat_at = $14, context_auto_compact = $15,
-		    context_soft_limit_tokens = $16, context_idle_refresh_minutes = $17,
-		    version = version + 1, updated_at = $18
+		    next_heartbeat_at = $14, version = version + 1, updated_at = $15
 		WHERE workspace_id = $1 AND agent_id = $2`,
 		workspaceID, agentID, cfg.Enabled, cfg.AutonomyPaused, cfg.DelegatedBy, cfg.WakeSlotID,
 		qhJSON, cfg.DailyWakeLimit, cfg.DailyTokenBudget,
 		cfg.MinWakeIntervalSeconds, cfg.HeartbeatEnabled, cfg.HeartbeatIntervalMinutes,
-		cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, cfg.ContextAutoCompact,
-		cfg.ContextSoftLimitTokens, cfg.ContextIdleRefreshMinutes, now); err != nil {
+		cfg.HeartbeatPrompt, cfg.NextHeartbeatAt, now); err != nil {
 		return View{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if err := audit.Write(ctx, tx, audit.Entry{
@@ -917,21 +891,6 @@ func applyConfigPatch(cfg *botRow, item agent.Agent, in UpdateInput) error {
 		}
 		cfg.HeartbeatPrompt = trimmed
 	}
-	if in.ContextAutoCompact != nil {
-		cfg.ContextAutoCompact = *in.ContextAutoCompact
-	}
-	if in.ContextSoftLimitTokens != nil {
-		if *in.ContextSoftLimitTokens < 0 || *in.ContextSoftLimitTokens > botctx.MaxConfiguredSoftLimitTokens {
-			return invalid("context_soft_limit_tokens", "out_of_range")
-		}
-		cfg.ContextSoftLimitTokens = *in.ContextSoftLimitTokens
-	}
-	if in.ContextIdleRefreshMinutes != nil {
-		if *in.ContextIdleRefreshMinutes < 0 || *in.ContextIdleRefreshMinutes > botctx.MaxIdleRefreshMinutes {
-			return invalid("context_idle_refresh_minutes", "out_of_range")
-		}
-		cfg.ContextIdleRefreshMinutes = *in.ContextIdleRefreshMinutes
-	}
 	return nil
 }
 
@@ -1118,14 +1077,6 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 		WHERE workspace_id = $1 AND agent_id = $2 AND status = 'active'`,
 		workspaceID, item.ID).Scan(&status.MemoryEntryCount); err != nil {
 		return Status{}, unavailable()
-	}
-
-	if cfg.HomeTopicID != "" {
-		ctxStatus, ctxErr := s.deriveContextStatus(ctx, workspaceID, item, cfg)
-		if ctxErr != nil {
-			return Status{}, ctxErr
-		}
-		status.Context = ctxStatus
 	}
 
 	if cfg.Enabled && !cfg.AutonomyPaused {
