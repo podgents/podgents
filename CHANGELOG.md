@@ -1,5 +1,81 @@
 # Changelog
 
+## [0.1.0.3] - 2026-12-08 — controlplane
+
+### Added
+
+- Structured Bot long-term memory (`0013_bot_memory_entries`) with cognitive kinds (`semantic`, `episodic`, `procedural`), importance ratings, pins, supersede chains, PostgreSQL `tsvector` + `pg_trgm` GIN indexes, optional float32 embedding storage, hybrid lexical and cosine-similarity recall with Ebbinghaus decay, spacing-effect reinforcement, MMR diversification, duplicate consolidation, and optional helper-LLM episode distillation.
+- Automatic associative top-K memory recall injected into Bot dynamic context within a bounded token budget while keeping `PrefixHash` cache-stable.
+- Bot memory endpoints (`/bot/memory/entries`, `/bot/memory/entries/{entry_id}`, `/bot/memory/recall`, `/bot/memory/consolidate`), `bot.memory_entry.updated` SSE event, and `memory_entry_count` on Bot status responses.
+- Universal message withdrawal and interrupt delivery controls (`0017_message_withdrawal`), including `POST /api/v1/workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/withdraw` (`message.withdrawn` event) with transactional locking (`409 message_already_read` after consumption), `delivery_mode` (`queue` | `interrupt`) on message creation, and bulk-loaded `run.inputs` on `ListTopicRuns`.
+- Virtual desktop metadata and Bot preference support (`0016_virtual_desktop`), adding `machines.virtual_desktop_status` (covering multi-backend and Windows Docker diagnostic states), `agent_bots.desktop_preference` (`host_first`, `virtual_first`, `virtual_only`), and `vdesktop` remote stage session routing.
+- `cline`, `kilo`, and `goose` runtime support (`0012_add_cline_kilo_goose_tools`) across agent pools, machine capabilities, usage analytics, and OpenAPI/Go contracts.
+
+### Changed
+
+- Generalized zero-config session continuity and incremental topic resume (`0015_bot_session_continuity`, `0018_topic_session_resume`) across Bot home, standard, and work-group topics using compact delta `ResumePrompt` payloads, isolated delta omission tracking, `topic_state_hash` diffs, cleared-field disclosures, automatic session rotation on `config_drift`, `overflow_recovery`, or `stale_session_recovery`, lossless permission summaries, and native system prompt channel routing (`SystemPrompt` on leases).
+- Updated built-in `agent-desktop` skill instructions with `podgents desktop foreground request|release` guidance for multi-step foreground sequences.
+- Locked message rows in `attachInputsTx` and excluded withdrawn messages from topic lists, run context, work claiming, topic resources, and Bot memory distillation.
+
+### Security
+
+- Enforced public-bot write guards on structured long-term memory entries and isolated external `watcher` and `webhook` provenance from modifying distilled long-term memory.
+- Redacted virtual desktop stream tokens and host paths from sanitized `machines.virtual_desktop_status` responses.
+
+## [0.1.0.3] - 2026-12-08 — web
+
+### Added
+
+- Persistent Topbar Bot Dock (`BotDock`) with single-Bot and multi-Bot kinetic capsules, orbital activity arcs, attention pulse ripples, `+N` overflow popover, Console bottom dock integration, `Cmd/Ctrl+.` and `CommandPalette` shortcuts, and a floating non-disruptive right-hand `BotDrawer` reusing the code-split `BotWorkbench`.
+- Unified Bot long-term memory workspace in `BotMemoryTab` with collapsible `MEMORY.md` core anchor, live non-reinforcing recall search, mode and score indicators, kind/history filters, retention strength bars, inline create/edit, pin/archive/delete actions, and one-click consolidation.
+- `VirtualDesktopCard` in Desktop Settings with toggle, inline preparation progress bar, backend selection, restart/reset controls, guided Docker diagnostics, and one-click Windows setup actions with elevated-operation confirmation dialogs and focus-triggered rechecks.
+- `Browser | Virtual` stage switcher in `BotDesktopTab` and `BotStageDialog`, `Desktop` preference selector in `BotConfigPane`, and virtual desktop status badge in `MachineDetail`.
+- Inline message delivery status indicators, **Interrupt** and **Withdraw** controls (restoring empty drafts) across topic views and Bot Workbench, and **Interrupt & Send** action in `Composer` when targeting active non-appendable runtimes.
+- `Ask before focusing apps` setting toggle in `DesktopPane` and `BotDesktopTab`.
+- `cline`, `kilo`, and `goose` runtime icons, catalog filters, showcase cards, and updated `29+` CLI documentation copy.
+
+### Changed
+
+- Polled pending permissions every 1.5s while `DesktopPermissionsPanel` is active, hid redundant Authorize buttons on already-granted Accessibility/Screen Recording cards, and tightened step guidance copy.
+
+### Fixed
+
+- Anchored settled runs in `MessageStream` chronologically by `trigger_message_id` or `input_watermark` (sorted ascending by `created_at`) so cancelled or silent runs stay at their historical timeline position instead of sticking at the bottom.
+
+## [0.1.0.3] - 2026-12-08 — daemon
+
+### Added
+
+- Optional isolated Linux virtual desktop subsystem (`daemon/internal/vdesktop`, `deploy/vdesktop/`) featuring pure-Go X11 screen capture and `XTEST` input injection (`daemon/internal/x11stage`, `daemon/cmd/x11stage`), multi-backend orchestration (`xvfb` on Linux, SHA-256-verified `boxlite-cli` on Apple Silicon macOS, `docker` on Intel macOS and Windows) with idle auto-sleep, `vdesktop` PATH shim (`desktop`, `browser`, `run`, `status`, `copy-in`, `copy-out`), `podgents daemon vdesktop` management subcommands, and `botstage` `vdesktop` routing.
+- Guided Docker diagnostics and idempotent one-click Windows setup (`vdesktop setup [--stream]`) automating WSL 2 enablement, Authenticode-verified Docker Desktop installation/upgrade fallback, Linux container switching, `daemon.json` and active context recovery, UAC cancellation recovery, and `daemon.json`/`daemon.yaml` resilience.
+- `daemon/desktopgate` `agent-desktop` PATH shim intercepting foreground commands (`--headed`, `focus-window`, `launch --activate`, physical pointer inputs, and foreground `batch` actions) with automatic lease cleanup on run exit, plus `podgents desktop foreground request|release|status` CLI commands.
+- `cline` (`--acp`), `kilo` (`acp`), and `goose` (`acp`) runtime support with ACP `configOptions` (`model`, `thought_level`, `effort`, `thinking_effort`) parsing, `session/set_config_option` negotiation, Goose global user skills discovery, and OpenCode v2 JSON stream fallbacks.
+- `podgents bot memory` CLI subcommands (`list`, `remember`, `recall`, `update`, `forget`, `consolidate`).
+- Native system prompt channel delivery (`--append-system-prompt`) for supported runtimes (`claude-code`, `pi`).
+
+### Changed
+
+- Upgraded Antigravity (`agy`) runtime from print mode to ACP (`agy acp --dangerously-skip-permissions`) with `--add-dir` workspace scoping, concurrent mid-turn `append_input` steering, dynamic HTTP MCP injection, user-level `~/.gemini/config/mcp_config.json` discovery, serialized `session/set_config_option` updates, and `session/resume`/`session/load` support.
+- Added daemon support for incremental `ResumePrompt` execution, `ForceNewSession` rotation handling, per-step `context_tokens` telemetry, and `context_overflow`/`stale_session` failure classification with local session cache clearing.
+
+## [0.1.0-3] - 2026-12-08 — desktop
+
+### Added
+
+- `desktop/scripts/after-sign-mac.cjs` (and `scripts/install-desktop.sh` fallback) to bind ad-hoc bundle signatures (`ai.podgents.desktop` and `Info.plist`) on unsigned macOS builds for TCC and `usernotificationsd` permission attribution.
+- Loopback `ForegroundGate` (`desktop/src/foreground-gate.ts`) with FIFO approval queueing, per-run lease reuse, automatic previous-window focus restoration, non-intrusive Live Stage approval sheet, and active return pill.
+- Multi-display click-through `ForegroundShieldController` (`desktop/src/foreground-shield.ts`) rendering a breathing perimeter veil and clickable top-center stop pill during active foreground leases while excluding shield windows from OS capture and `desktopCapturer` matching.
+- Electron virtual desktop orchestration (`desktop/src/virtual-desktop.ts`), Windows Docker setup IPC (`setup`, `openDockerDownload`) with focus-triggered rechecks, and a `Virtual` Live Stage tab with direct expanded takeover and loopback bearer-token header injection.
+
+### Changed
+
+- Replaced `agent-desktop permissions --guide` with per-permission macOS prompts, ExtensionKit System Settings deep links, foreground System Settings activation, and `defaults export com.apple.ncprefs` notification state detection.
+- Updated bundled `agent-desktop` skill instructions with foreground lease commands.
+
+### Fixed
+
+- Fixed Live Stage capture with `agent-desktop` `1.4.0` by parsing commandless `snapshot.saved` trace events, reading `refmap.json` window metadata, resolving handles via session-less `list-windows`, falling back to screen capture when needed, stripping opaque `Origin: null` headers on isolated loopback WebSocket streams, and fixing hidden CTA and video aspect layout bugs.
+
 ## [0.1.0.2] - 2026-12-07 — controlplane
 
 ### Added
