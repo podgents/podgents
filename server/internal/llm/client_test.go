@@ -123,3 +123,50 @@ func TestGenerateTextRejectsUpstreamFailureAndEmptyResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestEmbedNormalizesAndEncodesVectors(t *testing.T) {
+	var gotPath, gotModel string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		var req embeddingRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		gotModel = req.Model
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[3,4]}]}`))
+	}))
+	defer server.Close()
+
+	disabled := New(Config{APIKey: "k", BaseURL: server.URL})
+	if disabled.EmbeddingEnabled() {
+		t.Fatal("embedding should be disabled when embedding_model is empty")
+	}
+	if _, err := disabled.Embed(context.Background(), "hello"); !errors.Is(err, ErrEmbeddingNotConfigured) {
+		t.Fatalf("err = %v, want ErrEmbeddingNotConfigured", err)
+	}
+
+	client := New(Config{APIKey: "k", BaseURL: server.URL, EmbeddingModel: "text-embedding-3-small"})
+	if !client.EmbeddingEnabled() || client.EmbeddingModel() != "text-embedding-3-small" {
+		t.Fatalf("unexpected embedding configuration: enabled=%v model=%q", client.EmbeddingEnabled(), client.EmbeddingModel())
+	}
+	vec, err := client.Embed(context.Background(), "release window on Thursday")
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if gotPath != "/embeddings" || gotModel != "text-embedding-3-small" {
+		t.Fatalf("path=%q model=%q", gotPath, gotModel)
+	}
+	if len(vec) != 2 || vec[0] < 0.59 || vec[0] > 0.61 || vec[1] < 0.79 || vec[1] > 0.81 {
+		t.Fatalf("normalized vec = %v, want [0.6 0.8]", vec)
+	}
+
+	packed := EncodeEmbedding(vec)
+	unpacked := DecodeEmbedding(packed)
+	if sim := CosineSimilarity(vec, unpacked); sim < 0.9999 {
+		t.Fatalf("roundtrip cosine = %f, want ~1.0", sim)
+	}
+	if sim := CosineSimilarity(vec, []float32{0.8, -0.6}); sim > 0.001 || sim < -0.001 {
+		t.Fatalf("orthogonal cosine = %f, want ~0", sim)
+	}
+}

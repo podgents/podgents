@@ -2201,6 +2201,144 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/BotMemory" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/memory/entries:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: listAgentBotMemoryEntries
+      summary: 列出 Bot 长期记忆条目
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string, enum: [semantic, episodic, procedural, all] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, archived, superseded, all] }
+        - name: tag
+          in: query
+          schema: { type: string }
+        - name: pinned
+          in: query
+          schema: { type: boolean }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        "200":
+          description: 长期记忆条目列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BotMemoryEntry" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [agent]
+      operationId: createAgentBotMemoryEntry
+      summary: 新增 Bot 长期记忆条目（支持通过 supersedes_id 替代旧事实）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotMemoryEntryCreateInput" }
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotMemoryEntry" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/memory/entries/{entry_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: entry_id
+        in: path
+        required: true
+        schema: { type: string }
+    patch:
+      tags: [agent]
+      operationId: updateAgentBotMemoryEntry
+      summary: 更新 Bot 长期记忆条目（支持置顶、归档/恢复与 If-Match 乐观锁）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotMemoryEntryUpdateInput" }
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotMemoryEntry" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [agent]
+      operationId: deleteAgentBotMemoryEntry
+      summary: 永久删除 Bot 长期记忆条目
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "204":
+          description: 已删除
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/memory/recall:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: recallAgentBotMemory
+      summary: 混合检索 Bot 长期记忆（相关性、时间衰退、重要性与 MMR 去重）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BotMemoryRecallInput" }
+      responses:
+        "200":
+          description: 召回结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotMemoryRecallResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/memory/consolidate:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    post:
+      tags: [agent]
+      operationId: consolidateAgentBotMemory
+      summary: 执行记忆衰退归档、近重复归并与可选提炼
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                distill: { type: boolean }
+      responses:
+        "200":
+          description: 整理结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BotMemoryConsolidateResult" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/agents/{agent_id}/bot/todos:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -11349,6 +11487,7 @@ components:
         last_wake_status: { type: string }
         memory_bytes: { type: integer }
         memory_max_bytes: { type: integer }
+        memory_entry_count: { type: integer }
         browser_session: { type: string }
 
     BotView:
@@ -11406,6 +11545,109 @@ components:
         updated_by_kind: { type: string, enum: [user, agent, system] }
         updated_by_id: { type: string }
         updated_at: { type: string, format: date-time }
+
+    BotMemoryEntry:
+      type: object
+      required: [id, workspace_id, agent_id, kind, summary, content, tags, importance, pinned, status, recall_count, retention, source_kind, has_embedding, version, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        agent_id: { type: string }
+        kind: { type: string, enum: [semantic, episodic, procedural] }
+        summary: { type: string }
+        content: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        importance: { type: integer, minimum: 1, maximum: 5 }
+        pinned: { type: boolean }
+        status: { type: string, enum: [active, superseded, archived] }
+        superseded_by: { type: string }
+        recall_count: { type: integer, minimum: 0 }
+        last_recalled_at: { type: string, format: date-time }
+        retention: { type: number, minimum: 0, maximum: 1 }
+        source_kind: { type: string, enum: [user, agent, system] }
+        source_id: { type: string }
+        source_topic_id: { type: string }
+        source_run_id: { type: string }
+        provenance: { type: string }
+        has_embedding: { type: boolean }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        archived_at: { type: string, format: date-time }
+
+    BotMemoryEntryCreateInput:
+      type: object
+      required: [summary, content]
+      properties:
+        kind: { type: string, enum: [semantic, episodic, procedural] }
+        summary: { type: string }
+        content: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        importance: { type: integer, minimum: 1, maximum: 5 }
+        pinned: { type: boolean }
+        supersedes_id: { type: string }
+        source_topic_id: { type: string }
+
+    BotMemoryEntryUpdateInput:
+      type: object
+      properties:
+        kind: { type: string, enum: [semantic, episodic, procedural] }
+        summary: { type: string }
+        content: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        importance: { type: integer, minimum: 1, maximum: 5 }
+        pinned: { type: boolean }
+        status: { type: string, enum: [active, archived] }
+
+    BotMemoryRecallInput:
+      type: object
+      properties:
+        query: { type: string }
+        kind: { type: string, enum: [semantic, episodic, procedural, all] }
+        tags:
+          type: array
+          items: { type: string }
+        limit: { type: integer, minimum: 1, maximum: 30 }
+        include_archived: { type: boolean }
+        reinforce: { type: boolean }
+
+    BotMemoryRecallItem:
+      type: object
+      required: [entry, score, relevance, retention, salience]
+      properties:
+        entry: { $ref: "#/components/schemas/BotMemoryEntry" }
+        score: { type: number }
+        relevance: { type: number }
+        retention: { type: number }
+        salience: { type: number }
+
+    BotMemoryRecallResult:
+      type: object
+      required: [query, mode, candidate_count, items]
+      properties:
+        query: { type: string }
+        mode: { type: string, enum: [lexical, hybrid, salience] }
+        candidate_count: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/BotMemoryRecallItem" }
+
+    BotMemoryConsolidateResult:
+      type: object
+      required: [archived_count, superseded_count, distilled_count]
+      properties:
+        archived_count: { type: integer }
+        superseded_count: { type: integer }
+        distilled_count: { type: integer }
+        distilled_ids:
+          type: array
+          items: { type: string }
 
     BotTodo:
       type: object

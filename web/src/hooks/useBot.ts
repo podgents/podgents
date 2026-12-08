@@ -9,6 +9,7 @@ import {
   getBot,
   getBotMemory,
   listBotFollowups,
+  listBotMemoryEntries,
   listBotRoutines,
   listBotTakeovers,
   listBotTodos,
@@ -16,6 +17,7 @@ import {
   listBotWatchers,
   listBotWebhooks,
   type BotMemory,
+  type BotMemoryEntry,
   type BotStageController,
   type BotStageFrame,
   type BotStageInput,
@@ -44,6 +46,7 @@ const BOT_STATUS_EVENT_TYPES = new Set([
   "bot.takeover.updated",
   "bot.todo.updated",
   "bot.memory.updated",
+  "bot.memory_entry.updated",
   "run.queued",
   "run.started",
   "run.succeeded",
@@ -262,6 +265,34 @@ export function useBotMemory(
     options?.stream?.resetCount,
     ready,
     (envelope) => envelope.type === "bot.memory.updated" && envelope.subject?.agent_id === agentId,
+    state.reload,
+  );
+
+  return state;
+}
+
+/** Loads structured long-term memory entries and refreshes on `bot.memory_entry.updated` SSE events. */
+export function useBotMemoryEntries(
+  config: ClientConfig,
+  agentId: string,
+  options?: { enabled?: boolean; stream?: BotStreamSource; status?: "active" | "archived" | "superseded" | "all" },
+) {
+  const ready = isReady(config, agentId) && (options?.enabled ?? true);
+  const workspaceId = config.workspaceId ?? "";
+  const status = options?.status ?? "all";
+  const state = useLiveFetch<BotMemoryEntry[]>(
+    baseScope(config, agentId, `memory-entries:${status}`),
+    ready,
+    (signal) => listBotMemoryEntries(config, workspaceId, agentId, { status, limit: 200 }, signal),
+  );
+
+  useEventRefresh(
+    options?.stream?.events,
+    options?.stream?.cursor,
+    options?.stream?.resetReason,
+    options?.stream?.resetCount,
+    ready,
+    (envelope) => envelope.type === "bot.memory_entry.updated" && envelope.subject?.agent_id === agentId,
     state.reload,
   );
 

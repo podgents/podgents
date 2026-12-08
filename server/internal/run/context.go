@@ -506,9 +506,18 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	}
 	intro := promptIntro(topicID, topicRow, run, firstRun, len(inputBodies),
 		hasPermissionPoint(execution.PermissionPoints, v1.PermTopicMessage))
-	// Bot memory, open todos, and wakeup provenance are injected strictly into Dynamic so the
-	// stable Prefix and PrefixHash remain cacheable across memory/todo edits.
-	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID)
+	// Bot memory, associative recall, open todos, and wakeup provenance are injected strictly into
+	// Dynamic so the stable Prefix and PrefixHash remain cacheable across memory/todo edits.
+	recallCueParts := make([]string, 0, 3)
+	if len(inputBodies) > 0 {
+		recallCueParts = append(recallCueParts, strings.Join(inputBodies, "\n"))
+	} else if len(history) > 0 {
+		recallCueParts = append(recallCueParts, history[0].Body)
+	}
+	if strings.TrimSpace(topicRow.Title) != "" {
+		recallCueParts = append(recallCueParts, topicRow.Title)
+	}
+	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID, strings.Join(recallCueParts, "\n"))
 	if botErr != nil {
 		return promptContext{}, botErr
 	}

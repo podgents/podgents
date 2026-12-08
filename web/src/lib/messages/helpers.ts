@@ -19,6 +19,8 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "forbidden.self_grant_change": "error.reason.forbidden.self_grant_change",
   "forbidden.delegated_by_must_be_self": "error.reason.forbidden.delegated_by_must_be_self",
   "forbidden.bot_memory_manager_only": "error.reason.forbidden.bot_memory_manager_only",
+  "conflict.memory_entry_limit_reached": "error.reason.conflict.memory_entry_limit_reached",
+  "conflict.memory_entry_not_active": "error.reason.conflict.memory_entry_not_active",
   "forbidden.not_followup_owner": "error.reason.forbidden.not_followup_owner",
   "conflict.app_name_exists": "error.reason.conflict.app_name_exists",
   "conflict.project_name_exists": "error.reason.conflict.project_name_exists",

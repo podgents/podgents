@@ -134,6 +134,48 @@
       "title": "AppVersionCreatedPayload",
       "type": "object"
     },
+    "BotMemoryEntryUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "created",
+            "updated",
+            "deleted",
+            "consolidated"
+          ],
+          "type": "string"
+        },
+        "entry_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "semantic",
+            "episodic",
+            "procedural"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "superseded",
+            "archived"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "BotMemoryEntryUpdatedPayload",
+      "type": "object"
+    },
     "BotMemoryUpdatedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1210,6 +1252,12 @@
         "agent_id"
       ]
     },
+    "bot.memory_entry.updated": {
+      "payload": "#/$defs/BotMemoryEntryUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
     "bot.takeover.updated": {
       "payload": "#/$defs/BotTakeoverUpdatedPayload",
       "required_subject": [
@@ -1473,6 +1521,9 @@
     },
     {
       "$ref": "#/$defs/BotMemoryUpdatedPayload"
+    },
+    {
+      "$ref": "#/$defs/BotMemoryEntryUpdatedPayload"
     },
     {
       "$ref": "#/$defs/BotTakeoverUpdatedPayload"

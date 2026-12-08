@@ -437,13 +437,14 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 			Logger:       logger,
 		})
 	titleGenerator := llm.New(llm.Config{
-		APIKey:       cfg.LLM.APIKey,
-		BaseURL:      cfg.LLM.BaseURL,
-		DefaultModel: cfg.LLM.DefaultModel,
-		Timeout:      cfg.LLM.Timeout,
+		APIKey:         cfg.LLM.APIKey,
+		BaseURL:        cfg.LLM.BaseURL,
+		DefaultModel:   cfg.LLM.DefaultModel,
+		EmbeddingModel: cfg.LLM.EmbeddingModel,
+		Timeout:        cfg.LLM.Timeout,
 	})
 	if titleGenerator.Enabled() {
-		logger.Info("llm_title_generation_enabled", "model", titleGenerator.DefaultModel())
+		logger.Info("llm_title_generation_enabled", "model", titleGenerator.DefaultModel(), "embedding_model", titleGenerator.EmbeddingModel())
 	}
 	topicService := topic.New(store.Pool(), agentService, publisher,
 		topic.Options{Logger: logger, Titles: titleGenerator, TitleTimeout: cfg.LLM.Timeout})
@@ -470,9 +471,11 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		Logger:    logger,
 		Vault:     secretVault,
 		PublicURL: cfg.HTTP.PublicURL,
+		LLM:       titleGenerator,
 	})
 	agentService.SetBotSummaryLoader(botService)
 	workflowService.SetBotHook(botService)
+	runService.SetBotMemoryRecaller(botMemoryRecallerAdapter{bots: botService})
 	publisher.Observers = append(publisher.Observers, botService)
 	topicService.SetWorkflowEvents(workflowService)
 	// Run visibility follows run → topic ownership in the runs table: elevation approvals
@@ -734,4 +737,32 @@ func (u updateArtifactSource) ArtifactRef(ctx context.Context, osName, arch stri
 		Size:    target.Size,
 		URL:     strings.TrimRight(u.publicURL, "/") + "/api/v1/machines/artifacts/" + osName + "/" + arch,
 	}, nil
+}
+
+// botMemoryRecallerAdapter adapts bot.Service associative memory recall to run.BotMemoryRecaller.
+type botMemoryRecallerAdapter struct {
+	bots *bot.Service
+}
+
+func (a botMemoryRecallerAdapter) RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]runsvc.BotRecalledMemory, error) {
+	items, err := a.bots.RecallForPrompt(ctx, workspaceID, agentID, cue, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]runsvc.BotRecalledMemory, 0, len(items))
+	for _, item := range items {
+		out = append(out, runsvc.BotRecalledMemory{
+			ID:         item.Entry.ID,
+			Kind:       item.Entry.Kind,
+			Summary:    item.Entry.Summary,
+			Content:    item.Entry.Content,
+			Tags:       item.Entry.Tags,
+			Importance: item.Entry.Importance,
+			Pinned:     item.Entry.Pinned,
+			Provenance: item.Entry.Provenance,
+			Score:      item.Score,
+			UpdatedAt:  item.Entry.UpdatedAt,
+		})
+	}
+	return out, nil
 }

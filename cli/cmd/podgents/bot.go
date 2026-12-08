@@ -292,6 +292,227 @@ func runBotMemoryClear(inv *invocation) int {
 	return inv.outputRecord(raw)
 }
 
+func runBotMemoryList(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	query := url.Values{}
+	if k := strings.TrimSpace(inv.flags.String("kind")); k != "" {
+		query.Set("kind", k)
+	}
+	if st := strings.TrimSpace(inv.flags.String("status")); st != "" {
+		query.Set("status", st)
+	}
+	if tag := strings.TrimSpace(inv.flags.String("tag")); tag != "" {
+		query.Set("tag", tag)
+	}
+	if inv.flags.Bool("pinned") {
+		query.Set("pinned", "true")
+	}
+	if q := strings.TrimSpace(inv.flags.String("query")); q != "" {
+		query.Set("q", q)
+	}
+	return inv.runList(listSpec{
+		path:    botBasePath(ws, agentID) + "/memory/entries",
+		columns: []string{"id", "kind", "status", "importance", "pinned", "retention", "recall_count", "summary", "updated_at"},
+	}, query)
+}
+
+func runBotMemoryRemember(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	summary := strings.TrimSpace(inv.flags.String("summary"))
+	if summary == "" {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag",
+			Details: map[string]any{"flag": "--summary"}})
+	}
+	content, err := inv.readInlineOrFile("content", "content-file", "content", true)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body := map[string]any{
+		"summary": summary,
+		"content": content,
+	}
+	if kind := strings.TrimSpace(inv.flags.String("kind")); kind != "" {
+		body["kind"] = kind
+	}
+	if inv.flags.Changed("importance") {
+		body["importance"] = inv.flags.Int("importance")
+	}
+	if tags := inv.flags.Strings("tag"); len(tags) > 0 {
+		body["tags"] = tags
+	}
+	if inv.flags.Bool("pin") {
+		body["pinned"] = true
+	}
+	if sup := strings.TrimSpace(inv.flags.String("supersedes")); sup != "" {
+		body["supersedes_id"] = sup
+	}
+	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/memory/entries", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotMemoryRecall(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body := map[string]any{}
+	if q := strings.TrimSpace(inv.flags.String("query")); q != "" {
+		body["query"] = q
+	}
+	if k := strings.TrimSpace(inv.flags.String("kind")); k != "" {
+		body["kind"] = k
+	}
+	if tags := inv.flags.Strings("tag"); len(tags) > 0 {
+		body["tags"] = tags
+	}
+	if inv.flags.Changed("limit") {
+		body["limit"] = inv.flags.Int("limit")
+	}
+	if inv.flags.Bool("include-archived") {
+		body["include_archived"] = true
+	}
+	if inv.flags.Bool("no-reinforce") {
+		body["reinforce"] = false
+	}
+	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/memory/recall", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotMemoryUpdate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	entryID, err := inv.arg(1, "entry-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if inv.flags.Bool("pin") && inv.flags.Bool("unpin") {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "conflicting_flags",
+			Details: map[string]any{"flag": "--pin", "conflicts_with": "--unpin"}})
+	}
+	if inv.flags.Bool("archive") && inv.flags.Bool("restore") {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "conflicting_flags",
+			Details: map[string]any{"flag": "--archive", "conflicts_with": "--restore"}})
+	}
+	if inv.flags.Changed("tag") && inv.flags.Bool("clear-tags") {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "conflicting_flags",
+			Details: map[string]any{"flag": "--tag", "conflicts_with": "--clear-tags"}})
+	}
+
+	body := map[string]any{}
+	if inv.flags.Changed("kind") {
+		body["kind"] = strings.TrimSpace(inv.flags.String("kind"))
+	}
+	if inv.flags.Changed("summary") {
+		body["summary"] = strings.TrimSpace(inv.flags.String("summary"))
+	}
+	if inv.flags.Changed("content") || inv.flags.Changed("content-file") {
+		content, err := inv.readInlineOrFile("content", "content-file", "content", false)
+		if err != nil {
+			return inv.out.Error(err)
+		}
+		body["content"] = content
+	}
+	if inv.flags.Changed("importance") {
+		body["importance"] = inv.flags.Int("importance")
+	}
+	if inv.flags.Bool("clear-tags") {
+		body["tags"] = []string{}
+	} else if inv.flags.Changed("tag") {
+		body["tags"] = inv.flags.Strings("tag")
+	}
+	if inv.flags.Bool("pin") {
+		body["pinned"] = true
+	}
+	if inv.flags.Bool("unpin") {
+		body["pinned"] = false
+	}
+	if inv.flags.Bool("archive") {
+		body["status"] = "archived"
+	}
+	if inv.flags.Bool("restore") {
+		body["status"] = "active"
+	}
+	raw, _, err := inv.call(http.MethodPatch,
+		botBasePath(ws, agentID)+"/memory/entries/"+url.PathEscape(entryID), nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotMemoryForget(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	entryID, err := inv.arg(1, "entry-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if err := inv.requireYes("bot memory forget"); err != nil {
+		return inv.out.Error(err)
+	}
+	if _, _, err := inv.call(http.MethodDelete,
+		botBasePath(ws, agentID)+"/memory/entries/"+url.PathEscape(entryID), nil, nil); err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(nil)
+}
+
+func runBotMemoryConsolidate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body := map[string]any{}
+	if inv.flags.Bool("distill") {
+		body["distill"] = true
+	}
+	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/memory/consolidate", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
 func runBotTodoList(inv *invocation) int {
 	ws, err := inv.ws()
 	if err != nil {

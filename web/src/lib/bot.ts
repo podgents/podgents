@@ -48,6 +48,10 @@ export type BotFieldFilterOp = "equals" | "contains";
 
 export type BotTodoStatus = "open" | "done" | "cancelled";
 
+export type BotMemoryKind = "semantic" | "episodic" | "procedural";
+
+export type BotMemoryStatus = "active" | "superseded" | "archived";
+
 export type BotDotTone = "ok" | "run" | "warn" | "idle" | "off" | "err";
 
 export interface BotSummary {
@@ -110,6 +114,7 @@ export interface BotStatus {
   last_wake_status?: BotWakeupStatus | "";
   memory_bytes: number;
   memory_max_bytes: number;
+  memory_entry_count?: number;
   browser_session: string;
 }
 
@@ -147,6 +152,94 @@ export interface BotMemory {
   updated_by_kind?: string;
   updated_by_id?: string;
   updated_at?: string;
+}
+
+export interface BotMemoryEntry {
+  id: string;
+  workspace_id: string;
+  agent_id: string;
+  kind: BotMemoryKind;
+  summary: string;
+  content: string;
+  tags: string[];
+  importance: number;
+  pinned: boolean;
+  status: BotMemoryStatus;
+  superseded_by?: string;
+  recall_count: number;
+  last_recalled_at?: string;
+  retention: number;
+  source_kind: string;
+  source_id?: string;
+  source_topic_id?: string;
+  source_run_id?: string;
+  provenance?: string;
+  has_embedding: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  archived_at?: string;
+}
+
+export interface BotMemoryEntryFilter {
+  kind?: BotMemoryKind | "all";
+  status?: BotMemoryStatus | "all";
+  tag?: string;
+  pinned?: boolean;
+  q?: string;
+  limit?: number;
+}
+
+export interface BotMemoryEntryCreateInput {
+  kind?: BotMemoryKind;
+  summary: string;
+  content: string;
+  tags?: string[];
+  importance?: number;
+  pinned?: boolean;
+  supersedes_id?: string;
+  source_topic_id?: string;
+}
+
+export interface BotMemoryEntryUpdateInput {
+  kind?: BotMemoryKind;
+  summary?: string;
+  content?: string;
+  tags?: string[];
+  importance?: number;
+  pinned?: boolean;
+  status?: "active" | "archived";
+}
+
+export interface BotMemoryRecallInput {
+  query?: string;
+  kind?: BotMemoryKind | "all";
+  tags?: string[];
+  limit?: number;
+  include_archived?: boolean;
+  reinforce?: boolean;
+}
+
+export interface BotMemoryRecallItem {
+  entry: BotMemoryEntry;
+  score: number;
+  relevance: number;
+  retention: number;
+  salience: number;
+}
+
+export interface BotMemoryRecallResult {
+  query: string;
+  mode: "lexical" | "hybrid" | "salience";
+  candidate_count: number;
+  items: BotMemoryRecallItem[];
+}
+
+export interface BotMemoryConsolidateResult {
+  archived_count: number;
+  superseded_count: number;
+  distilled_count: number;
+  distilled_ids?: string[];
 }
 
 export interface BotTodo {
@@ -664,6 +757,92 @@ export function clearBotMemory(config: ClientConfig, workspaceId: string, agentI
   return request<BotMemory>(config, botPath(workspaceId, agentId, "/memory"), {
     method: "DELETE",
     ifMatch: ifMatchOf(version),
+  });
+}
+
+export function listBotMemoryEntries(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  filter?: BotMemoryEntryFilter,
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams();
+  if (filter?.kind) params.set("kind", filter.kind);
+  if (filter?.status) params.set("status", filter.status);
+  if (filter?.tag) params.set("tag", filter.tag);
+  if (filter?.pinned !== undefined) params.set("pinned", String(filter.pinned));
+  if (filter?.q) params.set("q", filter.q);
+  if (filter?.limit && filter.limit > 0) params.set("limit", String(filter.limit));
+  const query = params.toString() ? `?${params.toString()}` : "";
+  return request<BotMemoryEntry[]>(config, botPath(workspaceId, agentId, `/memory/entries${query}`), { signal });
+}
+
+export function createBotMemoryEntry(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  body: BotMemoryEntryCreateInput,
+) {
+  return request<BotMemoryEntry>(config, botPath(workspaceId, agentId, "/memory/entries"), {
+    method: "POST",
+    body,
+  });
+}
+
+export function updateBotMemoryEntry(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  entryId: string,
+  body: BotMemoryEntryUpdateInput,
+  version?: number,
+) {
+  return request<BotMemoryEntry>(
+    config,
+    botPath(workspaceId, agentId, `/memory/entries/${encodeURIComponent(entryId)}`),
+    {
+      method: "PATCH",
+      body,
+      ifMatch: ifMatchOf(version),
+    },
+  );
+}
+
+export function deleteBotMemoryEntry(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  entryId: string,
+) {
+  return request<void>(config, botPath(workspaceId, agentId, `/memory/entries/${encodeURIComponent(entryId)}`), {
+    method: "DELETE",
+  });
+}
+
+export function recallBotMemory(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  body: BotMemoryRecallInput,
+  signal?: AbortSignal,
+) {
+  return request<BotMemoryRecallResult>(config, botPath(workspaceId, agentId, "/memory/recall"), {
+    method: "POST",
+    body,
+    signal,
+  });
+}
+
+export function consolidateBotMemory(
+  config: ClientConfig,
+  workspaceId: string,
+  agentId: string,
+  body?: { distill?: boolean },
+) {
+  return request<BotMemoryConsolidateResult>(config, botPath(workspaceId, agentId, "/memory/consolidate"), {
+    method: "POST",
+    body: body ?? {},
   });
 }
 

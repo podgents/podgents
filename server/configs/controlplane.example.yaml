@@ -131,7 +131,8 @@ llm:
   # The API key comes only from PODGENTS_LLM_API_KEY and is never written here.
   base_url: ""              # e.g. https://api.openai.com/v1; defaults to OpenAI when only a key is set
   default_model: ""         # e.g. gpt-4.1-mini; empty uses the built-in lightweight default
-  timeout: 6s               # title generation cap; timeout/failure falls back to a deterministic title
+  embedding_model: ""       # optional: e.g. text-embedding-3-small for hybrid semantic bot memory recall
+  timeout: 6s               # helper call cap; timeout/failure falls back to deterministic local logic
 
 agent:
   # Lifetime of one elevation request; an expired request stays invalid even after approval.

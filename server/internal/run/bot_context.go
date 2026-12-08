@@ -13,9 +13,30 @@ import (
 )
 
 const (
-	defaultBotMemoryMaxBytes = 8192
-	maxPromptBotTodos        = 50
+	defaultBotMemoryMaxBytes  = 8192
+	maxPromptBotTodos         = 50
+	maxPromptRecalledMemories = 6
+	maxPromptMemoryTokens     = 700
 )
+
+// BotRecalledMemory is a single associative long-term memory surfaced for prompt context assembly.
+type BotRecalledMemory struct {
+	ID         string
+	Kind       string
+	Summary    string
+	Content    string
+	Tags       []string
+	Importance int
+	Pinned     bool
+	Provenance string
+	Score      float64
+	UpdatedAt  time.Time
+}
+
+// BotMemoryRecaller retrieves relevant long-term memories for a bot given the current cue text.
+type BotMemoryRecaller interface {
+	RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]BotRecalledMemory, error)
+}
 
 type botPromptTodo struct {
 	ID            string
@@ -61,12 +82,14 @@ type botPromptContext struct {
 	MemoryUpdatedByKind string
 	MemoryUpdatedByID   string
 	MemoryUpdatedByName string
+	MemoryEntryTotal    int
+	RecalledMemories    []BotRecalledMemory
 	Todos               []botPromptTodo
 	TotalOpenTodo       int
 	Wakeup              *botPromptWakeup
 }
 
-func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID, workItemID string) (*botPromptContext, error) {
+func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID, workItemID, recallCue string) (*botPromptContext, error) {
 	var enabled bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT enabled FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
@@ -141,6 +164,30 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 		}
 	} else if !errors.Is(mErr, pgx.ErrNoRows) {
 		return nil, unavailable()
+	}
+
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND status = 'active'`,
+		workspaceID, agentID).Scan(&out.MemoryEntryTotal); err != nil {
+		return nil, unavailable()
+	}
+
+	if out.MemoryEntryTotal > 0 && s.botMemory != nil {
+		var cueParts []string
+		if wakeup != nil && strings.TrimSpace(wakeup.Prompt) != "" {
+			cueParts = append(cueParts, strings.TrimSpace(wakeup.Prompt))
+		}
+		if trimmedCue := strings.TrimSpace(recallCue); trimmedCue != "" {
+			cueParts = append(cueParts, trimmedCue)
+		}
+		cue := truncateRunes(strings.Join(cueParts, "\n"), 1000)
+		recalled, rErr := s.botMemory.RecallForPrompt(ctx, workspaceID, agentID, cue, maxPromptRecalledMemories)
+		if rErr != nil {
+			s.logger().Warn("bot_memory_prompt_recall_failed", "workspace_id", workspaceID, "agent_id", agentID, "error", rErr)
+		} else {
+			out.RecalledMemories = recalled
+		}
 	}
 
 	if err := s.pool.QueryRow(ctx, `
@@ -235,6 +282,19 @@ func formatBotAuthor(kind, id, name string) string {
 	return kind
 }
 
+func memoryKindLabel(kind string) string {
+	switch kind {
+	case "semantic":
+		return "事实"
+	case "episodic":
+		return "经历"
+	case "procedural":
+		return "经验"
+	default:
+		return kind
+	}
+}
+
 func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) string {
 	if ctx == nil {
 		return ""
@@ -251,12 +311,55 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 	if author := formatBotAuthor(ctx.MemoryUpdatedByKind, ctx.MemoryUpdatedByID, ctx.MemoryUpdatedByName); author != "" && ctx.MemoryBytes > 0 {
 		memMeta += "，最后更新 " + author
 	}
-	b.WriteString(fmt.Sprintf("\n### 长期记忆（MEMORY.md · %s）\n", memMeta))
+	b.WriteString(fmt.Sprintf("\n### 核心记忆（MEMORY.md · %s）\n", memMeta))
 	if trimmed := strings.TrimSpace(ctx.MemoryContent); trimmed != "" {
 		b.WriteString(trimmed)
 		b.WriteString("\n")
 	} else {
 		b.WriteString("（暂无记录）\n")
+	}
+
+	if len(ctx.RecalledMemories) > 0 {
+		b.WriteString(fmt.Sprintf("\n### 相关回忆（自动联想 · %d / %d 条）\n", len(ctx.RecalledMemories), ctx.MemoryEntryTotal))
+		usedTokens := 0
+		for _, m := range ctx.RecalledMemories {
+			meta := make([]string, 0, 5)
+			meta = append(meta, fmt.Sprintf("重要度 %d/5", m.Importance))
+			if m.Pinned {
+				meta = append(meta, "置顶")
+			}
+			if m.Provenance == "watcher" || m.Provenance == "webhook" {
+				meta = append(meta, "外部来源")
+			}
+			if !m.UpdatedAt.IsZero() {
+				meta = append(meta, m.UpdatedAt.UTC().Format("2006-01-02"))
+			}
+			if len(m.Tags) > 0 {
+				tags := make([]string, 0, len(m.Tags))
+				for _, tag := range m.Tags {
+					tags = append(tags, "#"+tag)
+				}
+				meta = append(meta, strings.Join(tags, " "))
+			}
+			line := fmt.Sprintf("- [%s] [%s] %s（%s）\n", m.ID, memoryKindLabel(m.Kind), m.Summary, strings.Join(meta, "，"))
+			body := ""
+			if trimmed := strings.TrimSpace(m.Content); trimmed != "" {
+				body = "  " + truncateRunes(strings.Join(strings.Fields(trimmed), " "), 260) + "\n"
+			}
+			cost := estimateTokens(line) + estimateTokens(body)
+			if usedTokens > 0 && usedTokens+cost > maxPromptMemoryTokens {
+				break
+			}
+			usedTokens += cost
+			b.WriteString(line)
+			b.WriteString(body)
+		}
+		if ctx.MemoryEntryTotal > len(ctx.RecalledMemories) {
+			b.WriteString(fmt.Sprintf("（更多记忆可用 `podgents bot memory recall %s --query \"...\"` 检索）\n", agentID))
+		}
+	} else if ctx.MemoryEntryTotal > 0 {
+		b.WriteString(fmt.Sprintf("\n### 长期记忆库（%d 条）\n（本次未自动联想命中，可用 `podgents bot memory recall %s --query \"...\"` 主动检索）\n",
+			ctx.MemoryEntryTotal, agentID))
 	}
 
 	b.WriteString(fmt.Sprintf("\n### 当前待办（Open Work · %d 项）\n", ctx.TotalOpenTodo))
@@ -329,7 +432,8 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 
 	session := botBrowserSessionName(agentID)
 	b.WriteString("\n### Bot 自助工具\n")
-	b.WriteString(fmt.Sprintf("- 记忆：`podgents bot memory get|set|append|clear %s`\n", agentID))
+	b.WriteString(fmt.Sprintf("- 核心记忆：`podgents bot memory get|set|append|clear %s`（常驻 MEMORY.md）\n", agentID))
+	b.WriteString(fmt.Sprintf("- 长期记忆库：`podgents bot memory remember|recall|list|update|forget %s`（支持 semantic/episodic/procedural、--supersedes 替代旧事实、--pin 置顶）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 待办：`podgents bot todo list|add|done|remove %s`\n", agentID))
 	b.WriteString(fmt.Sprintf("- 延迟跟进：`podgents bot followup list|add|cancel %s`（`--in 20m` / `--at <RFC3339>` / `--todo <id>`）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 人工接管：`podgents bot takeover request %s --reason \"...\" [--url ...] [--session %s]`（遇到登录、2FA、验证码时调用，不要死循环重试）\n", agentID, session))

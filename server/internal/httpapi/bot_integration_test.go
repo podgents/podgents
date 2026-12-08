@@ -67,6 +67,33 @@ func (e *botTestEnv) advance(d time.Duration) {
 	e.clockMu.Unlock()
 }
 
+type testBotMemoryRecaller struct {
+	bots *bot.Service
+}
+
+func (r testBotMemoryRecaller) RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]run.BotRecalledMemory, error) {
+	items, err := r.bots.RecallForPrompt(ctx, workspaceID, agentID, cue, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]run.BotRecalledMemory, 0, len(items))
+	for _, item := range items {
+		out = append(out, run.BotRecalledMemory{
+			ID:         item.Entry.ID,
+			Kind:       item.Entry.Kind,
+			Summary:    item.Entry.Summary,
+			Content:    item.Entry.Content,
+			Tags:       item.Entry.Tags,
+			Importance: item.Entry.Importance,
+			Pinned:     item.Entry.Pinned,
+			Provenance: item.Entry.Provenance,
+			Score:      item.Score,
+			UpdatedAt:  item.Entry.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
 func newBotTestEnv(t *testing.T, schema string) *botTestEnv {
 	t.Helper()
 	dsn := pgtest.DSN(t, schema)
@@ -158,6 +185,7 @@ func newBotTestEnv(t *testing.T, schema string) *botTestEnv {
 	agentService.SetBotSummaryLoader(botService)
 	agentService.SetRunVisibility(topicService.NewRunVisibility(runService))
 	workflowService.SetBotHook(botService)
+	runService.SetBotMemoryRecaller(testBotMemoryRecaller{bots: botService})
 	topicService.SetWorkflowEvents(workflowService)
 	publisher.Observers = append(publisher.Observers, botService)
 
@@ -280,10 +308,41 @@ func (e *botTestEnv) createDualSlotAgent(token, workspaceID, machineID, name, vi
 	return str(resp.body, "id")
 }
 
-// TestBotMigration0007Reversible checks that migrations 0010, 0009, 0008, and 0007 roll back cleanly and reapply.
+// TestBotMigration0007Reversible checks that migrations 0013 through 0007 roll back cleanly and reapply.
 func TestBotMigration0007Reversible(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_mig_it")
 	ctx := context.Background()
+
+	rolled13, err := env.store.MigrateDown(ctx)
+	if err != nil {
+		t.Fatalf("MigrateDown 13 failed: %v", err)
+	}
+	if rolled13 != 13 {
+		t.Fatalf("expected rollback of migration 13, got %d", rolled13)
+	}
+	var memEntriesReg *string
+	if err := env.pool.QueryRow(ctx, `SELECT to_regclass('agent_bot_memory_entries')::text`).Scan(&memEntriesReg); err != nil {
+		t.Fatalf("check agent_bot_memory_entries regclass: %v", err)
+	}
+	if memEntriesReg != nil {
+		t.Fatalf("agent_bot_memory_entries should be dropped after MigrateDown 13, got %q", *memEntriesReg)
+	}
+
+	rolled12, err := env.store.MigrateDown(ctx)
+	if err != nil {
+		t.Fatalf("MigrateDown 12 failed: %v", err)
+	}
+	if rolled12 != 12 {
+		t.Fatalf("expected rollback of migration 12, got %d", rolled12)
+	}
+
+	rolled11, err := env.store.MigrateDown(ctx)
+	if err != nil {
+		t.Fatalf("MigrateDown 11 failed: %v", err)
+	}
+	if rolled11 != 11 {
+		t.Fatalf("expected rollback of migration 11, got %d", rolled11)
+	}
 
 	rolled10, err := env.store.MigrateDown(ctx)
 	if err != nil {
@@ -353,8 +412,8 @@ func TestBotMigration0007Reversible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateUp after rollback failed: %v", err)
 	}
-	if len(applied) != 4 || applied[0] != 7 || applied[1] != 8 || applied[2] != 9 || applied[3] != 10 {
-		t.Fatalf("expected re-applying migrations [7 8 9 10], got %+v", applied)
+	if len(applied) != 7 || applied[0] != 7 || applied[1] != 8 || applied[2] != 9 || applied[3] != 10 || applied[4] != 11 || applied[5] != 12 || applied[6] != 13 {
+		t.Fatalf("expected re-applying migrations [7 8 9 10 11 12 13], got %+v", applied)
 	}
 }
 

@@ -124,6 +124,18 @@ func TestBotMemoryTodoAndFollowupCLI(t *testing.T) {
 			return http.StatusOK, nil, `{"content":"replaced\nmore","size_bytes":13,"max_bytes":8192,"version":3}`
 		case req.Method == http.MethodDelete && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory":
 			return http.StatusOK, nil, `{"content":"","size_bytes":0,"max_bytes":8192,"version":4}`
+		case req.Method == http.MethodGet && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/entries":
+			return http.StatusOK, nil, `[{"id":"m-1","kind":"semantic","status":"active","importance":4,"pinned":true,"retention":1,"recall_count":2,"summary":"Thursday release window"}]`
+		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/entries":
+			return http.StatusCreated, nil, `{"id":"m-2","kind":"procedural","status":"active","importance":5,"pinned":true,"retention":1,"recall_count":0,"summary":"Check Redis slowlog"}`
+		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/recall":
+			return http.StatusOK, nil, `{"query":"release","mode":"lexical","candidate_count":1,"items":[{"entry":{"id":"m-1","kind":"semantic","summary":"Thursday release window"},"score":0.88,"relevance":0.9,"retention":1,"salience":0.8}]}`
+		case req.Method == http.MethodPatch && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/entries/m-1":
+			return http.StatusOK, nil, `{"id":"m-1","kind":"semantic","status":"archived","importance":4,"pinned":false,"version":2}`
+		case req.Method == http.MethodDelete && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/entries/m-1":
+			return http.StatusNoContent, nil, ``
+		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/consolidate":
+			return http.StatusOK, nil, `{"archived_count":2,"superseded_count":1,"distilled_count":0}`
 		case req.Method == http.MethodGet && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/todos":
 			return http.StatusOK, nil, `[{"id":"t-1","status":"open","title":"watch deploy"}]`
 		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/todos":
@@ -169,6 +181,56 @@ func TestBotMemoryTodoAndFollowupCLI(t *testing.T) {
 	}
 	if _, stderr, code := runCapture(t, append([]string{"bot", "memory", "clear", "a-1", "--yes", "--if-version", "3"}, base...)); code != 0 {
 		t.Fatalf("memory clear exit=%d stderr=%s", code, stderr)
+	}
+
+	// Long-term memory list/remember/recall/update/forget/consolidate.
+	if _, stderr, code := runCapture(t, append([]string{"bot", "memory", "list", "a-1", "--kind", "semantic", "--pinned"}, base...)); code != 0 {
+		t.Fatalf("memory list exit=%d stderr=%s", code, stderr)
+	}
+	if q := lastRequest(t, rec).Query; !strings.Contains(q, "kind=semantic") || !strings.Contains(q, "pinned=true") {
+		t.Fatalf("memory list query = %q", q)
+	}
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "memory", "remember", "a-1",
+		"--kind", "procedural", "--summary", "Check Redis slowlog",
+		"--content", "Inspect slowlog first", "--importance", "5",
+		"--tag", "redis", "--tag", "oncall", "--pin",
+	}, base...)); code != 0 {
+		t.Fatalf("memory remember exit=%d stderr=%s", code, stderr)
+	}
+	remReq := lastRequest(t, rec)
+	if remReq.Body["kind"] != "procedural" || remReq.Body["pinned"] != true || int(remReq.Body["importance"].(float64)) != 5 {
+		t.Fatalf("memory remember body = %#v", remReq.Body)
+	}
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "memory", "recall", "a-1", "--query", "release", "--limit", "5", "--no-reinforce",
+	}, base...)); code != 0 {
+		t.Fatalf("memory recall exit=%d stderr=%s", code, stderr)
+	}
+	recReq := lastRequest(t, rec)
+	if recReq.Body["query"] != "release" || recReq.Body["reinforce"] != false {
+		t.Fatalf("memory recall body = %#v", recReq.Body)
+	}
+	if _, stderr, code := runCapture(t, append([]string{
+		"bot", "memory", "update", "a-1", "m-1", "--unpin", "--archive", "--if-version", "1",
+	}, base...)); code != 0 {
+		t.Fatalf("memory update exit=%d stderr=%s", code, stderr)
+	}
+	updReq := lastRequest(t, rec)
+	if updReq.Body["pinned"] != false || updReq.Body["status"] != "archived" || updReq.Header.Get("If-Match") != "1" {
+		t.Fatalf("memory update req body=%#v if-match=%q", updReq.Body, updReq.Header.Get("If-Match"))
+	}
+	if _, _, code := runCapture(t, append([]string{"bot", "memory", "forget", "a-1", "m-1"}, base...)); code == 0 {
+		t.Fatal("memory forget without --yes must fail")
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "memory", "forget", "a-1", "m-1", "--yes"}, base...)); code != 0 {
+		t.Fatalf("memory forget exit=%d stderr=%s", code, stderr)
+	}
+	if _, stderr, code := runCapture(t, append([]string{"bot", "memory", "consolidate", "a-1", "--distill"}, base...)); code != 0 {
+		t.Fatalf("memory consolidate exit=%d stderr=%s", code, stderr)
+	}
+	if lastRequest(t, rec).Body["distill"] != true {
+		t.Fatalf("memory consolidate body = %#v", lastRequest(t, rec).Body)
 	}
 
 	// Todos list/add/done/remove.
