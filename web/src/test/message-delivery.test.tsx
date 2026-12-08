@@ -208,6 +208,23 @@ describe("messageDelivery", () => {
     expect(interruptibleActiveRuns(topic, [cursorRun, agyRun], agents, machines, [AGENT_NON_APPEND])).toHaveLength(1);
     expect(interruptibleActiveRuns(topic, [cursorRun, agyRun], agents, machines, [AGENT_APPEND])).toHaveLength(0);
     expect(interruptibleActiveRuns({ id: "topic-1", mode: "free" } as Topic, [cursorRun, agyRun], agents, machines, [])).toEqual([cursorRun]);
+    const waitingCursorRun = makeRun({ id: "run-waiting", state: "waiting" });
+    expect(
+      interruptibleActiveRuns(topic, [waitingCursorRun], agents, machines, [AGENT_NON_APPEND]),
+    ).toEqual([waitingCursorRun]);
+    const waitingDeliveries = deriveMessageDeliveries(
+      [makeMessage()],
+      [makeWork()],
+      [waitingCursorRun],
+      agents,
+      machines,
+      USER_ID,
+    );
+    expect(waitingDeliveries.get("msg-2")).toEqual({
+      status: "queued",
+      canWithdraw: true,
+      blockingRunIds: ["run-waiting"],
+    });
     expect(
       interruptibleActiveRuns(
         { id: "topic-1", mode: "free" } as Topic,

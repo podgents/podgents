@@ -624,6 +624,7 @@ func (s *Service) inputsForLease(ctx context.Context, workspaceID, runID string)
 		LEFT JOIN users u ON m.author_kind = 'user' AND u.id::text = m.author_id
 		LEFT JOIN agents a ON m.author_kind = 'agent' AND a.id::text = m.author_id
 		WHERE i.workspace_id = $1 AND i.run_id = $2 AND i.state = 'delivered'
+		  AND (m.id IS NULL OR m.withdrawn_at IS NULL)
 		ORDER BY i.watermark, i.created_at`, workspaceID, runID)
 	if err != nil {
 		return nil, unavailable()
@@ -702,13 +703,15 @@ func (s *Service) attachInputsTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		for _, work := range candidates {
 			// Delivery is not claiming: the work item stays pending (shown as "pending/delivered").
 			// Only consume acknowledgement advances the watermark; unconsumed inputs at run end stay queued for the next run.
-			// Recheck pending & non-withdrawn state inside the insert so a concurrent WithdrawMessage cannot be resurrected.
+			// Recheck pending & non-withdrawn state under FOR SHARE (m -> w order matching WithdrawMessage)
+			// so a concurrent withdrawal cannot slip past READ COMMITTED snapshots and be resurrected.
 			tag, err := tx.Exec(ctx, `
 				INSERT INTO run_inputs (workspace_id, run_id, work_item_id, message_id, watermark, mode, state)
 				SELECT $1, $2, w.id, w.trigger_message_id, $4, $5, 'delivered'
-				FROM topic_work_items w
-				JOIN topic_messages m ON m.id = w.trigger_message_id AND m.workspace_id = w.workspace_id
+				FROM topic_messages m
+				JOIN topic_work_items w ON w.trigger_message_id = m.id AND w.workspace_id = m.workspace_id
 				WHERE w.workspace_id = $1 AND w.id = $3 AND w.state = 'pending' AND m.withdrawn_at IS NULL
+				FOR SHARE OF m, w
 				ON CONFLICT (workspace_id, work_item_id) DO UPDATE
 				SET run_id = EXCLUDED.run_id, mode = EXCLUDED.mode, state = 'delivered',
 				    consumed_at = NULL

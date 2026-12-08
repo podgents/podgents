@@ -12,7 +12,7 @@ export interface MessageDelivery {
   blockingRunIds: string[];
 }
 
-const EXECUTING_RUN_STATES = new Set<Run["state"]>(["leased", "running"]);
+const EXECUTING_RUN_STATES = new Set<Run["state"]>(["leased", "running", "waiting"]);
 
 /**
  * Reports whether an executing run's tool runtime supports mid-run append_input.
