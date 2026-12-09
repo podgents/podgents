@@ -110,6 +110,7 @@ func (w *Worker) Run(ctx context.Context) error {
 }
 
 func (w *Worker) claimLoop(ctx context.Context) {
+	var lastErrLog time.Time
 	for {
 		if ctx.Err() != nil {
 			return
@@ -126,10 +127,15 @@ func (w *Worker) claimLoop(ctx context.Context) {
 			if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
 				return
 			}
-			w.opts.Logger.Debug("bot_stage_claim_failed", "error", err.Error())
+			now := w.opts.Now()
+			if lastErrLog.IsZero() || now.Sub(lastErrLog) >= 30*time.Second {
+				w.opts.Logger.Warn("bot_stage_claim_failed", "workspace_id", w.opts.WorkspaceID, "error", err.Error())
+				lastErrLog = now
+			}
 			w.sleep(ctx, 2*time.Second)
 			continue
 		}
+		lastErrLog = time.Time{}
 		if claim == nil || claim.ID == "" {
 			continue
 		}
@@ -199,12 +205,12 @@ func (sr *sessionRuntime) params() (int, int, int, int64) {
 	return sr.maxFPS, sr.maxWidth, sr.quality, sr.screenshotSeq
 }
 
-func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (fpsChanged bool, newFPS int) {
+func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (paramsChanged bool, newFPS, newWidth, newQuality int) {
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
 	nf, nw, nq := clampStreamParams(fps, width, quality)
-	if nf != sr.maxFPS {
-		fpsChanged = true
+	if nf != sr.maxFPS || nw != sr.maxWidth || nq != sr.quality {
+		paramsChanged = true
 	}
 	sr.maxFPS, sr.maxWidth, sr.quality = nf, nw, nq
 	if shotSeq > sr.screenshotSeq {
@@ -214,7 +220,7 @@ func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (f
 		default:
 		}
 	}
-	return fpsChanged, nf
+	return paramsChanged, nf, nw, nq
 }
 
 func (sr *sessionRuntime) setWS(conn *websocket.Conn) {
@@ -260,6 +266,12 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 		cancel()
 		return
 	}
+
+	w.opts.Logger.Info("bot_stage_session_started",
+		"workspace_id", w.opts.WorkspaceID,
+		"session_id", claim.ID,
+		"session_name", claim.SessionName,
+	)
 
 	sessionCtx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -307,8 +319,13 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 				markRemoteClosed("remote_closed")
 				return
 			}
-			if changed, nextFPS := rt.applyParams(cmds.MaxFPS, cmds.MaxWidth, cmds.Quality, cmds.ScreenshotSeq); changed {
-				_ = rt.sendWSJSON(map[string]any{"type": "config", "maxFps": nextFPS})
+			if changed, nextFPS, nextWidth, nextQuality := rt.applyParams(cmds.MaxFPS, cmds.MaxWidth, cmds.Quality, cmds.ScreenshotSeq); changed {
+				_ = rt.sendWSJSON(map[string]any{
+					"type":     "config",
+					"maxFps":   nextFPS,
+					"maxWidth": nextWidth,
+					"quality":  nextQuality,
+				})
 			}
 			for _, input := range cmds.Inputs {
 				if input.Seq > after {
@@ -364,6 +381,12 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 	closeReasonMu.Lock()
 	reason := closeReason
 	closeReasonMu.Unlock()
+	w.opts.Logger.Info("bot_stage_session_ended",
+		"workspace_id", w.opts.WorkspaceID,
+		"session_id", claim.ID,
+		"session_name", claim.SessionName,
+		"reason", reason,
+	)
 	if reason != "remote_closed" {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = w.client.PostBotStageClose(closeCtx, claim.ID, reason, "", "")
@@ -380,8 +403,8 @@ func (w *Worker) relayStreamWS(
 	rt *sessionRuntime,
 	markRemoteClosed func(string),
 ) bool {
-	fps, _, _, _ := rt.params()
-	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/?pacing=ack&maxFps=%d", disc.StreamPort, fps)
+	fps, maxWidth, quality, _ := rt.params()
+	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/?pacing=ack&maxFps=%d&maxWidth=%d&quality=%d", disc.StreamPort, fps, maxWidth, quality)
 	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
 	var headers http.Header
 	if disc.StreamToken != "" {
@@ -389,6 +412,13 @@ func (w *Worker) relayStreamWS(
 	}
 	conn, _, err := dialer.DialContext(ctx, endpoint, headers)
 	if err != nil {
+		w.opts.Logger.Warn("bot_stage_stream_dial_failed",
+			"workspace_id", w.opts.WorkspaceID,
+			"session_id", claim.ID,
+			"session_name", disc.SessionName,
+			"port", disc.StreamPort,
+			"error", err.Error(),
+		)
 		// If the session refuses .stream connections, try a single screenshot fallback before retrying discovery.
 		if pushed, viewerCount := w.pushSingleFallbackScreenshot(ctx, claim, disc, rt, markRemoteClosed); pushed && claim.ScreenshotOnly && viewerCount == 0 {
 			return true
@@ -532,8 +562,13 @@ func (w *Worker) relayStreamWS(
 			if claim.ScreenshotOnly && ack.ViewerCount == 0 {
 				return true
 			}
-			if changed, nextFPS := rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq); changed {
-				_ = rt.sendWSJSON(map[string]any{"type": "config", "maxFps": nextFPS})
+			if changed, nextFPS, nextWidth, nextQuality := rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq); changed {
+				_ = rt.sendWSJSON(map[string]any{
+					"type":     "config",
+					"maxFps":   nextFPS,
+					"maxWidth": nextWidth,
+					"quality":  nextQuality,
+				})
 			}
 		}
 	}

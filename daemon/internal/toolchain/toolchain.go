@@ -255,7 +255,7 @@ func (r *Run) Result() string {
 	if r.state == nil {
 		return ""
 	}
-	return r.state.result
+	return r.state.result.String()
 }
 
 // Usage returns the current cumulative usage (as reported by the tool).

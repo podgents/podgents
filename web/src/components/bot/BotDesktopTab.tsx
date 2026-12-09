@@ -35,6 +35,7 @@ export function BotDesktopTab({
   remoteStage,
   remoteStagePresentation = "embedded",
   remoteStageFloatingOpen = false,
+  remoteStageExpanded = false,
   onRemoteStagePresentationChange,
   stageSurface = "browser",
   onStageSurfaceChange,
@@ -57,6 +58,7 @@ export function BotDesktopTab({
   remoteStage?: RemoteStageController;
   remoteStagePresentation?: DesktopLiveStagePresentation;
   remoteStageFloatingOpen?: boolean;
+  remoteStageExpanded?: boolean;
   onRemoteStagePresentationChange?: (presentation: DesktopLiveStagePresentation) => void;
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
@@ -150,6 +152,14 @@ export function BotDesktopTab({
         ? "#9584ff"
         : "#24d1a0";
 
+  const usingRemoteVirtualStage = stageSurface === "virtual" && isRemotePoolMode;
+  const targetMachineOffline = usingRemoteVirtualStage
+    ? Boolean(remotePoolInstance && !remotePoolInstance.machine_online)
+    : runtimeState === "offline";
+  const remoteError = Boolean(
+    remoteStage && (remoteStage.connectionState === "error" || remoteStage.streamState === "error"),
+  );
+
   const remoteBadge = remoteStage?.youAreController
     ? { dot: "#24d1a0", text: t("bot.desktop.inControl"), cls: "border-[#24d1a0]/40 bg-[#24d1a0]/16 text-[#5ff0c6]" }
     : occupiedByOther
@@ -164,16 +174,39 @@ export function BotDesktopTab({
           ? { dot: accentColor, text: t("bot.desktop.live"), cls: "border-white/12 bg-white/[0.06] text-[#eef7f3]" }
           : remoteStage?.connectionState === "connecting"
             ? { dot: "#f2b84b", text: t("bot.desktop.connecting"), cls: "border-white/10 bg-white/[0.05] text-[#cbdcd4]" }
-            : {
-                dot: "#6c8279",
-                text:
-                  runtimeState === "offline"
-                    ? t("bot.desktop.offline")
-                    : stageSurface === "virtual"
-                      ? t("bot.desktop.virtualWaiting")
-                      : t("bot.desktop.waitingSession"),
-                cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
-              };
+            : !remoteStage?.supported
+              ? {
+                  dot: "#6c8279",
+                  text:
+                    remoteStage?.unsupportedReason === "machine_offline" || targetMachineOffline
+                      ? t("bot.desktop.offline")
+                      : stageSurface === "virtual"
+                        ? t("bot.desktop.virtualWaiting")
+                        : t("bot.desktop.offline"),
+                  cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
+                }
+              : remoteError
+                ? remoteStage?.errorReason === "machine_offline" || targetMachineOffline
+                  ? { dot: "#6c8279", text: t("bot.desktop.offline"), cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]" }
+                  : remoteStage?.errorReason === "vdesktop_not_leased"
+                    ? {
+                        dot: "#6c8279",
+                        text: t("bot.desktop.virtualWaiting"),
+                        cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
+                      }
+                    : {
+                        dot: "#f26d66",
+                        text: t("bot.desktop.disconnected"),
+                        cls: "border-[#f26d66]/35 bg-[#f26d66]/12 text-[#ffb4af]",
+                      }
+                : {
+                    dot: "#6c8279",
+                    text:
+                      stageSurface === "virtual"
+                        ? t("bot.desktop.virtualWaiting")
+                        : t("bot.desktop.waitingSession"),
+                    cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
+                  };
 
   const isRemoteFloatingActive = remoteStagePresentation === "floating" && remoteStageFloatingOpen;
 
@@ -334,6 +367,13 @@ export function BotDesktopTab({
                   {t("bot.desktop.dockIn")}
                 </button>
               ) : null}
+            </div>
+          ) : remoteStageExpanded ? (
+            <div className="flex aspect-[16/10] w-full items-center justify-center bg-[#060c0a] px-3.5 text-micro font-medium text-[#cbdcd4]">
+              <span className="inline-flex items-center gap-2">
+                <Maximize2 className="h-3.5 w-3.5 text-[#24d1a0]" aria-hidden="true" />
+                <span>{t("bot.desktop.expand")}</span>
+              </span>
             </div>
           ) : (
             <div className="bg-[#060c0a]">

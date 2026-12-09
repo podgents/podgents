@@ -19,6 +19,8 @@ type workspaceSlot struct {
 	attempted *v1.CollectorConfig
 	expires   time.Time
 	status    v1.CollectorStatus
+	writerKey string
+	writer    *controlPlaneWriter
 	writeFn   func(context.Context, []prompb.TimeSeries) error
 	stop      func()
 }
@@ -58,12 +60,20 @@ func (r *Runner) RegisterWorkspace(workspace, controlPlaneURL, machineToken, mac
 	if !r.acceptsWorkspace(workspace) || controlPlaneURL == "" || machineToken == "" {
 		return
 	}
+	key := strings.TrimRight(strings.TrimSpace(controlPlaneURL), "/") + "\x00" + strings.TrimSpace(machineToken) + "\x00" + strings.TrimSpace(machineID)
+	var replaced *controlPlaneWriter
 	r.managed.mu.Lock()
-	defer r.managed.mu.Unlock()
 	slot := r.slotLocked(workspace)
-	if r.write == nil {
+	if r.write == nil && (slot.writer == nil || slot.writerKey != key) {
+		replaced = slot.writer
 		cpw := newControlPlaneWriter(controlPlaneURL, machineToken, machineID)
+		slot.writer = cpw
+		slot.writerKey = key
 		slot.writeFn = cpw.write
+	}
+	r.managed.mu.Unlock()
+	if replaced != nil {
+		replaced.close()
 	}
 }
 
@@ -75,8 +85,13 @@ func (r *Runner) UnregisterWorkspace(workspace string) {
 		delete(r.managed.slots, workspace)
 	}
 	r.managed.mu.Unlock()
-	if slot != nil && slot.stop != nil {
-		slot.stop()
+	if slot != nil {
+		if slot.stop != nil {
+			slot.stop()
+		}
+		if slot.writer != nil {
+			slot.writer.close()
+		}
 	}
 }
 

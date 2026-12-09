@@ -232,7 +232,7 @@ func ParseVirtualDesktopResolution(raw string) (int, int, error) {
 type VirtualDesktopPoolConfig struct {
 	VirtualDesktopPoolSettings
 	Revision          int64    `json:"revision"`
-	ActiveInstanceIDs []string `json:"active_instance_ids,omitempty"`
+	ActiveInstanceIDs []string `json:"active_instance_ids"`
 }
 
 // VirtualDesktopPoolInstanceReport is a redacted per-instance status snapshot emitted in heartbeats.

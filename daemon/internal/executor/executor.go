@@ -412,10 +412,10 @@ func (e *Executor) submitPending(ctx context.Context) {
 		}
 		_, err := e.client.ReportRunResult(ctx, record.RunID, *record.Result)
 		if err == nil {
+			e.store.MarkSessionFromResult(record)
 			if err := e.store.MarkSubmitted(record.AttemptID); err != nil {
 				e.logger().Warn("mark_submitted_failed", "error", err.Error())
 			}
-			e.store.MarkSessionFromResult(record)
 			continue
 		}
 		if controlplane.ErrAttemptSuperseded(err) {
@@ -603,7 +603,9 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	env = append(env, e.foregroundEnv(lease)...)
 	env = append(env, e.virtualDesktopEnvForMode(dir, lease.AgentID, vdMode, vdMeta)...)
 	env = append(env, builtinEnv.Env...)
+	env = append(env, stageAttributionEnv(lease, env)...)
 	defer desktopgate.ReleaseOwnerFromEnv(lease.RunID)
+	defer e.recordStageRunStart(lease, record.WorkspaceID)()
 	model := lease.Model
 	officialEnv, officialModel, err := e.officialRuntimeEnv(lease, record.WorkspaceID)
 	if err != nil {
@@ -755,8 +757,12 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = session.CloseInput()
+			e.stopSession(session, lease.RunID)
 			_ = session.Wait()
+			if events != nil {
+				for range events {
+				}
+			}
 			if stop == stopCancelled {
 				e.finishWithCancel(record, lease)
 				return nil
@@ -1575,6 +1581,15 @@ func (e *Executor) foregroundEnv(lease *v1.RunLease) []string {
 	var env []string
 	if lease != nil && strings.TrimSpace(lease.RunID) != "" {
 		env = append(env, desktopgate.EnvOwner+"="+lease.RunID)
+	}
+	if lease != nil && strings.TrimSpace(lease.AgentName) != "" {
+		env = append(env, desktopgate.EnvAgentName+"="+strings.TrimSpace(lease.AgentName))
+	}
+	if lease != nil && strings.TrimSpace(lease.TopicID) != "" {
+		env = append(env, desktopgate.EnvTopicID+"="+strings.TrimSpace(lease.TopicID))
+	}
+	if lease != nil && strings.TrimSpace(lease.TopicTitle) != "" {
+		env = append(env, desktopgate.EnvTopicTitle+"="+strings.TrimSpace(lease.TopicTitle))
 	}
 	if strings.TrimSpace(e.opts.RealAgentDesktop) != "" {
 		env = append(env, desktopgate.EnvRealBin+"="+e.opts.RealAgentDesktop)

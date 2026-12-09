@@ -47,10 +47,9 @@ SSE（`/api/v1/workspaces/*/events/stream`）需要关闭代理缓冲并放宽�
 只由代理压缩时，把 `http.compress` 设为 `false`，并使用
 `gzip on; gzip_types application/json; gzip_proxied any; gzip_min_length 1024;`。两边不要同时压缩。
 
-### 反向代理与 Web 终端
+### 反向代理与 WebSocket
 
-`podgents ssh` 与 Web 终端在现有 HTTPS 端口的 WebSocket 上传输（`/api/v1/shell/ssh`、
-`/api/v1/shell/web`）。把以下配置放进站点的 `server { }`，其余 `/` 仍转发控制端（请在代理块中配置 `proxy_set_header X-Forwarded-Proto $scheme;`，以便在 HTTPS 请求下正确下发 HSTS 响应头）：
+`podgents ssh`（`/api/v1/shell/ssh`）、Web 终端（`/api/v1/shell/web`）与远程桌面/浏览器实时画面及接管（`/api/v1/bot/stage/web`）均在现有 HTTPS 端口的 WebSocket 上传输。把以下配置放进站点的 `server { }`，其余 `/` 仍转发控制端（请在代理块中配置 `proxy_set_header X-Forwarded-Proto $scheme;`，以便在 HTTPS 请求下正确下发 HSTS 响应头）：
 
 ```nginx
 location = /api/v1/shell/ssh {
@@ -77,6 +76,18 @@ location = /api/v1/shell/web {
     proxy_send_timeout 28800s;
 }
 
+location = /api/v1/bot/stage/web {
+    proxy_pass http://controlplane:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 28800s;
+    proxy_send_timeout 28800s;
+}
+
 # 其他终端接口是普通 HTTP，但同样不能缓冲。
 location ^~ /api/v1/shell/ {
     proxy_pass http://controlplane:8080;
@@ -88,7 +99,8 @@ location ^~ /api/v1/shell/ {
 ```
 
 `proxy_read_timeout` 覆盖 8 小时会话上限。Web 终端每 30 秒发送 WebSocket ping，CLI 的 SSH 传输每
-30 秒发送 keepalive。未转发 Upgrade 时握手停在 `400 Bad Request`。
+30 秒发送 keepalive，`/api/v1/bot/stage/web` 每 25 秒发送 WebSocket ping。未透传 `Upgrade` /
+`Connection "upgrade"`（例如兜底 `location /` 清空了 `Connection` 头）时，终端与远程桌面/实时画面连接在握手阶段会报 `400 Bad Request`。
 
 ## 2. 秘密与持久化
 

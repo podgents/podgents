@@ -1382,6 +1382,8 @@ func (s *Service) closeSessionLocked(ss *stageSession, reason, errCode, errDetai
 		delete(ss.screenshotWaiters, ch)
 	}
 	ss.inputs = nil
+	ss.latestFrame = nil
+	clear(ss.viewers)
 	if cur, ok := s.byKey[ss.key]; ok && cur.id == ss.id {
 		delete(s.byKey, ss.key)
 	}

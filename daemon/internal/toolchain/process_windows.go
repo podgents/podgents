@@ -44,3 +44,11 @@ func trackProcessTree(command *exec.Cmd) (func(), error) {
 	}
 	return func() { _ = windows.CloseHandle(job) }, nil
 }
+
+// terminateProcessGroup kills the tool process on Windows; the job object handles descendants on close.
+func terminateProcessGroup(command *exec.Cmd) error {
+	if command == nil || command.Process == nil {
+		return nil
+	}
+	return command.Process.Kill()
+}

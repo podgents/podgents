@@ -47,7 +47,28 @@ export interface StageSessionSummary {
   id: string;
   kind: StageSessionKind;
   title: string;
+  sessionName?: string;
+  url?: string;
+  appName?: string;
+  windowTitle?: string;
+  lastCommand?: string;
+  status?: "running" | "idle" | "error";
+  recentActions?: string[];
+  topicId?: string;
+  topicTitle?: string;
+  agentId?: string;
+  agentName?: string;
   active: boolean;
+  updatedAt: number;
+}
+
+export interface DesktopFramePreview {
+  data: string;
+  contentType: string;
+  width: number;
+  height: number;
+  title?: string;
+  appName?: string;
 }
 
 export interface EmbeddedStageBounds {
@@ -66,6 +87,10 @@ export interface DesktopLiveStageStatus {
   sessionCount: number;
   activeSessionTitle?: string;
   activeSessionKind?: StageSessionKind;
+  activeSessionTopicId?: string;
+  activeSessionTopicTitle?: string;
+  activeSessionAgentId?: string;
+  activeSessionAgentName?: string;
   foregroundPending: boolean;
   foregroundActive: boolean;
   sessions: StageSessionSummary[];
@@ -113,6 +138,7 @@ export interface StageWindowControllerOptions {
   onDenyForeground?: (id?: string) => boolean;
   onReclaimForeground?: () => Promise<boolean>;
   onForegroundPromptHover?: (hovered: boolean) => void;
+  onOpenTopic?: (topicId: string) => void;
   extraExcludedMediaSourceIds?: () => Iterable<string>;
   onStatusChange: (status: DesktopLiveStageStatus) => void;
 }
@@ -148,12 +174,15 @@ export class StageWindowController {
   private disposing = false;
   private autoHideTimer: ReturnType<typeof setTimeout> | null = null;
   private captureTimer: ReturnType<typeof setInterval> | null = null;
+  private captureRefreshInFlight: Promise<boolean> | null = null;
   private snapTimer: ReturnType<typeof setTimeout> | null = null;
   private snapping = false;
   private ipcRegistered = false;
   private displayMediaConfigured = false;
   private webRequestConfigured = false;
   private lastMiniBounds: Rectangle | null = null;
+  private lastEmbeddedBoundsKey = "";
+  private embeddedVisible = false;
 
   constructor(options: StageWindowControllerOptions) {
     this.opts = options;
@@ -286,6 +315,14 @@ export class StageWindowController {
         return false;
       }
     });
+
+    ipcMain.handle("podgents:stage:open-topic", (event, topicId: unknown) => {
+      if (!isStageSender(event.sender) || typeof topicId !== "string") return false;
+      const trimmed = topicId.trim();
+      if (!trimmed) return false;
+      this.opts.onOpenTopic?.(trimmed);
+      return true;
+    });
   }
 
   /** Returns the public status snapshot exposed to the main window shell and settings UI. */
@@ -295,14 +332,30 @@ export class StageWindowController {
       id: item.id,
       kind: item.kind,
       title: item.title,
+      ...(item.kind === "browser" ? { sessionName: item.sessionName, url: item.url } : {}),
+      ...(item.kind === "desktop"
+        ? {
+            appName: item.appName,
+            windowTitle: item.windowTitle,
+            lastCommand: item.lastCommand,
+            status: item.status,
+            recentActions: item.recentActions.map((entry) => entry.command),
+          }
+        : {}),
+      ...(item.topicId ? { topicId: item.topicId } : {}),
+      ...(item.topicTitle ? { topicTitle: item.topicTitle } : {}),
+      ...(item.agentId ? { agentId: item.agentId } : {}),
+      ...(item.agentName ? { agentName: item.agentName } : {}),
       active: item.active,
+      updatedAt: item.updatedAt,
     }));
-    const activeTitle =
-      this.foreground?.kind === "pending" || this.foreground?.kind === "active"
-        ? this.foreground.appName
-        : selected?.title;
-    const activeKind: StageSessionKind | undefined =
-      selected?.kind ?? (this.foreground?.kind === "pending" || this.foreground?.kind === "active" ? "desktop" : undefined);
+    const fgActive = this.foreground?.kind === "pending" || this.foreground?.kind === "active" ? this.foreground : null;
+    const activeTitle = fgActive ? fgActive.appName : selected?.title;
+    const activeKind: StageSessionKind | undefined = selected?.kind ?? (fgActive ? "desktop" : undefined);
+    const activeTopicId = fgActive?.topicId || selected?.topicId;
+    const activeTopicTitle = fgActive?.topicTitle || selected?.topicTitle;
+    const activeAgentId = selected?.agentId;
+    const activeAgentName = fgActive?.agentName || selected?.agentName;
 
     return {
       enabled: this.enabled,
@@ -312,6 +365,10 @@ export class StageWindowController {
       sessionCount: this.snapshot.sessions.length,
       ...(activeTitle ? { activeSessionTitle: activeTitle } : {}),
       ...(activeKind ? { activeSessionKind: activeKind } : {}),
+      ...(activeTopicId ? { activeSessionTopicId: activeTopicId } : {}),
+      ...(activeTopicTitle ? { activeSessionTopicTitle: activeTopicTitle } : {}),
+      ...(activeAgentId ? { activeSessionAgentId: activeAgentId } : {}),
+      ...(activeAgentName ? { activeSessionAgentName: activeAgentName } : {}),
       foregroundPending: this.foreground?.kind === "pending",
       foregroundActive: this.foreground?.kind === "active",
       sessions,
@@ -319,6 +376,55 @@ export class StageWindowController {
       supportsDesktopCursorOverlay: supportsAgentCursor(this.platform),
       foregroundApprovalRequired: this.foregroundApprovalRequired,
     };
+  }
+
+  /** Captures a JPEG preview frame of the active local desktop target window for embedded topic views. */
+  async captureDesktopFrame(): Promise<DesktopFramePreview | null> {
+    const desktopSession = this.snapshot.sessions.find((item) => item.kind === "desktop");
+    if (!desktopSession || desktopSession.kind !== "desktop") return null;
+    const permission = await this.opts.getScreenRecordingState();
+    if (permission === "denied") return null;
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ["window", "screen"],
+        thumbnailSize: { width: 960, height: 600 },
+        fetchWindowIcons: false,
+      });
+      const exclude = this.excludedMediaSourceIds();
+      const matched =
+        matchDesktopCaptureSource(desktopSession, sources, exclude) ??
+        matchDesktopScreenSource(sources, exclude);
+      const source = matched ? sources.find((item) => item.id === matched.id) : null;
+      if (!source) return null;
+      const image = source.thumbnail;
+      if (!image || image.isEmpty()) return null;
+      const size = image.getSize();
+      const jpeg = image.toJPEG(74);
+      if (jpeg.length === 0) return null;
+      return {
+        data: jpeg.toString("base64"),
+        contentType: "image/jpeg",
+        width: size.width,
+        height: size.height,
+        title: desktopSession.windowTitle || desktopSession.title,
+        appName: desktopSession.appName,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Brings the active local desktop automation target window to the foreground. */
+  async focusDesktopApp(): Promise<boolean> {
+    const desktopSession = this.snapshot.sessions.find((item) => item.kind === "desktop");
+    if (!desktopSession || desktopSession.kind !== "desktop") return false;
+    return focusDesktopTargetWindow({
+      binary: this.opts.agentDesktopBinary,
+      home: this.opts.agentDesktopHome,
+      windowId: desktopSession.windowId,
+      appName: desktopSession.appName,
+      windowTitle: desktopSession.windowTitle,
+    });
   }
 
   /** Returns the Electron media source ID of the floating stage window when instantiated. */
@@ -402,6 +508,8 @@ export class StageWindowController {
         }
       }
       this.attachedHostWindow = null;
+      this.embeddedVisible = false;
+      this.lastEmbeddedBoundsKey = "";
       try {
         this.embeddedView.webContents.close();
       } catch {
@@ -666,8 +774,10 @@ export class StageWindowController {
         this.clearAutoHide();
       }
       this.syncEmbeddedView();
-      this.startCaptureLoop();
-      void this.refreshCapturePlan().then(() => this.pushRenderState());
+      if (this.embeddedVisible) {
+        this.startCaptureLoop();
+        void this.refreshCapturePlan().then(() => this.pushRenderState());
+      }
       this.opts.onStatusChange(this.status());
       return;
     }
@@ -726,7 +836,19 @@ export class StageWindowController {
   }
 
   private suspendEmbeddedView(): void {
-    if (!this.embeddedView || this.embeddedView.webContents.isDestroyed()) return;
+    if (this.effectivePresentation() === "embedded") {
+      this.stopCaptureLoop();
+    }
+    if (!this.embeddedView || this.embeddedView.webContents.isDestroyed()) {
+      this.embeddedVisible = false;
+      this.lastEmbeddedBoundsKey = "";
+      return;
+    }
+    if (!this.embeddedVisible && this.lastEmbeddedBoundsKey === "") {
+      return;
+    }
+    this.embeddedVisible = false;
+    this.lastEmbeddedBoundsKey = "";
     this.embeddedView.webContents.send("podgents:stage:state", this.renderState("hidden", "embedded"));
     this.embeddedView.setVisible(false);
     this.embeddedView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
@@ -809,16 +931,27 @@ export class StageWindowController {
       return;
     }
 
-    // Re-adding ensures the embedded view sits above the main webContents layer.
-    hostWindow.contentView.addChildView(view);
-    view.setBounds(clamped);
-    try {
-      view.setBorderRadius(EMBEDDED_BORDER_RADIUS);
-    } catch {
-      /* Ignore when unsupported. */
+    const boundsKey = `${clamped.x}:${clamped.y}:${clamped.width}:${clamped.height}`;
+    const wasVisible = this.embeddedVisible;
+    if (!wasVisible) {
+      // Re-adding on reveal ensures the embedded view sits above the main webContents layer.
+      hostWindow.contentView.addChildView(view);
+      try {
+        view.setBorderRadius(EMBEDDED_BORDER_RADIUS);
+      } catch {
+        /* Ignore when unsupported. */
+      }
     }
-    view.setVisible(true);
-    this.pushRenderState();
+    if (boundsKey !== this.lastEmbeddedBoundsKey) {
+      view.setBounds(clamped);
+      this.lastEmbeddedBoundsKey = boundsKey;
+    }
+    if (!wasVisible) {
+      view.setVisible(true);
+      this.embeddedVisible = true;
+      this.startCaptureLoop();
+      this.pushRenderState();
+    }
   }
 
   private ensureFloatingWindow(): BrowserWindow {
@@ -1043,10 +1176,13 @@ export class StageWindowController {
     if (this.captureTimer) return;
     this.captureTimer = setInterval(() => {
       if (this.mode === "hidden" || this.mode === "collapsed") return;
+      if (this.effectivePresentation() === "embedded" && !this.embeddedVisible) return;
       const selected = this.selectedSession();
       const hasForegroundTarget = this.foreground?.kind === "pending" || this.foreground?.kind === "active";
       if (selected?.kind !== "desktop" && !hasForegroundTarget) return;
-      void this.refreshCapturePlan().then(() => this.pushRenderState());
+      void this.refreshCapturePlan().then((changed) => {
+        if (changed) this.pushRenderState();
+      });
     }, CAPTURE_REFRESH_INTERVAL_MS);
     this.captureTimer.unref?.();
   }
@@ -1057,7 +1193,21 @@ export class StageWindowController {
     this.captureTimer = null;
   }
 
-  private async refreshCapturePlan(): Promise<void> {
+  private refreshCapturePlan(): Promise<boolean> {
+    if (this.captureRefreshInFlight) {
+      return this.captureRefreshInFlight;
+    }
+    const pending = this.computeCapturePlan().finally(() => {
+      if (this.captureRefreshInFlight === pending) {
+        this.captureRefreshInFlight = null;
+      }
+    });
+    this.captureRefreshInFlight = pending;
+    return pending;
+  }
+
+  private async computeCapturePlan(): Promise<boolean> {
+    const prevKey = this.capturePlan ? JSON.stringify(this.capturePlan) : "";
     const selected = this.selectedSession();
     const fgTarget =
       this.foreground && (this.foreground.kind === "pending" || this.foreground.kind === "active")
@@ -1077,7 +1227,7 @@ export class StageWindowController {
             : null;
     if (!desktopTarget) {
       this.capturePlan = null;
-      return;
+      return prevKey !== "";
     }
 
     const screenRecordingState =
@@ -1116,6 +1266,8 @@ export class StageWindowController {
       matchedSource,
       sourceScope,
     });
+    const nextKey = this.capturePlan ? JSON.stringify(this.capturePlan) : "";
+    return nextKey !== prevKey;
   }
 
   private excludedMediaSourceIds(): Set<string> {

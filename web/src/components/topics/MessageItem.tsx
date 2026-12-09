@@ -91,17 +91,22 @@ export function MessageItem({
     }
   }, [])
 
-  const settledRuns = runs.filter((run) => !isActiveRun(run.state))
-  const attachments = message.attachments ?? []
-  const referenced = new Set(referencedAttachmentIds(message.body))
-  const unreferenced = attachments.filter((item) => !referenced.has(item.file_id))
-  const messageImages = imageAttachmentsOf(attachments)
-  const attachmentContext = {
-    attachments,
-    config,
-    onPreview: (attachment: MessageAttachment) => onPreviewAttachment?.(attachment, messageImages),
-    onDownload,
-  }
+  const settledRuns = useMemo(() => runs.filter((run) => !isActiveRun(run.state)), [runs])
+  const attachments = useMemo(() => message.attachments ?? [], [message.attachments])
+  const unreferenced = useMemo(() => {
+    const referenced = new Set(referencedAttachmentIds(message.body))
+    return attachments.filter((item) => !referenced.has(item.file_id))
+  }, [attachments, message.body])
+  const messageImages = useMemo(() => imageAttachmentsOf(attachments), [attachments])
+  const attachmentContext = useMemo(
+    () => ({
+      attachments,
+      config,
+      onPreview: (attachment: MessageAttachment) => onPreviewAttachment?.(attachment, messageImages),
+      onDownload,
+    }),
+    [attachments, config, onPreviewAttachment, messageImages, onDownload],
+  )
 
   const copyableText = !failure && message.body_format !== "attachment_only" ? (message.body ?? "").trim() : ""
   const copyMessage = async () => {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,6 +52,10 @@ type State struct {
 	WorkspaceMount    string     `json:"workspace_mount,omitempty"`
 	StartedAt         *time.Time `json:"started_at,omitempty"`
 	LastActivityAt    *time.Time `json:"last_activity_at,omitempty"`
+	LastTopicID       string     `json:"last_topic_id,omitempty"`
+	LastTopicTitle    string     `json:"last_topic_title,omitempty"`
+	LastAgentID       string     `json:"last_agent_id,omitempty"`
+	LastAgentName     string     `json:"last_agent_name,omitempty"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
@@ -278,7 +283,10 @@ func ProbeStreamHealth(ctx context.Context, port int) (StreamHealth, bool) {
 	if err != nil {
 		return StreamHealth{}, false
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return StreamHealth{}, false
 	}
