@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,9 +32,61 @@ const (
 	botStageMaxWSRead    = 64 << 10
 )
 
-var botStageUpgrader = websocket.Upgrader{
-	ReadBufferSize:  32 << 10,
-	WriteBufferSize: 128 << 10,
+func (s *Server) botStageUpgrader() websocket.Upgrader {
+	return websocket.Upgrader{
+		ReadBufferSize:  32 << 10,
+		WriteBufferSize: 128 << 10,
+		CheckOrigin:     s.checkWebSocketOrigin,
+	}
+}
+
+// checkWebSocketOrigin enforces same-origin protection for browser WebSockets while
+// remaining compatible with reverse proxies that rewrite the upstream Host header.
+func (s *Server) checkWebSocketOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	originHost := normalizeOriginHost(parsed.Scheme, parsed.Host)
+	if originHost == "" {
+		return false
+	}
+	if strings.EqualFold(originHost, normalizeOriginHost(parsed.Scheme, r.Host)) {
+		return true
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		first, _, _ := strings.Cut(fwd, ",")
+		if strings.EqualFold(originHost, normalizeOriginHost(parsed.Scheme, first)) {
+			return true
+		}
+	}
+	if pub := strings.TrimSpace(s.Config.HTTP.PublicURL); pub != "" {
+		if pubURL, err := url.Parse(pub); err == nil && pubURL.Host != "" {
+			if strings.EqualFold(originHost, normalizeOriginHost(pubURL.Scheme, pubURL.Host)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeOriginHost(scheme, host string) string {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return ""
+	}
+	lowerScheme := strings.ToLower(strings.TrimSpace(scheme))
+	if lowerScheme == "https" && strings.HasSuffix(trimmed, ":443") {
+		return strings.TrimSuffix(trimmed, ":443")
+	}
+	if lowerScheme == "http" && strings.HasSuffix(trimmed, ":80") {
+		return strings.TrimSuffix(trimmed, ":80")
+	}
+	return trimmed
 }
 
 type botStageTicket struct {
@@ -371,8 +424,19 @@ func (s *Server) handleBotStageWeb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := botStageUpgrader.Upgrade(w, r, nil)
+	upgrader := s.botStageUpgrader()
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		if s.Logger != nil {
+			s.Logger.Warn("bot_stage_ws_upgrade_failed",
+				"agent_id", target.AgentID,
+				"machine_id", target.MachineID,
+				"session_name", target.SessionName,
+				"host", r.Host,
+				"origin", r.Header.Get("Origin"),
+				"error", err.Error(),
+			)
+		}
 		return
 	}
 	conn.SetReadLimit(botStageMaxWSRead)
