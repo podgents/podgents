@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,13 +32,66 @@ const (
 	botStageMaxWSRead    = 64 << 10
 )
 
-var botStageUpgrader = websocket.Upgrader{
-	ReadBufferSize:  32 << 10,
-	WriteBufferSize: 128 << 10,
+func (s *Server) botStageUpgrader() websocket.Upgrader {
+	return websocket.Upgrader{
+		ReadBufferSize:  32 << 10,
+		WriteBufferSize: 128 << 10,
+		CheckOrigin:     s.checkWebSocketOrigin,
+	}
+}
+
+// checkWebSocketOrigin enforces same-origin protection for browser WebSockets while
+// remaining compatible with reverse proxies that rewrite the upstream Host header.
+func (s *Server) checkWebSocketOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	originHost := normalizeOriginHost(parsed.Scheme, parsed.Host)
+	if originHost == "" {
+		return false
+	}
+	if strings.EqualFold(originHost, normalizeOriginHost(parsed.Scheme, r.Host)) {
+		return true
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		first, _, _ := strings.Cut(fwd, ",")
+		if strings.EqualFold(originHost, normalizeOriginHost(parsed.Scheme, first)) {
+			return true
+		}
+	}
+	if pub := strings.TrimSpace(s.Config.HTTP.PublicURL); pub != "" {
+		if pubURL, err := url.Parse(pub); err == nil && pubURL.Host != "" {
+			if strings.EqualFold(originHost, normalizeOriginHost(pubURL.Scheme, pubURL.Host)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeOriginHost(scheme, host string) string {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return ""
+	}
+	lowerScheme := strings.ToLower(strings.TrimSpace(scheme))
+	if lowerScheme == "https" && strings.HasSuffix(trimmed, ":443") {
+		return strings.TrimSuffix(trimmed, ":443")
+	}
+	if lowerScheme == "http" && strings.HasSuffix(trimmed, ":80") {
+		return strings.TrimSuffix(trimmed, ":80")
+	}
+	return trimmed
 }
 
 type botStageTicket struct {
 	WorkspaceID string `json:"workspace_id"`
+	TopicID     string `json:"topic_id,omitempty"`
 	AgentID     string `json:"agent_id"`
 	UserID      string `json:"user_id"`
 	ManagesAny  bool   `json:"manages_any,omitempty"`
@@ -47,6 +101,21 @@ type botStageTicket struct {
 	MaxWidth    int    `json:"max_width,omitempty"`
 	Quality     int    `json:"quality,omitempty"`
 	ExpiresAt   int64  `json:"exp"`
+}
+
+type createTopicStageTicketRequest struct {
+	AgentID     string `json:"agent_id"`
+	SessionName string `json:"session_name,omitempty"`
+	MaxFPS      int    `json:"max_fps,omitempty"`
+	MaxWidth    int    `json:"max_width,omitempty"`
+	Quality     int    `json:"quality,omitempty"`
+}
+
+type topicStageScreenshotRequest struct {
+	AgentID     string `json:"agent_id"`
+	SessionName string `json:"session_name,omitempty"`
+	Fresh       bool   `json:"fresh,omitempty"`
+	WaitSeconds int    `json:"wait_seconds,omitempty"`
 }
 
 type createBotStageTicketRequest struct {
@@ -342,16 +411,32 @@ func (s *Server) handleBotStageWeb(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, codeUnauthorized, map[string]any{"reason": "stage_ticket_invalid"})
 		return
 	}
-	// Re-verify live workspace membership, Bot visibility, CanUse, and machine readiness before upgrade.
+	// Re-verify live workspace membership, Bot/topic visibility, CanUse, and machine readiness before upgrade.
 	actor := bot.UserActor(ticket.UserID, ticket.ManagesAny)
-	target, err := s.Bots.AuthorizeStage(r.Context(), ticket.WorkspaceID, ticket.AgentID, actor, ticket.SessionName, ticket.TakeoverID)
+	var target bot.StageTarget
+	if ticket.TopicID != "" {
+		target, err = s.Bots.AuthorizeTopicStage(r.Context(), ticket.WorkspaceID, ticket.TopicID, ticket.AgentID, actor, ticket.SessionName)
+	} else {
+		target, err = s.Bots.AuthorizeStage(r.Context(), ticket.WorkspaceID, ticket.AgentID, actor, ticket.SessionName, ticket.TakeoverID)
+	}
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 
-	conn, err := botStageUpgrader.Upgrade(w, r, nil)
+	upgrader := s.botStageUpgrader()
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		if s.Logger != nil {
+			s.Logger.Warn("bot_stage_ws_upgrade_failed",
+				"agent_id", target.AgentID,
+				"machine_id", target.MachineID,
+				"session_name", target.SessionName,
+				"host", r.Host,
+				"origin", r.Header.Get("Origin"),
+				"error", err.Error(),
+			)
+		}
 		return
 	}
 	conn.SetReadLimit(botStageMaxWSRead)
@@ -455,11 +540,19 @@ func (s *Server) bridgeBotStageWeb(
 				s.BotStage.TriggerScreenshot(handle.SessionID)
 			case "control_acquire":
 				takeoverID := strings.TrimSpace(msg.TakeoverID)
-				if takeoverID == "" {
+				if target.TopicID != "" {
+					takeoverID = ""
+				} else if takeoverID == "" {
 					takeoverID = target.TakeoverID
 				}
 				// Re-verify live authorization before granting interactive control.
-				if _, authErr := s.Bots.AuthorizeStage(ctx, target.WorkspaceID, target.AgentID, actor, target.SessionName, takeoverID); authErr != nil {
+				var authErr error
+				if target.TopicID != "" {
+					_, authErr = s.Bots.AuthorizeTopicStage(ctx, target.WorkspaceID, target.TopicID, target.AgentID, actor, target.SessionName)
+				} else {
+					_, authErr = s.Bots.AuthorizeStage(ctx, target.WorkspaceID, target.AgentID, actor, target.SessionName, takeoverID)
+				}
+				if authErr != nil {
 					_ = writeStageWSJSON(conn, &writeMu, map[string]any{
 						"type":   "control_result",
 						"action": "acquire",

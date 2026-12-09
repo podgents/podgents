@@ -52,6 +52,10 @@ type State struct {
 	WorkspaceMount    string     `json:"workspace_mount,omitempty"`
 	StartedAt         *time.Time `json:"started_at,omitempty"`
 	LastActivityAt    *time.Time `json:"last_activity_at,omitempty"`
+	LastTopicID       string     `json:"last_topic_id,omitempty"`
+	LastTopicTitle    string     `json:"last_topic_title,omitempty"`
+	LastAgentID       string     `json:"last_agent_id,omitempty"`
+	LastAgentName     string     `json:"last_agent_name,omitempty"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 

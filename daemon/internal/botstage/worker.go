@@ -110,6 +110,7 @@ func (w *Worker) Run(ctx context.Context) error {
 }
 
 func (w *Worker) claimLoop(ctx context.Context) {
+	var lastErrLog time.Time
 	for {
 		if ctx.Err() != nil {
 			return
@@ -126,10 +127,15 @@ func (w *Worker) claimLoop(ctx context.Context) {
 			if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
 				return
 			}
-			w.opts.Logger.Debug("bot_stage_claim_failed", "error", err.Error())
+			now := w.opts.Now()
+			if lastErrLog.IsZero() || now.Sub(lastErrLog) >= 30*time.Second {
+				w.opts.Logger.Warn("bot_stage_claim_failed", "workspace_id", w.opts.WorkspaceID, "error", err.Error())
+				lastErrLog = now
+			}
 			w.sleep(ctx, 2*time.Second)
 			continue
 		}
+		lastErrLog = time.Time{}
 		if claim == nil || claim.ID == "" {
 			continue
 		}
@@ -261,6 +267,12 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 		return
 	}
 
+	w.opts.Logger.Info("bot_stage_session_started",
+		"workspace_id", w.opts.WorkspaceID,
+		"session_id", claim.ID,
+		"session_name", claim.SessionName,
+	)
+
 	sessionCtx, cancel := context.WithCancel(parent)
 	defer cancel()
 
@@ -369,6 +381,12 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 	closeReasonMu.Lock()
 	reason := closeReason
 	closeReasonMu.Unlock()
+	w.opts.Logger.Info("bot_stage_session_ended",
+		"workspace_id", w.opts.WorkspaceID,
+		"session_id", claim.ID,
+		"session_name", claim.SessionName,
+		"reason", reason,
+	)
 	if reason != "remote_closed" {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = w.client.PostBotStageClose(closeCtx, claim.ID, reason, "", "")
@@ -394,6 +412,13 @@ func (w *Worker) relayStreamWS(
 	}
 	conn, _, err := dialer.DialContext(ctx, endpoint, headers)
 	if err != nil {
+		w.opts.Logger.Warn("bot_stage_stream_dial_failed",
+			"workspace_id", w.opts.WorkspaceID,
+			"session_id", claim.ID,
+			"session_name", disc.SessionName,
+			"port", disc.StreamPort,
+			"error", err.Error(),
+		)
 		// If the session refuses .stream connections, try a single screenshot fallback before retrying discovery.
 		if pushed, viewerCount := w.pushSingleFallbackScreenshot(ctx, claim, disc, rt, markRemoteClosed); pushed && claim.ScreenshotOnly && viewerCount == 0 {
 			return true

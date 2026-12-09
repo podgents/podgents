@@ -71,6 +71,7 @@ export function BotStageDialog({
         ? "#9584ff"
         : "#24d1a0";
 
+  const stageError = stage.connectionState === "error" || stage.streamState === "error";
   const badge = stage.youAreController
     ? { dot: "#24d1a0", text: t("bot.desktop.inControl"), cls: "border-[#24d1a0]/40 bg-[#24d1a0]/16 text-[#5ff0c6]" }
     : occupiedByOther
@@ -83,7 +84,38 @@ export function BotStageDialog({
         ? { dot: "#f2b84b", text: t("bot.desktop.needsYou"), cls: "border-[#f2b84b]/40 bg-[#f2b84b]/16 text-[#f9d98c]" }
         : stage.streamState === "live"
           ? { dot: accentColor, text: t("bot.desktop.live"), cls: "border-white/12 bg-white/[0.06] text-[#eef7f3]" }
-          : { dot: "#6c8279", text: t("bot.desktop.waitingSession"), cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]" };
+          : stage.connectionState === "connecting"
+            ? { dot: "#f2b84b", text: t("bot.desktop.connecting"), cls: "border-white/10 bg-white/[0.05] text-[#cbdcd4]" }
+            : !stage.supported
+              ? {
+                  dot: "#6c8279",
+                  text:
+                    stage.unsupportedReason === "machine_offline"
+                      ? t("bot.desktop.offline")
+                      : stageSurface === "virtual"
+                        ? t("bot.desktop.virtualWaiting")
+                        : t("bot.desktop.offline"),
+                  cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
+                }
+              : stageError
+                ? stage.errorReason === "machine_offline"
+                  ? { dot: "#6c8279", text: t("bot.desktop.offline"), cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]" }
+                  : stage.errorReason === "vdesktop_not_leased"
+                    ? {
+                        dot: "#6c8279",
+                        text: t("bot.desktop.virtualWaiting"),
+                        cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
+                      }
+                    : {
+                        dot: "#f26d66",
+                        text: t("bot.desktop.disconnected"),
+                        cls: "border-[#f26d66]/35 bg-[#f26d66]/12 text-[#ffb4af]",
+                      }
+                : {
+                    dot: "#6c8279",
+                    text: stageSurface === "virtual" ? t("bot.desktop.virtualWaiting") : t("bot.desktop.waitingSession"),
+                    cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
+                  };
 
   const displayUrl = stage.frameUrl || activeTakeover?.target_url || "";
   const safeDisplayUrl = isSafeHttpUrl(displayUrl) ? displayUrl : undefined;

@@ -8,6 +8,7 @@ import {
   downloadBotStageScreenshot,
   getBot,
   getBotMemory,
+  isVirtualDesktopStageSession,
   listBotFollowups,
   listBotMemoryEntries,
   listBotRoutines,
@@ -551,6 +552,8 @@ export interface UseRemoteStageOptions {
   expanded: boolean;
   onControlError?: (reason: string, controllerName?: string) => void;
   onControlChanged?: () => void;
+  onStageError?: (reason: string) => void;
+  onReconnect?: () => void;
 }
 
 const PREVIEW_STREAM_CFG = { max_fps: 4, max_width: 800, quality: 72 };
@@ -584,6 +587,8 @@ export function useRemoteStage({
   expanded,
   onControlError,
   onControlChanged,
+  onStageError,
+  onReconnect,
 }: UseRemoteStageOptions): RemoteStageController {
   const workspaceId = config.workspaceId ?? "";
   const [pageHidden, setPageHidden] = useState(
@@ -644,6 +649,10 @@ export function useRemoteStage({
   onControlErrorRef.current = onControlError;
   const onControlChangedRef = useRef(onControlChanged);
   onControlChangedRef.current = onControlChanged;
+  const onStageErrorRef = useRef(onStageError);
+  onStageErrorRef.current = onStageError;
+  const onReconnectRef = useRef(onReconnect);
+  onReconnectRef.current = onReconnect;
 
   const publishFrame = useCallback((next: BotStageFrame | null) => {
     latestFrameRef.current = next;
@@ -752,7 +761,11 @@ export function useRemoteStage({
           setConnectionState("open");
           setErrorReason(null);
           const pending = pendingAcquireRef.current;
-          if (pending.requested && (!pending.sessionName || pending.sessionName === sessionName)) {
+          const pendingMatches =
+            !pending.sessionName ||
+            pending.sessionName === sessionName ||
+            (isVirtualDesktopStageSession(pending.sessionName) && isVirtualDesktopStageSession(sessionName));
+          if (pending.requested && pendingMatches) {
             const targetTakeover = pending.takeoverId ?? takeoverIdRef.current;
             pendingAcquireRef.current = { requested: false };
             setControlBusy(true);
@@ -817,6 +830,7 @@ export function useRemoteStage({
                 meta.errorReason = msg.error_code;
                 setErrorReason(msg.error_code);
               }
+              onStageErrorRef.current?.(msg.error_code);
             } else if ((nextState === "live" || nextState === "waiting_session") && meta.errorReason !== null) {
               meta.errorReason = null;
               setErrorReason(null);
@@ -912,6 +926,7 @@ export function useRemoteStage({
         setErrorReason(reason);
         setControlBusy(false);
         pendingAcquireRef.current = { requested: false };
+        onStageErrorRef.current?.(reason);
       });
 
     return () => {
@@ -950,7 +965,14 @@ export function useRemoteStage({
   const acquireControl = useCallback((overrideTakeoverId?: string, overrideSessionName?: string) => {
     const targetTakeover = overrideTakeoverId ?? takeoverIdRef.current;
     const ws = wsRef.current;
-    const sessionMatches = !overrideSessionName || overrideSessionName === connectedSessionRef.current;
+    const sessionMatches =
+      !overrideSessionName ||
+      overrideSessionName === connectedSessionRef.current ||
+      Boolean(
+        connectedSessionRef.current &&
+          isVirtualDesktopStageSession(overrideSessionName) &&
+          isVirtualDesktopStageSession(connectedSessionRef.current),
+      );
     if (ws && ws.readyState === WebSocket.OPEN && sessionMatches) {
       setControlBusy(true);
       try {
@@ -1027,6 +1049,7 @@ export function useRemoteStage({
   );
 
   const reconnect = useCallback(() => {
+    onReconnectRef.current?.();
     setReconnectTick((value) => value + 1);
   }, []);
 

@@ -774,4 +774,76 @@ describe("useRemoteStage", () => {
 
     expect(document.querySelector("canvas")).toBeNull();
   });
+
+  it("matches generic vdesktop takeover acquire onto pooled instance session and notifies reconnect/error callbacks", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const onReconnect = vi.fn();
+    const onStageError = vi.fn();
+    let attempt = 0;
+    const fetchSpy = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Response(
+          JSON.stringify({
+            ticket: "pool-ticket-1",
+            websocket_path: "/api/v1/bot/stage/web",
+            expires_at: "2026-12-09T12:01:00Z",
+            session_name: "vdesktop-22222222222222222222222222222222",
+            machine_id: "m-hk",
+            machine_name: "HongKong",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: "precondition_failed",
+            message_key: "error.precondition_failed",
+            retryable: false,
+            schema_version: "v1",
+            details: { reason: "vdesktop_not_leased" },
+          },
+        }),
+        { status: 412, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { result } = renderHook(() =>
+      useRemoteStage({
+        config: CONFIG,
+        agentId: "bot-1",
+        sessionName: "vdesktop-22222222222222222222222222222222",
+        supported: true,
+        active: true,
+        expanded: false,
+        onReconnect,
+        onStageError,
+      }),
+    );
+
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    const ws = MockWebSocket.instances[0]!;
+    act(() => {
+      ws.emitOpen();
+    });
+
+    // Acquiring with generic "vdesktop" must immediately send control_acquire on the connected pooled session.
+    act(() => {
+      result.current.acquireControl("tk-vd-1", "vdesktop");
+    });
+    expect(ws.sent.map((raw) => JSON.parse(raw))).toEqual([
+      { type: "control_acquire", takeover_id: "tk-vd-1" },
+    ]);
+
+    // Reconnecting notifies parent to refresh lease status and propagates ticket error reasons.
+    act(() => {
+      result.current.reconnect();
+    });
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onStageError).toHaveBeenCalledWith("vdesktop_not_leased"));
+    expect(result.current.connectionState).toBe("error");
+    expect(result.current.errorReason).toBe("vdesktop_not_leased");
+  });
 });

@@ -307,6 +307,7 @@ function boot(): void {
       return foregroundGate?.reclaim() ?? Promise.resolve(false);
     },
     onForegroundPromptHover: (hovered) => foregroundGate?.setPromptHovered(hovered),
+    onOpenTopic: (topicId) => openTopicInMainWindow(topicId),
     extraExcludedMediaSourceIds: () => foregroundShield?.mediaSourceIds() ?? [],
     onStatusChange: (next) => sendToWindow("podgents:live-stage:status", next),
   });
@@ -317,6 +318,7 @@ function boot(): void {
     agentDesktopHome,
     agentDesktopSessionId: localRuntime.agentDesktopSessionId(),
     virtualDesktopStatePath: virtualDesktop.stateFilePath(),
+    stageRunsDir: path.join(runtimeDataDir, "stage-runs"),
     resolveDesktopMeta: (sessionId, hint) =>
       probeAgentDesktopTargetMeta({
         binary: agentDesktopPath,
@@ -390,6 +392,14 @@ function boot(): void {
   ipcMain.handle("podgents:live-stage:hide", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return stageWindow?.hide(true) ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:capture-desktop", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return stageWindow?.captureDesktopFrame() ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:focus-desktop", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    return stageWindow?.focusDesktopApp() ?? false;
   });
   ipcMain.handle("podgents:vdesktop:status", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
@@ -789,6 +799,16 @@ function activateNotification(input: NotificationInput): void {
   window.show();
   window.focus();
   window.webContents.send("podgents:notifications:open", input);
+}
+
+/** Brings the main window forward and asks the web client to navigate to a topic. */
+function openTopicInMainWindow(topicId: string): void {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  window.webContents.send("podgents:live-stage:open-topic", topicId);
 }
 
 async function openExternal(url: string): Promise<void> {

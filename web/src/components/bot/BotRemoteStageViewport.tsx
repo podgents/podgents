@@ -250,7 +250,9 @@ export function BotRemoteStageViewport({
       : stage.connectionState === "error" || stage.streamState === "error"
         ? stage.errorReason === "machine_offline"
           ? t("bot.desktop.offline")
-          : t("bot.desktop.disconnected")
+          : stage.errorReason === "vdesktop_not_leased"
+            ? t("bot.desktop.virtualWaiting")
+            : t("bot.desktop.disconnected")
         : stage.streamState === "waiting_daemon"
           ? t("bot.desktop.waitingDaemon")
           : isVirtual
