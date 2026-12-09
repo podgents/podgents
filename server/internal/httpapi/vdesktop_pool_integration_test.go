@@ -164,6 +164,9 @@ func TestVirtualDesktopPoolDynamicSchedulingRelayAndStageRouting(t *testing.T) {
 	defer cancel()
 	var filesMu sync.Mutex
 	storedFiles := map[string][]byte{}
+	var startGateMu sync.Mutex
+	var startClaimedCh chan struct{}
+	var startReleaseCh chan struct{}
 	runDaemon := func(tok string) {
 		for ctx.Err() == nil {
 			claimResp := env.request(http.MethodPost, "/api/v1/machines/vdesktop/commands/claim", tok, map[string]any{"wait_seconds": 1})
@@ -179,6 +182,21 @@ func TestVirtualDesktopPoolDynamicSchedulingRelayAndStageRouting(t *testing.T) {
 			action := str(cmd, "action")
 			switch action {
 			case v1.VirtualDesktopCmdEnsureStarted:
+				startGateMu.Lock()
+				claimed := startClaimedCh
+				release := startReleaseCh
+				startClaimedCh = nil
+				startReleaseCh = nil
+				startGateMu.Unlock()
+				if claimed != nil {
+					close(claimed)
+				}
+				if release != nil {
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
 				_ = env.request(http.MethodPost, "/api/v1/machines/vdesktop/commands/"+cmdID+"/result", tok, map[string]any{
 					"ok": true, "exit_code": 0, "state": "running",
 				})
@@ -350,6 +368,51 @@ func TestVirtualDesktopPoolDynamicSchedulingRelayAndStageRouting(t *testing.T) {
 	// Now thirdBotID can acquire the freed slot!
 	thirdStart := env.request(http.MethodPost, base+"/agents/"+thirdBotID+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
 	expectStatus(t, thirdStart, http.StatusOK, "third bot acquires freed slot")
+	thirdInst, _ := thirdStart.body["instance"].(map[string]any)
+	thirdDesktopID := str(thirdInst, "id")
+	if thirdDesktopID == "" {
+		t.Fatalf("expected instance.id in acquire response, got %#v", thirdStart.body)
+	}
+
+	// Waking an expired sleeping desktop marks it 'starting' and refreshes last_activity_at before
+	// EnsureStarted completes, so a concurrent ReapIdle cannot destroy it mid-flight.
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE virtual_desktop_instances SET state = 'sleeping', last_activity_at = now() - interval '2 hours' WHERE id = $1`,
+		thirdDesktopID); err != nil {
+		t.Fatal(err)
+	}
+	claimedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	startGateMu.Lock()
+	startClaimedCh = claimedCh
+	startReleaseCh = releaseCh
+	startGateMu.Unlock()
+
+	wakeDone := make(chan response, 1)
+	go func() {
+		wakeDone <- env.request(http.MethodPost, base+"/agents/"+thirdBotID+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	}()
+	select {
+	case <-claimedCh:
+	case <-time.After(5 * time.Second):
+		close(releaseCh)
+		t.Fatal("timed out waiting for EnsureStarted command during sleeping wakeup")
+	}
+	var wakingState string
+	if err := env.pool.QueryRow(context.Background(), `SELECT state FROM virtual_desktop_instances WHERE id = $1`, thirdDesktopID).Scan(&wakingState); err != nil {
+		close(releaseCh)
+		t.Fatal(err)
+	}
+	if wakingState != v1.VirtualDesktopStateStarting {
+		close(releaseCh)
+		t.Fatalf("expected state='starting' during wakeup, got %q", wakingState)
+	}
+	if reaped := env.vdesktopPool.ReapIdle(context.Background()); reaped != 0 {
+		close(releaseCh)
+		t.Fatalf("expected 0 reaped while sleeping desktop is waking, got %d", reaped)
+	}
+	close(releaseCh)
+	expectStatus(t, <-wakeDone, http.StatusOK, "third bot wakeup completes")
 
 	// Release remaining instances and verify overview returns to 0 active with total capacity 2.
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+thirdBotID+"/bot/virtual-desktop/release", ownerToken, map[string]any{}), http.StatusOK, "release third bot desktop")

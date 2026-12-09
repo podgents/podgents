@@ -17,15 +17,16 @@ import (
 )
 
 type fakePoolBackend struct {
-	mu          sync.Mutex
-	key         string
-	running     bool
-	startCount  int
-	prepCount   int
-	stopCount   int
-	resetCount  int
-	files       map[string][]byte
-	execHandler func(argv []string, opts ExecOptions) (ExecResult, error)
+	mu             sync.Mutex
+	key            string
+	running        bool
+	startCount     int
+	prepCount      int
+	stopCount      int
+	resetCount     int
+	files          map[string][]byte
+	execHandler    func(argv []string, opts ExecOptions) (ExecResult, error)
+	copyOutHandler func(guestPath, hostPath string) error
 }
 
 func (f *fakePoolBackend) Name() string { return v1.VirtualDesktopBackendDocker }
@@ -102,8 +103,12 @@ func (f *fakePoolBackend) CopyIn(_ context.Context, _ State, hostPath, guestPath
 
 func (f *fakePoolBackend) CopyOut(_ context.Context, _ State, guestPath, hostPath string) error {
 	f.mu.Lock()
+	hook := f.copyOutHandler
 	raw, ok := f.files[guestPath]
 	f.mu.Unlock()
+	if hook != nil {
+		return hook(guestPath, hostPath)
+	}
 	if !ok {
 		return os.ErrNotExist
 	}
@@ -194,6 +199,33 @@ func TestPoolManagerMultiInstanceLifecycleAndReconcile(t *testing.T) {
 	if _, err := mgr.CopyIn(context.Background(), ws, idA, &spec, "big.bin", strings.NewReader("1234567890"), 4); err == nil {
 		t.Fatal("expected CopyIn size cap rejection")
 	}
+
+	// CopyOut rejects symlinks and directories so container symlinks cannot read host files.
+	hostSecret := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(hostSecret, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bA.mu.Lock()
+	bA.copyOutHandler = func(_, hostPath string) error {
+		return os.Symlink(hostSecret, hostPath)
+	}
+	bA.mu.Unlock()
+	var symBuf bytes.Buffer
+	if n, err := mgr.CopyOut(context.Background(), ws, idA, &spec, "/home/podgents/leak", &symBuf, 1024); err == nil || n != 0 || symBuf.Len() != 0 {
+		t.Fatalf("expected symlink CopyOut rejection, got n=%d bytes=%q err=%v", n, symBuf.String(), err)
+	}
+	bA.mu.Lock()
+	bA.copyOutHandler = func(_, hostPath string) error {
+		return os.Mkdir(hostPath, 0o700)
+	}
+	bA.mu.Unlock()
+	var dirBuf bytes.Buffer
+	if _, err := mgr.CopyOut(context.Background(), ws, idA, &spec, "/home/podgents/dir", &dirBuf, 1024); err == nil {
+		t.Fatal("expected directory CopyOut rejection")
+	}
+	bA.mu.Lock()
+	bA.copyOutHandler = nil
+	bA.mu.Unlock()
 
 	// Exec truncates oversized stdout cleanly.
 	bA.execHandler = func(_ []string, opts ExecOptions) (ExecResult, error) {

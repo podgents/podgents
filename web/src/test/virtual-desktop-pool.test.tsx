@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -92,6 +92,7 @@ function makePoolSnapshot(overrides: Partial<MachineVirtualDesktopPool> = {}): M
 
 describe("VirtualDesktopPoolCard", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -157,9 +158,64 @@ describe("VirtualDesktopPoolCard", () => {
     expect(sent.max_instances).toBe(6);
     expect(sent.revision).toBe(3);
   });
+
+  it("preserves unsaved draft edits across periodic background polls", async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(makePoolSnapshot()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            makePoolSnapshot({
+              observed: { revision: 3, docker_available: true, running_count: 2 },
+            }),
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(
+      wrap(
+        <VirtualDesktopPoolCard
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+          machine={sampleMachine}
+          canEdit
+        />,
+      ),
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const maxInput = screen.getByLabelText("最大实例数") as HTMLInputElement;
+    expect(maxInput.value).toBe("4");
+    fireEvent.change(maxInput, { target: { value: "8" } });
+    expect(maxInput.value).toBe("8");
+
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect((screen.getByLabelText("最大实例数") as HTMLInputElement).value).toBe("8");
+  });
 });
 
 describe("BotDesktopTab remote virtual desktop pool", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   const officialAgent = {
     id: "ag-official-1",
     name: "Cloud Bot",
@@ -250,5 +306,102 @@ describe("BotDesktopTab remote virtual desktop pool", () => {
     expect(screen.queryByText("官方运行时暂不支持远程桌面")).toBeNull();
     expect(screen.getByText("gpu-linux-01")).toBeTruthy();
     expect(screen.getByText("2C·2G")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "启动" })).toBeNull();
+  });
+
+  it("shows start button to wake sleeping or errored leased remote desktops", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(makePoolSnapshot().instances[0]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const onBotMutated = vi.fn();
+    const sleepingStatus: BotStatus = {
+      state: "sleeping",
+      today_wake_count: 0,
+      today_token_usage: 0,
+      open_todo_count: 0,
+      pending_followup_count: 0,
+      routine_count: 0,
+      pending_approval_count: 0,
+      memory_bytes: 0,
+      memory_max_bytes: 32768,
+      browser_session: "bot-official",
+      virtual_desktop: {
+        available: true,
+        mode: "remote",
+        source: "pool",
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 4,
+        pool_in_use: 1,
+        instance: { ...makePoolSnapshot().instances[0]!, state: "sleeping" },
+      },
+    };
+
+    const { rerender } = render(
+      wrap(
+        <BotDesktopTab
+          agent={officialAgent}
+          status={sleepingStatus}
+          liveStage={liveStage}
+          remoteStage={remoteStage}
+          stageSurface="virtual"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+          onBotMutated={onBotMutated}
+        />,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "启动" }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("/agents/ag-official-1/bot/virtual-desktop/acquire");
+    expect(onBotMutated).toHaveBeenCalledTimes(1);
+
+    rerender(
+      wrap(
+        <BotDesktopTab
+          agent={officialAgent}
+          status={{
+            ...sleepingStatus,
+            virtual_desktop: {
+              ...sleepingStatus.virtual_desktop!,
+              instance: { ...makePoolSnapshot().instances[0]!, state: "error" },
+            },
+          }}
+          liveStage={liveStage}
+          remoteStage={remoteStage}
+          stageSurface="virtual"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+        />,
+      ),
+    );
+    expect(screen.getByRole("button", { name: "启动" })).toBeTruthy();
+
+    rerender(
+      wrap(
+        <BotDesktopTab
+          agent={officialAgent}
+          status={{
+            ...sleepingStatus,
+            virtual_desktop: {
+              ...sleepingStatus.virtual_desktop!,
+              instance: { ...makePoolSnapshot().instances[0]!, state: "starting" },
+            },
+          }}
+          liveStage={liveStage}
+          remoteStage={remoteStage}
+          stageSurface="virtual"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+        />,
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "启动" })).toBeNull();
   });
 });

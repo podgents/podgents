@@ -648,6 +648,19 @@ export function BotDesktopTab({
                   </span>
                   {canManage && config ? (
                     <>
+                      {remotePoolInstance.state !== "running" && remotePoolInstance.state !== "starting" ? (
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={poolBusy}
+                          aria-label={t("settings.vdesktop.action.start")}
+                          title={t("settings.vdesktop.action.start")}
+                          onClick={() => void runPoolAction("acquire")}
+                          className="size-6 text-ink-3 hover:text-ink"
+                        >
+                          <Play className="h-3 w-3" aria-hidden="true" />
+                        </Button>
+                      ) : null}
                       <Button
                         size="icon-sm"
                         variant="ghost"

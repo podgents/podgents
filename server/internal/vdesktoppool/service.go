@@ -607,7 +607,7 @@ func (s *Service) AcquireForBot(ctx context.Context, workspaceID, agentID string
 	if _, err := uuid.Parse(agentID); err != nil {
 		return v1.VirtualDesktopInstance{}, v1.NewAPIError(v1.ErrNotFound, map[string]any{"resource": "agent"})
 	}
-	inst, created, err := s.allocateOrReuseLease(ctx, workspaceID, agentID)
+	inst, created, err := s.allocateOrReuseLease(ctx, workspaceID, agentID, ensureRunning)
 	if err != nil {
 		return v1.VirtualDesktopInstance{}, err
 	}
@@ -615,9 +615,6 @@ func (s *Service) AcquireForBot(ctx context.Context, workspaceID, agentID string
 		return inst, nil
 	}
 	if inst.State == v1.VirtualDesktopStateRunning && inst.MachineOnline {
-		_, _ = s.pool.Exec(ctx, `
-			UPDATE virtual_desktop_instances SET last_activity_at = $3, updated_at = $3
-			WHERE id = $1 AND workspace_id = $2`, inst.ID, workspaceID, s.now().UTC())
 		return inst, nil
 	}
 	spec := specFromInstance(inst)
@@ -663,7 +660,7 @@ func (s *Service) AcquireForBot(ctx context.Context, workspaceID, agentID string
 	return updated, nil
 }
 
-func (s *Service) allocateOrReuseLease(ctx context.Context, workspaceID, agentID string) (v1.VirtualDesktopInstance, bool, error) {
+func (s *Service) allocateOrReuseLease(ctx context.Context, workspaceID, agentID string, ensureRunning bool) (v1.VirtualDesktopInstance, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
@@ -702,6 +699,24 @@ func (s *Service) allocateOrReuseLease(ctx context.Context, workspaceID, agentID
 	if err == nil {
 		st := decodePoolStatus(existingStatusRaw)
 		if s.isOnline(existingLastSeen, existingRevoked) && st != nil && st.DockerAvailable {
+			if ensureRunning {
+				now := s.now().UTC()
+				if existingState == v1.VirtualDesktopStateRunning {
+					if _, uErr := tx.Exec(ctx, `
+						UPDATE virtual_desktop_instances SET last_activity_at = $3, updated_at = $3
+						WHERE id = $1 AND workspace_id = $2`, existingID, workspaceID, now); uErr != nil {
+						return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+					}
+				} else {
+					if _, uErr := tx.Exec(ctx, `
+						UPDATE virtual_desktop_instances
+						SET state = $3, error_reason = '', error_detail = '', last_activity_at = $4, updated_at = $4
+						WHERE id = $1 AND workspace_id = $2`,
+						existingID, workspaceID, v1.VirtualDesktopStateStarting, now); uErr != nil {
+						return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+					}
+				}
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
 			}
@@ -1034,10 +1049,13 @@ func (s *Service) ReleaseInstance(ctx context.Context, workspaceID, desktopID, a
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE virtual_desktop_instances SET state = 'removing', updated_at = $3
 		WHERE id = $1 AND workspace_id = $2`, inst.ID, workspaceID, s.now().UTC())
+	return s.finalizeInstanceRemoval(ctx, inst, actorKind, actorID, reason, meta)
+}
 
+func (s *Service) finalizeInstanceRemoval(ctx context.Context, inst v1.VirtualDesktopInstance, actorKind, actorID, reason string, meta RequestMeta) error {
 	if inst.MachineOnline {
 		rmCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		_, _, rmErr := s.relay.Dispatch(rmCtx, workspaceID, inst.MachineID, v1.VirtualDesktopCommand{
+		_, _, rmErr := s.relay.Dispatch(rmCtx, inst.WorkspaceID, inst.MachineID, v1.VirtualDesktopCommand{
 			DesktopID:      inst.ID,
 			Action:         v1.VirtualDesktopCmdRemove,
 			TimeoutSeconds: 20,
@@ -1049,16 +1067,80 @@ func (s *Service) ReleaseInstance(ctx context.Context, workspaceID, desktopID, a
 	}
 
 	if _, err := s.pool.Exec(ctx, `
-		DELETE FROM virtual_desktop_instances WHERE id = $1 AND workspace_id = $2`, inst.ID, workspaceID); err != nil {
+		DELETE FROM virtual_desktop_instances WHERE id = $1 AND workspace_id = $2`, inst.ID, inst.WorkspaceID); err != nil {
 		return v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	_ = audit.Write(ctx, s.pool, audit.Entry{
-		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
+		WorkspaceID: inst.WorkspaceID, ActorKind: actorKind, ActorID: actorID,
 		Action: "vdesktop.instance.release", TargetKind: "virtual_desktop", TargetID: inst.ID,
 		RequestID: meta.RequestID, TraceID: meta.TraceID,
 		Details: map[string]any{"machine_id": inst.MachineID, "agent_id": inst.AgentID, "reason": reason},
 	})
 	return nil
+}
+
+// claimIdleForRemoval re-validates idle eligibility under a row lock and atomically transitions the
+// instance to 'removing' so concurrent wakeups or active runs/takeovers cannot be evicted mid-flight.
+func (s *Service) claimIdleForRemoval(ctx context.Context, workspaceID, desktopID string) (v1.VirtualDesktopInstance, bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return v1.VirtualDesktopInstance{}, false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	now := s.now().UTC()
+	var lockedID string
+	err = tx.QueryRow(ctx, `
+		SELECT i.id::text
+		FROM virtual_desktop_instances i
+		WHERE i.workspace_id = $1
+		  AND i.id = $2
+		  AND i.idle_sleep_minutes > 0
+		  AND i.state IN ('running', 'sleeping', 'error')
+		  AND i.last_activity_at + (i.idle_sleep_minutes * interval '1 minute') <= $3
+		  AND (i.agent_id IS NULL OR NOT EXISTS (
+		      SELECT 1 FROM runs r
+		      WHERE r.workspace_id = i.workspace_id
+		        AND r.agent_id = i.agent_id
+		        AND r.state IN ('queued', 'leased', 'running', 'waiting')
+		  ))
+		  AND (i.agent_id IS NULL OR NOT EXISTS (
+		      SELECT 1 FROM agent_bot_takeovers t
+		      WHERE t.workspace_id = i.workspace_id
+		        AND t.agent_id = i.agent_id
+		        AND t.status IN ('pending', 'in_control')
+		        AND t.expires_at > $3
+		  ))
+		FOR UPDATE OF i`, workspaceID, desktopID, now).Scan(&lockedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v1.VirtualDesktopInstance{}, false, nil
+	}
+	if err != nil {
+		return v1.VirtualDesktopInstance{}, false, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE virtual_desktop_instances SET state = 'removing', updated_at = $3
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, lockedID, now); err != nil {
+		return v1.VirtualDesktopInstance{}, false, err
+	}
+	row := tx.QueryRow(ctx, `
+		SELECT i.id::text, i.workspace_id::text, i.machine_id::text, coalesce(m.name, ''), m.last_seen_at, m.revoked_at,
+		       coalesce(i.agent_id::text, ''), coalesce(a.name, ''),
+		       i.backend, i.state, i.cpus, i.memory_mib, i.shm_size_mib, i.pids_limit,
+		       i.resolution, i.image, i.idle_sleep_minutes, i.error_reason, i.error_detail,
+		       i.leased_at, i.last_activity_at, i.created_at, i.updated_at
+		FROM virtual_desktop_instances i
+		LEFT JOIN machines m ON m.workspace_id = i.workspace_id AND m.id = i.machine_id
+		LEFT JOIN agents a ON a.workspace_id = i.workspace_id AND a.id = i.agent_id
+		WHERE i.workspace_id = $1 AND i.id = $2`, workspaceID, lockedID)
+	inst, err := s.scanInstance(row)
+	if err != nil {
+		return v1.VirtualDesktopInstance{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return v1.VirtualDesktopInstance{}, false, err
+	}
+	return inst, true, nil
 }
 
 // ReapIdle releases pooled desktop instances past idle_sleep_minutes that have no active run,
@@ -1110,12 +1192,17 @@ func (s *Service) ReapIdle(ctx context.Context) int {
 		}
 		sessionName := v1.VirtualDesktopInstanceStageSession(c.id)
 		if s.hasActiveViewers != nil && c.agentID != "" && s.hasActiveViewers(c.ws, c.agentID, sessionName) {
+			touchNow := s.now().UTC()
 			_, _ = s.pool.Exec(ctx, `
 				UPDATE virtual_desktop_instances SET last_activity_at = $3, updated_at = $3
-				WHERE id = $1 AND workspace_id = $2`, c.id, c.ws, now)
+				WHERE id = $1 AND workspace_id = $2`, c.id, c.ws, touchNow)
 			continue
 		}
-		if err := s.ReleaseInstance(ctx, c.ws, c.id, "system", "vdesktop-reaper", "idle_expired", RequestMeta{}); err == nil {
+		inst, claimed, err := s.claimIdleForRemoval(ctx, c.ws, c.id)
+		if err != nil || !claimed {
+			continue
+		}
+		if err := s.finalizeInstanceRemoval(ctx, inst, "system", "vdesktop-reaper", "idle_expired", RequestMeta{}); err == nil {
 			reaped++
 		}
 	}

@@ -662,7 +662,7 @@ func (m *PoolManager) CopyOut(
 	if err != nil {
 		return 0, err
 	}
-	if info.IsDir() {
+	if !info.Mode().IsRegular() {
 		return 0, errors.New("copy-out supports regular files only")
 	}
 	if info.Size() > maxBytes {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, MoreHorizontal, Power, RotateCw, Trash2 } from "lucide-react";
 
 import { AgentMark } from "@/components/agents/AgentMark";
@@ -124,6 +124,7 @@ export function VirtualDesktopPoolCard({
   const format = useFormat();
   const { toast } = useToast();
   const [data, setData] = useState<MachineVirtualDesktopPool | null>(initialData);
+  const latestConfigRef = useRef<VirtualDesktopPoolConfig | null>(initialData?.config ?? null);
   const [draft, setDraft] = useState<PoolDraft | null>(() => (initialData ? draftFromConfig(initialData.config) : null));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -133,9 +134,11 @@ export function VirtualDesktopPoolCard({
     async (signal?: AbortSignal) => {
       try {
         const next = await getMachineVirtualDesktopPool(config, machine.id, signal);
+        const prevConfig = latestConfigRef.current;
+        latestConfigRef.current = next.config;
         setData(next);
         setDraft((prev) => {
-          if (!prev || !data || !isDraftDirty(data.config, prev)) {
+          if (!prev || !prevConfig || !isDraftDirty(prevConfig, prev)) {
             return draftFromConfig(next.config);
           }
           return prev;
@@ -211,6 +214,7 @@ export function VirtualDesktopPoolCard({
         idle_sleep_minutes: nextDraft.idleSleepMinutes,
         revision: data.config.revision,
       });
+      latestConfigRef.current = updated.config;
       setData(updated);
       setDraft(draftFromConfig(updated.config));
       toast({ message: t("settings.saved") });
