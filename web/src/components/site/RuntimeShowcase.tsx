@@ -22,7 +22,7 @@ export const SUPPORTED_RUNTIMES: RuntimeItem[] = [
   { tool: "pi", name: "Pi", protocol: "Pi RPC", group: "core" },
   { tool: "gemini", name: "Gemini CLI", protocol: "ACP v1", group: "acp" },
   { tool: "cursor", name: "Cursor Agent", protocol: "native", group: "native" },
-  { tool: "antigravity", name: "Antigravity", protocol: "native", group: "native" },
+  { tool: "antigravity", name: "Antigravity", protocol: "ACP v1", group: "acp" },
   { tool: "copilot", name: "GitHub Copilot", protocol: "native", group: "native" },
   { tool: "opencode", name: "OpenCode", protocol: "native", group: "native" },
   { tool: "qwen", name: "Qwen Code", protocol: "stream-json", group: "claude" },

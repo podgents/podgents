@@ -107,8 +107,8 @@ PodGents 内置 **29 种编程 CLI** 原生协议适配器（详见 [`docs/AGENT
 | **Claude `stream-json`** | Claude Code、CodeBuddy Code、Qoder CLI、Qoder CN CLI、Qwen Code |
 | **Codex `app-server`** | OpenAI Codex |
 | **Pi RPC** | Pi（同时内置于控制端与桌面端） |
-| **ACP v1** | Gemini CLI、Kimi Code CLI、Hermes、Reasonix、Kiro CLI、TRAE CLI、Grok Build CLI、QwenPaw、MiniMax Code、DimCode、ZeroClaw、Cline CLI、Kilo Code CLI、Goose |
-| **原生 JSON / Stream** | Cursor Agent、Antigravity、GitHub Copilot CLI、OpenCode、DevEco Code、CodeArts Agent、OpenClaw、DSH |
+| **ACP v1** | Gemini CLI、Antigravity、Kimi Code CLI、Hermes、Reasonix、Kiro CLI、TRAE CLI、Grok Build CLI、QwenPaw、MiniMax Code、DimCode、ZeroClaw、Cline CLI、Kilo Code CLI、Goose |
+| **原生 JSON / Stream** | Cursor Agent、GitHub Copilot CLI、OpenCode、DevEco Code、CodeArts Agent、OpenClaw、DSH |
 
 ---
 
