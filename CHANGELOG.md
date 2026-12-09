@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.1.0.4] - 2026-12-09 — controlplane
+
+### Added
+
+- Remote dynamic virtual desktop pool backend (`0021_virtual_desktop_pool`), including least-loaded multi-instance machine leasing, in-memory long-poll command and payload relay, idle instance reaper respecting active runs, takeovers, and stage viewers, pool configuration and lifecycle HTTP endpoints, `infra.machine.vdesktop.configure` permission, Bot `desktop_source` (`auto`, `local`, `pool`) preference, and cross-machine `vdesktop-<id>` remote stage routing (including Official Runtime Bots).
+- Cache-aware `bot_home` session rotation and invisible session archives (`0020_bot_cache_aware_context`), featuring three-layer provider cache TTL sensing (`agent_cache_ttl_profiles`), automatic epoch archiving (`agent_bot_session_archives`) with deterministic extractive summaries and optional async LLM upgrade, slimmed post-rotation bootstrap handoffs with bounded anchor tails, and read-only traceback endpoints (`GET /agents/{agent_id}/bot/archives`, `GET /agents/{agent_id}/bot/archives/{epoch}/messages`, plus `to_sequence` and `query` filters on topic messages).
+
+### Changed
+
+- Increased the default Bot `MEMORY.md` capacity limit from 16 KiB to 32 KiB (`0019_bot_memory_max_bytes`).
+
+### Fixed
+
+- Enforced the archive anchor token budget when pending inputs exist during post-rotation `bot_home` context assembly.
+- Hardened remote virtual desktop pool leasing and reaping with transactional `FOR UPDATE` state transitions and idle-eligibility re-verification before instance removal.
+
+## [0.1.0.4] - 2026-12-09 — web
+
+### Added
+
+- Redesigned Live Stage with selectable **Embedded** (default) and **Floating** presentation modes across Electron desktop (`DesktopLiveStageHost`) and remote Bot stages, including a draggable corner-snapping floating PiP mini-window (`BotFloatingStageWindow`), redesigned embedded preview and expanded focus studio modal (`BotStageDialog`), topbar kinetic activity pill, and mode switchers in stage chrome, Bot Desktop tab, and Desktop Settings.
+- Remote virtual desktop pool management (`VirtualDesktopPoolCard` in `MachineDetail`), Bot `desktop_source` (`auto`/`local`/`pool`) selector in `BotConfigPane`, and remote virtual desktop preview and lifecycle controls (including wake/start for sleeping or errored leases and Official Runtime Bot support) in `BotDesktopTab`.
+
+### Changed
+
+- Updated Bot `MEMORY.md` capacity limit handling to 32 KiB.
+
+### Fixed
+
+- Kept shimmer text labels visible with a continuous sweep animation (`shimmer.tsx`).
+- Restored embedded Live Stage view after foreground approval prompts, fixed remote PiP state synchronization, and refined stage header spacing.
+- Preserved unsaved draft edits in `VirtualDesktopPoolCard` across periodic machine config polling.
+
+## [0.1.0.4] - 2026-12-09 — daemon
+
+### Added
+
+- Multi-instance Docker virtual desktop pool worker (`PoolManager`, `PoolWorker`) with isolated per-instance state, loopback-only stream binding, `capacity=0` dedicated desktop host mode, cross-machine `botstage` `vdesktop` routing, Official Runtime remote `vdesktop` shim and skill injection, and remote `vdesktop` CLI mode.
+- Per-step live context and cache telemetry (`context_tokens`, `context_window`, `initial_input_tokens`, `initial_cache_read_tokens`, `cache_ttl_seconds`) on run `Usage` payloads.
+- Read-only Bot archive and message traceback CLI commands (`podgents bot archive list|search|messages`, plus `--to-sequence` and `--query` on `podgents topic message list`).
+
+### Fixed
+
+- Fixed BoxLite virtual desktop container startup, port publishing, and bearer-token file mounting on Apple Silicon macOS.
+- Rejected non-regular files (including symlinks and directories) in `PoolManager.CopyOut` to prevent host file reads via container symlinks.
+
+## [0.1.0-4] - 2026-12-09 — desktop
+
+### Added
+
+- Embedded Live Stage mode inside the main Electron window via an isolated `WebContentsView` with 16:10 proportions, left-edge resize handle, modal occlusion guard, and automatic floating fallback for pending foreground approvals when the main window is minimized or hidden.
+- Frameless transparent obsidian-glass floating Live Stage chassis with magnetic edge snapping, Dynamic-Island collapsed capsule, edge-to-edge mini viewport, optical corner reticles during interactive takeover, and harmonized foreground shield visuals.
+
+### Fixed
+
+- Prevented macOS titlebar drag regions from blocking overlay header buttons.
+- Restored embedded Live Stage view after foreground prompts and refined stage header spacing.
+
 ## [0.1.0.3] - 2026-12-08 — controlplane
 
 ### Added
