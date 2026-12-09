@@ -6735,7 +6735,7 @@ paths:
               properties:
                 attempt_id: { type: string }
                 daemon_instance: { type: string }
-                tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+                tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
                 tool_version: { type: string }
                 model: { type: string }
                 session_reuse: { type: string, enum: [resumed, rebuilt, new] }
@@ -7601,7 +7601,7 @@ components:
     StatsToolFilter:
       name: tool
       in: query
-      schema: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+      schema: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
       description: 只统计该工具承接过尝试的运行。
     StatsAppFilter:
       name: app_id
@@ -8148,7 +8148,7 @@ components:
           enum: [machine, official, local]
           description: machine 使用自选机器上已安装的工具；official 使用平台内置 Pi；local 使用桌面端内置 Pi，只对本人生效
         machine_id: { type: string, description: 自选机器为所选机器；official 为平台自带的官方运行时机器；local 为空 }
-        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
         model: { type: string, description: 机器上报目录里的模型标识；空表示工具默认 }
         thinking_level: { type: string, description: 该模型的思考等级；空表示工具默认 }
         fast_mode: { type: boolean, description: 仅在该模型上报了更快档位时可用 }
@@ -8495,7 +8495,7 @@ components:
             custom: { type: boolean }
             detected_from: { type: string }
             machine_id: { type: string }
-            tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+            tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
         auto_update:
           type: boolean
           description: 开启后控制端按来源周期拉取最新内容；手动创建的技能恒为 false
@@ -8574,7 +8574,7 @@ components:
       type: object
       required: [tool, name, path, hash]
       properties:
-        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
         name: { type: string }
         description: { type: string }
         path: { type: string, description: 技能所在的本机目录（工具自有目录或共享 Agent Skills 目录） }
@@ -8585,7 +8585,7 @@ components:
       type: object
       required: [tool, name]
       properties:
-        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
         name: { type: string }
         transport: { type: string, enum: [stdio, http, sse] }
         source: { type: string, description: 配置来源（user/plugin 等）；未知时省略 }
@@ -8593,7 +8593,7 @@ components:
       type: object
       required: [tool, name, path, enabled]
       properties:
-        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
         name: { type: string }
         path: { type: string }
         enabled: { type: boolean, description: 是否在本次执行中交给工具；工具不支持逐项控制时只能整体开关 }
@@ -8628,7 +8628,7 @@ components:
         name: { type: string, maxLength: 80 }
         visibility: { type: string, enum: [private, public] }
         machine_id: { type: string }
-        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
         model: { type: string, maxLength: 80, description: 工具不支持模型选择时拒绝保存 }
         thinking_level:
           type: string
@@ -9621,7 +9621,7 @@ components:
       type: object
       required: [tool, installed]
       properties:
-        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
         installed: { type: boolean }
         version: { type: string }
         authenticated: { type: boolean, description: 仅在工具提供可核验的登录状态时出现；缺失表示未能判定 }
@@ -10959,7 +10959,7 @@ components:
         project_id: { type: string }
         topic_id: { type: string }
         agent_id: { type: string }
-        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose] }
+        tool: { type: string, enum: [claude-code, codex, pi, gemini, qoder, qoderclicn, cursor, codebuddy, qwen, kimi, copilot, opencode, deveco, codearts, openclaw, hermes, reasonix, kiro, traecli, grok, antigravity, qwenpaw, mcode, dsh, dim, zeroclaw, cline, kilo, goose, command-code] }
         app_id: { type: string }
         environment_id: { type: string }
     StatsScope:

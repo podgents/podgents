@@ -52,6 +52,7 @@ const TOOLS: FilterOption[] = [
   { id: "cline", name: "Cline CLI" },
   { id: "kilo", name: "Kilo Code CLI" },
   { id: "goose", name: "Goose" },
+  { id: "command-code", name: "Command Code" },
 ];
 
 const PRESETS: { value: StatsRangePreset; labelKey: "stats.range.today" | "stats.range.7d" | "stats.range.30d" | "stats.range.custom" }[] = [

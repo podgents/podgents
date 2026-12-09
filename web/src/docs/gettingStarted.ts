@@ -10,8 +10,8 @@ export const GETTING_STARTED_DOCS: DocPage[] = [
       en: "Introduction to PodGents",
     },
     summary: {
-      "zh-CN": "把 Claude Code、Codex、Gemini 等 29+ 编程助手请进同一个自部署工作空间，一起讨论、写代码、过审批、发上线。",
-      en: "Turn your coding agents into a team that ships—bring 29+ coding CLIs into one self-hosted workspace.",
+      "zh-CN": "把 Claude Code、Codex、Gemini 等 30+ 编程助手请进同一个自部署工作空间，一起讨论、写代码、过审批、发上线。",
+      en: "Turn your coding agents into a team that ships—bring 30+ coding CLIs into one self-hosted workspace.",
     },
     body: {
       "zh-CN": `## 什么是 PodGents
@@ -21,7 +21,7 @@ export const GETTING_STARTED_DOCS: DocPage[] = [
 当你同时开着几个终端跑 Claude Code、Codex、Gemini CLI，又在 CI、Kubernetes 面板和聊天群之间来回贴报错时，PodGents 把这些事放进**同一个可自部署的工作空间**：
 
 - **以话题承载人与多 Agent 协作**：支持指定 \`@\` 发言、自由讨论、子话题并行拆解、可复用工作群与多步自动化流程。
-- **原生接入 29+ 种 Agent CLI**：通过本机 Daemon、桌面端内置本地运行时或控制端官方运行时执行，支持多槽位运行时池与配额感知故障转移。
+- **原生接入 30+ 种 Agent CLI**：通过本机 Daemon、桌面端内置本地运行时或控制端官方运行时执行，支持多槽位运行时池与配额感知故障转移。
 - **权限跟随发起人**：公开共享 Agent 只共享使用资格，不共享创建者凭据；高危操作通过绑定目标与参数的**单次提权卡片**临时放行。
 - **从 Git 提交到多集群 Pod**：固定 Commit 构建镜像、按环境版本化管理配置与信封加密密钥、多集群滚动发布、配置快照一键回滚。
 - **免开端口 SSH 与全栈可观测**：走现有 HTTPS 端口的 WebSocket SSH 网关、自定义控制台桌面、Prometheus 兼容监控与告警规则。
@@ -50,7 +50,7 @@ export const GETTING_STARTED_DOCS: DocPage[] = [
 Instead of juggling Claude Code in one terminal, Codex in another, CI tabs, Kubernetes dashboards, and disconnected chat threads, PodGents brings your people, coding agents, builds, rollouts, monitoring, and terminals into **one self-hosted workspace**:
 
 - **Topics designed for multi-agent work**: Directed \`@mention\` or Free Discussion, branchable subtopics with parent writeback, reusable Work Groups, and multi-step Automations.
-- **29+ native Agent CLI runtimes**: Run on your own machines via \`podgents daemon\`, the Desktop App's local runtime, or the built-in Official Runtime—with Runtime Pools and quota-aware failover.
+- **30+ native Agent CLI runtimes**: Run on your own machines via \`podgents daemon\`, the Desktop App's local runtime, or the built-in Official Runtime—with Runtime Pools and quota-aware failover.
 - **Invoker-scoped zero-trust permissions**: Public agents never share the creator's credentials. High-impact actions send an inline **Single-Use Elevation** approval card bound to the exact target and parameters.
 - **Git commit to multi-cluster Pods**: Commit-pinned container builds, per-environment config snapshots, envelope-encrypted secrets, cross-env diff sync, and snapshot rollbacks.
 - **Zero-port SSH & full observability**: WebSocket SSH over your existing HTTPS port, customizable Console Desktop, Prometheus-compatible metrics, alerting, and Token usage analytics.
@@ -138,7 +138,7 @@ podgents daemon service install --managed
 podgents daemon tools --output=json
 \`\`\`
 
-Daemon 会自动探测本机已安装的 29+ 种 Agent CLI、登录状态、模型列表与本机 Skills/MCP，随后你即可在 **Agent** 页面创建智能体并开始协作。
+Daemon 会自动探测本机已安装的 30+ 种 Agent CLI、登录状态、模型列表与本机 Skills/MCP，随后你即可在 **Agent** 页面创建智能体并开始协作。
 
 ## 3. 安装桌面客户端（可选）
 

@@ -42,9 +42,10 @@ export const RUNTIME_LOGOS: Partial<Record<AgentTool, string>> = {
   "cline": "/runtimes/cline.svg",
   "kilo": "/runtimes/kilo.svg",
   "goose": "/runtimes/goose.svg",
+  "command-code": "/runtimes/command-code.svg",
 };
 
-export const MONOCHROME_LOGOS = new Set<AgentTool>(["grok", "cline", "goose"]);
+export const MONOCHROME_LOGOS = new Set<AgentTool>(["grok", "cline", "goose", "command-code"]);
 
 export function RuntimeLogo({ tool, className }: { tool: AgentTool; className?: string }) {
   const src = RUNTIME_LOGOS[tool] ?? "/runtimes/runtime.svg";

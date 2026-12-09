@@ -64,6 +64,7 @@ const (
 	Cline       Tool = "cline"
 	Kilo        Tool = "kilo"
 	Goose       Tool = "goose"
+	CommandCode Tool = "command-code"
 )
 
 // All returns all supported tools (order comes from the descriptor table).
@@ -299,18 +300,36 @@ func (d *Detector) DetectAll(ctx context.Context) []Detection {
 
 // Detect probes a single tool.
 func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
-	binary := strings.TrimSpace(d.Paths[tool])
+	override := strings.TrimSpace(d.Paths[tool])
+	binary := override
+	candidates := []string{override}
 	if binary == "" {
 		binary = DefaultBinary(tool)
+		candidates = BinaryCandidates(tool)
 	}
 	detection := Detection{
 		Tool:         tool,
 		Binary:       binary,
 		Capabilities: unsupportedCapabilities("工具未安装"),
 	}
-	path, err := d.LookPath(binary)
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+	var (
+		path      string
+		lookupErr error
+	)
+	for _, candidate := range candidates {
+		resolved, err := d.LookPath(candidate)
+		if err == nil {
+			path = resolved
+			lookupErr = nil
+			break
+		}
+		// Keep a permission/lookup failure over a subsequent ErrNotFound so broken installs stay distinguishable.
+		if lookupErr == nil || (errors.Is(lookupErr, exec.ErrNotFound) || errors.Is(lookupErr, os.ErrNotExist)) {
+			lookupErr = err
+		}
+	}
+	if lookupErr != nil {
+		if errors.Is(lookupErr, exec.ErrNotFound) || errors.Is(lookupErr, os.ErrNotExist) {
 			detection.Reason = "not_installed"
 		} else {
 			// Existing but non-executable files (permissions/ownership) are reported separately from "not installed".
@@ -453,8 +472,42 @@ func (d *Detector) probeAuth(ctx context.Context, tool Tool, path string) (*bool
 	case Antigravity:
 		output, err := d.Run(probeCtx, path, "models")
 		return parseAntigravityAuth(output, err)
+	case CommandCode:
+		output, err := d.Run(probeCtx, path, "status", "--json")
+		return parseCommandCodeAuth(output, err)
 	default:
 		return nil, "auth_status_unsupported"
+	}
+}
+
+// parseCommandCodeAuth reads login readiness from `command-code status --json`, falling back to text matching.
+func parseCommandCodeAuth(output string, err error) (*bool, string) {
+	trimmed := strings.TrimSpace(output)
+	if err != nil && trimmed == "" {
+		return nil, "auth_status_unavailable"
+	}
+	if idx := strings.Index(trimmed, "{"); idx >= 0 {
+		var status struct {
+			Authenticated *bool  `json:"authenticated"`
+			Error         string `json:"error"`
+		}
+		if jsonErr := json.Unmarshal([]byte(trimmed[idx:]), &status); jsonErr == nil && status.Authenticated != nil {
+			if !*status.Authenticated && strings.TrimSpace(status.Error) != "" {
+				return nil, "auth_status_unreadable"
+			}
+			return status.Authenticated, ""
+		}
+	}
+	text := strings.ToLower(output + " " + errorText(err))
+	switch {
+	case strings.Contains(text, "not authenticated"), strings.Contains(text, "not logged in"):
+		loggedIn := false
+		return &loggedIn, ""
+	case strings.Contains(text, "authenticated"), strings.Contains(text, "logged in"):
+		loggedIn := true
+		return &loggedIn, ""
+	default:
+		return nil, "auth_status_unreadable"
 	}
 }
 
@@ -589,7 +642,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 	// Text-mode tools: only "single run + plain-text output" is wired up; there are no structured events, usage, or append entry points.
 	// These tools still run, but the capability matrix must honestly state what is not wired up and must not infer from strings in --help.
 	if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP {
-		if tool == Antigravity && !strings.Contains(strings.ToLower(help), "acp") {
+		if (tool == Antigravity || tool == CommandCode) && !strings.Contains(strings.ToLower(help), "acp") {
 			return unsupportedCapabilities("当前版本未暴露 acp 子命令")
 		}
 		// ACP provides structured message/tool/usage notifications and session resume; model selection and in-app injection also go through protocol methods.
@@ -603,7 +656,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		}
 		resumeNote := "ACP session/load 续接同一会话"
 		switch tool {
-		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity:
+		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode:
 			resumeNote = "ACP session/resume 续接同一会话"
 		}
 		modelCap := Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_model"}
@@ -614,6 +667,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model）"}
 		case Antigravity:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / thought_level）"}
+		case CommandCode:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / effort）"}
 		}
 		mcpCap := Capability{Name: CapabilityMCP, Status: StatusSupported, Note: "session/new 的 mcpServers（HTTP 传输）"}
 		if tool == ZeroClaw {
@@ -624,7 +679,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		usageCap := Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 usage 通知（工具不报时为缺失）"}
 		if tool == Cline {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusUnsupported, Note: "cline ACP 当前不通过 usage_update 或 PromptResponse 上报 Token 用量"}
-		} else if tool == Antigravity {
+		} else if tool == Antigravity || tool == CommandCode {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/prompt 结果与 usage_update 含用量"}
 		}
 		skills := Capability{Name: CapabilitySkills, Status: StatusUnsupported, Note: "当前协议未确认原生技能机制"}
@@ -639,6 +694,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 kilo skills；项目 .kilo/skills、全局 ~/.kilo/skills"}
 		case Goose:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 goose skills；项目 .agents/skills、全局 ~/.agents/skills"}
+		case CommandCode:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 command-code skills；项目 .commandcode/skills、全局 ~/.commandcode/skills"}
 		}
 		return []Capability{
 			appendCap,
