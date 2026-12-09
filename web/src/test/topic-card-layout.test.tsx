@@ -11,6 +11,7 @@ import {
   CARD_ROW_UNIT,
   cardHeightForRows,
   clampCardSize,
+  clampResizeDimension,
   defaultCardSize,
   packTopicGrid,
   readGridPreferences,
@@ -435,6 +436,38 @@ describe("离散网格布局引擎、状态尺寸与本地固定持久化", () =
         maxRow: 4,
       }),
     ).toEqual({ col: 1, row: 4 });
+
+    // Hysteresis deadband prevents sibling flicker when hovering right on a cell seam.
+    const colStep = colW + CARD_GRID_GAP;
+    expect(
+      resolveGridDropSlot({
+        x: colStep * 0.54,
+        y: 0,
+        colSpan: 1,
+        cols: 3,
+        colWidth: colW,
+        maxRow: 4,
+        currentSlot: { col: 0, row: 0 },
+      }),
+    ).toEqual({ col: 0, row: 0 });
+    expect(
+      resolveGridDropSlot({
+        x: colStep * 0.62,
+        y: 0,
+        colSpan: 1,
+        cols: 3,
+        colWidth: colW,
+        maxRow: 4,
+        currentSlot: { col: 0, row: 0 },
+      }),
+    ).toEqual({ col: 1, row: 0 });
+
+    // Resize dimension tracks pointer 1:1 inside valid span bounds and resists softly past limits.
+    expect(clampResizeDimension(400, 220, 692)).toBe(400);
+    expect(clampResizeDimension(100, 220, 692, 18)).toBeGreaterThan(202);
+    expect(clampResizeDimension(100, 220, 692, 18)).toBeLessThan(220);
+    expect(clampResizeDimension(900, 220, 692, 18)).toBeGreaterThan(692);
+    expect(clampResizeDimension(900, 220, 692, 18)).toBeLessThan(710);
   });
 });
 
@@ -462,7 +495,7 @@ describe("话题页离散网格视图与交互", () => {
     expect(card1.closest("[data-topic-tile='t1']")).toHaveAttribute("data-row-span", "2");
     expect(card2.closest("[data-topic-tile='t2']")).toHaveAttribute("data-row-span", "2");
     expect(cardDone.closest("[data-topic-tile='t-done']")).toHaveAttribute("data-row-span", "1");
-    expect(card1.querySelector(".tc-running-border")).toBeInTheDocument();
+    expect(card1.querySelector(".tc-running-border .tc-running-spinner")).toBeInTheDocument();
     expect(card2.querySelector(".tc-running-border")).toBeNull();
     expect(readTopicLayout("w1:u1")).toBe("cards");
 
@@ -692,6 +725,14 @@ describe("话题页离散网格视图与交互", () => {
     expect(subCard2).toHaveAttribute("data-subtopic", "true");
     expect(parentTile.querySelector(".tc-deck-stack")).toBeNull();
 
+    // Hovering a parent or subtopic highlights the whole family directly via DOM attributes.
+    fireEvent.mouseEnter(parentCard);
+    expect(parentCard).toHaveAttribute("data-family-active", "true");
+    expect(subCard1).toHaveAttribute("data-family-active", "true");
+    fireEvent.mouseLeave(parentCard);
+    expect(parentCard).not.toHaveAttribute("data-family-active");
+    expect(subCard1).not.toHaveAttribute("data-family-active");
+
     // Dormant subtopic exposes inline start action directly on its card.
     const startBtn = within(subCard2).getByRole("button", { name: "开始讨论" });
     fireEvent.click(startBtn);
@@ -736,22 +777,56 @@ describe("话题页离散网格视图与交互", () => {
 
       render(<Harness />);
       const card3 = await screen.findByRole("article", { name: "边缘节点健康巡检" });
+      const tile3 = card3.closest("[data-topic-tile='t3']") as HTMLElement;
       const leftHandle = within(card3).getByRole("button", { name: "向左侧拖动调整网格大小，双击恢复默认" });
 
       // Drag leftward and downward from the bottom-left corner of the rightmost card.
+      const initialHeight = Number.parseFloat(tile3.style.height);
       fireEvent(
         leftHandle,
         new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 900, clientY: 350 }),
       );
       await waitFor(() => {
-        expect(card3.closest("[data-topic-tile='t3']")).toHaveAttribute("data-resizing", "true");
+        expect(tile3).toHaveAttribute("data-resizing", "true");
       });
+      // Moving 90px down tracks the pointer 1:1 on the live DOM height before snapping on release.
+      window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 900, clientY: 440 }));
+      await waitFor(() => {
+        expect(Number.parseFloat(tile3.style.height)).toBeCloseTo(initialHeight + 90, 0);
+      });
+
+      // Drag further into 2x3 range and release -> commits snapped discrete spans.
       window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 520, clientY: 580 }));
       window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
 
       await waitFor(() => {
         expect(readGridPreferences("w1:u1").sizes.t3).toEqual({ colSpan: 2, rowSpan: 3 });
       });
+
+      // Pressing Escape mid-drag restores both dragged tile and displaced siblings cleanly.
+      const card1 = await screen.findByRole("article", { name: "集群网关限流改造" });
+      const tile1 = card1.closest("[data-topic-tile='t1']") as HTMLElement;
+      const card2 = await screen.findByRole("article", { name: "日志采样成本优化" });
+      const tile2 = card2.closest("[data-topic-tile='t2']") as HTMLElement;
+      const origT1 = tile1.style.transform;
+      const origT2 = tile2.style.transform;
+      const header2 = card2.querySelector(".tc-head") as HTMLElement;
+      fireEvent(
+        header2,
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 80 }),
+      );
+      window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 40, clientY: 80 }));
+      await waitFor(() => {
+        expect(tile2).toHaveAttribute("data-dragging", "true");
+        expect(tile1.style.transform).not.toBe(origT1);
+      });
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await waitFor(() => {
+        expect(tile2).not.toHaveAttribute("data-dragging");
+        expect(tile1.style.transform).toBe(origT1);
+        expect(tile2.style.transform).toBe(origT2);
+      });
+      expect(readGridPreferences("w1:u1").pinned.t2).toBeUndefined();
 
       // Quick reply expands on focus and auto-collapses when clicking outside while empty.
       const quickInput = within(card3).getByPlaceholderText("回复或输入 @ 提及…");

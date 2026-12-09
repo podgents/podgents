@@ -112,7 +112,6 @@ export interface TopicCardProps {
   canManage: boolean;
   highlighted?: boolean;
   arrived?: boolean;
-  settled?: boolean;
   detailOpen?: boolean;
   /** Render inside an existing Console WidgetShell without outer grid slot positioning or resize handles. */
   embedded?: boolean;
@@ -137,16 +136,18 @@ export interface TopicCardProps {
   positionPinned?: boolean;
   hasCustomSize?: boolean;
   subtopicsExpanded?: boolean;
+  parentId?: string;
   parentTitle?: string;
+  familyRootId?: string;
   familyAccent?: string;
-  familyActive?: boolean;
-  unfolding?: boolean;
-  unfoldStyle?: CSSProperties;
-  onFamilyHover?: (active: boolean) => void;
+  unfoldDx?: number;
+  unfoldDy?: number;
+  unfoldDelay?: number;
+  onFamilyHover?: (familyId: string | null) => void;
   onDragStart?: (event: ReactPointerEvent<HTMLElement>, topicId: string) => void;
   onUnpinPosition?: (topicId: string) => void;
   onToggleSubtopics?: (topicId: string, subtopics?: readonly SubtopicSummary[]) => void;
-  onLocateParent?: () => void;
+  onLocateParent?: (parentId: string) => void;
   onResizePreset?: (topicId: string, size: TopicCardSize) => void;
   onResizeStart?: (event: ReactPointerEvent<HTMLElement>, topicId: string, edge: CardResizeEdge) => void;
   onResetSize?: (topicId: string) => void;
@@ -180,7 +181,6 @@ export const TopicCard = memo(function TopicCard({
   canManage,
   highlighted = false,
   arrived = false,
-  settled = false,
   detailOpen = false,
   embedded = false,
   compact = false,
@@ -199,11 +199,13 @@ export const TopicCard = memo(function TopicCard({
   positionPinned = false,
   hasCustomSize = false,
   subtopicsExpanded = false,
+  parentId,
   parentTitle,
+  familyRootId,
   familyAccent,
-  familyActive = false,
-  unfolding = false,
-  unfoldStyle,
+  unfoldDx,
+  unfoldDy,
+  unfoldDelay,
   onFamilyHover,
   onDragStart,
   onUnpinPosition,
@@ -753,11 +755,18 @@ export const TopicCard = memo(function TopicCard({
     el.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
   }, [embedded, resizing, dragging, rect?.x, rect?.y, rect?.width, rect?.height]);
 
+  const unfolding = unfoldDx !== undefined && unfoldDy !== undefined;
   const slotStyle: CSSProperties | undefined = !embedded && rect
     ? {
         ["--tc-i" as string]: Math.min(index, 12),
         ...(familyAccent ? { ["--tc-family-accent" as string]: familyAccent } : undefined),
-        ...unfoldStyle,
+        ...(unfolding
+          ? {
+              ["--tc-unfold-dx" as string]: `${unfoldDx}px`,
+              ["--tc-unfold-dy" as string]: `${unfoldDy}px`,
+              ["--tc-unfold-delay" as string]: `${unfoldDelay ?? 0}ms`,
+            }
+          : undefined),
       }
     : undefined;
 
@@ -777,8 +786,8 @@ export const TopicCard = memo(function TopicCard({
         data-pinned={pinned ? "true" : undefined}
         data-position-pinned={positionPinned ? "true" : undefined}
         data-subtopic={isSubtopicCard ? "true" : undefined}
+        data-family-root={familyRootId}
         data-family-linked={familyAccent ? "true" : undefined}
-        data-family-active={familyActive ? "true" : undefined}
         data-deck-expanded={subtopicsExpanded ? "true" : undefined}
         data-highlighted={highlighted ? "true" : undefined}
         data-drag-over={fileDragOver ? "true" : undefined}
@@ -786,11 +795,13 @@ export const TopicCard = memo(function TopicCard({
         data-pending-approval={pendingApprovalCount > 0 ? "true" : undefined}
         data-embedded={embedded ? "true" : undefined}
         style={spotlightStyle}
-        onMouseEnter={() => onFamilyHover?.(true)}
+        onMouseEnter={() => {
+          if (familyRootId) onFamilyHover?.(familyRootId);
+        }}
         onMouseMove={onMouseMove}
         onMouseLeave={() => {
           onMouseLeave();
-          onFamilyHover?.(false);
+          if (familyRootId) onFamilyHover?.(null);
         }}
         onPointerDown={acknowledge}
         onDragEnter={handleCardDragEnter}
@@ -804,7 +815,11 @@ export const TopicCard = memo(function TopicCard({
           isCompactRow && "is-compact-row",
         )}
       >
-        {isRunning && !embedded ? <span className="tc-running-border" aria-hidden="true" /> : null}
+        {isRunning && !embedded ? (
+          <span className="tc-running-border" aria-hidden="true">
+            <span className="tc-running-spinner" />
+          </span>
+        ) : null}
 
         {/* Unified card header: drag grip, parent lineage/status trigger, title, actions, and quiet metadata */}
         <header
@@ -829,13 +844,13 @@ export const TopicCard = memo(function TopicCard({
                 </span>
               ) : null}
 
-              {!embedded && isSubtopicCard && onLocateParent ? (
+              {!embedded && parentId && onLocateParent ? (
                 <button
                   type="button"
                   className="tc-parent-dot"
                   title={parentTitle ? t("topics.cards.locateParent", { title: parentTitle }) : undefined}
                   aria-label={parentTitle ? t("topics.cards.locateParent", { title: parentTitle }) : t("detail.subtopics")}
-                  onClick={onLocateParent}
+                  onClick={() => onLocateParent(parentId)}
                 >
                   <CornerDownRight className="h-3 w-3" aria-hidden="true" />
                 </button>
@@ -1652,7 +1667,6 @@ export const TopicCard = memo(function TopicCard({
       data-row-span={rect?.rowSpan}
       data-resizing={resizing ? "true" : undefined}
       data-dragging={dragging ? "true" : undefined}
-      data-settled={settled ? "true" : undefined}
       data-position-pinned={positionPinned ? "true" : undefined}
       data-unfolding={unfolding ? "true" : undefined}
       className="tc-slot"

@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { ArrowUp, Columns3, PanelRight, RotateCcw, Search, SquarePen, X } from "lucide-react";
@@ -46,9 +45,11 @@ import {
   CARD_GRID_GAP,
   CARD_MIN_COL_WIDTH,
   CARD_ROW_UNIT,
+  cardHeightForRows,
+  cardWidthForCols,
   clampCardSize,
+  clampResizeDimension,
   defaultCardSize,
-  elasticPullDimension,
   filterAndSortCardTopics,
   packTopicGrid,
   readGridPreferences,
@@ -57,6 +58,7 @@ import {
   topicFamilyAccent,
   writeGridPreferences,
   type GridItemInput,
+  type GridLayoutResult,
   type GridRect,
   type PinnedCardSlot,
   type TopicCardColSpan,
@@ -77,6 +79,7 @@ interface ActiveDragState {
   id: string;
   pointerId: number;
   activated: boolean;
+  dirty: boolean;
   startX: number;
   startY: number;
   startScrollTop: number;
@@ -93,20 +96,22 @@ interface ActiveDragState {
   targetCol: number;
   targetRow: number;
   maxRow: number;
-}
-
-interface DragPreviewSession {
-  id: string;
-  targetCol: number;
-  targetRow: number;
+  tileEl: HTMLElement | null;
+  tileMap: Map<string, HTMLElement>;
+  liveRects: Record<string, GridRect>;
+  lastTargetRect: GridRect;
+  scrollerBox: DOMRect | null;
 }
 
 interface ActiveResizeState {
   id: string;
   edge: CardResizeEdge;
   pointerId: number;
+  dirty: boolean;
   startX: number;
   startY: number;
+  pointerX: number;
+  pointerY: number;
   originCol: number;
   originRow: number;
   originX: number;
@@ -115,8 +120,14 @@ interface ActiveResizeState {
   originHeight: number;
   originColSpan: TopicCardColSpan;
   originRowSpan: TopicCardRowSpan;
-  canResizeLeft: boolean;
-  canResizeRight: boolean;
+  resizesWidth: boolean;
+  resizesHeight: boolean;
+  fromLeft: boolean;
+  canResizeHorizontal: boolean;
+  minWidth: number;
+  maxWidth: number;
+  minHeight: number;
+  maxHeight: number;
   snapCol: number;
   snapColSpan: TopicCardColSpan;
   snapRowSpan: TopicCardRowSpan;
@@ -124,14 +135,31 @@ interface ActiveResizeState {
   liveY: number;
   liveWidth: number;
   liveHeight: number;
+  tileEl: HTMLElement | null;
+  tileMap: Map<string, HTMLElement>;
+  liveRects: Record<string, GridRect>;
+  lastTargetRect: GridRect;
 }
 
-interface ResizePreviewSession {
+interface ActiveInteractionSession {
+  mode: "drag" | "resize";
   id: string;
-  col: number;
-  row: number;
-  colSpan: TopicCardColSpan;
-  rowSpan: TopicCardRowSpan;
+}
+
+function escapeAttrValue(value: string): string {
+  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(value)
+    : value.replace(/["\\]/g, "\\$&");
+}
+
+function collectTileElements(gridEl: HTMLElement | null): Map<string, HTMLElement> {
+  const map = new Map<string, HTMLElement>();
+  if (!gridEl) return map;
+  gridEl.querySelectorAll<HTMLElement>("[data-topic-tile]").forEach((el) => {
+    const id = el.dataset.topicTile;
+    if (id) map.set(id, el);
+  });
+  return map;
 }
 
 interface PendingCardUpdate {
@@ -278,19 +306,20 @@ export function TopicCardsView({
   const [gridPrefs, setGridPrefs] = useState<TopicGridPreferences>(() => readGridPreferences(sizeScope));
   const [expandedParents, setExpandedParents] = useState<string[]>([]);
   const [subtopicsByParent, setSubtopicsByParent] = useState<Record<string, Topic[]>>({});
-  const [hoveredFamilyId, setHoveredFamilyId] = useState<string | null>(null);
   const [unfoldOrigins, setUnfoldOrigins] = useState<Record<string, { x: number; y: number; seq: number }>>({});
-  const [settledId, setSettledId] = useState<string | null>(null);
 
-  const [dragPreview, setDragPreview] = useState<DragPreviewSession | null>(null);
-  const [resizePreview, setResizePreview] = useState<ResizePreviewSession | null>(null);
+  const [activeInteraction, setActiveInteraction] = useState<ActiveInteractionSession | null>(null);
   const activeDragRef = useRef<ActiveDragState | null>(null);
   const activeResizeRef = useRef<ActiveResizeState | null>(null);
   const dragRafRef = useRef<number | null>(null);
   const resizeRafRef = useRef<number | null>(null);
+  const ghostRef = useRef<HTMLDivElement | null>(null);
   const hudRef = useRef<HTMLDivElement | null>(null);
   const lastHudTextRef = useRef("");
-  const settledTimerRef = useRef<number | null>(null);
+  const hoveredFamilyRef = useRef<string | null>(null);
+  const prevRectsRef = useRef<Record<string, GridRect>>({});
+  const settlingTimersRef = useRef<Map<HTMLElement, number>>(new Map());
+  const cancelInteractionRef = useRef<(() => void) | null>(null);
   const unfoldTimerRef = useRef<number | null>(null);
 
   const [pendingUpdates, setPendingUpdates] = useState<PendingCardUpdate[]>([]);
@@ -301,15 +330,24 @@ export function TopicCardsView({
 
   useEffect(() => {
     return () => {
+      cancelInteractionRef.current?.();
       if (arrivedTimerRef.current !== null) window.clearTimeout(arrivedTimerRef.current);
-      if (settledTimerRef.current !== null) window.clearTimeout(settledTimerRef.current);
       if (unfoldTimerRef.current !== null) window.clearTimeout(unfoldTimerRef.current);
+      for (const timerId of settlingTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      settlingTimersRef.current.clear();
     };
   }, []);
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const gridNodeRef = useRef<HTMLDivElement | null>(null);
   const [gridNode, setGridNode] = useState<HTMLDivElement | null>(null);
+  const handleGridRef = useCallback((node: HTMLDivElement | null) => {
+    gridNodeRef.current = node;
+    setGridNode(node);
+  }, []);
   const [canvasWidth, setCanvasWidth] = useState(() =>
     typeof window === "undefined" ? 1200 : Math.min(1200, Math.max(280, window.innerWidth - 28)),
   );
@@ -357,13 +395,37 @@ export function TopicCardsView({
     [sizeScope],
   );
 
-  const flashSettled = useCallback((topicId: string) => {
-    setSettledId(topicId);
-    if (settledTimerRef.current !== null) window.clearTimeout(settledTimerRef.current);
-    settledTimerRef.current = window.setTimeout(() => {
-      settledTimerRef.current = null;
-      setSettledId((current) => (current === topicId ? null : current));
-    }, 420);
+  /** Enables smooth size and position settling transitions briefly on a single tile without React re-renders. */
+  const markTileSettling = useCallback((tileEl: HTMLElement | null) => {
+    if (!tileEl) return;
+    const timers = settlingTimersRef.current;
+    const existing = timers.get(tileEl);
+    if (existing !== undefined) window.clearTimeout(existing);
+    tileEl.dataset.settling = "true";
+    const timerId = window.setTimeout(() => {
+      timers.delete(tileEl);
+      delete tileEl.dataset.settling;
+    }, 280);
+    timers.set(tileEl, timerId);
+  }, []);
+
+  /** Highlights an expanded parent-subtopic cluster via DOM attributes to avoid hover re-renders. */
+  const handleFamilyHover = useCallback((familyId: string | null) => {
+    if (activeDragRef.current?.activated || activeResizeRef.current) return;
+    const prev = hoveredFamilyRef.current;
+    if (prev === familyId) return;
+    const gridEl = gridNodeRef.current;
+    if (gridEl && prev) {
+      gridEl.querySelectorAll<HTMLElement>(`[data-family-root="${escapeAttrValue(prev)}"]`).forEach((el) => {
+        delete el.dataset.familyActive;
+      });
+    }
+    hoveredFamilyRef.current = familyId;
+    if (gridEl && familyId) {
+      gridEl.querySelectorAll<HTMLElement>(`[data-family-root="${escapeAttrValue(familyId)}"]`).forEach((el) => {
+        el.dataset.familyActive = "true";
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -501,23 +563,12 @@ export function TopicCardsView({
     [topics],
   );
 
-  // Build grid packing inputs with live drag/resize preview overrides.
+  // Build committed discrete grid inputs (live drag/resize reflow runs directly on the DOM).
   const gridItems = useMemo<GridItemInput[]>(
     () =>
       visibleDeck.items.map(({ topic, clusterParentId }) => {
-        const baseSize = gridPrefs.sizes[topic.id] ?? defaultCardSize(topic);
-        const size =
-          resizePreview && resizePreview.id === topic.id
-            ? { colSpan: resizePreview.colSpan, rowSpan: resizePreview.rowSpan }
-            : baseSize;
-
-        let pinned: PinnedCardSlot | undefined = gridPrefs.pinned[topic.id];
-        if (dragPreview && dragPreview.id === topic.id) {
-          pinned = { col: dragPreview.targetCol, row: dragPreview.targetRow };
-        } else if (resizePreview && resizePreview.id === topic.id && pinned) {
-          pinned = { col: resizePreview.col, row: resizePreview.row };
-        }
-
+        const size = gridPrefs.sizes[topic.id] ?? defaultCardSize(topic);
+        const pinned = gridPrefs.pinned[topic.id];
         return {
           id: topic.id,
           colSpan: size.colSpan,
@@ -526,22 +577,40 @@ export function TopicCardsView({
           clusterParentId: pinned ? undefined : clusterParentId,
         };
       }),
-    [visibleDeck.items, gridPrefs.sizes, gridPrefs.pinned, dragPreview, resizePreview],
+    [visibleDeck.items, gridPrefs.sizes, gridPrefs.pinned],
   );
 
-  const priorityId =
-    dragPreview?.id ?? (resizePreview && gridPrefs.pinned[resizePreview.id] ? resizePreview.id : null);
-
-  const gridLayout = useMemo(
-    () =>
-      packTopicGrid(gridItems, canvasWidth, {
-        gap: CARD_GRID_GAP,
-        minColWidth: CARD_MIN_COL_WIDTH,
-        rowUnit: CARD_ROW_UNIT,
-        priorityId,
-      }),
-    [gridItems, canvasWidth, priorityId],
-  );
+  // Preserve rect object identity for unchanged cards so React.memo skips stationary tiles.
+  const gridLayout = useMemo(() => {
+    const next = packTopicGrid(gridItems, canvasWidth, {
+      gap: CARD_GRID_GAP,
+      minColWidth: CARD_MIN_COL_WIDTH,
+      rowUnit: CARD_ROW_UNIT,
+    });
+    const prevRects = prevRectsRef.current;
+    const stabilized: Record<string, GridRect> = {};
+    for (const [id, rect] of Object.entries(next.rects)) {
+      const prev = prevRects[id];
+      if (
+        prev &&
+        prev.col === rect.col &&
+        prev.row === rect.row &&
+        prev.colSpan === rect.colSpan &&
+        prev.rowSpan === rect.rowSpan &&
+        prev.x === rect.x &&
+        prev.y === rect.y &&
+        prev.width === rect.width &&
+        prev.height === rect.height &&
+        prev.pinned === rect.pinned
+      ) {
+        stabilized[id] = prev;
+      } else {
+        stabilized[id] = rect;
+      }
+    }
+    prevRectsRef.current = stabilized;
+    return { ...next, rects: stabilized };
+  }, [gridItems, canvasWidth]);
 
   const gridLayoutRef = useRef(gridLayout);
   gridLayoutRef.current = gridLayout;
@@ -749,21 +818,28 @@ export function TopicCardsView({
   const updateCardSize = useCallback(
     (topicId: string, next: TopicCardSize) => {
       const clamped = clampCardSize(next);
+      const tileEl = gridNodeRef.current?.querySelector<HTMLElement>(
+        `[data-topic-tile="${escapeAttrValue(topicId)}"]`,
+      );
+      markTileSettling(tileEl ?? null);
       commitGridPrefs((current) => syncDisplacedPins(current, topicId, undefined, clamped));
-      flashSettled(topicId);
     },
-    [commitGridPrefs, syncDisplacedPins, flashSettled],
+    [commitGridPrefs, syncDisplacedPins, markTileSettling],
   );
 
   const resetCardSize = useCallback(
     (topicId: string) => {
+      const tileEl = gridNodeRef.current?.querySelector<HTMLElement>(
+        `[data-topic-tile="${escapeAttrValue(topicId)}"]`,
+      );
+      markTileSettling(tileEl ?? null);
       commitGridPrefs((current) => {
         if (!(topicId in current.sizes)) return current;
         const { [topicId]: _removed, ...restSizes } = current.sizes;
         return { ...current, sizes: restSizes };
       });
     },
-    [commitGridPrefs],
+    [commitGridPrefs, markTileSettling],
   );
 
   const unpinCardPosition = useCallback(
@@ -822,172 +898,360 @@ export function TopicCardsView({
     [spotlightTopic, openTopicSidebar],
   );
 
-  // ---- Drag-to-reposition & auto-pin interaction ----
-  const startCardDrag = useCallback((event: ReactPointerEvent<HTMLElement>, topicId: string) => {
-    if (event.button !== 0 || event.pointerType === "touch") return;
-    if (activeResizeRef.current || activeDragRef.current) return;
-    const rect = gridLayoutRef.current.rects[topicId];
-    if (!rect) return;
-
-    let maxOtherRowEnd = 0;
-    for (const [id, itemRect] of Object.entries(gridLayoutRef.current.rects)) {
-      if (id === topicId) continue;
-      const end = itemRect.row + itemRect.rowSpan;
-      if (end > maxOtherRowEnd) maxOtherRowEnd = end;
-    }
-
-    activeDragRef.current = {
-      id: topicId,
-      pointerId: event.pointerId,
-      activated: false,
-      startX: event.clientX,
-      startY: event.clientY,
-      startScrollTop: scrollerRef.current?.scrollTop ?? 0,
-      pointerX: event.clientX,
-      pointerY: event.clientY,
-      originCol: rect.col,
-      originRow: rect.row,
-      originX: rect.x,
-      originY: rect.y,
-      width: rect.width,
-      height: rect.height,
-      colSpan: rect.colSpan,
-      rowSpan: rect.rowSpan,
-      targetCol: rect.col,
-      targetRow: rect.row,
-      maxRow: Math.max(0, maxOtherRowEnd),
-    };
-
-    const stopAutoScroll = () => {
-      if (dragRafRef.current !== null) {
-        window.cancelAnimationFrame(dragRafRef.current);
-        dragRafRef.current = null;
-      }
-    };
-
-    const paintDraggedPosition = (drag: ActiveDragState) => {
-      const scrollDelta = (scrollerRef.current?.scrollTop ?? 0) - drag.startScrollTop;
-      const liveX = drag.originX + (drag.pointerX - drag.startX);
-      const liveY = Math.max(-16, drag.originY + (drag.pointerY - drag.startY) + scrollDelta);
-
-      const tileEl = gridNode?.querySelector<HTMLElement>(`[data-topic-tile="${drag.id}"]`);
-      if (tileEl) {
-        tileEl.style.transform = `translate3d(${liveX}px, ${liveY}px, 0) scale(1.018)`;
-      }
-
-      const layout = gridLayoutRef.current;
-      const nextSlot = resolveGridDropSlot({
-        x: liveX,
-        y: liveY,
-        colSpan: drag.colSpan,
-        cols: layout.cols,
-        colWidth: layout.colWidth,
-        maxRow: drag.maxRow,
-        gap: CARD_GRID_GAP,
-        rowUnit: CARD_ROW_UNIT,
+  /** Computes live preview reflow in-memory and moves displaced sibling tiles directly on the DOM. */
+  const runLiveReflow = useCallback(
+    (
+      activeId: string,
+      mode: "drag" | "resize",
+      override: {
+        col: number;
+        row: number;
+        colSpan: TopicCardColSpan;
+        rowSpan: TopicCardRowSpan;
+      },
+      tileMap: Map<string, HTMLElement>,
+      liveRects: Record<string, GridRect>,
+    ): GridLayoutResult => {
+      const prefs = gridPrefsRef.current;
+      const items: GridItemInput[] = visibleDeckRef.current.map(({ topic, clusterParentId }) => {
+        const baseSize = prefs.sizes[topic.id] ?? defaultCardSize(topic);
+        const size =
+          topic.id === activeId ? { colSpan: override.colSpan, rowSpan: override.rowSpan } : baseSize;
+        let pinned: PinnedCardSlot | undefined = prefs.pinned[topic.id];
+        if (topic.id === activeId) {
+          if (mode === "drag") {
+            pinned = { col: override.col, row: override.row };
+          } else if (pinned) {
+            pinned = { col: override.col, row: override.row };
+          }
+        }
+        return {
+          id: topic.id,
+          colSpan: size.colSpan,
+          rowSpan: size.rowSpan,
+          pinned,
+          clusterParentId: pinned ? undefined : clusterParentId,
+        };
       });
 
-      if (nextSlot.col !== drag.targetCol || nextSlot.row !== drag.targetRow) {
-        drag.targetCol = nextSlot.col;
-        drag.targetRow = nextSlot.row;
-        setDragPreview({ id: drag.id, targetCol: nextSlot.col, targetRow: nextSlot.row });
-      }
-    };
+      const priorityId = mode === "drag" ? activeId : prefs.pinned[activeId] ? activeId : null;
+      const preview = packTopicGrid(items, canvasWidthRef.current, {
+        gap: CARD_GRID_GAP,
+        minColWidth: CARD_MIN_COL_WIDTH,
+        rowUnit: CARD_ROW_UNIT,
+        priorityId,
+      });
 
-    const autoScrollTick = () => {
-      const drag = activeDragRef.current;
-      const scroller = scrollerRef.current;
-      if (!drag || !drag.activated || !scroller) {
-        dragRafRef.current = null;
-        return;
+      for (const [id, rect] of Object.entries(preview.rects)) {
+        if (id === activeId) continue;
+        const prev = liveRects[id];
+        if (!prev || prev.x !== rect.x || prev.y !== rect.y) {
+          const el = tileMap.get(id);
+          if (el) {
+            el.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
+          }
+        }
+        liveRects[id] = rect;
       }
-      const box = scroller.getBoundingClientRect();
-      const topDist = box.top + AUTO_SCROLL_EDGE_PX - drag.pointerY;
-      const bottomDist = drag.pointerY - (box.bottom - AUTO_SCROLL_EDGE_PX);
-      const strength =
-        topDist > 0
-          ? -Math.min(1, topDist / AUTO_SCROLL_EDGE_PX)
-          : bottomDist > 0
-            ? Math.min(1, bottomDist / AUTO_SCROLL_EDGE_PX)
-            : 0;
-      if (strength !== 0) {
-        const before = scroller.scrollTop;
-        scroller.scrollTop = Math.max(0, before + Math.round(strength * AUTO_SCROLL_SPEED_PX));
-        if (scroller.scrollTop !== before) paintDraggedPosition(drag);
+      if (preview.rects[activeId]) {
+        liveRects[activeId] = preview.rects[activeId]!;
       }
-      dragRafRef.current = window.requestAnimationFrame(autoScrollTick);
-    };
 
-    const cleanup = () => {
-      stopAutoScroll();
-      document.body.classList.remove("tc-dragging");
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-
-    const restoreTileTransform = (id: string) => {
-      const targetRect = gridLayoutRef.current.rects[id];
-      const tileEl = gridNode?.querySelector<HTMLElement>(`[data-topic-tile="${id}"]`);
-      if (tileEl && targetRect) {
-        tileEl.style.transform = `translate3d(${targetRect.x}px, ${targetRect.y}px, 0)`;
+      const targetRect = preview.rects[activeId];
+      const ghostEl = ghostRef.current;
+      if (ghostEl && targetRect) {
+        ghostEl.style.transform = `translate3d(${targetRect.x}px, ${targetRect.y}px, 0)`;
+        ghostEl.style.width = `${targetRect.width}px`;
+        ghostEl.style.height = `${targetRect.height}px`;
       }
-    };
 
-    const onMove = (moveEvent: PointerEvent) => {
-      const drag = activeDragRef.current;
-      if (!drag || moveEvent.pointerId !== drag.pointerId) return;
-      drag.pointerX = moveEvent.clientX;
-      drag.pointerY = moveEvent.clientY;
-      if (!drag.activated) {
-        const dist = Math.hypot(moveEvent.clientX - drag.startX, moveEvent.clientY - drag.startY);
-        if (dist < DRAG_ACTIVATION_PX) return;
-        drag.activated = true;
-        document.body.classList.add("tc-dragging");
-        setDragPreview({ id: drag.id, targetCol: drag.targetCol, targetRow: drag.targetRow });
-        if (dragRafRef.current === null) {
-          dragRafRef.current = window.requestAnimationFrame(autoScrollTick);
+      const gridEl = gridNodeRef.current;
+      if (gridEl) {
+        const minRows = Math.max(preview.rows + 2, 4);
+        const nextH = Math.max(
+          preview.totalHeight,
+          minRows * CARD_ROW_UNIT + (minRows - 1) * CARD_GRID_GAP,
+        );
+        gridEl.style.height = `${nextH}px`;
+      }
+
+      return preview;
+    },
+    [],
+  );
+
+  /** Restores all displaced sibling tiles and grid height to the committed layout after cancellation. */
+  const restoreCommittedSiblings = useCallback(
+    (activeId: string, tileMap: Map<string, HTMLElement>) => {
+      const committed = gridLayoutRef.current;
+      for (const [id, el] of tileMap.entries()) {
+        if (id === activeId) continue;
+        const rect = committed.rects[id];
+        if (rect) {
+          el.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
         }
       }
-      paintDraggedPosition(drag);
-    };
-
-    const onCancel = () => {
-      const drag = activeDragRef.current;
-      activeDragRef.current = null;
-      cleanup();
-      if (drag?.activated) {
-        setDragPreview(null);
-        restoreTileTransform(drag.id);
+      if (gridNodeRef.current) {
+        gridNodeRef.current.style.height = `${committed.totalHeight}px`;
       }
-    };
+    },
+    [],
+  );
 
-    const onKeyDown = (keyEvent: KeyboardEvent) => {
-      if (keyEvent.key === "Escape") onCancel();
-    };
+  // Position snap ghost and resize HUD on initial mount before first paint.
+  useLayoutEffect(() => {
+    if (!activeInteraction) return;
+    const ghostEl = ghostRef.current;
+    if (activeInteraction.mode === "drag" && activeDragRef.current) {
+      const target = activeDragRef.current.lastTargetRect;
+      if (ghostEl && target) {
+        ghostEl.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`;
+        ghostEl.style.width = `${target.width}px`;
+        ghostEl.style.height = `${target.height}px`;
+      }
+    } else if (activeInteraction.mode === "resize" && activeResizeRef.current) {
+      const current = activeResizeRef.current;
+      const target = current.lastTargetRect;
+      if (ghostEl && target) {
+        ghostEl.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`;
+        ghostEl.style.width = `${target.width}px`;
+        ghostEl.style.height = `${target.height}px`;
+      }
+      const hudEl = hudRef.current;
+      if (hudEl) {
+        const hudX = current.liveX + current.liveWidth / 2;
+        const hudY = current.liveY + current.liveHeight - 12;
+        hudEl.style.transform = `translate3d(${hudX}px, ${hudY}px, 0) translate(-50%, -100%)`;
+        const text = t("topics.cards.sizeGrid", {
+          cols: current.snapColSpan,
+          rows: current.snapRowSpan,
+        });
+        hudEl.textContent = text;
+        lastHudTextRef.current = text;
+      }
+    }
+  }, [activeInteraction, t]);
 
-    const onUp = (upEvent: PointerEvent) => {
-      const drag = activeDragRef.current;
-      if (!drag || upEvent.pointerId !== drag.pointerId) return;
-      activeDragRef.current = null;
-      cleanup();
-      if (!drag.activated) return;
+  // ---- Direct-DOM rAF drag-to-reposition & auto-pin interaction ----
+  const startCardDrag = useCallback(
+    (event: ReactPointerEvent<HTMLElement>, topicId: string) => {
+      if (event.button !== 0 || event.pointerType === "touch") return;
+      if (activeResizeRef.current || activeDragRef.current) return;
+      const layout = gridLayoutRef.current;
+      const rect = layout.rects[topicId];
+      if (!rect) return;
 
-      const finalSlot: PinnedCardSlot = { col: drag.targetCol, row: drag.targetRow };
-      setDragPreview(null);
-      restoreTileTransform(drag.id);
-      commitGridPrefs((current) => syncDisplacedPins(current, drag.id, finalSlot));
-      flashSettled(drag.id);
-    };
+      let maxOtherRowEnd = 0;
+      for (const [id, itemRect] of Object.entries(layout.rects)) {
+        if (id === topicId) continue;
+        const end = itemRect.row + itemRect.rowSpan;
+        if (end > maxOtherRowEnd) maxOtherRowEnd = end;
+      }
 
-    window.addEventListener("pointermove", onMove, { passive: true });
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
-    window.addEventListener("keydown", onKeyDown);
-  }, [gridNode, commitGridPrefs, syncDisplacedPins, flashSettled]);
+      activeDragRef.current = {
+        id: topicId,
+        pointerId: event.pointerId,
+        activated: false,
+        dirty: false,
+        startX: event.clientX,
+        startY: event.clientY,
+        startScrollTop: scrollerRef.current?.scrollTop ?? 0,
+        pointerX: event.clientX,
+        pointerY: event.clientY,
+        originCol: rect.col,
+        originRow: rect.row,
+        originX: rect.x,
+        originY: rect.y,
+        width: rect.width,
+        height: rect.height,
+        colSpan: rect.colSpan,
+        rowSpan: rect.rowSpan,
+        targetCol: rect.col,
+        targetRow: rect.row,
+        maxRow: Math.max(0, maxOtherRowEnd),
+        tileEl: null,
+        tileMap: new Map(),
+        liveRects: {},
+        lastTargetRect: rect,
+        scrollerBox: null,
+      };
 
-  // ---- Discrete grid resize interaction with elastic rubber-band feedback & live reflow ----
+      const stopDragRaf = () => {
+        if (dragRafRef.current !== null) {
+          window.cancelAnimationFrame(dragRafRef.current);
+          dragRafRef.current = null;
+        }
+      };
+
+      const computeAutoScrollStrength = (drag: ActiveDragState): number => {
+        const box = drag.scrollerBox;
+        if (!box) return 0;
+        const topDist = box.top + AUTO_SCROLL_EDGE_PX - drag.pointerY;
+        const bottomDist = drag.pointerY - (box.bottom - AUTO_SCROLL_EDGE_PX);
+        if (topDist > 0) return -Math.min(1, topDist / AUTO_SCROLL_EDGE_PX);
+        if (bottomDist > 0) return Math.min(1, bottomDist / AUTO_SCROLL_EDGE_PX);
+        return 0;
+      };
+
+      const paintDraggedFrame = (drag: ActiveDragState) => {
+        const scrollDelta = (scrollerRef.current?.scrollTop ?? 0) - drag.startScrollTop;
+        const liveX = drag.originX + (drag.pointerX - drag.startX);
+        const liveY = Math.max(-16, drag.originY + (drag.pointerY - drag.startY) + scrollDelta);
+
+        if (drag.tileEl) {
+          drag.tileEl.style.transform = `translate3d(${liveX}px, ${liveY}px, 0) scale(1.018)`;
+        }
+
+        const currentLayout = gridLayoutRef.current;
+        const nextSlot = resolveGridDropSlot({
+          x: liveX,
+          y: liveY,
+          colSpan: drag.colSpan,
+          cols: currentLayout.cols,
+          colWidth: currentLayout.colWidth,
+          maxRow: drag.maxRow,
+          currentSlot: { col: drag.targetCol, row: drag.targetRow },
+          gap: CARD_GRID_GAP,
+          rowUnit: CARD_ROW_UNIT,
+        });
+
+        if (nextSlot.col !== drag.targetCol || nextSlot.row !== drag.targetRow) {
+          drag.targetCol = nextSlot.col;
+          drag.targetRow = nextSlot.row;
+          const preview = runLiveReflow(
+            drag.id,
+            "drag",
+            { col: nextSlot.col, row: nextSlot.row, colSpan: drag.colSpan, rowSpan: drag.rowSpan },
+            drag.tileMap,
+            drag.liveRects,
+          );
+          if (preview.rects[drag.id]) {
+            drag.lastTargetRect = preview.rects[drag.id]!;
+          }
+        }
+      };
+
+      const tickDrag = () => {
+        dragRafRef.current = null;
+        const drag = activeDragRef.current;
+        if (!drag || !drag.activated) return;
+
+        const scroller = scrollerRef.current;
+        const strength = computeAutoScrollStrength(drag);
+        if (scroller && strength !== 0) {
+          const before = scroller.scrollTop;
+          scroller.scrollTop = Math.max(0, before + Math.round(strength * AUTO_SCROLL_SPEED_PX));
+          if (scroller.scrollTop !== before) drag.dirty = true;
+        }
+
+        if (drag.dirty) {
+          drag.dirty = false;
+          paintDraggedFrame(drag);
+        }
+
+        if (strength !== 0) {
+          dragRafRef.current = window.requestAnimationFrame(tickDrag);
+        }
+      };
+
+      const cleanup = () => {
+        stopDragRaf();
+        cancelInteractionRef.current = null;
+        document.body.classList.remove("tc-dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown);
+      };
+
+      const glideTileTo = (tileEl: HTMLElement | null, target: GridRect | undefined) => {
+        if (!tileEl || !target) return;
+        delete tileEl.dataset.dragging;
+        markTileSettling(tileEl);
+        // Commit the active transition rule at the current cursor pose before animating to the slot.
+        void tileEl.offsetWidth;
+        tileEl.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`;
+      };
+
+      const onMove = (moveEvent: PointerEvent) => {
+        const drag = activeDragRef.current;
+        if (!drag || moveEvent.pointerId !== drag.pointerId) return;
+        drag.pointerX = moveEvent.clientX;
+        drag.pointerY = moveEvent.clientY;
+        if (!drag.activated) {
+          const dist = Math.hypot(moveEvent.clientX - drag.startX, moveEvent.clientY - drag.startY);
+          if (dist < DRAG_ACTIVATION_PX) return;
+          handleFamilyHover(null);
+          drag.tileMap = collectTileElements(gridNodeRef.current);
+          drag.tileEl = drag.tileMap.get(drag.id) ?? null;
+          drag.liveRects = { ...gridLayoutRef.current.rects };
+          drag.scrollerBox = scrollerRef.current?.getBoundingClientRect() ?? null;
+          drag.activated = true;
+          if (drag.tileEl) drag.tileEl.dataset.dragging = "true";
+          document.body.classList.add("tc-dragging");
+          setActiveInteraction({ mode: "drag", id: drag.id });
+          paintDraggedFrame(drag);
+          if (computeAutoScrollStrength(drag) !== 0 && dragRafRef.current === null) {
+            dragRafRef.current = window.requestAnimationFrame(tickDrag);
+          }
+          return;
+        }
+        drag.dirty = true;
+        if (dragRafRef.current === null) {
+          dragRafRef.current = window.requestAnimationFrame(tickDrag);
+        }
+      };
+
+      const onCancel = () => {
+        const drag = activeDragRef.current;
+        activeDragRef.current = null;
+        cleanup();
+        if (drag?.activated) {
+          glideTileTo(drag.tileEl, gridLayoutRef.current.rects[drag.id]);
+          restoreCommittedSiblings(drag.id, drag.tileMap);
+          setActiveInteraction(null);
+        }
+      };
+
+      const onKeyDown = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key === "Escape") onCancel();
+      };
+
+      const onUp = (upEvent: PointerEvent) => {
+        const drag = activeDragRef.current;
+        if (!drag || upEvent.pointerId !== drag.pointerId) return;
+        activeDragRef.current = null;
+        cleanup();
+        if (!drag.activated) return;
+
+        if (drag.dirty) {
+          drag.dirty = false;
+          paintDraggedFrame(drag);
+        }
+
+        const finalSlot: PinnedCardSlot = { col: drag.targetCol, row: drag.targetRow };
+        glideTileTo(drag.tileEl, drag.lastTargetRect);
+        setActiveInteraction(null);
+        commitGridPrefs((current) => syncDisplacedPins(current, drag.id, finalSlot));
+      };
+
+      cancelInteractionRef.current = onCancel;
+      window.addEventListener("pointermove", onMove, { passive: true });
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown);
+    },
+    [
+      commitGridPrefs,
+      syncDisplacedPins,
+      handleFamilyHover,
+      markTileSettling,
+      runLiveReflow,
+      restoreCommittedSiblings,
+    ],
+  );
+
+  // ---- Direct-DOM 1:1 discrete grid resize with rAF coalescing & smooth release settle ----
   const startResize = useCallback(
     (event: ReactPointerEvent<HTMLElement>, topicId: string, edge: CardResizeEdge) => {
       if (event.button !== 0 || activeDragRef.current || activeResizeRef.current) return;
@@ -997,15 +1261,35 @@ export function TopicCardsView({
       event.preventDefault();
       event.stopPropagation();
 
+      handleFamilyHover(null);
+
       const { canResizeLeft, canResizeRight } = cardEdgeResizeCapabilities(rect, layout.cols, layout.cols >= 2);
+      const resizesWidth = edge !== "bottom";
+      const resizesHeight = edge !== "left" && edge !== "right";
+      const fromLeft = edge === "left" || edge === "bottom-left";
+      const canResizeHorizontal = fromLeft ? canResizeLeft : canResizeRight;
+      const rightEdgeCol = rect.col + rect.colSpan;
+      const canExpandWide = fromLeft
+        ? canResizeHorizontal && rightEdgeCol >= 2
+        : canResizeHorizontal && rect.col + 2 <= layout.cols;
+
+      const tileMap = collectTileElements(gridNodeRef.current);
+      const tileEl = tileMap.get(topicId) ?? null;
+
+      if (tileEl) tileEl.dataset.resizing = "true";
       document.body.classList.add("tc-resizing");
       document.body.dataset.resizeEdge = edge;
+      lastHudTextRef.current = "";
+
       activeResizeRef.current = {
         id: topicId,
         edge,
         pointerId: event.pointerId,
+        dirty: false,
         startX: event.clientX,
         startY: event.clientY,
+        pointerX: event.clientX,
+        pointerY: event.clientY,
         originCol: rect.col,
         originRow: rect.row,
         originX: rect.x,
@@ -1014,8 +1298,14 @@ export function TopicCardsView({
         originHeight: rect.height,
         originColSpan: rect.colSpan,
         originRowSpan: rect.rowSpan,
-        canResizeLeft,
-        canResizeRight,
+        resizesWidth,
+        resizesHeight,
+        fromLeft,
+        canResizeHorizontal,
+        minWidth: layout.colWidth,
+        maxWidth: canExpandWide ? cardWidthForCols(2, layout.colWidth, CARD_GRID_GAP) : layout.colWidth,
+        minHeight: cardHeightForRows(1, CARD_ROW_UNIT, CARD_GRID_GAP),
+        maxHeight: cardHeightForRows(3, CARD_ROW_UNIT, CARD_GRID_GAP),
         snapCol: rect.col,
         snapColSpan: rect.colSpan,
         snapRowSpan: rect.rowSpan,
@@ -1023,184 +1313,205 @@ export function TopicCardsView({
         liveY: rect.y,
         liveWidth: rect.width,
         liveHeight: rect.height,
+        tileEl,
+        tileMap,
+        liveRects: { ...layout.rects },
+        lastTargetRect: rect,
       };
-      lastHudTextRef.current = "";
-      setResizePreview({
-        id: topicId,
-        col: rect.col,
-        row: rect.row,
-        colSpan: rect.colSpan,
-        rowSpan: rect.rowSpan,
-      });
+      setActiveInteraction({ mode: "resize", id: topicId });
+
+      const paintResizeFrame = (current: ActiveResizeState) => {
+        const currentLayout = gridLayoutRef.current;
+        const rawWidth = current.resizesWidth
+          ? current.fromLeft
+            ? current.originWidth + (current.startX - current.pointerX)
+            : current.originWidth + (current.pointerX - current.startX)
+          : current.originWidth;
+        const rawHeight = current.resizesHeight
+          ? current.originHeight + (current.pointerY - current.startY)
+          : current.originHeight;
+
+        const snap = resolveGridResizeSnap({
+          rawWidth,
+          rawHeight,
+          originCol: current.originCol,
+          originSpan: current.originColSpan,
+          currentColSpan: current.snapColSpan,
+          currentRowSpan: current.snapRowSpan,
+          cols: currentLayout.cols,
+          colWidth: currentLayout.colWidth,
+          resizesWidth: current.resizesWidth,
+          resizesHeight: current.resizesHeight,
+          fromLeft: current.fromLeft,
+          canResizeHorizontal: current.canResizeHorizontal,
+          gap: CARD_GRID_GAP,
+          rowUnit: CARD_ROW_UNIT,
+        });
+
+        const liveWidth =
+          current.resizesWidth && current.canResizeHorizontal
+            ? clampResizeDimension(rawWidth, current.minWidth, current.maxWidth, 16)
+            : current.originWidth;
+        const liveHeight = current.resizesHeight
+          ? clampResizeDimension(rawHeight, current.minHeight, current.maxHeight, 18)
+          : current.originHeight;
+        const liveX = current.fromLeft ? current.originX + current.originWidth - liveWidth : current.originX;
+        const liveY = current.originY;
+
+        current.liveX = liveX;
+        current.liveY = liveY;
+        current.liveWidth = liveWidth;
+        current.liveHeight = liveHeight;
+
+        if (current.tileEl) {
+          current.tileEl.style.transform = `translate3d(${liveX}px, ${liveY}px, 0)`;
+          current.tileEl.style.width = `${liveWidth}px`;
+          current.tileEl.style.height = `${liveHeight}px`;
+        }
+
+        const hudEl = hudRef.current;
+        if (hudEl) {
+          const hudX = liveX + liveWidth / 2;
+          const hudY = liveY + liveHeight - 12;
+          hudEl.style.transform = `translate3d(${hudX}px, ${hudY}px, 0) translate(-50%, -100%)`;
+          const nextText = t("topics.cards.sizeGrid", {
+            cols: snap.colSpan,
+            rows: snap.rowSpan,
+          });
+          if (nextText !== lastHudTextRef.current) {
+            hudEl.textContent = nextText;
+            lastHudTextRef.current = nextText;
+          }
+        }
+
+        if (
+          snap.col !== current.snapCol ||
+          snap.colSpan !== current.snapColSpan ||
+          snap.rowSpan !== current.snapRowSpan
+        ) {
+          current.snapCol = snap.col;
+          current.snapColSpan = snap.colSpan;
+          current.snapRowSpan = snap.rowSpan;
+          const preview = runLiveReflow(
+            current.id,
+            "resize",
+            {
+              col: snap.col,
+              row: current.originRow,
+              colSpan: snap.colSpan,
+              rowSpan: snap.rowSpan,
+            },
+            current.tileMap,
+            current.liveRects,
+          );
+          if (preview.rects[current.id]) {
+            current.lastTargetRect = preview.rects[current.id]!;
+          }
+        }
+      };
+
+      const tickResize = () => {
+        resizeRafRef.current = null;
+        const current = activeResizeRef.current;
+        if (!current || !current.dirty) return;
+        current.dirty = false;
+        paintResizeFrame(current);
+      };
+
+      const cleanup = () => {
+        if (resizeRafRef.current !== null) {
+          window.cancelAnimationFrame(resizeRafRef.current);
+          resizeRafRef.current = null;
+        }
+        cancelInteractionRef.current = null;
+        document.body.classList.remove("tc-resizing");
+        delete document.body.dataset.resizeEdge;
+        window.removeEventListener("pointermove", handleMove);
+        window.removeEventListener("pointerup", handleUp);
+        window.removeEventListener("pointercancel", handleCancel);
+        window.removeEventListener("keydown", handleKey);
+      };
+
+      const glideResizedTileTo = (el: HTMLElement | null, target: GridRect | undefined) => {
+        if (!el || !target) return;
+        delete el.dataset.resizing;
+        markTileSettling(el);
+        void el.offsetWidth;
+        el.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`;
+        el.style.width = `${target.width}px`;
+        el.style.height = `${target.height}px`;
+      };
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        const current = activeResizeRef.current;
+        if (!current || moveEvent.pointerId !== current.pointerId) return;
+        current.pointerX = moveEvent.clientX;
+        current.pointerY = moveEvent.clientY;
+        current.dirty = true;
+        if (resizeRafRef.current === null) {
+          resizeRafRef.current = window.requestAnimationFrame(tickResize);
+        }
+      };
+
+      const finish = (commit: boolean) => {
+        const current = activeResizeRef.current;
+        activeResizeRef.current = null;
+        cleanup();
+        if (!current) return;
+
+        if (commit) {
+          if (current.dirty) {
+            current.dirty = false;
+            paintResizeFrame(current);
+          }
+          const nextSize: TopicCardSize = { colSpan: current.snapColSpan, rowSpan: current.snapRowSpan };
+          const wasPinned = Boolean(gridPrefsRef.current.pinned[current.id]);
+          const nextPin =
+            wasPinned && current.snapCol !== current.originCol
+              ? { col: current.snapCol, row: current.originRow }
+              : undefined;
+          const changed =
+            current.snapColSpan !== current.originColSpan ||
+            current.snapRowSpan !== current.originRowSpan ||
+            current.snapCol !== current.originCol;
+          glideResizedTileTo(current.tileEl, current.lastTargetRect);
+          setActiveInteraction(null);
+          if (changed) {
+            commitGridPrefs((prefs) => syncDisplacedPins(prefs, current.id, nextPin, nextSize));
+          }
+        } else {
+          glideResizedTileTo(current.tileEl, gridLayoutRef.current.rects[current.id]);
+          restoreCommittedSiblings(current.id, current.tileMap);
+          setActiveInteraction(null);
+        }
+      };
+
+      const handleUp = (upEvent: PointerEvent) => {
+        const current = activeResizeRef.current;
+        if (!current || upEvent.pointerId !== current.pointerId) return;
+        finish(true);
+      };
+      const handleCancel = () => finish(false);
+      const handleKey = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key === "Escape") finish(false);
+      };
+
+      cancelInteractionRef.current = handleCancel;
+      window.addEventListener("pointermove", handleMove, { passive: true });
+      window.addEventListener("pointerup", handleUp);
+      window.addEventListener("pointercancel", handleCancel);
+      window.addEventListener("keydown", handleKey);
     },
-    [],
+    [
+      commitGridPrefs,
+      syncDisplacedPins,
+      handleFamilyHover,
+      markTileSettling,
+      runLiveReflow,
+      restoreCommittedSiblings,
+      t,
+    ],
   );
-
-  const resizingId = resizePreview?.id ?? null;
-
-  useLayoutEffect(() => {
-    if (!resizingId) return;
-
-    const paintFrame = () => {
-      resizeRafRef.current = null;
-      const current = activeResizeRef.current;
-      if (!current || !gridNode) return;
-
-      const tileEl = gridNode.querySelector<HTMLElement>(`[data-topic-tile="${current.id}"]`);
-      if (tileEl) {
-        tileEl.style.transform = `translate3d(${current.liveX}px, ${current.liveY}px, 0)`;
-        tileEl.style.width = `${current.liveWidth}px`;
-        tileEl.style.height = `${current.liveHeight}px`;
-      }
-
-      const hudEl = hudRef.current;
-      if (hudEl) {
-        const hudX = current.liveX + current.liveWidth / 2;
-        const hudY = current.liveY + current.liveHeight - 12;
-        hudEl.style.transform = `translate3d(${hudX}px, ${hudY}px, 0) translate(-50%, -100%)`;
-        const nextText = t("topics.cards.sizeGrid", {
-          cols: current.snapColSpan,
-          rows: current.snapRowSpan,
-        });
-        if (nextText !== lastHudTextRef.current) {
-          hudEl.textContent = nextText;
-          lastHudTextRef.current = nextText;
-        }
-      }
-    };
-
-    paintFrame();
-
-    const handleMove = (event: PointerEvent) => {
-      const current = activeResizeRef.current;
-      if (!current || event.pointerId !== current.pointerId) return;
-      const layout = gridLayoutRef.current;
-      const resizesWidth = current.edge !== "bottom";
-      const resizesHeight = current.edge !== "left" && current.edge !== "right";
-      const fromLeft = current.edge === "left" || current.edge === "bottom-left";
-      const canResizeHorizontal = fromLeft ? current.canResizeLeft : current.canResizeRight;
-
-      const rawWidth = resizesWidth
-        ? fromLeft
-          ? current.originWidth + (current.startX - event.clientX)
-          : current.originWidth + (event.clientX - current.startX)
-        : current.originWidth;
-      const rawHeight = resizesHeight ? current.originHeight + (event.clientY - current.startY) : current.originHeight;
-
-      const snap = resolveGridResizeSnap({
-        rawWidth,
-        rawHeight,
-        originCol: current.originCol,
-        originSpan: current.originColSpan,
-        currentColSpan: current.snapColSpan,
-        currentRowSpan: current.snapRowSpan,
-        cols: layout.cols,
-        colWidth: layout.colWidth,
-        resizesWidth,
-        resizesHeight,
-        fromLeft,
-        canResizeHorizontal,
-        gap: CARD_GRID_GAP,
-        rowUnit: CARD_ROW_UNIT,
-      });
-
-      const liveWidth = resizesWidth && canResizeHorizontal ? elasticPullDimension(snap.width, rawWidth, 14) : snap.width;
-      const liveHeight = resizesHeight ? elasticPullDimension(snap.height, rawHeight, 16) : snap.height;
-      const snappedX = snap.col * (layout.colWidth + CARD_GRID_GAP);
-      const liveX = fromLeft ? current.originX + current.originWidth - liveWidth : snappedX;
-
-      const changedSnap =
-        snap.col !== current.snapCol ||
-        snap.colSpan !== current.snapColSpan ||
-        snap.rowSpan !== current.snapRowSpan;
-
-      current.snapCol = snap.col;
-      current.snapColSpan = snap.colSpan;
-      current.snapRowSpan = snap.rowSpan;
-      current.liveX = liveX;
-      current.liveY = current.originY;
-      current.liveWidth = liveWidth;
-      current.liveHeight = liveHeight;
-
-      if (changedSnap) {
-        setResizePreview({
-          id: current.id,
-          col: snap.col,
-          row: current.originRow,
-          colSpan: snap.colSpan,
-          rowSpan: snap.rowSpan,
-        });
-      }
-
-      if (resizeRafRef.current === null) {
-        resizeRafRef.current = window.requestAnimationFrame(paintFrame);
-      }
-    };
-
-    const finish = (commit: boolean) => {
-      if (resizeRafRef.current !== null) {
-        window.cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = null;
-      }
-      document.body.classList.remove("tc-resizing");
-      delete document.body.dataset.resizeEdge;
-      const current = activeResizeRef.current;
-      activeResizeRef.current = null;
-      setResizePreview(null);
-      if (!current) return;
-
-      const restoreResizeTile = () => {
-        const rect = gridLayoutRef.current.rects[current.id];
-        const tileEl = gridNode?.querySelector<HTMLElement>(`[data-topic-tile="${current.id}"]`);
-        if (tileEl && rect) {
-          tileEl.style.width = `${rect.width}px`;
-          tileEl.style.height = `${rect.height}px`;
-          tileEl.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
-        }
-      };
-
-      if (commit) {
-        const nextSize: TopicCardSize = { colSpan: current.snapColSpan, rowSpan: current.snapRowSpan };
-        const wasPinned = Boolean(gridPrefsRef.current.pinned[current.id]);
-        const nextPin =
-          wasPinned && current.snapCol !== current.originCol
-            ? { col: current.snapCol, row: current.originRow }
-            : undefined;
-        restoreResizeTile();
-        commitGridPrefs((prefs) => syncDisplacedPins(prefs, current.id, nextPin, nextSize));
-        flashSettled(current.id);
-      } else {
-        restoreResizeTile();
-      }
-    };
-
-    const handleUp = (event: PointerEvent) => {
-      const current = activeResizeRef.current;
-      if (!current || event.pointerId !== current.pointerId) return;
-      finish(true);
-    };
-    const handleCancel = () => finish(false);
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") finish(false);
-    };
-
-    window.addEventListener("pointermove", handleMove, { passive: true });
-    window.addEventListener("pointerup", handleUp);
-    window.addEventListener("pointercancel", handleCancel);
-    window.addEventListener("keydown", handleKey);
-    return () => {
-      if (resizeRafRef.current !== null) {
-        window.cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = null;
-      }
-      document.body.classList.remove("tc-resizing");
-      delete document.body.dataset.resizeEdge;
-      window.removeEventListener("pointermove", handleMove);
-      window.removeEventListener("pointerup", handleUp);
-      window.removeEventListener("pointercancel", handleCancel);
-      window.removeEventListener("keydown", handleKey);
-    };
-  }, [resizingId, gridNode, commitGridPrefs, syncDisplacedPins, flashSettled, t]);
 
   const clearAll = () => {
     onFiltersChange({
@@ -1226,14 +1537,10 @@ export function TopicCardsView({
     }
   }, [onReload, activeSubtopicParentIds, fetchSubtopicsForParent]);
 
-  const activeGhostRect: GridRect | null = useMemo(() => {
-    if (dragPreview) return gridLayout.rects[dragPreview.id] ?? null;
-    if (resizePreview) return gridLayout.rects[resizePreview.id] ?? null;
-    return null;
-  }, [dragPreview, resizePreview, gridLayout.rects]);
-
-  const interacting = Boolean(dragPreview || resizePreview);
-  const backdropRows = interacting ? Math.max(gridLayout.rows + 1, 3) : 0;
+  const interacting = activeInteraction !== null;
+  const draggingId = activeInteraction?.mode === "drag" ? activeInteraction.id : null;
+  const resizingId = activeInteraction?.mode === "resize" ? activeInteraction.id : null;
+  const backdropRows = interacting ? Math.max(gridLayout.rows + 2, 4) : 0;
 
   return (
     <div
@@ -1443,7 +1750,7 @@ export function TopicCardsView({
           ) : (
             <>
               <div
-                ref={setGridNode}
+                ref={handleGridRef}
                 role="region"
                 aria-label={t("topics.cards.grid")}
                 className="cards-grid"
@@ -1455,7 +1762,7 @@ export function TopicCardsView({
                   )}px`,
                 }}
               >
-                {/* Architectural grid cell slots illuminated softly during drag or resize */}
+                {/* Static architectural grid cell slots illuminated softly during drag or resize */}
                 {interacting ? (
                   <div
                     aria-hidden="true"
@@ -1466,37 +1773,19 @@ export function TopicCardsView({
                       gap: `${CARD_GRID_GAP}px`,
                     }}
                   >
-                    {Array.from({ length: gridLayout.cols * backdropRows }, (_, cellIdx) => {
-                      const col = cellIdx % gridLayout.cols;
-                      const row = Math.floor(cellIdx / gridLayout.cols);
-                      const covered =
-                        activeGhostRect !== null &&
-                        col >= activeGhostRect.col &&
-                        col < activeGhostRect.col + activeGhostRect.colSpan &&
-                        row >= activeGhostRect.row &&
-                        row < activeGhostRect.row + activeGhostRect.rowSpan;
-                      return (
-                        <span
-                          key={cellIdx}
-                          className="tc-grid-cell"
-                          data-covered={covered ? "true" : undefined}
-                        />
-                      );
-                    })}
+                    {Array.from({ length: gridLayout.cols * backdropRows }, (_, cellIdx) => (
+                      <span key={cellIdx} className="tc-grid-cell" />
+                    ))}
                   </div>
                 ) : null}
 
-                {/* Discrete magnetic snap target preview */}
-                {activeGhostRect ? (
+                {/* Discrete magnetic snap target preview positioned directly via DOM */}
+                {interacting ? (
                   <div
+                    ref={ghostRef}
                     aria-hidden="true"
                     className="tc-snap-ghost"
-                    data-mode={dragPreview ? "drag" : "resize"}
-                    style={{
-                      transform: `translate3d(${activeGhostRect.x}px, ${activeGhostRect.y}px, 0)`,
-                      width: `${activeGhostRect.width}px`,
-                      height: `${activeGhostRect.height}px`,
-                    }}
+                    data-mode={activeInteraction.mode}
                   />
                 ) : null}
 
@@ -1512,20 +1801,12 @@ export function TopicCardsView({
                     canSpanWide,
                   );
 
-                  const parentId = topic.parent_topic_id ?? null;
-                  const familyRootId = parentId ?? (visibleDeck.familyVisible.has(topic.id) ? topic.id : null);
+                  const parentId = topic.parent_topic_id ?? undefined;
+                  const familyRootId = parentId ?? (visibleDeck.familyVisible.has(topic.id) ? topic.id : undefined);
                   const familyAccent = familyRootId ? topicFamilyAccent(familyRootId) : undefined;
-                  const familyActive = Boolean(familyRootId && hoveredFamilyId === familyRootId);
                   const isPositionPinned = Boolean(gridPrefs.pinned[topic.id]);
                   const hasCustomSize = Boolean(gridPrefs.sizes[topic.id]);
                   const unfoldOrigin = unfoldOrigins[topic.id];
-                  const unfoldStyle: CSSProperties | undefined = unfoldOrigin
-                    ? ({
-                        ["--tc-unfold-dx" as string]: `${unfoldOrigin.x - rect.x}px`,
-                        ["--tc-unfold-dy" as string]: `${unfoldOrigin.y - rect.y}px`,
-                        ["--tc-unfold-delay" as string]: `${Math.min(unfoldOrigin.seq, 5) * 45}ms`,
-                      } as CSSProperties)
-                    : undefined;
 
                   return (
                     <TopicCard
@@ -1542,31 +1823,28 @@ export function TopicCardsView({
                       canManage={canManage(topic)}
                       highlighted={highlightedTopicId === topic.id}
                       arrived={arrivedTopicId === topic.id}
-                      settled={settledId === topic.id}
                       detailOpen={sheetTopic?.id === topic.id}
                       rect={rect}
                       canSpanWide={canSpanWide}
                       canResizeLeft={canResizeLeft}
                       canResizeRight={canResizeRight}
                       resizing={resizingId === topic.id}
-                      dragging={dragPreview?.id === topic.id}
+                      dragging={draggingId === topic.id}
                       positionPinned={isPositionPinned}
                       hasCustomSize={hasCustomSize}
                       subtopicsExpanded={expandedParentSet.has(topic.id)}
+                      parentId={parentId}
                       parentTitle={parentId ? parentTitleMap.get(parentId) : undefined}
+                      familyRootId={familyRootId}
                       familyAccent={familyAccent}
-                      familyActive={familyActive}
-                      unfolding={Boolean(unfoldOrigin)}
-                      unfoldStyle={unfoldStyle}
-                      onFamilyHover={
-                        familyRootId
-                          ? (active) => setHoveredFamilyId(active ? familyRootId : null)
-                          : undefined
-                      }
+                      unfoldDx={unfoldOrigin ? unfoldOrigin.x - rect.x : undefined}
+                      unfoldDy={unfoldOrigin ? unfoldOrigin.y - rect.y : undefined}
+                      unfoldDelay={unfoldOrigin ? Math.min(unfoldOrigin.seq, 5) * 45 : undefined}
+                      onFamilyHover={handleFamilyHover}
                       onDragStart={startCardDrag}
                       onUnpinPosition={unpinCardPosition}
                       onToggleSubtopics={toggleSubtopics}
-                      onLocateParent={parentId ? () => spotlightTopic(parentId) : undefined}
+                      onLocateParent={spotlightTopic}
                       onResizePreset={updateCardSize}
                       onResizeStart={startResize}
                       onResetSize={resetCardSize}
