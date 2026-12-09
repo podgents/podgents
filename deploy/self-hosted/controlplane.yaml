@@ -99,6 +99,8 @@ artifacts:
   min_daemon_version: ""
   targets: [darwin/arm64, linux/amd64, linux/arm64]
   local_dir: ""
+  # Local cache for GitHub release artifacts; defaults next to files_dir (/data/artifacts-cache in the image).
+  cache_dir: ""
   # Default release source: public GitHub releases for the project.
   github_repo: "podgents/podgents"
   # Optional read-only token for a private repository or higher API rate limits.

@@ -148,6 +148,9 @@ type Artifacts struct {
 	Targets []string `yaml:"targets"`
 	// LocalDir is the local artifact directory (manifest.json + podgents-agent-*.tar.gz).
 	LocalDir string `yaml:"local_dir"`
+	// CacheDir is the local cache directory for artifacts downloaded from GitHub releases.
+	// Empty derives a sibling "artifacts-cache" directory next to storage.files_dir.
+	CacheDir string `yaml:"cache_dir"`
 	// GitHubRepo is the repository hosting releases (owner/name); server-side only.
 	GitHubRepo string `yaml:"github_repo"`
 	// GitHubTokenEnv is the env var name holding an optional read-only token; the token never goes into config or the repo.
@@ -559,6 +562,7 @@ func applyEnv(cfg *Config) error {
 	setString("PODGENTS_ARTIFACTS_WEB_VERSION", &cfg.Artifacts.WebVersion)
 	setString("PODGENTS_ARTIFACTS_DESKTOP_VERSION", &cfg.Artifacts.DesktopVersion)
 	setString("PODGENTS_ARTIFACTS_LOCAL_DIR", &cfg.Artifacts.LocalDir)
+	setString("PODGENTS_ARTIFACTS_CACHE_DIR", &cfg.Artifacts.CacheDir)
 	setString("PODGENTS_ARTIFACTS_GITHUB_REPO", &cfg.Artifacts.GitHubRepo)
 	setString("PODGENTS_OFFICIAL_RUNTIME_BINARY", &cfg.OfficialRuntime.DaemonBinary)
 	setString("PODGENTS_OFFICIAL_RUNTIME_DIR", &cfg.OfficialRuntime.DataDir)
@@ -846,6 +850,19 @@ func (c Config) EffectiveOfficialDataDir() string {
 		files = "/data/files"
 	}
 	return filepath.Join(filepath.Dir(files), "runtime")
+}
+
+// EffectiveArtifactsCacheDir returns the local cache directory for artifacts fetched from remote
+// releases. The default is a sibling of the files directory so cached packages persist across restarts.
+func (c Config) EffectiveArtifactsCacheDir() string {
+	if dir := strings.TrimSpace(c.Artifacts.CacheDir); dir != "" {
+		return dir
+	}
+	files := strings.TrimSpace(c.Storage.FilesDir)
+	if files == "" {
+		files = "/data/files"
+	}
+	return filepath.Join(filepath.Dir(files), "artifacts-cache")
 }
 
 // EffectiveOfficialControlPlaneURL returns the address the local runtime calls back on. The

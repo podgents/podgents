@@ -227,6 +227,7 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	defer services.installs.Close()
 	resolver := auth.Chain{services.identity, auth.NewStaticResolver(devTokenEntries(cfg))}
 	server := httpapi.New(cfg, store, hub, resolver, logger)
 	server.Version = version
@@ -521,6 +522,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		MinDaemonVersion:    cfg.Artifacts.MinDaemonVersion,
 		Targets:             cfg.Artifacts.Targets,
 		LocalDir:            cfg.Artifacts.LocalDir,
+		CacheDir:            cfg.EffectiveArtifactsCacheDir(),
 		GitHubRepo:          cfg.Artifacts.GitHubRepo,
 		GitHubTokenEnv:      cfg.Artifacts.GitHubTokenEnv,
 		OfflineAfter:        cfg.Machine.OfflineAfter,

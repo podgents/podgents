@@ -96,6 +96,7 @@ artifacts:
   targets: [darwin/arm64, linux/amd64, linux/arm64]   # install allowlist and single source of truth
   # Choose one: a local directory (offline/self-hosted) or the project's public GitHub releases.
   local_dir: ""             # data/artifacts: manifest.json + podgents-agent-<ver>-<os>-<arch>.tar.gz
+  cache_dir: ""             # local cache for remote GitHub artifacts; empty defaults next to files_dir
   github_repo: "podgents/podgents"   # default release repository; empty disables the GitHub source
   github_token_env: ""      # optional read-only token env var, e.g. PODGENTS_ARTIFACT_GITHUB_TOKEN
 

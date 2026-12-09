@@ -1,9 +1,7 @@
 package httpapi
 
 import (
-	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -450,14 +448,7 @@ func (s *Server) handleMachineArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = artifact.Body.Close() }()
-	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", "attachment; filename="+artifact.Name)
-	w.Header().Set("Content-Length", strconv.FormatInt(artifact.Size, 10))
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-PodGents-Artifact-Version", artifact.Version)
-	w.Header().Set("X-PodGents-Artifact-Sha256", artifact.SHA256)
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, artifact.Body)
+	serveArtifact(w, r, artifact, false)
 }
 
 // handleGetMachineUpdateTarget returns this workspace's Daemon convergence target and threshold (member-readable).

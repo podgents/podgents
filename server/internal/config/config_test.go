@@ -277,6 +277,18 @@ func TestReleaseDownloadDefaults(t *testing.T) {
 	if cfg.Artifacts.GitHubTokenEnv != "" {
 		t.Fatalf("public releases need no token by default, got env %q", cfg.Artifacts.GitHubTokenEnv)
 	}
+	if got := cfg.EffectiveArtifactsCacheDir(); got != "data/artifacts-cache" {
+		t.Fatalf("default artifacts cache dir = %q, want data/artifacts-cache", got)
+	}
+
+	t.Setenv("PODGENTS_ARTIFACTS_CACHE_DIR", "/var/cache/podgents-artifacts")
+	loaded, err := config.Load("")
+	if err != nil {
+		t.Fatalf("load with cache dir env: %v", err)
+	}
+	if got := loaded.EffectiveArtifactsCacheDir(); got != "/var/cache/podgents-artifacts" {
+		t.Fatalf("env artifacts cache dir = %q, want /var/cache/podgents-artifacts", got)
+	}
 }
 
 func TestSiteICPConfig(t *testing.T) {
