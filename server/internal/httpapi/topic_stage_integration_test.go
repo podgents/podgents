@@ -160,4 +160,10 @@ func TestTopicRemoteStageAuthRelayAndScreenshot(t *testing.T) {
 	if dialErr == nil || (upgradeResp != nil && upgradeResp.StatusCode == http.StatusSwitchingProtocols) {
 		t.Fatalf("expected removed member ticket upgrade rejected, got err=%v resp=%v", dialErr, upgradeResp)
 	}
+
+	// Soft-deleted topics are rejected for stage ticket issuance.
+	if _, err := env.pool.Exec(context.Background(), `UPDATE topics SET deleted_at = now() WHERE workspace_id = $1 AND id = $2`, wsID, pubTopicID); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+pubTopicID+"/stage/tickets", ownerToken, map[string]any{"agent_id": agentID}), http.StatusNotFound, "soft-deleted topic denied")
 }

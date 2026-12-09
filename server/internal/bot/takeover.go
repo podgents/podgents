@@ -1251,7 +1251,7 @@ func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID,
 		         )
 		       )
 		FROM topics t
-		WHERE t.workspace_id = $1 AND t.id = $2`,
+		WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`,
 		workspaceID, topicID, actor.UserID, agentID).Scan(&topicTitle, &topicKind, &visibility, &userIsParticipant, &agentIsParticipant)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StageTarget{}, notFound("topic")
