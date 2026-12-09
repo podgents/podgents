@@ -218,3 +218,34 @@ func TestExecutorPromptChannelFallbackForNonNativeTool(t *testing.T) {
 		t.Fatalf("resumed codex should only send delta ResumePrompt, got %s", req2.Prompt)
 	}
 }
+
+func TestUsagePayloadForwardsStepAndTTLFields(t *testing.T) {
+	payload := usagePayload(toolchain.Usage{
+		InputTokens:            105000,
+		OutputTokens:           300,
+		CacheReadInputTokens:   50000,
+		CacheWriteInputTokens:  54000,
+		ContextTokens:          55000,
+		ContextWindow:          200000,
+		InitialInputTokens:     50000,
+		InitialCacheReadTokens: 0,
+		HasInitialSample:       true,
+		CacheTTLSeconds:        3600,
+		Completeness:           toolchain.CompletenessComplete,
+	})
+	if payload.ContextTokens == nil || *payload.ContextTokens != 55000 {
+		t.Fatalf("ContextTokens = %v, want 55000", payload.ContextTokens)
+	}
+	if payload.ContextWindow == nil || *payload.ContextWindow != 200000 {
+		t.Fatalf("ContextWindow = %v, want 200000", payload.ContextWindow)
+	}
+	if payload.InitialInputTokens == nil || *payload.InitialInputTokens != 50000 {
+		t.Fatalf("InitialInputTokens = %v, want 50000", payload.InitialInputTokens)
+	}
+	if payload.InitialCacheReadTokens == nil || *payload.InitialCacheReadTokens != 0 {
+		t.Fatalf("InitialCacheReadTokens = %v, want explicit 0 pointer", payload.InitialCacheReadTokens)
+	}
+	if payload.CacheTTLSeconds == nil || *payload.CacheTTLSeconds != 3600 {
+		t.Fatalf("CacheTTLSeconds = %v, want 3600", payload.CacheTTLSeconds)
+	}
+}

@@ -184,9 +184,23 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	after, _ := strconv.ParseInt(strings.TrimSpace(query.Get("after_sequence")), 10, 64)
+	var toSeq int64
+	if rawTo := strings.TrimSpace(query.Get("to_sequence")); rawTo != "" {
+		parsed, err := strconv.ParseInt(rawTo, 10, 64)
+		if err != nil || parsed < 0 {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "to_sequence", "reason": "invalid_value"}))
+			return
+		}
+		toSeq = parsed
+	}
 	principal, _ := principalFrom(r.Context())
-	result, err := s.Topics.ListMessages(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "topic_id"), principal.UserID, after, queryLimit(query.Get("limit")))
+	result, err := s.Topics.ListMessagesFiltered(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), principal.UserID, topic.ListMessagesFilter{
+			AfterSequence: after,
+			ToSequence:    toSeq,
+			Query:         strings.TrimSpace(query.Get("query")),
+			Limit:         queryLimit(query.Get("limit")),
+		})
 	if err != nil {
 		s.failErr(w, r, err)
 		return

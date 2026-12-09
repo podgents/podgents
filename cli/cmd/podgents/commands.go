@@ -878,6 +878,21 @@ func commandTable() []command {
 				{Name: "distill", Kind: cli.FlagBool, Summary: "distill older episodic entries when helper LLM is configured"},
 			},
 			Run: runBotMemoryConsolidate, Scope: "write", Output: "single"},
+		{Path: []string{"bot", "archive", "list"}, Args: 1, Summary: "list archived bot session summaries",
+			Run: runBotArchiveList, Scope: "read", Output: "list"},
+		{Path: []string{"bot", "archive", "search"}, Args: 1, Summary: "search archived bot session summaries by keyword",
+			Flags: []cli.FlagDef{
+				{Name: "query", Kind: cli.FlagString, Required: true, Summary: "keyword query"},
+			},
+			Run: runBotArchiveSearch, Scope: "read", Output: "list"},
+		{Path: []string{"bot", "archive", "messages"}, Args: 1, Summary: "read original messages covered by one archived bot session epoch",
+			Flags: []cli.FlagDef{
+				{Name: "epoch", Kind: cli.FlagInt, Required: true, Summary: "archived session epoch number"},
+				{Name: "tool", Kind: cli.FlagString, Summary: "optional execution tool name when epochs overlap across tools"},
+				{Name: "after-sequence", Kind: cli.FlagInt, Summary: "return messages after this sequence within the archive"},
+				{Name: "query", Kind: cli.FlagString, Summary: "filter messages containing this text"},
+			},
+			Run: runBotArchiveMessages, Scope: "read", Output: "list"},
 		{Path: []string{"bot", "todo", "list"}, Args: 1, Summary: "list open-work todos for a bot",
 			Flags: []cli.FlagDef{
 				{Name: "status", Kind: cli.FlagString, Summary: "open, done, cancelled or all"},
@@ -1082,6 +1097,8 @@ func commandTable() []command {
 		{Path: []string{"topic", "message", "list"}, Args: 1, Summary: "read topic messages (--latest for the newest window)",
 			Flags: []cli.FlagDef{
 				{Name: "after-sequence", Kind: cli.FlagInt, Summary: "return messages after this sequence"},
+				{Name: "to-sequence", Kind: cli.FlagInt, Summary: "return messages up to and including this sequence"},
+				{Name: "query", Kind: cli.FlagString, Summary: "filter messages containing this text"},
 				{Name: "latest", Kind: cli.FlagInt, Summary: "return the newest N messages using the topic watermark"},
 			},
 			Run: runMessageList, Scope: "read", Output: "list"},

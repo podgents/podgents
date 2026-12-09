@@ -196,6 +196,7 @@ func (a opencodeAdapter) parse(line string, run *Run) []Event {
 			delta.Completeness = CompletenessComplete
 		}
 		delta.TotalTokens = delta.InputTokens + delta.OutputTokens
+		run.observeStepUsage(delta)
 		total := run.addUsage(delta)
 		return []Event{{At: now, Kind: EventUsage, RawType: "opencode.step_finish", Usage: usagePointer(total)}}
 	case "error":
@@ -423,8 +424,10 @@ func parseOpenClawJSON(raw string, run *Run, now time.Time) []Event {
 			Completeness:          CompletenessComplete,
 		}
 		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+		run.observeAggregateUsage(usage)
 		run.setUsage(usage)
-		events = append(events, Event{At: now, Kind: EventUsage, RawType: "openclaw.result", Usage: usagePointer(usage)})
+		observed := run.Usage()
+		events = append(events, Event{At: now, Kind: EventUsage, RawType: "openclaw.result", Usage: usagePointer(observed)})
 	}
 	return events
 }
@@ -624,6 +627,7 @@ func (copilotAdapter) parse(line string, run *Run) []Event {
 			Completeness:          CompletenessComplete,
 		}
 		delta.TotalTokens = delta.InputTokens + delta.OutputTokens
+		run.observeStepUsage(delta)
 		total := run.addUsage(delta)
 		return []Event{{At: now, Kind: EventUsage, RawType: "copilot.usage", Usage: usagePointer(total)}}
 	case "result":
@@ -839,8 +843,10 @@ func (dshAdapter) parse(line string, run *Run) []Event {
 			Completeness:          CompletenessComplete,
 		}
 		u.TotalTokens = u.InputTokens + u.OutputTokens
+		run.observeStepUsage(u)
 		run.setUsage(u)
-		return []Event{{At: now, Kind: EventUsage, RawType: "dsh.usage", Usage: usagePointer(u)}}
+		observed := run.Usage()
+		return []Event{{At: now, Kind: EventUsage, RawType: "dsh.usage", Usage: usagePointer(observed)}}
 	case "result", "turn_completed":
 		status := strings.ToLower(strings.TrimSpace(ev.Status))
 		if ev.IsError || ev.Error != "" || status == "error" || status == "failed" || status == "cancelled" || status == "canceled" {
@@ -866,6 +872,7 @@ func (dshAdapter) parse(line string, run *Run) []Event {
 				Completeness:          CompletenessComplete,
 			}
 			u.TotalTokens = u.InputTokens + u.OutputTokens
+			run.observeAggregateUsage(u)
 			run.setUsage(u)
 		}
 		if !run.markTurnCompleted() {

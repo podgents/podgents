@@ -401,6 +401,8 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/followups", point(v1.PermTopicMessage), s.handleCreateBotFollowup)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/bot/followups/{wakeup_id}", point(v1.PermTopicMessage), s.handleCancelBotFollowup)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/wakeups", point(v1.PermTopicMessage), s.handleListBotWakeups)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/archives", point(v1.PermTopicMessage), s.handleListBotArchives)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/archives/{epoch}/messages", point(v1.PermTopicMessage), s.handleListBotArchiveMessages)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/watchers", point(v1.PermTopicMessage), s.handleListBotWatchers)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/watchers", noExternal(v1.PermAgentManageAny), s.handleCreateBotWatcher)
 			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/bot/watchers/{watcher_id}", noExternal(v1.PermAgentManageAny), s.handleUpdateBotWatcher)

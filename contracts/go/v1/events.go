@@ -195,6 +195,16 @@ type Usage struct {
 	OutputTokens        *int64 `json:"output_tokens,omitempty"`
 	CacheReadTokens     *int64 `json:"cache_read_tokens,omitempty"`
 	CacheCreationTokens *int64 `json:"cache_creation_tokens,omitempty"`
+	// ContextTokens is the last LLM step's total input size (including cache), representing live session occupancy.
+	ContextTokens *int64 `json:"context_tokens,omitempty"`
+	// ContextWindow is the tool-reported model context window in tokens when available.
+	ContextWindow *int64 `json:"context_window,omitempty"`
+	// InitialInputTokens is the first LLM step's total input size in this attempt for cross-turn cache probing.
+	InitialInputTokens *int64 `json:"initial_input_tokens,omitempty"`
+	// InitialCacheReadTokens is the first LLM step's cached input tokens in this attempt.
+	InitialCacheReadTokens *int64 `json:"initial_cache_read_tokens,omitempty"`
+	// CacheTTLSeconds is the provider-reported ephemeral cache TTL tier in seconds (for example 300 or 3600).
+	CacheTTLSeconds *int64 `json:"cache_ttl_seconds,omitempty"`
 	// Completeness partial means some fields are missing; stats must not fill them with 0.
 	Completeness string `json:"completeness" jsonschema:"enum=complete,enum=partial,enum=missing"`
 }

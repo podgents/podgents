@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"sort"
 	"strings"
@@ -946,9 +947,29 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 	return result.Message, nil
 }
 
+// ListMessagesFilter narrows topic message reads by sequence bounds and optional substring query.
+type ListMessagesFilter struct {
+	AfterSequence int64
+	ToSequence    int64
+	Query         string
+	Limit         int
+}
+
+const maxMessageQueryRunes = 200
+
 // ListMessages reads messages by topic sequence.
 func (s *Service) ListMessages(ctx context.Context, workspaceID, topicID, viewerID string,
 	after int64, limit int) (MessageList, error) {
+	return s.ListMessagesFiltered(ctx, workspaceID, topicID, viewerID, ListMessagesFilter{
+		AfterSequence: after,
+		Limit:         limit,
+	})
+}
+
+// ListMessagesFiltered reads messages by topic sequence with optional upper sequence bound and
+// case-insensitive substring matching.
+func (s *Service) ListMessagesFiltered(ctx context.Context, workspaceID, topicID, viewerID string,
+	filter ListMessagesFilter) (MessageList, error) {
 	topic, err := s.loadTopic(ctx, s.pool, workspaceID, topicID, false)
 	if err != nil {
 		return MessageList{}, err
@@ -956,17 +977,42 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID, topicID, viewer
 	if err := s.authorizeVisible(ctx, s.pool, topic, viewerID); err != nil {
 		return MessageList{}, err
 	}
+	after := filter.AfterSequence
 	if after < 0 {
 		after = 0
 	}
+	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+messageColumns+`
+	toSeq := filter.ToSequence
+	if toSeq > 0 && after >= toSeq {
+		return MessageList{Items: []Message{}, After: after}, nil
+	}
+	queryText := strings.TrimSpace(filter.Query)
+	if runes := []rune(queryText); len(runes) > maxMessageQueryRunes {
+		queryText = string(runes[:maxMessageQueryRunes])
+	}
+
+	args := []any{workspaceID, topicID, after}
+	var cond strings.Builder
+	cond.WriteString("m.workspace_id = $1 AND m.topic_id = $2 AND m.sequence > $3 AND m.withdrawn_at IS NULL")
+	if toSeq > 0 {
+		args = append(args, toSeq)
+		cond.WriteString(fmt.Sprintf(" AND m.sequence <= $%d", len(args)))
+	}
+	if queryText != "" {
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(queryText)
+		args = append(args, "%"+escaped+"%")
+		cond.WriteString(fmt.Sprintf(" AND m.body ILIKE $%d ESCAPE '\\'", len(args)))
+	}
+	args = append(args, limit+1)
+	sqlText := fmt.Sprintf(`SELECT %s
 		FROM topic_messages m
-		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.sequence > $3 AND m.withdrawn_at IS NULL
+		WHERE %s
 		ORDER BY m.sequence
-		LIMIT $4`, workspaceID, topicID, after, limit+1)
+		LIMIT $%d`, messageColumns, cond.String(), len(args))
+	rows, err := s.pool.Query(ctx, sqlText, args...)
 	if err != nil {
 		return MessageList{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}

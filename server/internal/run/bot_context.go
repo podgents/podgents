@@ -74,6 +74,7 @@ func (w botPromptWakeup) isExternalProvenance() bool {
 
 type botPromptContext struct {
 	Enabled             bool
+	TopicID             string
 	DesktopPreference   string
 	MemoryContent       string
 	MemoryBytes         int
@@ -83,6 +84,8 @@ type botPromptContext struct {
 	MemoryUpdatedByName string
 	MemoryEntryTotal    int
 	RecalledMemories    []BotRecalledMemory
+	Archives            []botSessionArchive
+	ArchiveTotal        int
 	Todos               []botPromptTodo
 	TotalOpenTodo       int
 	Wakeup              *botPromptWakeup
@@ -340,6 +343,14 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 		}
 	}
 
+	if topicKind == "bot_home" && len(ctx.Archives) > 0 {
+		topicRef := strings.TrimSpace(ctx.TopicID)
+		if topicRef == "" {
+			topicRef = "<topic_id>"
+		}
+		b.WriteString(renderBotArchivesSection(agentID, topicRef, ctx.Archives, ctx.ArchiveTotal))
+	}
+
 	if ctx.Wakeup != nil {
 		writeWakeupBlock(&b, ctx.Wakeup)
 	} else if topicKind == "bot_home" {
@@ -350,6 +361,13 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 	b.WriteString("\n### Bot 自助工具\n")
 	b.WriteString(fmt.Sprintf("- 核心记忆：`podgents bot memory get|set|append|clear %s`（常驻 MEMORY.md）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 长期记忆库：`podgents bot memory remember|recall|list|update|forget %s`（支持 semantic/episodic/procedural、--supersedes 替代旧事实、--pin 置顶）\n", agentID))
+	if topicKind == "bot_home" {
+		topicRef := strings.TrimSpace(ctx.TopicID)
+		if topicRef == "" {
+			topicRef = "<topic_id>"
+		}
+		b.WriteString(fmt.Sprintf("- 历史回溯：`podgents bot archive list|search|messages %s` / `podgents topic message list %s --after-sequence <n> --to-sequence <m> [--query \"...\"]`\n", agentID, topicRef))
+	}
 	b.WriteString(fmt.Sprintf("- 待办：`podgents bot todo list|add|done|remove %s`\n", agentID))
 	b.WriteString(fmt.Sprintf("- 延迟跟进：`podgents bot followup list|add|cancel %s`（`--in 20m` / `--at <RFC3339>` / `--todo <id>`）\n", agentID))
 	b.WriteString(fmt.Sprintf("- 人工接管：`podgents bot takeover request %s --reason \"...\" [--url ...] [--session %s]`（遇到登录、2FA、验证码时调用，不要死循环重试）\n", agentID, session))

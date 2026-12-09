@@ -1380,3 +1380,99 @@ func runBotTakeoverSkip(inv *invocation) int {
 func runBotTakeoverCancel(inv *invocation) int {
 	return runBotTakeoverAction(inv, "/cancel", true, true)
 }
+
+func runBotArchiveList(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.runList(listSpec{
+		path:    botBasePath(ws, agentID) + "/archives",
+		columns: []string{"session_epoch", "tool", "start_sequence", "end_sequence", "message_count", "summary_kind", "title", "ended_at"},
+	}, url.Values{})
+}
+
+func runBotArchiveSearch(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	queryText := strings.TrimSpace(inv.flags.String("query"))
+	if queryText == "" {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag",
+			Details: map[string]any{"flag": "--query"}})
+	}
+	query := url.Values{}
+	query.Set("query", queryText)
+	return inv.runList(listSpec{
+		path:    botBasePath(ws, agentID) + "/archives",
+		columns: []string{"session_epoch", "tool", "start_sequence", "end_sequence", "message_count", "summary_kind", "title", "ended_at"},
+	}, query)
+}
+
+func runBotArchiveMessages(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	epoch := inv.flags.Int("epoch")
+	if epoch < 1 {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "invalid_value",
+			Details: map[string]any{"flag": "--epoch", "reason": "positive_integer_required"}})
+	}
+	path := botBasePath(ws, agentID) + "/archives/" + strconv.Itoa(epoch) + "/messages"
+	tool := strings.TrimSpace(inv.flags.String("tool"))
+	queryText := strings.TrimSpace(inv.flags.String("query"))
+	after := int64(0)
+	if inv.flags.Changed("after-sequence") {
+		after = int64(inv.flags.Int("after-sequence"))
+	}
+	limit := inv.flags.Int("limit")
+	items := make([]json.RawMessage, 0, 16)
+	truncated := false
+	for {
+		query := url.Values{}
+		if tool != "" {
+			query.Set("tool", tool)
+		}
+		if after > 0 {
+			query.Set("after_sequence", strconv.FormatInt(after, 10))
+		}
+		if queryText != "" {
+			query.Set("query", queryText)
+		}
+		if limit > 0 {
+			query.Set("limit", strconv.Itoa(limit))
+		}
+		page, hasMore, last, err := inv.fetchMessages(path, query)
+		if err != nil {
+			return inv.out.Error(err)
+		}
+		items = append(items, page...)
+		if last > after {
+			after = last
+		}
+		if !inv.flags.Bool("all") || !hasMore {
+			truncated = hasMore
+			break
+		}
+	}
+	next := ""
+	if truncated {
+		next = strconv.FormatInt(after, 10)
+	}
+	return inv.outputList(items, next, truncated,
+		[]string{"sequence", "author_kind", "author_id", "state", "body_format", "created_at"})
+}

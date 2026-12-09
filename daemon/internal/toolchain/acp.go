@@ -300,6 +300,8 @@ type acpUpdate struct {
 	RawInput      map[string]any  `json:"rawInput"`
 	RawOutput     json.RawMessage `json:"rawOutput"`
 	Usage         json.RawMessage `json:"usage"`
+	Used          *int64          `json:"used"`
+	Size          *int64          `json:"size"`
 }
 
 func (a acpAdapter) parse(line string, run *Run) []Event {
@@ -632,6 +634,7 @@ func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time)
 	session, _ := run.protocolState().(*acpSession)
 	usageUpdated := false
 	if usage, ok := extractACPPromptResultUsage(result); ok {
+		run.observeAggregateUsage(usage)
 		if session != nil {
 			session.mu.Lock()
 			alreadySeen := session.promptUsageSeen
@@ -648,6 +651,7 @@ func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time)
 		usageUpdated = true
 	} else if a.tool == tools.Kimi && (run.Usage().Completeness == "" || run.Usage().Completeness == CompletenessMissing) {
 		if usage, ok := readKimiSessionWireUsage(run.SessionID()); ok {
+			run.observeAggregateUsage(usage)
 			run.setUsage(usage)
 			usageUpdated = true
 		}
@@ -759,9 +763,26 @@ func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, 
 			ToolCall: call,
 		})
 	case "usage_update":
+		var used, size int64
+		if update.Used != nil && *update.Used > 0 {
+			used = *update.Used
+		}
+		if update.Size != nil && *update.Size > 0 {
+			size = *update.Size
+		}
 		if usage, ok := parseACPUsagePayload(update.Usage); ok {
+			if used > 0 {
+				usage.ContextTokens = used
+			}
+			if size > 0 {
+				usage.ContextWindow = size
+			}
+			run.observeStepUsage(usage)
 			run.setUsage(usage)
-			events = append(events, Event{At: now, Kind: EventUsage, RawType: "acp.usage", Usage: usagePointer(usage)})
+			observed := run.Usage()
+			events = append(events, Event{At: now, Kind: EventUsage, RawType: "acp.usage", Usage: usagePointer(observed)})
+		} else if used > 0 || size > 0 {
+			run.observeContextOccupancy(used, size)
 		}
 	}
 	return events
@@ -937,7 +958,9 @@ func parseKimiWireLogUsage(path string) (Usage, bool) {
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 
 	var inOther, outTok, cacheRead, cacheWrite int64
+	var initIn, initCacheRead, lastCtx int64
 	hasTurnUsage := false
+	hasInit := false
 	seenMessages := map[string]bool{}
 	for scanner.Scan() {
 		var record struct {
@@ -960,7 +983,9 @@ func parseKimiWireLogUsage(path string) (Usage, bool) {
 		switch record.Message.Type {
 		case "TurnBegin":
 			inOther, outTok, cacheRead, cacheWrite = 0, 0, 0, 0
+			initIn, initCacheRead, lastCtx = 0, 0, 0
 			hasTurnUsage = false
+			hasInit = false
 			seenMessages = map[string]bool{}
 		case "StatusUpdate":
 			tu := record.Message.Payload.TokenUsage
@@ -973,6 +998,15 @@ func parseKimiWireLogUsage(path string) (Usage, bool) {
 				}
 				seenMessages[msgID] = true
 			}
+			stepIn := tu.InputOther + tu.InputCacheRead + tu.InputCacheCreation
+			if stepIn > 0 {
+				if !hasInit {
+					hasInit = true
+					initIn = stepIn
+					initCacheRead = tu.InputCacheRead
+				}
+				lastCtx = stepIn
+			}
 			inOther += tu.InputOther
 			outTok += tu.Output
 			cacheRead += tu.InputCacheRead
@@ -984,11 +1018,15 @@ func parseKimiWireLogUsage(path string) (Usage, bool) {
 		return Usage{Completeness: CompletenessMissing}, false
 	}
 	usage := Usage{
-		InputTokens:           inOther + cacheRead + cacheWrite,
-		OutputTokens:          outTok,
-		CacheReadInputTokens:  cacheRead,
-		CacheWriteInputTokens: cacheWrite,
-		Completeness:          CompletenessComplete,
+		InputTokens:            inOther + cacheRead + cacheWrite,
+		OutputTokens:           outTok,
+		CacheReadInputTokens:   cacheRead,
+		CacheWriteInputTokens:  cacheWrite,
+		ContextTokens:          lastCtx,
+		InitialInputTokens:     initIn,
+		InitialCacheReadTokens: initCacheRead,
+		HasInitialSample:       hasInit,
+		Completeness:           CompletenessComplete,
 	}
 	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	return usage, true

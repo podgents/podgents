@@ -462,6 +462,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 			ContextBudgetTokens:  cfg.Limits.RunContextBudgetTokens,
 			MinDaemonVersion:     cfg.Support.MinDaemonVersion,
 			Quota:                modelQuotaService,
+			LLM:                  titleGenerator,
 		})
 	workflowService := workflow.New(store.Pool(), topicService, titleGenerator, workflow.Options{
 		Logger:     logger,

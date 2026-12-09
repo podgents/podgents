@@ -1208,6 +1208,9 @@
         "cache_read_tokens": {
           "type": "integer"
         },
+        "cache_ttl_seconds": {
+          "type": "integer"
+        },
         "completeness": {
           "enum": [
             "complete",
@@ -1215,6 +1218,18 @@
             "missing"
           ],
           "type": "string"
+        },
+        "context_tokens": {
+          "type": "integer"
+        },
+        "context_window": {
+          "type": "integer"
+        },
+        "initial_cache_read_tokens": {
+          "type": "integer"
+        },
+        "initial_input_tokens": {
+          "type": "integer"
         },
         "input_tokens": {
           "type": "integer"

@@ -260,7 +260,12 @@ export interface RunNoReplyPayload {
 export interface Usage {
   cache_creation_tokens?: number;
   cache_read_tokens?: number;
+  cache_ttl_seconds?: number;
   completeness: "complete" | "partial" | "missing";
+  context_tokens?: number;
+  context_window?: number;
+  initial_cache_read_tokens?: number;
+  initial_input_tokens?: number;
   input_tokens?: number;
   output_tokens?: number;
 }

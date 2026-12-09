@@ -2501,6 +2501,56 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/BotWakeup" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/archives:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+    get:
+      tags: [agent]
+      operationId: listAgentBotArchives
+      summary: 查询或检索 Bot 自动归档的历史会话摘要
+      parameters:
+        - name: query
+          in: query
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: 归档摘要列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BotSessionArchive" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/agents/{agent_id}/bot/archives/{epoch}/messages:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AgentID" }
+      - name: epoch
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      tags: [agent]
+      operationId: listAgentBotArchiveMessages
+      summary: 回溯指定归档会话轮次覆盖的原始消息记录
+      parameters:
+        - name: tool
+          in: query
+          schema: { type: string }
+        - { $ref: "#/components/parameters/AfterSequence" }
+        - name: query
+          in: query
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: 归档区间消息分页
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageList" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/agents/{agent_id}/bot/watchers:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -3179,6 +3229,12 @@ paths:
       summary: 按话题内序号补读消息
       parameters:
         - { $ref: "#/components/parameters/AfterSequence" }
+        - name: to_sequence
+          in: query
+          schema: { type: integer, minimum: 0 }
+        - name: query
+          in: query
+          schema: { type: string }
         - { $ref: "#/components/parameters/Limit" }
       responses:
         "200":
@@ -9207,7 +9263,32 @@ components:
         output_tokens: { type: integer }
         cache_read_tokens: { type: integer }
         cache_creation_tokens: { type: integer }
+        context_tokens: { type: integer }
+        context_window: { type: integer }
+        initial_input_tokens: { type: integer }
+        initial_cache_read_tokens: { type: integer }
+        cache_ttl_seconds: { type: integer }
         completeness: { type: string, enum: [complete, partial, missing] }
+    BotSessionArchive:
+      type: object
+      properties:
+        id: { type: string }
+        agent_id: { type: string }
+        topic_id: { type: string }
+        tool: { type: string }
+        session_epoch: { type: integer }
+        start_sequence: { type: integer }
+        end_sequence: { type: integer }
+        message_count: { type: integer }
+        turn_count: { type: integer }
+        last_context_tokens: { type: integer }
+        rotation_reason: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        summary_kind: { type: string, enum: [extractive, llm] }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     RunExecution:
       type: object
       description: 本次运行生效的配置快照（含敏感注入值，只在机器凭据认证的领取响应中出现）
