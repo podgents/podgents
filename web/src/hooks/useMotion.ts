@@ -116,42 +116,77 @@ export function useTiltCard(maxTilt = 4.5) {
   return { style, onMouseMove, onMouseLeave };
 }
 
+const EMPTY_SPOTLIGHT_STYLE: CSSProperties = {};
+
 /**
- * Tracks local pointer coordinates on a surface to drive radial cursor-spotlight borders.
+ * Tracks local pointer coordinates on a surface via direct DOM custom properties and rAF
+ * coalescing so radial cursor-spotlight borders never trigger React re-renders.
  */
 export function useSpotlight() {
   const reduced = useReducedMotion();
-  const [coords, setCoords] = useState<{ x: number; y: number; active: boolean }>({
-    x: 50,
-    y: 50,
-    active: false,
-  });
+  const rafRef = useRef<number | null>(null);
+  const pendingRef = useRef<{ el: HTMLElement; clientX: number; clientY: number } | null>(null);
+  const activeElRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (reduced && activeElRef.current) {
+      activeElRef.current.style.setProperty("--spot-o", "0");
+    }
+  }, [reduced]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      pendingRef.current = null;
+    };
+  }, []);
 
   const onMouseMove = useCallback(
     (event: React.MouseEvent<HTMLElement>) => {
       if (reduced) return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      setCoords({
-        x: ((event.clientX - rect.left) / rect.width) * 100,
-        y: ((event.clientY - rect.top) / rect.height) * 100,
-        active: true,
+      if (
+        typeof document !== "undefined" &&
+        (document.body.classList.contains("tc-dragging") ||
+          document.body.classList.contains("tc-resizing"))
+      ) {
+        return;
+      }
+      const el = event.currentTarget;
+      activeElRef.current = el;
+      pendingRef.current = { el, clientX: event.clientX, clientY: event.clientY };
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const pending = pendingRef.current;
+        pendingRef.current = null;
+        if (!pending) return;
+        const rect = pending.el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+        const x = ((pending.clientX - rect.left) / rect.width) * 100;
+        const y = ((pending.clientY - rect.top) / rect.height) * 100;
+        pending.el.style.setProperty("--spot-x", `${x.toFixed(1)}%`);
+        pending.el.style.setProperty("--spot-y", `${y.toFixed(1)}%`);
+        pending.el.style.setProperty("--spot-o", "1");
       });
     },
     [reduced],
   );
 
   const onMouseLeave = useCallback(() => {
-    setCoords((prev) => ({ ...prev, active: false }));
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    pendingRef.current = null;
+    if (activeElRef.current) {
+      activeElRef.current.style.setProperty("--spot-o", "0");
+    }
   }, []);
 
-  const spotlightStyle = {
-    "--spot-x": `${coords.x.toFixed(1)}%`,
-    "--spot-y": `${coords.y.toFixed(1)}%`,
-    "--spot-o": coords.active ? "1" : "0",
-  } as CSSProperties;
-
-  return { spotlightStyle, onMouseMove, onMouseLeave };
+  return { spotlightStyle: EMPTY_SPOTLIGHT_STYLE, onMouseMove, onMouseLeave };
 }
 
 /**

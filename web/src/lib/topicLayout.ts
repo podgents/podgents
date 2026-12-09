@@ -430,14 +430,16 @@ export function resolveGridResizeSnap(params: {
   let snappedWidth = false;
 
   if (params.resizesWidth && canWide) {
-    const expandThreshold = params.colWidth * 1.4;
-    const shrinkThreshold = params.colWidth * 1.26;
+    const w1 = cardWidthForCols(1, params.colWidth, gap);
+    const w2 = cardWidthForCols(2, params.colWidth, gap);
+    const midW = (w1 + w2) / 2;
+    const widthDeadband = 18;
     const nextSpan: TopicCardColSpan =
       params.currentColSpan === 1
-        ? params.rawWidth > expandThreshold
+        ? params.rawWidth > midW + widthDeadband
           ? 2
           : 1
-        : params.rawWidth < shrinkThreshold
+        : params.rawWidth < midW - widthDeadband
           ? 1
           : 2;
 
@@ -501,19 +503,42 @@ export function resolveGridResizeSnap(params: {
 }
 
 /**
- * Applies soft asymptotic rubber-band pull around a snapped grid dimension so resizing feels
- * responsive to pointer motion while staying visibly anchored to discrete cells.
+ * Tracks the pointer 1:1 within valid discrete grid bounds and applies soft asymptotic
+ * rubber-band resistance only when pulled beyond the minimum or maximum span.
  */
-export function elasticPullDimension(snapped: number, raw: number, maxPull = 14): number {
-  const delta = raw - snapped;
-  if (delta === 0) return snapped;
-  const pull = (delta / (1 + Math.abs(delta) / (maxPull * 2.2))) * 0.34;
-  return snapped + Math.max(-maxPull, Math.min(maxPull, pull));
+export function clampResizeDimension(raw: number, min: number, max: number, overscroll = 18): number {
+  if (raw < min) {
+    const under = min - raw;
+    return min - (under * overscroll) / (under + overscroll * 2.5);
+  }
+  if (raw > max) {
+    const over = raw - max;
+    return max + (over * overscroll) / (over + overscroll * 2.5);
+  }
+  return raw;
+}
+
+function snapIndexWithHysteresis(
+  raw: number,
+  current: number | undefined,
+  max: number,
+  deadband = 0.08,
+): number {
+  const clampedMax = Math.max(0, max);
+  if (current === undefined) {
+    return Math.min(clampedMax, Math.max(0, Math.round(raw)));
+  }
+  const clampedCurrent = Math.min(clampedMax, Math.max(0, current));
+  if (raw > clampedCurrent + 0.5 + deadband || raw < clampedCurrent - 0.5 - deadband) {
+    return Math.min(clampedMax, Math.max(0, Math.round(raw)));
+  }
+  return clampedCurrent;
 }
 
 /**
  * Resolves a pointer drop position into a valid discrete grid cell coordinate, clamping
- * horizontally within the grid and vertically to avoid creating detached empty rows.
+ * horizontally within the grid and vertically to avoid detached rows. When `currentSlot`
+ * is provided, a subtle deadband around cell seams prevents sibling flicker.
  */
 export function resolveGridDropSlot(params: {
   x: number;
@@ -522,16 +547,20 @@ export function resolveGridDropSlot(params: {
   cols: number;
   colWidth: number;
   maxRow: number;
+  currentSlot?: PinnedCardSlot;
+  deadband?: number;
   gap?: number;
   rowUnit?: number;
 }): PinnedCardSlot {
   const gap = params.gap ?? CARD_GRID_GAP;
   const rowUnit = params.rowUnit ?? CARD_ROW_UNIT;
+  const deadband = params.deadband ?? 0.08;
   const colStep = params.colWidth + gap;
   const rowStep = rowUnit + gap;
   const maxCol = Math.max(0, params.cols - params.colSpan);
-  const col = colStep > 0 ? Math.min(maxCol, Math.max(0, Math.round(params.x / colStep))) : 0;
-  const row = rowStep > 0 ? Math.min(Math.max(0, params.maxRow), Math.max(0, Math.round(params.y / rowStep))) : 0;
+  const col = colStep > 0 ? snapIndexWithHysteresis(params.x / colStep, params.currentSlot?.col, maxCol, deadband) : 0;
+  const row =
+    rowStep > 0 ? snapIndexWithHysteresis(params.y / rowStep, params.currentSlot?.row, params.maxRow, deadband) : 0;
   return { col, row };
 }
 

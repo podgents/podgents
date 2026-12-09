@@ -441,17 +441,15 @@
   color: var(--ink);
 }
 
-@property --tc-run-angle {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
-
 /* ============ Discrete Bento Grid Stage ============ */
 .cards-grid {
   position: relative;
   width: 100%;
-  transition: height 0.34s var(--ease);
+  transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cards-grid[data-interacting="true"] {
+  transition: none;
 }
 
 .tc-grid-backdrop {
@@ -461,21 +459,13 @@
   display: grid;
   pointer-events: none;
   z-index: 0;
-  animation: tc-fade-in 0.16s var(--ease) both;
+  animation: tc-fade-in 0.14s var(--ease) both;
 }
 
 .tc-grid-cell {
   border-radius: 16px;
   border: 1px dashed color-mix(in srgb, var(--line-2) 72%, transparent);
   background: color-mix(in srgb, var(--surface-2) 44%, transparent);
-  transition:
-    border-color 0.18s var(--ease),
-    background-color 0.18s var(--ease);
-}
-
-.tc-grid-cell[data-covered="true"] {
-  border-color: color-mix(in srgb, var(--jade) 52%, transparent);
-  background: color-mix(in srgb, var(--sage-100) 42%, transparent);
 }
 
 [data-theme="dark"] .tc-grid-cell {
@@ -483,30 +473,25 @@
   background: color-mix(in srgb, var(--surface-2) 34%, transparent);
 }
 
-[data-theme="dark"] .tc-grid-cell[data-covered="true"] {
-  border-color: color-mix(in srgb, var(--jade) 48%, transparent);
-  background: color-mix(in srgb, var(--brand-900) 56%, transparent);
-}
-
 .tc-snap-ghost {
   position: absolute;
   top: 0;
   left: 0;
   border-radius: 16px;
-  border: 1.5px dashed color-mix(in srgb, var(--jade) 68%, var(--brand-400));
-  background: color-mix(in srgb, var(--sage-100) 46%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--jade) 14%, transparent);
+  border: 1.5px dashed color-mix(in srgb, var(--jade) 72%, var(--brand-400));
+  background: color-mix(in srgb, var(--sage-100) 50%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--jade) 16%, transparent);
   pointer-events: none;
   z-index: 2;
   will-change: transform, width, height;
   transition:
-    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="dark"] .tc-snap-ghost {
-  background: color-mix(in srgb, var(--brand-900) 54%, transparent);
+  background: color-mix(in srgb, var(--brand-900) 56%, transparent);
 }
 
 .tc-slot {
@@ -514,22 +499,38 @@
   top: 0;
   left: 0;
   z-index: 3;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tc-slot[data-settling="true"] {
+  z-index: 25;
   transition:
-    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
-    height 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tc-slot[data-resizing="true"] {
   z-index: 26;
   transition: none;
+  contain: layout style;
   will-change: transform, width, height;
+}
+
+.tc-slot[data-resizing="true"] .tc-feed {
+  overflow: hidden;
 }
 
 .tc-slot[data-dragging="true"] {
   z-index: 30;
   transition: none;
+  contain: layout style;
   will-change: transform;
+}
+
+.tc-slot[data-dragging="true"] .tc-card::before,
+.tc-slot[data-resizing="true"] .tc-card::before {
+  opacity: 0 !important;
 }
 
 .tc-slot[data-dragging="true"] .tc-card {
@@ -543,10 +544,6 @@
   box-shadow:
     0 28px 60px -12px rgba(0, 0, 0, 0.72),
     0 0 0 1px color-mix(in srgb, var(--jade) 42%, transparent);
-}
-
-.tc-slot[data-settled="true"] .tc-card {
-  animation: tc-settle 0.38s var(--spring) both;
 }
 
 .tc-slot[data-unfolding="true"] .tc-card {
@@ -627,7 +624,7 @@
   width: 100%;
   height: 100%;
   min-height: 0;
-  contain: layout style;
+  contain: layout style paint;
   border-radius: 16px;
   border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
   background: var(--tc-surface);
@@ -643,23 +640,16 @@
   animation: tc-enter 0.3s var(--ease) calc(var(--tc-i, 0) * 24ms) both;
 }
 
-/* Pure-animation orbital energy border while an agent is actively running */
+/* GPU-composited orbital energy border while an agent is actively running */
 .tc-running-border {
   position: absolute;
-  inset: -1px;
+  inset: 0;
   border-radius: inherit;
   padding: 1.5px;
   pointer-events: none;
   z-index: 5;
-  background: conic-gradient(
-    from var(--tc-run-angle),
-    transparent 0deg,
-    transparent 215deg,
-    color-mix(in srgb, var(--terra) 36%, transparent) 268deg,
-    var(--terra) 316deg,
-    color-mix(in srgb, var(--amber) 58%, var(--terra)) 344deg,
-    transparent 360deg
-  );
+  overflow: hidden;
+  container-type: size;
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
@@ -668,7 +658,28 @@
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
   mask-composite: exclude;
-  animation: tc-run-orbit 3.6s linear infinite;
+}
+
+.tc-running-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 150%;
+  height: 150%;
+  width: calc(max(100cqw, 100cqh) * 1.45);
+  height: calc(max(100cqw, 100cqh) * 1.45);
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 215deg,
+    color-mix(in srgb, var(--terra) 36%, transparent) 268deg,
+    var(--terra) 316deg,
+    color-mix(in srgb, var(--amber) 58%, var(--terra)) 344deg,
+    transparent 360deg
+  );
+  transform: translate(-50%, -50%) rotate(0deg);
+  will-change: transform;
+  animation: tc-run-spin 3.6s linear infinite;
 }
 
 /* Subtle pointer-following radial specular sheen */
@@ -709,6 +720,7 @@
     color-mix(in srgb, var(--terra) 13%, transparent),
     transparent 100%
   );
+  will-change: opacity;
   animation: tc-breathe 2.8s var(--ease) infinite;
 }
 
@@ -985,22 +997,18 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 0;
+  width: 12px;
   margin-left: -4px;
   color: var(--ink-4);
-  opacity: 0;
-  overflow: hidden;
+  opacity: 0.24;
   flex: none;
-  transition:
-    width 0.16s var(--ease),
-    opacity 0.16s var(--ease),
-    color 0.15s var(--ease);
+  transition: opacity 0.16s var(--ease), color 0.15s var(--ease);
 }
 
 .tc-head.is-draggable:hover .tc-drag-grip,
 .tc-slot[data-dragging="true"] .tc-drag-grip {
-  width: 14px;
-  opacity: 0.72;
+  opacity: 0.8;
+  color: var(--ink-3);
 }
 
 .tc-parent-dot {
@@ -2059,8 +2067,7 @@
   padding: 3px 10px;
   border-radius: 9999px;
   border: 1px solid color-mix(in srgb, var(--jade) 62%, var(--line));
-  background: color-mix(in srgb, var(--surface) 95%, transparent);
-  backdrop-filter: blur(8px);
+  background: var(--surface);
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 600;
@@ -2072,6 +2079,10 @@
   will-change: transform;
 }
 
+[data-theme="dark"] .tc-resize-hud {
+  background: var(--surface-3);
+}
+
 /* Elevated slide-over conversation sheet */
 .tc-sheet-content {
   box-shadow: -16px 0 48px -12px rgba(19, 32, 28, 0.22);
@@ -2081,38 +2092,38 @@
   box-shadow: -20px 0 56px -12px rgba(0, 0, 0, 0.65);
 }
 
+/* Inherit selection lock and cursor cleanly without universal (*) style invalidation. */
 body.tc-resizing,
-body.tc-resizing *,
-body.tc-dragging,
-body.tc-dragging * {
-  user-select: none !important;
+body.tc-dragging {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-body.tc-resizing .tc-card,
-body.tc-dragging .tc-card {
-  pointer-events: none !important;
+body.tc-resizing .cards-head,
+body.tc-dragging .cards-head,
+.cards-grid[data-interacting="true"] .tc-card {
+  pointer-events: none;
 }
 
-body.tc-dragging,
-body.tc-dragging * {
-  cursor: grabbing !important;
+body.tc-dragging {
+  cursor: grabbing;
 }
 
 body.tc-resizing[data-resize-edge="left"],
 body.tc-resizing[data-resize-edge="right"] {
-  cursor: ew-resize !important;
+  cursor: ew-resize;
 }
 
 body.tc-resizing[data-resize-edge="bottom"] {
-  cursor: ns-resize !important;
+  cursor: ns-resize;
 }
 
 body.tc-resizing[data-resize-edge="bottom-right"] {
-  cursor: nwse-resize !important;
+  cursor: nwse-resize;
 }
 
 body.tc-resizing[data-resize-edge="bottom-left"] {
-  cursor: nesw-resize !important;
+  cursor: nesw-resize;
 }
 
 @media (hover: none) {
@@ -2245,24 +2256,12 @@ body.tc-resizing[data-resize-edge="bottom-left"] {
   }
 }
 
-@keyframes tc-run-orbit {
+@keyframes tc-run-spin {
   from {
-    --tc-run-angle: 0deg;
+    transform: translate(-50%, -50%) rotate(0deg);
   }
   to {
-    --tc-run-angle: 360deg;
-  }
-}
-
-@keyframes tc-settle {
-  0% {
-    transform: scale(1.015);
-  }
-  55% {
-    transform: scale(0.994);
-  }
-  100% {
-    transform: none;
+    transform: translate(-50%, -50%) rotate(360deg);
   }
 }
 
@@ -2297,6 +2296,7 @@ body.tc-resizing[data-resize-edge="bottom-left"] {
 [data-motion="reduced"] .tc-card,
 [data-motion="reduced"] .tc-card::after,
 [data-motion="reduced"] .tc-running-border,
+[data-motion="reduced"] .tc-running-spinner,
 [data-motion="reduced"] .tc-deck-layer,
 [data-motion="reduced"] .tc-sub-dot,
 [data-motion="reduced"] .tc-sub-live-dot,
@@ -2314,6 +2314,6 @@ body.tc-resizing[data-resize-edge="bottom-left"] {
   transition: none !important;
 }
 
-[data-motion="reduced"] .tc-running-border {
+[data-motion="reduced"] .tc-running-spinner {
   background: color-mix(in srgb, var(--terra) 72%, transparent);
 }
