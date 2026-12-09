@@ -14,7 +14,7 @@ const (
 	// DefaultImageRepository aligns with the official PodGents GHCR image namespace.
 	DefaultImageRepository = "ghcr.io/podgents/podgents-vdesktop"
 	// DefaultImageTag matches versions.env VDESKTOP_IMAGE_TAG.
-	DefaultImageTag = "0.1.0"
+	DefaultImageTag = "0.1.0.1"
 	// DefaultImage is the default multi-architecture OCI virtual desktop image.
 	DefaultImage = DefaultImageRepository + ":" + DefaultImageTag
 	// DefaultBoxLiteVersion matches versions.env BOXLITE_VERSION.
