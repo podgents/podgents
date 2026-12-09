@@ -25,6 +25,10 @@ type State struct {
 	SupportedBackends []string   `json:"supported_backends,omitempty"`
 	Resolution        string     `json:"resolution,omitempty"`
 	Profile           string     `json:"profile,omitempty"`
+	CPUs              int        `json:"cpus,omitempty"`
+	MemoryMiB         int        `json:"memory_mib,omitempty"`
+	ShmSizeMiB        int        `json:"shm_size_mib,omitempty"`
+	PidsLimit         int        `json:"pids_limit,omitempty"`
 	IdleSleepMinutes  int        `json:"idle_sleep_minutes"`
 	MountWorkspace    bool       `json:"mount_workspace"`
 	Image             string     `json:"image,omitempty"`
@@ -91,12 +95,102 @@ func StatePath(dataDir string) string {
 	return filepath.Join(RootDir(dataDir), "state.json")
 }
 
+// PoolRootDir returns the root directory holding multi-instance pool state (<dataDir>/vdesktop/pool).
+func PoolRootDir(dataDir string) string {
+	return filepath.Join(RootDir(dataDir), "pool")
+}
+
+// IsSafePoolID verifies an identifier contains only ASCII alphanumerics and hyphens without traversal.
+func IsSafePoolID(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// PoolWorkspaceDir returns the workspace-scoped pool directory.
+func PoolWorkspaceDir(dataDir, workspaceID string) (string, error) {
+	if strings.TrimSpace(dataDir) == "" || !IsSafePoolID(workspaceID) {
+		return "", fmt.Errorf("invalid pool workspace id %q", workspaceID)
+	}
+	return filepath.Join(PoolRootDir(dataDir), strings.TrimSpace(workspaceID)), nil
+}
+
+// PoolInstanceDir returns the isolated state directory for one pooled virtual desktop instance.
+func PoolInstanceDir(dataDir, workspaceID, desktopID string) (string, error) {
+	wsDir, err := PoolWorkspaceDir(dataDir, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	if !IsSafePoolID(desktopID) {
+		return "", fmt.Errorf("invalid pool desktop id %q", desktopID)
+	}
+	return filepath.Join(wsDir, strings.TrimSpace(desktopID)), nil
+}
+
+// PoolStatePath returns the state.json path for one pooled virtual desktop instance.
+func PoolStatePath(dataDir, workspaceID, desktopID string) (string, error) {
+	dir, err := PoolInstanceDir(dataDir, workspaceID, desktopID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "state.json"), nil
+}
+
+// FindPoolInstanceByCompactID locates a workspace's pooled virtual desktop matching a hyphen-stripped ID.
+func FindPoolInstanceByCompactID(dataDir, workspaceID, compactID string) (string, State, bool) {
+	wsDir, err := PoolWorkspaceDir(dataDir, workspaceID)
+	if err != nil {
+		return "", State{}, false
+	}
+	want := strings.ToLower(strings.TrimSpace(compactID))
+	if want == "" {
+		return "", State{}, false
+	}
+	entries, err := os.ReadDir(wsDir)
+	if err != nil {
+		return "", State{}, false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !IsSafePoolID(entry.Name()) {
+			continue
+		}
+		got := strings.ReplaceAll(strings.ToLower(entry.Name()), "-", "")
+		if len(got) > 48 {
+			got = got[:48]
+		}
+		if got != want {
+			continue
+		}
+		st, ok := ReadStateFile(filepath.Join(wsDir, entry.Name(), "state.json"))
+		if !ok {
+			return "", State{}, false
+		}
+		return entry.Name(), st, true
+	}
+	return "", State{}, false
+}
+
 // ReadState reads the persisted local state file, returning false when absent or unreadable.
 func ReadState(dataDir string) (State, bool) {
 	if strings.TrimSpace(dataDir) == "" {
 		return State{}, false
 	}
-	data, err := os.ReadFile(StatePath(dataDir))
+	return ReadStateFile(StatePath(dataDir))
+}
+
+// ReadStateFile reads a persisted state JSON file at target, returning false when absent or unreadable.
+func ReadStateFile(target string) (State, bool) {
+	if strings.TrimSpace(target) == "" {
+		return State{}, false
+	}
+	data, err := os.ReadFile(target)
 	if err != nil {
 		return State{}, false
 	}
@@ -109,7 +203,12 @@ func ReadState(dataDir string) (State, bool) {
 
 // WriteState persists state atomically with 0600 permissions inside a 0700 directory.
 func WriteState(dataDir string, st State) error {
-	dir := RootDir(dataDir)
+	return WriteStateFile(StatePath(dataDir), st)
+}
+
+// WriteStateFile atomically persists state JSON with 0600 permissions inside a 0700 parent directory.
+func WriteStateFile(target string, st State) error {
+	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create vdesktop dir: %w", err)
 	}
@@ -120,7 +219,6 @@ func WriteState(dataDir string, st State) error {
 	if err != nil {
 		return err
 	}
-	target := StatePath(dataDir)
 	tmpFile, err := os.CreateTemp(dir, "state.*.tmp")
 	if err != nil {
 		return fmt.Errorf("create vdesktop state temp: %w", err)

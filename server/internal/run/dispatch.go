@@ -522,6 +522,9 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		rotationReason = sessionPlan.RotationReason
 	}
 
+	execPayload := executionPayload(execution)
+	execPayload.VirtualDesktop = s.resolveRunVirtualDesktop(ctx, m.WorkspaceID, run.AgentID, m.MachineID)
+
 	return &v1.RunLease{
 		RunID: run.ID, AttemptID: attemptID, TopicID: run.TopicID, RoundID: run.RoundID,
 		AgentID: run.AgentID, SlotID: execution.SlotID, MachineID: m.MachineID, CorrelationID: run.CorrelationID,
@@ -529,7 +532,7 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		ToolVersion: execution.ToolVersion, Model: execution.Model,
 		ThinkingLevel: execution.ThinkingLevel, FastMode: execution.FastMode,
 		ServiceTier:   execution.ServiceTier,
-		ConfigVersion: execution.ConfigVersion, Execution: executionPayload(execution),
+		ConfigVersion: execution.ConfigVersion, Execution: execPayload,
 		OriginUserID: run.OriginUserID,
 		PromptPrefix: assembled.Prefix, PromptPrefixHash: assembled.PrefixHash,
 		DynamicContext:      assembled.Dynamic,

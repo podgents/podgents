@@ -224,6 +224,14 @@
       "elevatable": true
     },
     {
+      "point": "infra.machine.vdesktop.configure",
+      "category": "infrastructure",
+      "label_key": "perm.infra.machine_vdesktop",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": true
+    },
+    {
       "point": "infra.machine.revoke",
       "category": "infrastructure",
       "label_key": "perm.infra.machine_revoke",

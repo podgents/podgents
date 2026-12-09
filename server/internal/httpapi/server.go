@@ -49,6 +49,7 @@ import (
 	"github.com/podgents/podgents/server/internal/stats"
 	"github.com/podgents/podgents/server/internal/team"
 	"github.com/podgents/podgents/server/internal/topic"
+	"github.com/podgents/podgents/server/internal/vdesktoppool"
 	"github.com/podgents/podgents/server/internal/workflow"
 )
 
@@ -87,6 +88,8 @@ type Server struct {
 	Bots *bot.Service
 	// BotStage relays on-demand remote browser/desktop frames and single-controller input between Daemons and web clients.
 	BotStage *botstage.Service
+	// VDesktopPool manages dynamic multi-instance Docker virtual desktops and relays remote commands to host Daemons.
+	VDesktopPool *vdesktoppool.Service
 	// stageWeb tracks browser remote-stage sockets so shutdown can close them immediately.
 	stageWeb    *botStageWebHub
 	Skills      *skill.Service
@@ -227,6 +230,11 @@ func (s *Server) Routes() http.Handler {
 		api.Get("/machines/bot-stage/{session_id}/commands", s.handleBotStageCommands)
 		api.Post("/machines/bot-stage/{session_id}/frame", s.handleBotStageFrame)
 		api.Post("/machines/bot-stage/{session_id}/close", s.handleBotStageClose)
+		// Pooled remote virtual desktop command and file relay: authenticated by machine credentials.
+		api.Post("/machines/vdesktop/commands/claim", s.handleClaimVDesktopCommand)
+		api.Get("/machines/vdesktop/commands/{command_id}/payload", s.handleDownloadVDesktopPayload)
+		api.Post("/machines/vdesktop/commands/{command_id}/payload", s.handleUploadVDesktopPayload)
+		api.Post("/machines/vdesktop/commands/{command_id}/result", s.handlePostVDesktopResult)
 		// Signed inbound Bot webhooks: authenticated by Standard Webhooks HMAC-SHA256 signature and replay protection, not user sessions.
 		api.Post("/webhooks/bot/{path_token}", s.handleReceiveBotWebhook)
 		// Run scheduling protocol: claim, lease renewal, start, input, result, reconcile and tool authorization.
@@ -427,6 +435,15 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/stage", human(), s.handleGetBotStage)
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/stage/tickets", human(), s.handleCreateBotStageTicket)
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/stage/screenshot", human(), s.handleBotStageScreenshot)
+			// Bot dynamic virtual desktop pool operations: exec/copy require the Bot's own active run token.
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop", point(v1.PermTopicMessage), s.handleGetBotVirtualDesktop)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/acquire", point(v1.PermTopicMessage), s.handleAcquireBotVirtualDesktop)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/exec", point(v1.PermTopicMessage), s.handleExecBotVirtualDesktop)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/copy-in", point(v1.PermTopicMessage), s.handleCopyInBotVirtualDesktop)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/copy-out", point(v1.PermTopicMessage), s.handleCopyOutBotVirtualDesktop)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/stop", point(v1.PermTopicMessage), s.handleStopBotVirtualDesktop)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/reset", point(v1.PermTopicMessage), s.handleResetBotVirtualDesktop)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/release", point(v1.PermTopicMessage), s.handleReleaseBotVirtualDesktop)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics", point(v1.PermTopicMessage), s.handleListTopics)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics", point(v1.PermTopicCreate), s.handleCreateTopic)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}", point(v1.PermTopicMessage), s.handleGetTopic)
@@ -502,6 +519,12 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/machines/{machine_id}", point(v1.PermMachineRename), s.handleRenameMachine)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/collector", point(v1.PermInfraRead), s.handleMachineCollector)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/machines/{machine_id}/collector", point(v1.PermMachineCollector), s.handleMachineCollector)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/virtual-desktop-pool", point(v1.PermInfraRead), s.handleGetMachineVirtualDesktopPool)
+			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/machines/{machine_id}/virtual-desktop-pool", point(v1.PermMachineVirtualDesktop), s.handleSaveMachineVirtualDesktopPool)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/virtual-desktops", point(v1.PermInfraRead), s.handleListVirtualDesktops)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/stop", point(v1.PermMachineVirtualDesktop), s.handleStopVirtualDesktop)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/reset", point(v1.PermMachineVirtualDesktop), s.handleResetVirtualDesktop)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}", point(v1.PermMachineVirtualDesktop), s.handleReleaseVirtualDesktop)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/runtime-skills", point(v1.PermInfraRead), s.handleListRuntimeSkills)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/runtime-mcp-servers", point(v1.PermInfraRead), s.handleListRuntimeMCPServers)
 			// Re-detect the tool catalog (model picker refresh): only marks the request, the result arrives with the next heartbeat.

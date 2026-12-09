@@ -1,4 +1,5 @@
-import { Camera, Check, ExternalLink, EyeOff, Hand, Maximize2, Monitor, PanelRight, PictureInPicture2 } from "lucide-react";
+import { useState } from "react";
+import { Camera, Check, ExternalLink, EyeOff, Hand, Maximize2, Monitor, PanelRight, PictureInPicture2, Play, RotateCw, Trash2 } from "lucide-react";
 
 import { ToolBadge } from "@/components/agents/AgentMark";
 import { agentRuntimeLabel } from "@/components/agents/runtime";
@@ -7,14 +8,17 @@ import { Button } from "@/components/ui/button";
 import { EntityLink } from "@/components/ui/entity-link";
 import { StatusDot } from "@/components/ui/pill";
 import { Switch } from "@/components/ui/switch";
+import { useToast } from "@/components/ui/toast";
 import type { LiveStageController, RemoteStageController } from "@/hooks/useBot";
 import { useNow } from "@/hooks/useNow";
+import type { ClientConfig } from "@/lib/api";
 import type { BotStatus, BotTakeover } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { desktopVirtualDesktopBridge, type DesktopLiveStagePresentation } from "@/lib/desktop";
 import { formatDuration } from "@/lib/conversationFormat";
 import { useI18n } from "@/lib/i18n";
+import { acquireBotVirtualDesktop, releaseBotVirtualDesktop, resetBotVirtualDesktop } from "@/lib/vdesktop";
 
 export type BotStageSurface = "browser" | "virtual";
 
@@ -43,6 +47,8 @@ export function BotDesktopTab({
   onCompleteTakeover,
   onSkipTakeover,
   onOpenRun,
+  config,
+  onBotMutated,
 }: {
   agent: Agent;
   machine?: Machine;
@@ -63,8 +69,12 @@ export function BotDesktopTab({
   onCompleteTakeover?: (takeover: BotTakeover, note: string) => void;
   onSkipTakeover?: (takeover: BotTakeover, note: string) => void;
   onOpenRun?: (runId: string) => void;
+  config?: ClientConfig;
+  onBotMutated?: () => void;
 }) {
   const { t } = useI18n();
+  const { toast } = useToast();
+  const [poolBusy, setPoolBusy] = useState(false);
   const runtimeState = machine?.daemon_state ?? agent.runtime?.machine_state ?? "unknown";
   const runtimeLabel = agentRuntimeLabel(agent, machine?.name, t);
   const runtimeTone = runtimeState === "online" ? "ok" : runtimeState === "offline" ? "off" : "warn";
@@ -90,11 +100,31 @@ export function BotDesktopTab({
       machine?.kind !== "user" &&
       (!machine?.owner_user_id || machine.owner_user_id === currentUserId),
   );
-  const showRemoteCard = Boolean(remoteStage && !isOfficial && !isLocalDesktopHost);
   const virtualDesktop = machine?.virtual_desktop;
-  const virtualDesktopEnabled = Boolean(virtualDesktop?.enabled);
-  const showSurfaceSwitch = Boolean(virtualDesktopEnabled && onStageSurfaceChange);
-  const localVirtualBridge = isLocalDesktopHost ? desktopVirtualDesktopBridge() : null;
+  const botVirtualDesktop = status.virtual_desktop;
+  const remotePoolInstance = botVirtualDesktop?.instance ?? null;
+  const isRemotePoolMode = Boolean(
+    botVirtualDesktop?.mode === "remote" || (isOfficial && (botVirtualDesktop?.pool_ready || remotePoolInstance)),
+  );
+  const virtualDesktopEnabled = Boolean(virtualDesktop?.enabled || isRemotePoolMode);
+  const showRemoteCard = Boolean(remoteStage && ((!isOfficial && !isLocalDesktopHost) || isRemotePoolMode));
+  const showSurfaceSwitch = Boolean(virtualDesktopEnabled && !isOfficial && !isLocalDesktopHost && onStageSurfaceChange);
+  const localVirtualBridge = isLocalDesktopHost && !isRemotePoolMode ? desktopVirtualDesktopBridge() : null;
+
+  const runPoolAction = async (action: "acquire" | "reset" | "release") => {
+    if (!config || poolBusy) return;
+    setPoolBusy(true);
+    try {
+      if (action === "acquire") await acquireBotVirtualDesktop(config, agent.id);
+      else if (action === "reset") await resetBotVirtualDesktop(config, agent.id);
+      else await releaseBotVirtualDesktop(config, agent.id);
+      onBotMutated?.();
+    } catch {
+      toast({ message: t("settings.vdesktop.actionFailed"), tone: "error" });
+    } finally {
+      setPoolBusy(false);
+    }
+  };
 
   const occupiedByOther = Boolean(remoteStage?.controller && !remoteStage.youAreController);
   const controllerLabel =
@@ -189,7 +219,7 @@ export function BotDesktopTab({
                       data-stage-surface={surface}
                       onClick={() => onStageSurfaceChange?.(surface)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
                         selected ? "bg-white/14 text-white" : "text-[#a9bfb5] hover:text-white",
                       )}
                     >
@@ -226,17 +256,18 @@ export function BotDesktopTab({
               {showSurfaceSwitch ? (
                 <span
                   data-stage-status-badge="panel"
+                  title={remoteBadge.text}
                   className={cn(
-                    "mr-1 inline-flex items-center gap-1 rounded-pill border px-1.5 py-0.5 text-[10.5px] font-medium",
+                    "mr-1 inline-flex size-5 items-center justify-center rounded-full border",
                     remoteBadge.cls,
                   )}
                 >
                   <span
                     className="size-1.5 flex-none rounded-full"
-                    style={{ backgroundColor: remoteBadge.dot }}
+                    style={{ backgroundColor: remoteBadge.dot, boxShadow: `0 0 6px ${remoteBadge.dot}` }}
                     aria-hidden="true"
                   />
-                  <span className="hidden sm:inline">{remoteBadge.text}</span>
+                  <span className="sr-only">{remoteBadge.text}</span>
                 </span>
               ) : null}
 
@@ -587,6 +618,100 @@ export function BotDesktopTab({
           </span>
         </div>
 
+        {isRemotePoolMode ? (
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+            <span className="text-micro text-ink-3">{t("bot.desktop.virtualHost")}</span>
+            <div className="flex min-w-0 items-center gap-1.5">
+              {remotePoolInstance ? (
+                <>
+                  <StatusDot
+                    tone={
+                      remotePoolInstance.state === "running"
+                        ? "ok"
+                        : remotePoolInstance.state === "starting"
+                          ? "run"
+                          : remotePoolInstance.state === "error"
+                            ? "err"
+                            : "idle"
+                    }
+                    className="h-1.5 w-1.5 flex-none"
+                  />
+                  <EntityLink
+                    kind="machine"
+                    id={remotePoolInstance.machine_id}
+                    name={remotePoolInstance.machine_name || remotePoolInstance.machine_id.slice(0, 8)}
+                    variant="inline"
+                    className="truncate text-small font-medium text-ink"
+                  />
+                  <span className="flex-none font-mono text-tiny text-ink-4 tabular-nums">
+                    {remotePoolInstance.cpus}C·{remotePoolInstance.memory_mib >= 1024 && remotePoolInstance.memory_mib % 1024 === 0 ? `${remotePoolInstance.memory_mib / 1024}G` : `${remotePoolInstance.memory_mib}M`}
+                  </span>
+                  {canManage && config ? (
+                    <>
+                      {remotePoolInstance.state !== "running" && remotePoolInstance.state !== "starting" ? (
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={poolBusy}
+                          aria-label={t("settings.vdesktop.action.start")}
+                          title={t("settings.vdesktop.action.start")}
+                          onClick={() => void runPoolAction("acquire")}
+                          className="size-6 text-ink-3 hover:text-ink"
+                        >
+                          <Play className="h-3 w-3" aria-hidden="true" />
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={poolBusy}
+                        aria-label={t("settings.vdesktop.action.reset")}
+                        title={t("settings.vdesktop.action.reset")}
+                        onClick={() => void runPoolAction("reset")}
+                        className="size-6 text-ink-3 hover:text-ink"
+                      >
+                        <RotateCw className="h-3 w-3" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={poolBusy}
+                        aria-label={t("bot.desktop.release")}
+                        title={t("bot.desktop.release")}
+                        onClick={() => void runPoolAction("release")}
+                        className="size-6 text-ink-3 hover:text-err"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      </Button>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <span className="text-micro text-ink-3 tabular-nums">
+                    {t("bot.desktop.poolReady", {
+                      used: botVirtualDesktop?.pool_in_use ?? 0,
+                      total: botVirtualDesktop?.pool_capacity ?? 0,
+                    })}
+                  </span>
+                  {canManage && config && botVirtualDesktop?.pool_ready ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={poolBusy}
+                      onClick={() => void runPoolAction("acquire")}
+                      className="h-6 gap-1 px-2 text-micro text-ink-2 hover:text-ink"
+                    >
+                      <Play className="h-3 w-3" aria-hidden="true" />
+                      {t("settings.vdesktop.action.start")}
+                    </Button>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
+
         {status.browser_session ? (
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
             <span className="text-micro text-ink-3">{t("bot.desktop.browserSession")}</span>
@@ -620,7 +745,7 @@ export function BotDesktopTab({
         ) : null}
       </section>
 
-      {!liveStage.supported && isOfficial ? (
+      {!liveStage.supported && isOfficial && !isRemotePoolMode ? (
         <div className="flex items-center gap-2 rounded-[10px] border border-dashed border-line px-3 py-2 text-micro text-ink-4">
           <Monitor className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
           <span>{t("bot.desktop.officialUnsupported")}</span>

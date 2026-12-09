@@ -64,6 +64,8 @@ type Spec struct {
 	Profile          string `json:"profile"`
 	CPUs             int    `json:"cpus"`
 	MemoryMiB        int    `json:"memory_mib"`
+	ShmSizeMiB       int    `json:"shm_size_mib,omitempty"`
+	PidsLimit        int    `json:"pids_limit,omitempty"`
 	IdleSleepMinutes int    `json:"idle_sleep_minutes"`
 	MountWorkspace   bool   `json:"mount_workspace"`
 	Image            string `json:"image"`
@@ -154,6 +156,7 @@ func (c Config) Normalize() (Spec, error) {
 		Profile:          profile,
 		CPUs:             cpus,
 		MemoryMiB:        memMiB,
+		ShmSizeMiB:       v1.DefaultVirtualDesktopShmSizeMiB,
 		IdleSleepMinutes: idle,
 		MountWorkspace:   mount,
 		Image:            image,

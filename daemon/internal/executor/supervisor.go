@@ -51,7 +51,9 @@ type Supervisor struct {
 	NewTerminal TerminalFactory
 	// NewBotStage is optional: builds the on-demand remote browser/desktop relay loop.
 	NewBotStage BotStageFactory
-	Logger      *slog.Logger
+	// NewVDesktopPool is optional: builds the remote virtual desktop pool command worker.
+	NewVDesktopPool BotStageFactory
+	Logger          *slog.Logger
 	// ReloadInterval is the interval for re-reading the registration file.
 	ReloadInterval time.Duration
 
@@ -167,6 +169,17 @@ func (s *Supervisor) sync(ctx context.Context) {
 					s.Logger.Info("bot_stage_executor_started", "workspace_id", workspaceID)
 					if err := stageLoop.Run(loopCtx); err != nil {
 						s.Logger.Error("bot_stage_executor_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
+					}
+				}(item.WorkspaceID)
+			}
+		}
+		if s.NewVDesktopPool != nil {
+			poolLoop := s.NewVDesktopPool(item.WorkspaceID, item.ControlPlaneURL, item.MachineToken)
+			if poolLoop != nil {
+				go func(workspaceID string) {
+					s.Logger.Info("vdesktop_pool_worker_started", "workspace_id", workspaceID)
+					if err := poolLoop.Run(loopCtx); err != nil {
+						s.Logger.Error("vdesktop_pool_worker_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
 					}
 				}(item.WorkspaceID)
 			}

@@ -693,6 +693,25 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 			}()
 		}
 	}
+	var vdesktopPoolMgr *vdesktop.PoolManager
+	if !cfg.Official {
+		vdesktopPoolMgr = vdesktop.NewPoolManager(vdesktop.PoolManagerOptions{
+			DataDir: cfg.DataDir,
+			Logger:  logger,
+		})
+	}
+	vdesktopPoolReportFn := func(beatCtx context.Context, workspaceID string) *v1.VirtualDesktopPoolStatus {
+		if cfg.Official || vdesktopPoolMgr == nil {
+			return nil
+		}
+		return vdesktopPoolMgr.Report(beatCtx, workspaceID)
+	}
+	vdesktopPoolOfferFn := func(workspaceID string, desired *v1.VirtualDesktopPoolConfig) {
+		if cfg.Official || vdesktopPoolMgr == nil {
+			return
+		}
+		vdesktopPoolMgr.OfferConfig(workspaceID, desired)
+	}
 	vdesktopStatusFn := func(beatCtx context.Context) *v1.VirtualDesktopStatus {
 		if cfg.Official || vdesktopMgr == nil {
 			return nil
@@ -708,12 +727,8 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		if loaded, ok := loadVDesktopConfig(); ok {
 			liveCfg = loaded
 		}
-		if execErr == nil {
-			if liveCfg.Enabled {
-				_, _ = vdesktop.EnsureShim(vdesktopBinDir, executable)
-			} else {
-				vdesktop.RemoveShim(vdesktopBinDir)
-			}
+		if execErr == nil && liveCfg.Enabled {
+			_, _ = vdesktop.EnsureShim(vdesktopBinDir, executable)
 		}
 		return liveCfg.Enabled
 	}
@@ -799,21 +814,23 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 	}
 
 	manager := &daemonruntime.Manager{
-		Collector:            collector,
-		Store:                store,
-		Ledger:               ledger.New(cfg.DataDir),
-		Detector:             detector,
-		BundledDetector:      newBundledDetector(cfg),
-		QuotaDetector:        tools.NewQuotaDetector(),
-		Config:               cfg,
-		Version:              version,
-		Logger:               logger,
-		Updater:              updater,
-		UpdatePolicy:         cfg.Update.Mode,
-		HostID:               hostID,
-		DeviceID:             config.DeviceID(),
-		InfraVersion:         infraVersion,
-		VirtualDesktopStatus: vdesktopStatusFn,
+		Collector:                collector,
+		Store:                    store,
+		Ledger:                   ledger.New(cfg.DataDir),
+		Detector:                 detector,
+		BundledDetector:          newBundledDetector(cfg),
+		QuotaDetector:            tools.NewQuotaDetector(),
+		Config:                   cfg,
+		Version:                  version,
+		Logger:                   logger,
+		Updater:                  updater,
+		UpdatePolicy:             cfg.Update.Mode,
+		HostID:                   hostID,
+		DeviceID:                 config.DeviceID(),
+		InfraVersion:             infraVersion,
+		VirtualDesktopStatus:     vdesktopStatusFn,
+		VirtualDesktopPoolReport: vdesktopPoolReportFn,
+		VirtualDesktopPoolOffer:  vdesktopPoolOfferFn,
 		OnReady: func() {
 			// Ready only once the control plane confirms the first heartbeat: commit the activation and notify the service manager.
 			if updater != nil {
@@ -849,6 +866,7 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 				workspace.New(cfg.WorkspaceRoot), executor.Options{
 					DaemonInstance:        daemonInstance,
 					Capacity:              cfg.Capacity,
+					DisableRunClaims:      cfg.Capacity == 0,
 					RunTimeout:            cfg.RunTimeout,
 					IdleTimeout:           cfg.RunIdleTimeout,
 					LogDir:                filepath.Join(cfg.DataDir, "logs"),
@@ -911,9 +929,23 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 				return nil
 			}
 			return botstage.New(controlplane.New(baseURL, token, cfg.ToolTimeout), botstage.Options{
-				DataDir: cfg.DataDir,
-				Logger:  logger,
-				Gate:    gate,
+				DataDir:     cfg.DataDir,
+				WorkspaceID: workspaceID,
+				MaxSessions: 8,
+				Logger:      logger,
+				Gate:        gate,
+			})
+		},
+		NewVDesktopPool: func(workspaceID, baseURL, token string) executor.Runner {
+			if cfg.Official || vdesktopPoolMgr == nil {
+				return nil
+			}
+			return vdesktop.NewPoolWorker(controlplane.New(baseURL, token, cfg.ToolTimeout), vdesktop.PoolWorkerOptions{
+				WorkspaceID:    workspaceID,
+				Manager:        vdesktopPoolMgr,
+				Gate:           gate,
+				Logger:         logger,
+				MaxConcurrency: 8,
 			})
 		},
 		Logger: logger,

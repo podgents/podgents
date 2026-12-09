@@ -63,6 +63,7 @@ func (s *Server) handleGetBot(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	s.attachBotVirtualDesktop(r, &view)
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, view)
 }
@@ -89,6 +90,7 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	s.attachBotVirtualDesktop(r, &view)
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, view)
 }
@@ -115,6 +117,7 @@ func (s *Server) handleEnableBot(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	s.attachBotVirtualDesktop(r, &view)
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, view)
 }
@@ -135,6 +138,7 @@ func (s *Server) handleDisableBot(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	s.attachBotVirtualDesktop(r, &view)
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, view)
 }
@@ -155,6 +159,7 @@ func (s *Server) handlePauseBot(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	s.attachBotVirtualDesktop(r, &view)
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, view)
 }
@@ -175,6 +180,7 @@ func (s *Server) handleResumeBot(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	s.attachBotVirtualDesktop(r, &view)
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, view)
 }

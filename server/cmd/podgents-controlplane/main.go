@@ -62,6 +62,7 @@ import (
 	"github.com/podgents/podgents/server/internal/team"
 	"github.com/podgents/podgents/server/internal/topic"
 	"github.com/podgents/podgents/server/internal/vault"
+	"github.com/podgents/podgents/server/internal/vdesktoppool"
 	"github.com/podgents/podgents/server/internal/workflow"
 )
 
@@ -238,6 +239,15 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	server.Installs = services.installs
 	server.Agents = services.agents
 	server.Bots = services.bots
+	server.VDesktopPool = vdesktoppool.New(store.Pool(), vdesktoppool.Options{
+		Logger: logger,
+		HasActiveViewers: func(workspaceID, agentID, sessionName string) bool {
+			if server.BotStage == nil {
+				return false
+			}
+			return server.BotStage.Status(workspaceID, agentID, sessionName).ViewerCount > 0
+		},
+	})
 	server.Skills = services.skills
 	server.Idempotency = services.idempotency
 	server.Mailer = services.mailer
@@ -298,6 +308,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 
 	// Bot remote stage relay: close stale/expired viewer streams and release idle controller locks.
 	go server.BotStage.StartReaper(ctx, 10*time.Second)
+
+	// Virtual desktop pool reaper: evict expired relay commands and release idle pooled desktops.
+	go server.VDesktopPool.StartReaper(ctx, 30*time.Second)
 
 	// Unified log collector: streams active instance logs into PostgreSQL daily partitions and prunes expired partitions.
 	go services.logCollector.Run(ctx)

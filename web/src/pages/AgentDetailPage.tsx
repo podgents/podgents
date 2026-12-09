@@ -590,6 +590,9 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
             virtualDesktopEnabled={Boolean(
               machines?.find((item) => item.id === agent.machine_id)?.virtual_desktop?.enabled,
             )}
+            workspacePoolEnabled={Boolean(
+              machines?.some((item) => item.virtual_desktop_pool?.enabled),
+            )}
             draftSession={botConfigDraft}
             onDraftSessionChange={setBotConfigDraft}
             onChanged={() => agentState.reload()}

@@ -35,6 +35,7 @@ import (
 	"github.com/podgents/podgents/server/internal/identity"
 	"github.com/podgents/podgents/server/internal/repository"
 	"github.com/podgents/podgents/server/internal/team"
+	"github.com/podgents/podgents/server/internal/vdesktoppool"
 )
 
 // RequestMeta carries the request ID used for auditing.
@@ -138,20 +139,21 @@ type Machine struct {
 	Version       int            `json:"version"`
 
 	// Update channel. host_id is only used to merge records on the same host, not for identity.
-	HostID                string                   `json:"host_id,omitempty"`
-	UpdateCapabilities    []string                 `json:"update_capabilities,omitempty"`
-	UpdatePolicy          string                   `json:"update_policy"`
-	DesiredDaemonVersion  string                   `json:"desired_daemon_version,omitempty"`
-	UpdateState           string                   `json:"update_state"`
-	UpdateTargetVersion   string                   `json:"update_target_version,omitempty"`
-	UpdateErrorCode       string                   `json:"update_error_code,omitempty"`
-	UpdateAttempts        int                      `json:"update_attempts"`
-	UpdateDeferredSeconds int                      `json:"update_deferred_seconds"`
-	UpdateRequestedAt     *time.Time               `json:"update_requested_at,omitempty"`
-	UpdateCompletedAt     *time.Time               `json:"update_completed_at,omitempty"`
-	UpdateOperationID     string                   `json:"update_operation_id,omitempty"`
-	InfraVersion          string                   `json:"infra_version,omitempty"`
-	VirtualDesktop        *v1.VirtualDesktopStatus `json:"virtual_desktop,omitempty"`
+	HostID                string                        `json:"host_id,omitempty"`
+	UpdateCapabilities    []string                      `json:"update_capabilities,omitempty"`
+	UpdatePolicy          string                        `json:"update_policy"`
+	DesiredDaemonVersion  string                        `json:"desired_daemon_version,omitempty"`
+	UpdateState           string                        `json:"update_state"`
+	UpdateTargetVersion   string                        `json:"update_target_version,omitempty"`
+	UpdateErrorCode       string                        `json:"update_error_code,omitempty"`
+	UpdateAttempts        int                           `json:"update_attempts"`
+	UpdateDeferredSeconds int                           `json:"update_deferred_seconds"`
+	UpdateRequestedAt     *time.Time                    `json:"update_requested_at,omitempty"`
+	UpdateCompletedAt     *time.Time                    `json:"update_completed_at,omitempty"`
+	UpdateOperationID     string                        `json:"update_operation_id,omitempty"`
+	InfraVersion          string                        `json:"infra_version,omitempty"`
+	VirtualDesktop        *v1.VirtualDesktopStatus      `json:"virtual_desktop,omitempty"`
+	VirtualDesktopPool    *v1.VirtualDesktopPoolSummary `json:"virtual_desktop_pool,omitempty"`
 }
 
 // ConnectToken is a one-time connect instruction. Token appears only once, in this response.
@@ -244,6 +246,8 @@ type HeartbeatInput struct {
 	ToolProbeServed bool `json:"tool_probe_served,omitempty"`
 	// VirtualDesktop is a read-only redacted mirror of the machine's optional Linux virtual desktop.
 	VirtualDesktop *v1.VirtualDesktopStatus `json:"virtual_desktop,omitempty"`
+	// VirtualDesktopPool reports Docker availability and live pooled virtual desktop status.
+	VirtualDesktopPool *v1.VirtualDesktopPoolStatus `json:"virtual_desktop_pool,omitempty"`
 }
 
 // UpdateState is the update phase self-reported by the Daemon. A phase only says what is happening; it is not evidence of a successful upgrade.
@@ -285,6 +289,8 @@ type HeartbeatResult struct {
 	Update                   *DesiredUpdate      `json:"update,omitempty"`
 	// ToolProbe asks the Daemon to re-detect tool catalogs now instead of waiting for its probe cache to expire.
 	ToolProbe bool `json:"tool_probe,omitempty"`
+	// VirtualDesktopPool carries desired multi-instance pool configuration and active control-plane IDs.
+	VirtualDesktopPool *v1.VirtualDesktopPoolConfig `json:"virtual_desktop_pool,omitempty"`
 }
 
 // RevokeResult is the unbind result: it only removes the platform binding and does not destroy the real machine.
@@ -1490,7 +1496,7 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 		       coalesce(m.update_target_version, ''), coalesce(m.update_error_code, ''),
 		       m.update_attempts, m.update_deferred_seconds, m.update_requested_at, m.update_completed_at,
 		       coalesce(m.update_operation_id::text, ''), coalesce(m.infra_version, ''),
-		       m.virtual_desktop_status
+		       m.virtual_desktop_status, m.virtual_desktop_pool_config, m.virtual_desktop_pool_status
 		FROM machines m
 		LEFT JOIN users u ON u.id = m.owner_user_id
 		WHERE m.workspace_id = $1 AND m.kind IN ('user', 'desktop')
@@ -1501,10 +1507,11 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 	defer rows.Close()
 
 	now := s.now()
+	poolCounts := vdesktoppool.MachinePoolCounts(ctx, s.pool, workspaceID)
 	out := make([]Machine, 0)
 	for rows.Next() {
 		var item Machine
-		var toolsJSON, runtimeMCPJSON, vdesktopJSON []byte
+		var toolsJSON, runtimeMCPJSON, vdesktopJSON, poolCfgJSON, poolStatusJSON []byte
 		var revokedAt *time.Time
 		if err := rows.Scan(&item.ID, &item.Kind, &item.OwnerUserID, &item.OwnerName, &item.RevocationReason,
 			&item.Name, &item.Hostname, &item.OS, &item.Arch, &item.DaemonVersion,
@@ -1514,7 +1521,7 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 			&item.DesiredDaemonVersion, &item.UpdateState,
 			&item.UpdateTargetVersion, &item.UpdateErrorCode,
 			&item.UpdateAttempts, &item.UpdateDeferredSeconds, &item.UpdateRequestedAt, &item.UpdateCompletedAt,
-			&item.UpdateOperationID, &item.InfraVersion, &vdesktopJSON); err != nil {
+			&item.UpdateOperationID, &item.InfraVersion, &vdesktopJSON, &poolCfgJSON, &poolStatusJSON); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		if len(vdesktopJSON) > 0 {
@@ -1523,6 +1530,8 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 				item.VirtualDesktop = &vd
 			}
 		}
+		counts := poolCounts[item.ID]
+		item.VirtualDesktopPool = vdesktoppool.BuildPoolSummary(poolCfgJSON, poolStatusJSON, counts[0], counts[1])
 		item.Tools = []Tool{}
 		if len(toolsJSON) > 0 {
 			if err := json.Unmarshal(toolsJSON, &item.Tools); err != nil {

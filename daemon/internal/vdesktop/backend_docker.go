@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,6 +21,9 @@ import (
 // DockerBackend runs the isolated Linux virtual desktop inside a single persistent Docker container.
 type DockerBackend struct {
 	DataDir       string
+	InstanceKey   string
+	StateRootDir  string
+	Labels        map[string]string
 	GOOS          string
 	GOARCH        string
 	LookPath      func(string) (string, error)
@@ -200,12 +204,26 @@ func (b *DockerBackend) lookPathDocker() (string, error) {
 	return "", fmt.Errorf("docker CLI not found")
 }
 
+func (b *DockerBackend) slug() string {
+	if trimmed := strings.TrimSpace(b.InstanceKey); trimmed != "" {
+		return trimmed
+	}
+	return instanceSlug(b.DataDir)
+}
+
+func (b *DockerBackend) rootDir() string {
+	if trimmed := strings.TrimSpace(b.StateRootDir); trimmed != "" {
+		return trimmed
+	}
+	return RootDir(b.DataDir)
+}
+
 func (b *DockerBackend) containerName() string {
-	return "podgents-vdesktop-" + instanceSlug(b.DataDir)
+	return "podgents-vdesktop-" + b.slug()
 }
 
 func (b *DockerBackend) volumeName() string {
-	return "podgents-vdesktop-data-" + instanceSlug(b.DataDir)
+	return "podgents-vdesktop-data-" + b.slug()
 }
 
 func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
@@ -501,7 +519,7 @@ func (b *DockerBackend) Start(ctx context.Context, spec Spec, workspaceMount str
 		return Instance{}, err
 	}
 
-	runDir := filepath.Join(RootDir(b.DataDir), "run")
+	runDir := filepath.Join(b.rootDir(), "run")
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return Instance{}, err
 	}
@@ -512,17 +530,34 @@ func (b *DockerBackend) Start(ctx context.Context, spec Spec, workspaceMount str
 	}
 	defer os.Remove(envFile)
 
+	shmMiB := spec.ShmSizeMiB
+	if shmMiB <= 0 {
+		shmMiB = v1.DefaultVirtualDesktopShmSizeMiB
+	}
 	args := []string{
 		"run", "-d",
 		"--name", name,
 		"--init",
-		"--shm-size", "512m",
+		"--shm-size", fmt.Sprintf("%dm", shmMiB),
 		"--cpus", fmt.Sprintf("%d", spec.CPUs),
 		"--memory", fmt.Sprintf("%dm", spec.MemoryMiB),
 		"--security-opt", "no-new-privileges:true",
 		"--env-file", envFile,
 		"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, DefaultGuestStreamPort),
 		"-v", vol + ":/home/podgents",
+	}
+	if spec.PidsLimit > 0 {
+		args = append(args, "--pids-limit", fmt.Sprintf("%d", spec.PidsLimit))
+	}
+	if len(b.Labels) > 0 {
+		keys := make([]string, 0, len(b.Labels))
+		for k := range b.Labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			args = append(args, "--label", k+"="+b.Labels[k])
+		}
 	}
 	if spec.MountWorkspace && strings.TrimSpace(workspaceMount) != "" {
 		args = append(args, "-v", filepath.Clean(workspaceMount)+":/workspace")

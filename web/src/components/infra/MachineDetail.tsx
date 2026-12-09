@@ -29,6 +29,7 @@ import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { RuntimeDetailDialog, runtimeStatusKey, runtimeTone } from "./RuntimeDetail";
 import { daemonTone, InfraError } from "./shared";
 import { QuotaCompactStrip } from "@/components/quota/QuotaSummary";
+import { VirtualDesktopPoolCard } from "./VirtualDesktopPoolCard";
 
 /**
  * Machine detail: what this machine is, which tools it exposes, and the cluster nodes and
@@ -174,6 +175,22 @@ export function MachineDetailPage({
                       aria-hidden="true"
                     />
                     {t("settings.vdesktop.title")} · {t(`settings.vdesktop.state.${machine.virtual_desktop.state === "preparing" ? "starting" : machine.virtual_desktop.state}`)}
+                  </span>
+                ) : null}
+                {machine.virtual_desktop_pool?.enabled ? (
+                  <span className="inline-flex items-center gap-1 rounded-pill bg-surface-2 px-2 py-0.5 text-tiny text-ink-2 tabular-nums">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        !machine.virtual_desktop_pool.docker_available
+                          ? "bg-warn"
+                          : machine.virtual_desktop_pool.running_instances > 0
+                            ? "bg-ok"
+                            : "bg-[#8b7cf6]",
+                      )}
+                      aria-hidden="true"
+                    />
+                    {t("infra.vdesktopPool.title")} · {machine.virtual_desktop_pool.active_instances}/{machine.virtual_desktop_pool.max_instances}
                   </span>
                 ) : null}
               </>
@@ -404,6 +421,16 @@ export function MachineDetailPage({
           )}
         </SectionCard>
       </div>
+
+      {!revoked ? (
+        <VirtualDesktopPoolCard
+          config={session.config}
+          machine={machine}
+          canEdit={session.can("infra.machine.vdesktop.configure")}
+          onChanged={onChanged}
+          className="mt-4"
+        />
+      ) : null}
 
       {canReadAlerts && !revoked ? (
         <EmbeddedAlertingSection

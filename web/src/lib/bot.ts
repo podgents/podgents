@@ -1,5 +1,6 @@
 import { baseUrl, request, type ClientConfig } from "./api";
 import { ApiFailure, parseApiFailure } from "./errors";
+import type { BotVirtualDesktopSummary } from "./vdesktop";
 import { listBotWorkflows, type Workflow } from "./workflows";
 
 /**
@@ -87,6 +88,7 @@ export interface BotConfig {
   heartbeat_interval_minutes: number;
   heartbeat_prompt: string;
   desktop_preference?: BotDesktopPreference;
+  desktop_source?: BotDesktopSource;
   next_heartbeat_at?: string;
   version: number;
   created_at?: string;
@@ -117,6 +119,7 @@ export interface BotStatus {
   memory_max_bytes: number;
   memory_entry_count?: number;
   browser_session: string;
+  virtual_desktop?: BotVirtualDesktopSummary;
 }
 
 export interface BotView extends BotConfig {
@@ -136,12 +139,21 @@ export interface BotUpdateInput {
   heartbeat_interval_minutes?: number;
   heartbeat_prompt?: string;
   desktop_preference?: BotDesktopPreference;
+  desktop_source?: BotDesktopSource;
 }
 
 export type BotDesktopPreference = "host_first" | "virtual_first" | "virtual_only";
+export type BotDesktopSource = "auto" | "local" | "pool";
 
 export const DEFAULT_DESKTOP_PREFERENCE: BotDesktopPreference = "host_first";
+export const DEFAULT_DESKTOP_SOURCE: BotDesktopSource = "auto";
 export const VIRTUAL_DESKTOP_STAGE_SESSION = "vdesktop";
+
+/** Reports whether a stage session name targets either the local virtual desktop or a remote pool instance. */
+export function isVirtualDesktopStageSession(sessionName?: string | null): boolean {
+  const s = (sessionName ?? "").trim();
+  return s === VIRTUAL_DESKTOP_STAGE_SESSION || s.startsWith("vdesktop-");
+}
 
 export interface BotWakeInput {
   prompt?: string;

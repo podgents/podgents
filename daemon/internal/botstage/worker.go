@@ -34,6 +34,7 @@ type ControlPlane interface {
 // Options tunes the Daemon-side remote stage relay worker.
 type Options struct {
 	DataDir            string
+	WorkspaceID        string
 	Logger             *slog.Logger
 	Gate               *draingate.Gate
 	MaxSessions        int
@@ -635,8 +636,8 @@ func (w *Worker) pushSingleFallbackScreenshot(
 }
 
 func (w *Worker) discoverSession(sessionName string) (DiscoveredSession, bool) {
-	if sessionName == v1.VirtualDesktopStageSession {
-		return DiscoverVirtualDesktop(w.opts.DataDir)
+	if v1.IsVirtualDesktopStageSession(sessionName) {
+		return DiscoverVirtualDesktopSession(w.opts.DataDir, w.opts.WorkspaceID, sessionName)
 	}
 	return DiscoverSession(sessionName, w.opts.BrowserRunDirs, w.opts.IsPIDAlive)
 }
@@ -645,7 +646,7 @@ func (w *Worker) captureScreenshot(ctx context.Context, disc DiscoveredSession) 
 	if w.opts.CaptureFallback != nil {
 		return w.opts.CaptureFallback(ctx, disc)
 	}
-	if disc.SessionName == v1.VirtualDesktopStageSession {
+	if v1.IsVirtualDesktopStageSession(disc.SessionName) {
 		return fetchVirtualDesktopScreenshot(ctx, disc)
 	}
 	binary := w.resolveAgentBrowser()

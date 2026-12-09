@@ -325,6 +325,14 @@ export function BotWorkbench({
       (!machine?.owner_user_id || machine.owner_user_id === currentUserId),
   );
   const isOfficialRuntime = agent?.runtime_kind === "official";
+  const botVirtualDesktop = bot?.status.virtual_desktop;
+  const remotePoolInstance = botVirtualDesktop?.instance ?? null;
+  const isRemotePoolMode = Boolean(
+    botVirtualDesktop?.mode === "remote" || (isOfficialRuntime && (botVirtualDesktop?.pool_ready || remotePoolInstance)),
+  );
+  const workspacePoolEnabled = Boolean(
+    botVirtualDesktop?.pool_ready || machines.some((item) => item.virtual_desktop_pool?.enabled),
+  );
   const runtimeMachineState = machine?.daemon_state ?? agent?.runtime?.machine_state ?? "unknown";
   const isOtherUsersDesktop = Boolean(
     machine?.kind === "desktop" && machine.owner_user_id && machine.owner_user_id !== currentUserId,
@@ -332,19 +340,6 @@ export function BotWorkbench({
   const hasRemoteMachine = Boolean(
     agent && !isOfficialRuntime && (machine?.id || agent.machine_id || agent.runtime_pool?.slots?.length),
   );
-  const remoteStageSupported = Boolean(
-    botEnabled && hasRemoteMachine && !isOtherUsersDesktop && runtimeMachineState !== "offline",
-  );
-  const remoteStageUnsupportedReason = isOfficialRuntime
-    ? "official_runtime_host"
-    : isOtherUsersDesktop
-      ? "desktop_machine_owner_only"
-      : runtimeMachineState === "offline"
-        ? "machine_offline"
-        : !hasRemoteMachine
-          ? "machine_missing"
-          : null;
-
   const defaultBrowserSession = bot?.status.browser_session ?? "";
   const activeStageTarget = useMemo(() => {
     if (!stageTarget) return null;
@@ -356,31 +351,57 @@ export function BotWorkbench({
     }
     return stageTarget;
   }, [stageTarget, takeoverById]);
-  const virtualDesktopEnabled = Boolean(machine?.virtual_desktop?.enabled);
+  const virtualDesktopEnabled = Boolean(machine?.virtual_desktop?.enabled || isRemotePoolMode);
   const resolvedStageSurface: "browser" | "virtual" =
-    virtualDesktopEnabled &&
-    (activeStageTarget?.sessionName === "vdesktop" ||
-      (!activeStageTarget &&
-        (stageSurface === "virtual" || primaryActiveTakeover?.session_name === "vdesktop")))
+    isOfficialRuntime && isRemotePoolMode
       ? "virtual"
-      : "browser";
+      : isLocalDesktopHost && isRemotePoolMode
+        ? "virtual"
+        : virtualDesktopEnabled &&
+            (activeStageTarget?.sessionName === "vdesktop" ||
+              activeStageTarget?.sessionName?.startsWith("vdesktop-") ||
+              (!activeStageTarget &&
+                (stageSurface === "virtual" ||
+                  primaryActiveTakeover?.session_name === "vdesktop" ||
+                  primaryActiveTakeover?.session_name?.startsWith("vdesktop-"))))
+          ? "virtual"
+          : "browser";
   const handleStageSurfaceChange = (surface: "browser" | "virtual") => {
     setStageSurface(surface);
     setStageTarget(
       surface === "virtual"
-        ? { sessionName: "vdesktop" }
+        ? { sessionName: remotePoolInstance?.stage_session || "vdesktop" }
         : { sessionName: defaultBrowserSession },
     );
   };
   const effectiveStageSession =
     resolvedStageSurface === "virtual"
-      ? "vdesktop"
+      ? remotePoolInstance?.stage_session || "vdesktop"
       : activeStageTarget?.sessionName || primaryActiveTakeover?.session_name || defaultBrowserSession;
+  const usingRemoteVirtualStage = resolvedStageSurface === "virtual" && isRemotePoolMode;
+  const remoteStageSupported = usingRemoteVirtualStage
+    ? Boolean(botEnabled && remotePoolInstance?.machine_online)
+    : Boolean(botEnabled && hasRemoteMachine && !isOtherUsersDesktop && runtimeMachineState !== "offline");
+  const remoteStageUnsupportedReason = usingRemoteVirtualStage
+    ? !remotePoolInstance
+      ? "vdesktop_not_leased"
+      : !remotePoolInstance.machine_online
+        ? "machine_offline"
+        : null
+    : isOfficialRuntime
+      ? "official_runtime_host"
+      : isOtherUsersDesktop
+        ? "desktop_machine_owner_only"
+        : runtimeMachineState === "offline"
+          ? "machine_offline"
+          : !hasRemoteMachine
+            ? "machine_missing"
+            : null;
+  const showRemoteStageSurfaces = (!isLocalDesktopHost && !isOfficialRuntime) || isRemotePoolMode;
   const desktopTabShowing = (compactPanel ? drawerOpen : panelOpen) && panelTab === "desktop";
   const remoteStageActive = Boolean(
     botEnabled &&
-      !isOfficialRuntime &&
-      !isLocalDesktopHost &&
+      showRemoteStageSurfaces &&
       (stageExpanded ||
         stageFloatingOpen ||
         (desktopTabShowing && !(remoteStagePresentation === "floating" && stageFloatingOpen))),
@@ -1076,7 +1097,8 @@ export function BotWorkbench({
     remoteStageFloatingOpen: stageFloatingOpen,
     onRemoteStagePresentationChange: handleRemoteStagePresentationChange,
     stageSurface: resolvedStageSurface,
-    onStageSurfaceChange: virtualDesktopEnabled ? handleStageSurfaceChange : undefined,
+    onStageSurfaceChange:
+      virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined,
     activeTakeover: primaryActiveTakeover,
     pendingTakeoverCount,
     currentUserId,
@@ -1605,6 +1627,7 @@ export function BotWorkbench({
               canManage={canManage}
               botView={bot}
               virtualDesktopEnabled={virtualDesktopEnabled}
+              workspacePoolEnabled={workspacePoolEnabled}
               draftSession={botConfigDraft}
               onDraftSessionChange={setBotConfigDraft}
               onReloadBot={botState.reload}
@@ -1657,15 +1680,17 @@ export function BotWorkbench({
         />
       ) : null}
 
-      {!isLocalDesktopHost && !isOfficialRuntime ? (
+      {showRemoteStageSurfaces ? (
         <>
           <BotFloatingStageWindow
             open={stageFloatingOpen && !stageExpanded}
             agentName={agent.name}
             stage={remoteStage}
-            virtualDesktopEnabled={virtualDesktopEnabled}
+            virtualDesktopEnabled={virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost}
             stageSurface={resolvedStageSurface}
-            onStageSurfaceChange={virtualDesktopEnabled ? handleStageSurfaceChange : undefined}
+            onStageSurfaceChange={
+              virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined
+            }
             activeTakeover={primaryActiveTakeover}
             onDock={() => handleRemoteStagePresentationChange("embedded")}
             onExpand={() => {
@@ -1688,9 +1713,11 @@ export function BotWorkbench({
             }}
             agentName={agent.name}
             stage={remoteStage}
-            virtualDesktopEnabled={virtualDesktopEnabled}
+            virtualDesktopEnabled={virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost}
             stageSurface={resolvedStageSurface}
-            onStageSurfaceChange={virtualDesktopEnabled ? handleStageSurfaceChange : undefined}
+            onStageSurfaceChange={
+              virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined
+            }
             activeTakeover={primaryActiveTakeover}
             currentUserId={currentUserId}
             canManage={canManage}

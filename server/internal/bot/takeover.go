@@ -1084,7 +1084,7 @@ func (s *Service) AuthorizeStage(ctx context.Context, workspaceID, agentID strin
 	if !ValidateBrowserSessionName(sessionName) {
 		return StageTarget{}, invalid("session_name", "invalid_session_name")
 	}
-	if sessionName != defaultSession && sessionName != v1.VirtualDesktopStageSession && !isManager {
+	if sessionName != defaultSession && !v1.IsVirtualDesktopStageSession(sessionName) && !isManager {
 		var allowed bool
 		if err := s.pool.QueryRow(ctx, `
 			SELECT EXISTS (
@@ -1101,14 +1101,41 @@ func (s *Service) AuthorizeStage(ctx context.Context, workspaceID, agentID strin
 		}
 	}
 
-	machineID, err := s.resolveBotMachineID(ctx, workspaceID, item, cfg)
-	if err != nil {
-		return StageTarget{}, err
+	var machineID string
+	routedToPool := false
+	if v1.IsVirtualDesktopStageSession(sessionName) && normalizeDesktopSource(cfg.DesktopSource) != v1.DesktopSourceLocal {
+		var leaseID, leaseMachineID string
+		qErr := s.pool.QueryRow(ctx, `
+			SELECT id::text, machine_id::text
+			FROM virtual_desktop_instances
+			WHERE workspace_id = $1 AND agent_id = $2 AND state <> 'removing'
+			LIMIT 1`, workspaceID, agentID).Scan(&leaseID, &leaseMachineID)
+		if qErr == nil && leaseID != "" && leaseMachineID != "" {
+			leaseSession := v1.VirtualDesktopInstanceStageSession(leaseID)
+			if sessionName == v1.VirtualDesktopStageSession || strings.EqualFold(sessionName, leaseSession) {
+				machineID = leaseMachineID
+				sessionName = leaseSession
+				routedToPool = true
+			}
+		} else if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
+			return StageTarget{}, unavailable()
+		}
+		if !routedToPool && (sessionName != v1.VirtualDesktopStageSession || item.RuntimeKind == "official" || normalizeDesktopSource(cfg.DesktopSource) == v1.DesktopSourcePool) {
+			return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason": "vdesktop_not_leased",
+			})
+		}
 	}
-	if machineID == "" {
-		return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "machine_missing",
-		})
+	if !routedToPool {
+		machineID, err = s.resolveBotMachineID(ctx, workspaceID, item, cfg)
+		if err != nil {
+			return StageTarget{}, err
+		}
+		if machineID == "" {
+			return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason": "machine_missing",
+			})
+		}
 	}
 
 	var machineName, machineKind, daemonState, ownerUserID string
@@ -1180,6 +1207,39 @@ func (s *Service) AuthorizeStageRead(ctx context.Context, workspaceID, agentID s
 		return agent.Agent{}, forbidden("stage_human_only")
 	}
 	return s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, true)
+}
+
+// AuthorizeVirtualDesktop validates whether actor may view or manage a Bot's pooled virtual desktop.
+// Agent run tokens are strictly restricted to their own agentID.
+func (s *Service) AuthorizeVirtualDesktop(ctx context.Context, workspaceID, agentID string, actor Actor, manageRequired bool) (agent.Agent, error) {
+	if actor.Kind == "agent" {
+		if actor.ID != agentID {
+			return agent.Agent{}, forbidden("bot_self_only")
+		}
+		item, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, false)
+		if err != nil {
+			return agent.Agent{}, err
+		}
+		cfg, found, err := loadBotRow(ctx, s.pool, workspaceID, agentID, false)
+		if err != nil {
+			return agent.Agent{}, err
+		}
+		if !found || !cfg.Enabled {
+			return agent.Agent{}, conflict("bot_disabled")
+		}
+		return item, nil
+	}
+	if actor.Kind != "user" {
+		return agent.Agent{}, forbidden("origin_user_required")
+	}
+	item, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, true)
+	if err != nil {
+		return agent.Agent{}, err
+	}
+	if manageRequired && !isAgentManager(item, actor) {
+		return agent.Agent{}, forbidden("bot_manage_required")
+	}
+	return item, nil
 }
 
 func (s *Service) resolveBotMachineID(ctx context.Context, workspaceID string, item agent.Agent, cfg botRow) (string, error) {

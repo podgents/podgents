@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
 const (
@@ -76,6 +78,9 @@ type botPromptContext struct {
 	Enabled             bool
 	TopicID             string
 	DesktopPreference   string
+	DesktopSource       string
+	RemotePoolReady     bool
+	RemoteDesktopActive bool
 	MemoryContent       string
 	MemoryBytes         int
 	MemoryMax           int
@@ -93,10 +98,11 @@ type botPromptContext struct {
 
 func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID, workItemID, recallCue string) (*botPromptContext, error) {
 	var enabled bool
-	var desktopPreference string
+	var desktopPreference, desktopSource string
 	err := s.pool.QueryRow(ctx, `
-		SELECT enabled, desktop_preference FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
-		workspaceID, agentID).Scan(&enabled, &desktopPreference)
+		SELECT enabled, desktop_preference, coalesce(desktop_source, 'auto')
+		FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
+		workspaceID, agentID).Scan(&enabled, &desktopPreference, &desktopSource)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, unavailable()
 	}
@@ -141,11 +147,15 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 		return nil, nil
 	}
 
+	poolReady, activeDesktopID, _, _ := s.inspectBotRemotePool(ctx, workspaceID, agentID)
 	out := &botPromptContext{
-		Enabled:           enabled,
-		DesktopPreference: desktopPreference,
-		MemoryMax:         defaultBotMemoryMaxBytes,
-		Wakeup:            wakeup,
+		Enabled:             enabled,
+		DesktopPreference:   desktopPreference,
+		DesktopSource:       desktopSource,
+		RemotePoolReady:     poolReady,
+		RemoteDesktopActive: activeDesktopID != "",
+		MemoryMax:           defaultBotMemoryMaxBytes,
+		Wakeup:              wakeup,
 	}
 
 	var memContent, memByKind, memByID, memByName string
@@ -377,9 +387,80 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 	case "virtual_only":
 		b.WriteString("- 桌面环境策略：仅使用隔离 Linux 虚拟桌面（`vdesktop desktop/browser/run`，接管时传 `--session vdesktop`），不要操作宿主机本机桌面 `agent-desktop`\n")
 	case "virtual_first":
-		b.WriteString("- 桌面环境策略：若本机启用虚拟桌面（`PODGENTS_VIRTUAL_DESKTOP=1`），优先使用 `vdesktop desktop/browser/run`（允许 `--headed` 不抢宿主焦点）；仅需宿主机原生软件时调用 `agent-desktop`，两者可并行使用\n")
+		b.WriteString("- 桌面环境策略：若已启用虚拟桌面（`PODGENTS_VIRTUAL_DESKTOP=1`），优先使用 `vdesktop desktop/browser/run`（允许 `--headed` 不抢宿主焦点）；仅需宿主机原生软件时调用 `agent-desktop`，两者可并行使用\n")
 	default:
-		b.WriteString("- 虚拟桌面（可选）：若环境变量 `PODGENTS_VIRTUAL_DESKTOP=1`，可用 `vdesktop desktop/browser/run` 操作隔离 Linux 桌面，与本机 `agent-desktop` 互不冲突、可同时使用\n")
+		b.WriteString("- 虚拟桌面（可选）：若环境变量 `PODGENTS_VIRTUAL_DESKTOP=1`，可用 `vdesktop desktop/browser/run` 操作隔离 Linux 桌面（远程池模式下无本地 `/workspace` 挂载，请用 `vdesktop copy-in/copy-out` 传输文件，接管传 `--session vdesktop`）\n")
+	}
+	if ctx.DesktopSource != v1.DesktopSourceLocal && (ctx.RemotePoolReady || ctx.RemoteDesktopActive) {
+		b.WriteString("- 远程虚拟桌面池可用：首次执行 `vdesktop` 会按需分配并唤醒隔离 Linux 桌面，用完可执行 `vdesktop release` 归还\n")
 	}
 	return b.String()
+}
+
+func (s *Service) inspectBotRemotePool(ctx context.Context, workspaceID, agentID string) (poolReady bool, desktopID, machineID, resolution string) {
+	if s.pool == nil || workspaceID == "" || agentID == "" {
+		return false, "", "", ""
+	}
+	cutoff := s.now().UTC().Add(-90 * time.Second)
+	_ = s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM machines
+			WHERE workspace_id = $1
+			  AND revoked_at IS NULL
+			  AND kind <> 'official'
+			  AND last_seen_at >= $2
+			  AND coalesce((virtual_desktop_pool_config->>'enabled')::boolean, false) = true
+			  AND coalesce((virtual_desktop_pool_status->>'docker_available')::boolean, false) = true
+		)`, workspaceID, cutoff).Scan(&poolReady)
+	_ = s.pool.QueryRow(ctx, `
+		SELECT id::text, machine_id::text, resolution
+		FROM virtual_desktop_instances
+		WHERE workspace_id = $1 AND agent_id = $2 AND state <> 'removing'
+		LIMIT 1`, workspaceID, agentID).Scan(&desktopID, &machineID, &resolution)
+	return poolReady, desktopID, machineID, resolution
+}
+
+func (s *Service) resolveRunVirtualDesktop(ctx context.Context, workspaceID, agentID, machineID string) *v1.RunVirtualDesktop {
+	if s.pool == nil || workspaceID == "" || agentID == "" {
+		return nil
+	}
+	var botEnabled bool
+	var source string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT enabled, coalesce(desktop_source, 'auto')
+		FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
+		workspaceID, agentID).Scan(&botEnabled, &source); err != nil || !botEnabled {
+		return nil
+	}
+	var machineKind string
+	_ = s.pool.QueryRow(ctx, `
+		SELECT kind FROM machines WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, machineID).Scan(&machineKind)
+	poolReady, desktopID, leaseMachineID, resolution := s.inspectBotRemotePool(ctx, workspaceID, agentID)
+
+	mode := v1.VirtualDesktopModeNone
+	if machineKind == "official" {
+		if source != v1.DesktopSourceLocal && (poolReady || desktopID != "") {
+			mode = v1.VirtualDesktopModeRemote
+		}
+	} else {
+		switch source {
+		case v1.DesktopSourceLocal:
+			mode = v1.VirtualDesktopModeLocal
+		case v1.DesktopSourcePool:
+			if poolReady || desktopID != "" {
+				mode = v1.VirtualDesktopModeRemote
+			}
+		default:
+			mode = v1.VirtualDesktopModeAuto
+		}
+	}
+	return &v1.RunVirtualDesktop{
+		Mode:       mode,
+		AgentID:    agentID,
+		DesktopID:  desktopID,
+		MachineID:  leaseMachineID,
+		Resolution: resolution,
+		PoolReady:  poolReady,
+	}
 }

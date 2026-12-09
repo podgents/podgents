@@ -109,6 +109,9 @@ type Options struct {
 	DataDir string
 	// ConfigPath is the daemon.yaml path passed to optional local helpers like vdesktop.
 	ConfigPath string
+	// DisableRunClaims pauses agent run claiming while keeping other daemon workers alive
+	// (used when capacity is set to 0 for a dedicated virtual desktop host).
+	DisableRunClaims bool
 	// VirtualDesktopEnabled reports whether the optional isolated Linux virtual desktop is enabled.
 	VirtualDesktopEnabled func() bool
 	// ShimDir is the platform git shim directory; empty means git clone is not intercepted.
@@ -194,6 +197,11 @@ func New(client ControlPlane, engine Engine, store *Store, layout workspace.Layo
 // Run blocks in the claim and result-resubmit loop until ctx is cancelled.
 func (e *Executor) Run(ctx context.Context) error {
 	e.recoverLocalAttempts(ctx)
+	if e.opts.DisableRunClaims {
+		e.submitPending(ctx)
+		<-ctx.Done()
+		return nil
+	}
 	slots := make(chan struct{}, e.opts.Capacity)
 	var workers sync.WaitGroup
 	defer workers.Wait()
@@ -549,7 +557,8 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	}
 
 	// Write skills before starting: the tool discovers SKILL.md from the project dir, so it must exist first.
-	runSkills := e.skillsForRun(lease.Execution.Skills)
+	vdMode, vdMeta := e.resolveVirtualDesktopMode(lease)
+	runSkills := e.skillsForRunMode(lease.Execution.Skills, vdMode)
 	if _, _, err := materializeSkills(dir, lease.Tool, runSkills); err != nil {
 		e.finishWithFailure(record, "skills", false, "skill_write_failed", "skill_write_failed", err)
 		return err
@@ -592,7 +601,7 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	env := append(environmentPairs(lease.Execution), e.runCredentialEnv(lease, record.WorkspaceID)...)
 	env = append(env, e.repositoryEnv(record.WorkspaceID)...)
 	env = append(env, e.foregroundEnv(lease)...)
-	env = append(env, e.virtualDesktopEnv(dir)...)
+	env = append(env, e.virtualDesktopEnvForMode(dir, lease.AgentID, vdMode, vdMeta)...)
 	env = append(env, builtinEnv.Env...)
 	defer desktopgate.ReleaseOwnerFromEnv(lease.RunID)
 	model := lease.Model
@@ -620,7 +629,7 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 		SystemPrompt: systemPrompt, Prompt: prompt, Timeout: e.opts.RunTimeout, Env: env, LogDir: logDir,
 		RuntimeSkills: runtimeSkills, SkillsDir: skillsRoot(dir, lease.Tool),
 		NoUserSkills: e.opts.NoUserSkills,
-		Mcp:          mcpServers, McpDir: e.mcpDir(logDir), ShimDir: e.shimDirForRun(),
+		Mcp:          mcpServers, McpDir: e.mcpDir(logDir), ShimDir: e.shimDirForRunMode(vdMode),
 		ToolsDir: builtinEnv.BinDir, CLIDir: e.cliDir(), Binary: e.bundledBinary(lease),
 	})
 	if err != nil {
@@ -1409,9 +1418,48 @@ func (e *Executor) runCredentialEnv(lease *v1.RunLease, workspaceID string) []st
 	return env
 }
 
+func (e *Executor) resolveVirtualDesktopMode(lease *v1.RunLease) (string, *v1.RunVirtualDesktop) {
+	var vd *v1.RunVirtualDesktop
+	if lease != nil && lease.Execution != nil {
+		vd = lease.Execution.VirtualDesktop
+	}
+	if vd != nil {
+		switch vd.Mode {
+		case v1.VirtualDesktopModeRemote:
+			return v1.VirtualDesktopModeRemote, vd
+		case v1.VirtualDesktopModeLocal:
+			if e.isVirtualDesktopEnabled() {
+				return v1.VirtualDesktopModeLocal, vd
+			}
+			return v1.VirtualDesktopModeNone, nil
+		case v1.VirtualDesktopModeAuto:
+			if e.isVirtualDesktopEnabled() {
+				return v1.VirtualDesktopModeLocal, vd
+			}
+			if vd.PoolReady || strings.TrimSpace(vd.DesktopID) != "" {
+				return v1.VirtualDesktopModeRemote, vd
+			}
+			return v1.VirtualDesktopModeNone, nil
+		case v1.VirtualDesktopModeNone:
+			return v1.VirtualDesktopModeNone, nil
+		}
+	}
+	if e.isVirtualDesktopEnabled() {
+		return v1.VirtualDesktopModeLocal, nil
+	}
+	return v1.VirtualDesktopModeNone, nil
+}
+
 // skillsForRun appends the built-in virtual-desktop skill only while enabled on this host.
 func (e *Executor) skillsForRun(bound []v1.RunSkill) []v1.RunSkill {
 	if !e.isVirtualDesktopEnabled() {
+		return bound
+	}
+	return e.skillsForRunMode(bound, v1.VirtualDesktopModeLocal)
+}
+
+func (e *Executor) skillsForRunMode(bound []v1.RunSkill, mode string) []v1.RunSkill {
+	if mode != v1.VirtualDesktopModeLocal && mode != v1.VirtualDesktopModeRemote {
 		return bound
 	}
 	for _, s := range bound {
@@ -1421,17 +1469,47 @@ func (e *Executor) skillsForRun(bound []v1.RunSkill) []v1.RunSkill {
 	}
 	out := make([]v1.RunSkill, 0, len(bound)+1)
 	out = append(out, bound...)
-	out = append(out, vdesktop.RunSkill())
+	if mode == v1.VirtualDesktopModeRemote {
+		out = append(out, vdesktop.RemoteRunSkill())
+	} else {
+		out = append(out, vdesktop.RunSkill())
+	}
 	return out
 }
 
 // virtualDesktopEnv exposes local virtual desktop coordinates strictly when enabled.
 func (e *Executor) virtualDesktopEnv(runDir string) []string {
-	if !e.isVirtualDesktopEnabled() || strings.TrimSpace(e.opts.DataDir) == "" {
+	if !e.isVirtualDesktopEnabled() {
+		return nil
+	}
+	return e.virtualDesktopEnvForMode(runDir, "", v1.VirtualDesktopModeLocal, nil)
+}
+
+func (e *Executor) virtualDesktopEnvForMode(runDir, agentID, mode string, meta *v1.RunVirtualDesktop) []string {
+	if mode == v1.VirtualDesktopModeRemote {
+		targetAgent := strings.TrimSpace(agentID)
+		if meta != nil && strings.TrimSpace(meta.AgentID) != "" {
+			targetAgent = strings.TrimSpace(meta.AgentID)
+		}
+		if targetAgent == "" {
+			return nil
+		}
+		env := []string{
+			"PODGENTS_VIRTUAL_DESKTOP=1",
+			"PODGENTS_VIRTUAL_DESKTOP_MODE=remote",
+			"PODGENTS_VIRTUAL_DESKTOP_AGENT_ID=" + targetAgent,
+		}
+		if meta != nil && strings.TrimSpace(meta.DesktopID) != "" {
+			env = append(env, "PODGENTS_VIRTUAL_DESKTOP_ID="+strings.TrimSpace(meta.DesktopID))
+		}
+		return env
+	}
+	if mode != v1.VirtualDesktopModeLocal || strings.TrimSpace(e.opts.DataDir) == "" {
 		return nil
 	}
 	env := []string{
 		"PODGENTS_VIRTUAL_DESKTOP=1",
+		"PODGENTS_VIRTUAL_DESKTOP_MODE=local",
 		"PODGENTS_VIRTUAL_DESKTOP_DATA_DIR=" + e.opts.DataDir,
 		"PODGENTS_VIRTUAL_DESKTOP_STATE=" + vdesktop.StatePath(e.opts.DataDir),
 	}
@@ -1447,13 +1525,21 @@ func (e *Executor) virtualDesktopEnv(runDir string) []string {
 // shimDirForRun returns the PATH shim directory, falling back to <dataDir>/bin when
 // virtual desktop was enabled after daemon startup without any initial shims.
 func (e *Executor) shimDirForRun() string {
-	if e.opts.ShimDir != "" {
-		return e.opts.ShimDir
+	if e.isVirtualDesktopEnabled() {
+		return e.shimDirForRunMode(v1.VirtualDesktopModeLocal)
 	}
-	if e.isVirtualDesktopEnabled() && strings.TrimSpace(e.opts.DataDir) != "" {
-		return filepath.Join(e.opts.DataDir, "bin")
+	return e.shimDirForRunMode(v1.VirtualDesktopModeNone)
+}
+
+func (e *Executor) shimDirForRunMode(mode string) string {
+	targetDir := e.opts.ShimDir
+	if targetDir == "" && (mode == v1.VirtualDesktopModeLocal || mode == v1.VirtualDesktopModeRemote) && strings.TrimSpace(e.opts.DataDir) != "" {
+		targetDir = filepath.Join(e.opts.DataDir, "bin")
 	}
-	return ""
+	if mode == v1.VirtualDesktopModeRemote && targetDir != "" && strings.TrimSpace(e.opts.CLIPath) != "" {
+		_, _ = vdesktop.EnsureShim(targetDir, e.opts.CLIPath)
+	}
+	return targetDir
 }
 
 func (e *Executor) isVirtualDesktopEnabled() bool {

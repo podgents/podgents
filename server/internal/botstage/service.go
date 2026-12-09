@@ -501,7 +501,7 @@ func New(opts Options) *Service {
 		opts.Logger = slog.Default()
 	}
 	if opts.MaxSessionsPerMachine <= 0 {
-		opts.MaxSessionsPerMachine = 4
+		opts.MaxSessionsPerMachine = 16
 	}
 	if opts.MaxViewersPerSession <= 0 {
 		opts.MaxViewersPerSession = 16

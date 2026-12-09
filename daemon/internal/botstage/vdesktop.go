@@ -14,6 +14,29 @@ import (
 // DiscoverVirtualDesktop checks whether the machine's optional Linux virtual desktop is live
 // and returns its loopback x11stage stream coordinates.
 func DiscoverVirtualDesktop(dataDir string) (DiscoveredSession, bool) {
+	return DiscoverVirtualDesktopSession(dataDir, "", v1.VirtualDesktopStageSession)
+}
+
+// DiscoverVirtualDesktopSession locates either the local singleton virtual desktop ("vdesktop")
+// or a workspace-scoped pooled Docker virtual desktop ("vdesktop-<compact_id>").
+func DiscoverVirtualDesktopSession(dataDir, workspaceID, sessionName string) (DiscoveredSession, bool) {
+	if compactID, ok := v1.ParseVirtualDesktopInstanceStageSession(sessionName); ok {
+		if workspaceID == "" {
+			return DiscoveredSession{}, false
+		}
+		_, st, found := vdesktop.FindPoolInstanceByCompactID(dataDir, workspaceID, compactID)
+		if !found || st.State != v1.VirtualDesktopStateRunning || st.StreamPort <= 0 {
+			return DiscoveredSession{}, false
+		}
+		return DiscoveredSession{
+			SessionName: sessionName,
+			StreamPort:  st.StreamPort,
+			StreamToken: st.StreamToken,
+			PID:         st.PID,
+			Title:       "Linux",
+			Engine:      "x11stage",
+		}, true
+	}
 	st, ok := vdesktop.ReadState(dataDir)
 	if !ok || !st.Enabled || st.State != v1.VirtualDesktopStateRunning || st.StreamPort <= 0 {
 		return DiscoveredSession{}, false

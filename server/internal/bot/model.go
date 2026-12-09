@@ -490,6 +490,7 @@ type Config struct {
 	HeartbeatIntervalMinutes int        `json:"heartbeat_interval_minutes"`
 	HeartbeatPrompt          string     `json:"heartbeat_prompt"`
 	DesktopPreference        string     `json:"desktop_preference"`
+	DesktopSource            string     `json:"desktop_source"`
 	NextHeartbeatAt          *time.Time `json:"next_heartbeat_at,omitempty"`
 	Version                  int        `json:"version"`
 	CreatedAt                *time.Time `json:"created_at,omitempty"`
@@ -498,29 +499,30 @@ type Config struct {
 
 // Status holds the fact-derived operational projection for a bot.
 type Status struct {
-	State                string     `json:"state"`
-	NextWakeAt           *time.Time `json:"next_wake_at,omitempty"`
-	TodayWakeCount       int        `json:"today_wake_count"`
-	TodayTokenUsage      int64      `json:"today_token_usage"`
-	OpenTodoCount        int        `json:"open_todo_count"`
-	PendingFollowupCount int        `json:"pending_followup_count"`
-	RoutineCount         int        `json:"routine_count"`
-	WatcherCount         int        `json:"watcher_count"`
-	WebhookCount         int        `json:"webhook_count"`
-	TodayZeroTokenSkips  int        `json:"today_zero_token_skips"`
-	PendingApprovalCount int        `json:"pending_approval_count"`
-	PendingTakeoverCount int        `json:"pending_takeover_count"`
-	ActiveTakeoverID     string     `json:"active_takeover_id,omitempty"`
-	ActiveTakeoverStatus string     `json:"active_takeover_status,omitempty"`
-	ActiveRunID          string     `json:"active_run_id,omitempty"`
-	ActiveRunStartedAt   *time.Time `json:"active_run_started_at,omitempty"`
-	ActiveWakeupSource   string     `json:"active_wakeup_source,omitempty"`
-	LastWakeAt           *time.Time `json:"last_wake_at,omitempty"`
-	LastWakeStatus       string     `json:"last_wake_status,omitempty"`
-	MemoryBytes          int        `json:"memory_bytes"`
-	MemoryMaxBytes       int        `json:"memory_max_bytes"`
-	MemoryEntryCount     int        `json:"memory_entry_count"`
-	BrowserSession       string     `json:"browser_session"`
+	State                string                       `json:"state"`
+	NextWakeAt           *time.Time                   `json:"next_wake_at,omitempty"`
+	TodayWakeCount       int                          `json:"today_wake_count"`
+	TodayTokenUsage      int64                        `json:"today_token_usage"`
+	OpenTodoCount        int                          `json:"open_todo_count"`
+	PendingFollowupCount int                          `json:"pending_followup_count"`
+	RoutineCount         int                          `json:"routine_count"`
+	WatcherCount         int                          `json:"watcher_count"`
+	WebhookCount         int                          `json:"webhook_count"`
+	TodayZeroTokenSkips  int                          `json:"today_zero_token_skips"`
+	PendingApprovalCount int                          `json:"pending_approval_count"`
+	PendingTakeoverCount int                          `json:"pending_takeover_count"`
+	ActiveTakeoverID     string                       `json:"active_takeover_id,omitempty"`
+	ActiveTakeoverStatus string                       `json:"active_takeover_status,omitempty"`
+	ActiveRunID          string                       `json:"active_run_id,omitempty"`
+	ActiveRunStartedAt   *time.Time                   `json:"active_run_started_at,omitempty"`
+	ActiveWakeupSource   string                       `json:"active_wakeup_source,omitempty"`
+	LastWakeAt           *time.Time                   `json:"last_wake_at,omitempty"`
+	LastWakeStatus       string                       `json:"last_wake_status,omitempty"`
+	MemoryBytes          int                          `json:"memory_bytes"`
+	MemoryMaxBytes       int                          `json:"memory_max_bytes"`
+	MemoryEntryCount     int                          `json:"memory_entry_count"`
+	BrowserSession       string                       `json:"browser_session"`
+	VirtualDesktop       *v1.BotVirtualDesktopSummary `json:"virtual_desktop,omitempty"`
 }
 
 // View combines persisted bot configuration with live derived status.
@@ -543,6 +545,7 @@ type UpdateInput struct {
 	HeartbeatIntervalMinutes *int        `json:"heartbeat_interval_minutes,omitempty"`
 	HeartbeatPrompt          *string     `json:"heartbeat_prompt,omitempty"`
 	DesktopPreference        *string     `json:"desktop_preference,omitempty"`
+	DesktopSource            *string     `json:"desktop_source,omitempty"`
 	IfMatch                  *int        `json:"-"`
 }
 

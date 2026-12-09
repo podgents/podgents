@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { RefreshCw } from "lucide-react";
 
 import type { RemoteStageController } from "@/hooks/useBot";
-import { compactUrlLabel, VIRTUAL_DESKTOP_STAGE_SESSION } from "@/lib/bot";
+import { compactUrlLabel, isVirtualDesktopStageSession } from "@/lib/bot";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
@@ -77,7 +77,7 @@ export function BotRemoteStageViewport({
   const lastMoveRef = useRef(0);
   const canSendInput = interactive && stage.youAreController && stage.connectionState === "open";
   const hasFrame = Boolean(stage.frame?.data);
-  const isVirtual = stage.sessionName === VIRTUAL_DESKTOP_STAGE_SESSION;
+  const isVirtual = isVirtualDesktopStageSession(stage.sessionName);
   const accentColor = canSendInput ? "#24d1a0" : isVirtual ? "#9584ff" : "#24d1a0";
 
   useEffect(() => {
@@ -145,7 +145,9 @@ export function BotRemoteStageViewport({
   const statusText = !stage.supported
     ? stage.unsupportedReason === "official_runtime_host"
       ? t("bot.desktop.officialUnsupported")
-      : t("bot.desktop.offline")
+      : stage.unsupportedReason === "vdesktop_not_leased"
+        ? t("bot.desktop.virtualWaiting")
+        : t("bot.desktop.offline")
     : stage.connectionState === "connecting"
       ? t("bot.desktop.connecting")
       : stage.connectionState === "error" || stage.streamState === "error"

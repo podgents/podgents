@@ -296,6 +296,8 @@ export function BotPanel({
             onCompleteTakeover={onCompleteTakeover}
             onSkipTakeover={onSkipTakeover}
             onOpenRun={onOpenRun}
+            config={config}
+            onBotMutated={onBotMutated}
           />
         </TabsContent>
       </div>

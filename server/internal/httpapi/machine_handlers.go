@@ -67,6 +67,11 @@ func (s *Server) handleMachineHeartbeat(w http.ResponseWriter, r *http.Request) 
 		s.failErr(w, r, err)
 		return
 	}
+	if s.VDesktopPool != nil {
+		if desired, pErr := s.VDesktopPool.ApplyHeartbeat(r.Context(), result.WorkspaceID, result.MachineID, body.VirtualDesktopPool); pErr == nil && desired != nil {
+			result.VirtualDesktopPool = desired
+		}
+	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, result)
 }

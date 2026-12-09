@@ -245,8 +245,8 @@ func Load(path string) (Config, error) {
 	if cfg.WorkspaceRoot == "" || (!workspaceRootExplicit && os.Getenv("PODGENTS_DAEMON_WORKSPACE_ROOT") == "") {
 		cfg.WorkspaceRoot = filepath.Join(cfg.DataDir, "workspaces")
 	}
-	if cfg.Capacity <= 0 {
-		return cfg, errors.New("invalid daemon config: capacity must be positive")
+	if cfg.Capacity < 0 {
+		return cfg, errors.New("invalid daemon config: capacity must not be negative")
 	}
 	if cfg.ToolTimeout < 0 {
 		return cfg, errors.New("invalid daemon config: tool_timeout must not be negative")
