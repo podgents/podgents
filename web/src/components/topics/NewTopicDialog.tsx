@@ -23,7 +23,7 @@ import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import type { Member } from "@/lib/identity";
 import { readNewTopicDefaults, writeNewTopicDefaults, type NewTopicDefaults } from "@/lib/newTopicDefaults";
-import { attachmentMarkdownRef, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu";
+import { attachmentMarkdownRef, extractSlashQuery, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu";
 
@@ -242,10 +242,16 @@ export function NewTopicDialog({
     if (!editor) return;
     clearBlurTimer();
     const before = editor.textBeforeCaret();
-    const needsSpace = before.length > 0 && /[A-Za-z0-9_./:\\~-]/.test(before[before.length - 1]!);
-    editor.insertText(needsSpace ? " /" : "/");
+    const active = extractSlashQuery(before);
+    if (active === null) {
+      const needsSpace = before.length > 0 && /[A-Za-z0-9_./:\\~-]/.test(before[before.length - 1]!);
+      editor.insertText(needsSpace ? " /" : "/");
+      setSlashQuery("");
+    } else {
+      editor.focus();
+      setSlashQuery(active);
+    }
     setSlashTab("all");
-    setSlashQuery("");
     setSlashOpen(true);
   };
   const ownerCandidates: Participant[] = [

@@ -167,16 +167,12 @@ export function useAttachmentDraft(config: ClientConfig): AttachmentDraft {
             URL.revokeObjectURL?.(url);
             return;
           }
-          let applied = false;
+          previews.current.push(url);
           setItems((itemsNow) =>
-            itemsNow.map((entry) => {
-              if (entry.id.toLowerCase() !== targetId || entry.previewUrl) return entry;
-              applied = true;
-              return { ...entry, previewUrl: url };
-            }),
+            itemsNow.map((entry) =>
+              entry.id.toLowerCase() === targetId && !entry.previewUrl ? { ...entry, previewUrl: url } : entry,
+            ),
           );
-          if (applied) previews.current.push(url);
-          else URL.revokeObjectURL?.(url);
         })
         .catch(() => undefined);
     },

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 
 import { Composer } from "@/components/topics/Composer";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { buildDirectory } from "@/components/topics/directory";
+import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { Agent } from "@/lib/catalog";
 import type { Topic, TopicResource } from "@/lib/conversation";
 import { I18nProvider } from "@/lib/i18n";
@@ -215,6 +216,50 @@ describe("composer slash menu", () => {
     fireEvent.click(screen.getByRole("button", { name: "命令与资源" }));
     expect(screen.getByRole("listbox", { name: "命令与资源" })).toBeInTheDocument();
     expect(editorText(editor)).toBe("https://example.com/a /");
+
+    // Clicking the toolbar slash button again while already in a slash query must not append another `/`.
+    fireEvent.click(screen.getByRole("button", { name: "命令与资源" }));
+    expect(editorText(editor)).toBe("https://example.com/a /");
+    expect(screen.getByRole("listbox", { name: "命令与资源" })).toBeInTheDocument();
+  });
+
+  it("keeps image thumbnail blob URLs alive when attaching existing topic images", async () => {
+    const createObjectURL = vi.fn(() => "blob:existing-image");
+    const revokeObjectURL = vi.fn();
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    const originalFetch = globalThis.fetch;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+    globalThis.fetch = vi.fn(async () => new Response(new Blob(["png"], { type: "image/png" }), { status: 200 })) as typeof fetch;
+
+    try {
+      const { result } = renderHook(() =>
+        useAttachmentDraft({ baseUrl: "http://example.test", workspaceId: "ws-1", token: "tok" }),
+      );
+      act(() => {
+        result.current.attach({
+          id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          name: "preview.png",
+          contentType: "image/png",
+          status: "ready",
+        });
+      });
+
+      await waitFor(() => {
+        expect(result.current.items[0]?.previewUrl).toBe("blob:existing-image");
+      });
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+
+      act(() => {
+        result.current.reset();
+      });
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:existing-image");
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("works in NewTopicStage as well", () => {

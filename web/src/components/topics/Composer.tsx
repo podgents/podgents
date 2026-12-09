@@ -16,7 +16,7 @@ import { draftAttachmentsOf, readDraft, writeDraft } from "@/lib/composerDraft"
 import type { PresenceState } from "@/lib/presence"
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft"
 import { useSlashMenuData } from "@/hooks/useSlashMenuData"
-import { attachmentMarkdownRef, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu"
+import { attachmentMarkdownRef, extractSlashQuery, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
 import { AgentAvatar } from "@/components/gent/AgentPresence"
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
@@ -338,12 +338,18 @@ export function Composer({
     if (!editor) return
     clearBlurTimer()
     const before = editor.textBeforeCaret()
-    const needsSpace = before.length > 0 && /[A-Za-z0-9_./:\\~-]/.test(before[before.length - 1]!)
-    editor.insertText(needsSpace ? " /" : "/")
+    const active = extractSlashQuery(before)
+    if (active === null) {
+      const needsSpace = before.length > 0 && /[A-Za-z0-9_./:\\~-]/.test(before[before.length - 1]!)
+      editor.insertText(needsSpace ? " /" : "/")
+      setSlashQuery("")
+    } else {
+      editor.focus()
+      setSlashQuery(active)
+    }
     setMentionOpen(false)
     setMentionQuery("")
     setSlashTab("all")
-    setSlashQuery("")
     setSlashOpen(true)
   }
 
