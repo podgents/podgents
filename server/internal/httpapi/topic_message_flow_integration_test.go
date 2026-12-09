@@ -767,6 +767,31 @@ func TestVisibilityAttachmentsAndSubtopics(t *testing.T) {
 	if progress == nil || int(progress["total"].(float64)) != 1 {
 		t.Fatalf("parent must show subtopic progress count: %s", parentView.raw)
 	}
+	// List endpoint batch-populates visible subtopics and progress with the same visibility boundary.
+	findListedTopic := func(token string) map[string]any {
+		resp := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/topics", token, nil)
+		expectStatus(t, resp, http.StatusOK, "list topics with subtopics")
+		items, _ := resp.body["items"].([]any)
+		for _, raw := range items {
+			row, _ := raw.(map[string]any)
+			if str(row, "id") == parentID {
+				return row
+			}
+		}
+		t.Fatalf("parent topic %s missing from list: %s", parentID, resp.raw)
+		return nil
+	}
+	linRow := findListedTopic(linToken)
+	if subs, _ := linRow["subtopics"].([]any); len(subs) != 0 {
+		t.Fatalf("list must not leak private child title to non-participant: %v", subs)
+	}
+	if lp, _ := linRow["subtopic_progress"].(map[string]any); lp == nil || int(lp["total"].(float64)) != 1 {
+		t.Fatalf("list must include subtopic_progress count: %v", linRow)
+	}
+	ningRow := findListedTopic(ningToken)
+	if subs, _ := ningRow["subtopics"].([]any); len(subs) != 1 || str(subs[0].(map[string]any), "id") != childID {
+		t.Fatalf("list must include visible child summary for participant: %v", subs)
+	}
 
 	// The child discusses on its own and reports its conclusion and status back.
 	childStatus := env.requestWithHeaders(http.MethodPatch, "/api/v1/workspaces/"+workspaceID+"/topics/"+childID,

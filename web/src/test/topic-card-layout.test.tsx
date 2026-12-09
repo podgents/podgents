@@ -7,15 +7,17 @@ import type { Message, Topic } from "@/lib/conversation";
 import { I18nProvider } from "@/lib/i18n";
 import { useRoute } from "@/lib/router";
 import {
-  CARD_MIN_HEIGHT,
-  CARD_MAX_HEIGHT,
+  CARD_GRID_GAP,
+  CARD_ROW_UNIT,
+  cardHeightForRows,
   clampCardSize,
-  packTopicMasonry,
-  readCardSizes,
+  defaultCardSize,
+  packTopicGrid,
+  readGridPreferences,
   readTopicLayout,
-  resolveResizeHeightSnap,
-  resolveResizeWidthSnap,
-  writeCardSizes,
+  resolveGridDropSlot,
+  resolveGridResizeSnap,
+  writeGridPreferences,
   writeTopicLayout,
 } from "@/lib/topicLayout";
 import { ConversationPage } from "@/pages/ConversationPage";
@@ -30,6 +32,7 @@ const mockListTopicWorkItems = vi.fn();
 const mockListTopicRuns = vi.fn();
 const mockUpdateTopic = vi.fn();
 const mockPostMessage = vi.fn();
+const mockStartSubtopic = vi.fn();
 
 function makeTopic(overrides: Partial<Topic> & { id: string; title: string }): Topic {
   return {
@@ -161,6 +164,7 @@ vi.mock("@/lib/conversation", async (importOriginal) => {
     listTopicRuns: (...args: unknown[]) => mockListTopicRuns(...args),
     updateTopic: (...args: unknown[]) => mockUpdateTopic(...args),
     postMessage: (...args: unknown[]) => mockPostMessage(...args),
+    startSubtopic: (...args: unknown[]) => mockStartSubtopic(...args),
     listTopicResources: vi.fn(async () => []),
     listOperations: vi.fn(async () => []),
   };
@@ -241,6 +245,7 @@ beforeEach(() => {
   mockListTopicRuns.mockReset();
   mockUpdateTopic.mockReset();
   mockPostMessage.mockReset();
+  mockStartSubtopic.mockReset();
 
   mockListTopics.mockResolvedValue({ items: SAMPLE_TOPICS, has_more: false });
   mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
@@ -269,110 +274,196 @@ beforeEach(() => {
     state: "processed",
     created_at: "2026-11-28T09:05:00Z",
   }));
+  mockStartSubtopic.mockImplementation(async (_cfg: unknown, id: string) =>
+    makeTopic({ id, title: "子话题", parent_topic_id: "t1", started_at: "2026-11-28T09:30:00Z" }),
+  );
 });
 
-describe("自适应瀑布流布局引擎与持久化", () => {
-  it("按最短列瀑布流排布，并支持双栏跨列自适应与窄屏降级", () => {
-    const narrow = packTopicMasonry(
+describe("离散网格布局引擎、状态尺寸与本地固定持久化", () => {
+  it("按话题状态决定默认行高（非终态 2 行、终态 1 行），不受 agent 运行态影响", () => {
+    expect(defaultCardSize({ status: "todo" })).toEqual({ colSpan: 1, rowSpan: 2 });
+    expect(defaultCardSize({ status: "in_progress" })).toEqual({ colSpan: 1, rowSpan: 2 });
+    expect(defaultCardSize({ status: "awaiting_feedback" })).toEqual({ colSpan: 1, rowSpan: 2 });
+    expect(defaultCardSize({ status: "done" })).toEqual({ colSpan: 1, rowSpan: 1 });
+    expect(defaultCardSize({ status: "cancelled" })).toEqual({ colSpan: 1, rowSpan: 1 });
+
+    // Two stacked 1x1 terminal cards match one 1x2 active card height exactly.
+    expect(cardHeightForRows(1) * 2 + CARD_GRID_GAP).toBe(cardHeightForRows(2));
+  });
+
+  it("支持离散二维紧密排布、固定坐标锁定碰撞让位、子话题贴靠父卡与窄屏降级", () => {
+    const narrow = packTopicGrid(
       [
-        { id: "a", colSpan: 2, height: 400 },
-        { id: "b", colSpan: 1, height: 320 },
+        { id: "a", colSpan: 2, rowSpan: 2 },
+        { id: "b", colSpan: 1, rowSpan: 1 },
       ],
       360,
-      16,
-      340,
     );
     expect(narrow.cols).toBe(1);
     expect(narrow.rects.a?.colSpan).toBe(1);
-    expect(narrow.rects.b?.y).toBe(416);
+    expect(narrow.rects.b?.row).toBe(2);
 
-    const wide = packTopicMasonry(
+    // Dense packing stacks two 1x1 terminal cards seamlessly alongside a 1x2 active card.
+    const dense = packTopicGrid(
       [
-        { id: "a", colSpan: 1, height: 500 },
-        { id: "b", colSpan: 1, height: 300 },
-        { id: "c", colSpan: 1, height: 320 },
-        { id: "d", colSpan: 2, height: 440 },
+        { id: "active", colSpan: 1, rowSpan: 2 },
+        { id: "done1", colSpan: 1, rowSpan: 1 },
+        { id: "active2", colSpan: 1, rowSpan: 2 },
+        { id: "done2", colSpan: 1, rowSpan: 1 },
       ],
       1100,
-      16,
-      340,
     );
-    expect(wide.cols).toBe(3);
-    // Card d spans columns 1..2 because column 0 is at 516 and columns 1..2 are at 316 and 336.
-    expect(wide.rects.d?.colSpan).toBe(2);
-    expect(wide.rects.d?.x).toBeGreaterThan(0);
-    expect(wide.rects.d?.y).toBe(336);
+    expect(dense.cols).toBe(3);
+    expect(dense.rects.active).toMatchObject({ col: 0, row: 0, rowSpan: 2 });
+    expect(dense.rects.done1).toMatchObject({ col: 1, row: 0, rowSpan: 1 });
+    expect(dense.rects.active2).toMatchObject({ col: 2, row: 0, rowSpan: 2 });
+    expect(dense.rects.done2).toMatchObject({ col: 1, row: 1, rowSpan: 1 });
+    expect(dense.rects.done2!.y + dense.rects.done2!.height).toBe(dense.rects.active!.height);
+
+    // Priority pinned card claims (0, 0) and displaces an existing pinned card downward.
+    const displaced = packTopicGrid(
+      [
+        { id: "a", colSpan: 1, rowSpan: 2, pinned: { col: 0, row: 0 } },
+        { id: "b", colSpan: 1, rowSpan: 2, pinned: { col: 0, row: 0 } },
+      ],
+      1100,
+      { priorityId: "a" },
+    );
+    expect(displaced.rects.a).toMatchObject({ col: 0, row: 0, pinned: true });
+    expect(displaced.rects.b).toMatchObject({ col: 0, row: 2, pinned: true });
+
+    // Expanded subtopics cluster directly next to their pinned parent card.
+    const clustered = packTopicGrid(
+      [
+        { id: "other", colSpan: 1, rowSpan: 2 },
+        { id: "parent", colSpan: 1, rowSpan: 2, pinned: { col: 1, row: 0 } },
+        { id: "sub1", colSpan: 1, rowSpan: 1, clusterParentId: "parent" },
+      ],
+      1100,
+    );
+    expect(clustered.rects.parent).toMatchObject({ col: 1, row: 0 });
+    expect(clustered.rects.sub1).toMatchObject({ col: 2, row: 0 });
   });
 
-  it("持久化布局模式与卡片尺寸并限制合法边界", () => {
+  it("持久化布局模式、离散尺寸与固定坐标并限制合法边界", () => {
     expect(readTopicLayout("w1:u1")).toBe("cards");
     writeTopicLayout("w1:u1", "split");
     expect(readTopicLayout("w1:u1")).toBe("split");
     writeTopicLayout("w1:u1", "cards");
     expect(readTopicLayout("w1:u1")).toBe("cards");
 
-    expect(clampCardSize({ colSpan: 2, height: 100 })).toEqual({ colSpan: 2, height: CARD_MIN_HEIGHT });
-    expect(clampCardSize({ colSpan: 1, height: 9999 })).toEqual({ colSpan: 1, height: CARD_MAX_HEIGHT });
+    expect(clampCardSize({ colSpan: 2, rowSpan: 0 as never })).toEqual({ colSpan: 2, rowSpan: 1 });
+    expect(clampCardSize({ colSpan: 1, rowSpan: 9 as never })).toEqual({ colSpan: 1, rowSpan: 3 });
 
-    writeCardSizes("w1:u1", { t1: { colSpan: 2, height: 520 } });
-    expect(readCardSizes("w1:u1")).toEqual({ t1: { colSpan: 2, height: 520 } });
+    writeGridPreferences("w1:u1", {
+      sizes: { t1: { colSpan: 2, rowSpan: 3 } },
+      pinned: { t1: { col: 1, row: 0 } },
+    });
+    expect(readGridPreferences("w1:u1")).toEqual({
+      sizes: { t1: { colSpan: 2, rowSpan: 3 } },
+      pinned: { t1: { col: 1, row: 0 } },
+    });
   });
 
-  it("拖拽缩放时支持邻卡底边磁吸对齐、标准高度吸附与列宽滞回吸附", () => {
-    const siblings = [
-      { id: "b", x: 396, y: 0, width: 380, height: 460 },
-      { id: "c", x: 792, y: 40, width: 380, height: 420 },
-    ];
-    // Near sibling bottom edge (460): snaps to 460 and spans both aligned siblings b & c
-    const aligned = resolveResizeHeightSnap(451, 0, 0, 0, 380, siblings);
-    expect(aligned.height).toBe(460);
-    expect(aligned.snapped).toBe(true);
-    expect(aligned.guideY).toBe(460);
-    expect(aligned.guideMinX).toBe(0);
-    expect(aligned.guideMaxX).toBe(1172);
-    expect(aligned.alignedIds).toEqual(["b", "c"]);
+  it("离散网格缩放支持行列滞回吸附，拖拽落点限制在合法网格内", () => {
+    const colW = 360;
+    const h1 = cardHeightForRows(1);
+    const h2 = cardHeightForRows(2);
+    const mid12 = (h1 + h2) / 2;
 
-    // Alt bypasses magnetic snapping
-    const freehand = resolveResizeHeightSnap(451, 0, 0, 0, 380, siblings, true);
-    expect(freehand.height).toBe(451);
-    expect(freehand.snapped).toBe(false);
-    expect(freehand.guideY).toBeNull();
+    // Crossing midpoint + deadband snaps up to 2 rows.
+    const grow = resolveGridResizeSnap({
+      rawWidth: colW,
+      rawHeight: mid12 + 24,
+      originCol: 0,
+      originSpan: 1,
+      currentColSpan: 1,
+      currentRowSpan: 1,
+      cols: 3,
+      colWidth: colW,
+      resizesWidth: false,
+      resizesHeight: true,
+      fromLeft: false,
+      canResizeHorizontal: true,
+    });
+    expect(grow.rowSpan).toBe(2);
+    expect(grow.height).toBe(h2);
 
-    // Secondary preset height snap when away from sibling edges
-    const presetSnap = resolveResizeHeightSnap(556, 0, 0, 0, 380, siblings);
-    expect(presetSnap.height).toBe(560);
-    expect(presetSnap.snapped).toBe(true);
-    expect(presetSnap.guideY).toBeNull();
+    // Inside hysteresis deadband stays at current row span (no boundary flicker).
+    const hold = resolveGridResizeSnap({
+      rawWidth: colW,
+      rawHeight: mid12 - 10,
+      originCol: 0,
+      originSpan: 1,
+      currentColSpan: 1,
+      currentRowSpan: 2,
+      cols: 3,
+      colWidth: colW,
+      resizesWidth: false,
+      resizesHeight: true,
+      fromLeft: false,
+      canResizeHorizontal: true,
+    });
+    expect(hold.rowSpan).toBe(2);
 
-    // Column width snap with hysteresis and magnetic lock near 1-col / 2-col boundaries
-    const colW = 380;
-    const gap = 16;
-    const wideW = colW * 2 + gap;
-    expect(resolveResizeWidthSnap(wideW - 10, colW, gap, wideW, true, 1)).toEqual({
-      width: wideW,
-      colSpan: 2,
-      snapped: true,
+    // Expanding leftward from rightmost column shifts target column left cleanly.
+    const leftExpand = resolveGridResizeSnap({
+      rawWidth: colW * 1.6,
+      rawHeight: h2,
+      originCol: 2,
+      originSpan: 1,
+      currentColSpan: 1,
+      currentRowSpan: 2,
+      cols: 3,
+      colWidth: colW,
+      resizesWidth: true,
+      resizesHeight: false,
+      fromLeft: true,
+      canResizeHorizontal: true,
     });
-    // Mid-zone hysteresis keeps current span 2 at 1.30x colWidth (above 1.24 shrink threshold)
-    expect(resolveResizeWidthSnap(colW * 1.3, colW, gap, wideW, true, 2)).toEqual({
-      width: colW * 1.3,
-      colSpan: 2,
-      snapped: false,
-    });
-    expect(resolveResizeWidthSnap(colW * 1.2, colW, gap, wideW, true, 2)).toEqual({
-      width: colW * 1.2,
-      colSpan: 1,
-      snapped: false,
-    });
+    expect(leftExpand.colSpan).toBe(2);
+    expect(leftExpand.col).toBe(1);
+
+    // Drop coordinate resolution clamps to valid columns and vertical bounds.
+    expect(
+      resolveGridDropSlot({
+        x: (colW + CARD_GRID_GAP) * 5,
+        y: (CARD_ROW_UNIT + CARD_GRID_GAP) * 10,
+        colSpan: 2,
+        cols: 3,
+        colWidth: colW,
+        maxRow: 4,
+      }),
+    ).toEqual({ col: 1, row: 4 });
   });
 });
 
-describe("话题页卡片平铺视图与交互", () => {
-  it("默认以平铺卡片展示，并支持在平铺与分栏样式间切换及持久记忆", async () => {
+describe("话题页离散网格视图与交互", () => {
+  it("默认以平铺网格展示，按终态/非终态区分高度，运行中仅以动效层表达且不改尺寸", async () => {
+    const terminalTopic = makeTopic({
+      id: "t-done",
+      title: "历史故障复盘归档",
+      status: "done",
+      updated_at: "2026-11-28T07:00:00Z",
+    });
+    const allTopics = [...SAMPLE_TOPICS, terminalTopic];
+    mockListTopics.mockResolvedValue({ items: allTopics, has_more: false });
+    mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
+      return allTopics.find((item) => item.id === id) ?? allTopics[0];
+    });
+
     const view = render(<Harness />);
     const grid = await screen.findByRole("region", { name: "话题平铺视图" });
-    expect(within(grid).getByRole("article", { name: "集群网关限流改造" })).toBeInTheDocument();
-    expect(within(grid).getByRole("article", { name: "日志采样成本优化" })).toBeInTheDocument();
+    const card1 = within(grid).getByRole("article", { name: "集群网关限流改造" });
+    const card2 = within(grid).getByRole("article", { name: "日志采样成本优化" });
+    const cardDone = within(grid).getByRole("article", { name: "历史故障复盘归档" });
+
+    // Running & todo topics both span 2 rows; done topic spans 1 row (half the cell height).
+    expect(card1.closest("[data-topic-tile='t1']")).toHaveAttribute("data-row-span", "2");
+    expect(card2.closest("[data-topic-tile='t2']")).toHaveAttribute("data-row-span", "2");
+    expect(cardDone.closest("[data-topic-tile='t-done']")).toHaveAttribute("data-row-span", "1");
+    expect(card1.querySelector(".tc-running-border")).toBeInTheDocument();
+    expect(card2.querySelector(".tc-running-border")).toBeNull();
     expect(readTopicLayout("w1:u1")).toBe("cards");
 
     await waitFor(() => {
@@ -406,7 +497,6 @@ describe("话题页卡片平铺视图与交互", () => {
       Array.from(grid.querySelectorAll<HTMLElement>("[data-topic-tile]")).map((node) => node.dataset.topicTile);
     expect(domOrder()).toEqual(["t1", "t2"]);
 
-    // t2 receives the latest activity and now packs first, while t1 keeps its DOM node.
     const bumpedT2: Topic = { ...SAMPLE_TOPICS[1]!, updated_at: "2026-11-28T09:30:00Z" };
     mockListTopics.mockResolvedValue({ items: [bumpedT2, SAMPLE_TOPICS[0]!], has_more: false });
     fireEvent.click(within(card1).getByRole("button", { name: "置顶" }));
@@ -418,7 +508,7 @@ describe("话题页卡片平铺视图与交互", () => {
     expect(tile("t1")?.style.transform).not.toBe("translate3d(0px, 0px, 0)");
   });
 
-  it("直接在卡片内完成回复、状态修改、置顶及调整卡片尺寸", async () => {
+  it("直接在卡片内完成回复、状态修改、置顶及可视化网格矩阵调整尺寸", async () => {
     writeTopicLayout("w1:u1", "cards");
     render(<Harness />);
 
@@ -465,84 +555,233 @@ describe("话题页卡片平铺视图与交互", () => {
       );
     });
 
-    // Resize card via preset menu and keyboard handle
+    // Resize card via visual 2x3 size grid matrix and keyboard handle
     const sizeMenuBtn = within(card1).getByRole("button", { name: "卡片尺寸" });
     sizeMenuBtn.focus();
     fireEvent.keyDown(sizeMenuBtn, { key: "Enter" });
-    fireEvent.click(await screen.findByRole("button", { name: "宽幅" }));
+    fireEvent.click(await screen.findByRole("button", { name: "2 × 2" }));
 
     const tile = card1.closest("[data-topic-tile='t1']") as HTMLElement;
     expect(tile).toHaveAttribute("data-col-span", "2");
-    expect(readCardSizes("w1:u1").t1).toEqual({ colSpan: 2, height: 440 });
+    expect(tile).toHaveAttribute("data-row-span", "2");
+    expect(readGridPreferences("w1:u1").sizes.t1).toEqual({ colSpan: 2, rowSpan: 2 });
 
-    const resizeHandle = within(card1).getByRole("button", { name: "拖动调整大小，双击恢复默认" });
+    const resizeHandle = within(card1).getByRole("button", { name: "拖动调整网格大小，双击恢复默认" });
     fireEvent.keyDown(resizeHandle, { key: "ArrowDown" });
-    expect(readCardSizes("w1:u1").t1?.height).toBe(480);
+    expect(readGridPreferences("w1:u1").sizes.t1).toEqual({ colSpan: 2, rowSpan: 3 });
 
-    // Reset card sizes from toolbar
-    fireEvent.click(screen.getByRole("button", { name: "重置尺寸" }));
-    expect(readCardSizes("w1:u1")).toEqual({});
+    // Reset layout from toolbar
+    fireEvent.click(screen.getByRole("button", { name: "重置布局" }));
+    expect(readGridPreferences("w1:u1")).toEqual({ sizes: {}, pinned: {} });
   });
 
-  it("右侧卡片支持向左拖拽调整宽度，展开的输入框失焦或发送后自动折回", async () => {
-    const thirdTopic = makeTopic({
-      id: "t3",
-      title: "边缘节点健康巡检",
-      status: "todo",
-      updated_at: "2026-11-28T07:00:00Z",
+  it("支持拖拽卡片移动并自动固定位置，点击锚点即可取消固定", async () => {
+    render(<Harness />);
+    const grid = await screen.findByRole("region", { name: "话题平铺视图" });
+    const card2 = await screen.findByRole("article", { name: "日志采样成本优化" });
+    const header = card2.querySelector(".tc-head") as HTMLElement;
+    expect(header).toBeTruthy();
+
+    // Drag card2 from column 1 to column 0, row 0.
+    fireEvent(
+      header,
+      new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 80 }),
+    );
+    window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 60, clientY: 80 }));
+
+    await waitFor(() => {
+      expect(card2.closest("[data-topic-tile='t2']")).toHaveAttribute("data-dragging", "true");
     });
-    const allTopics = [...SAMPLE_TOPICS, thirdTopic];
-    mockListTopics.mockResolvedValue({ items: allTopics, has_more: false });
+    // Live pointer transform must survive React dragPreview re-renders when crossing cell boundaries.
+    expect(card2.closest<HTMLElement>("[data-topic-tile='t2']")?.style.transform).toContain("scale(1.018)");
+    expect(grid.querySelector(".tc-grid-backdrop")).toBeInTheDocument();
+    expect(grid.querySelector(".tc-snap-ghost")).toBeInTheDocument();
+
+    window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 60, clientY: 80 }));
+
+    await waitFor(() => {
+      expect(readGridPreferences("w1:u1").pinned.t2).toEqual({ col: 0, row: 0 });
+    });
+    expect(card2.closest<HTMLElement>("[data-topic-tile='t2']")?.style.transform).toBe("translate3d(0px, 0px, 0)");
+    expect(card2.closest("[data-topic-tile='t2']")).toHaveAttribute("data-position-pinned", "true");
+
+    // Clicking the header anchor button unlocks the locally fixed position.
+    const unlockBtn = within(card2).getByRole("button", { name: "位置已固定，点击取消固定" });
+    fireEvent.click(unlockBtn);
+    await waitFor(() => {
+      expect(readGridPreferences("w1:u1").pinned.t2).toBeUndefined();
+    });
+  });
+
+  it("支持父话题叠卡展开子话题为关联网格卡、内联启动休眠子话题及独立固定子卡", async () => {
+    const parentWithSubs = makeTopic({
+      id: "t-parent",
+      title: "发布链路升级",
+      status: "in_progress",
+      updated_at: "2026-11-28T09:10:00Z",
+      subtopic_progress: { total: 2, todo: 1, in_progress: 1, awaiting_feedback: 0, done: 0, cancelled: 0 },
+      subtopics: [
+        {
+          id: "sub-1",
+          title: "灰度切流方案",
+          visibility: "public",
+          status: "in_progress",
+          mode: "free",
+          owner: { kind: "user", id: "u1", name: "陈鹏" },
+          running_agents: ["a1"],
+          started_at: "2026-11-28T09:05:00Z",
+          created_at: "2026-11-28T09:01:00Z",
+        },
+        {
+          id: "sub-2",
+          title: "回滚预案演练",
+          visibility: "public",
+          status: "todo",
+          mode: "free",
+          owner: { kind: "user", id: "u1", name: "陈鹏" },
+          created_at: "2026-11-28T09:02:00Z",
+        },
+      ],
+    });
+    const fullSub1 = makeTopic({
+      id: "sub-1",
+      parent_topic_id: "t-parent",
+      title: "灰度切流方案",
+      status: "in_progress",
+      running_agents: ["a1"],
+      started_at: "2026-11-28T09:05:00Z",
+      created_at: "2026-11-28T09:01:00Z",
+      updated_at: "2026-11-28T09:06:00Z",
+    });
+    const fullSub2 = makeTopic({
+      id: "sub-2",
+      parent_topic_id: "t-parent",
+      title: "回滚预案演练",
+      status: "todo",
+      started_at: undefined,
+      created_at: "2026-11-28T09:02:00Z",
+      updated_at: "2026-11-28T09:02:00Z",
+    });
+
+    mockListTopics.mockImplementation(async (_cfg: unknown, query?: { parent_topic_id?: string }) => {
+      if (query?.parent_topic_id === "t-parent") {
+        return { items: [fullSub1, fullSub2], has_more: false };
+      }
+      return { items: [parentWithSubs, SAMPLE_TOPICS[1]!], has_more: false };
+    });
     mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
-      return allTopics.find((item) => item.id === id) ?? allTopics[0];
+      if (id === "t-parent") return parentWithSubs;
+      if (id === "sub-1") return fullSub1;
+      if (id === "sub-2") return fullSub2;
+      return SAMPLE_TOPICS[1]!;
     });
 
     render(<Harness />);
-    const card3 = await screen.findByRole("article", { name: "边缘节点健康巡检" });
-    const leftHandle = within(card3).getByRole("button", { name: "向左侧拖动调整大小，双击恢复默认" });
+    const parentCard = await screen.findByRole("article", { name: "发布链路升级" });
+    const parentTile = parentCard.closest("[data-topic-tile='t-parent']") as HTMLElement;
 
-    // Drag leftward from the bottom-left corner of the rightmost card
+    // Collapsed parent displays stacked deck edge with running indicator.
+    expect(parentTile.querySelector(".tc-deck-stack")).toHaveAttribute("data-sub-running", "true");
+    expect(screen.queryByRole("article", { name: "灰度切流方案" })).not.toBeInTheDocument();
+
+    // Expand subtopics onto the grid.
+    fireEvent.click(within(parentCard).getByRole("button", { name: "展开子话题" }));
+    const subCard1 = await screen.findByRole("article", { name: "灰度切流方案" });
+    const subCard2 = await screen.findByRole("article", { name: "回滚预案演练" });
+    expect(subCard1).toHaveAttribute("data-subtopic", "true");
+    expect(subCard2).toHaveAttribute("data-subtopic", "true");
+    expect(parentTile.querySelector(".tc-deck-stack")).toBeNull();
+
+    // Dormant subtopic exposes inline start action directly on its card.
+    const startBtn = within(subCard2).getByRole("button", { name: "开始讨论" });
+    fireEvent.click(startBtn);
+    await waitFor(() => {
+      expect(mockStartSubtopic).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "w1" }), "sub-2");
+    });
+
+    // Pin sub-1 independently by dragging its header, then collapse parent: sub-1 stays pinned while sub-2 folds away.
+    const sub1Header = subCard1.querySelector(".tc-head") as HTMLElement;
     fireEvent(
-      leftHandle,
-      new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 900, clientY: 350 }),
+      sub1Header,
+      new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 460, clientY: 80 }),
     );
+    window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 820, clientY: 80 }));
+    window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 820, clientY: 80 }));
     await waitFor(() => {
-      expect(card3.closest("[data-topic-tile='t3']")).toHaveAttribute("data-resizing", "true");
-    });
-    window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 600, clientY: 390 }));
-    window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
-
-    await waitFor(() => {
-      expect(readCardSizes("w1:u1").t3?.colSpan).toBe(2);
-    });
-    expect(readCardSizes("w1:u1").t3?.height).toBeGreaterThan(310);
-
-    // Quick reply expands on focus and auto-collapses when clicking outside while empty
-    const quickInput = within(card3).getByPlaceholderText("回复或输入 @ 提及…");
-    fireEvent.focus(quickInput);
-    expect(within(card3).queryByPlaceholderText("回复或输入 @ 提及…")).not.toBeInTheDocument();
-
-    fireEvent.pointerDown(document.body);
-    await waitFor(() => {
-      expect(within(card3).getByPlaceholderText("回复或输入 @ 提及…")).toBeInTheDocument();
+      expect(readGridPreferences("w1:u1").pinned["sub-1"]).toBeTruthy();
     });
 
-    // Re-expand, type, send -> collapses automatically after send
-    fireEvent.focus(within(card3).getByPlaceholderText("回复或输入 @ 提及…"));
-    const textbox = await within(card3).findByRole("textbox");
-    typeInto(textbox, "巡检脚本已就绪");
-    fireEvent.click(within(card3).getByRole("button", { name: "发送" }));
-
+    fireEvent.click(within(parentCard).getByRole("button", { name: "收起子话题" }));
     await waitFor(() => {
-      expect(mockPostMessage).toHaveBeenCalledWith(
-        expect.objectContaining({ workspaceId: "w1" }),
-        "t3",
-        expect.objectContaining({ body: "巡检脚本已就绪" }),
+      expect(screen.queryByRole("article", { name: "回滚预案演练" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("article", { name: "灰度切流方案" })).toBeInTheDocument();
+  });
+
+  it("右侧卡片支持向左拖拽离散缩放，展开的输入框失焦或发送后自动折回", async () => {
+    const prevWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 1200, writable: true, configurable: true });
+    try {
+      const thirdTopic = makeTopic({
+        id: "t3",
+        title: "边缘节点健康巡检",
+        status: "todo",
+        updated_at: "2026-11-28T07:00:00Z",
+      });
+      const allTopics = [...SAMPLE_TOPICS, thirdTopic];
+      mockListTopics.mockResolvedValue({ items: allTopics, has_more: false });
+      mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
+        return allTopics.find((item) => item.id === id) ?? allTopics[0];
+      });
+
+      render(<Harness />);
+      const card3 = await screen.findByRole("article", { name: "边缘节点健康巡检" });
+      const leftHandle = within(card3).getByRole("button", { name: "向左侧拖动调整网格大小，双击恢复默认" });
+
+      // Drag leftward and downward from the bottom-left corner of the rightmost card.
+      fireEvent(
+        leftHandle,
+        new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 900, clientY: 350 }),
       );
-    });
-    await waitFor(() => {
-      expect(within(card3).getByPlaceholderText("回复或输入 @ 提及…")).toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(card3.closest("[data-topic-tile='t3']")).toHaveAttribute("data-resizing", "true");
+      });
+      window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 520, clientY: 580 }));
+      window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+
+      await waitFor(() => {
+        expect(readGridPreferences("w1:u1").sizes.t3).toEqual({ colSpan: 2, rowSpan: 3 });
+      });
+
+      // Quick reply expands on focus and auto-collapses when clicking outside while empty.
+      const quickInput = within(card3).getByPlaceholderText("回复或输入 @ 提及…");
+      fireEvent.focus(quickInput);
+      expect(within(card3).queryByPlaceholderText("回复或输入 @ 提及…")).not.toBeInTheDocument();
+
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => {
+        expect(within(card3).getByPlaceholderText("回复或输入 @ 提及…")).toBeInTheDocument();
+      });
+
+      // Re-expand, type, send -> collapses automatically after send.
+      fireEvent.focus(within(card3).getByPlaceholderText("回复或输入 @ 提及…"));
+      const textbox = await within(card3).findByRole("textbox");
+      typeInto(textbox, "巡检脚本已就绪");
+      fireEvent.click(within(card3).getByRole("button", { name: "发送" }));
+
+      await waitFor(() => {
+        expect(mockPostMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ workspaceId: "w1" }),
+          "t3",
+          expect.objectContaining({ body: "巡检脚本已就绪" }),
+        );
+      });
+      await waitFor(() => {
+        expect(within(card3).getByPlaceholderText("回复或输入 @ 提及…")).toBeInTheDocument();
+      });
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevWidth, writable: true, configurable: true });
+    }
   });
 
   it("点击话题详情弹出共用侧栏且不切回分栏，滚动下方收到新动态弹出顶部悬浮提醒", async () => {
@@ -552,7 +791,6 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(within(card1).getByText("已完成限流阈值评估，建议开启自适应令牌桶。")).toBeInTheDocument();
     });
 
-    // Open topic detail from card header -> opens right Sheet with shared conversation + TopicDetail without leaving tiled view
     fireEvent.click(within(card1).getByRole("button", { name: "详情" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.querySelector(".chat-layout.no-rail")).toBeInTheDocument();
@@ -565,7 +803,6 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    // Clicking focus mode on a card also opens the slide-over conversation sheet without switching back to split view
     fireEvent.click(within(card1).getByRole("button", { name: "专注模式" }));
     const focusDialog = await screen.findByRole("dialog");
     expect(await within(focusDialog).findByRole("heading", { name: "集群网关限流改造", level: 1 })).toBeInTheDocument();
@@ -576,7 +813,6 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    // Simulate user scrolling down in cards-canvas
     const scroller = document.querySelector(".cards-canvas") as HTMLDivElement;
     expect(scroller).toBeTruthy();
     const scrollToSpy = vi.fn();
@@ -584,7 +820,6 @@ describe("话题页卡片平铺视图与交互", () => {
     Object.defineProperty(scroller, "scrollTop", { value: 650, writable: true, configurable: true });
     fireEvent.scroll(scroller);
 
-    // Simulate an incoming message updating topic t1 while scrolled down
     const updatedT1: Topic = {
       ...SAMPLE_TOPICS[0]!,
       watermark: 3,
@@ -602,14 +837,12 @@ describe("话题页卡片平铺视图与交互", () => {
     };
     mockListTopics.mockResolvedValue({ items: [updatedT1, SAMPLE_TOPICS[1]!], has_more: false });
 
-    // Trigger reload via a status toggle on card2 or focus refresh; use pinning on card2 to trigger topicList.reload()
     const card2 = screen.getByRole("article", { name: "日志采样成本优化" });
     fireEvent.click(within(card2).getByRole("button", { name: "置顶" }));
 
     const notice = await screen.findByRole("status");
     expect(within(notice).getByText("「集群网关限流改造」有新消息")).toBeInTheDocument();
 
-    // Clicking "话题详情" on the floating notice opens the shared conversation + detail sidebar directly
     fireEvent.click(within(notice).getByRole("button", { name: "话题详情" }));
     const detailSheet = await screen.findByRole("dialog");
     expect(await within(detailSheet).findByRole("heading", { name: "集群网关限流改造", level: 1 })).toBeInTheDocument();
@@ -621,7 +854,6 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    // Trigger another update and test "跳转查看"
     const updatedT1Again: Topic = {
       ...updatedT1,
       watermark: 4,
@@ -636,7 +868,6 @@ describe("话题页卡片平铺视图与交互", () => {
     expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
     expect(screen.queryByText("「集群网关限流改造」有新消息")).not.toBeInTheDocument();
 
-    // Newly loaded historical topics during pagination should not trigger false update reminders
     const paginatedTopic: Topic = {
       ...SAMPLE_TOPICS[1]!,
       id: "t3",
@@ -651,7 +882,6 @@ describe("话题页卡片平铺视图与交互", () => {
     });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
-    // When two existing topics update while scrolled down, jumping to lead keeps the second reminder
     const bumpedT1: Topic = {
       ...updatedT1Again,
       watermark: 6,
@@ -680,7 +910,6 @@ describe("话题页卡片平铺视图与交互", () => {
     expect(await within(screen.getByRole("status")).findByText("「日志采样成本优化」有新消息")).toBeInTheDocument();
     view.unmount();
 
-    // Narrow viewport (<= 860px): opening card details immediately opens the detail Drawer
     const prevWidth = window.innerWidth;
     Object.defineProperty(window, "innerWidth", { value: 720, writable: true, configurable: true });
     try {
@@ -736,13 +965,11 @@ describe("话题页卡片平铺视图与交互", () => {
 
     render(<Harness />);
     const runCard = await screen.findByRole("article", { name: "实时发布巡检" });
-    // Live status lives only in the header meta row; no duplicate bottom status whisper
     expect(runCard.querySelector(".tc-head-meta")).toBeInTheDocument();
     expect(runCard.querySelector(".tc-live-whisper")).toBeNull();
 
     const card2 = await screen.findByRole("article", { name: "日志采样成本优化" });
 
-    // Clicking an idle agent avatar expands the composer with @Atlas prefilled, and re-clicking after clearing re-inserts it
     const mentionBtn = within(card2).getByRole("button", { name: "回复 @Atlas" });
     fireEvent.click(mentionBtn);
     const textbox = await within(card2).findByRole("textbox");
@@ -755,7 +982,6 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(textbox.textContent).toContain("@Atlas");
     });
 
-    // Clicking the card title opens the slide-over conversation sheet directly
     fireEvent.click(within(card2).getByRole("button", { name: "日志采样成本优化" }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByRole("heading", { name: "日志采样成本优化", level: 1 })).toBeInTheDocument();
@@ -764,7 +990,6 @@ describe("话题页卡片平铺视图与交互", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    // Dragging files over a card displays the drop overlay and clears cleanly on dragend
     fireEvent.dragEnter(card2, { dataTransfer: { types: ["Files"] } });
     expect(within(card2).getByText("松开添加附件")).toBeInTheDocument();
     window.dispatchEvent(new Event("dragend"));
@@ -789,20 +1014,16 @@ describe("话题页卡片平铺视图与交互", () => {
       const { container } = render(<Harness />);
       await screen.findByRole("region", { name: "话题平铺视图" });
 
-      // Initial mount uses normal CSS entrance (not a view-transition switch)
       expect(container.querySelector(".cards-page")).not.toHaveAttribute("data-layout-vt");
 
-      // Switch to split view via View Transition
       fireEvent.click(screen.getByRole("button", { name: "分栏" }));
       expect(startViewTransition).toHaveBeenCalledTimes(1);
       expect(container.querySelector(".chat-layout")).toHaveAttribute("data-layout-vt", "true");
 
-      // Switch back to cards view via View Transition
       fireEvent.click(screen.getByRole("button", { name: "平铺" }));
       expect(startViewTransition).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".cards-page")).toHaveAttribute("data-layout-vt", "true");
 
-      // Fallback when View Transition API is unavailable keeps CSS entrance enabled
       Object.defineProperty(document, "startViewTransition", {
         value: undefined,
         writable: true,

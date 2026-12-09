@@ -41,6 +41,8 @@ export interface SubtopicSummary {
   status: TopicStatus;
   mode: TopicMode;
   owner: TopicOwner;
+  /** Agents executing in this subtopic right now. */
+  running_agents?: string[];
   /** Missing while the subtopic is still dormant. */
   started_at?: string;
   created_at: string;

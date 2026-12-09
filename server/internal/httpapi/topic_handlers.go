@@ -76,16 +76,22 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	// Which agents are executing is per-row state for the rail; a failed lookup drops the
-	// indicator rather than hiding the list.
+	// Attach executing agent IDs for listed topics and their visible subtopics in one batch query.
 	if s.Runs != nil && len(result.Items) > 0 {
 		ids := make([]string, 0, len(result.Items))
 		for _, item := range result.Items {
 			ids = append(ids, item.ID)
+			for _, sub := range item.Subtopics {
+				ids = append(ids, sub.ID)
+			}
 		}
 		if running, runErr := s.Runs.RunningAgentsByTopic(r.Context(), pathParam(r, "workspace_id"), ids); runErr == nil {
 			for index := range result.Items {
 				result.Items[index].RunningAgents = running[result.Items[index].ID]
+				for subIndex := range result.Items[index].Subtopics {
+					subID := result.Items[index].Subtopics[subIndex].ID
+					result.Items[index].Subtopics[subIndex].RunningAgents = running[subID]
+				}
 			}
 		}
 	}
@@ -126,6 +132,17 @@ func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.failErr(w, r, err)
 		return
+	}
+	if s.Runs != nil && len(item.Subtopics) > 0 {
+		subIDs := make([]string, 0, len(item.Subtopics))
+		for _, sub := range item.Subtopics {
+			subIDs = append(subIDs, sub.ID)
+		}
+		if running, runErr := s.Runs.RunningAgentsByTopic(r.Context(), pathParam(r, "workspace_id"), subIDs); runErr == nil {
+			for subIndex := range item.Subtopics {
+				item.Subtopics[subIndex].RunningAgents = running[item.Subtopics[subIndex].ID]
+			}
+		}
 	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, item)

@@ -11,12 +11,15 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  Anchor,
   Archive,
   ArchiveRestore,
   ArrowUp,
   AtSign,
+  ChevronDown,
   CornerDownRight,
   GitBranch,
+  GripVertical,
   Lock,
   Maximize2,
   MoreHorizontal,
@@ -25,6 +28,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Play,
   RotateCcw,
   Square,
   Upload,
@@ -40,7 +44,7 @@ import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { buildDirectory } from "@/components/topics/directory";
 import { deriveMessageDeliveries, interruptibleActiveRuns } from "@/components/topics/messageDelivery";
 import { EntityLink } from "@/components/ui/entity-link";
-import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
+import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToast } from "@/components/ui/toast";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
@@ -58,10 +62,12 @@ import {
   isActiveRun,
   postMessage,
   retryRun,
+  startSubtopic,
   updateTopic,
   type Message,
   type MessageAttachment,
   type MessageDeliveryMode,
+  type SubtopicSummary,
   type Topic,
   type TopicStatus,
   type TopicUpdate,
@@ -72,12 +78,15 @@ import type { Member } from "@/lib/identity";
 import { errorReasonKey } from "@/lib/messages";
 import { PRESENCE_RULES, type PresenceState } from "@/lib/presence";
 import { projectColor } from "@/lib/projectColor";
+import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
 import {
-  CARD_PRESETS,
-  matchingCardPreset,
-  type TopicCardPreset,
+  CARD_COL_SPANS,
+  CARD_ROW_SPANS,
+  isTerminalTopicStatus,
+  type GridRect,
+  type TopicCardColSpan,
+  type TopicCardRowSpan,
   type TopicCardSize,
-  type TopicCardSpan,
 } from "@/lib/topicLayout";
 import { useFormat } from "@/lib/useFormat";
 import { applyWorkStates, describeWorkItems, type WorkProgress } from "@/lib/workQueue";
@@ -86,7 +95,7 @@ import type { EventEnvelope } from "@contracts/event-envelope";
 
 const CARD_AGENT_LIMIT = 4;
 const LIVE_PRESENCE = new Set<PresenceState>(["thinking", "working", "waiting", "error"]);
-const PRESET_ORDER: readonly TopicCardPreset[] = ["compact", "standard", "tall", "wide", "focus"];
+const INTERACTIVE_DRAG_IGNORE = "button, a, input, textarea, select, [role='button'], [role='menuitem'], [data-no-drag]";
 
 export type CardResizeEdge = "left" | "right" | "bottom" | "bottom-left" | "bottom-right";
 
@@ -103,8 +112,9 @@ export interface TopicCardProps {
   canManage: boolean;
   highlighted?: boolean;
   arrived?: boolean;
+  settled?: boolean;
   detailOpen?: boolean;
-  /** Render inside an existing Console WidgetShell without outer masonry slot positioning or resize handles. */
+  /** Render inside an existing Console WidgetShell without outer grid slot positioning or resize handles. */
   embedded?: boolean;
   /** Compact header/feed density for shorter embedded Console widgets (e.g. 2x2, 3x2). */
   compact?: boolean;
@@ -118,11 +128,25 @@ export interface TopicCardProps {
   sendAriaLabel?: string;
   /** Optional status mutation handler overriding the default versioned patch. */
   onStatusChange?: (status: TopicStatus) => Promise<void>;
-  rect?: { x: number; y: number; width: number; height: number; colSpan: TopicCardSpan };
+  rect?: GridRect;
   canSpanWide?: boolean;
   canResizeLeft?: boolean;
   canResizeRight?: boolean;
   resizing?: boolean;
+  dragging?: boolean;
+  positionPinned?: boolean;
+  hasCustomSize?: boolean;
+  subtopicsExpanded?: boolean;
+  parentTitle?: string;
+  familyAccent?: string;
+  familyActive?: boolean;
+  unfolding?: boolean;
+  unfoldStyle?: CSSProperties;
+  onFamilyHover?: (active: boolean) => void;
+  onDragStart?: (event: ReactPointerEvent<HTMLElement>, topicId: string) => void;
+  onUnpinPosition?: (topicId: string) => void;
+  onToggleSubtopics?: (topicId: string, subtopics?: readonly SubtopicSummary[]) => void;
+  onLocateParent?: () => void;
   onResizePreset?: (topicId: string, size: TopicCardSize) => void;
   onResizeStart?: (event: ReactPointerEvent<HTMLElement>, topicId: string, edge: CardResizeEdge) => void;
   onResetSize?: (topicId: string) => void;
@@ -139,9 +163,9 @@ export interface TopicCardProps {
 }
 
 /**
- * Self-contained interactive Topic Card rendered in the tiled waterfall layout.
+ * Self-contained interactive Topic Card rendered in the discrete tiled grid.
  * Hydrates live messages, presence, runs, and escalations on visibility and supports
- * inline replies, status changes, management actions, and drag/preset resizing.
+ * inline replies, status changes, drag-to-pin, discrete grid resizing, and subtopic decks.
  */
 export const TopicCard = memo(function TopicCard({
   topic: listTopic,
@@ -156,6 +180,7 @@ export const TopicCard = memo(function TopicCard({
   canManage,
   highlighted = false,
   arrived = false,
+  settled = false,
   detailOpen = false,
   embedded = false,
   compact = false,
@@ -170,6 +195,20 @@ export const TopicCard = memo(function TopicCard({
   canResizeLeft = false,
   canResizeRight = false,
   resizing = false,
+  dragging = false,
+  positionPinned = false,
+  hasCustomSize = false,
+  subtopicsExpanded = false,
+  parentTitle,
+  familyAccent,
+  familyActive = false,
+  unfolding = false,
+  unfoldStyle,
+  onFamilyHover,
+  onDragStart,
+  onUnpinPosition,
+  onToggleSubtopics,
+  onLocateParent,
   onResizePreset,
   onResizeStart,
   onResetSize,
@@ -235,6 +274,7 @@ export const TopicCard = memo(function TopicCard({
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [busyAction, setBusyAction] = useState(false);
+  const [startingSubtopic, setStartingSubtopic] = useState(false);
   const [fileDragOver, setFileDragOver] = useState(false);
   const [freshPulse, setFreshPulse] = useState(false);
   const dragDepthRef = useRef(0);
@@ -414,14 +454,19 @@ export const TopicCard = memo(function TopicCard({
   }, [runHistory.runs]);
 
   const runningSet = useMemo(() => {
-    const set = new Set(topic.running_agents ?? []);
+    const set = new Set([...(topic.running_agents ?? []), ...(listTopic.running_agents ?? [])]);
     for (const [id, entry] of presence.entries()) {
       if (entry.state === "thinking" || entry.state === "working") set.add(id);
     }
     return set;
-  }, [topic.running_agents, presence]);
+  }, [topic.running_agents, listTopic.running_agents, presence]);
 
   const isRunning = runningSet.size > 0 || activeRuns.length > 0;
+  const isTerminal = isTerminalTopicStatus(topic.status);
+  const isCompactRow = !embedded && rect?.rowSpan === 1;
+  const isSubtopicCard = Boolean(topic.parent_topic_id);
+  const dormantSubtopic = isDormantSubtopic(topic);
+  const canStartDormant = canStartSubtopic(topic, currentUserId);
   const unread = isUnread(topic.id, topic.watermark);
   const pinned = Boolean(topic.pinned_at);
   const archived = Boolean(topic.archived_at);
@@ -431,13 +476,17 @@ export const TopicCard = memo(function TopicCard({
   const foldedAgentCount = Math.max(0, agentParticipants.length - visibleAgents.length);
   const liveAgentId = visibleAgents.find((p) => LIVE_PRESENCE.has(presence.get(p.id)?.state ?? "idle"))?.id;
   const projectLabel = topic.project_id ? projectName(topic.project_id) : undefined;
-  const progress = topic.subtopic_progress;
+  const progress = topic.subtopic_progress ?? listTopic.subtopic_progress;
+  const subtopics = topic.subtopics.length > 0 ? topic.subtopics : listTopic.subtopics;
+  const totalSubtopics = progress?.total ?? subtopics.length;
+  const doneSubtopics = progress?.done ?? subtopics.filter((sub) => sub.status === "done").length;
+  const anySubtopicRunning = subtopics.some((sub) => (sub.running_agents?.length ?? 0) > 0);
+  const showDeck = !embedded && !isSubtopicCard && totalSubtopics > 0;
   const pendingApprovalCount = useMemo(
     () => conversation.operations.filter((op) => op.state === "requested").length,
     [conversation.operations],
   );
-  const currentSize: TopicCardSize | null = rect ? { colSpan: rect.colSpan, height: rect.height } : null;
-  const activePreset = currentSize ? matchingCardPreset(currentSize) : null;
+  const currentSize: TopicCardSize | null = rect ? { colSpan: rect.colSpan, rowSpan: rect.rowSpan } : null;
   const effectiveMessages =
     conversation.messages.length > 0 ? conversation.messages : (fallbackMessages ?? []);
 
@@ -670,22 +719,45 @@ export const TopicCard = memo(function TopicCard({
     }
   };
 
-  // Keep DOM geometry synced with the masonry rect once a direct-DOM drag resize finishes.
+  const runStartSubtopic = async () => {
+    if (startingSubtopic) return;
+    setStartingSubtopic(true);
+    try {
+      await startSubtopic(config, topic.id);
+      await conversation.actions.sync("delta");
+      onTopicUpdated();
+    } catch (error) {
+      toast({
+        message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unknown"),
+        tone: "error",
+      });
+    } finally {
+      setStartingSubtopic(false);
+    }
+  };
+
+  const handleHeaderPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (embedded || !onDragStart || renaming) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest(INTERACTIVE_DRAG_IGNORE)) return;
+    onDragStart(event, topic.id);
+  };
+
+  // Own slot geometry exclusively in DOM so React style diffs never clobber live drag or resize transforms.
   useLayoutEffect(() => {
     if (embedded || !rect) return;
     const el = slotRef.current;
-    if (!el || resizing) return;
+    if (!el || resizing || dragging) return;
     el.style.width = `${rect.width}px`;
     el.style.height = `${rect.height}px`;
     el.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
-  }, [embedded, resizing, rect?.x, rect?.y, rect?.width, rect?.height]);
+  }, [embedded, resizing, dragging, rect?.x, rect?.y, rect?.width, rect?.height]);
 
   const slotStyle: CSSProperties | undefined = !embedded && rect
     ? {
-        width: `${rect.width}px`,
-        height: `${rect.height}px`,
-        transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
         ["--tc-i" as string]: Math.min(index, 12),
+        ...(familyAccent ? { ["--tc-family-accent" as string]: familyAccent } : undefined),
+        ...unfoldStyle,
       }
     : undefined;
 
@@ -700,24 +772,45 @@ export const TopicCard = memo(function TopicCard({
       <CardTag
         aria-label={embedded ? undefined : topic.title}
         data-running={isRunning ? "true" : undefined}
+        data-terminal={isTerminal ? "true" : undefined}
+        data-row-span={rect?.rowSpan}
         data-pinned={pinned ? "true" : undefined}
+        data-position-pinned={positionPinned ? "true" : undefined}
+        data-subtopic={isSubtopicCard ? "true" : undefined}
+        data-family-linked={familyAccent ? "true" : undefined}
+        data-family-active={familyActive ? "true" : undefined}
+        data-deck-expanded={subtopicsExpanded ? "true" : undefined}
         data-highlighted={highlighted ? "true" : undefined}
         data-drag-over={fileDragOver ? "true" : undefined}
         data-detail-open={detailOpen ? "true" : undefined}
         data-pending-approval={pendingApprovalCount > 0 ? "true" : undefined}
         data-embedded={embedded ? "true" : undefined}
         style={spotlightStyle}
+        onMouseEnter={() => onFamilyHover?.(true)}
         onMouseMove={onMouseMove}
-        onMouseLeave={onMouseLeave}
+        onMouseLeave={() => {
+          onMouseLeave();
+          onFamilyHover?.(false);
+        }}
         onPointerDown={acknowledge}
         onDragEnter={handleCardDragEnter}
         onDragOver={handleCardDragOver}
         onDragLeave={handleCardDragLeave}
         onDrop={handleCardDrop}
-        className={cn("tc-card group/card", embedded && "tc-card-embedded", compact && "is-compact")}
+        className={cn(
+          "tc-card group/card",
+          embedded && "tc-card-embedded",
+          compact && "is-compact",
+          isCompactRow && "is-compact-row",
+        )}
       >
-        {/* Unified card header: compact status trigger, full-width title, actions, and quiet metadata */}
-        <header className="tc-head">
+        {isRunning && !embedded ? <span className="tc-running-border" aria-hidden="true" /> : null}
+
+        {/* Unified card header: drag grip, parent lineage/status trigger, title, actions, and quiet metadata */}
+        <header
+          className={cn("tc-head", !embedded && onDragStart && "is-draggable")}
+          onPointerDown={handleHeaderPointerDown}
+        >
           <div
             className={cn(
               "tc-head-top",
@@ -726,6 +819,28 @@ export const TopicCard = memo(function TopicCard({
             )}
           >
             <div className="tc-head-main">
+              {!embedded && onDragStart ? (
+                <span
+                  className="tc-drag-grip"
+                  title={t("topics.cards.dragCard")}
+                  aria-hidden="true"
+                >
+                  <GripVertical className="h-3.5 w-3.5" />
+                </span>
+              ) : null}
+
+              {!embedded && isSubtopicCard && onLocateParent ? (
+                <button
+                  type="button"
+                  className="tc-parent-dot"
+                  title={parentTitle ? t("topics.cards.locateParent", { title: parentTitle }) : undefined}
+                  aria-label={parentTitle ? t("topics.cards.locateParent", { title: parentTitle }) : t("detail.subtopics")}
+                  onClick={onLocateParent}
+                >
+                  <CornerDownRight className="h-3 w-3" aria-hidden="true" />
+                </button>
+              ) : null}
+
               <TopicStatusMenu
                 status={topic.status}
                 onSelect={(next) => void changeStatus(next)}
@@ -785,7 +900,20 @@ export const TopicCard = memo(function TopicCard({
             </div>
 
             <div className="tc-head-actions">
-              {!embedded && canManage ? (
+              {!embedded && positionPinned && onUnpinPosition ? (
+                <button
+                  type="button"
+                  className="tc-icon-btn is-anchored"
+                  title={t("topics.cards.pinnedPosition")}
+                  aria-label={t("topics.cards.pinnedPosition")}
+                  aria-pressed={true}
+                  onClick={() => onUnpinPosition(topic.id)}
+                >
+                  <Anchor className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              ) : null}
+
+              {!embedded && canManage && !isSubtopicCard ? (
                 <button
                   type="button"
                   className={cn("tc-icon-btn tc-hover-act group/pin", pinned && "is-pinned")}
@@ -845,44 +973,40 @@ export const TopicCard = memo(function TopicCard({
               >
                 {({ close }) => (
                   <>
-                    {!embedded && onResizePreset && onResetSize ? (
+                    {!embedded && onResizePreset && onResetSize && currentSize ? (
                       <>
-                        <MenuLabel>{t("topics.cards.size")}</MenuLabel>
-                        <div className="flex flex-wrap gap-1 px-2 pb-1.5 pt-0.5">
-                          {PRESET_ORDER.filter((preset) => canSpanWide || CARD_PRESETS[preset].colSpan === 1).map((preset) => {
-                            const presetSize = CARD_PRESETS[preset];
-                            const active = activePreset === preset;
-                            return (
-                              <button
-                                key={preset}
-                                type="button"
-                                aria-pressed={active}
-                                onClick={() => {
-                                  onResizePreset(topic.id, presetSize);
-                                  close();
-                                }}
-                                className={cn(
-                                  "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors duration-150",
-                                  active
-                                    ? "border-brand bg-brand-solid text-on-brand"
-                                    : "border-line bg-surface text-ink-2 hover:border-line-2 hover:bg-surface-2",
-                                )}
-                              >
-                                <CardSizeGlyph colSpan={presetSize.colSpan} height={presetSize.height} active={active} />
-                                <span>{t(`topics.cards.preset.${preset}`)}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <MenuItem
-                          icon={<RotateCcw className="h-3.5 w-3.5" />}
-                          onSelect={() => {
+                        <CardSizeMatrix
+                          current={currentSize}
+                          canSpanWide={canSpanWide}
+                          label={t("topics.cards.size")}
+                          formatSize={(cols, rows) => t("topics.cards.sizeGrid", { cols, rows })}
+                          onSelect={(size) => {
+                            onResizePreset(topic.id, size);
                             close();
-                            onResetSize(topic.id);
                           }}
-                        >
-                          {t("topics.cards.resetSizes")}
-                        </MenuItem>
+                        />
+                        {hasCustomSize ? (
+                          <MenuItem
+                            icon={<RotateCcw className="h-3.5 w-3.5" />}
+                            onSelect={() => {
+                              close();
+                              onResetSize(topic.id);
+                            }}
+                          >
+                            {t("topics.cards.resetSizes")}
+                          </MenuItem>
+                        ) : null}
+                        {positionPinned && onUnpinPosition ? (
+                          <MenuItem
+                            icon={<Anchor className="h-3.5 w-3.5" />}
+                            onSelect={() => {
+                              close();
+                              onUnpinPosition(topic.id);
+                            }}
+                          >
+                            {t("topics.cards.unpinPosition")}
+                          </MenuItem>
+                        ) : null}
                         <MenuSeparator />
                       </>
                     ) : null}
@@ -1066,7 +1190,7 @@ export const TopicCard = memo(function TopicCard({
                 </EntityLink>
               ) : null}
 
-              {progress && progress.total > 0 ? (
+              {embedded && progress && progress.total > 0 ? (
                 <Popover>
                   <PopoverTrigger asChild>
                     <button
@@ -1084,7 +1208,7 @@ export const TopicCard = memo(function TopicCard({
                       <span className="mono">{progress.done}/{progress.total}</span>
                     </div>
                     <div className="flex flex-col gap-1">
-                      {topic.subtopics.map((sub) => (
+                      {subtopics.map((sub) => (
                         <button
                           key={sub.id}
                           type="button"
@@ -1110,6 +1234,27 @@ export const TopicCard = memo(function TopicCard({
             </div>
           </div>
         </header>
+
+        {/* Compact inline start bar for dormant subtopic cards */}
+        {!embedded && dormantSubtopic ? (
+          <div className="tc-dormant-strip" role="status">
+            <span className="tc-dormant-dot" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink-3">
+              {t("subtopic.notStarted")}
+            </span>
+            {canStartDormant ? (
+              <button
+                type="button"
+                className="tc-dormant-start-btn"
+                disabled={startingSubtopic}
+                onClick={() => void runStartSubtopic()}
+              >
+                {startingSubtopic ? <MosaicSpinner size={10} /> : <Play className="h-2.5 w-2.5 fill-current" aria-hidden="true" />}
+                <span>{t("subtopic.start")}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Scrollable live conversation stream inside the card */}
         <div className="tc-feed">
@@ -1288,6 +1433,83 @@ export const TopicCard = memo(function TopicCard({
           )}
         </div>
 
+        {/* Integrated parent-subtopic deck rail: quick peek popover + elastic grid unfold toggle */}
+        {showDeck ? (
+          <div
+            className="tc-sub-deck"
+            data-expanded={subtopicsExpanded ? "true" : undefined}
+            data-sub-running={anySubtopicRunning ? "true" : undefined}
+          >
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="tc-sub-peek-btn"
+                  title={t("detail.subtopicsProgress", { done: doneSubtopics, total: totalSubtopics })}
+                  aria-label={t("detail.subtopicsProgress", { done: doneSubtopics, total: totalSubtopics })}
+                >
+                  <GitBranch className="h-3 w-3 flex-none" aria-hidden="true" />
+                  <span className="tc-sub-dots" aria-hidden="true">
+                    {subtopics.slice(0, 6).map((sub) => (
+                      <i
+                        key={sub.id}
+                        className={cn(
+                          "tc-sub-dot",
+                          `is-${sub.status}`,
+                          (sub.running_agents?.length ?? 0) > 0 && "is-running",
+                        )}
+                      />
+                    ))}
+                  </span>
+                  <span className="mono text-[10.5px] font-medium">
+                    {doneSubtopics}/{totalSubtopics}
+                  </span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" side="top" className="w-[260px] p-2">
+                <div className="mb-1.5 flex items-center justify-between px-1.5 text-tiny text-ink-3">
+                  <span>{t("detail.subtopics")}</span>
+                  <span className="mono">{doneSubtopics}/{totalSubtopics}</span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  {subtopics.map((sub) => {
+                    const subRunning = (sub.running_agents?.length ?? 0) > 0;
+                    const subDormant = !sub.started_at && sub.status !== "done" && sub.status !== "cancelled";
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => onOpenSubtopic(sub.id)}
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-mini text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
+                      >
+                        <TopicStatusIcon status={sub.status} />
+                        <span className="min-w-0 flex-1 truncate">{sub.title}</span>
+                        {subRunning ? <span className="tc-sub-live-dot" aria-hidden="true" /> : null}
+                        {!subRunning && subDormant ? (
+                          <span className="flex-none text-[10px] text-ink-4">{t("subtopic.notStarted")}</span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            {onToggleSubtopics && subtopics.length > 0 ? (
+              <button
+                type="button"
+                className="tc-sub-toggle-btn"
+                aria-expanded={subtopicsExpanded}
+                aria-label={t(subtopicsExpanded ? "topics.cards.collapseSubtopics" : "topics.cards.expandSubtopics")}
+                title={t(subtopicsExpanded ? "topics.cards.collapseSubtopics" : "topics.cards.expandSubtopics")}
+                onClick={() => onToggleSubtopics(topic.id, subtopics)}
+              >
+                <ChevronDown className={cn("h-3.5 w-3.5 transition-transform duration-200", subtopicsExpanded && "rotate-180")} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* Dedicated pulse ring layer so arrival/fresh glows never restart card entrance animation */}
         {arrived || freshPulse ? (
           <span
@@ -1307,7 +1529,7 @@ export const TopicCard = memo(function TopicCard({
           </div>
         ) : null}
 
-        {/* Precision corner & edge resize handles (masonry mode only) */}
+        {/* Precision corner & edge grid resize handles (tiled grid mode only) */}
         {!embedded && onResizeStart && onResetSize && currentSize ? (
           <>
             {canResizeLeft ? (
@@ -1354,16 +1576,18 @@ export const TopicCard = memo(function TopicCard({
                   if (!onResizePreset) return;
                   if (event.key === "ArrowDown") {
                     event.preventDefault();
-                    onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height + 40 });
+                    const nextRow = Math.min(3, currentSize.rowSpan + 1) as TopicCardRowSpan;
+                    onResizePreset(topic.id, { colSpan: currentSize.colSpan, rowSpan: nextRow });
                   } else if (event.key === "ArrowUp") {
                     event.preventDefault();
-                    onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height - 40 });
+                    const nextRow = Math.max(1, currentSize.rowSpan - 1) as TopicCardRowSpan;
+                    onResizePreset(topic.id, { colSpan: currentSize.colSpan, rowSpan: nextRow });
                   } else if (event.key === "ArrowLeft" && canSpanWide) {
                     event.preventDefault();
-                    onResizePreset(topic.id, { colSpan: 2, height: currentSize.height });
+                    onResizePreset(topic.id, { colSpan: 2, rowSpan: currentSize.rowSpan });
                   } else if (event.key === "ArrowRight") {
                     event.preventDefault();
-                    onResizePreset(topic.id, { colSpan: 1, height: currentSize.height });
+                    onResizePreset(topic.id, { colSpan: 1, rowSpan: currentSize.rowSpan });
                   }
                 }}
               >
@@ -1386,16 +1610,18 @@ export const TopicCard = memo(function TopicCard({
                 if (!onResizePreset) return;
                 if (event.key === "ArrowDown") {
                   event.preventDefault();
-                  onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height + 40 });
+                  const nextRow = Math.min(3, currentSize.rowSpan + 1) as TopicCardRowSpan;
+                  onResizePreset(topic.id, { colSpan: currentSize.colSpan, rowSpan: nextRow });
                 } else if (event.key === "ArrowUp") {
                   event.preventDefault();
-                  onResizePreset(topic.id, { colSpan: currentSize.colSpan, height: currentSize.height - 40 });
+                  const nextRow = Math.max(1, currentSize.rowSpan - 1) as TopicCardRowSpan;
+                  onResizePreset(topic.id, { colSpan: currentSize.colSpan, rowSpan: nextRow });
                 } else if (event.key === "ArrowRight" && canSpanWide) {
                   event.preventDefault();
-                  onResizePreset(topic.id, { colSpan: 2, height: currentSize.height });
+                  onResizePreset(topic.id, { colSpan: 2, rowSpan: currentSize.rowSpan });
                 } else if (event.key === "ArrowLeft") {
                   event.preventDefault();
-                  onResizePreset(topic.id, { colSpan: 1, height: currentSize.height });
+                  onResizePreset(topic.id, { colSpan: 1, rowSpan: currentSize.rowSpan });
                 }
               }}
             >
@@ -1420,28 +1646,87 @@ export const TopicCard = memo(function TopicCard({
     <div
       ref={slotRef}
       data-topic-tile={topic.id}
+      data-col={rect?.col}
+      data-row={rect?.row}
       data-col-span={rect?.colSpan}
+      data-row-span={rect?.rowSpan}
       data-resizing={resizing ? "true" : undefined}
+      data-dragging={dragging ? "true" : undefined}
+      data-settled={settled ? "true" : undefined}
+      data-position-pinned={positionPinned ? "true" : undefined}
+      data-unfolding={unfolding ? "true" : undefined}
       className="tc-slot"
       style={slotStyle}
     >
+      {showDeck && !subtopicsExpanded ? (
+        <div
+          className="tc-deck-stack"
+          data-count={totalSubtopics >= 2 ? "multi" : "single"}
+          data-sub-running={anySubtopicRunning ? "true" : undefined}
+          aria-hidden="true"
+        >
+          <span className="tc-deck-layer is-back-1" />
+          {totalSubtopics >= 2 ? <span className="tc-deck-layer is-back-2" /> : null}
+        </div>
+      ) : null}
       {cardBody}
     </div>
   );
 });
 
-/** Tiny proportional grid glyph for card size preset buttons. */
-function CardSizeGlyph({ colSpan, height, active }: { colSpan: TopicCardSpan; height: number; active: boolean }) {
-  const w = colSpan === 2 ? 16 : 9;
-  const h = height >= 520 ? 14 : height >= 400 ? 10 : 7;
+/** Interactive visual 2x3 grid matrix picker for discrete card dimensions. */
+function CardSizeMatrix({
+  current,
+  canSpanWide,
+  label,
+  formatSize,
+  onSelect,
+}: {
+  current: TopicCardSize;
+  canSpanWide: boolean;
+  label: string;
+  formatSize: (cols: number, rows: number) => string;
+  onSelect: (size: TopicCardSize) => void;
+}) {
+  const [hover, setHover] = useState<TopicCardSize | null>(null);
+  const cols: readonly TopicCardColSpan[] = canSpanWide ? CARD_COL_SPANS : [1];
+  const display = hover ?? current;
+
   return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "inline-block rounded-[2px] border",
-        active ? "border-on-brand/70 bg-on-brand/25" : "border-ink-4/70 bg-surface-3",
-      )}
-      style={{ width: w, height: h }}
-    />
+    <div className="px-2 pb-1.5 pt-0.5">
+      <div className="mb-1.5 flex items-center justify-between px-0.5">
+        <span className="text-[11px] font-medium text-ink-3">{label}</span>
+        <span className="mono text-[11px] font-semibold text-ink-2">
+          {formatSize(display.colSpan, display.rowSpan)}
+        </span>
+      </div>
+      <div
+        className="tc-size-matrix"
+        style={{ gridTemplateColumns: `repeat(${cols.length}, minmax(0, 1fr))` }}
+        onMouseLeave={() => setHover(null)}
+      >
+        {CARD_ROW_SPANS.map((r) =>
+          cols.map((c) => {
+            const selected = c <= current.colSpan && r <= current.rowSpan;
+            const previewed = hover !== null && c <= hover.colSpan && r <= hover.rowSpan;
+            const exact = c === current.colSpan && r === current.rowSpan;
+            return (
+              <button
+                key={`${c}x${r}`}
+                type="button"
+                aria-label={formatSize(c, r)}
+                aria-pressed={exact}
+                data-selected={selected ? "true" : undefined}
+                data-preview={previewed ? "true" : undefined}
+                className="tc-size-cell"
+                onMouseEnter={() => setHover({ colSpan: c, rowSpan: r })}
+                onFocus={() => setHover({ colSpan: c, rowSpan: r })}
+                onClick={() => onSelect({ colSpan: c, rowSpan: r })}
+              />
+            );
+          }),
+        )}
+      </div>
+    </div>
   );
 }
