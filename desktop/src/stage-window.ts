@@ -671,8 +671,10 @@ export class StageWindowController {
         this.clearAutoHide();
       }
       this.syncEmbeddedView();
-      this.startCaptureLoop();
-      void this.refreshCapturePlan().then(() => this.pushRenderState());
+      if (this.embeddedVisible) {
+        this.startCaptureLoop();
+        void this.refreshCapturePlan().then(() => this.pushRenderState());
+      }
       this.opts.onStatusChange(this.status());
       return;
     }

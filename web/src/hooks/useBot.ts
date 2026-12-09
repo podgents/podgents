@@ -876,6 +876,7 @@ export function useRemoteStage({
           } else if (msg.type === "error") {
             const code = typeof msg.code === "string" ? msg.code : "unavailable";
             if (code !== "stage_control_required" && code !== "stage_input_invalid") {
+              metaCacheRef.current.errorReason = code;
               setErrorReason(code);
             }
           }
@@ -890,7 +891,9 @@ export function useRemoteStage({
           setYouAreController(false);
           setControlBusy(false);
           setConnectionState("error");
-          setStreamState((prev) => (prev === "error" ? prev : "stopped"));
+          const nextStream = metaCacheRef.current.streamState === "error" ? "error" : "stopped";
+          metaCacheRef.current.streamState = nextStream;
+          setStreamState(nextStream);
         });
 
         ws.addEventListener("error", () => {
@@ -903,6 +906,8 @@ export function useRemoteStage({
         const failure = error instanceof ApiFailure ? error : null;
         const reason = typeof failure?.details?.reason === "string" ? failure.details.reason : failure?.code ?? "unavailable";
         setConnectionState("error");
+        metaCacheRef.current.streamState = "error";
+        metaCacheRef.current.errorReason = reason;
         setStreamState("error");
         setErrorReason(reason);
         setControlBusy(false);
