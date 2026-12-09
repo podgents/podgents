@@ -413,13 +413,13 @@ func (s *Server) removeClient(c *viewerClient) {
 }
 
 type captureState struct {
-	encoder       frameEncoder
-	hasRawHash    bool
-	lastRawHash   uint64
-	lastRawW      int
-	lastRawH      int
-	encodedCache  map[encodeKey]string
-	staticStreak  int
+	encoder      frameEncoder
+	hasRawHash   bool
+	lastRawHash  uint64
+	lastRawW     int
+	lastRawH     int
+	encodedCache map[encodeKey]string
+	staticStreak int
 }
 
 func (s *Server) captureLoop(ctx context.Context, done chan struct{}) {
