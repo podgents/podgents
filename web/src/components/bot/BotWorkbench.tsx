@@ -229,6 +229,7 @@ export function BotWorkbench({
   useEffect(() => {
     setStageExpanded(false);
     setStageFloatingOpen(false);
+    setRemoteStagePresentation("embedded");
     setStageTarget(null);
     setOpenRunId(null);
     setPreviewAttachment(null);
@@ -380,7 +381,9 @@ export function BotWorkbench({
     botEnabled &&
       !isOfficialRuntime &&
       !isLocalDesktopHost &&
-      (stageExpanded || stageFloatingOpen || (desktopTabShowing && remoteStagePresentation === "embedded")),
+      (stageExpanded ||
+        stageFloatingOpen ||
+        (desktopTabShowing && !(remoteStagePresentation === "floating" && stageFloatingOpen))),
   );
 
   const handleRemoteStagePresentationChange = useCallback((next: DesktopLiveStagePresentation) => {
@@ -1672,7 +1675,10 @@ export function BotWorkbench({
               });
               setStageExpanded(true);
             }}
-            onClose={() => setStageFloatingOpen(false)}
+            onClose={() => {
+              setStageFloatingOpen(false);
+              setRemoteStagePresentation("embedded");
+            }}
           />
           <BotStageDialog
             open={stageExpanded}

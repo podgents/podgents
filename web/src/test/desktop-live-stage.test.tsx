@@ -164,4 +164,101 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
     fireEvent.click(pill);
     await waitFor(() => expect(bridge.liveStage.hide).toHaveBeenCalledTimes(1));
   });
+
+  it("忽略 Tooltip 不误遮挡内嵌视窗，且在顶栏显隐变化时重新上报坐标", async () => {
+    stageStatus = {
+      ...stageStatus,
+      visible: true,
+      mode: "mini",
+      presentation: "embedded",
+      sessionCount: 1,
+      activeSessionTitle: "github.com",
+      activeSessionKind: "browser",
+    };
+
+    let mockTop = 68;
+    const origRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.liveStageSlot === "embedded") {
+        return {
+          x: 900,
+          y: mockTop,
+          left: 900,
+          top: mockTop,
+          right: 1348,
+          bottom: mockTop + 320,
+          width: 448,
+          height: 320,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.hasAttribute?.("data-radix-popper-content-wrapper")) {
+        return {
+          x: 100,
+          y: 100,
+          left: 100,
+          top: 100,
+          right: 200,
+          bottom: 130,
+          width: 100,
+          height: 30,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origRect.call(this);
+    });
+
+    const { rerender } = render(
+      wrap(
+        <DesktopLiveStageProvider>
+          <EmbeddedLiveStageDock hasDesktopHeader={true} />
+        </DesktopLiveStageProvider>,
+      ),
+    );
+
+    await waitFor(() =>
+      expect(bridge.liveStage.setEmbeddedBounds).toHaveBeenCalledWith({
+        x: 900,
+        y: 68,
+        width: 448,
+        height: 320,
+        visible: true,
+      }),
+    );
+
+    // Mount a Radix Tooltip popper wrapper; it must NOT occlude the embedded stage.
+    const tooltipWrapper = document.createElement("div");
+    tooltipWrapper.setAttribute("data-radix-popper-content-wrapper", "");
+    const tooltipNode = document.createElement("div");
+    tooltipNode.setAttribute("data-slot", "tooltip-content");
+    tooltipNode.setAttribute("role", "tooltip");
+    tooltipWrapper.appendChild(tooltipNode);
+    document.body.appendChild(tooltipWrapper);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(bridge.liveStage.setEmbeddedBounds).not.toHaveBeenCalledWith(
+      expect.objectContaining({ visible: false }),
+    );
+    tooltipWrapper.remove();
+
+    // Switching desktop header visibility (e.g. navigating to/from Console) re-syncs y coordinate.
+    mockTop = 14;
+    rerender(
+      wrap(
+        <DesktopLiveStageProvider>
+          <EmbeddedLiveStageDock hasDesktopHeader={false} />
+        </DesktopLiveStageProvider>,
+      ),
+    );
+
+    await waitFor(() =>
+      expect(bridge.liveStage.setEmbeddedBounds).toHaveBeenCalledWith({
+        x: 900,
+        y: 14,
+        width: 448,
+        height: 320,
+        visible: true,
+      }),
+    );
+  });
 });

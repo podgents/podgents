@@ -214,9 +214,9 @@
         z-index: 6;
         display: flex;
         align-items: center;
-        gap: 8px;
-        height: 40px;
-        padding: 0 10px 0 12px;
+        gap: 10px;
+        height: 42px;
+        padding: 0 12px 0 14px;
         flex-shrink: 0;
         border-bottom: 1px solid rgba(255, 255, 255, 0.06);
         background: linear-gradient(180deg, rgba(12, 22, 19, 0.92), rgba(8, 15, 13, 0.84));
@@ -255,8 +255,9 @@
       body[data-presentation="floating"][data-mode="mini"] .identity {
         flex: 0 1 auto;
         max-width: 58%;
-        height: 24px;
-        padding: 0 9px;
+        height: 26px;
+        padding: 0 10px;
+        gap: 8px;
         border-radius: 999px;
         background: rgba(6, 12, 10, 0.72);
         border: 1px solid rgba(255, 255, 255, 0.1);
@@ -269,25 +270,25 @@
       }
 
       body[data-mode="expanded"] .topbar {
-        height: 44px;
-        padding: 0 12px 0 14px;
-        gap: 10px;
+        height: 46px;
+        padding: 0 14px 0 16px;
+        gap: 12px;
       }
 
       body[data-mode="collapsed"] .topbar {
         height: 100%;
-        padding: 0 6px 0 12px;
+        padding: 0 7px 0 14px;
         border-bottom: none;
         background: transparent;
         backdrop-filter: none;
         -webkit-backdrop-filter: none;
-        gap: 8px;
+        gap: 10px;
       }
 
       .identity {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 10px;
         min-width: 0;
         flex: 1;
       }
@@ -321,10 +322,10 @@
       .orb[data-state="live"]::after {
         content: "";
         position: absolute;
-        inset: -3.5px;
+        inset: -3px;
         border-radius: 50%;
         border: 1.5px solid var(--accent);
-        opacity: 0.6;
+        opacity: 0.55;
         animation: orb-ping 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
       }
 
@@ -357,11 +358,11 @@
       @keyframes orb-ping {
         0% {
           transform: scale(0.85);
-          opacity: 0.7;
+          opacity: 0.65;
         }
         75%,
         100% {
-          transform: scale(2.05);
+          transform: scale(1.75);
           opacity: 0;
         }
       }
@@ -376,47 +377,10 @@
         }
       }
 
-      /* 3-bar micro activity wave */
-      .wave {
+      /* Hide the standalone leading orb when multi-session tabs render their own live dots */
+      body[data-mode="expanded"] .identity[data-has-tabs="true"] .orb,
+      body[data-presentation="embedded"][data-mode="mini"] .identity[data-has-tabs="true"] .orb {
         display: none;
-        align-items: center;
-        gap: 2px;
-        height: 11px;
-        flex-shrink: 0;
-      }
-
-      body[data-live="true"] .wave {
-        display: inline-flex;
-      }
-
-      .wave i {
-        display: block;
-        width: 2px;
-        height: 4px;
-        border-radius: 999px;
-        background: var(--accent);
-        opacity: 0.85;
-        animation: wave-bar 1.1s ease-in-out infinite;
-      }
-
-      .wave i:nth-child(2) {
-        animation-delay: 0.18s;
-      }
-
-      .wave i:nth-child(3) {
-        animation-delay: 0.36s;
-      }
-
-      @keyframes wave-bar {
-        0%,
-        100% {
-          height: 3px;
-          opacity: 0.5;
-        }
-        50% {
-          height: 10px;
-          opacity: 1;
-        }
       }
 
       .title {
@@ -438,7 +402,7 @@
       .tabs {
         display: none;
         align-items: center;
-        gap: 4px;
+        gap: 6px;
         min-width: 0;
         overflow-x: auto;
         scrollbar-width: none;
@@ -462,10 +426,10 @@
       .tab {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
-        height: 24px;
-        max-width: 132px;
-        padding: 0 9px;
+        gap: 7px;
+        height: 26px;
+        max-width: 144px;
+        padding: 0 11px;
         border-radius: 999px;
         border: 1px solid transparent;
         background: transparent;
@@ -476,6 +440,18 @@
         cursor: pointer;
         flex-shrink: 0;
         transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+      }
+
+      .tab-dot {
+        position: relative;
+        width: 6.5px;
+        height: 6.5px;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+
+      .tab[aria-selected="true"] .tab-dot {
+        box-shadow: 0 0 8px currentColor;
       }
 
       .tab:hover {
@@ -1226,7 +1202,6 @@
         .energy-beam::after,
         .orb::after,
         .orb[data-state="connecting"],
-        .wave i,
         .orbital::after,
         .cursor-ripple[data-pulse="true"] {
           animation: none !important;
@@ -1245,9 +1220,8 @@
         <div class="energy-beam" aria-hidden="true"></div>
 
         <header class="topbar">
-          <div class="identity" id="identity">
+          <div class="identity" id="identity" data-has-tabs="false">
             <span class="orb" id="pulse" data-state="idle" aria-hidden="true"></span>
-            <span class="wave" aria-hidden="true"><i></i><i></i><i></i></span>
             <div class="tabs" id="tabs" role="tablist" data-multi="false"></div>
             <span class="title single-title" id="title">Live Stage</span>
             <div class="mini-dots" id="miniDots" data-multi="false"></div>
@@ -1671,6 +1645,7 @@
         function renderTabs() {
           const sessions = state.sessions || [];
           const multi = sessions.length > 1;
+          els.identity.dataset.hasTabs = multi ? "true" : "false";
           els.tabs.dataset.multi = multi ? "true" : "false";
           els.miniDots.dataset.multi = multi ? "true" : "false";
           els.tabs.textContent = "";
@@ -1689,10 +1664,8 @@
             btn.setAttribute("role", "tab");
             btn.setAttribute("aria-selected", selected ? "true" : "false");
             const dot = document.createElement("span");
-            dot.style.width = "6px";
-            dot.style.height = "6px";
-            dot.style.borderRadius = "50%";
-            dot.style.flexShrink = "0";
+            dot.className = "tab-dot";
+            dot.style.color = dotColor;
             dot.style.background = dotColor;
             const label = document.createElement("span");
             label.textContent = session.title;

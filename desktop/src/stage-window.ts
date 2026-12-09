@@ -390,6 +390,9 @@ export class StageWindowController {
   /** Detaches any embedded WebContentsView cleanly when the host window closes. */
   detachHost(): void {
     this.embeddedSlot = null;
+    if (this.effectivePresentation() === "embedded") {
+      this.stopCaptureLoop();
+    }
     if (this.embeddedView) {
       if (this.attachedHostWindow && !this.attachedHostWindow.isDestroyed()) {
         try {
@@ -445,6 +448,9 @@ export class StageWindowController {
     if (this.temporaryFloatingForPrompt) {
       this.temporaryFloatingForPrompt = false;
       this.suspendFloatingWindow();
+      if (this.mode !== "hidden") {
+        this.syncEmbeddedView();
+      }
     }
 
     if (next?.kind === "active") {

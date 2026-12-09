@@ -24,7 +24,7 @@ const EMBEDDED_WIDTH_KEY = "podgents.liveStage.embeddedWidth";
 const DEFAULT_EMBEDDED_WIDTH = 448;
 const MIN_EMBEDDED_WIDTH = 340;
 const MAX_EMBEDDED_WIDTH = 640;
-const EMBEDDED_HEADER_HEIGHT = 40;
+const EMBEDDED_HEADER_HEIGHT = 42;
 const EMBEDDED_ASPECT_RATIO = 10 / 16;
 
 const OCCLUSION_SELECTOR = [
@@ -75,6 +75,12 @@ function hasBlockingOverlay(): boolean {
   const nodes = document.querySelectorAll<HTMLElement>(OCCLUSION_SELECTOR);
   for (const node of nodes) {
     if (node.dataset.liveStageBackdrop === "true") continue;
+    if (
+      node.matches("[data-radix-popper-content-wrapper]") &&
+      node.querySelector('[data-slot="tooltip-content"], [role="tooltip"]')
+    ) {
+      continue;
+    }
     const style = window.getComputedStyle(node);
     if (style.display === "none" || style.visibility === "hidden") continue;
     const rect = node.getBoundingClientRect();
@@ -356,7 +362,7 @@ export function EmbeddedLiveStageDock({ hasDesktopHeader = true }: { hasDesktopH
       observer?.disconnect();
       window.removeEventListener("resize", schedule);
     };
-  }, [stage, active, expanded, width, occluded]);
+  }, [stage, active, expanded, width, occluded, hasDesktopHeader]);
 
   const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
