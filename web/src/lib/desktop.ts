@@ -17,21 +17,47 @@ export interface PodGentsDesktopBridge {
 }
 
 export type DesktopLiveStageMode = "hidden" | "collapsed" | "mini" | "expanded";
+export type DesktopLiveStagePresentation = "embedded" | "floating";
+export type DesktopLiveStageSessionKind = "browser" | "desktop" | "virtual";
+
+export interface DesktopLiveStageSessionSummary {
+  id: string;
+  kind: DesktopLiveStageSessionKind;
+  title: string;
+  active: boolean;
+}
+
+export interface DesktopLiveStageEmbeddedBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
 
 export interface DesktopLiveStageStatus {
   enabled: boolean;
   visible: boolean;
   mode: DesktopLiveStageMode;
+  presentation?: DesktopLiveStagePresentation;
   sessionCount: number;
+  activeSessionTitle?: string;
+  activeSessionKind?: DesktopLiveStageSessionKind;
+  foregroundPending?: boolean;
+  foregroundActive?: boolean;
+  sessions?: DesktopLiveStageSessionSummary[];
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
   foregroundApprovalRequired?: boolean;
 }
 
-/** Floating live stage window controls exposed by the desktop shell. */
+/** Live stage controls exposed by the desktop shell (embedded and floating presentations). */
 export interface DesktopLiveStageBridge {
   status: () => Promise<DesktopLiveStageStatus>;
   setEnabled: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
+  setPresentation?: (presentation: DesktopLiveStagePresentation) => Promise<DesktopLiveStageStatus>;
+  setEmbeddedBounds?: (bounds: DesktopLiveStageEmbeddedBounds | null) => Promise<boolean>;
+  selectSession?: (sessionId: string) => Promise<DesktopLiveStageStatus>;
   setDesktopCursorOverlay: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setForegroundApprovalRequired?: (required: boolean) => Promise<DesktopLiveStageStatus>;
   open: (mode?: "mini" | "expanded", sessionId?: string) => Promise<DesktopLiveStageStatus>;

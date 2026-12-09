@@ -10,6 +10,8 @@ export interface WindowBounds {
   maximized: boolean;
 }
 
+export type StagePresentation = "embedded" | "floating";
+
 export interface StageBoundsState {
   miniX?: number;
   miniY?: number;
@@ -24,8 +26,10 @@ export interface PersistedState {
   autoUpdate?: boolean;
   /** True after the user completes or dismisses the first-run permissions guide. */
   permissionsOnboardingCompleted?: boolean;
-  /** Floating live stage window; absent means enabled. */
+  /** Automatic live stage visibility when agents run; absent means enabled. */
   liveStageEnabled?: boolean;
+  /** Live stage display mode: embedded inside the main window by default, or floating above OS windows. */
+  liveStagePresentation?: StagePresentation;
   /** System-wide OS cursor overlay; absent means off so the cursor stays inside the live stage. */
   desktopCursorOverlay?: boolean;
   /** Ask for confirmation before agents switch foreground focus to a native app; absent means enabled. */

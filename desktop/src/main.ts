@@ -282,9 +282,11 @@ function boot(): void {
     platform: process.platform,
     locale: () => app.getLocale(),
     initialEnabled: state.liveStageEnabled !== false,
+    initialPresentation: state.liveStagePresentation === "floating" ? "floating" : "embedded",
     initialDesktopCursorOverlay: state.desktopCursorOverlay === true,
     initialForegroundApprovalRequired: state.foregroundApprovalRequired !== false,
     initialBounds: state.stageBounds,
+    getHostWindow: () => mainWindow,
     agentDesktopBinary: agentDesktopPath,
     agentDesktopHome,
     getVirtualDesktopStreamAuth: () => virtualDesktop?.streamAuth() ?? null,
@@ -337,6 +339,44 @@ function boot(): void {
   ipcMain.handle("podgents:live-stage:set-enabled", (event, enabled: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return stageWindow?.setEnabled(enabled === true) ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:set-presentation", (event, presentation: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    const next = presentation === "floating" ? "floating" : "embedded";
+    return stageWindow?.setPresentation(next, true) ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:set-embedded-bounds", (event, raw: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    if (raw === null) {
+      stageWindow?.setEmbeddedBounds(null);
+      return true;
+    }
+    const input = raw as Partial<{ x: unknown; y: unknown; width: unknown; height: unknown; visible: unknown }> | null;
+    if (
+      !input ||
+      typeof input.x !== "number" ||
+      typeof input.y !== "number" ||
+      typeof input.width !== "number" ||
+      typeof input.height !== "number" ||
+      !Number.isFinite(input.x) ||
+      !Number.isFinite(input.y) ||
+      !Number.isFinite(input.width) ||
+      !Number.isFinite(input.height)
+    ) {
+      return false;
+    }
+    stageWindow?.setEmbeddedBounds({
+      x: input.x,
+      y: input.y,
+      width: input.width,
+      height: input.height,
+      visible: input.visible === true,
+    });
+    return true;
+  });
+  ipcMain.handle("podgents:live-stage:select-session", (event, sessionId: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || typeof sessionId !== "string") return null;
+    return stageWindow?.selectSession(sessionId) ?? null;
   });
   ipcMain.handle("podgents:live-stage:set-cursor-overlay", (event, enabled: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
@@ -618,6 +658,7 @@ function createMainWindow(base: string): void {
       .catch(() => undefined);
   });
   window.on("closed", () => {
+    stageWindow?.detachHost();
     if (mainWindow === window) mainWindow = null;
     // On Windows and Linux, a hidden floating stage must not keep the app alive after the main window closes.
     if (process.platform !== "darwin") {

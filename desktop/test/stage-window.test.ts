@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   clampBoundsToWorkArea,
+  clampEmbeddedBounds,
   computeCollapsedBounds,
   computeExpandedBounds,
   computeMiniBounds,
+  snapMiniBoundsToEdges,
   STAGE_COLLAPSED_SIZE,
   STAGE_EXPANDED_MIN,
   STAGE_EXPANDED_SIZE,
@@ -16,8 +18,8 @@ describe("stage-window geometry", () => {
 
   it("places mini mode in the bottom-right corner and clamps off-screen saved positions", () => {
     expect(computeMiniBounds(workArea)).toEqual({
-      x: 1440 - STAGE_MINI_SIZE.width - 20,
-      y: 24 + 876 - STAGE_MINI_SIZE.height - 20,
+      x: 1440 - STAGE_MINI_SIZE.width - 18,
+      y: 24 + 876 - STAGE_MINI_SIZE.height - 18,
       width: STAGE_MINI_SIZE.width,
       height: STAGE_MINI_SIZE.height,
     });
@@ -25,6 +27,42 @@ describe("stage-window geometry", () => {
     const clamped = computeMiniBounds(workArea, { miniX: 5000, miniY: -200 });
     expect(clamped.x).toBe(1440 - STAGE_MINI_SIZE.width);
     expect(clamped.y).toBe(24);
+  });
+
+  it("magnetically snaps mini bounds to nearby display edges", () => {
+    const nearRight = snapMiniBoundsToEdges(
+      {
+        x: 1440 - STAGE_MINI_SIZE.width - 6,
+        y: 36,
+        width: STAGE_MINI_SIZE.width,
+        height: STAGE_MINI_SIZE.height,
+      },
+      workArea,
+    );
+    expect(nearRight.x).toBe(1440 - STAGE_MINI_SIZE.width - 18);
+    expect(nearRight.y).toBe(24 + 18);
+
+    const midScreen = snapMiniBoundsToEdges(
+      { x: 520, y: 310, width: STAGE_MINI_SIZE.width, height: STAGE_MINI_SIZE.height },
+      workArea,
+    );
+    expect(midScreen.x).toBe(520);
+    expect(midScreen.y).toBe(310);
+  });
+
+  it("clamps embedded view bounds safely inside the main window content area", () => {
+    expect(clampEmbeddedBounds({ x: 880, y: 56, width: 420, height: 700 }, { width: 1200, height: 720 })).toEqual({
+      x: 880,
+      y: 56,
+      width: 320,
+      height: 664,
+    });
+    expect(clampEmbeddedBounds({ x: -20, y: -10, width: 300, height: 200 }, { width: 1000, height: 600 })).toEqual({
+      x: 0,
+      y: 0,
+      width: 300,
+      height: 200,
+    });
   });
 
   it("anchors the collapsed pill cleanly inside the work area", () => {

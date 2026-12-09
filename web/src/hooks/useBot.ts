@@ -29,7 +29,11 @@ import {
   type BotWatcher,
   type BotWebhook,
 } from "@/lib/bot";
-import { desktopLiveStageBridge, type DesktopLiveStageStatus } from "@/lib/desktop";
+import {
+  desktopLiveStageBridge,
+  type DesktopLiveStagePresentation,
+  type DesktopLiveStageStatus,
+} from "@/lib/desktop";
 import { ApiFailure } from "@/lib/errors";
 import type { Workflow } from "@/lib/workflows";
 
@@ -917,6 +921,7 @@ export interface LiveStageController {
   open: (mode?: "mini" | "expanded") => Promise<void>;
   hide: () => Promise<void>;
   setEnabled: (enabled: boolean) => Promise<void>;
+  setPresentation?: (presentation: DesktopLiveStagePresentation) => Promise<void>;
   setCursorOverlay: (enabled: boolean) => Promise<void>;
   setForegroundApprovalRequired?: (required: boolean) => Promise<void>;
 }
@@ -973,6 +978,11 @@ export function useLiveStage(): LiveStageController {
     (enabled: boolean) => run(() => bridge!.setEnabled(enabled)),
     [bridge, run],
   );
+  const setPresentation = useMemo(() => {
+    const fn = bridge?.setPresentation;
+    if (typeof fn !== "function") return undefined;
+    return (presentation: DesktopLiveStagePresentation) => run(() => fn(presentation));
+  }, [bridge, run]);
   const setCursorOverlay = useCallback(
     (enabled: boolean) => run(() => bridge!.setDesktopCursorOverlay(enabled)),
     [bridge, run],
@@ -990,6 +1000,7 @@ export function useLiveStage(): LiveStageController {
     open,
     hide,
     setEnabled,
+    ...(setPresentation ? { setPresentation } : {}),
     setCursorOverlay,
     ...(setForegroundApprovalRequired ? { setForegroundApprovalRequired } : {}),
   };

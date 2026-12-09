@@ -3,8 +3,13 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { DesktopPane } from "@/components/settings/DesktopPane";
+import {
+  DesktopLiveStageProvider,
+  EmbeddedLiveStageDock,
+  TopbarLiveStagePill,
+} from "@/components/shell/DesktopLiveStageHost";
 import { ToastProvider } from "@/components/ui/toast";
-import type { DesktopLiveStageStatus } from "@/lib/desktop";
+import type { DesktopLiveStagePresentation, DesktopLiveStageStatus } from "@/lib/desktop";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
 import { PreferencesProvider } from "@/providers/preferences";
@@ -21,6 +26,11 @@ const bridge = {
       stageStatus = { ...stageStatus, enabled };
       return stageStatus;
     }),
+    setPresentation: vi.fn(async (presentation: DesktopLiveStagePresentation) => {
+      stageStatus = { ...stageStatus, presentation };
+      return stageStatus;
+    }),
+    setEmbeddedBounds: vi.fn(async () => true),
     setDesktopCursorOverlay: vi.fn(async (desktopCursorOverlay: boolean) => {
       stageStatus = { ...stageStatus, desktopCursorOverlay };
       return stageStatus;
@@ -58,6 +68,7 @@ beforeEach(() => {
     enabled: true,
     visible: false,
     mode: "hidden",
+    presentation: "embedded",
     sessionCount: 0,
     desktopCursorOverlay: false,
     supportsDesktopCursorOverlay: true,
@@ -67,6 +78,8 @@ beforeEach(() => {
   for (const fn of [
     bridge.liveStage.status,
     bridge.liveStage.setEnabled,
+    bridge.liveStage.setPresentation,
+    bridge.liveStage.setEmbeddedBounds,
     bridge.liveStage.setDesktopCursorOverlay,
     bridge.liveStage.setForegroundApprovalRequired,
     bridge.liveStage.open,
@@ -81,17 +94,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("桌面端运行视窗设置", () => {
-  it("展示运行视窗开关、打开操作与主桌面光标开关", async () => {
+describe("桌面端运行视窗设置与内嵌宿主", () => {
+  it("默认选中内嵌模式，支持切换小窗与各项开关", async () => {
     render(wrap(<DesktopPane />));
 
     expect(await screen.findByText("运行视窗")).toBeInTheDocument();
-    const openBtn = screen.getByRole("button", { name: "打开小窗" });
+    const embeddedTab = screen.getByRole("tab", { name: "内嵌" });
+    const floatingTab = screen.getByRole("tab", { name: "小窗" });
+    expect(embeddedTab).toHaveAttribute("aria-selected", "true");
+    expect(floatingTab).toHaveAttribute("aria-selected", "false");
+
+    fireEvent.click(floatingTab);
+    await waitFor(() => expect(bridge.liveStage.setPresentation).toHaveBeenCalledWith("floating"));
+
+    const openBtn = screen.getByRole("button", { name: "打开视窗" });
     fireEvent.click(openBtn);
     await waitFor(() => expect(bridge.liveStage.open).toHaveBeenCalledWith("mini"));
-    expect(await screen.findByRole("button", { name: "隐藏小窗" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "隐藏视窗" })).toBeInTheDocument();
 
-    const autoSwitch = screen.getByRole("switch", { name: "自动弹出小窗" });
+    const autoSwitch = screen.getByRole("switch", { name: "自动显示" });
     fireEvent.click(autoSwitch);
     await waitFor(() => expect(bridge.liveStage.setEnabled).toHaveBeenCalledWith(false));
 
@@ -114,5 +135,33 @@ describe("桌面端运行视窗设置", () => {
 
     expect(await screen.findByText("运行视窗")).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "主桌面光标" })).not.toBeInTheDocument();
+  });
+
+  it("内嵌模式活跃时在顶栏渲染动态胶囊并挂载内嵌视窗槽位", async () => {
+    stageStatus = {
+      ...stageStatus,
+      visible: true,
+      mode: "mini",
+      presentation: "embedded",
+      sessionCount: 1,
+      activeSessionTitle: "github.com",
+      activeSessionKind: "browser",
+    };
+
+    render(
+      wrap(
+        <DesktopLiveStageProvider>
+          <TopbarLiveStagePill />
+          <EmbeddedLiveStageDock />
+        </DesktopLiveStageProvider>,
+      ),
+    );
+
+    const pill = await screen.findByRole("button", { name: "github.com" });
+    expect(pill).toHaveAttribute("aria-pressed", "true");
+    expect(document.querySelector('[data-live-stage-slot="embedded"]')).not.toBeNull();
+
+    fireEvent.click(pill);
+    await waitFor(() => expect(bridge.liveStage.hide).toHaveBeenCalledTimes(1));
   });
 });

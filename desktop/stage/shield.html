@@ -7,22 +7,12 @@
     <title>PodGents Foreground Shield</title>
     <style>
       :root {
-        color-scheme: light dark;
-        --veil: rgba(8, 17, 14, 0.11);
-        --vignette: rgba(8, 17, 14, 0.18);
-        --edge: rgba(31, 160, 126, 0.82);
-        --glow-inner: rgba(31, 160, 126, 0.28);
-        --glow-outer: rgba(31, 160, 126, 0.11);
-      }
-
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --veil: rgba(4, 10, 8, 0.19);
-          --vignette: rgba(4, 10, 8, 0.30);
-          --edge: rgba(35, 181, 142, 0.86);
-          --glow-inner: rgba(35, 181, 142, 0.32);
-          --glow-outer: rgba(35, 181, 142, 0.13);
-        }
+        color-scheme: dark;
+        --veil: rgba(5, 11, 9, 0.12);
+        --vignette: rgba(4, 10, 8, 0.24);
+        --edge: rgba(36, 209, 160, 0.85);
+        --glow-inner: rgba(36, 209, 160, 0.34);
+        --glow-outer: rgba(36, 209, 160, 0.12);
       }
 
       * {
@@ -44,19 +34,18 @@
       .shield {
         position: fixed;
         inset: 0;
-        background:
-          radial-gradient(ellipse 86% 80% at 50% 50%, var(--veil) 52%, var(--vignette) 100%);
-        animation: fade-in 180ms ease-out both;
+        background: radial-gradient(ellipse 88% 82% at 50% 50%, var(--veil) 54%, var(--vignette) 100%);
+        animation: fade-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
       }
 
       .frame {
         position: fixed;
         inset: 0;
-        border: 2.5px solid var(--edge);
+        border: 2px solid var(--edge);
         box-shadow:
-          inset 0 0 22px var(--glow-inner),
-          inset 0 0 64px var(--glow-outer);
-        animation: breathe 4.2s ease-in-out infinite;
+          inset 0 0 26px var(--glow-inner),
+          inset 0 0 72px var(--glow-outer);
+        animation: breathe 4s ease-in-out infinite;
       }
 
       @keyframes fade-in {
@@ -71,7 +60,7 @@
       @keyframes breathe {
         0%,
         100% {
-          opacity: 0.78;
+          opacity: 0.72;
         }
         50% {
           opacity: 1;

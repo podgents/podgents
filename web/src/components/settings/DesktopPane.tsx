@@ -413,6 +413,43 @@ export function DesktopPane() {
             </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-5">
+            {typeof liveStage.setPresentation === "function" ? (
+              <div className="flex items-center gap-4">
+                <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.liveStageMode")}</b>
+                <div
+                  role="tablist"
+                  aria-label={t("settings.desktop.liveStageMode")}
+                  className="inline-flex items-center rounded-full bg-surface-2 p-0.5 border border-line-soft"
+                >
+                  {(["embedded", "floating"] as const).map((mode) => {
+                    const selected = (liveStageStatus.presentation ?? "embedded") === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => {
+                          setLiveStageStatus((current) => (current ? { ...current, presentation: mode } : current));
+                          void liveStage
+                            .setPresentation?.(mode)
+                            .then((updated) => {
+                              if (updated) setLiveStageStatus(updated);
+                            })
+                            .catch(() => undefined);
+                        }}
+                        className={`rounded-full px-3 py-1 text-small font-medium transition-colors ${
+                          selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2"
+                        }`}
+                      >
+                        {t(`settings.desktop.liveStageMode.${mode}`)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             <div className="flex items-center gap-4">
               <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.liveStageAuto")}</b>
               <Switch

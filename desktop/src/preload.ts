@@ -79,11 +79,32 @@ interface NotificationShowResult {
   error?: string;
 }
 
+interface DesktopLiveStageSessionSummary {
+  id: string;
+  kind: "browser" | "desktop" | "virtual";
+  title: string;
+  active: boolean;
+}
+
+interface DesktopLiveStageEmbeddedBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
 interface DesktopLiveStageStatus {
   enabled: boolean;
   visible: boolean;
   mode: "hidden" | "collapsed" | "mini" | "expanded";
+  presentation: "embedded" | "floating";
   sessionCount: number;
+  activeSessionTitle?: string;
+  activeSessionKind?: "browser" | "desktop" | "virtual";
+  foregroundPending: boolean;
+  foregroundActive: boolean;
+  sessions: DesktopLiveStageSessionSummary[];
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
   foregroundApprovalRequired: boolean;
@@ -183,6 +204,12 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
     status: () => ipcRenderer.invoke("podgents:live-stage:status") as Promise<DesktopLiveStageStatus>,
     setEnabled: (enabled: boolean) =>
       ipcRenderer.invoke("podgents:live-stage:set-enabled", enabled) as Promise<DesktopLiveStageStatus>,
+    setPresentation: (presentation: "embedded" | "floating") =>
+      ipcRenderer.invoke("podgents:live-stage:set-presentation", presentation) as Promise<DesktopLiveStageStatus>,
+    setEmbeddedBounds: (bounds: DesktopLiveStageEmbeddedBounds | null) =>
+      ipcRenderer.invoke("podgents:live-stage:set-embedded-bounds", bounds) as Promise<boolean>,
+    selectSession: (sessionId: string) =>
+      ipcRenderer.invoke("podgents:live-stage:select-session", sessionId) as Promise<DesktopLiveStageStatus>,
     setDesktopCursorOverlay: (enabled: boolean) =>
       ipcRenderer.invoke("podgents:live-stage:set-cursor-overlay", enabled) as Promise<DesktopLiveStageStatus>,
     setForegroundApprovalRequired: (required: boolean) =>
