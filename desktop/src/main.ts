@@ -290,11 +290,7 @@ function boot(): void {
     agentDesktopBinary: agentDesktopPath,
     agentDesktopHome,
     getVirtualDesktopStreamAuth: () => virtualDesktop?.streamAuth() ?? null,
-    getScreenRecordingState: async () => {
-      const snapshot = await permissionsService?.snapshot();
-      const item = snapshot?.items.find((entry) => entry.id === "screen_recording");
-      return item?.state ?? "granted";
-    },
+    getScreenRecordingState: async () => permissionsService?.screenRecordingState() ?? "granted",
     requestScreenRecordingPermission: async () => {
       const result = await permissionsService?.request("screen_recording");
       if (result?.snapshot) sendToWindow("podgents:permissions:status", result.snapshot);
@@ -543,11 +539,21 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
+app.on("child-process-gone", (_event, details) => {
+  console.error("desktop: child process gone", {
+    type: details.type,
+    reason: details.reason,
+    exitCode: details.exitCode,
+    serviceName: details.serviceName,
+  });
+});
+
 app.on("before-quit", () => {
   stageWatcher?.stop();
   foregroundShield?.dispose();
   void foregroundGate?.dispose();
   stageWindow?.dispose();
+  virtualDesktop?.cancelPrepare();
   updater?.stop();
   localRuntime?.stop();
 });
@@ -692,6 +698,12 @@ function createMainWindow(base: string): void {
     if (!openSettingsOnLoad) return;
     openSettingsOnLoad = false;
     window.webContents.send("podgents:open-settings");
+  });
+  window.webContents.on("render-process-gone", (_event, details) => {
+    console.error("desktop: main renderer process gone", {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    });
   });
   window.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     // -3 is ERR_ABORTED: a newer navigation or a redirect cancelled this one.

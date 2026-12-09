@@ -205,12 +205,12 @@ func (sr *sessionRuntime) params() (int, int, int, int64) {
 	return sr.maxFPS, sr.maxWidth, sr.quality, sr.screenshotSeq
 }
 
-func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (fpsChanged bool, newFPS int) {
+func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (paramsChanged bool, newFPS, newWidth, newQuality int) {
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
 	nf, nw, nq := clampStreamParams(fps, width, quality)
-	if nf != sr.maxFPS {
-		fpsChanged = true
+	if nf != sr.maxFPS || nw != sr.maxWidth || nq != sr.quality {
+		paramsChanged = true
 	}
 	sr.maxFPS, sr.maxWidth, sr.quality = nf, nw, nq
 	if shotSeq > sr.screenshotSeq {
@@ -220,7 +220,7 @@ func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (f
 		default:
 		}
 	}
-	return fpsChanged, nf
+	return paramsChanged, nf, nw, nq
 }
 
 func (sr *sessionRuntime) setWS(conn *websocket.Conn) {
@@ -319,8 +319,13 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 				markRemoteClosed("remote_closed")
 				return
 			}
-			if changed, nextFPS := rt.applyParams(cmds.MaxFPS, cmds.MaxWidth, cmds.Quality, cmds.ScreenshotSeq); changed {
-				_ = rt.sendWSJSON(map[string]any{"type": "config", "maxFps": nextFPS})
+			if changed, nextFPS, nextWidth, nextQuality := rt.applyParams(cmds.MaxFPS, cmds.MaxWidth, cmds.Quality, cmds.ScreenshotSeq); changed {
+				_ = rt.sendWSJSON(map[string]any{
+					"type":     "config",
+					"maxFps":   nextFPS,
+					"maxWidth": nextWidth,
+					"quality":  nextQuality,
+				})
 			}
 			for _, input := range cmds.Inputs {
 				if input.Seq > after {
@@ -398,8 +403,8 @@ func (w *Worker) relayStreamWS(
 	rt *sessionRuntime,
 	markRemoteClosed func(string),
 ) bool {
-	fps, _, _, _ := rt.params()
-	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/?pacing=ack&maxFps=%d", disc.StreamPort, fps)
+	fps, maxWidth, quality, _ := rt.params()
+	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/?pacing=ack&maxFps=%d&maxWidth=%d&quality=%d", disc.StreamPort, fps, maxWidth, quality)
 	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
 	var headers http.Header
 	if disc.StreamToken != "" {
@@ -557,8 +562,13 @@ func (w *Worker) relayStreamWS(
 			if claim.ScreenshotOnly && ack.ViewerCount == 0 {
 				return true
 			}
-			if changed, nextFPS := rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq); changed {
-				_ = rt.sendWSJSON(map[string]any{"type": "config", "maxFps": nextFPS})
+			if changed, nextFPS, nextWidth, nextQuality := rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq); changed {
+				_ = rt.sendWSJSON(map[string]any{
+					"type":     "config",
+					"maxFps":   nextFPS,
+					"maxWidth": nextWidth,
+					"quality":  nextQuality,
+				})
 			}
 		}
 	}

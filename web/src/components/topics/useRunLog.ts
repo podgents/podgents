@@ -4,6 +4,7 @@ import type { ClientConfig } from "@/lib/api"
 import { ApiFailure } from "@/lib/errors"
 import { useI18n } from "@/lib/i18n"
 import { listRunLogs, streamRunLogs, type RunLogChunk } from "@/lib/conversation"
+import { redactSecrets } from "@/lib/redact"
 
 /** Max lines kept in the UI: older logs remain on the server, just not rendered, so long runs don't slow the browser. */
 const MAX_RENDERED_LINES = 4000
@@ -50,6 +51,7 @@ export function useRunLog({
   const [nonce, setNonce] = useState(0)
   const cursorRef = useRef(0)
   const generationRef = useRef(0)
+  const seenIdsRef = useRef(new Set<number>())
   const activeRef = useRef(active)
   activeRef.current = active
   const baseUrl = config?.baseUrl ?? ""
@@ -66,6 +68,7 @@ export function useRunLog({
   useEffect(() => {
     generationRef.current += 1
     cursorRef.current = 0
+    seenIdsRef.current.clear()
     setChunks([])
     setFailure(null)
     setLoading(Boolean(enabled && ready))
@@ -79,6 +82,8 @@ export function useRunLog({
     let disposed = false
     let retries = 0
     let timer = 0
+    let flushTimer = 0
+    let pendingStreamChunks: RunLogChunk[] = []
     let resync = false
 
     const reportFailure = (error: unknown) => {
@@ -88,17 +93,47 @@ export function useRunLog({
     }
 
     const applyChunks = (incoming: RunLogChunk[]) => {
-      if (generation !== generationRef.current) return
+      if (generation !== generationRef.current || incoming.length === 0) return
       let last = cursorRef.current
-      for (const chunk of incoming) last = Math.max(last, chunk.id)
+      const fresh: RunLogChunk[] = []
+      const seen = seenIdsRef.current
+      for (const chunk of incoming) {
+        if (chunk.id > last) last = chunk.id
+        if (seen.has(chunk.id)) continue
+        seen.add(chunk.id)
+        const redacted = redactSecrets(chunk.content)
+        fresh.push(redacted === chunk.content ? chunk : { ...chunk, content: redacted })
+      }
       cursorRef.current = last
-      if (incoming.length > 0) {
+      if (fresh.length > 0) {
         setChunks((current) => {
-          const merged = mergeChunks(current, incoming)
-          return full ? merged : trimChunks(merged)
+          const merged = current.length === 0 ? fresh : [...current, ...fresh]
+          if (full) return merged
+          const trimmed = trimChunks(merged)
+          if (trimmed.length < merged.length) {
+            const dropped = merged.length - trimmed.length
+            for (let i = 0; i < dropped; i += 1) {
+              seen.delete(merged[i]!.id)
+            }
+          }
+          return trimmed
         })
       }
       setFailure(null)
+    }
+
+    const flushPendingChunks = () => {
+      flushTimer = 0
+      if (pendingStreamChunks.length === 0) return
+      const batch = pendingStreamChunks
+      pendingStreamChunks = []
+      applyChunks(batch)
+    }
+
+    const enqueueStreamChunk = (chunk: RunLogChunk) => {
+      pendingStreamChunks.push(chunk)
+      if (flushTimer !== 0) return
+      flushTimer = window.setTimeout(flushPendingChunks, 50)
     }
 
     const readPage = async (tail: boolean) => {
@@ -133,16 +168,18 @@ export function useRunLog({
         await streamRunLogs(connection, runId, {
           after: cursorRef.current,
           signal: controller.signal,
-          onChunk: (chunk) => applyChunks([chunk]),
+          onChunk: enqueueStreamChunk,
           onReset: () => {
             resync = true
           },
         })
+        flushPendingChunks()
         if (disposed || generation !== generationRef.current) return
         retries = 0
         if (resync) {
           // The server declared the cursor unreliable: reread everything instead of merging old and new chunks.
           resync = false
+          seenIdsRef.current.clear()
           setChunks([])
           cursorRef.current = 0
           await readPage(true)
@@ -183,17 +220,13 @@ export function useRunLog({
     return () => {
       disposed = true
       window.clearTimeout(timer)
+      if (flushTimer !== 0) window.clearTimeout(flushTimer)
+      pendingStreamChunks = []
       controller.abort()
     }
   }, [enabled, ready, baseUrl, workspaceId, token, runId, active, tailLimit, full, nonce, t])
 
   return { chunks, loading, failure, retry }
-}
-
-function mergeChunks(current: RunLogChunk[], incoming: RunLogChunk[]): RunLogChunk[] {
-  if (incoming.length === 0) return current
-  const seen = new Set(current.map((chunk) => chunk.id))
-  return [...current, ...incoming.filter((chunk) => !seen.has(chunk.id))]
 }
 
 /** Keep only the most recent lines: logs keep growing, so the UI needn't retain what has scrolled past. */

@@ -21,6 +21,8 @@ export interface BotFloatingStageWindowProps {
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover: BotTakeover | null;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
   onDock: () => void;
   onExpand: () => void;
   onClose: () => void;
@@ -63,12 +65,22 @@ export function BotFloatingStageWindow({
   stageSurface = "browser",
   onStageSurfaceChange,
   activeTakeover,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
   onDock,
   onExpand,
   onClose,
 }: BotFloatingStageWindowProps) {
   const { t } = useI18n();
-  const [collapsed, setCollapsed] = useState(false);
+  const [uncontrolledCollapsed, setUncontrolledCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? uncontrolledCollapsed;
+  const setCollapsed = useCallback(
+    (next: boolean) => {
+      if (controlledCollapsed === undefined) setUncontrolledCollapsed(next);
+      onCollapsedChange?.(next);
+    },
+    [controlledCollapsed, onCollapsedChange],
+  );
   const [dragging, setDragging] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     if (typeof window === "undefined") return { x: 24, y: 24 };
@@ -163,7 +175,7 @@ export function BotFloatingStageWindow({
         height: size.height,
       }}
       className={cn(
-        "fixed z-40 overflow-hidden bg-[#070d0b]/95 text-[#eef7f3] backdrop-blur-2xl select-none",
+        "fixed z-40 overflow-hidden bg-[#070d0b]/[0.97] text-[#eef7f3] select-none",
         collapsed ? "rounded-full" : "rounded-[16px]",
         stage.youAreController
           ? "border border-[#24d1a0]/65 shadow-[0_18px_42px_-10px_rgba(2,14,10,0.72),0_0_0_1px_rgba(36,209,160,0.28)]"

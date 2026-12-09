@@ -76,11 +76,8 @@ export function RunLogPanel({
   const [exportFailure, setExportFailure] = useState<string | null>(null);
   const [showAllSteps, setShowAllSteps] = useState(false);
 
-  // Redact again before display: the executor already redacts before upload; this covers old logs and historical data.
-  const steps = useMemo(
-    () => buildRunSteps(log.chunks.map((chunk) => ({ ...chunk, content: redactSecrets(chunk.content) }))),
-    [log.chunks],
-  );
+  // Chunks arriving from useRunLog are already redacted once on ingestion.
+  const steps = useMemo(() => buildRunSteps(log.chunks), [log.chunks]);
   const trimmedQuery = query.trim().toLowerCase();
   const filtering = streamFilter !== "all" || trimmedQuery.length > 0;
   const visibleSteps = useMemo(() => {

@@ -148,7 +148,7 @@ export function BotStageDialog({
           }}
         />
 
-        <header className="flex h-12 flex-none items-center gap-2 border-b border-white/[0.07] bg-[#0b1512]/95 px-3.5 backdrop-blur-xl">
+        <header className="flex h-12 flex-none items-center gap-2 border-b border-white/[0.07] bg-[#0b1512] px-3.5">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-small font-semibold text-[#eef7f3]">{agentName}</span>
             {virtualDesktopEnabled && onStageSurfaceChange ? (

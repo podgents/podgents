@@ -2,6 +2,7 @@ import {
   Children,
   createContext,
   isValidElement,
+  memo,
   useContext,
   useMemo,
   type ReactElement,
@@ -216,7 +217,12 @@ const BODY_COMPONENTS: Components = {
   table: MarkdownTable,
 };
 
-export function Markdown({ source, variant = "message", attachments, mentionNames }: MarkdownProps) {
+export const Markdown = memo(function Markdown({
+  source,
+  variant = "message",
+  attachments,
+  mentionNames,
+}: MarkdownProps) {
   const plugins = useMemo(
     () =>
       variant === "doc"
@@ -240,4 +246,4 @@ export function Markdown({ source, variant = "message", attachments, mentionName
       </AttachmentContext.Provider>
     </div>
   );
-}
+});

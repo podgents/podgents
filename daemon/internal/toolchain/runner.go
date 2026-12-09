@@ -50,7 +50,11 @@ func (q *eventQueue) feed() {
 			return
 		}
 		item := q.items[0]
+		q.items[0] = Event{}
 		q.items = q.items[1:]
+		if len(q.items) == 0 && cap(q.items) > 128 {
+			q.items = nil
+		}
 		q.mu.Unlock()
 		q.out <- item
 	}
@@ -183,11 +187,17 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 	if req.Timeout > 0 {
 		runCtx, cancel = context.WithTimeout(ctx, req.Timeout)
 	}
+	defer func() {
+		if !committed {
+			cancel()
+		}
+	}()
 
 	command := exec.CommandContext(runCtx, args[0], args[1:]...)
 	command.SysProcAttr = processGroupAttr()
+	command.Cancel = func() error { return terminateProcessGroup(command) }
+	command.WaitDelay = 3 * time.Second
 	if err := tools.PrepareLaunch(command, args); err != nil {
-		cancel()
 		_ = logFile.Close()
 		return nil, fmt.Errorf("start %s: %w", tool, err)
 	}
@@ -231,7 +241,6 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 		run.writeInitial = func(w io.Writer, text string) error { return protocol.writeSessionInitial(run, w, text) }
 		run.writeAppend = func(w io.Writer, text string) error { return protocol.writeSessionAppend(run, w, text) }
 	}
-	_ = cancel
 
 	stdout, err := command.StdoutPipe()
 	if err != nil {
@@ -263,10 +272,9 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 					case <-time.After(250 * time.Millisecond):
 						run.mu.Lock()
 						done := run.state.completed || run.state.failure != ""
-						proc := command.Process
 						run.mu.Unlock()
-						if done && proc != nil {
-							_ = proc.Kill()
+						if done {
+							_ = terminateProcessGroup(command)
 						}
 					}
 				}()
@@ -305,17 +313,10 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 	} else {
 		_, _ = fmt.Fprintf(logFile, "warning process_tree_not_contained: %v\n", treeErr)
 	}
-	// Process started: cleanup is owned by Run and performed by the exit
-	// goroutine on normal exit, timeout, or cancellation.
-	committed = true
 
 	// The started event carries the preallocated session ID; the tool's real
 	// init event may correct it.
 	run.emit(Event{At: time.Now().UTC(), Kind: EventStarted, RawType: "launch", Text: sessionID})
-	if run.sessionID() != "" {
-		// The preallocated id only applies to new Claude Code/Pi sessions;
-		// on resume the caller-provided id wins.
-	}
 
 	if adapter.stdinDriven() {
 		// A failed probe does not affect the run: a missing log line beats
@@ -324,7 +325,7 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 			_ = prober.probeStartup(req, run, run.stdin)
 		}
 		if err := run.writeInitial(run.stdin, req.Prompt); err != nil {
-			_ = command.Process.Kill()
+			_ = terminateProcessGroup(command)
 			_ = command.Wait()
 			if run.releaseTree != nil {
 				run.releaseTree()
@@ -334,6 +335,10 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 			return nil, fmt.Errorf("send prompt to %s: %w", tool, err)
 		}
 	}
+
+	// Process started and initial prompt sent: cleanup and context cancellation are now owned
+	// by Run and performed by the exit goroutine on normal exit, timeout, or cancellation.
+	committed = true
 
 	stdoutDone := make(chan struct{})
 	stderrDone := make(chan struct{})
@@ -529,7 +534,17 @@ func (r *Run) sessionID() string {
 
 func (r *Run) setResult(text string) {
 	r.mu.Lock()
-	r.state.result = text
+	r.state.result.Reset()
+	r.state.result.WriteString(text)
+	r.mu.Unlock()
+}
+
+func (r *Run) appendResult(text string) {
+	if text == "" {
+		return
+	}
+	r.mu.Lock()
+	r.state.result.WriteString(text)
 	r.mu.Unlock()
 }
 
@@ -681,7 +696,7 @@ func (r *Run) markTurnCompleted() bool {
 
 type runState struct {
 	session      string
-	result       string
+	result       strings.Builder
 	usage        Usage
 	stderr       strings.Builder
 	toolNames    map[string]string

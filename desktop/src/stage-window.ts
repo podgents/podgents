@@ -174,12 +174,15 @@ export class StageWindowController {
   private disposing = false;
   private autoHideTimer: ReturnType<typeof setTimeout> | null = null;
   private captureTimer: ReturnType<typeof setInterval> | null = null;
+  private captureRefreshInFlight: Promise<boolean> | null = null;
   private snapTimer: ReturnType<typeof setTimeout> | null = null;
   private snapping = false;
   private ipcRegistered = false;
   private displayMediaConfigured = false;
   private webRequestConfigured = false;
   private lastMiniBounds: Rectangle | null = null;
+  private lastEmbeddedBoundsKey = "";
+  private embeddedVisible = false;
 
   constructor(options: StageWindowControllerOptions) {
     this.opts = options;
@@ -505,6 +508,8 @@ export class StageWindowController {
         }
       }
       this.attachedHostWindow = null;
+      this.embeddedVisible = false;
+      this.lastEmbeddedBoundsKey = "";
       try {
         this.embeddedView.webContents.close();
       } catch {
@@ -769,8 +774,10 @@ export class StageWindowController {
         this.clearAutoHide();
       }
       this.syncEmbeddedView();
-      this.startCaptureLoop();
-      void this.refreshCapturePlan().then(() => this.pushRenderState());
+      if (this.embeddedVisible) {
+        this.startCaptureLoop();
+        void this.refreshCapturePlan().then(() => this.pushRenderState());
+      }
       this.opts.onStatusChange(this.status());
       return;
     }
@@ -829,7 +836,19 @@ export class StageWindowController {
   }
 
   private suspendEmbeddedView(): void {
-    if (!this.embeddedView || this.embeddedView.webContents.isDestroyed()) return;
+    if (this.effectivePresentation() === "embedded") {
+      this.stopCaptureLoop();
+    }
+    if (!this.embeddedView || this.embeddedView.webContents.isDestroyed()) {
+      this.embeddedVisible = false;
+      this.lastEmbeddedBoundsKey = "";
+      return;
+    }
+    if (!this.embeddedVisible && this.lastEmbeddedBoundsKey === "") {
+      return;
+    }
+    this.embeddedVisible = false;
+    this.lastEmbeddedBoundsKey = "";
     this.embeddedView.webContents.send("podgents:stage:state", this.renderState("hidden", "embedded"));
     this.embeddedView.setVisible(false);
     this.embeddedView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
@@ -912,16 +931,27 @@ export class StageWindowController {
       return;
     }
 
-    // Re-adding ensures the embedded view sits above the main webContents layer.
-    hostWindow.contentView.addChildView(view);
-    view.setBounds(clamped);
-    try {
-      view.setBorderRadius(EMBEDDED_BORDER_RADIUS);
-    } catch {
-      /* Ignore when unsupported. */
+    const boundsKey = `${clamped.x}:${clamped.y}:${clamped.width}:${clamped.height}`;
+    const wasVisible = this.embeddedVisible;
+    if (!wasVisible) {
+      // Re-adding on reveal ensures the embedded view sits above the main webContents layer.
+      hostWindow.contentView.addChildView(view);
+      try {
+        view.setBorderRadius(EMBEDDED_BORDER_RADIUS);
+      } catch {
+        /* Ignore when unsupported. */
+      }
     }
-    view.setVisible(true);
-    this.pushRenderState();
+    if (boundsKey !== this.lastEmbeddedBoundsKey) {
+      view.setBounds(clamped);
+      this.lastEmbeddedBoundsKey = boundsKey;
+    }
+    if (!wasVisible) {
+      view.setVisible(true);
+      this.embeddedVisible = true;
+      this.startCaptureLoop();
+      this.pushRenderState();
+    }
   }
 
   private ensureFloatingWindow(): BrowserWindow {
@@ -1146,10 +1176,13 @@ export class StageWindowController {
     if (this.captureTimer) return;
     this.captureTimer = setInterval(() => {
       if (this.mode === "hidden" || this.mode === "collapsed") return;
+      if (this.effectivePresentation() === "embedded" && !this.embeddedVisible) return;
       const selected = this.selectedSession();
       const hasForegroundTarget = this.foreground?.kind === "pending" || this.foreground?.kind === "active";
       if (selected?.kind !== "desktop" && !hasForegroundTarget) return;
-      void this.refreshCapturePlan().then(() => this.pushRenderState());
+      void this.refreshCapturePlan().then((changed) => {
+        if (changed) this.pushRenderState();
+      });
     }, CAPTURE_REFRESH_INTERVAL_MS);
     this.captureTimer.unref?.();
   }
@@ -1160,7 +1193,21 @@ export class StageWindowController {
     this.captureTimer = null;
   }
 
-  private async refreshCapturePlan(): Promise<void> {
+  private refreshCapturePlan(): Promise<boolean> {
+    if (this.captureRefreshInFlight) {
+      return this.captureRefreshInFlight;
+    }
+    const pending = this.computeCapturePlan().finally(() => {
+      if (this.captureRefreshInFlight === pending) {
+        this.captureRefreshInFlight = null;
+      }
+    });
+    this.captureRefreshInFlight = pending;
+    return pending;
+  }
+
+  private async computeCapturePlan(): Promise<boolean> {
+    const prevKey = this.capturePlan ? JSON.stringify(this.capturePlan) : "";
     const selected = this.selectedSession();
     const fgTarget =
       this.foreground && (this.foreground.kind === "pending" || this.foreground.kind === "active")
@@ -1180,7 +1227,7 @@ export class StageWindowController {
             : null;
     if (!desktopTarget) {
       this.capturePlan = null;
-      return;
+      return prevKey !== "";
     }
 
     const screenRecordingState =
@@ -1219,6 +1266,8 @@ export class StageWindowController {
       matchedSource,
       sourceScope,
     });
+    const nextKey = this.capturePlan ? JSON.stringify(this.capturePlan) : "";
+    return nextKey !== prevKey;
   }
 
   private excludedMediaSourceIds(): Set<string> {

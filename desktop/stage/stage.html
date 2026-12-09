@@ -138,6 +138,12 @@
         border-color: rgba(242, 184, 75, 0.58);
       }
 
+      body[data-suspended="true"] *,
+      body[data-suspended="true"] *::before,
+      body[data-suspended="true"] *::after {
+        animation-play-state: paused !important;
+      }
+
       body[data-mode="collapsed"] .shell {
         height: 38px;
         border-radius: 999px;
@@ -1682,16 +1688,23 @@
         function setModeUi(mode, presentation) {
           document.body.dataset.mode = mode === "hidden" ? "mini" : mode;
           document.body.dataset.presentation = presentation === "floating" ? "floating" : "embedded";
+          const suspended = isStreamSuspended();
+          document.body.dataset.suspended = suspended ? "true" : "false";
           if (!canTakeOverNow()) takeover = false;
           updateTakeoverButton();
-          if (isStreamSuspended()) {
+          if (suspended) {
             disconnectBrowserWs();
             stopDesktopStream();
             return;
           }
           if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-            const targetFps = mode === "expanded" || takeover ? 30 : 15;
-            sendWs({ type: "config", maxFps: targetFps });
+            const expandedOrControl = mode === "expanded" || takeover;
+            sendWs({
+              type: "config",
+              maxFps: expandedOrControl ? 15 : 8,
+              maxWidth: expandedOrControl ? 1280 : 800,
+              quality: expandedOrControl ? 82 : 72,
+            });
           }
         }
 
@@ -2111,6 +2124,24 @@
           }
         }
 
+        let frameDecoding = false;
+        let pendingFrame = null;
+
+        function base64ToBlob(base64) {
+          const binary = atob(base64);
+          const len = binary.length;
+          const bytes = new Uint8Array(len);
+          for (let i = 0; i < len; i += 1) bytes[i] = binary.charCodeAt(i);
+          return new Blob([bytes], { type: "image/jpeg" });
+        }
+
+        function releaseCanvas() {
+          if (els.canvas.width !== 0 || els.canvas.height !== 0) {
+            els.canvas.width = 0;
+            els.canvas.height = 0;
+          }
+        }
+
         function disconnectBrowserWs() {
           if (wsReconnectTimer) {
             clearTimeout(wsReconnectTimer);
@@ -2127,7 +2158,9 @@
           activeWsPort = null;
           wsConnected = false;
           wsHasFrame = false;
+          pendingFrame = null;
           liveUrlOverride = "";
+          releaseCanvas();
         }
 
         function connectBrowserWs(port) {
@@ -2136,10 +2169,15 @@
           }
           disconnectBrowserWs();
           activeWsPort = port;
-          const fps = state.mode === "expanded" || takeover ? 30 : 15;
+          const expandedOrControl = state.mode === "expanded" || takeover;
+          const fps = expandedOrControl ? 15 : 8;
+          const maxWidth = expandedOrControl ? 1280 : 800;
+          const quality = expandedOrControl ? 82 : 72;
           let ws;
           try {
-            ws = new WebSocket(`ws://127.0.0.1:${port}/?pacing=ack&maxFps=${fps}`);
+            ws = new WebSocket(
+              `ws://127.0.0.1:${port}/?pacing=ack&maxFps=${fps}&maxWidth=${maxWidth}&quality=${quality}`,
+            );
           } catch {
             scheduleWsReconnect(port);
             return;
@@ -2199,29 +2237,76 @@
           }, 1500);
         }
 
-        function drawFrame(base64Jpeg, seq) {
-          const img = new Image();
-          img.onload = () => {
-            if (!ctx) return;
-            if (els.canvas.width !== img.naturalWidth || els.canvas.height !== img.naturalHeight) {
-              els.canvas.width = img.naturalWidth;
-              els.canvas.height = img.naturalHeight;
+        function paintFrameSource(source, w, h) {
+          if (!ctx) return;
+          if (els.canvas.width !== w || els.canvas.height !== h) {
+            els.canvas.width = w;
+            els.canvas.height = h;
+          }
+          ctx.drawImage(source, 0, 0, w, h);
+          if (!wsHasFrame) {
+            wsHasFrame = true;
+            els.canvas.dataset.visible = "true";
+            els.fallbackCard.dataset.visible = "false";
+            renderViewport();
+          }
+        }
+
+        async function decodeAndPaintFrame(base64Jpeg, seq) {
+          try {
+            if (typeof createImageBitmap === "function") {
+              const bitmap = await createImageBitmap(base64ToBlob(base64Jpeg));
+              try {
+                if (!isStreamSuspended() && activeWs) {
+                  paintFrameSource(bitmap, bitmap.width, bitmap.height);
+                }
+              } finally {
+                bitmap.close();
+              }
+            } else {
+              await new Promise((resolve) => {
+                const img = new Image();
+                const done = () => {
+                  img.onload = null;
+                  img.onerror = null;
+                  resolve();
+                };
+                img.onload = () => {
+                  if (!isStreamSuspended() && activeWs) {
+                    paintFrameSource(img, img.naturalWidth, img.naturalHeight);
+                  }
+                  done();
+                };
+                img.onerror = done;
+                img.src = `data:image/jpeg;base64,${base64Jpeg}`;
+              });
             }
-            ctx.drawImage(img, 0, 0);
-            if (!wsHasFrame) {
-              wsHasFrame = true;
-              els.canvas.dataset.visible = "true";
-              els.fallbackCard.dataset.visible = "false";
-              renderViewport();
-            }
+          } catch {
+            /* Ignore malformed frames and keep ack pacing alive. */
+          } finally {
             if (typeof seq === "number") {
               sendWs({ type: "ack", seq });
             }
-          };
-          img.onerror = () => {
-            if (typeof seq === "number") sendWs({ type: "ack", seq });
-          };
-          img.src = `data:image/jpeg;base64,${base64Jpeg}`;
+          }
+        }
+
+        function drainPendingFrame() {
+          if (frameDecoding || !pendingFrame) return;
+          const next = pendingFrame;
+          pendingFrame = null;
+          frameDecoding = true;
+          void decodeAndPaintFrame(next.data, next.seq).finally(() => {
+            frameDecoding = false;
+            if (pendingFrame) drainPendingFrame();
+          });
+        }
+
+        function drawFrame(base64Jpeg, seq) {
+          if (pendingFrame && typeof pendingFrame.seq === "number") {
+            sendWs({ type: "ack", seq: pendingFrame.seq });
+          }
+          pendingFrame = { data: base64Jpeg, seq };
+          drainPendingFrame();
         }
 
         async function startDesktopWindowStream(sourceId) {
@@ -2229,13 +2314,16 @@
           if (pendingCaptureSourceId === sourceId) return;
           pendingCaptureSourceId = sourceId;
           try {
+            const expanded = state.mode === "expanded";
             const stream = await navigator.mediaDevices.getUserMedia({
               audio: false,
               video: {
                 mandatory: {
                   chromeMediaSource: "desktop",
                   chromeMediaSourceId: sourceId,
-                  maxFrameRate: state.mode === "expanded" ? 24 : 12,
+                  maxWidth: expanded ? 1920 : 1280,
+                  maxHeight: expanded ? 1200 : 800,
+                  maxFrameRate: expanded ? 20 : 10,
                 },
               },
             });

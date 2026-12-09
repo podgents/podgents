@@ -520,6 +520,9 @@ export interface RemoteStageController {
   controller: BotStageController | null;
   youAreController: boolean;
   frame: BotStageFrame | null;
+  hasFrame?: boolean;
+  getLatestFrame?: () => BotStageFrame | null;
+  subscribeFrame?: (listener: (frame: BotStageFrame | null) => void) => () => void;
   frameUrl: string;
   frameTitle: string;
   frameWidth: number;
@@ -554,7 +557,19 @@ export interface UseRemoteStageOptions {
 }
 
 const PREVIEW_STREAM_CFG = { max_fps: 4, max_width: 800, quality: 72 };
+const BACKGROUND_PREVIEW_STREAM_CFG = { max_fps: 1, max_width: 640, quality: 64 };
 const EXPANDED_STREAM_CFG = { max_fps: 10, max_width: 1280, quality: 82 };
+
+function sameStageController(a: BotStageController | null, b: BotStageController | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.user_id === b.user_id &&
+    a.user_name === b.user_name &&
+    a.takeover_id === b.takeover_id &&
+    a.acquired_at === b.acquired_at
+  );
+}
 
 /**
  * Manages a single on-demand WebSocket connection to `/api/v1/bot/stage/web` shared across the
@@ -579,13 +594,16 @@ export function useRemoteStage({
   const [pageHidden, setPageHidden] = useState(
     () => typeof document !== "undefined" && document.visibilityState === "hidden",
   );
+  const [windowBlurred, setWindowBlurred] = useState(
+    () => typeof document !== "undefined" && typeof document.hasFocus === "function" && !document.hasFocus(),
+  );
   const [connectionState, setConnectionState] = useState<"idle" | "connecting" | "open" | "error">("idle");
   const [streamState, setStreamState] = useState<BotStageStreamState>("stopped");
   const [machineName, setMachineName] = useState("");
   const [viewerCount, setViewerCount] = useState(0);
   const [controller, setController] = useState<BotStageController | null>(null);
   const [youAreController, setYouAreController] = useState(false);
-  const [frame, setFrame] = useState<BotStageFrame | null>(null);
+  const [hasFrame, setHasFrame] = useState(false);
   const [frameUrl, setFrameUrl] = useState("");
   const [frameTitle, setFrameTitle] = useState("");
   const [frameWidth, setFrameWidth] = useState(0);
@@ -597,11 +615,32 @@ export function useRemoteStage({
 
   const wsRef = useRef<WebSocket | null>(null);
   const connectedSessionRef = useRef<string | null>(null);
+  const latestFrameRef = useRef<BotStageFrame | null>(null);
+  const frameListenersRef = useRef(new Set<(frame: BotStageFrame | null) => void>());
+  const metaCacheRef = useRef<{
+    hasFrame: boolean;
+    streamState: BotStageStreamState;
+    errorReason: string | null;
+    url: string;
+    title: string;
+    width: number;
+    height: number;
+  }>({
+    hasFrame: false,
+    streamState: "stopped",
+    errorReason: null,
+    url: "",
+    title: "",
+    width: 0,
+    height: 0,
+  });
   const pendingAcquireRef = useRef<{ requested: boolean; takeoverId?: string; sessionName?: string }>({
     requested: false,
   });
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const windowBlurredRef = useRef(windowBlurred);
+  windowBlurredRef.current = windowBlurred;
   const youControlRef = useRef(youAreController);
   youControlRef.current = youAreController;
   const takeoverIdRef = useRef(takeoverId);
@@ -615,11 +654,39 @@ export function useRemoteStage({
   const onReconnectRef = useRef(onReconnect);
   onReconnectRef.current = onReconnect;
 
+  const publishFrame = useCallback((next: BotStageFrame | null) => {
+    latestFrameRef.current = next;
+    for (const listener of frameListenersRef.current) {
+      listener(next);
+    }
+  }, []);
+
+  const getLatestFrame = useCallback(() => latestFrameRef.current, []);
+
+  const subscribeFrame = useCallback((listener: (frame: BotStageFrame | null) => void) => {
+    frameListenersRef.current.add(listener);
+    return () => {
+      frameListenersRef.current.delete(listener);
+    };
+  }, []);
+
   useEffect(() => {
     if (typeof document === "undefined") return;
     const handleVisibility = () => setPageHidden(document.visibilityState === "hidden");
+    const handleBlur = () => setWindowBlurred(true);
+    const handleFocus = () => setWindowBlurred(false);
     document.addEventListener("visibilitychange", handleVisibility);
-    return () => document.removeEventListener("visibilitychange", handleVisibility);
+    if (typeof window !== "undefined") {
+      window.addEventListener("blur", handleBlur);
+      window.addEventListener("focus", handleFocus);
+    }
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("blur", handleBlur);
+        window.removeEventListener("focus", handleFocus);
+      }
+    };
   }, []);
 
   const shouldConnect = Boolean(
@@ -638,6 +705,11 @@ export function useRemoteStage({
         connectedSessionRef.current = null;
       }
       pendingAcquireRef.current = { requested: false };
+      publishFrame(null);
+      metaCacheRef.current.hasFrame = false;
+      metaCacheRef.current.streamState = "stopped";
+      metaCacheRef.current.errorReason = null;
+      setHasFrame(false);
       setConnectionState("idle");
       setStreamState("stopped");
       setViewerCount(0);
@@ -651,11 +723,20 @@ export function useRemoteStage({
     let cancelled = false;
     const abort = new AbortController();
 
+    publishFrame(null);
+    metaCacheRef.current.hasFrame = false;
+    metaCacheRef.current.streamState = "waiting_daemon";
+    metaCacheRef.current.errorReason = null;
+    setHasFrame(false);
     setConnectionState("connecting");
     setStreamState("waiting_daemon");
     setErrorReason(null);
 
-    const initialCfg = expandedRef.current ? EXPANDED_STREAM_CFG : PREVIEW_STREAM_CFG;
+    const initialCfg = expandedRef.current
+      ? EXPANDED_STREAM_CFG
+      : windowBlurredRef.current
+        ? BACKGROUND_PREVIEW_STREAM_CFG
+        : PREVIEW_STREAM_CFG;
     void createBotStageTicket(
       config,
       workspaceId,
@@ -710,20 +791,48 @@ export function useRemoteStage({
             return;
           }
           if (msg.type === "state") {
+            const meta = metaCacheRef.current;
             const nextState = typeof msg.stream_state === "string" ? (msg.stream_state as BotStageStreamState) : "stopped";
-            setStreamState(nextState);
-            if (typeof msg.machine_name === "string" && msg.machine_name) setMachineName(msg.machine_name);
-            if (typeof msg.viewer_count === "number") setViewerCount(msg.viewer_count);
-            setController((msg.controller as BotStageController | null) ?? null);
-            setYouAreController(Boolean(msg.you_are_controller));
-            if (typeof msg.url === "string" && msg.url) setFrameUrl(msg.url);
-            if (typeof msg.title === "string" && msg.title) setFrameTitle(msg.title);
-            if (typeof msg.width === "number" && msg.width > 0) setFrameWidth(msg.width);
-            if (typeof msg.height === "number" && msg.height > 0) setFrameHeight(msg.height);
+            if (meta.streamState !== nextState) {
+              meta.streamState = nextState;
+              setStreamState(nextState);
+            }
+            if (typeof msg.machine_name === "string" && msg.machine_name) {
+              const nextMachine = msg.machine_name;
+              setMachineName((prev) => (prev === nextMachine ? prev : nextMachine));
+            }
+            if (typeof msg.viewer_count === "number") {
+              const nextCount = msg.viewer_count;
+              setViewerCount((prev) => (prev === nextCount ? prev : nextCount));
+            }
+            const nextCtrl = (msg.controller as BotStageController | null) ?? null;
+            setController((prev) => (sameStageController(prev, nextCtrl) ? prev : nextCtrl));
+            const nextYouCtrl = Boolean(msg.you_are_controller);
+            setYouAreController((prev) => (prev === nextYouCtrl ? prev : nextYouCtrl));
+            if (typeof msg.url === "string" && msg.url && meta.url !== msg.url) {
+              meta.url = msg.url;
+              setFrameUrl(msg.url);
+            }
+            if (typeof msg.title === "string" && msg.title && meta.title !== msg.title) {
+              meta.title = msg.title;
+              setFrameTitle(msg.title);
+            }
+            if (typeof msg.width === "number" && msg.width > 0 && meta.width !== msg.width) {
+              meta.width = msg.width;
+              setFrameWidth(msg.width);
+            }
+            if (typeof msg.height === "number" && msg.height > 0 && meta.height !== msg.height) {
+              meta.height = msg.height;
+              setFrameHeight(msg.height);
+            }
             if (typeof msg.error_code === "string" && msg.error_code) {
-              setErrorReason(msg.error_code);
+              if (meta.errorReason !== msg.error_code) {
+                meta.errorReason = msg.error_code;
+                setErrorReason(msg.error_code);
+              }
               onStageErrorRef.current?.(msg.error_code);
-            } else if (nextState === "live" || nextState === "waiting_session") {
+            } else if ((nextState === "live" || nextState === "waiting_session") && meta.errorReason !== null) {
+              meta.errorReason = null;
               setErrorReason(null);
             }
           } else if (msg.type === "frame" && typeof msg.data === "string") {
@@ -738,13 +847,37 @@ export function useRemoteStage({
               source: msg.source === "screenshot" ? "screenshot" : "stream",
               captured_at: typeof msg.captured_at === "string" ? msg.captured_at : new Date().toISOString(),
             };
-            setFrame(nextFrame);
-            setStreamState("live");
-            setErrorReason(null);
-            if (nextFrame.url) setFrameUrl(nextFrame.url);
-            if (nextFrame.title) setFrameTitle(nextFrame.title);
-            if (nextFrame.width > 0) setFrameWidth(nextFrame.width);
-            if (nextFrame.height > 0) setFrameHeight(nextFrame.height);
+            // Push frames directly to subscribed viewports and skip React state updates when metadata is unchanged.
+            publishFrame(nextFrame);
+            const meta = metaCacheRef.current;
+            if (!meta.hasFrame) {
+              meta.hasFrame = true;
+              setHasFrame(true);
+            }
+            if (meta.streamState !== "live") {
+              meta.streamState = "live";
+              setStreamState("live");
+            }
+            if (meta.errorReason !== null) {
+              meta.errorReason = null;
+              setErrorReason(null);
+            }
+            if (nextFrame.url && meta.url !== nextFrame.url) {
+              meta.url = nextFrame.url;
+              setFrameUrl(nextFrame.url);
+            }
+            if (nextFrame.title && meta.title !== nextFrame.title) {
+              meta.title = nextFrame.title;
+              setFrameTitle(nextFrame.title);
+            }
+            if (nextFrame.width > 0 && meta.width !== nextFrame.width) {
+              meta.width = nextFrame.width;
+              setFrameWidth(nextFrame.width);
+            }
+            if (nextFrame.height > 0 && meta.height !== nextFrame.height) {
+              meta.height = nextFrame.height;
+              setFrameHeight(nextFrame.height);
+            }
           } else if (msg.type === "control_result") {
             setControlBusy(false);
             if (msg.ok === false) {
@@ -757,6 +890,7 @@ export function useRemoteStage({
           } else if (msg.type === "error") {
             const code = typeof msg.code === "string" ? msg.code : "unavailable";
             if (code !== "stage_control_required" && code !== "stage_input_invalid") {
+              metaCacheRef.current.errorReason = code;
               setErrorReason(code);
             }
           }
@@ -771,7 +905,9 @@ export function useRemoteStage({
           setYouAreController(false);
           setControlBusy(false);
           setConnectionState("error");
-          setStreamState((prev) => (prev === "error" ? prev : "stopped"));
+          const nextStream = metaCacheRef.current.streamState === "error" ? "error" : "stopped";
+          metaCacheRef.current.streamState = nextStream;
+          setStreamState(nextStream);
         });
 
         ws.addEventListener("error", () => {
@@ -784,6 +920,8 @@ export function useRemoteStage({
         const failure = error instanceof ApiFailure ? error : null;
         const reason = typeof failure?.details?.reason === "string" ? failure.details.reason : failure?.code ?? "unavailable";
         setConnectionState("error");
+        metaCacheRef.current.streamState = "error";
+        metaCacheRef.current.errorReason = reason;
         setStreamState("error");
         setErrorReason(reason);
         setControlBusy(false);
@@ -803,20 +941,26 @@ export function useRemoteStage({
         wsRef.current = null;
         connectedSessionRef.current = null;
       }
+      publishFrame(null);
     };
-  }, [shouldConnect, config.baseUrl, config.token, workspaceId, agentId, sessionName, reconnectTick]);
+  }, [shouldConnect, config.baseUrl, config.token, workspaceId, agentId, sessionName, reconnectTick, publishFrame]);
 
-  // Adjust FPS/resolution dynamically without reconnecting when toggling expanded view or takeover.
+  // Adjust FPS/resolution dynamically without reconnecting when toggling expanded view, takeover, or window focus.
   useEffect(() => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const cfg = expanded || youAreController ? EXPANDED_STREAM_CFG : PREVIEW_STREAM_CFG;
+    const cfg =
+      expanded || youAreController
+        ? EXPANDED_STREAM_CFG
+        : windowBlurred
+          ? BACKGROUND_PREVIEW_STREAM_CFG
+          : PREVIEW_STREAM_CFG;
     try {
       ws.send(JSON.stringify({ type: "config", ...cfg }));
     } catch {
       /* Ignore transient socket write failures. */
     }
-  }, [expanded, youAreController]);
+  }, [expanded, youAreController, windowBlurred]);
 
   const acquireControl = useCallback((overrideTakeoverId?: string, overrideSessionName?: string) => {
     const targetTakeover = overrideTakeoverId ?? takeoverIdRef.current;
@@ -909,32 +1053,65 @@ export function useRemoteStage({
     setReconnectTick((value) => value + 1);
   }, []);
 
-  return {
-    supported,
-    unsupportedReason,
-    active: shouldConnect,
-    connectionState,
-    streamState,
-    sessionName,
-    machineName,
-    viewerCount,
-    controller,
-    youAreController,
-    frame,
-    frameUrl,
-    frameTitle,
-    frameWidth,
-    frameHeight,
-    errorReason,
-    controlBusy,
-    screenshotBusy,
-    acquireControl,
-    releaseControl,
-    sendInput,
-    requestScreenshot,
-    saveScreenshot,
-    reconnect,
-  };
+  return useMemo(
+    () => ({
+      supported,
+      unsupportedReason,
+      active: shouldConnect,
+      connectionState,
+      streamState,
+      sessionName,
+      machineName,
+      viewerCount,
+      controller,
+      youAreController,
+      frame: null,
+      hasFrame,
+      getLatestFrame,
+      subscribeFrame,
+      frameUrl,
+      frameTitle,
+      frameWidth,
+      frameHeight,
+      errorReason,
+      controlBusy,
+      screenshotBusy,
+      acquireControl,
+      releaseControl,
+      sendInput,
+      requestScreenshot,
+      saveScreenshot,
+      reconnect,
+    }),
+    [
+      supported,
+      unsupportedReason,
+      shouldConnect,
+      connectionState,
+      streamState,
+      sessionName,
+      machineName,
+      viewerCount,
+      controller,
+      youAreController,
+      hasFrame,
+      getLatestFrame,
+      subscribeFrame,
+      frameUrl,
+      frameTitle,
+      frameWidth,
+      frameHeight,
+      errorReason,
+      controlBusy,
+      screenshotBusy,
+      acquireControl,
+      releaseControl,
+      sendInput,
+      requestScreenshot,
+      saveScreenshot,
+      reconnect,
+    ],
+  );
 }
 
 export interface LiveStageController {

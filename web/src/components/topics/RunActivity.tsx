@@ -18,7 +18,6 @@ import {
 import type { ClientConfig } from "@/lib/api";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { formatDuration, formatTokens, usageTotal } from "@/lib/conversationFormat";
-import { redactSecrets } from "@/lib/redact";
 import { isActiveRun, type Run, type RunState } from "@/lib/conversation";
 import { cn } from "@/lib/cn";
 import type { Directory } from "./directory";
@@ -123,10 +122,7 @@ export function RunActivity({
     enabled: Boolean(config) && (active || open),
     tailLimit: 120,
   });
-  const steps = useMemo(
-    () => groupRunSteps(buildRunSteps(log.chunks.map((chunk) => ({ ...chunk, content: redactSecrets(chunk.content) })))),
-    [log.chunks],
-  );
+  const steps = useMemo(() => groupRunSteps(buildRunSteps(log.chunks)), [log.chunks]);
   const thresholdMs = resolveToolStallThresholdMs(stallThresholdMs);
   const latestChunkMs = useMemo(() => {
     let latest = Number.NaN;
