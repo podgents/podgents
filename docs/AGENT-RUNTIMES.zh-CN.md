@@ -15,9 +15,9 @@
 | 工具 | 二进制 | 执行协议 | 状态 | 已核验版本 | 核验日期 | 上游 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | 已验证 | 0.174.0 | 2026-12-07 | `@openai/codex` |
+| Codex | `codex` | Codex app-server | 已验证 | 0.175.0 | 2026-12-09 | `@openai/codex` |
 | Pi | `pi` | Pi RPC | 已验证 | 1.8.0 | 2026-12-07 | `@earendil-works/pi-coding-agent` |
-| Gemini CLI | `gemini` | ACP v1 | 已验证 | 0.72.0 | 2026-12-06 | `@google/gemini-cli` |
+| Gemini CLI | `gemini` | ACP v1 | 已验证 | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | 已验证 | — | — | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | 已验证 | — | — | 厂商 CLI |
 | Cursor Agent | `cursor-agent` | Cursor stream-json | 已验证 | — | — | Cursor CLI |
@@ -25,7 +25,7 @@
 | OpenCode | `opencode` | OpenCode NDJSON | 已验证 | — | — | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
-| Antigravity | `agy` | Antigravity stream-json | 已验证 | 1.5.25 | 2026-12-08 | 厂商 CLI |
+| Antigravity | `agy` | ACP v1 | 已验证 | 1.5.27 | 2026-12-09 | 厂商 CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | 已验证 | — | — | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | 已验证 | — | — | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | 已验证 | — | — | `@moonshot-ai/kimi-code` |
@@ -110,13 +110,6 @@
 - 选项：`--session`、`--model`。
 - 事件：`step_start`、`text`、`tool_use`（取 `part.callID`，v2 回退 `part.id`）、`step_finish`、`error`（取 `error.data.message`，v2 回退 `error.message`）。
 
-### Antigravity
-
-- 启动：`-p <prompt> --dangerously-skip-permissions --output-format stream-json`。
-- 选项：`--model`、`--effort`、`--conversation`。
-- 事件：NDJSON 以 `event` 字段区分 `init`（含 `conversation_id`）、`step_update`（`step_type`: `tool` / `thinking` / `agent_response`，含 `tool_info`、`text_delta`、`usage`）与 `result`（`status`、`response`、`usage`）。
-- 模型目录与登录态：`agy models`（非空模型表即已登录，模型 ID 本身含思考等级后缀）。
-
 ### OpenClaw
 
 - 启动：`agent --local --json --session-id <id> [--agent <model>] --message <prompt>`。
@@ -153,13 +146,20 @@
   `tool_call`、`tool_call_update`、`usage_update`。
 - 非交互授权：`session/request_permission` 由客户端自动选 allow 选项（优先会话级 allow，
   否则 `allow_once` / `allow*`，最后回退首个选项），因此不需要人工批准；Gemini、TRAE、
-  Kiro、Grok 另外在启动参数里直接关掉审批；Cline 传 `--acp --auto-approve true`。
-- 无运行中追加入口；续接先试 `session/load`，失败回退 `session/resume`。
+  Kiro、Grok、Antigravity 另外在启动参数里直接关掉审批；Cline 传 `--acp --auto-approve true`。
+- 运行中追加与续接：基础 ACP 无运行中追加入口，Kiro（`_session/steer`）、Grok（`_x.ai/interject`）
+  与 Antigravity（并发 `session/prompt`）支持运行中追加；续接默认先试 `session/load`，失败回退
+  `session/resume`（Kimi / Hermes / Reasonix / ZeroClaw / Antigravity 优先走 `session/resume`）。
 - 模型目录与切换：同时解析 `models.availableModels` 与 `configOptions`（`category: "model"` /
   `"thought_level"`）。会话建立后若 `session/new` 返回了 `model` 配置项，则优先用
-  `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo），否则走
+  `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo / Antigravity），否则走
   `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw
   不支持动态切模型，故不探测模型表）。
+- Antigravity：`agy acp --dangerously-skip-permissions`（并附 `--add-dir <cwd>`），支持
+  `session/resume`、并发 `session/prompt` 运行中追加、HTTP `mcpServers` 注入、
+  `session/set_config_option`（`model` / `thought_level`）、`PromptResponse.usage` + `usage_update`，
+  技能目录为项目 `.agents/skills` 与全局 `~/.gemini/antigravity-cli/skills`；模型目录与登录态仍走
+  `agy models`（非空模型表即已登录，模型 ID 本身含思考等级后缀）。
 - Gemini CLI：启动 `--acp --approval-mode yolo --skip-trust`。`initialize` 声明 protocolVersion 1、
   `loadSession` 与 authMethods；`session/new` 返回 `sessionId`、`modes`、`models.availableModels`，
   `session/set_model` 生效；技能目录为项目 `.gemini/skills` 与全局 `~/.gemini/skills`，

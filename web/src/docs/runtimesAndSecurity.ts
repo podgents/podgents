@@ -23,8 +23,8 @@ PodGents 不做脆弱的终端屏幕抓取，而是为每种 CLI 对接原生结
 | **Claude \`stream-json\`** | Claude Code (\`claude\`)、CodeBuddy Code (\`codebuddy\`)、Qoder CLI (\`qodercli\`)、Qoder CN CLI (\`qoderclicn\`)、Qwen Code (\`qwen\`) |
 | **Codex \`app-server\`** | OpenAI Codex (\`codex\`) |
 | **Pi RPC** | Pi (\`pi\`) — 同时内置于控制端官方运行时与桌面端本地运行时 |
-| **ACP v1** | Gemini CLI (\`gemini\`)、Kimi Code CLI (\`kimi\`)、Hermes (\`hermes\`)、Reasonix (\`reasonix\`)、Kiro CLI (\`kiro-cli\`)、TRAE CLI (\`traecli\`)、Grok Build CLI (\`grok\`)、QwenPaw (\`qwenpaw\`)、MiniMax Code (\`mcode\`)、DimCode (\`dim\`)、ZeroClaw (\`zeroclaw\`)、Cline CLI (\`cline\`)、Kilo Code CLI (\`kilo\`)、Goose (\`goose\`) |
-| **原生 JSON / Stream** | Cursor Agent (\`cursor-agent\`)、Antigravity (\`agy\`)、GitHub Copilot CLI (\`copilot\`)、OpenCode (\`opencode\`)、DevEco Code (\`deveco\`)、CodeArts Agent (\`codearts\`)、OpenClaw (\`openclaw\`)、DSH (\`dsh\`) |
+| **ACP v1** | Gemini CLI (\`gemini\`)、Antigravity (\`agy\`)、Kimi Code CLI (\`kimi\`)、Hermes (\`hermes\`)、Reasonix (\`reasonix\`)、Kiro CLI (\`kiro-cli\`)、TRAE CLI (\`traecli\`)、Grok Build CLI (\`grok\`)、QwenPaw (\`qwenpaw\`)、MiniMax Code (\`mcode\`)、DimCode (\`dim\`)、ZeroClaw (\`zeroclaw\`)、Cline CLI (\`cline\`)、Kilo Code CLI (\`kilo\`)、Goose (\`goose\`) |
+| **原生 JSON / Stream** | Cursor Agent (\`cursor-agent\`)、GitHub Copilot CLI (\`copilot\`)、OpenCode (\`opencode\`)、DevEco Code (\`deveco\`)、CodeArts Agent (\`codearts\`)、OpenClaw (\`openclaw\`)、DSH (\`dsh\`) |
 
 ## 三种执行承载环境
 
@@ -54,8 +54,8 @@ Rather than fragile PTY scraping, PodGents speaks native structured protocols to
 | **Claude \`stream-json\`** | Claude Code (\`claude\`), CodeBuddy Code (\`codebuddy\`), Qoder CLI (\`qodercli\`), Qoder CN CLI (\`qoderclicn\`), Qwen Code (\`qwen\`) |
 | **Codex \`app-server\`** | OpenAI Codex (\`codex\`) |
 | **Pi RPC** | Pi (\`pi\`) — also bundled in both the control plane and Desktop app |
-| **ACP v1** | Gemini CLI (\`gemini\`), Kimi Code CLI (\`kimi\`), Hermes (\`hermes\`), Reasonix (\`reasonix\`), Kiro CLI (\`kiro-cli\`), TRAE CLI (\`traecli\`), Grok Build CLI (\`grok\`), QwenPaw (\`qwenpaw\`), MiniMax Code (\`mcode\`), DimCode (\`dim\`), ZeroClaw (\`zeroclaw\`), Cline CLI (\`cline\`), Kilo Code CLI (\`kilo\`), Goose (\`goose\`) |
-| **Native JSON / Stream** | Cursor Agent (\`cursor-agent\`), Antigravity (\`agy\`), GitHub Copilot CLI (\`copilot\`), OpenCode (\`opencode\`), DevEco Code (\`deveco\`), CodeArts Agent (\`codearts\`), OpenClaw (\`openclaw\`), DSH (\`dsh\`) |
+| **ACP v1** | Gemini CLI (\`gemini\`), Antigravity (\`agy\`), Kimi Code CLI (\`kimi\`), Hermes (\`hermes\`), Reasonix (\`reasonix\`), Kiro CLI (\`kiro-cli\`), TRAE CLI (\`traecli\`), Grok Build CLI (\`grok\`), QwenPaw (\`qwenpaw\`), MiniMax Code (\`mcode\`), DimCode (\`dim\`), ZeroClaw (\`zeroclaw\`), Cline CLI (\`cline\`), Kilo Code CLI (\`kilo\`), Goose (\`goose\`) |
+| **Native JSON / Stream** | Cursor Agent (\`cursor-agent\`), GitHub Copilot CLI (\`copilot\`), OpenCode (\`opencode\`), DevEco Code (\`deveco\`), CodeArts Agent (\`codearts\`), OpenClaw (\`openclaw\`), DSH (\`dsh\`) |
 
 ## Three Execution Targets
 

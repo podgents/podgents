@@ -19,9 +19,9 @@ Rules:
 | Tool | Binary | Protocol | Status | Verified Version | Date | Upstream |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | verified | 0.174.0 | 2026-12-07 | `@openai/codex` |
+| Codex | `codex` | Codex app-server | verified | 0.175.0 | 2026-12-09 | `@openai/codex` |
 | Pi | `pi` | Pi RPC | verified | 1.8.0 | 2026-12-07 | `@earendil-works/pi-coding-agent` |
-| Gemini CLI | `gemini` | ACP v1 | verified | 0.72.0 | 2026-12-06 | `@google/gemini-cli` |
+| Gemini CLI | `gemini` | ACP v1 | verified | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | verified | - | - | vendor CLI |
 | Cursor Agent | `cursor-agent` | Cursor stream-json | verified | - | - | Cursor CLI |
@@ -29,7 +29,7 @@ Rules:
 | OpenCode | `opencode` | OpenCode NDJSON | verified | - | - | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | verified | - | - | vendor CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | verified | - | - | vendor CLI |
-| Antigravity | `agy` | Antigravity stream-json | verified | 1.5.25 | 2026-12-08 | vendor CLI |
+| Antigravity | `agy` | ACP v1 | verified | 1.5.27 | 2026-12-09 | vendor CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | verified | - | - | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | verified | - | - | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | verified | - | - | `@moonshot-ai/kimi-code` |
@@ -118,16 +118,6 @@ row here.
 - Options: `--session`, `--model`.
 - Events: `step_start`, `text`, `tool_use` (`part.callID`, falling back to `part.id` on v2), `step_finish`, `error` (`error.data.message`, falling back to `error.message` on v2).
 
-### Antigravity
-
-- Start: `-p <prompt> --dangerously-skip-permissions --output-format stream-json`.
-- Options: `--model`, `--effort`, `--conversation`.
-- Events: NDJSON discriminated by `event`: `init` (with `conversation_id`), `step_update`
-  (`step_type`: `tool` / `thinking` / `agent_response`, carrying `tool_info`, `text_delta`, `usage`)
-  and `result` (`status`, `response`, `usage`).
-- Model catalog and login: `agy models` (a non-empty list means signed in; model IDs carry a thinking
-  suffix).
-
 ### OpenClaw
 
 - Start: `agent --local --json --session-id <id> [--agent <model>] --message <prompt>`.
@@ -166,14 +156,21 @@ row here.
 - Notifications: `session/update` with `sessionUpdate` set to `agent_message_chunk`,
   `agent_thought_chunk`, `tool_call`, `tool_call_update`, `usage_update`.
 - Non-interactive approval: `session/request_permission` is answered automatically (prefer a
-  session-level allow, then `allow_once` / `allow*`, then the first option). Gemini, TRAE, Kiro and Grok
-  also disable approval through launch flags; Cline passes `--acp --auto-approve true`.
-- No steering. Continuation tries `session/load` first, then `session/resume`.
+  session-level allow, then `allow_once` / `allow*`, then the first option). Gemini, TRAE, Kiro,
+  Grok and Antigravity also disable approval through launch flags; Cline passes `--acp --auto-approve true`.
+- Steering / append: unsupported in base ACP; Kiro (`_session/steer`), Grok (`_x.ai/interject`) and
+  Antigravity (concurrent `session/prompt`) support mid-run append. Continuation tries `session/load`
+  first, then `session/resume` (Kimi, Hermes, Reasonix, ZeroClaw and Antigravity prefer `session/resume`).
 - Model catalog & switching: probes both `models.availableModels` and `configOptions`
   (`category: "model"` / `"thought_level"`). At runtime `session/set_config_option` is preferred when
-  `session/new` advertises a `model` config option (used by Goose, Kimi 2.x, Cline and Kilo), falling
-  back to `session/set_model`. Configuration failures do not stop the session (QwenPaw, MiniMax and
-  ZeroClaw do not support dynamic model switching, so no catalog is probed).
+  `session/new` advertises a `model` config option (used by Goose, Kimi 2.x, Cline, Kilo and
+  Antigravity), falling back to `session/set_model`. Configuration failures do not stop the session
+  (QwenPaw, MiniMax and ZeroClaw do not support dynamic model switching, so no catalog is probed).
+- Antigravity: `agy acp --dangerously-skip-permissions` (plus `--add-dir <cwd>`); supports
+  `session/resume`, concurrent `session/prompt` mid-run append, HTTP `mcpServers` injection,
+  `session/set_config_option` (`model` and `thought_level`), `PromptResponse.usage` + `usage_update`,
+  and skills in `.agents/skills` / `~/.gemini/antigravity-cli/skills`. Model catalog and login state
+  come from `agy models` (a non-empty list means signed in; model IDs carry a thinking suffix).
 - Gemini CLI: `--acp --approval-mode yolo --skip-trust`. `initialize` declares protocolVersion 1,
   `loadSession` and authMethods; `session/new` returns `sessionId`, `modes` and
   `models.availableModels`, and `session/set_model` takes effect. Skills come from project
