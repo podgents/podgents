@@ -1138,7 +1138,7 @@ func (s *Service) AuthorizeStage(ctx context.Context, workspaceID, agentID strin
 		}
 	}
 
-	machineName, err := s.verifyStageMachine(ctx, workspaceID, machineID, actor)
+	machineName, err := s.verifyStageMachine(ctx, workspaceID, machineID, actor, routedToPool)
 	if err != nil {
 		return StageTarget{}, err
 	}
@@ -1295,7 +1295,7 @@ func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID,
 			"reason": "machine_missing",
 		})
 	}
-	machineName, err := s.verifyStageMachine(ctx, workspaceID, machineID, actor)
+	machineName, err := s.verifyStageMachine(ctx, workspaceID, machineID, actor, false)
 	if err != nil {
 		return StageTarget{}, err
 	}
@@ -1320,7 +1320,7 @@ func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID,
 	}, nil
 }
 
-func (s *Service) verifyStageMachine(ctx context.Context, workspaceID, machineID string, actor Actor) (string, error) {
+func (s *Service) verifyStageMachine(ctx context.Context, workspaceID, machineID string, actor Actor, allowSharedDesktopPool bool) (string, error) {
 	var machineName, machineKind, daemonState, ownerUserID string
 	var lastSeen, revokedAt *time.Time
 	err := s.pool.QueryRow(ctx, `
@@ -1341,7 +1341,7 @@ func (s *Service) verifyStageMachine(ctx context.Context, workspaceID, machineID
 			"reason": "official_runtime_host", "machine_id": machineID,
 		})
 	}
-	if machineKind == "desktop" && (ownerUserID == "" || ownerUserID != actor.UserID) {
+	if !allowSharedDesktopPool && machineKind == "desktop" && (ownerUserID == "" || ownerUserID != actor.UserID) {
 		return "", forbidden("desktop_machine_owner_only")
 	}
 	if machineKind != "user" && machineKind != "desktop" {
