@@ -491,7 +491,7 @@ func parseCommandCodeAuth(output string, err error) (*bool, string) {
 			Authenticated *bool  `json:"authenticated"`
 			Error         string `json:"error"`
 		}
-		if jsonErr := json.Unmarshal([]byte(trimmed[idx:]), &status); jsonErr == nil && status.Authenticated != nil {
+		if jsonErr := json.NewDecoder(strings.NewReader(trimmed[idx:])).Decode(&status); jsonErr == nil && status.Authenticated != nil {
 			if !*status.Authenticated && strings.TrimSpace(status.Error) != "" {
 				return nil, "auth_status_unreadable"
 			}
@@ -500,7 +500,9 @@ func parseCommandCodeAuth(output string, err error) (*bool, string) {
 	}
 	text := strings.ToLower(output + " " + errorText(err))
 	switch {
-	case strings.Contains(text, "not authenticated"), strings.Contains(text, "not logged in"):
+	case strings.Contains(text, "not authenticated"),
+		strings.Contains(text, "unauthenticated"),
+		strings.Contains(text, "not logged in"):
 		loggedIn := false
 		return &loggedIn, ""
 	case strings.Contains(text, "authenticated"), strings.Contains(text, "logged in"):

@@ -385,6 +385,16 @@ func TestCommandCodeDetectionAuthFallbackAndCapabilities(t *testing.T) {
 	if auth == nil || *auth || note != "" {
 		t.Fatalf("logged-out auth = (%v, %q), want (false, \"\")", auth, note)
 	}
+	// Trailing non-JSON notice after status JSON must still decode the first JSON object cleanly.
+	auth, note = parseCommandCodeAuth("{\"authenticated\":false,\"version\":\"1.96.1\"}\nUpdate available: 1.97.0\n", os.ErrPermission)
+	if auth == nil || *auth || note != "" {
+		t.Fatalf("status JSON with trailing notice = (%v, %q), want (false, \"\")", auth, note)
+	}
+	// Plain-text "unauthenticated" fallback must return false rather than matching "authenticated".
+	auth, note = parseCommandCodeAuth("Status: unauthenticated", os.ErrPermission)
+	if auth == nil || *auth || note != "" {
+		t.Fatalf("unauthenticated text = (%v, %q), want (false, \"\")", auth, note)
+	}
 	// Error in status JSON stays unknown rather than falsely reporting logged out.
 	auth, note = parseCommandCodeAuth(`{"authenticated":false,"version":"1.96.1","error":"network timeout"}`, os.ErrPermission)
 	if auth != nil || note != "auth_status_unreadable" {
