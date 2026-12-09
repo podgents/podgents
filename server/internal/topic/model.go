@@ -98,16 +98,17 @@ type SubtopicProgress struct {
 	Cancelled        int `json:"cancelled"`
 }
 
-// SubtopicSummary is a subtopic entry in topic details; parent and child statuses are independent (TP-13).
+// SubtopicSummary is a subtopic entry in topic lists and details; parent and child statuses are independent.
 type SubtopicSummary struct {
-	ID         string     `json:"id"`
-	Title      string     `json:"title"`
-	Visibility string     `json:"visibility"`
-	Status     string     `json:"status"`
-	Mode       string     `json:"mode"`
-	Owner      Owner      `json:"owner"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID            string     `json:"id"`
+	Title         string     `json:"title"`
+	Visibility    string     `json:"visibility"`
+	Status        string     `json:"status"`
+	Mode          string     `json:"mode"`
+	Owner         Owner      `json:"owner"`
+	RunningAgents []string   `json:"running_agents,omitempty"`
+	StartedAt     *time.Time `json:"started_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 // LastMessage is the newest message of a topic, shown as a one-line preview on list rows.
@@ -123,7 +124,7 @@ type LastMessage struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// Topic is topic detail. List items fill only basic fields and people, not field values, subtopics, or rounds, to avoid N+1.
+// Topic represents a topic resource. List responses populate basic fields, participants, last message, running agents, and batch-loaded subtopic summaries and progress.
 type Topic struct {
 	ID               string            `json:"id"`
 	WorkspaceID      string            `json:"workspace_id"`

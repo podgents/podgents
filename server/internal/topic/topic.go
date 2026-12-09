@@ -737,9 +737,25 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 	if err != nil {
 		return TopicList{}, err
 	}
+	subtopicsByParent, err := s.visibleSubtopicsByParent(ctx, workspaceID, ids, viewerID)
+	if err != nil {
+		return TopicList{}, err
+	}
+	progressByParent, err := s.subtopicProgressByParent(ctx, workspaceID, ids)
+	if err != nil {
+		return TopicList{}, err
+	}
 	for index := range result.Items {
-		if preview, ok := previews[result.Items[index].ID]; ok {
+		topicID := result.Items[index].ID
+		if preview, ok := previews[topicID]; ok {
 			result.Items[index].LastMessage = &preview
+		}
+		if subs, ok := subtopicsByParent[topicID]; ok {
+			result.Items[index].Subtopics = subs
+		}
+		if progress, ok := progressByParent[topicID]; ok {
+			copyProgress := progress
+			result.Items[index].SubtopicProgress = &copyProgress
 		}
 	}
 	return result, nil
@@ -1621,4 +1637,83 @@ func (s *Service) subtopicProgress(ctx context.Context, q rowQuerier, workspaceI
 		return nil, nil
 	}
 	return &progress, nil
+}
+
+// visibleSubtopicsByParent batch-loads visible subtopic summaries for a page of parent topics.
+func (s *Service) visibleSubtopicsByParent(ctx context.Context, workspaceID string, parentIDs []string, viewerID string) (map[string][]SubtopicSummary, error) {
+	out := make(map[string][]SubtopicSummary, len(parentIDs))
+	if len(parentIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.parent_topic_id::text, c.id::text, c.title, c.visibility, c.status, c.mode,
+		       c.owner_kind, c.owner_id::text,
+		       coalesce(u.display_name, a.name, ''), coalesce(u.avatar, a.avatar, ''),
+		       c.started_at, c.created_at
+		FROM topics c
+		LEFT JOIN users u ON c.owner_kind = 'user' AND u.id = c.owner_id
+		LEFT JOIN agents a ON c.owner_kind = 'agent' AND a.id = c.owner_id
+		WHERE c.workspace_id = $1 AND c.parent_topic_id = ANY($2::uuid[]) AND c.deleted_at IS NULL
+		  AND NOT c.hidden
+		  AND (c.visibility = 'public' OR EXISTS (
+			SELECT 1 FROM topic_participants p
+			WHERE p.workspace_id = c.workspace_id AND p.topic_id = c.id
+			  AND p.participant_kind = 'user' AND p.participant_id = $3 AND p.removed_at IS NULL))
+		ORDER BY c.parent_topic_id, c.created_at, c.id`, workspaceID, parentIDs, viewerID)
+	if err != nil {
+		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var parentID string
+		var item SubtopicSummary
+		if err := rows.Scan(&parentID, &item.ID, &item.Title, &item.Visibility, &item.Status, &item.Mode,
+			&item.Owner.Kind, &item.Owner.ID, &item.Owner.Name, &item.Owner.Avatar, &item.StartedAt, &item.CreatedAt); err != nil {
+			return nil, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		item.CreatedAt = item.CreatedAt.UTC()
+		out[parentID] = append(out[parentID], item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return out, nil
+}
+
+// subtopicProgressByParent batch-loads subtopic status counts for a page of parent topics.
+func (s *Service) subtopicProgressByParent(ctx context.Context, workspaceID string, parentIDs []string) (map[string]SubtopicProgress, error) {
+	out := make(map[string]SubtopicProgress, len(parentIDs))
+	if len(parentIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT parent_topic_id::text,
+		       count(*),
+		       count(*) FILTER (WHERE status = 'todo'),
+		       count(*) FILTER (WHERE status = 'in_progress'),
+		       count(*) FILTER (WHERE status = 'awaiting_feedback'),
+		       count(*) FILTER (WHERE status = 'done'),
+		       count(*) FILTER (WHERE status = 'cancelled')
+		FROM topics
+		WHERE workspace_id = $1 AND parent_topic_id = ANY($2::uuid[]) AND deleted_at IS NULL
+		GROUP BY parent_topic_id`, workspaceID, parentIDs)
+	if err != nil {
+		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var parentID string
+		var progress SubtopicProgress
+		if err := rows.Scan(&parentID, &progress.Total, &progress.Todo, &progress.InProgress,
+			&progress.AwaitingFeedback, &progress.Done, &progress.Cancelled); err != nil {
+			return nil, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if progress.Total > 0 {
+			out[parentID] = progress
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return out, nil
 }

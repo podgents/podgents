@@ -1,80 +1,79 @@
-import type { Topic } from "@/lib/conversation";
+import type { Topic, TopicStatus } from "@/lib/conversation";
 import type { TopicFilters } from "@/components/topics/TopicFilterMenu";
 
 export type TopicLayoutMode = "split" | "cards";
-export type TopicCardSpan = 1 | 2;
+export type TopicCardColSpan = 1 | 2;
+export type TopicCardRowSpan = 1 | 2 | 3;
 
 export interface TopicCardSize {
-  colSpan: TopicCardSpan;
-  height: number;
+  colSpan: TopicCardColSpan;
+  rowSpan: TopicCardRowSpan;
 }
 
-export type TopicCardPreset = "compact" | "standard" | "tall" | "wide" | "focus";
+export interface PinnedCardSlot {
+  col: number;
+  row: number;
+}
 
-export const CARD_MIN_HEIGHT = 280;
-export const CARD_MAX_HEIGHT = 760;
+export interface TopicGridPreferences {
+  sizes: Record<string, TopicCardSize>;
+  pinned: Record<string, PinnedCardSlot>;
+}
+
 export const CARD_GRID_GAP = 16;
 export const CARD_MIN_COL_WIDTH = 340;
-export const RESIZE_HEIGHT_SNAP_PX = 14;
-export const RESIZE_PRESET_SNAP_PX = 8;
-export const RESIZE_WIDTH_SNAP_PX = 18;
-
-const SNAP_PRESET_HEIGHTS = [300, 420, 560, 600] as const;
-
-export interface ResizeSiblingRect {
-  id: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface ResizeHeightSnap {
-  height: number;
-  snapped: boolean;
-  guideY: number | null;
-  guideMinX: number;
-  guideMaxX: number;
-  alignedIds: string[];
-}
-
-export interface ResizeWidthSnap {
-  width: number;
-  colSpan: TopicCardSpan;
-  snapped: boolean;
-}
-
-export const CARD_PRESETS: Record<TopicCardPreset, TopicCardSize> = {
-  compact: { colSpan: 1, height: 300 },
-  standard: { colSpan: 1, height: 420 },
-  tall: { colSpan: 1, height: 560 },
-  wide: { colSpan: 2, height: 440 },
-  focus: { colSpan: 2, height: 600 },
-};
-
-export interface MasonryItemInput {
-  id: string;
-  colSpan: TopicCardSpan;
-  height: number;
-}
-
-export interface MasonryRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  colSpan: TopicCardSpan;
-}
-
-export interface MasonryLayoutResult {
-  cols: number;
-  colWidth: number;
-  totalHeight: number;
-  rects: Record<string, MasonryRect>;
-}
+export const CARD_MAX_COLS = 4;
+export const CARD_ROW_UNIT = 220;
+export const CARD_ROW_SPANS: readonly TopicCardRowSpan[] = [1, 2, 3];
+export const CARD_COL_SPANS: readonly TopicCardColSpan[] = [1, 2];
 
 const LAYOUT_KEY_PREFIX = "podgents.topicLayout.";
-const CARD_SIZES_KEY_PREFIX = "podgents.topicCardSizes.";
+const GRID_PREFS_KEY_PREFIX = "podgents.topicCardGrid.v2.";
+
+const EMPTY_PREFS: TopicGridPreferences = { sizes: {}, pinned: {} };
+
+/** Reports whether a topic status represents a terminal state. */
+export function isTerminalTopicStatus(status: TopicStatus): boolean {
+  return status === "done" || status === "cancelled";
+}
+
+/** Computes discrete card pixel height from its row span. */
+export function cardHeightForRows(
+  rowSpan: TopicCardRowSpan,
+  rowUnit = CARD_ROW_UNIT,
+  gap = CARD_GRID_GAP,
+): number {
+  return rowSpan * rowUnit + (rowSpan - 1) * gap;
+}
+
+/** Computes discrete card pixel width from its column span. */
+export function cardWidthForCols(
+  colSpan: TopicCardColSpan,
+  colWidth: number,
+  gap = CARD_GRID_GAP,
+): number {
+  return colSpan * colWidth + (colSpan - 1) * gap;
+}
+
+/**
+ * Picks the default discrete grid size strictly from topic status:
+ * non-terminal topics (todo / in_progress / awaiting_feedback) span 2 rows,
+ * while terminal topics (done / cancelled) span 1 row.
+ * Active agent runs never alter card dimensions.
+ */
+export function defaultCardSize(topic: Pick<Topic, "status">): TopicCardSize {
+  return isTerminalTopicStatus(topic.status)
+    ? { colSpan: 1, rowSpan: 1 }
+    : { colSpan: 1, rowSpan: 2 };
+}
+
+/** Clamps a card size to valid discrete grid spans. */
+export function clampCardSize(size: Partial<TopicCardSize>): TopicCardSize {
+  const colSpan: TopicCardColSpan = size.colSpan === 2 ? 2 : 1;
+  const rawRow = typeof size.rowSpan === "number" && Number.isFinite(size.rowSpan) ? Math.round(size.rowSpan) : 2;
+  const rowSpan: TopicCardRowSpan = rawRow <= 1 ? 1 : rawRow >= 3 ? 3 : 2;
+  return { colSpan, rowSpan };
+}
 
 /** Reads the saved topic page layout mode for a workspace/user scope; defaults to tiled cards. */
 export function readTopicLayout(scope: string): TopicLayoutMode {
@@ -95,225 +94,466 @@ export function writeTopicLayout(scope: string, mode: TopicLayoutMode): void {
   }
 }
 
-/** Clamps custom card dimensions to valid column spans and pixel bounds. */
-export function clampCardSize(size: Partial<TopicCardSize>): TopicCardSize {
-  const rawHeight = typeof size.height === "number" && Number.isFinite(size.height) ? size.height : 420;
-  const height = Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, Math.round(rawHeight)));
-  const colSpan: TopicCardSpan = size.colSpan === 2 ? 2 : 1;
-  return { colSpan, height };
-}
-
-/** Restores custom card size overrides from local storage. */
-export function readCardSizes(scope: string): Record<string, TopicCardSize> {
+/** Restores custom grid sizes and locally pinned card coordinates from local storage. */
+export function readGridPreferences(scope: string): TopicGridPreferences {
   try {
-    const raw = window.localStorage.getItem(`${CARD_SIZES_KEY_PREFIX}${scope}`);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, Partial<TopicCardSize>>;
-    if (!parsed || typeof parsed !== "object") return {};
-    const normalized: Record<string, TopicCardSize> = {};
-    for (const [id, entry] of Object.entries(parsed)) {
-      if (entry && typeof entry === "object") {
-        normalized[id] = clampCardSize(entry);
+    const raw = window.localStorage.getItem(`${GRID_PREFS_KEY_PREFIX}${scope}`);
+    if (!raw) return { sizes: {}, pinned: {} };
+    const parsed = JSON.parse(raw) as Partial<TopicGridPreferences>;
+    if (!parsed || typeof parsed !== "object") return { sizes: {}, pinned: {} };
+
+    const sizes: Record<string, TopicCardSize> = {};
+    if (parsed.sizes && typeof parsed.sizes === "object") {
+      for (const [id, entry] of Object.entries(parsed.sizes)) {
+        if (entry && typeof entry === "object") {
+          sizes[id] = clampCardSize(entry);
+        }
       }
     }
-    return normalized;
+
+    const pinned: Record<string, PinnedCardSlot> = {};
+    if (parsed.pinned && typeof parsed.pinned === "object") {
+      for (const [id, slot] of Object.entries(parsed.pinned)) {
+        if (
+          slot &&
+          typeof slot === "object" &&
+          typeof slot.col === "number" &&
+          Number.isFinite(slot.col) &&
+          typeof slot.row === "number" &&
+          Number.isFinite(slot.row)
+        ) {
+          pinned[id] = {
+            col: Math.max(0, Math.round(slot.col)),
+            row: Math.max(0, Math.round(slot.row)),
+          };
+        }
+      }
+    }
+
+    return { sizes, pinned };
   } catch {
-    return {};
+    return { ...EMPTY_PREFS, sizes: {}, pinned: {} };
   }
 }
 
-/** Saves custom card size overrides to local storage. */
-export function writeCardSizes(scope: string, sizes: Record<string, TopicCardSize>): void {
+/** Saves custom grid sizes and locally pinned card coordinates to local storage. */
+export function writeGridPreferences(scope: string, prefs: TopicGridPreferences): void {
   try {
-    if (Object.keys(sizes).length === 0) {
-      window.localStorage.removeItem(`${CARD_SIZES_KEY_PREFIX}${scope}`);
+    const hasSizes = Object.keys(prefs.sizes).length > 0;
+    const hasPinned = Object.keys(prefs.pinned).length > 0;
+    if (!hasSizes && !hasPinned) {
+      window.localStorage.removeItem(`${GRID_PREFS_KEY_PREFIX}${scope}`);
       return;
     }
-    window.localStorage.setItem(`${CARD_SIZES_KEY_PREFIX}${scope}`, JSON.stringify(sizes));
+    window.localStorage.setItem(`${GRID_PREFS_KEY_PREFIX}${scope}`, JSON.stringify(prefs));
   } catch {
     // Ignore storage failures in private browsing.
   }
 }
 
-/** Picks an organic default card height based on topic activity so the waterfall varies naturally. */
-export function defaultCardSize(topic: Topic): TopicCardSize {
-  const isRunning = (topic.running_agents?.length ?? 0) > 0;
-  if (isRunning || topic.pending_work > 0) {
-    return { colSpan: 1, height: 460 };
-  }
-  if ((topic.subtopic_progress?.total ?? 0) > 0 && topic.last_message) {
-    return { colSpan: 1, height: 420 };
-  }
-  if (topic.last_message) {
-    return { colSpan: 1, height: 380 };
-  }
-  return { colSpan: 1, height: 296 };
+export interface GridItemInput {
+  id: string;
+  colSpan: TopicCardColSpan;
+  rowSpan: TopicCardRowSpan;
+  /** Desired locally fixed grid coordinate, if this card has been pinned by dragging. */
+  pinned?: PinnedCardSlot;
+  /** Parent topic id when this item is an expanded subtopic card that prefers packing next to its parent. */
+  clusterParentId?: string;
 }
 
-/** Matches a preset name if the given dimensions sit close to one of the standard presets. */
-export function matchingCardPreset(size: TopicCardSize): TopicCardPreset | null {
-  for (const [preset, dim] of Object.entries(CARD_PRESETS) as Array<[TopicCardPreset, TopicCardSize]>) {
-    if (dim.colSpan === size.colSpan && Math.abs(dim.height - size.height) <= 10) {
-      return preset;
-    }
-  }
-  return null;
+export interface GridRect {
+  col: number;
+  row: number;
+  colSpan: TopicCardColSpan;
+  rowSpan: TopicCardRowSpan;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pinned: boolean;
 }
 
-/**
- * Packs variable-height, multi-column cards into an adaptive waterfall grid.
- * Each card lands in the earliest column window whose skyline height is lowest.
- */
-export function packTopicMasonry(
-  items: readonly MasonryItemInput[],
+export interface GridLayoutResult {
+  cols: number;
+  rows: number;
+  colWidth: number;
+  rowUnit: number;
+  gap: number;
+  totalHeight: number;
+  rects: Record<string, GridRect>;
+}
+
+export interface GridPackOptions {
+  gap?: number;
+  minColWidth?: number;
+  rowUnit?: number;
+  maxCols?: number;
+  /** Card currently being dragged or resized; placed first so surrounding cards yield smoothly. */
+  priorityId?: string | null;
+}
+
+/** Computes responsive column count and column pixel width for a container width. */
+export function computeGridMetrics(
   containerWidth: number,
   gap = CARD_GRID_GAP,
   minColWidth = CARD_MIN_COL_WIDTH,
-): MasonryLayoutResult {
+  maxCols = CARD_MAX_COLS,
+): { cols: number; colWidth: number } {
   const effectiveWidth = containerWidth > 0 ? containerWidth : minColWidth;
-  const cols = Math.max(1, Math.floor((effectiveWidth + gap) / (minColWidth + gap)));
+  const rawCols = Math.max(1, Math.floor((effectiveWidth + gap) / (minColWidth + gap)));
+  const cols = Math.min(maxCols, rawCols);
   const colWidth = (effectiveWidth - gap * (cols - 1)) / cols;
-  const colHeights = new Array<number>(cols).fill(0);
-  const rects: Record<string, MasonryRect> = {};
+  return { cols, colWidth };
+}
 
-  for (const item of items) {
-    const span: TopicCardSpan = cols >= 2 && item.colSpan === 2 ? 2 : 1;
-    let bestCol = 0;
-    let bestY = Number.POSITIVE_INFINITY;
+class GridOccupancy {
+  private readonly cols: number;
+  private readonly grid: boolean[][] = [];
 
-    for (let c = 0; c <= cols - span; c += 1) {
-      let peak = 0;
-      for (let offset = 0; offset < span; offset += 1) {
-        if (colHeights[c + offset]! > peak) {
-          peak = colHeights[c + offset]!;
+  constructor(cols: number) {
+    this.cols = cols;
+  }
+
+  private ensureRows(count: number): void {
+    while (this.grid.length < count) {
+      this.grid.push(new Array<boolean>(this.cols).fill(false));
+    }
+  }
+
+  canPlace(col: number, row: number, colSpan: number, rowSpan: number): boolean {
+    if (col < 0 || row < 0 || col + colSpan > this.cols) return false;
+    for (let r = row; r < row + rowSpan; r += 1) {
+      const line = this.grid[r];
+      if (!line) continue;
+      for (let c = col; c < col + colSpan; c += 1) {
+        if (line[c]) return false;
+      }
+    }
+    return true;
+  }
+
+  mark(col: number, row: number, colSpan: number, rowSpan: number): void {
+    this.ensureRows(row + rowSpan);
+    for (let r = row; r < row + rowSpan; r += 1) {
+      const line = this.grid[r]!;
+      for (let c = col; c < col + colSpan; c += 1) {
+        line[c] = true;
+      }
+    }
+  }
+
+  /** Finds the first free cell starting from `(startRow, startCol)` in reading order. */
+  findFirstFit(colSpan: number, rowSpan: number, startRow = 0, startCol = 0): { col: number; row: number } {
+    const minRow = Math.max(0, startRow);
+    const maxCol = Math.max(0, this.cols - colSpan);
+    for (let row = minRow; ; row += 1) {
+      const firstCol = row === minRow ? Math.min(Math.max(0, startCol), maxCol + 1) : 0;
+      for (let col = firstCol; col <= maxCol; col += 1) {
+        if (this.canPlace(col, row, colSpan, rowSpan)) {
+          return { col, row };
         }
       }
-      if (peak < bestY) {
-        bestY = peak;
-        bestCol = c;
-      }
-    }
-
-    const x = bestCol * (colWidth + gap);
-    const width = span * colWidth + (span - 1) * gap;
-    const height = Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, item.height));
-    rects[item.id] = { x, y: bestY, width, height, colSpan: span };
-
-    const nextBottom = bestY + height + gap;
-    for (let offset = 0; offset < span; offset += 1) {
-      colHeights[bestCol + offset] = nextBottom;
     }
   }
 
-  const maxPeak = colHeights.length > 0 ? Math.max(...colHeights) : 0;
-  const totalHeight = Math.max(0, maxPeak - (items.length > 0 ? gap : 0));
-  return { cols, colWidth, totalHeight, rects };
+  /** Resolves a pinned card collision by shifting down in the same column until free. */
+  findPinnedSlot(col: number, row: number, colSpan: number, rowSpan: number): { col: number; row: number } {
+    const clampedCol = Math.min(Math.max(0, col), Math.max(0, this.cols - colSpan));
+    let candidateRow = Math.max(0, row);
+    while (!this.canPlace(clampedCol, candidateRow, colSpan, rowSpan)) {
+      candidateRow += 1;
+    }
+    return { col: clampedCol, row: candidateRow };
+  }
 }
 
 /**
- * Magnetically snaps a card's height during drag-resize to sibling bottom edges
- * (highest priority, returning an alignment guide) or standard preset heights.
+ * Packs discrete 2D grid cards with support for locally fixed coordinates, live drag/resize
+ * priority, and expanded subtopic clustering right next to their parent card.
  */
-export function resolveResizeHeightSnap(
-  rawHeight: number,
-  originX: number,
-  originY: number,
-  liveX: number,
-  liveWidth: number,
-  siblings: readonly ResizeSiblingRect[],
-  bypass = false,
-): ResizeHeightSnap {
-  const clamped = Math.min(CARD_MAX_HEIGHT, Math.max(CARD_MIN_HEIGHT, rawHeight));
-  if (bypass) {
-    return { height: Math.round(clamped), snapped: false, guideY: null, guideMinX: 0, guideMaxX: 0, alignedIds: [] };
-  }
+export function packTopicGrid(
+  items: readonly GridItemInput[],
+  containerWidth: number,
+  options: GridPackOptions = {},
+): GridLayoutResult {
+  const gap = options.gap ?? CARD_GRID_GAP;
+  const minColWidth = options.minColWidth ?? CARD_MIN_COL_WIDTH;
+  const rowUnit = options.rowUnit ?? CARD_ROW_UNIT;
+  const maxCols = options.maxCols ?? CARD_MAX_COLS;
+  const priorityId = options.priorityId ?? null;
 
-  const rawBottom = originY + clamped;
-  let bestBottom: number | null = null;
-  let bestDist = RESIZE_HEIGHT_SNAP_PX + 1;
+  const { cols, colWidth } = computeGridMetrics(containerWidth, gap, minColWidth, maxCols);
+  const occupancy = new GridOccupancy(cols);
+  const rects: Record<string, GridRect> = {};
 
-  for (const sibling of siblings) {
-    // Skip cards stacked directly beneath the active card in the same column.
-    if (Math.abs(sibling.x - originX) < 4 && sibling.y >= originY) continue;
-    const siblingBottom = sibling.y + sibling.height;
-    const candidateHeight = siblingBottom - originY;
-    if (candidateHeight < CARD_MIN_HEIGHT || candidateHeight > CARD_MAX_HEIGHT) continue;
-    const dist = Math.abs(rawBottom - siblingBottom);
-    if (dist <= RESIZE_HEIGHT_SNAP_PX && dist < bestDist) {
-      bestDist = dist;
-      bestBottom = siblingBottom;
-    }
-  }
-
-  if (bestBottom !== null) {
-    const snappedHeight = Math.round(bestBottom - originY);
-    const alignedIds: string[] = [];
-    let guideMinX = liveX;
-    let guideMaxX = liveX + liveWidth;
-    for (const sibling of siblings) {
-      if (Math.abs(sibling.x - originX) < 4 && sibling.y >= originY) continue;
-      if (Math.abs(sibling.y + sibling.height - bestBottom) <= 1.5) {
-        alignedIds.push(sibling.id);
-        guideMinX = Math.min(guideMinX, sibling.x);
-        guideMaxX = Math.max(guideMaxX, sibling.x + sibling.width);
-      }
-    }
-    return {
-      height: snappedHeight,
-      snapped: true,
-      guideY: originY + snappedHeight,
-      guideMinX,
-      guideMaxX,
-      alignedIds,
+  const spanOf = (item: GridItemInput): TopicCardColSpan => (cols >= 2 && item.colSpan === 2 ? 2 : 1);
+  const commit = (item: GridItemInput, col: number, row: number, span: TopicCardColSpan) => {
+    occupancy.mark(col, row, span, item.rowSpan);
+    const x = col * (colWidth + gap);
+    const y = row * (rowUnit + gap);
+    const width = cardWidthForCols(span, colWidth, gap);
+    const height = cardHeightForRows(item.rowSpan, rowUnit, gap);
+    rects[item.id] = {
+      col,
+      row,
+      colSpan: span,
+      rowSpan: item.rowSpan,
+      x,
+      y,
+      width,
+      height,
+      pinned: Boolean(item.pinned),
     };
-  }
+  };
 
-  // Secondary gentle snap to standard preset heights.
-  for (const presetHeight of SNAP_PRESET_HEIGHTS) {
-    if (Math.abs(clamped - presetHeight) <= RESIZE_PRESET_SNAP_PX) {
-      return { height: presetHeight, snapped: true, guideY: null, guideMinX: 0, guideMaxX: 0, alignedIds: [] };
+  // Partition into pinned items, subtopics attached to a pinned parent, and normal auto-flow items.
+  const indexById = new Map<string, number>();
+  items.forEach((item, index) => indexById.set(item.id, index));
+
+  const pinnedItems: GridItemInput[] = [];
+  const pinnedIds = new Set<string>();
+  for (const item of items) {
+    if (item.pinned) {
+      pinnedItems.push(item);
+      pinnedIds.add(item.id);
     }
   }
 
-  return { height: Math.round(clamped), snapped: false, guideY: null, guideMinX: 0, guideMaxX: 0, alignedIds: [] };
+  // Sort pinned items: active drag/resize target first, then top-to-bottom left-to-right.
+  pinnedItems.sort((a, b) => {
+    if (priorityId && a.id === priorityId) return -1;
+    if (priorityId && b.id === priorityId) return 1;
+    const rowDiff = (a.pinned?.row ?? 0) - (b.pinned?.row ?? 0);
+    if (rowDiff !== 0) return rowDiff;
+    const colDiff = (a.pinned?.col ?? 0) - (b.pinned?.col ?? 0);
+    if (colDiff !== 0) return colDiff;
+    return (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0);
+  });
+
+  // 1. Place all pinned cards at their fixed coordinates (shifting down on conflict).
+  for (const item of pinnedItems) {
+    const span = spanOf(item);
+    const slot = occupancy.findPinnedSlot(item.pinned!.col, item.pinned!.row, span, item.rowSpan);
+    commit(item, slot.col, slot.row, span);
+  }
+
+  // 2. Place unpinned subtopics belonging to a pinned parent immediately adjacent to their parent.
+  const placedIds = new Set<string>(Object.keys(rects));
+  for (const item of items) {
+    if (placedIds.has(item.id)) continue;
+    if (!item.clusterParentId || !pinnedIds.has(item.clusterParentId)) continue;
+    const parentRect = rects[item.clusterParentId];
+    if (!parentRect) continue;
+    const span = spanOf(item);
+    const slot = occupancy.findFirstFit(span, item.rowSpan, parentRect.row, parentRect.col + parentRect.colSpan);
+    commit(item, slot.col, slot.row, span);
+    placedIds.add(item.id);
+  }
+
+  // 3. Place remaining auto-flow cards densely in reading order; unpinned subtopics of unpinned parents
+  // follow immediately after their parent so they cluster naturally side-by-side.
+  const clusterCursorByParent = new Map<string, { row: number; col: number }>();
+  for (const item of items) {
+    if (placedIds.has(item.id)) continue;
+    const span = spanOf(item);
+    if (item.clusterParentId && rects[item.clusterParentId]) {
+      const parentRect = rects[item.clusterParentId]!;
+      const cursor = clusterCursorByParent.get(item.clusterParentId) ?? {
+        row: parentRect.row,
+        col: parentRect.col + parentRect.colSpan,
+      };
+      const slot = occupancy.findFirstFit(span, item.rowSpan, cursor.row, cursor.col);
+      commit(item, slot.col, slot.row, span);
+      clusterCursorByParent.set(item.clusterParentId, { row: slot.row, col: slot.col + span });
+      placedIds.add(item.id);
+      continue;
+    }
+    const slot = occupancy.findFirstFit(span, item.rowSpan, 0, 0);
+    commit(item, slot.col, slot.row, span);
+    placedIds.add(item.id);
+  }
+
+  let maxRowEnd = 0;
+  for (const rect of Object.values(rects)) {
+    const end = rect.row + rect.rowSpan;
+    if (end > maxRowEnd) maxRowEnd = end;
+  }
+  const totalHeight = maxRowEnd > 0 ? maxRowEnd * rowUnit + (maxRowEnd - 1) * gap : 0;
+
+  return {
+    cols,
+    rows: maxRowEnd,
+    colWidth,
+    rowUnit,
+    gap,
+    totalHeight,
+    rects,
+  };
+}
+
+export interface GridResizeSnapResult {
+  colSpan: TopicCardColSpan;
+  rowSpan: TopicCardRowSpan;
+  col: number;
+  width: number;
+  height: number;
+  snappedWidth: boolean;
+  snappedHeight: boolean;
 }
 
 /**
- * Resolves live width and target column span with hysteresis and magnetic column-edge snapping.
+ * Resolves discrete column and row spans during interactive resize with hysteresis deadbands
+ * so cards switch cleanly between discrete cells without edge flicker.
  */
-export function resolveResizeWidthSnap(
-  rawWidth: number,
-  colWidth: number,
-  gap: number,
-  maxAllowedWidth: number,
-  canSpanWide: boolean,
-  currentSpan: TopicCardSpan,
-  bypass = false,
-): ResizeWidthSnap {
-  const clamped = Math.min(maxAllowedWidth, Math.max(colWidth, rawWidth));
-  if (!canSpanWide || maxAllowedWidth <= colWidth + 1) {
-    return { width: colWidth, colSpan: 1, snapped: false };
+export function resolveGridResizeSnap(params: {
+  rawWidth: number;
+  rawHeight: number;
+  originCol: number;
+  originSpan: TopicCardColSpan;
+  currentColSpan: TopicCardColSpan;
+  currentRowSpan: TopicCardRowSpan;
+  cols: number;
+  colWidth: number;
+  resizesWidth: boolean;
+  resizesHeight: boolean;
+  fromLeft: boolean;
+  canResizeHorizontal: boolean;
+  gap?: number;
+  rowUnit?: number;
+}): GridResizeSnapResult {
+  const gap = params.gap ?? CARD_GRID_GAP;
+  const rowUnit = params.rowUnit ?? CARD_ROW_UNIT;
+  const canWide = params.cols >= 2 && params.canResizeHorizontal;
+
+  let colSpan: TopicCardColSpan = params.currentColSpan;
+  let col = params.originCol;
+  let snappedWidth = false;
+
+  if (params.resizesWidth && canWide) {
+    const expandThreshold = params.colWidth * 1.4;
+    const shrinkThreshold = params.colWidth * 1.26;
+    const nextSpan: TopicCardColSpan =
+      params.currentColSpan === 1
+        ? params.rawWidth > expandThreshold
+          ? 2
+          : 1
+        : params.rawWidth < shrinkThreshold
+          ? 1
+          : 2;
+
+    if (params.fromLeft) {
+      const rightEdgeCol = params.originCol + params.originSpan;
+      const candidateCol = rightEdgeCol - nextSpan;
+      if (candidateCol >= 0) {
+        colSpan = nextSpan;
+        col = candidateCol;
+        snappedWidth = true;
+      } else {
+        colSpan = 1;
+        col = rightEdgeCol - 1;
+      }
+    } else {
+      const maxSpanAtCol = params.originCol + 2 <= params.cols ? 2 : 1;
+      colSpan = nextSpan === 2 && maxSpanAtCol === 2 ? 2 : 1;
+      col = params.originCol;
+      snappedWidth = true;
+    }
+  } else {
+    colSpan = params.originSpan;
+    col = params.originCol;
   }
 
-  const wideWidth = Math.min(maxAllowedWidth, colWidth * 2 + gap);
-  const expandThreshold = colWidth * 1.36;
-  const shrinkThreshold = colWidth * 1.24;
-  const colSpan: TopicCardSpan =
-    currentSpan === 1 ? (clamped > expandThreshold ? 2 : 1) : clamped < shrinkThreshold ? 1 : 2;
+  let rowSpan: TopicCardRowSpan = params.currentRowSpan;
+  let snappedHeight = false;
+  if (params.resizesHeight) {
+    const h1 = cardHeightForRows(1, rowUnit, gap);
+    const h2 = cardHeightForRows(2, rowUnit, gap);
+    const h3 = cardHeightForRows(3, rowUnit, gap);
+    const mid12 = (h1 + h2) / 2;
+    const mid23 = (h2 + h3) / 2;
+    const deadband = 18;
 
-  if (!bypass) {
-    if (Math.abs(clamped - colWidth) <= RESIZE_WIDTH_SNAP_PX) {
-      return { width: colWidth, colSpan: 1, snapped: true };
+    if (params.currentRowSpan === 1) {
+      if (params.rawHeight > mid23 + deadband) rowSpan = 3;
+      else if (params.rawHeight > mid12 + deadband) rowSpan = 2;
+      else rowSpan = 1;
+    } else if (params.currentRowSpan === 2) {
+      if (params.rawHeight < mid12 - deadband) rowSpan = 1;
+      else if (params.rawHeight > mid23 + deadband) rowSpan = 3;
+      else rowSpan = 2;
+    } else {
+      if (params.rawHeight < mid12 - deadband) rowSpan = 1;
+      else if (params.rawHeight < mid23 - deadband) rowSpan = 2;
+      else rowSpan = 3;
     }
-    if (Math.abs(clamped - wideWidth) <= RESIZE_WIDTH_SNAP_PX) {
-      return { width: wideWidth, colSpan: 2, snapped: true };
-    }
+    snappedHeight = true;
   }
 
-  return { width: clamped, colSpan, snapped: false };
+  return {
+    colSpan,
+    rowSpan,
+    col,
+    width: cardWidthForCols(colSpan, params.colWidth, gap),
+    height: cardHeightForRows(rowSpan, rowUnit, gap),
+    snappedWidth,
+    snappedHeight,
+  };
 }
 
-/** Filters and orders topics for the card wall: pinned first, then most recently updated. */
+/**
+ * Applies soft asymptotic rubber-band pull around a snapped grid dimension so resizing feels
+ * responsive to pointer motion while staying visibly anchored to discrete cells.
+ */
+export function elasticPullDimension(snapped: number, raw: number, maxPull = 14): number {
+  const delta = raw - snapped;
+  if (delta === 0) return snapped;
+  const pull = (delta / (1 + Math.abs(delta) / (maxPull * 2.2))) * 0.34;
+  return snapped + Math.max(-maxPull, Math.min(maxPull, pull));
+}
+
+/**
+ * Resolves a pointer drop position into a valid discrete grid cell coordinate, clamping
+ * horizontally within the grid and vertically to avoid creating detached empty rows.
+ */
+export function resolveGridDropSlot(params: {
+  x: number;
+  y: number;
+  colSpan: TopicCardColSpan;
+  cols: number;
+  colWidth: number;
+  maxRow: number;
+  gap?: number;
+  rowUnit?: number;
+}): PinnedCardSlot {
+  const gap = params.gap ?? CARD_GRID_GAP;
+  const rowUnit = params.rowUnit ?? CARD_ROW_UNIT;
+  const colStep = params.colWidth + gap;
+  const rowStep = rowUnit + gap;
+  const maxCol = Math.max(0, params.cols - params.colSpan);
+  const col = colStep > 0 ? Math.min(maxCol, Math.max(0, Math.round(params.x / colStep))) : 0;
+  const row = rowStep > 0 ? Math.min(Math.max(0, params.maxRow), Math.max(0, Math.round(params.y / rowStep))) : 0;
+  return { col, row };
+}
+
+/** Calm palette for parent-subtopic family accents (avoids terra so it never collides with running glow). */
+const FAMILY_ACCENT_PALETTE = [
+  "var(--jade)",
+  "var(--sky)",
+  "var(--plum)",
+  "var(--brand-400)",
+  "var(--amber)",
+] as const;
+
+/** Picks a stable, harmonious accent token for a parent topic and its expanded subtopic cluster. */
+export function topicFamilyAccent(parentId: string): string {
+  let hash = 0;
+  for (let i = 0; i < parentId.length; i += 1) {
+    hash = (hash * 31 + parentId.charCodeAt(i)) | 0;
+  }
+  return FAMILY_ACCENT_PALETTE[Math.abs(hash) % FAMILY_ACCENT_PALETTE.length]!;
+}
+
+/** Filters and orders root topics for the card grid: server-pinned first, then most recently updated. */
 export function filterAndSortCardTopics(
   topics: readonly Topic[],
   filters: TopicFilters,
@@ -333,13 +573,18 @@ export function filterAndSortCardTopics(
     }
     if (filters.statuses.length > 0 && !filters.statuses.includes(topic.status)) return false;
     if (filters.visibility !== "any" && topic.visibility !== filters.visibility) return false;
-    if (filters.runningOnly && (topic.running_agents?.length ?? 0) === 0) return false;
+    if (filters.runningOnly) {
+      const selfRunning = (topic.running_agents?.length ?? 0) > 0;
+      const subRunning = topic.subtopics.some((sub) => (sub.running_agents?.length ?? 0) > 0);
+      if (!selfRunning && !subRunning) return false;
+    }
     if (filters.pendingOnly && !(topic.pending_work > 0)) return false;
     if (filters.projectIds.length > 0 && !(topic.project_id && filters.projectIds.includes(topic.project_id))) return false;
     if (!term) return true;
     if (topic.title.toLowerCase().includes(term)) return true;
     if (topic.last_message?.excerpt?.toLowerCase().includes(term)) return true;
     if (topic.participants.some((item) => item.name?.toLowerCase().includes(term))) return true;
+    if (topic.subtopics.some((sub) => sub.title.toLowerCase().includes(term))) return true;
     if (topic.project_id && projectName(topic.project_id)?.toLowerCase().includes(term)) return true;
     return false;
   });

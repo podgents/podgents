@@ -8779,6 +8779,10 @@ components:
         status: { type: string, enum: [todo, in_progress, awaiting_feedback, done, cancelled] }
         mode: { type: string, enum: [directed, free] }
         owner: { $ref: "#/components/schemas/TopicOwner" }
+        running_agents:
+          type: array
+          items: { type: string }
+          description: 正在该子话题内执行的 Agent
         started_at: { type: string, format: date-time, description: 启动时间；未启动的子话题不返回 }
         created_at: { type: string, format: date-time }
     SubtopicProgress:
