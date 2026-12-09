@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ArrowUp, AtSign, CornerDownRight, Maximize2, Minimize2, Paperclip, Square, Text, Zap } from "lucide-react"
+import { ArrowUp, AtSign, CornerDownRight, Maximize2, Minimize2, Paperclip, Square, SquareSlash, Text, Zap } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { applyRichTextAction } from "@/lib/richText"
@@ -9,15 +9,20 @@ import { useI18n } from "@/lib/i18n"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/cn"
 
-import type { MessageAttachment, MessageDeliveryMode } from "@/lib/conversation"
+import type { ClientConfig } from "@/lib/api"
+import type { Agent } from "@/lib/catalog"
+import type { MessageAttachment, MessageDeliveryMode, TopicResource } from "@/lib/conversation"
 import { draftAttachmentsOf, readDraft, writeDraft } from "@/lib/composerDraft"
 import type { PresenceState } from "@/lib/presence"
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft"
+import { useSlashMenuData } from "@/hooks/useSlashMenuData"
+import { attachmentMarkdownRef, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
 import { AgentAvatar } from "@/components/gent/AgentPresence"
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor"
 import { ComposerToolbar } from "./ComposerToolbar"
+import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu"
 import type { DirectoryEntry, Directory } from "./directory"
 
 export interface ComposerAttachment {
@@ -45,6 +50,14 @@ export interface ComposerProps {
   draftId?: string
   /** Restore the attachments referenced by the draft into the composer (server files; only id and name needed). */
   onRestoreAttachments?: (items: DraftAttachment[]) => void
+  /** Add an already-uploaded server file (e.g. a topic resource chosen from `/`) into the composer draft. */
+  onAttachExisting?: (item: DraftAttachment) => void
+  /** Workspace client config for lazily loading slash menu skills, MCP servers, files, and repositories. */
+  config?: ClientConfig
+  /** Current topic id for lazily loading shared topic files in the slash menu. */
+  topicId?: string
+  /** Preloaded topic resources; when provided, the slash menu reuses them without refetching. */
+  topicResources?: readonly TopicResource[]
   /** Returns true when sent; false leaves the body and attachments in place. */
   onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => void | Promise<boolean>
   /** Reports whether sending with the given mentions targets an active non-appendable run that can be interrupted. */
@@ -99,6 +112,10 @@ export function Composer({
   onPreviewAttachment,
   draftId,
   onRestoreAttachments,
+  onAttachExisting,
+  config,
+  topicId,
+  topicResources,
   onSend,
   canInterrupt,
   restoreDraftRequest = null,
@@ -117,8 +134,22 @@ export function Composer({
   const [mentionOpen, setMentionOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState("")
   const [activeIndex, setActiveIndex] = useState(0)
+  const [slashOpen, setSlashOpen] = useState(false)
+  const [slashQuery, setSlashQuery] = useState("")
+  const [slashTab, setSlashTab] = useState<SlashTab>("all")
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0)
   const editorRef = useRef<ComposerEditorHandle | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const blurTimerRef = useRef<number | null>(null)
+
+  const clearBlurTimer = useCallback(() => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current)
+      blurTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => clearBlurTimer, [clearBlurTimer])
 
   // Save as you type: the input is the draft; clearing it deletes this copy.
   const change = useCallback(
@@ -178,9 +209,40 @@ export function Composer({
     return directory.participants.filter((entry) => (query ? entry.name.toLowerCase().includes(query) : true))
   }, [directory.participants, mentionQuery])
 
+  const participatingAgents = useMemo(
+    () =>
+      directory.participants
+        .map((entry) => entry.agent)
+        .filter((agent): agent is Agent => Boolean(agent)),
+    [directory.participants],
+  )
+
+  const slashData = useSlashMenuData({
+    config,
+    enabled: slashOpen,
+    agents: participatingAgents,
+    topicId,
+    topicResources,
+    canUpload: true,
+    canOpenSubtopic: true,
+  })
+
+  const slashLayout = useMemo(
+    () => buildVisibleSlashLayout(slashData.items, slashQuery, slashTab),
+    [slashData.items, slashQuery, slashTab],
+  )
+
   useEffect(() => {
     setActiveIndex(0)
   }, [mentionQuery, mentionOpen])
+
+  useEffect(() => {
+    setSlashActiveIndex(0)
+  }, [slashQuery, slashTab, slashOpen])
+
+  useEffect(() => {
+    if (!slashOpen) setSlashTab("all")
+  }, [slashOpen])
 
 
   const mentionsInText = useMemo(() => {
@@ -209,6 +271,9 @@ export function Composer({
     setValue("")
     setMentionOpen(false)
     setMentionQuery("")
+    setSlashOpen(false)
+    setSlashQuery("")
+    setSlashTab("all")
     setTall(false)
     onSubmitted?.()
   }
@@ -229,6 +294,61 @@ export function Composer({
     editor?.setMarkdown(`${before}@${entry.name} ${tail}`, `${before}@${entry.name} `.length)
   }
 
+  const selectSlashItem = (item: SlashItem) => {
+    const editor = editorRef.current
+    const before = editor?.textBeforeCaret() ?? ""
+    const tail = (editor?.getMarkdown() ?? "").slice(before.length)
+
+    setSlashOpen(false)
+    setSlashQuery("")
+    setSlashTab("all")
+
+    if (item.action?.kind === "upload") {
+      const next = replaceSlashToken(before, tail, "")
+      editor?.setMarkdown(next.value, next.caret)
+      fileRef.current?.click()
+      return
+    }
+
+    if (item.action?.kind === "subtopic") {
+      const next = replaceSlashToken(before, tail, "")
+      editor?.setMarkdown(next.value, next.caret)
+      onOpenSubtopic()
+      return
+    }
+
+    if (item.action?.kind === "attach") {
+      const replacement = item.insertText ?? attachmentMarkdownRef(item.action.attachment)
+      const next = replaceSlashToken(before, tail, replacement)
+      editor?.setMarkdown(next.value, next.caret)
+      onAttachExisting?.({ ...item.action.attachment, status: "ready" })
+      editor?.focus()
+      return
+    }
+
+    if (item.insertText !== undefined) {
+      const next = replaceSlashToken(before, tail, item.insertText)
+      editor?.setMarkdown(next.value, next.caret)
+      editor?.focus()
+    }
+  }
+
+  const openSlashFromToolbar = () => {
+    const editor = editorRef.current
+    if (!editor) return
+    clearBlurTimer()
+    const before = editor.textBeforeCaret()
+    const needsSpace = before.length > 0 && /[A-Za-z0-9_./:\\~-]/.test(before[before.length - 1]!)
+    editor.insertText(needsSpace ? " /" : "/")
+    setMentionOpen(false)
+    setMentionQuery("")
+    setSlashTab("all")
+    setSlashQuery("")
+    setSlashOpen(true)
+  }
+
+  const activePopup: "mention" | "slash" | null = mentionOpen ? "mention" : slashOpen ? "slash" : null
+
   return (
     <div
       className={cn(
@@ -246,7 +366,15 @@ export function Composer({
         if (value.trim().length === 0 && attachments.length === 0) setTall(false)
       }}
     >
-      <Popover open={mentionOpen} onOpenChange={(open) => setMentionOpen(open)}>
+      <Popover
+        open={activePopup !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setMentionOpen(false)
+            setSlashOpen(false)
+          }
+        }}
+      >
         <PopoverAnchor asChild>
           <InputGroup
             className={cn(
@@ -282,8 +410,16 @@ export function Composer({
               autoFocus={autoFocus}
               onChange={change}
               onMention={(query) => {
+                if (query !== null) clearBlurTimer()
                 setMentionQuery(query ?? "")
                 setMentionOpen(query !== null)
+                if (query !== null) setSlashOpen(false)
+              }}
+              onSlash={(query) => {
+                if (query !== null) clearBlurTimer()
+                setSlashQuery(query ?? "")
+                setSlashOpen(query !== null)
+                if (query !== null) setMentionOpen(false)
               }}
               onSubmit={submit}
               onPasteFiles={(files) => void onUpload(files)}
@@ -320,28 +456,48 @@ export function Composer({
               )}
               maxHeight={compact ? "136px" : tall ? "46dvh" : "220px"}
               onKeyDownCapture={(event) => {
-                // While the mention panel is open, arrows and Enter belong to it, not the body.
-                if (!mentionOpen || candidates.length === 0) return;
-                if (event.key === "ArrowDown") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setActiveIndex((index) => (index + 1) % candidates.length);
-                } else if (event.key === "ArrowUp") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setActiveIndex((index) => (index - 1 + candidates.length) % candidates.length);
-                } else if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const entry = candidates[activeIndex];
-                  if (entry) insertMention(entry);
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setMentionOpen(false);
+                // While the mention or slash panel is open, arrows and Enter belong to it, not the body.
+                if (mentionOpen) {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setMentionOpen(false);
+                    return;
+                  }
+                  if (candidates.length === 0) return;
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setActiveIndex((index) => (index + 1) % candidates.length);
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setActiveIndex((index) => (index - 1 + candidates.length) % candidates.length);
+                  } else if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const entry = candidates[activeIndex];
+                    if (entry) insertMention(entry);
+                  }
+                  return;
                 }
+                handleSlashKeyDown(event, {
+                  open: slashOpen,
+                  items: slashLayout.flatItems,
+                  activeIndex: slashActiveIndex,
+                  setActiveIndex: setSlashActiveIndex,
+                  onSelect: selectSlashItem,
+                  onClose: () => setSlashOpen(false),
+                });
               }}
-              onBlur={() => window.setTimeout(() => setMentionOpen(false), 120)}
+              onBlur={() => {
+                clearBlurTimer()
+                blurTimerRef.current = window.setTimeout(() => {
+                  blurTimerRef.current = null
+                  setMentionOpen(false)
+                  setSlashOpen(false)
+                }, 120)
+              }}
             />
 
             <InputGroupAddon align="block-end" className="flex-wrap justify-start gap-0.5 px-2.5 pb-2.5 pt-0.5">
@@ -373,11 +529,22 @@ export function Composer({
                 aria-label={t("chat.mention")}
                 onClick={() => {
                   editorRef.current?.insertText("@")
+                  setSlashOpen(false)
                   setMentionQuery("")
                   setMentionOpen(true)
                 }}
               >
                 <AtSign className="ic" aria-hidden="true" />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="size-8 rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+                title={t("chat.slash")}
+                aria-label={t("chat.slash")}
+                onClick={openSlashFromToolbar}
+              >
+                <SquareSlash className="ic" aria-hidden="true" />
               </Button>
               <Popover>
                 <PopoverTrigger asChild>
@@ -481,58 +648,70 @@ export function Composer({
             </InputGroupAddon>
           </InputGroup>
         </PopoverAnchor>
-        <PopoverContent
-          side="top"
-          align="start"
-          sideOffset={8}
-          className="w-[min(320px,calc(100vw-24px))] p-1.5"
-          onOpenAutoFocus={(event) => event.preventDefault()}
-          aria-label={t("chat.mention")}
-        >
-          <div className="px-2 py-1.5 text-tiny text-ink-4">{t("chat.mention")}</div>
-          {candidates.length === 0 ? (
-            <div className="px-2 py-1.5 text-mini text-ink-3">{t("topics.filter.emptyTitle")}</div>
-          ) : null}
-          <div role="listbox" aria-label={t("chat.mention")} className="max-h-[min(260px,40dvh)] overflow-y-auto overscroll-contain">
-            {candidates.map((entry, index) => (
-              <button
-                key={`${entry.kind}:${entry.id}`}
-                type="button"
-                role="option"
-                aria-selected={index === activeIndex}
-                className={cn(
-                  "flex min-h-10 w-full items-center gap-2.5 rounded-[9px] px-2 py-1.5 text-left text-body desk:min-h-0",
-                  index === activeIndex ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3",
-                )}
-                onMouseDown={(event) => {
-                  event.preventDefault()
-                  insertMention(entry)
-                }}
-                onPointerDown={(event) => {
-                  if (event.pointerType === "mouse") return
-                  event.preventDefault()
-                  insertMention(entry)
-                }}
-              >
-                {entry.kind === "agent" && entry.who ? (
-                  <AgentAvatar who={entry.who} avatar={entry.avatar} size={26} name={entry.name} state={presence.get(entry.id)?.state ?? "idle"} />
-                ) : (
-                  <UserAvatar name={entry.name} avatar={entry.avatar} size={26} />
-                )}
-                <div className="min-w-0">
-                  <b className="block truncate">{entry.name}</b>
-                  <small className="block text-tiny text-ink-3">
-                    {entry.kind === "agent"
-                      ? `Agent · ${t(`agent.presence.${presence.get(entry.id)?.state ?? "idle"}`)}`
-                      : entry.role === "owner"
-                        ? t("detail.role.owner")
-                        : t("detail.role.member")}
-                  </small>
-                </div>
-              </button>
-            ))}
-          </div>
-        </PopoverContent>
+        {activePopup === "mention" ? (
+          <PopoverContent
+            side="top"
+            align="start"
+            sideOffset={8}
+            className="w-[min(320px,calc(100vw-24px))] p-1.5"
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            aria-label={t("chat.mention")}
+          >
+            <div className="px-2 py-1.5 text-tiny text-ink-4">{t("chat.mention")}</div>
+            {candidates.length === 0 ? (
+              <div className="px-2 py-1.5 text-mini text-ink-3">{t("topics.filter.emptyTitle")}</div>
+            ) : null}
+            <div role="listbox" aria-label={t("chat.mention")} className="max-h-[min(260px,40dvh)] overflow-y-auto overscroll-contain">
+              {candidates.map((entry, index) => (
+                <button
+                  key={`${entry.kind}:${entry.id}`}
+                  type="button"
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  className={cn(
+                    "flex min-h-10 w-full items-center gap-2.5 rounded-[9px] px-2 py-1.5 text-left text-body desk:min-h-0",
+                    index === activeIndex ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3",
+                  )}
+                  onMouseDown={(event) => {
+                    event.preventDefault()
+                    insertMention(entry)
+                  }}
+                  onPointerDown={(event) => {
+                    if (event.pointerType === "mouse") return
+                    event.preventDefault()
+                    insertMention(entry)
+                  }}
+                >
+                  {entry.kind === "agent" && entry.who ? (
+                    <AgentAvatar who={entry.who} avatar={entry.avatar} size={26} name={entry.name} state={presence.get(entry.id)?.state ?? "idle"} />
+                  ) : (
+                    <UserAvatar name={entry.name} avatar={entry.avatar} size={26} />
+                  )}
+                  <div className="min-w-0">
+                    <b className="block truncate">{entry.name}</b>
+                    <small className="block text-tiny text-ink-3">
+                      {entry.kind === "agent"
+                        ? `Agent · ${t(`agent.presence.${presence.get(entry.id)?.state ?? "idle"}`)}`
+                        : entry.role === "owner"
+                          ? t("detail.role.owner")
+                          : t("detail.role.member")}
+                    </small>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </PopoverContent>
+        ) : activePopup === "slash" ? (
+          <SlashMenuContent
+            layout={slashLayout}
+            tab={slashTab}
+            onTabChange={setSlashTab}
+            activeIndex={slashActiveIndex}
+            onActiveIndexChange={setSlashActiveIndex}
+            onSelect={selectSlashItem}
+            loading={slashData.loading}
+          />
+        ) : null}
       </Popover>
 
       {failure ? (
