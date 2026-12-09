@@ -358,6 +358,102 @@ func TestACPAntigravityCommandSerializedConfigMCPAndMidTurnAppend(t *testing.T) 
 	}
 }
 
+// TestACPCommandCodeSerializedModeModelEffortResumeAndUsage covers Command Code's ACP flow:
+// extra flags placed before `acp`, binary candidate fallback to `cmdc`, session/resume with HTTP MCP,
+// serialized session/set_mode(bypass) -> model -> effort -> session/prompt, and non-double-counted usage.
+func TestACPCommandCodeSerializedModeModelEffortResumeAndUsage(t *testing.T) {
+	reg := NewRegistry(nil)
+	reg.SetLookPath(func(name string) (string, error) {
+		if name == "cmdc" {
+			return "/usr/local/bin/cmdc", nil
+		}
+		return "", tools.ErrNotInstalled
+	})
+	bin, err := reg.Binary(tools.CommandCode)
+	if err != nil || bin != "/usr/local/bin/cmdc" {
+		t.Fatalf("Binary(command-code) = (%q, %v), want (/usr/local/bin/cmdc, nil)", bin, err)
+	}
+
+	adapter := acpAdapter{tool: tools.CommandCode, args: []string{"acp"}}
+	args, err := adapter.command(Request{ExtraArgs: []string{"--safe-mode", "acp"}}, "", false, bin)
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	if strings.Join(args, " ") != "/usr/local/bin/cmdc --safe-mode acp" {
+		t.Fatalf("command args = %v", args)
+	}
+
+	var out bytes.Buffer
+	run := &Run{Tool: tools.CommandCode, state: newRunState(), queue: newEventQueue()}
+	servers := []McpServer{{Name: "podgents_docs", Endpoint: "http://127.0.0.1:9002/mcp", Secret: "tok-cc"}}
+	adapter.prepareSession(Request{Dir: "/tmp/work", Model: "claude-sonnet-5-5", ThinkingLevel: "high", Mcp: servers}, "cc-sess-1", true, run)
+	if err := adapter.writeSessionInitial(run, &out, "run tests"); err != nil {
+		t.Fatalf("initial: %v", err)
+	}
+
+	// initialize -> session/resume with HTTP MCP
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+	frames := parseACPOutput(t, out.String())
+	if frames[1]["method"] != "session/resume" {
+		t.Fatalf("command-code resume must use session/resume, got %v", frames[1])
+	}
+	resumeParams, _ := frames[1]["params"].(map[string]any)
+	if mcpList, _ := resumeParams["mcpServers"].([]any); len(mcpList) != 1 {
+		t.Fatalf("expected 1 mcpServer in session/resume, got %v", mcpList)
+	}
+
+	// session/resume response (initial model lacks effort option) -> first sends session/set_mode("bypass")
+	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"cc-sess-1","configOptions":[{"id":"model","category":"model"}]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 3 || frames[2]["method"] != "session/set_mode" {
+		t.Fatalf("expected serialized session/set_mode first, got %v", frames)
+	}
+	modeParams, _ := frames[2]["params"].(map[string]any)
+	if modeParams["modeId"] != "bypass" {
+		t.Fatalf("modeId = %v, want bypass", modeParams["modeId"])
+	}
+
+	// set_mode response -> sends model config option next
+	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 4 || frames[3]["method"] != "session/set_config_option" {
+		t.Fatalf("expected serialized model config option, got %v", frames)
+	}
+	modelParams, _ := frames[3]["params"].(map[string]any)
+	if modelParams["configId"] != "model" || modelParams["value"] != "claude-sonnet-5-5" {
+		t.Fatalf("unexpected model params: %v", modelParams)
+	}
+
+	// model response -> sends effort config option next (fallback configId="effort")
+	adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"configOptions":[]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 5 || frames[4]["method"] != "session/set_config_option" {
+		t.Fatalf("expected serialized effort config option, got %v", frames)
+	}
+	effortParams, _ := frames[4]["params"].(map[string]any)
+	if effortParams["configId"] != "effort" || effortParams["value"] != "high" {
+		t.Fatalf("unexpected effort params: %v", effortParams)
+	}
+
+	// effort response -> dispatches session/prompt (id=6)
+	adapter.parse(`{"jsonrpc":"2.0","id":5,"result":{"configOptions":[]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 6 || frames[5]["method"] != "session/prompt" {
+		t.Fatalf("expected session/prompt after config steps, got %v", frames)
+	}
+
+	// Prompt response with totalTokens == inputTokens + outputTokens must not double-count cached tokens.
+	adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"cc-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"All tests passed."}}}}`, run)
+	doneEvents := adapter.parse(`{"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn","usage":{"totalTokens":1200,"inputTokens":1000,"outputTokens":200,"cachedReadTokens":800,"cachedWriteTokens":100}}}`, run)
+	if len(doneEvents) != 1 || doneEvents[0].Kind != EventTurnCompleted {
+		t.Fatalf("expected turn completed, got %+v", doneEvents)
+	}
+	u := doneEvents[0].Usage
+	if u == nil || u.InputTokens != 1000 || u.OutputTokens != 200 || u.CacheReadInputTokens != 800 || u.CacheWriteInputTokens != 100 || u.TotalTokens != 1200 {
+		t.Fatalf("unexpected usage (must not double-count cache): %+v", u)
+	}
+}
+
 func parseACPOutput(t *testing.T, raw string) []map[string]any {
 	t.Helper()
 	frames := make([]map[string]any, 0, 4)

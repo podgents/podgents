@@ -43,6 +43,7 @@
 | Cline CLI | `cline` | ACP v1 | 已验证 | — | — | `cline` |
 | Kilo Code CLI | `kilo` | ACP v1 | 已验证 | — | — | `@kilocode/cli` |
 | Goose | `goose` | ACP v1 | 已验证 | — | — | `aaif-goose/goose` |
+| Command Code | `command-code` | ACP v1 | 已验证 | — | — | `command-code` |
 
 “已核验版本”是最近一次在本机真实运行确认过的版本号；最低支持版本是兼容下界，由
 `daemon/configs/daemon.example.yaml` 的 `min_versions` 固化，当前对四个工具设门
@@ -141,18 +142,19 @@
 ### ACP v1
 
 - 请求：`initialize`（protocolVersion 1）、`session/new`、`session/load`、`session/resume`、
-  `session/set_model`、`session/set_config_option`、`session/prompt`、`session/cancel`。
+  `session/set_mode`、`session/set_model`、`session/set_config_option`、`session/prompt`、`session/cancel`。
 - 通知：`session/update`，`sessionUpdate` 取 `agent_message_chunk`、`agent_thought_chunk`、
   `tool_call`、`tool_call_update`、`usage_update`。
 - 非交互授权：`session/request_permission` 由客户端自动选 allow 选项（优先会话级 allow，
   否则 `allow_once` / `allow*`，最后回退首个选项），因此不需要人工批准；Gemini、TRAE、
-  Kiro、Grok、Antigravity 另外在启动参数里直接关掉审批；Cline 传 `--acp --auto-approve true`。
+  Kiro、Grok、Antigravity 另外在启动参数里直接关掉审批；Cline 传 `--acp --auto-approve true`；
+  Command Code 在首轮前通过 `session/set_mode` 切换到 `bypass`。
 - 运行中追加与续接：基础 ACP 无运行中追加入口，Kiro（`_session/steer`）、Grok（`_x.ai/interject`）
   与 Antigravity（并发 `session/prompt`）支持运行中追加；续接默认先试 `session/load`，失败回退
-  `session/resume`（Kimi / Hermes / Reasonix / ZeroClaw / Antigravity 优先走 `session/resume`）。
+  `session/resume`（Kimi / Hermes / Reasonix / ZeroClaw / Antigravity / Command Code 优先走 `session/resume`）。
 - 模型目录与切换：同时解析 `models.availableModels` 与 `configOptions`（`category: "model"` /
   `"thought_level"`）。会话建立后若 `session/new` 返回了 `model` 配置项，则优先用
-  `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo / Antigravity），否则走
+  `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo / Antigravity / Command Code），否则走
   `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw
   不支持动态切模型，故不探测模型表）。
 - Antigravity：`agy acp --dangerously-skip-permissions`（并附 `--add-dir <cwd>`），支持
@@ -171,12 +173,17 @@
   与 `effort`）、`usage_update` + `PromptResponse` 用量及 `.kilo/skills` / `~/.kilo/skills` 技能目录。
 - Goose：`acp`，支持 `loadSession`、`mcpServers`（HTTP）、`PromptResponse.usage`、`configOptions`
   （`model` 与 `thinking_effort`，走 `session/set_config_option`）及 `.agents/skills` / `~/.agents/skills`。
+- Command Code：`command-code acp`（探测回退 `cmdc` / `commandcode`，避开 Windows 的 `cmd.exe`），
+  支持 `session/resume`、串行 `session/set_mode`（`bypass`）与 `session/set_config_option`
+  （`model` / `effort`）、HTTP `mcpServers` 注入、`PromptResponse.usage` + `usage_update`、
+  `~/.commandcode/mcp.json` 本机 MCP 发现以及 `.commandcode/skills` / `~/.commandcode/skills`
+  技能目录；登录态走 `status --json`，模型目录优先走 ACP `session/new` 并回退 `--no-auto-update --list-models`。
 
 ### 探测命令
 
 - 所有工具：`--version` 取版本。
 - Claude Code：`auth status`；Codex：`login status`；Pi：`auth check --provider <p> --json --no-refresh`；
-  Qoder：`--list-models`；Cursor：`status`。
+  Qoder：`--list-models`；Cursor：`status`；Command Code：`status --json`。
 - 能力矩阵只读 `--help` 中真实存在的参数；无法读取帮助或无法确认机制时标为不支持。
 
 ## 3. 变更落点

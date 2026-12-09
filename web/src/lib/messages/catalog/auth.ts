@@ -5,7 +5,7 @@ export const authMessages = {
   zh: {
     "login.headlineLead": "把 AI 助手，",
     "login.headlineAccent": "变成并肩交付的团队。",
-    "login.heroBody": "把 Claude Code、Codex、Gemini 等 29+ 编程助手请进同一个工作空间。聊需求、写代码、点一下批上线，全部连在一起。",
+    "login.heroBody": "把 Claude Code、Codex、Gemini 等 30+ 编程助手请进同一个工作空间。聊需求、写代码、点一下批上线，全部连在一起。",
     "login.featureTopics": "围绕话题协作",
     "login.featureDelivery": "从代码到运行",
     "login.featureTrace": "每一步可追溯",
@@ -108,7 +108,7 @@ export const authMessages = {
   en: {
     "login.headlineLead": "Turn coding agents ",
     "login.headlineAccent": "into a team that ships.",
-    "login.heroBody": "Bring Claude Code, Codex, Gemini, and 29+ coding CLIs into one workspace. Plan, code, approve deploys, and ship together without losing context.",
+    "login.heroBody": "Bring Claude Code, Codex, Gemini, and 30+ coding CLIs into one workspace. Plan, code, approve deploys, and ship together without losing context.",
     "login.featureTopics": "Work in topics",
     "login.featureDelivery": "From code to running",
     "login.featureTrace": "Every step traceable",

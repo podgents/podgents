@@ -90,7 +90,7 @@ func (a acpAdapter) command(req Request, sessionID string, resume bool, binary s
 		args = append(prefix, "stdio")
 		return append([]string{binary}, args...), nil
 	}
-	if a.tool == tools.Kimi && len(args) == 1 && args[0] == "acp" && len(extra) > 0 {
+	if (a.tool == tools.Kimi || a.tool == tools.CommandCode) && len(args) == 1 && args[0] == "acp" && len(extra) > 0 {
 		return append(append([]string{binary}, extra...), "acp"), nil
 	}
 	args = append(args, extra...)
@@ -360,9 +360,9 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 	delete(session.inflight, reqID)
 	session.mu.Unlock()
 	if frame.Error != nil {
-		// Non-fatal configuration methods: if an ACP runtime rejects set_model, set_config_option,
+		// Non-fatal configuration methods: if an ACP runtime rejects set_mode, set_model, set_config_option,
 		// or Kiro's effort command, keep the session alive and continue with the prompt.
-		if method == "session/set_model" || method == "session/set_config_option" || method == "_kiro.dev/commands/execute" {
+		if method == "session/set_mode" || method == "session/set_model" || method == "session/set_config_option" || method == "_kiro.dev/commands/execute" {
 			a.afterConfigStep(session)
 			return nil
 		}
@@ -385,7 +385,7 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 		return a.afterInitialize(session, run, now)
 	case "session/new", "session/load", "session/resume":
 		return a.afterSession(session, frame.Result, run, now)
-	case "session/set_model", "session/set_config_option", "_kiro.dev/commands/execute":
+	case "session/set_mode", "session/set_model", "session/set_config_option", "_kiro.dev/commands/execute":
 		a.afterConfigStep(session)
 		return nil
 	case "session/prompt":
@@ -439,7 +439,7 @@ func selectACPPermissionOption(params json.RawMessage) string {
 
 func acpResumeMethod(tool tools.Tool) string {
 	switch tool {
-	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity:
+	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode:
 		return "session/resume"
 	default:
 		return "session/load"
@@ -512,7 +512,17 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 	if session.sessionID != "" {
 		run.setSession(session.sessionID)
 	}
-	configCalls := make([]acpConfigCall, 0, 2)
+	configCalls := make([]acpConfigCall, 0, 3)
+	if a.tool == tools.CommandCode && session.sessionID != "" {
+		// Command Code ACP starts in "default" approval mode; switch to "bypass" for unattended runs.
+		configCalls = append(configCalls, acpConfigCall{
+			method: "session/set_mode",
+			params: map[string]any{
+				"sessionId": session.sessionID,
+				"modeId":    "bypass",
+			},
+		})
+	}
 	if session.model != "" && a.supportsSetModel() {
 		modelConfigID := ""
 		for _, opt := range payload.ConfigOptions {
@@ -550,6 +560,9 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 				break
 			}
 		}
+		if configID == "" && a.tool == tools.CommandCode {
+			configID = "effort"
+		}
 		if configID != "" {
 			configCalls = append(configCalls, acpConfigCall{
 				method: "session/set_config_option",
@@ -572,9 +585,10 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			})
 		}
 	}
-	// Antigravity processes ACP JSON-RPC requests concurrently, so model and thought_level
-	// config updates must complete sequentially before the first prompt is dispatched.
-	if a.tool == tools.Antigravity && len(configCalls) > 0 {
+	// Antigravity and Command Code process ACP configuration updates asynchronously (model switches
+	// reject overlapping requests while settling), so config calls must complete sequentially before
+	// the first prompt is dispatched.
+	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode) && len(configCalls) > 0 {
 		session.awaitingConfig = true
 		session.pendingConfigs = configCalls[1:]
 		first := configCalls[0]
@@ -845,10 +859,12 @@ func parseACPUsagePayload(raw json.RawMessage) (Usage, bool) {
 		OutputTokens      *int64 `json:"outputTokens"`
 		CachedReadTokens  *int64 `json:"cachedReadTokens"`
 		CachedWriteTokens *int64 `json:"cachedWriteTokens"`
+		TotalTokens       *int64 `json:"totalTokens"`
 		InputSnake        *int64 `json:"input_tokens"`
 		OutputSnake       *int64 `json:"output_tokens"`
 		CacheReadSnake    *int64 `json:"cache_read_input_tokens"`
 		CacheWriteSnake   *int64 `json:"cache_creation_input_tokens"`
+		TotalSnake        *int64 `json:"total_tokens"`
 	}
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return Usage{Completeness: CompletenessMissing}, false
@@ -869,6 +885,10 @@ func parseACPUsagePayload(raw json.RawMessage) (Usage, bool) {
 	if cacheWrite == nil {
 		cacheWrite = fields.CacheWriteSnake
 	}
+	totalTok := fields.TotalTokens
+	if totalTok == nil {
+		totalTok = fields.TotalSnake
+	}
 	if inTok == nil && outTok == nil && cacheRead == nil && cacheWrite == nil {
 		return Usage{Completeness: CompletenessMissing}, false
 	}
@@ -880,13 +900,21 @@ func parseACPUsagePayload(raw json.RawMessage) (Usage, bool) {
 	if outTok != nil {
 		usage.OutputTokens = *outTok
 	}
+	var cacheSum int64
 	if cacheRead != nil {
 		usage.CacheReadInputTokens = *cacheRead
-		usage.InputTokens += *cacheRead
+		cacheSum += *cacheRead
 	}
 	if cacheWrite != nil {
 		usage.CacheWriteInputTokens = *cacheWrite
-		usage.InputTokens += *cacheWrite
+		cacheSum += *cacheWrite
+	}
+	// When totalTokens already equals inputTokens + outputTokens (and inputTokens covers cached
+	// tokens), inputTokens already includes cache reads/writes; otherwise fold cache into input.
+	inputIncludesCache := totalTok != nil && inTok != nil && outTok != nil &&
+		*totalTok == *inTok+*outTok && *inTok >= cacheSum
+	if !inputIncludesCache {
+		usage.InputTokens += cacheSum
 	}
 	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	return usage, true
