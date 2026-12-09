@@ -479,6 +479,7 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 	m.state.WorkspaceMount = inst.WorkspaceMount
 	m.state.StartedAt = &now
 	m.state.LastActivityAt = &now
+	m.applyActivityAttributionLocked()
 	m.persistLocked()
 	return m.state, nil
 }
@@ -597,14 +598,26 @@ func (m *Manager) CopyOut(ctx context.Context, guestPath, hostPath, workspaceOve
 	return err
 }
 
-// TouchActivity refreshes the idle-sleep deadline in memory and on disk.
+// TouchActivity refreshes the idle-sleep deadline and records active run provenance on disk.
 func (m *Manager) TouchActivity() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.syncPersistedStateLocked()
 	now := m.now().UTC()
 	m.state.LastActivityAt = &now
+	m.applyActivityAttributionLocked()
 	m.persistLocked()
+}
+
+func (m *Manager) applyActivityAttributionLocked() {
+	if topicID := strings.TrimSpace(os.Getenv("PODGENTS_TOPIC_ID")); topicID != "" {
+		m.state.LastTopicID = topicID
+		m.state.LastTopicTitle = strings.TrimSpace(os.Getenv("PODGENTS_TOPIC_TITLE"))
+	}
+	if agentID := strings.TrimSpace(os.Getenv("PODGENTS_AGENT_ID")); agentID != "" {
+		m.state.LastAgentID = agentID
+		m.state.LastAgentName = strings.TrimSpace(os.Getenv("PODGENTS_AGENT_NAME"))
+	}
 }
 
 // CheckIdleOnce stops the virtual desktop if it has exceeded idle_sleep_minutes with zero viewers.

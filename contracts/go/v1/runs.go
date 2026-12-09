@@ -202,13 +202,16 @@ type RunAttachment struct {
 // RunLease is a successfully claimed lease. The control plane has assembled the prompt and
 // input scope.
 type RunLease struct {
-	RunID     string `json:"run_id"`
-	AttemptID string `json:"attempt_id"`
-	TopicID   string `json:"topic_id"`
-	RoundID   string `json:"round_id"`
-	AgentID   string `json:"agent_id"`
-	SlotID    string `json:"slot_id,omitempty"`
-	MachineID string `json:"machine_id"`
+	RunID          string `json:"run_id"`
+	AttemptID      string `json:"attempt_id"`
+	TopicID        string `json:"topic_id"`
+	TopicTitle     string `json:"topic_title,omitempty"`
+	RoundID        string `json:"round_id"`
+	AgentID        string `json:"agent_id"`
+	AgentName      string `json:"agent_name,omitempty"`
+	BrowserSession string `json:"browser_session,omitempty"`
+	SlotID         string `json:"slot_id,omitempty"`
+	MachineID      string `json:"machine_id"`
 	// CorrelationID is the logical work identifier: reused on retries, not recreated.
 	CorrelationID  string    `json:"correlation_id"`
 	Trigger        string    `json:"trigger"`

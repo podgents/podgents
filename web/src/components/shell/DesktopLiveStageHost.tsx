@@ -238,7 +238,8 @@ export function TopbarLiveStagePill({
   const isLive = Boolean(status.sessionCount > 0 || status.foregroundActive);
   const isAttention = Boolean(status.foregroundPending);
   const accent = accentColorForKind(status.activeSessionKind, isAttention);
-  const label = status.activeSessionTitle || t("bot.desktop.stageTitle");
+  const provenanceLabel = [status.activeSessionAgentName, status.activeSessionTopicTitle].filter(Boolean).join(" · ");
+  const label = provenanceLabel || status.activeSessionTitle || t("bot.desktop.stageTitle");
   const isOpen = status.visible && status.mode !== "collapsed";
 
   return (

@@ -9,6 +9,7 @@ import { Pill } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
 import {
+  desktopLiveStageBridge,
   desktopPermissionsBridge,
   localRuntimeBridge,
   type DesktopPermissionsSnapshot,
@@ -21,6 +22,7 @@ import {
   getLocalRuntimeStatus,
   type StandaloneMachine,
 } from "@/lib/infra";
+import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
 
 const KEEP_STANDALONE_STORAGE_KEY = "podgents:desktop:keep-standalone";
@@ -101,6 +103,7 @@ export function DesktopRuntimeSync() {
   const session = useSession();
   const bridge = localRuntimeBridge();
   const permissionsBridge = desktopPermissionsBridge();
+  const liveStageBridge = desktopLiveStageBridge();
   const workspaceId = session.config.workspaceId ?? "";
   const workspaceName = session.workspace?.name;
   const userId = session.user?.id ?? "";
@@ -113,6 +116,15 @@ export function DesktopRuntimeSync() {
   const [stopStandalone, setStopStandalone] = useState(true);
   const [busy, setBusy] = useState(false);
   const [permissionsBlocking, setPermissionsBlocking] = useState(false);
+
+  // Navigate to the topic when the user clicks a topic provenance badge or docks the floating stage window.
+  useEffect(() => {
+    if (!liveStageBridge?.onOpenTopic || !authenticated) return;
+    return liveStageBridge.onOpenTopic((topicId) => {
+      const trimmed = topicId.trim();
+      if (trimmed) navigate(`topics/${trimmed}`);
+    });
+  }, [liveStageBridge, authenticated]);
 
   // Wait until the first-run permissions onboarding modal closes before presenting the runtime choice.
   useEffect(() => {

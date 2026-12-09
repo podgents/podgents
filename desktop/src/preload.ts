@@ -83,7 +83,19 @@ interface DesktopLiveStageSessionSummary {
   id: string;
   kind: "browser" | "desktop" | "virtual";
   title: string;
+  sessionName?: string;
+  url?: string;
+  appName?: string;
+  windowTitle?: string;
+  lastCommand?: string;
+  status?: "running" | "idle" | "error";
+  recentActions?: string[];
+  topicId?: string;
+  topicTitle?: string;
+  agentId?: string;
+  agentName?: string;
   active: boolean;
+  updatedAt?: number;
 }
 
 interface DesktopLiveStageEmbeddedBounds {
@@ -94,6 +106,15 @@ interface DesktopLiveStageEmbeddedBounds {
   visible: boolean;
 }
 
+interface DesktopFramePreview {
+  data: string;
+  contentType: string;
+  width: number;
+  height: number;
+  title?: string;
+  appName?: string;
+}
+
 interface DesktopLiveStageStatus {
   enabled: boolean;
   visible: boolean;
@@ -102,6 +123,10 @@ interface DesktopLiveStageStatus {
   sessionCount: number;
   activeSessionTitle?: string;
   activeSessionKind?: "browser" | "desktop" | "virtual";
+  activeSessionTopicId?: string;
+  activeSessionTopicTitle?: string;
+  activeSessionAgentId?: string;
+  activeSessionAgentName?: string;
   foregroundPending: boolean;
   foregroundActive: boolean;
   sessions: DesktopLiveStageSessionSummary[];
@@ -217,7 +242,11 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
     open: (mode?: "mini" | "expanded", sessionId?: string) =>
       ipcRenderer.invoke("podgents:live-stage:open", mode, sessionId) as Promise<DesktopLiveStageStatus>,
     hide: () => ipcRenderer.invoke("podgents:live-stage:hide") as Promise<DesktopLiveStageStatus>,
+    captureDesktopFrame: () =>
+      ipcRenderer.invoke("podgents:live-stage:capture-desktop") as Promise<DesktopFramePreview | null>,
+    focusDesktopApp: () => ipcRenderer.invoke("podgents:live-stage:focus-desktop") as Promise<boolean>,
     onStatus: (callback: (status: DesktopLiveStageStatus) => void) => subscribe("podgents:live-stage:status", callback),
+    onOpenTopic: (callback: (topicId: string) => void) => subscribe("podgents:live-stage:open-topic", callback),
   },
   virtualDesktop: {
     status: () => ipcRenderer.invoke("podgents:vdesktop:status"),
