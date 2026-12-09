@@ -102,8 +102,10 @@ Rules:
 ### SSH gateway and terminals
 
 - The SSH gateway is optional and rides the existing HTTPS port as WebSockets
-  (`/api/v1/shell/ssh`, `/api/v1/shell/web`); no extra port is opened. A reverse proxy must forward
-  the upgrade headers (see [SELF-HOSTING.md](SELF-HOSTING.md#reverse-proxy-and-web-terminal)).
+  (`/api/v1/shell/ssh`, `/api/v1/shell/web`); live remote desktop/browser stage streaming and
+  takeover shares the same HTTPS port over WebSocket (`/api/v1/bot/stage/web`), so no extra port is
+  opened. A reverse proxy must forward the upgrade headers for all three endpoints (see
+  [SELF-HOSTING.md](SELF-HOSTING.md#reverse-proxy-and-websockets)).
 - The SSH username carries the target (`machine/<id>` or `pod/<cluster>/<namespace>/<pod>`), the password
   is the platform token, and permissions are re-checked whenever a channel opens. Machine terminals
   need `infra.machine.shell`, pod terminals need `infra.cluster.pod_exec`; both are administrator-only
