@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,12 @@ import (
 // maxArtifactBytes is the hard limit for a single artifact: artifacts are compressed binaries, normally far smaller.
 // The limit only guards against an infinite stream; it is not used for business decisions.
 const maxArtifactBytes = 512 << 20
+
+const (
+	defaultDownloadAttempts   = 4
+	defaultDownloadRetryDelay = 2 * time.Second
+	maxDownloadRetryDelay     = 30 * time.Second
+)
 
 // Artifact is an artifact reference issued by the control plane. The URL may only come from the control plane and cannot be overridden externally.
 type Artifact struct {
@@ -141,11 +148,58 @@ func writeMeta(path string, meta artifactMeta) error {
 	return os.Rename(temp, path)
 }
 
-// download fetches the artifact with the machine credential and limits the size while writing.
+// download fetches the artifact with the machine credential, retrying transient network and
+// stream errors with backoff and resuming partial downloads via Range requests when supported.
 func (c *Controller) download(ctx context.Context, artifact Artifact, dest string) error {
+	_ = os.Remove(dest)
+	client := c.opts.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Minute}
+	}
+	baseDelay := c.downloadRetryDelay
+	if baseDelay <= 0 {
+		baseDelay = defaultDownloadRetryDelay
+	}
+
+	var lastErr error
+	for attempt := 1; attempt <= defaultDownloadAttempts; attempt++ {
+		offset := partialFileSize(dest, artifact.Size)
+		retryable, resetPartial, err := c.downloadAttempt(ctx, client, artifact, dest, offset)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if resetPartial {
+			_ = os.Remove(dest)
+		}
+		if !retryable || attempt == defaultDownloadAttempts || ctx.Err() != nil {
+			return lastErr
+		}
+		delay := downloadBackoff(baseDelay, attempt)
+		c.opts.Logger.Warn("update_download_retry",
+			"target", artifact.Version,
+			"attempt", attempt,
+			"max_attempts", defaultDownloadAttempts,
+			"backoff", delay.String(),
+			"error", err.Error())
+		if err := sleepWithContext(ctx, delay); err != nil {
+			return err
+		}
+	}
+	return lastErr
+}
+
+type localIOError struct {
+	err error
+}
+
+func (e localIOError) Error() string { return e.err.Error() }
+func (e localIOError) Unwrap() error { return e.err }
+
+func (c *Controller) downloadAttempt(ctx context.Context, client *http.Client, artifact Artifact, dest string, offset int64) (retryable bool, resetPartial bool, err error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, artifact.URL, nil)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	request.Header.Set("Accept", "application/gzip")
 	switch {
@@ -154,35 +208,189 @@ func (c *Controller) download(ctx context.Context, artifact Artifact, dest strin
 	case c.opts.MachineToken != "":
 		request.Header.Set("Authorization", "Bearer "+c.opts.MachineToken)
 	}
-	client := c.opts.HTTP
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Minute}
+	if offset > 0 {
+		request.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		if artifact.SHA256 != "" {
+			request.Header.Set("If-Range", `"`+artifact.SHA256+`"`)
+		}
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return ctx.Err() == nil, false, err
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("download artifact: HTTP %d", response.StatusCode)
+
+	var writeOffset int64
+	switch response.StatusCode {
+	case http.StatusOK:
+		writeOffset = 0
+	case http.StatusPartialContent:
+		if offset <= 0 || !validContentRange(response.Header.Get("Content-Range"), offset, artifact.Size) {
+			return true, true, fmt.Errorf("download artifact: unexpected content-range %q", response.Header.Get("Content-Range"))
+		}
+		writeOffset = offset
+	case http.StatusRequestedRangeNotSatisfiable:
+		if offset > 0 {
+			return true, true, fmt.Errorf("download artifact: HTTP %d", response.StatusCode)
+		}
+		return false, true, fmt.Errorf("download artifact: HTTP %d", response.StatusCode)
+	default:
+		return isRetryableHTTPStatus(response.StatusCode), false, fmt.Errorf("download artifact: HTTP %d", response.StatusCode)
 	}
-	file, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
+
+	var file *os.File
+	if writeOffset > 0 {
+		file, err = os.OpenFile(dest, os.O_WRONLY, 0o600)
+		if err != nil {
+			return false, false, localIOError{err: err}
+		}
+		if err := file.Truncate(writeOffset); err != nil {
+			_ = file.Close()
+			return false, false, localIOError{err: err}
+		}
+		if _, err := file.Seek(writeOffset, io.SeekStart); err != nil {
+			_ = file.Close()
+			return false, false, localIOError{err: err}
+		}
+	} else {
+		file, err = os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return false, false, localIOError{err: err}
+		}
 	}
 	defer func() { _ = file.Close() }()
-	limit := int64(maxArtifactBytes)
+
+	limit := int64(maxArtifactBytes) - writeOffset
 	if artifact.Size > 0 {
-		limit = artifact.Size + 1
+		limit = artifact.Size - writeOffset + 1
 	}
-	written, err := io.Copy(file, io.LimitReader(response.Body, limit))
-	if err != nil {
-		return err
+	if limit < 0 {
+		limit = 0
 	}
-	if artifact.Size > 0 && written != artifact.Size {
-		return fmt.Errorf("download artifact: got %d bytes, expected %d", written, artifact.Size)
+	written, copyErr := copyUpstreamToFile(file, io.LimitReader(response.Body, limit))
+	if copyErr != nil {
+		var localErr localIOError
+		if errors.As(copyErr, &localErr) {
+			return false, false, copyErr
+		}
+		return ctx.Err() == nil, false, copyErr
 	}
-	return file.Sync()
+	total := writeOffset + written
+	if artifact.Size > 0 && total != artifact.Size {
+		if total > artifact.Size {
+			return false, true, fmt.Errorf("download artifact: got %d bytes, expected %d", total, artifact.Size)
+		}
+		return true, false, fmt.Errorf("download artifact: got %d bytes, expected %d", total, artifact.Size)
+	}
+	if err := file.Sync(); err != nil {
+		return false, false, localIOError{err: err}
+	}
+	return false, false, nil
+}
+
+func copyUpstreamToFile(dst *os.File, src io.Reader) (int64, error) {
+	buf := make([]byte, 32*1024)
+	var written int64
+	for {
+		nr, readErr := src.Read(buf)
+		if nr > 0 {
+			nw, writeErr := dst.Write(buf[:nr])
+			if nw > 0 {
+				written += int64(nw)
+			}
+			if writeErr != nil {
+				return written, localIOError{err: writeErr}
+			}
+			if nr != nw {
+				return written, localIOError{err: io.ErrShortWrite}
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return written, nil
+			}
+			return written, readErr
+		}
+	}
+}
+
+func partialFileSize(path string, expectedSize int64) int64 {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0
+	}
+	size := info.Size()
+	if size <= 0 || size >= maxArtifactBytes {
+		return 0
+	}
+	if expectedSize > 0 && size >= expectedSize {
+		return 0
+	}
+	return size
+}
+
+func validContentRange(header string, expectedStart, expectedSize int64) bool {
+	if !strings.HasPrefix(header, "bytes ") {
+		return false
+	}
+	spec := strings.TrimPrefix(header, "bytes ")
+	rangePart, totalPart, ok := strings.Cut(spec, "/")
+	if !ok {
+		return false
+	}
+	startStr, endStr, ok := strings.Cut(rangePart, "-")
+	if !ok {
+		return false
+	}
+	start, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || start != expectedStart {
+		return false
+	}
+	end, err := strconv.ParseInt(endStr, 10, 64)
+	if err != nil || end < start {
+		return false
+	}
+	if totalPart != "*" {
+		total, err := strconv.ParseInt(totalPart, 10, 64)
+		if err != nil || end >= total {
+			return false
+		}
+		if expectedSize > 0 && total != expectedSize {
+			return false
+		}
+	}
+	return true
+}
+
+func isRetryableHTTPStatus(status int) bool {
+	return status == http.StatusRequestTimeout ||
+		status == http.StatusTooManyRequests ||
+		(status >= 500 && status <= 599)
+}
+
+func downloadBackoff(base time.Duration, attempt int) time.Duration {
+	delay := base
+	for i := 1; i < attempt; i++ {
+		if delay >= maxDownloadRetryDelay/2 {
+			return maxDownloadRetryDelay
+		}
+		delay *= 2
+	}
+	if delay > maxDownloadRetryDelay {
+		return maxDownloadRetryDelay
+	}
+	return delay
+}
+
+func sleepWithContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func verifyFile(path, expected string, expectedSize int64) error {

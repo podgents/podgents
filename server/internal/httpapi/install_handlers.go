@@ -78,16 +78,29 @@ func (s *Server) handleInstallArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = artifact.Body.Close() }()
+	serveArtifact(w, r, artifact, true)
+}
 
+// serveArtifact writes artifact download headers and serves seekable bodies with Range support.
+func serveArtifact(w http.ResponseWriter, r *http.Request, artifact install.Artifact, includeDigest bool) {
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", "attachment; filename="+artifact.Name)
-	w.Header().Set("Content-Length", strconv.FormatInt(artifact.Size, 10))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-PodGents-Artifact-Version", artifact.Version)
-	// Digest is emitted as RFC 3230 sha-256=base64 for generic tools to verify;
-	// the install script treats the manifest sha256 as authoritative.
-	w.Header().Set("Digest", "sha-256="+base64SHA256(artifact.SHA256))
+	if includeDigest {
+		// Digest is emitted as RFC 3230 sha-256=base64 for generic tools to verify;
+		// the install script treats the manifest sha256 as authoritative.
+		w.Header().Set("Digest", "sha-256="+base64SHA256(artifact.SHA256))
+	}
 	w.Header().Set("X-PodGents-Artifact-Sha256", artifact.SHA256)
+	if rs, ok := artifact.Body.(io.ReadSeeker); ok {
+		if artifact.SHA256 != "" {
+			w.Header().Set("ETag", `"`+artifact.SHA256+`"`)
+		}
+		http.ServeContent(w, r, artifact.Name, artifact.ModTime, rs)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(artifact.Size, 10))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, artifact.Body)
 }

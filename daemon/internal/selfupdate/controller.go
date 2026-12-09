@@ -91,6 +91,8 @@ type Controller struct {
 	// activeToken is the target currently being processed; a change resets the defer timer.
 	activeToken string
 	deferSince  time.Time
+	// downloadRetryDelay overrides the base retry backoff for artifact downloads (tests only).
+	downloadRetryDelay time.Duration
 }
 
 // New constructs a controller.

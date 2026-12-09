@@ -132,14 +132,18 @@ type Options struct {
 	Targets []string
 	// LocalDir is the local artifact directory (manifest.json + podgents-agent-*.tar.gz).
 	LocalDir string
+	// CacheDir is the local cache directory for artifacts downloaded from GitHub releases.
+	CacheDir string
 	// GitHubRepo is the repository holding releases (owner/name).
 	GitHubRepo string
 	// GitHubTokenEnv names the environment variable holding an optional read-only token.
 	GitHubTokenEnv string
 	// OfflineAfter is the same threshold as the machine module, turning last_seen_at into online/offline.
 	OfflineAfter time.Duration
-	// HTTPClient is used for the GitHub API; empty uses a default client with timeout.
+	// HTTPClient is used for GitHub API metadata requests; empty uses a default client with short timeout.
 	HTTPClient *http.Client
+	// DownloadClient is used for large artifact downloads; empty uses a client without a whole-body timeout.
+	DownloadClient *http.Client
 	// Logger records artifact source warnings (never tokens).
 	Logger *slog.Logger
 	// Now lets tests control time.
@@ -167,8 +171,12 @@ func New(pool *pgxpool.Pool, opts Options) *Service {
 	if opts.OfflineAfter <= 0 {
 		opts.OfflineAfter = 90 * time.Second
 	}
+	userClient := opts.HTTPClient
 	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: 60 * time.Second}
+		opts.HTTPClient = newMetadataHTTPClient()
+	}
+	if opts.DownloadClient == nil {
+		opts.DownloadClient = newDownloadHTTPClient(userClient)
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -219,9 +227,21 @@ func newSource(opts Options) (artifactSource, []string) {
 				warnings = append(warnings, "github_token_env_empty")
 			}
 		}
+		cacheDir := strings.TrimSpace(opts.CacheDir)
+		if cacheDir == "" {
+			cacheDir = filepath.Join(os.TempDir(), "podgents-artifacts-cache")
+		}
 		return &githubSource{
-			repo: repo, token: token, version: version,
-			client: opts.HTTPClient, apiBase: "https://api.github.com", ttl: 60 * time.Second,
+			repo:           repo,
+			token:          token,
+			version:        version,
+			client:         opts.HTTPClient,
+			downloadClient: opts.DownloadClient,
+			apiBase:        "https://api.github.com",
+			ttl:            60 * time.Second,
+			cacheDir:       cacheDir,
+			logger:         opts.Logger,
+			now:            opts.Now,
 		}, warnings
 	}
 	return nil, []string{"artifacts.source_missing"}
@@ -229,6 +249,16 @@ func newSource(opts Options) (artifactSource, []string) {
 
 // Configured reports whether both a pinned version and an artifact source are present.
 func (s *Service) Configured() bool { return s != nil && s.source != nil }
+
+// Close cancels any in-flight background artifact cache downloads.
+func (s *Service) Close() {
+	if s == nil || s.source == nil {
+		return
+	}
+	if closer, ok := s.source.(interface{ Close() }); ok {
+		closer.Close()
+	}
+}
 
 // Platforms returns the os/arch list derived from the allowlist.
 func (s *Service) Platforms() []string {
@@ -368,6 +398,7 @@ type Artifact struct {
 	SHA256  string
 	Version string
 	Name    string
+	ModTime time.Time
 }
 
 // Artifact downloads an allowlisted artifact using a connect token.
@@ -396,6 +427,7 @@ func (s *Service) Artifact(ctx context.Context, plainToken, osName, arch string)
 	return Artifact{
 		Body: body, Size: target.Size, SHA256: target.SHA256,
 		Version: manifest.Version, Name: ArtifactName(manifest.Version, osName, arch),
+		ModTime: readerModTime(body),
 	}, nil
 }
 
@@ -484,29 +516,9 @@ type ArtifactTarget struct {
 // (unused, unexpired) while updates use machine credentials, so token checks happen
 // at the HTTP layer and this only verifies version, allowlist and manifest consistency.
 func (s *Service) Target(ctx context.Context, osName, arch string) (ArtifactTarget, error) {
-	if !s.Configured() {
-		return ArtifactTarget{}, errSourceUnconfigured
-	}
-	if !allowedTarget(s.opts.Targets, osName, arch) {
-		return ArtifactTarget{}, errArtifactUnavailable()
-	}
-	manifest, err := s.source.Manifest(ctx)
+	manifest, target, err := s.resolveTarget(ctx, osName, arch)
 	if err != nil {
 		return ArtifactTarget{}, err
-	}
-	if manifest.Version != s.opts.Version {
-		// A pinned version mismatch is a release defect: fail closed so machines
-		// cannot upgrade to an unreviewed version.
-		return ArtifactTarget{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{
-			"reason": "artifact_manifest_version_mismatch",
-		})
-	}
-	if err := verifyComponentVersions(manifest, s.opts); err != nil {
-		return ArtifactTarget{}, err
-	}
-	target, ok := manifest.Target(osName, arch)
-	if !ok {
-		return ArtifactTarget{}, errArtifactUnavailable()
 	}
 	return ArtifactTarget{Version: manifest.Version, SHA256: target.SHA256, Size: target.Size}, nil
 }
@@ -514,26 +526,59 @@ func (s *Service) Target(ctx context.Context, osName, arch string) (ArtifactTarg
 // ArtifactForUpdate streams the artifact for the pinned release; the caller has
 // already verified machine credentials.
 func (s *Service) ArtifactForUpdate(ctx context.Context, osName, arch string) (Artifact, error) {
-	target, err := s.Target(ctx, osName, arch)
+	manifest, manifestTarget, err := s.resolveTarget(ctx, osName, arch)
 	if err != nil {
 		return Artifact{}, err
-	}
-	manifest, err := s.source.Manifest(ctx)
-	if err != nil {
-		return Artifact{}, err
-	}
-	manifestTarget, ok := manifest.Target(osName, arch)
-	if !ok {
-		return Artifact{}, errArtifactUnavailable()
 	}
 	body, err := s.source.Open(ctx, manifestTarget)
 	if err != nil {
 		return Artifact{}, err
 	}
 	return Artifact{
-		Body: body, Size: target.Size, SHA256: target.SHA256,
-		Version: target.Version, Name: ArtifactName(target.Version, osName, arch),
+		Body: body, Size: manifestTarget.Size, SHA256: manifestTarget.SHA256,
+		Version: manifest.Version, Name: ArtifactName(manifest.Version, osName, arch),
+		ModTime: readerModTime(body),
 	}, nil
+}
+
+func (s *Service) resolveTarget(ctx context.Context, osName, arch string) (Manifest, ManifestTarget, error) {
+	if !s.Configured() {
+		return Manifest{}, ManifestTarget{}, errSourceUnconfigured
+	}
+	if !allowedTarget(s.opts.Targets, osName, arch) {
+		return Manifest{}, ManifestTarget{}, errArtifactUnavailable()
+	}
+	manifest, err := s.source.Manifest(ctx)
+	if err != nil {
+		return Manifest{}, ManifestTarget{}, err
+	}
+	if manifest.Version != s.opts.Version {
+		// A pinned version mismatch is a release defect: fail closed so machines
+		// cannot upgrade to an unreviewed version.
+		return Manifest{}, ManifestTarget{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{
+			"reason": "artifact_manifest_version_mismatch",
+		})
+	}
+	if err := verifyComponentVersions(manifest, s.opts); err != nil {
+		return Manifest{}, ManifestTarget{}, err
+	}
+	target, ok := manifest.Target(osName, arch)
+	if !ok {
+		return Manifest{}, ManifestTarget{}, errArtifactUnavailable()
+	}
+	return manifest, target, nil
+}
+
+func readerModTime(body io.ReadCloser) time.Time {
+	file, ok := body.(*os.File)
+	if !ok {
+		return time.Time{}
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
 }
 
 // ProgressInput is the progress and failure reason reported by the script.

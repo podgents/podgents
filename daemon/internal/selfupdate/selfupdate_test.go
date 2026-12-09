@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -384,3 +386,136 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+func TestDownloadRetriesTransientErrorsAndResumesWithRange(t *testing.T) {
+	binary := bytes.Repeat([]byte("podgents-binary-content-"), 256)
+	archive := buildArchive(t, binary)
+	sum := sha256.Sum256(archive)
+	shaHex := hex.EncodeToString(sum[:])
+	split := len(archive) / 2
+
+	var attempts atomic.Int32
+	var sawRange string
+	var sawIfRange string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		switch n {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			w.Header().Set("Content-Length", strconv.Itoa(len(archive)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(archive[:split])
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+		default:
+			sawRange = r.Header.Get("Range")
+			sawIfRange = r.Header.Get("If-Range")
+			w.Header().Set("ETag", `"`+shaHex+`"`)
+			http.ServeContent(w, r, "podgents.tar.gz", time.Time{}, bytes.NewReader(archive))
+		}
+	}))
+	defer server.Close()
+
+	controller := New(Options{
+		DataDir: dirTemp(t),
+		Policy:  config.Update{Mode: config.UpdateModeAuto},
+		Logger:  testLogger(),
+		ProbeVersion: func(ctx context.Context, path string) (string, error) {
+			return "0.4.3", nil
+		},
+	})
+	controller.downloadRetryDelay = time.Millisecond
+
+	staged, code, err := controller.stage(context.Background(), Artifact{
+		Version: "0.4.3", SHA256: shaHex, URL: server.URL, Size: int64(len(archive)),
+	})
+	if err != nil || code != "" {
+		t.Fatalf("stage with transient errors failed: code=%s err=%v", code, err)
+	}
+	if _, err := os.Stat(staged); err != nil {
+		t.Fatalf("staged binary missing: %v", err)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("download attempts = %d, want 3", got)
+	}
+	wantRange := "bytes=" + strconv.Itoa(split) + "-"
+	if sawRange != wantRange {
+		t.Fatalf("Range header = %q, want %q", sawRange, wantRange)
+	}
+	if sawIfRange != `"`+shaHex+`"` {
+		t.Fatalf("If-Range header = %q, want %q", sawIfRange, `"`+shaHex+`"`)
+	}
+}
+
+func TestDownloadRetriesRestartCleanlyWithoutRangeSupport(t *testing.T) {
+	archive := buildArchive(t, bytes.Repeat([]byte("abc"), 200))
+	sum := sha256.Sum256(archive)
+	shaHex := hex.EncodeToString(sum[:])
+
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(archive[:len(archive)/3])
+			return
+		}
+		// Ignore Range and return a fresh 200 OK full body.
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(archive)
+	}))
+	defer server.Close()
+
+	controller := New(Options{
+		DataDir: dirTemp(t),
+		Policy:  config.Update{Mode: config.UpdateModeAuto},
+		Logger:  testLogger(),
+		ProbeVersion: func(ctx context.Context, path string) (string, error) {
+			return "0.4.3", nil
+		},
+	})
+	controller.downloadRetryDelay = time.Millisecond
+
+	if _, code, err := controller.stage(context.Background(), Artifact{
+		Version: "0.4.3", SHA256: shaHex, URL: server.URL, Size: int64(len(archive)),
+	}); err != nil || code != "" {
+		t.Fatalf("stage without range support failed: code=%s err=%v", code, err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("download attempts = %d, want 2", got)
+	}
+}
+
+func TestDownloadDoesNotRetryClientErrors(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	controller := New(Options{
+		DataDir: dirTemp(t),
+		Policy:  config.Update{Mode: config.UpdateModeAuto},
+		Logger:  testLogger(),
+	})
+	controller.downloadRetryDelay = time.Millisecond
+
+	_, code, err := controller.stage(context.Background(), Artifact{
+		Version: "0.4.3",
+		SHA256:  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		URL:     server.URL,
+		Size:    100,
+	})
+	if err == nil || code != CodeDownloadFailed {
+		t.Fatalf("401 must fail with download_failed: code=%s err=%v", code, err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("401 must not retry, got %d attempts", got)
+	}
+}
+
+func dirTemp(t *testing.T) string {
+	t.Helper()
+	return t.TempDir()
+}

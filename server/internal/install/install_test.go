@@ -2,6 +2,8 @@ package install
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,9 +249,14 @@ func TestDirSourceMissingManifestFailsClosed(t *testing.T) {
 }
 
 func TestGithubSourceReadsPrivateRelease(t *testing.T) {
-	manifestBody := mustJSON(t, testManifest())
 	artifactBody := []byte("github-artifact-1234")
+	artifactSum := sha256Hex(artifactBody)
+	manifest := testManifest()
+	manifest.Targets[1] = ManifestTarget{OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum}
+	manifestBody := mustJSON(t, manifest)
+
 	var sawToken string
+	var assetHits atomic.Int32
 	var api *httptest.Server
 	api = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token := r.Header.Get("Authorization"); token != "" {
@@ -262,6 +271,7 @@ func TestGithubSourceReadsPrivateRelease(t *testing.T) {
 		case "/assets/1":
 			_, _ = w.Write(manifestBody)
 		case "/assets/2":
+			assetHits.Add(1)
 			_, _ = w.Write(artifactBody)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -271,22 +281,27 @@ func TestGithubSourceReadsPrivateRelease(t *testing.T) {
 
 	source := &githubSource{
 		repo: "podgents/podgents", token: "pat-secret", version: "0.1.3",
-		client: api.Client(), apiBase: api.URL, ttl: time.Minute,
+		client: api.Client(), apiBase: api.URL, ttl: time.Minute, cacheDir: t.TempDir(),
 	}
-	manifest, err := source.Manifest(context.Background())
+	defer source.Close()
+
+	gotManifest, err := source.Manifest(context.Background())
 	if err != nil {
 		t.Fatalf("github manifest: %v", err)
 	}
-	if manifest.Version != "0.1.3" {
-		t.Fatalf("manifest version = %s", manifest.Version)
+	if gotManifest.Version != "0.1.3" {
+		t.Fatalf("manifest version = %s", gotManifest.Version)
 	}
-	target, ok := manifest.Target("linux", "amd64")
+	target, ok := gotManifest.Target("linux", "amd64")
 	if !ok {
 		t.Fatal("linux/amd64 must be in the manifest")
 	}
 	reader, err := source.Open(context.Background(), target)
 	if err != nil {
 		t.Fatalf("github artifact: %v", err)
+	}
+	if _, seekable := reader.(io.ReadSeeker); !seekable {
+		t.Fatal("cached github artifact reader must support seeking for Range requests")
 	}
 	data, _ := io.ReadAll(reader)
 	_ = reader.Close()
@@ -295,6 +310,376 @@ func TestGithubSourceReadsPrivateRelease(t *testing.T) {
 	}
 	if sawToken != "Bearer pat-secret" {
 		t.Fatalf("repository credential must be sent to GitHub only, saw %q", sawToken)
+	}
+
+	// Second Open must hit the local disk cache without requesting GitHub again.
+	reader2, err := source.Open(context.Background(), target)
+	if err != nil {
+		t.Fatalf("cached github artifact: %v", err)
+	}
+	data2, _ := io.ReadAll(reader2)
+	_ = reader2.Close()
+	if string(data2) != string(artifactBody) {
+		t.Fatalf("cached artifact bytes = %q", data2)
+	}
+	if hits := assetHits.Load(); hits != 1 {
+		t.Fatalf("asset download hits = %d, want 1", hits)
+	}
+}
+
+func TestGithubSourceSeparatesMetadataAndDownloadTimeouts(t *testing.T) {
+	artifactBody := []byte(strings.Repeat("slow-chunk-", 32))
+	artifactSum := sha256Hex(artifactBody)
+	manifest := testManifest()
+	manifest.Targets[1] = ManifestTarget{OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum}
+	manifestBody := mustJSON(t, manifest)
+
+	var delayManifest atomic.Bool
+	var api *httptest.Server
+	api = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/podgents/podgents/releases/tags/v0.1.3":
+			_, _ = w.Write([]byte(`{"tag_name":"v0.1.3","assets":[` +
+				`{"name":"manifest.json","size":` + itoa(len(manifestBody)) + `,"url":"` + api.URL + `/assets/1"},` +
+				`{"name":"podgents-agent-0.1.3-linux-amd64.tar.gz","size":` + itoa(len(artifactBody)) + `,"url":"` + api.URL + `/assets/2"}` +
+				`]}`))
+		case "/assets/1":
+			if delayManifest.Load() {
+				time.Sleep(180 * time.Millisecond)
+			}
+			_, _ = w.Write(manifestBody)
+		case "/assets/2":
+			flusher, _ := w.(http.Flusher)
+			w.WriteHeader(http.StatusOK)
+			// Stream slowly in small chunks so total transfer exceeds the metadata timeout.
+			const chunk = 64
+			for offset := 0; offset < len(artifactBody); offset += chunk {
+				end := offset + chunk
+				if end > len(artifactBody) {
+					end = len(artifactBody)
+				}
+				_, _ = w.Write(artifactBody[offset:end])
+				if flusher != nil {
+					flusher.Flush()
+				}
+				time.Sleep(35 * time.Millisecond)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	// Verify default New() separates metadata client timeout from download client timeout.
+	defaultService := New(nil, Options{Version: "0.1.3", GitHubRepo: "podgents/podgents", CacheDir: t.TempDir()})
+	defer defaultService.Close()
+	defaultGH, ok := defaultService.source.(*githubSource)
+	if !ok {
+		t.Fatalf("expected githubSource, got %T", defaultService.source)
+	}
+	if defaultGH.client.Timeout <= 0 {
+		t.Fatalf("metadata client timeout = %v, want > 0", defaultGH.client.Timeout)
+	}
+	if defaultGH.downloadClient.Timeout != 0 {
+		t.Fatalf("download client timeout = %v, want 0", defaultGH.downloadClient.Timeout)
+	}
+
+	metaClient := api.Client()
+	metaClient.Timeout = 80 * time.Millisecond
+	service := New(nil, Options{
+		Version:    "0.1.3",
+		GitHubRepo: "podgents/podgents",
+		CacheDir:   t.TempDir(),
+		HTTPClient: metaClient,
+	})
+	defer service.Close()
+	source := service.source.(*githubSource)
+	source.apiBase = api.URL
+	source.ttl = 0
+
+	// Slow metadata fetch exceeds metadata timeout and fails.
+	delayManifest.Store(true)
+	if _, err := source.Manifest(context.Background()); err == nil {
+		t.Fatal("slow metadata fetch must honor short metadata timeout")
+	}
+
+	// Fast metadata succeeds, and slow artifact transfer (>200ms) succeeds despite 80ms metadata timeout.
+	delayManifest.Store(false)
+	gotManifest, err := source.Manifest(context.Background())
+	if err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	target, _ := gotManifest.Target("linux", "amd64")
+	reader, err := source.Open(context.Background(), target)
+	if err != nil {
+		t.Fatalf("slow binary download must not hit metadata timeout: %v", err)
+	}
+	defer func() { _ = reader.Close() }()
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read artifact: %v", err)
+	}
+	if string(got) != string(artifactBody) {
+		t.Fatalf("artifact bytes mismatch: got %d bytes, want %d", len(got), len(artifactBody))
+	}
+}
+
+func TestGithubSourceSingleflightAndDetachedCacheFill(t *testing.T) {
+	artifactBody := []byte("concurrent-cached-payload-0123456789")
+	artifactSum := sha256Hex(artifactBody)
+	manifest := testManifest()
+	manifest.Targets[1] = ManifestTarget{OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum}
+	manifestBody := mustJSON(t, manifest)
+
+	var assetHits atomic.Int32
+	started := make(chan struct{}, 1)
+	releaseDownload := make(chan struct{})
+	var api *httptest.Server
+	api = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/podgents/podgents/releases/tags/v0.1.3":
+			_, _ = w.Write([]byte(`{"tag_name":"v0.1.3","assets":[` +
+				`{"name":"manifest.json","size":` + itoa(len(manifestBody)) + `,"url":"` + api.URL + `/assets/1"},` +
+				`{"name":"podgents-agent-0.1.3-linux-amd64.tar.gz","size":` + itoa(len(artifactBody)) + `,"url":"` + api.URL + `/assets/2"}` +
+				`]}`))
+		case "/assets/1":
+			_, _ = w.Write(manifestBody)
+		case "/assets/2":
+			assetHits.Add(1)
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-releaseDownload
+			_, _ = w.Write(artifactBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	cacheDir := t.TempDir()
+	source := &githubSource{
+		repo: "podgents/podgents", version: "0.1.3",
+		client: api.Client(), apiBase: api.URL, ttl: time.Minute, cacheDir: cacheDir,
+	}
+	defer source.Close()
+	target := manifest.Targets[1]
+
+	// First caller cancels before upstream finishes; background singleflight must still populate cache.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	errCh1 := make(chan error, 1)
+	go func() {
+		_, err := source.Open(ctx1, target)
+		errCh1 <- err
+	}()
+	<-started
+	cancel1()
+	if err := <-errCh1; err == nil {
+		t.Fatal("canceled caller must fail promptly")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrUnavailable {
+			t.Fatalf("canceled caller err = %v, want unavailable", err)
+		}
+	}
+
+	// Multiple concurrent callers attach to the same in-flight download.
+	const callers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reader, err := source.Open(context.Background(), target)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer func() { _ = reader.Close() }()
+			data, err := io.ReadAll(reader)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if string(data) != string(artifactBody) {
+				errs <- errors.New("payload mismatch")
+			}
+		}()
+	}
+	close(releaseDownload)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent caller failed: %v", err)
+	}
+	if hits := assetHits.Load(); hits != 1 {
+		t.Fatalf("upstream asset hits = %d, want 1", hits)
+	}
+
+	// Ensure no leftover temp files exist and cache survives even without upstream access.
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("readdir cache: %v", err)
+	}
+	if len(entries) != 1 || strings.HasPrefix(entries[0].Name(), ".tmp-") {
+		t.Fatalf("unexpected cache entries: %v", entries)
+	}
+}
+
+func TestGithubSourceRejectsCorruptOrTruncatedDownload(t *testing.T) {
+	goodBody := []byte("expected-artifact-payload")
+	goodSum := sha256Hex(goodBody)
+	var mode atomic.Int32 // 0=bad sha, 1=truncated, 2=stalled
+	var api *httptest.Server
+	api = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/podgents/podgents/releases/tags/v0.1.3":
+			_, _ = w.Write([]byte(`{"tag_name":"v0.1.3","assets":[` +
+				`{"name":"podgents-agent-0.1.3-linux-amd64.tar.gz","size":` + itoa(len(goodBody)) + `,"url":"` + api.URL + `/assets/2"}` +
+				`]}`))
+		case "/assets/2":
+			switch mode.Load() {
+			case 0:
+				_, _ = w.Write([]byte("corrupted-artifact-payloa"))
+			case 1:
+				_, _ = w.Write(goodBody[:10])
+			case 2:
+				w.WriteHeader(http.StatusOK)
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				<-r.Context().Done()
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	cacheDir := t.TempDir()
+	source := &githubSource{
+		repo: "podgents/podgents", version: "0.1.3",
+		client: api.Client(), apiBase: api.URL, ttl: time.Minute,
+		cacheDir: cacheDir, idleTimeout: 100 * time.Millisecond,
+	}
+	defer source.Close()
+	target := ManifestTarget{OS: "linux", Arch: "amd64", Size: int64(len(goodBody)), SHA256: goodSum}
+
+	// Bad checksum fails closed with not_found(artifact_unavailable) and leaves no cache files.
+	mode.Store(0)
+	if _, err := source.Open(context.Background(), target); err == nil {
+		t.Fatal("checksum mismatch must fail")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrNotFound {
+			t.Fatalf("checksum mismatch err = %v, want not_found", err)
+		}
+	}
+
+	// Truncated response fails with unavailable(artifact_upstream_failed).
+	mode.Store(1)
+	if _, err := source.Open(context.Background(), target); err == nil {
+		t.Fatal("truncated download must fail")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrUnavailable {
+			t.Fatalf("truncated err = %v, want unavailable", err)
+		}
+	}
+
+	// Stalled connection triggers idle timeout and fails with unavailable.
+	mode.Store(2)
+	if _, err := source.Open(context.Background(), target); err == nil {
+		t.Fatal("stalled download must time out")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrUnavailable {
+			t.Fatalf("stalled err = %v, want unavailable", err)
+		}
+	}
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("readdir cache: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("failed downloads must leave cache dir empty, found %d entries", len(entries))
+	}
+}
+
+func TestGithubSourcePrunesOldCachedVersions(t *testing.T) {
+	artifactBody := []byte("current-release-bytes")
+	artifactSum := sha256Hex(artifactBody)
+	var api *httptest.Server
+	api = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/podgents/podgents/releases/tags/v0.1.3":
+			_, _ = w.Write([]byte(`{"tag_name":"v0.1.3","assets":[` +
+				`{"name":"podgents-agent-0.1.3-linux-amd64.tar.gz","size":` + itoa(len(artifactBody)) + `,"url":"` + api.URL + `/assets/2"}` +
+				`]}`))
+		case "/assets/2":
+			_, _ = w.Write(artifactBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	cacheDir := t.TempDir()
+	writeCached := func(name string, modTime time.Time) string {
+		path := filepath.Join(cacheDir, name)
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modTime, modTime); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	v010 := writeCached("podgents-agent-0.1.0-linux-amd64-"+testDigest+".tar.gz", now.Add(-3*time.Hour))
+	v011 := writeCached("podgents-agent-0.1.1-linux-amd64-"+testDigest+".tar.gz", now.Add(-2*time.Hour))
+	v012 := writeCached("podgents-agent-0.1.2-linux-amd64-"+testDigest+".tar.gz", now.Add(-1*time.Hour))
+	v013Stale := writeCached("podgents-agent-0.1.3-linux-amd64-"+testDigest+".tar.gz", now.Add(-30*time.Minute))
+	v013Darwin := writeCached("podgents-agent-0.1.3-darwin-arm64-"+testDigest+".tar.gz", now.Add(-30*time.Minute))
+	staleTmp := writeCached(".tmp-podgents-agent-0.1.3-stale", now.Add(-3*time.Hour))
+	freshTmp := writeCached(".tmp-podgents-agent-0.1.3-fresh", now.Add(-5*time.Minute))
+
+	source := &githubSource{
+		repo: "podgents/podgents", version: "0.1.3",
+		client: api.Client(), apiBase: api.URL, ttl: time.Minute,
+		cacheDir: cacheDir, maxCacheVersions: 2, staleTempAge: 2 * time.Hour,
+		now: func() time.Time { return now },
+	}
+	defer source.Close()
+
+	reader, err := source.Open(context.Background(), ManifestTarget{
+		OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum,
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_ = reader.Close()
+
+	mustExist := []string{
+		filepath.Join(cacheDir, "podgents-agent-0.1.3-linux-amd64-"+artifactSum+".tar.gz"),
+		v013Darwin,
+		v012,
+		freshTmp,
+	}
+	for _, path := range mustExist {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("expected %s to remain cached: %v", filepath.Base(path), err)
+		}
+	}
+	mustRemove := []string{v010, v011, v013Stale, staleTmp}
+	for _, path := range mustRemove {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be pruned, stat err = %v", filepath.Base(path), err)
+		}
 	}
 }
 
@@ -441,3 +826,8 @@ func mustJSON(t *testing.T, value any) []byte {
 }
 
 func itoa(value int) string { return strconv.Itoa(value) }
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
