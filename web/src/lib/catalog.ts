@@ -1,6 +1,7 @@
 import { request, requestPage, type ClientConfig } from "./api";
 import type { BotSummary } from "./bot";
 import type { Connection } from "./identity";
+import type { VirtualDesktopPoolSummary } from "./vdesktop";
 
 /**
  * Contract mappings for agents, skills, work groups, projects, and machines.
@@ -655,6 +656,7 @@ export interface Machine {
     progress?: number;
     error_reason?: string;
   };
+  virtual_desktop_pool?: VirtualDesktopPoolSummary;
 }
 
 function workspacePath(workspaceId: string, suffix = ""): string {

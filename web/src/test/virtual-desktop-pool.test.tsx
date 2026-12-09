@@ -1,0 +1,254 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { BotDesktopTab } from "@/components/bot/BotDesktopTab";
+import { VirtualDesktopPoolCard } from "@/components/infra/VirtualDesktopPoolCard";
+import { ToastProvider } from "@/components/ui/toast";
+import type { LiveStageController, RemoteStageController } from "@/hooks/useBot";
+import type { BotStatus } from "@/lib/bot";
+import type { Agent, Machine } from "@/lib/catalog";
+import { I18nProvider } from "@/lib/i18n";
+import { SessionProvider } from "@/lib/session";
+import type { MachineVirtualDesktopPool } from "@/lib/vdesktop";
+import { PreferencesProvider } from "@/providers/preferences";
+
+function wrap(node: ReactNode) {
+  return (
+    <SessionProvider baseUrl="">
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>{node}</ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>
+    </SessionProvider>
+  );
+}
+
+const sampleMachine: Machine = {
+  id: "m-pool-1",
+  kind: "user",
+  name: "gpu-linux-01",
+  hostname: "gpu-linux-01.internal",
+  os: "linux",
+  arch: "amd64",
+  daemon_state: "online",
+  tools: [],
+  runtime_skills: [],
+  runtime_mcp_servers: [],
+  registrations: [],
+  created_at: "2026-12-01T00:00:00Z",
+  version: 1,
+};
+
+function makePoolSnapshot(overrides: Partial<MachineVirtualDesktopPool> = {}): MachineVirtualDesktopPool {
+  return {
+    machine_id: "m-pool-1",
+    connected: true,
+    config: {
+      enabled: true,
+      max_instances: 4,
+      cpus_per_desktop: 2,
+      memory_mib_per_desktop: 2048,
+      shm_size_mib: 512,
+      pids_limit: 512,
+      resolution: "1280x800",
+      image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+      idle_sleep_minutes: 30,
+      revision: 3,
+    },
+    observed: {
+      revision: 3,
+      docker_available: true,
+      running_count: 1,
+    },
+    instances: [
+      {
+        id: "11111111-1111-1111-1111-111111111111",
+        workspace_id: "ws-1",
+        machine_id: "m-pool-1",
+        machine_name: "gpu-linux-01",
+        machine_online: true,
+        agent_id: "ag-bot-1",
+        agent_name: "Ops Bot",
+        backend: "docker",
+        state: "running",
+        stage_session: "vdesktop-11111111111111111111111111111111",
+        cpus: 2,
+        memory_mib: 2048,
+        shm_size_mib: 512,
+        pids_limit: 512,
+        resolution: "1280x800",
+        image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+        idle_sleep_minutes: 30,
+        last_activity_at: "2026-12-09T02:00:00Z",
+        created_at: "2026-12-09T01:00:00Z",
+        updated_at: "2026-12-09T02:00:00Z",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("VirtualDesktopPoolCard", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("collapses to a single header row when disabled with no instances", () => {
+    const disabled = makePoolSnapshot({
+      config: { ...makePoolSnapshot().config, enabled: false },
+      instances: [],
+    });
+    render(
+      wrap(
+        <VirtualDesktopPoolCard
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+          machine={sampleMachine}
+          canEdit
+          initialData={disabled}
+        />,
+      ),
+    );
+    expect(screen.getByText("虚拟桌面池")).toBeTruthy();
+    expect(screen.queryByLabelText("最大实例数")).toBeNull();
+  });
+
+  it("renders configured limits, active instances, and submits updated settings", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify(
+          makePoolSnapshot({
+            config: { ...makePoolSnapshot().config, max_instances: 6, revision: 4 },
+          }),
+        ),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(
+      wrap(
+        <VirtualDesktopPoolCard
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+          machine={sampleMachine}
+          canEdit
+          initialData={makePoolSnapshot()}
+        />,
+      ),
+    );
+
+    expect(screen.getByText("1 / 4")).toBeTruthy();
+    expect(screen.getByText("Ops Bot")).toBeTruthy();
+    expect(screen.getByText("2C · 2G · 1280x800")).toBeTruthy();
+
+    const maxInput = screen.getByLabelText("最大实例数") as HTMLInputElement;
+    fireEvent.change(maxInput, { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+    const firstCall = fetchSpy.mock.calls[0];
+    expect(firstCall).toBeTruthy();
+    const [url, init] = firstCall!;
+    expect(String(url)).toContain("/machines/m-pool-1/virtual-desktop-pool");
+    expect(init?.method).toBe("PUT");
+    const sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(sent.max_instances).toBe(6);
+    expect(sent.revision).toBe(3);
+  });
+});
+
+describe("BotDesktopTab remote virtual desktop pool", () => {
+  const officialAgent = {
+    id: "ag-official-1",
+    name: "Cloud Bot",
+    runtime_kind: "official",
+    tool: "pi",
+    model: "gpt-5",
+    enabled: true,
+    visibility: "private",
+    created_by: "u-1",
+  } as unknown as Agent;
+
+  const liveStage: LiveStageController = {
+    supported: false,
+    status: null,
+    busy: false,
+    open: vi.fn(async () => {}),
+    hide: vi.fn(async () => {}),
+    setEnabled: vi.fn(async () => {}),
+    setCursorOverlay: vi.fn(async () => {}),
+    setPresentation: vi.fn(async () => {}),
+  };
+
+  const remoteStage: RemoteStageController = {
+    supported: true,
+    unsupportedReason: null,
+    active: true,
+    sessionName: "vdesktop-11111111111111111111111111111111",
+    machineName: "gpu-linux-01",
+    connectionState: "open",
+    streamState: "live",
+    frame: null,
+    frameUrl: "",
+    frameTitle: "Linux",
+    frameWidth: 1280,
+    frameHeight: 800,
+    viewerCount: 1,
+    controller: null,
+    youAreController: false,
+    controlBusy: false,
+    screenshotBusy: false,
+    errorReason: null,
+    acquireControl: vi.fn(),
+    releaseControl: vi.fn(),
+    sendInput: vi.fn(),
+    requestScreenshot: vi.fn(),
+    saveScreenshot: vi.fn(async () => "file-1"),
+    reconnect: vi.fn(),
+  };
+
+  it("shows remote virtual desktop stage and leased host for Official Runtime Bots", () => {
+    const status: BotStatus = {
+      state: "sleeping",
+      today_wake_count: 0,
+      today_token_usage: 0,
+      open_todo_count: 0,
+      pending_followup_count: 0,
+      routine_count: 0,
+      pending_approval_count: 0,
+      memory_bytes: 0,
+      memory_max_bytes: 32768,
+      browser_session: "bot-official",
+      virtual_desktop: {
+        available: true,
+        mode: "remote",
+        source: "auto",
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 4,
+        pool_in_use: 1,
+        instance: makePoolSnapshot().instances[0],
+      },
+    };
+
+    render(
+      wrap(
+        <BotDesktopTab
+          agent={officialAgent}
+          status={status}
+          liveStage={liveStage}
+          remoteStage={remoteStage}
+          stageSurface="virtual"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+        />,
+      ),
+    );
+
+    expect(screen.queryByText("官方运行时暂不支持远程桌面")).toBeNull();
+    expect(screen.getByText("gpu-linux-01")).toBeTruthy();
+    expect(screen.getByText("2C·2G")).toBeTruthy();
+  });
+});

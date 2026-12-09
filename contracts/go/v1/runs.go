@@ -142,6 +142,19 @@ type RunExecution struct {
 	// It contains a decrypted key and follows the same rule as Variables: never logged, never
 	// written to events or run details.
 	ModelService *RunModelService `json:"model_service,omitempty"`
+	// VirtualDesktop tells the Daemon whether this run uses a local virtual desktop,
+	// the workspace remote dynamic pool, or automatic local-first fallback to the pool.
+	VirtualDesktop *RunVirtualDesktop `json:"virtual_desktop,omitempty"`
+}
+
+// RunVirtualDesktop carries virtual desktop routing metadata for a Bot run.
+type RunVirtualDesktop struct {
+	Mode       string `json:"mode"`
+	AgentID    string `json:"agent_id,omitempty"`
+	DesktopID  string `json:"desktop_id,omitempty"`
+	MachineID  string `json:"machine_id,omitempty"`
+	Resolution string `json:"resolution,omitempty"`
+	PoolReady  bool   `json:"pool_ready,omitempty"`
 }
 
 // RunModelService is the workspace model endpoint used by a run on a bundled-Pi runtime.

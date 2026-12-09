@@ -10,10 +10,21 @@ import (
 //go:embed skill/SKILL.md
 var skillMarkdown string
 
-// RunSkill returns the embedded virtual-desktop skill delivered only while enabled on the machine.
+//go:embed skill/SKILL_REMOTE.md
+var remoteSkillMarkdown string
+
+// RunSkill returns the embedded virtual-desktop skill delivered when a local virtual desktop is active.
 func RunSkill() v1.RunSkill {
 	return v1.RunSkill{
 		Name:    "virtual-desktop",
 		Content: strings.TrimSpace(strings.ReplaceAll(skillMarkdown, "\r\n", "\n")),
+	}
+}
+
+// RemoteRunSkill returns the embedded virtual-desktop skill delivered when a Bot uses the remote pool.
+func RemoteRunSkill() v1.RunSkill {
+	return v1.RunSkill{
+		Name:    "virtual-desktop",
+		Content: strings.TrimSpace(strings.ReplaceAll(remoteSkillMarkdown, "\r\n", "\n")),
 	}
 }

@@ -70,10 +70,11 @@ const (
 	// Infrastructure
 	PermMachineConnect PermissionPoint = "infra.machine.connect"
 	// PermLocalRuntime lets a member turn on the runtime bundled with the desktop app on their own computer.
-	PermLocalRuntime     PermissionPoint = "infra.runtime.local"
-	PermMachineRename    PermissionPoint = "infra.machine.rename"
-	PermMachineCollector PermissionPoint = "infra.machine.collector.configure"
-	PermMachineRevoke    PermissionPoint = "infra.machine.revoke"
+	PermLocalRuntime          PermissionPoint = "infra.runtime.local"
+	PermMachineRename         PermissionPoint = "infra.machine.rename"
+	PermMachineCollector      PermissionPoint = "infra.machine.collector.configure"
+	PermMachineVirtualDesktop PermissionPoint = "infra.machine.vdesktop.configure"
+	PermMachineRevoke         PermissionPoint = "infra.machine.revoke"
 	// PermMachineUpdate pushes the daemon version (including batch) and restarts the daemon on machines, an admin action.
 	PermMachineUpdate PermissionPoint = "infra.machine.update"
 	// PermMachineShell opens an interactive shell on a machine; the session is authorized at connect time and cannot be elevated.
@@ -167,6 +168,7 @@ var permissionSpecs = []PermissionSpec{
 	{PermMachineConnect, CategoryInfrastructure, "perm.infra.machine_connect", false, RoleAdmin, true},
 	{PermMachineRename, CategoryInfrastructure, "perm.infra.machine_rename", false, RoleAdmin, true},
 	{PermMachineCollector, CategoryInfrastructure, "perm.infra.machine_collector", false, RoleAdmin, true},
+	{PermMachineVirtualDesktop, CategoryInfrastructure, "perm.infra.machine_vdesktop", false, RoleAdmin, true},
 	{PermMachineRevoke, CategoryInfrastructure, "perm.infra.machine_revoke", false, RoleAdmin, true},
 	{PermMachineUpdate, CategoryInfrastructure, "perm.infra.machine_update", false, RoleAdmin, true},
 	{PermMachineShell, CategoryInfrastructure, "perm.infra.machine_shell", false, RoleAdmin, false},

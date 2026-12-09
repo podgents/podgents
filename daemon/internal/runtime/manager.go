@@ -68,6 +68,10 @@ type Manager struct {
 	InfraVersion string
 	// VirtualDesktopStatus returns a redacted read-only snapshot of the optional virtual desktop.
 	VirtualDesktopStatus func(context.Context) *v1.VirtualDesktopStatus
+	// VirtualDesktopPoolReport returns Docker readiness and live pooled instances for a workspace.
+	VirtualDesktopPoolReport func(ctx context.Context, workspaceID string) *v1.VirtualDesktopPoolStatus
+	// VirtualDesktopPoolOffer delivers desired pool configuration and active IDs returned by heartbeat.
+	VirtualDesktopPoolOffer func(workspaceID string, cfg *v1.VirtualDesktopPoolConfig)
 	// OnReady is called once after the first heartbeat is acknowledged: commit this activation and notify the service manager.
 	OnReady func()
 
@@ -528,6 +532,9 @@ func (m *Manager) heartbeat(ctx context.Context, item registration.Registration)
 	if m.VirtualDesktopStatus != nil {
 		request.VirtualDesktop = m.VirtualDesktopStatus(callCtx)
 	}
+	if m.VirtualDesktopPoolReport != nil {
+		request.VirtualDesktopPool = m.VirtualDesktopPoolReport(callCtx, item.WorkspaceID)
+	}
 	response, err := client.Heartbeat(callCtx, request)
 	if err != nil {
 		if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
@@ -544,6 +551,9 @@ func (m *Manager) heartbeat(ctx context.Context, item registration.Registration)
 
 	if m.Collector != nil && response.WorkspaceID == item.WorkspaceID && response.MachineID == item.MachineID {
 		m.Collector.Offer(item.WorkspaceID, response.Collector)
+	}
+	if m.VirtualDesktopPoolOffer != nil && response.WorkspaceID == item.WorkspaceID && response.MachineID == item.MachineID {
+		m.VirtualDesktopPoolOffer(item.WorkspaceID, response.VirtualDesktopPool)
 	}
 
 	// The control plane asked for a catalog refresh: mark it so the next beat re-detects immediately instead of waiting for the 5-minute cache to expire.

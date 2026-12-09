@@ -36,6 +36,7 @@ var permissionLabelByKey = map[string][2]string{
 	"perm.infra.machine_connect":       {"接入机器", "Connect machines"},
 	"perm.infra.machine_rename":        {"重命名机器", "Rename machines"},
 	"perm.infra.machine_collector":     {"配置机器指标采集", "Configure machine metrics collection"},
+	"perm.infra.machine_vdesktop":      {"配置机器虚拟桌面池", "Configure machine virtual desktop pool"},
 	"perm.infra.machine_revoke":        {"解除机器纳管", "Revoke machines"},
 	"perm.infra.machine_update":        {"推送 Daemon 版本", "Push daemon versions"},
 	"perm.infra.machine_shell":         {"机器终端", "Machine terminal"},

@@ -143,6 +143,8 @@ type HeartbeatRequest struct {
 	ToolProbeServed bool `json:"tool_probe_served,omitempty"`
 	// VirtualDesktop is a read-only redacted snapshot of the machine's optional Linux virtual desktop.
 	VirtualDesktop *v1.VirtualDesktopStatus `json:"virtual_desktop,omitempty"`
+	// VirtualDesktopPool reports Docker readiness and active pooled virtual desktops for this workspace.
+	VirtualDesktopPool *v1.VirtualDesktopPoolStatus `json:"virtual_desktop_pool,omitempty"`
 }
 
 // RepositoryCache is a workspace-level repository cache summary reported by the Daemon. It contains no local paths or credentials.
@@ -198,6 +200,8 @@ type HeartbeatResponse struct {
 	Update                   *DesiredUpdate      `json:"update,omitempty"`
 	// ToolProbe asks for an immediate tool re-detection instead of waiting for the local probe cache to expire.
 	ToolProbe bool `json:"tool_probe,omitempty"`
+	// VirtualDesktopPool carries desired pool host settings and active control-plane instance IDs.
+	VirtualDesktopPool *v1.VirtualDesktopPoolConfig `json:"virtual_desktop_pool,omitempty"`
 }
 
 // New constructs a client.

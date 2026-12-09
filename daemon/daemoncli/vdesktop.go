@@ -101,9 +101,21 @@ func runVDesktop(args []string) (int, error) {
 	configPath := firstNonEmpty(os.Getenv("PODGENTS_VIRTUAL_DESKTOP_CONFIG"), os.Getenv("PODGENTS_DAEMON_CONFIG"))
 	dataDir := firstNonEmpty(os.Getenv("PODGENTS_VIRTUAL_DESKTOP_DATA_DIR"), os.Getenv("PODGENTS_DAEMON_DATA_DIR"))
 	workspaceDir := strings.TrimSpace(os.Getenv("PODGENTS_VIRTUAL_DESKTOP_WORKSPACE"))
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("PODGENTS_VIRTUAL_DESKTOP_MODE")))
+	remoteServer := strings.TrimSpace(os.Getenv("PODGENTS_SERVER"))
+	remoteWorkspace := strings.TrimSpace(os.Getenv("PODGENTS_WORKSPACE"))
+	remoteAgent := strings.TrimSpace(os.Getenv("PODGENTS_VIRTUAL_DESKTOP_AGENT_ID"))
 
-	// Parse leading --config / --data-dir / --workspace flags before subcommand so command args stay untouched.
-	for len(args) >= 2 && strings.HasPrefix(args[0], "--") {
+	// Parse leading flags before subcommand so command args stay untouched.
+	for len(args) >= 1 && strings.HasPrefix(args[0], "--") {
+		if args[0] == "--remote" {
+			mode = "remote"
+			args = args[1:]
+			continue
+		}
+		if len(args) < 2 {
+			break
+		}
 		switch args[0] {
 		case "--config":
 			configPath = args[1]
@@ -114,16 +126,39 @@ func runVDesktop(args []string) (int, error) {
 		case "--workspace":
 			workspaceDir = args[1]
 			args = args[2:]
+		case "--server":
+			remoteServer = args[1]
+			args = args[2:]
+		case "--workspace-id":
+			remoteWorkspace = args[1]
+			args = args[2:]
+		case "--agent":
+			remoteAgent = args[1]
+			args = args[2:]
 		default:
 			goto doneFlags
 		}
 	}
 doneFlags:
 	if len(args) == 0 {
-		return 2, errors.New("expected subcommand: status, probe, setup, prepare, start, stop, restart, reset, config, desktop, browser, run, copy-in, copy-out")
+		return 2, errors.New("expected subcommand: status, probe, setup, prepare, start, stop, restart, reset, release, config, desktop, browser, run, copy-in, copy-out")
 	}
 	sub := args[0]
 	rest := args[1:]
+
+	if mode == "remote" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		return runRemoteVDesktop(ctx, remoteVDesktopConfig{
+			ServerURL:   remoteServer,
+			Token:       os.Getenv("PODGENTS_TOKEN"),
+			WorkspaceID: remoteWorkspace,
+			AgentID:     remoteAgent,
+			Stdin:       os.Stdin,
+			Stdout:      os.Stdout,
+			Stderr:      os.Stderr,
+		}, sub, rest)
+	}
 
 	if configPath == "" && dataDir != "" {
 		cand := filepath.Join(dataDir, "daemon.yaml")

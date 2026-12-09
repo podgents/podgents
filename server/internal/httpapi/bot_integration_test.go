@@ -37,12 +37,14 @@ import (
 	"github.com/podgents/podgents/server/internal/team"
 	"github.com/podgents/podgents/server/internal/topic"
 	"github.com/podgents/podgents/server/internal/vault"
+	"github.com/podgents/podgents/server/internal/vdesktoppool"
 	"github.com/podgents/podgents/server/internal/workflow"
 )
 
 type botTestEnv struct {
 	*t05Env
 	bots          *bot.Service
+	vdesktopPool  *vdesktoppool.Service
 	workflows     *workflow.Service
 	notifications *notification.Service
 	clockMu       sync.Mutex
@@ -204,6 +206,13 @@ func newBotTestEnv(t *testing.T, schema string) *botTestEnv {
 	server.Machines = machineService
 	server.Agents = agentService
 	server.Bots = botService
+	server.VDesktopPool = vdesktoppool.New(pool, vdesktoppool.Options{
+		Logger: logger,
+		HasActiveViewers: func(workspaceID, agentID, sessionName string) bool {
+			return server.BotStage.Status(workspaceID, agentID, sessionName).ViewerCount > 0
+		},
+	})
+	env.vdesktopPool = server.VDesktopPool
 	server.Skills = skillService
 	server.Topics = topicService
 	server.Runs = runService

@@ -19,6 +19,7 @@ import { invalidateShared } from "@/lib/resourceCache";
 import {
   DEFAULT_DAILY_WAKE_LIMIT,
   DEFAULT_DESKTOP_PREFERENCE,
+  DEFAULT_DESKTOP_SOURCE,
   DEFAULT_HEARTBEAT_INTERVAL_MINUTES,
   DEFAULT_MIN_WAKE_INTERVAL_SECONDS,
   DEFAULT_QUIET_END,
@@ -31,6 +32,7 @@ import {
   enableBot,
   updateBot,
   type BotDesktopPreference,
+  type BotDesktopSource,
   type BotUpdateInput,
   type BotView,
 } from "@/lib/bot";
@@ -67,6 +69,7 @@ interface BotDraft {
   heartbeatIntervalMinutes: string;
   heartbeatPrompt: string;
   desktopPreference: BotDesktopPreference;
+  desktopSource: BotDesktopSource;
 }
 
 function draftFromView(view: BotView, fallbackTimeZone: string, agent: Agent): BotDraft {
@@ -85,6 +88,7 @@ function draftFromView(view: BotView, fallbackTimeZone: string, agent: Agent): B
     heartbeatIntervalMinutes: String(view.heartbeat_interval_minutes ?? DEFAULT_HEARTBEAT_INTERVAL_MINUTES),
     heartbeatPrompt: view.heartbeat_prompt ?? "",
     desktopPreference: view.desktop_preference ?? DEFAULT_DESKTOP_PREFERENCE,
+    desktopSource: view.desktop_source ?? DEFAULT_DESKTOP_SOURCE,
   };
 }
 
@@ -107,6 +111,7 @@ function countDraftChanges(base: BotDraft, draft: BotDraft): number {
   if (base.heartbeatIntervalMinutes !== draft.heartbeatIntervalMinutes) count += 1;
   if (base.heartbeatPrompt !== draft.heartbeatPrompt) count += 1;
   if (base.desktopPreference !== draft.desktopPreference) count += 1;
+  if (base.desktopSource !== draft.desktopSource) count += 1;
   return count;
 }
 
@@ -139,6 +144,8 @@ export interface BotConfigPaneProps {
   botView?: BotView | null;
   /** True when the Bot's bound machine reports an enabled Linux virtual desktop. */
   virtualDesktopEnabled?: boolean;
+  /** True when at least one machine in the workspace has the remote virtual desktop pool enabled. */
+  workspacePoolEnabled?: boolean;
   /** Optional parent-held draft so unsaved edits survive switching sections and closing the drawer. */
   draftSession?: BotConfigDraftSession | null;
   onDraftSessionChange?: (next: BotConfigDraftSession | null) => void;
@@ -161,6 +168,7 @@ export function BotConfigPane({
   canManage,
   botView,
   virtualDesktopEnabled = false,
+  workspacePoolEnabled = false,
   draftSession,
   onDraftSessionChange,
   onReloadBot,
@@ -403,6 +411,9 @@ export function BotConfigPane({
     if (draft.desktopPreference !== base.desktopPreference) {
       body.desktop_preference = draft.desktopPreference;
     }
+    if (draft.desktopSource !== base.desktopSource) {
+      body.desktop_source = draft.desktopSource;
+    }
 
     const ifMatch = targetVersion ?? activeSession.baseVersion;
     try {
@@ -610,7 +621,9 @@ export function BotConfigPane({
                   </SelectContent>
                 </Select>
               </div>
-              {virtualDesktopEnabled || draft.desktopPreference !== DEFAULT_DESKTOP_PREFERENCE ? (
+              {virtualDesktopEnabled ||
+              workspacePoolEnabled ||
+              draft.desktopPreference !== DEFAULT_DESKTOP_PREFERENCE ? (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-small font-medium text-ink">{t("bot.config.desktopPreference")}</span>
                   <Select
@@ -625,6 +638,26 @@ export function BotConfigPane({
                       <SelectItem value="host_first">{t("bot.config.desktopPreference.hostFirst")}</SelectItem>
                       <SelectItem value="virtual_first">{t("bot.config.desktopPreference.virtualFirst")}</SelectItem>
                       <SelectItem value="virtual_only">{t("bot.config.desktopPreference.virtualOnly")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+              {agent.runtime_kind !== "official" &&
+              (workspacePoolEnabled || draft.desktopSource !== DEFAULT_DESKTOP_SOURCE) ? (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-small font-medium text-ink">{t("bot.config.desktopSource")}</span>
+                  <Select
+                    value={draft.desktopSource}
+                    disabled={readOnly}
+                    onValueChange={(value) => update({ desktopSource: value as BotDesktopSource })}
+                  >
+                    <SelectTrigger aria-label={t("bot.config.desktopSource")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{t("bot.config.desktopSource.auto")}</SelectItem>
+                      <SelectItem value="local">{t("bot.config.desktopSource.local")}</SelectItem>
+                      <SelectItem value="pool">{t("bot.config.desktopSource.pool")}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
