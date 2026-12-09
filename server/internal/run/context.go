@@ -666,7 +666,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 			continue
 		}
 		cost := estimateTokens(message.Body) + 12
-		if latestArchiveEndSeq > 0 && message.Sequence <= latestArchiveEndSeq && len(selected) > 0 {
+		if latestArchiveEndSeq > 0 && message.Sequence <= latestArchiveEndSeq && (len(selected) > 0 || len(inputBodies) > 0) {
 			if anchorCount >= maxBotArchiveAnchorMessages || anchorTokens+cost > maxBotArchiveAnchorTokens || used+cost > dynamicBudget {
 				archivedOmitted++
 				if archivedNewest == 0 {
