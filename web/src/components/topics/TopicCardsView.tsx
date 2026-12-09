@@ -514,7 +514,7 @@ export function TopicCardsView({
         let pinned: PinnedCardSlot | undefined = gridPrefs.pinned[topic.id];
         if (dragPreview && dragPreview.id === topic.id) {
           pinned = { col: dragPreview.targetCol, row: dragPreview.targetRow };
-        } else if (resizePreview && resizePreview.id === topic.id) {
+        } else if (resizePreview && resizePreview.id === topic.id && pinned) {
           pinned = { col: resizePreview.col, row: resizePreview.row };
         }
 
@@ -529,7 +529,8 @@ export function TopicCardsView({
     [visibleDeck.items, gridPrefs.sizes, gridPrefs.pinned, dragPreview, resizePreview],
   );
 
-  const priorityId = dragPreview?.id ?? resizePreview?.id ?? null;
+  const priorityId =
+    dragPreview?.id ?? (resizePreview && gridPrefs.pinned[resizePreview.id] ? resizePreview.id : null);
 
   const gridLayout = useMemo(
     () =>
@@ -802,7 +803,7 @@ export function TopicCardsView({
         unfoldTimerRef.current = window.setTimeout(() => {
           unfoldTimerRef.current = null;
           setUnfoldOrigins({});
-        }, 560);
+        }, 640);
       }
       setExpandedParents((current) => (current.includes(parentId) ? current : [...current, parentId]));
       void fetchSubtopicsForParent(parentId);

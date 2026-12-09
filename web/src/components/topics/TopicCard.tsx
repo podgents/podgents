@@ -743,7 +743,7 @@ export const TopicCard = memo(function TopicCard({
     onDragStart(event, topic.id);
   };
 
-  // Keep DOM geometry synced with the grid rect once a direct-DOM drag or resize finishes.
+  // Own slot geometry exclusively in DOM so React style diffs never clobber live drag or resize transforms.
   useLayoutEffect(() => {
     if (embedded || !rect) return;
     const el = slotRef.current;
@@ -755,9 +755,6 @@ export const TopicCard = memo(function TopicCard({
 
   const slotStyle: CSSProperties | undefined = !embedded && rect
     ? {
-        width: `${rect.width}px`,
-        height: `${rect.height}px`,
-        transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
         ["--tc-i" as string]: Math.min(index, 12),
         ...(familyAccent ? { ["--tc-family-accent" as string]: familyAccent } : undefined),
         ...unfoldStyle,

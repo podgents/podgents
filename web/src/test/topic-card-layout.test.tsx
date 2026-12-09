@@ -592,6 +592,8 @@ describe("话题页离散网格视图与交互", () => {
     await waitFor(() => {
       expect(card2.closest("[data-topic-tile='t2']")).toHaveAttribute("data-dragging", "true");
     });
+    // Live pointer transform must survive React dragPreview re-renders when crossing cell boundaries.
+    expect(card2.closest<HTMLElement>("[data-topic-tile='t2']")?.style.transform).toContain("scale(1.018)");
     expect(grid.querySelector(".tc-grid-backdrop")).toBeInTheDocument();
     expect(grid.querySelector(".tc-snap-ghost")).toBeInTheDocument();
 
@@ -600,6 +602,7 @@ describe("话题页离散网格视图与交互", () => {
     await waitFor(() => {
       expect(readGridPreferences("w1:u1").pinned.t2).toEqual({ col: 0, row: 0 });
     });
+    expect(card2.closest<HTMLElement>("[data-topic-tile='t2']")?.style.transform).toBe("translate3d(0px, 0px, 0)");
     expect(card2.closest("[data-topic-tile='t2']")).toHaveAttribute("data-position-pinned", "true");
 
     // Clicking the header anchor button unlocks the locally fixed position.
