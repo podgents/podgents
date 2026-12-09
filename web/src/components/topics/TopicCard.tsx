@@ -1358,6 +1358,9 @@ export const TopicCard = memo(function TopicCard({
                 onPreviewAttachment={(att) => onPreviewAttachment(att)}
                 draftId={topic.id}
                 onRestoreAttachments={attachmentDraft.restore}
+                onAttachExisting={attachmentDraft.attach}
+                config={config}
+                topicId={topic.id}
                 onSend={sendMessage}
                 canInterrupt={canInterruptComposer}
                 restoreDraftRequest={restoreDraftRequest}

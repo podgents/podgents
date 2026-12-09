@@ -1343,6 +1343,10 @@ export function TopicConversationPane({
                   onPreviewAttachment={onPreviewAttachment}
                   draftId={topic.id}
                   onRestoreAttachments={attachmentDraft.restore}
+                  onAttachExisting={attachmentDraft.attach}
+                  config={config}
+                  topicId={topic.id}
+                  topicResources={topicResources.items}
                   onSend={send}
                   canInterrupt={canInterruptComposer}
                   restoreDraftRequest={restoreDraftRequest}

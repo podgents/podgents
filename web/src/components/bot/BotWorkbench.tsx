@@ -1591,6 +1591,9 @@ export function BotWorkbench({
                   onPreviewAttachment={openPreview}
                   draftId={topic.id}
                   onRestoreAttachments={attachmentDraft.restore}
+                  onAttachExisting={attachmentDraft.attach}
+                  config={session.config}
+                  topicId={topic.id}
                   onSend={send}
                   canInterrupt={canInterruptComposer}
                   restoreDraftRequest={restoreDraftRequest}

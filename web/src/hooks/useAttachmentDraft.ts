@@ -22,6 +22,8 @@ interface AttachmentDraft {
   reset: () => void;
   /** Attachments restored from a local draft: replace all items and re-add image thumbnails. */
   restore: (items: DraftAttachment[]) => void;
+  /** Add an already-uploaded server file (e.g. a topic resource) without replacing existing draft items. */
+  attach: (item: DraftAttachment) => void;
 }
 
 function localId(): string {
@@ -147,5 +149,35 @@ export function useAttachmentDraft(config: ClientConfig): AttachmentDraft {
     [config],
   );
 
-  return { items, upload, remove, reset, restore };
+  // Adds a single existing server file to the draft and loads its thumbnail if it is an image.
+  const attach = useCallback(
+    (item: DraftAttachment) => {
+      const current = generation.current;
+      const targetId = item.id.toLowerCase();
+      setItems((prev) => {
+        if (prev.some((entry) => entry.id.toLowerCase() === targetId)) return prev;
+        return [...prev, { ...item, status: "ready" }];
+      });
+      if (item.previewUrl || !isImageAttachment(item)) return;
+      void fetchFileBlob(config, item.id)
+        .then((blob) => {
+          const url = typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
+          if (!url) return;
+          if (generation.current !== current) {
+            URL.revokeObjectURL?.(url);
+            return;
+          }
+          previews.current.push(url);
+          setItems((itemsNow) =>
+            itemsNow.map((entry) =>
+              entry.id.toLowerCase() === targetId && !entry.previewUrl ? { ...entry, previewUrl: url } : entry,
+            ),
+          );
+        })
+        .catch(() => undefined);
+    },
+    [config],
+  );
+
+  return { items, upload, remove, reset, restore, attach };
 }
