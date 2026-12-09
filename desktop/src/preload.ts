@@ -391,8 +391,22 @@ function installDesktopChrome(): void {
     document.body.appendChild(strip);
 
     let lastBg = "";
+    let macStripScheduled = false;
+    let macStripRaf: number | null = null;
     const syncMacStrip = () => {
-      strip.hidden = Boolean(document.querySelector('[data-slot="sidebar"]') || findVisibleWorkspaceHeader());
+      const nextHidden = Boolean(document.querySelector('[data-slot="sidebar"]') || findVisibleWorkspaceHeader());
+      if (strip.hidden !== nextHidden) {
+        strip.hidden = nextHidden;
+      }
+    };
+    const scheduleMacStrip = () => {
+      if (macStripScheduled) return;
+      macStripScheduled = true;
+      macStripRaf = window.requestAnimationFrame(() => {
+        macStripScheduled = false;
+        macStripRaf = null;
+        syncMacStrip();
+      });
     };
     const syncMacTheme = () => {
       const palette = readChromePalette();
@@ -406,14 +420,25 @@ function installDesktopChrome(): void {
         });
       }
     };
-    new MutationObserver(syncMacStrip).observe(document.body, { childList: true, subtree: true });
-    new MutationObserver(syncMacTheme).observe(document.documentElement, {
+    const macBodyObserver = new MutationObserver(scheduleMacStrip);
+    macBodyObserver.observe(document.body, { childList: true, subtree: true });
+    const macThemeObserver = new MutationObserver(syncMacTheme);
+    macThemeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
-    window.addEventListener("resize", syncMacStrip);
+    window.addEventListener("resize", scheduleMacStrip);
     window.addEventListener("load", syncMacTheme);
     window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", syncMacTheme);
+    window.addEventListener("beforeunload", () => {
+      if (macStripScheduled && macStripRaf !== null) {
+        window.cancelAnimationFrame?.(macStripRaf);
+      }
+      macStripScheduled = false;
+      macStripRaf = null;
+      macBodyObserver.disconnect();
+      macThemeObserver.disconnect();
+    });
     syncMacStrip();
     syncMacTheme();
     return;

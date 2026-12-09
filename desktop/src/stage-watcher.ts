@@ -110,13 +110,17 @@ export interface StageWatcherOptions {
 }
 
 const DEFAULT_POLL_MS = 1_000;
+const WATCH_DEBOUNCE_MS = 80;
 const DEFAULT_DESKTOP_TTL_MS = 45_000;
 const MAX_TRACE_LINE_BYTES = 256 * 1024;
 const MAX_REFMAP_BYTES = 4 * 1024 * 1024;
+const MAX_REFMAP_CACHE_ENTRIES = 16;
 const MAX_RECENT_ACTIONS = 8;
 const META_PROBE_MIN_INTERVAL_MS = 2_000;
 const SNAPSHOT_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
 const NON_WINDOW_SURFACES = new Set(["dock", "menubar", "menu-bar-extras"]);
+
+const refmapMetaCache = new Map<string, { mtimeMs: number; size: number; meta: DesktopMetadataHint | null }>();
 
 /** Commands that represent passive shell/health probes rather than active agent automation. */
 const PASSIVE_DESKTOP_COMMANDS = new Set([
@@ -184,9 +188,17 @@ export function readSnapshotRefmapMeta(
   }
   if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_REFMAP_BYTES) return null;
 
+  const cached = refmapMetaCache.get(refmapPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.meta;
+  }
+
   const parsed = readJson(refmapPath);
   const inner = parsed?.inner;
-  if (!inner || typeof inner !== "object" || Array.isArray(inner)) return null;
+  if (!inner || typeof inner !== "object" || Array.isArray(inner)) {
+    cacheRefmapMeta(refmapPath, stat.mtimeMs, stat.size, null);
+    return null;
+  }
 
   let appName: string | undefined;
   let windowTitle: string | undefined;
@@ -215,12 +227,29 @@ export function readSnapshotRefmapMeta(
 
   const finalApp = appName ?? fallbackApp;
   const finalPid = pid ?? (appName ? undefined : fallbackPid);
-  if (!finalApp && !windowTitle && !finalPid) return null;
-  return {
-    ...(finalApp ? { appName: finalApp } : {}),
-    ...(windowTitle ? { windowTitle } : {}),
-    ...(finalPid ? { pid: finalPid } : {}),
-  };
+  const result: DesktopMetadataHint | null =
+    !finalApp && !windowTitle && !finalPid
+      ? null
+      : {
+          ...(finalApp ? { appName: finalApp } : {}),
+          ...(windowTitle ? { windowTitle } : {}),
+          ...(finalPid ? { pid: finalPid } : {}),
+        };
+  cacheRefmapMeta(refmapPath, stat.mtimeMs, stat.size, result);
+  return result;
+}
+
+function cacheRefmapMeta(
+  refmapPath: string,
+  mtimeMs: number,
+  size: number,
+  meta: DesktopMetadataHint | null,
+): void {
+  if (refmapMetaCache.size >= MAX_REFMAP_CACHE_ENTRIES && !refmapMetaCache.has(refmapPath)) {
+    const oldest = refmapMetaCache.keys().next().value;
+    if (oldest) refmapMetaCache.delete(oldest);
+  }
+  refmapMetaCache.set(refmapPath, { mtimeMs, size, meta });
 }
 
 export class StageWatcher {
@@ -236,6 +265,7 @@ export class StageWatcher {
 
   private desktopSessionId: string | null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private browserWatcher: fs.FSWatcher | null = null;
   private desktopWatcher: fs.FSWatcher | null = null;
   private watchedTraceDir: string | null = null;
@@ -316,8 +346,21 @@ export class StageWatcher {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.watchDebounceTimer) {
+      clearTimeout(this.watchDebounceTimer);
+      this.watchDebounceTimer = null;
+    }
     this.closeBrowserWatcher();
     this.closeDesktopWatcher();
+  }
+
+  private scheduleRefreshFromWatch(): void {
+    if (!this.running || this.watchDebounceTimer) return;
+    this.watchDebounceTimer = setTimeout(() => {
+      this.watchDebounceTimer = null;
+      if (this.running) this.refresh();
+    }, WATCH_DEBOUNCE_MS);
+    this.watchDebounceTimer.unref?.();
   }
 
   /** Performs one synchronous scan of browser sessions and desktop trace segments. */
@@ -378,7 +421,7 @@ export class StageWatcher {
             ? parsed.updated_at
             : "";
       const parsedTs = tsSource ? Date.parse(tsSource) : NaN;
-      const updatedAt = Number.isFinite(parsedTs) ? parsedTs : this.now();
+      const updatedAt = Number.isFinite(parsedTs) ? parsedTs : statMtime(this.virtualDesktopStatePath);
       return {
         id: "virtual:vdesktop",
         kind: "virtual",
@@ -399,7 +442,7 @@ export class StageWatcher {
     if (!fs.existsSync(this.browserRunDir)) return;
     try {
       this.browserWatcher = fs.watch(this.browserRunDir, () => {
-        if (this.running) this.refresh();
+        this.scheduleRefreshFromWatch();
       });
       this.browserWatcher.unref?.();
       this.browserWatcher.on("error", () => this.closeBrowserWatcher());
@@ -427,7 +470,7 @@ export class StageWatcher {
     try {
       this.watchedTraceDir = traceDir;
       this.desktopWatcher = fs.watch(traceDir, () => {
-        if (this.running) this.refresh();
+        this.scheduleRefreshFromWatch();
       });
       this.desktopWatcher.unref?.();
       this.desktopWatcher.on("error", () => this.closeDesktopWatcher());
@@ -498,7 +541,7 @@ export class StageWatcher {
         streamPort,
         ...(engine ? { engine } : {}),
         ...(pid !== undefined ? { pid } : {}),
-        updatedAt: updatedAt || this.now(),
+        updatedAt,
         active: true,
       });
     }
@@ -518,10 +561,12 @@ export class StageWatcher {
       return;
     }
 
+    const activePaths = new Set<string>();
     let observedAutomation = false;
     let forceMetaProbe = false;
     for (const file of files) {
       const fullPath = path.join(traceDir, file);
+      activePaths.add(fullPath);
       let stat: fs.Stats;
       try {
         stat = fs.statSync(fullPath);
@@ -542,6 +587,12 @@ export class StageWatcher {
         const result = this.ingestTraceLine(line, this.desktopSessionId);
         if (result.observed) observedAutomation = true;
         if (result.targetChanged) forceMetaProbe = true;
+      }
+    }
+
+    for (const tracked of this.traceOffsets.keys()) {
+      if (!activePaths.has(tracked)) {
+        this.traceOffsets.delete(tracked);
       }
     }
 

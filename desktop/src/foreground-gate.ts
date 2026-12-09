@@ -173,6 +173,7 @@ export class ForegroundGate {
   private notice: Extract<ForegroundStageState, { kind: "notice" }> | null = null;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingPollTimer: ReturnType<typeof setInterval> | null = null;
+  private pendingPollInFlight = false;
   private promptHovered = false;
   private disposed = false;
 
@@ -765,16 +766,22 @@ export class ForegroundGate {
   }
 
   private async samplePreviousWindow(entry: PendingEntry): Promise<void> {
-    const focused = await this.safeCaptureFocused();
-    if (!focused || this.currentPending !== entry || entry.settled || this.promptHovered) return;
-    const prev = entry.previousWindow;
-    const changed =
-      prev?.appName !== focused.appName ||
-      prev?.windowId !== focused.windowId ||
-      prev?.windowTitle !== focused.windowTitle;
-    if (changed) {
-      entry.previousWindow = focused;
-      this.emitState();
+    if (this.pendingPollInFlight) return;
+    this.pendingPollInFlight = true;
+    try {
+      const focused = await this.safeCaptureFocused();
+      if (!focused || this.currentPending !== entry || entry.settled || this.promptHovered) return;
+      const prev = entry.previousWindow;
+      const changed =
+        prev?.appName !== focused.appName ||
+        prev?.windowId !== focused.windowId ||
+        prev?.windowTitle !== focused.windowTitle;
+      if (changed) {
+        entry.previousWindow = focused;
+        this.emitState();
+      }
+    } finally {
+      this.pendingPollInFlight = false;
     }
   }
 

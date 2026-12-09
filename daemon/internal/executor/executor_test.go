@@ -1677,3 +1677,39 @@ func TestBundledBinaryOnlyForLocalRuntime(t *testing.T) {
 		t.Fatalf("local runtime binary = %q, want %q", got, bundled)
 	}
 }
+
+func TestStoreMarkSubmittedClearsResultAndPrunesOldAttempts(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := maxRetainedSubmittedAttempts + 15
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("att-%03d", i)
+		if err := store.SaveAttempt(AttemptRecord{AttemptID: id, RunID: id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.FinishAttempt(id, v1.RunResultRequest{
+			AttemptID: id,
+			State:     v1.AttemptResultSucceeded,
+			Reply:     &v1.RunReply{BodyFormat: "markdown", Body: strings.Repeat("x", 4096)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkSubmitted(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store.mu.Lock()
+	remaining := len(store.data.Attempts)
+	latest := store.data.Attempts[fmt.Sprintf("att-%03d", total-1)]
+	store.mu.Unlock()
+
+	if remaining != maxRetainedSubmittedAttempts {
+		t.Fatalf("retained submitted attempts = %d, want %d", remaining, maxRetainedSubmittedAttempts)
+	}
+	if !latest.Submitted || latest.Result != nil {
+		t.Fatalf("latest submitted attempt must clear Result payload: %+v", latest)
+	}
+}

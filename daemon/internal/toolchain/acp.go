@@ -720,7 +720,7 @@ func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, 
 			return nil
 		}
 		// ACP message chunks are incremental: preserve leading/trailing spaces between tokens.
-		run.setResult(run.Result() + text)
+		run.appendResult(text)
 		events = append(events, Event{At: now, Kind: EventAssistantMessage, RawType: "acp.message", Text: text})
 	case "agent_thought_chunk":
 		events = append(events, Event{At: now, Kind: EventProgress, RawType: "acp.thought"})

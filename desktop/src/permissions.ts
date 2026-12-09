@@ -242,14 +242,53 @@ function stripNestedCollections(dictXml: string): string {
   return out;
 }
 
+const SNAPSHOT_CACHE_TTL_MS = 5_000;
+
 /**
  * Coordinates desktop OS permission checks, native prompts, test notifications, and System Settings
  * deep links so both first-launch onboarding and Desktop Settings share one source of truth.
  */
 export class DesktopPermissionsService {
+  private cachedSnapshot: DesktopPermissionsSnapshot | null = null;
+  private cachedAt = 0;
+  private inFlightSnapshot: Promise<DesktopPermissionsSnapshot> | null = null;
+
   constructor(private readonly backend: DesktopPermissionsBackend) {}
 
-  async snapshot(): Promise<DesktopPermissionsSnapshot> {
+  /** Fast screen-recording check without running notification or helper-process probes. */
+  screenRecordingState(): DesktopPermissionState {
+    if (this.backend.platform !== "darwin") return "granted";
+    const cached = this.cachedSnapshot?.items.find((item) => item.id === "screen_recording");
+    if (cached && Date.now() - this.cachedAt < SNAPSHOT_CACHE_TTL_MS) {
+      return cached.state;
+    }
+    return this.backend.isScreenRecordingGranted?.() ? "granted" : "denied";
+  }
+
+  async snapshot(options?: { force?: boolean }): Promise<DesktopPermissionsSnapshot> {
+    const force = options?.force === true;
+    const now = Date.now();
+    if (!force && this.cachedSnapshot && now - this.cachedAt < SNAPSHOT_CACHE_TTL_MS) {
+      return this.cachedSnapshot;
+    }
+    if (!force && this.inFlightSnapshot) {
+      return this.inFlightSnapshot;
+    }
+    const pending = this.computeSnapshot();
+    this.inFlightSnapshot = pending;
+    try {
+      const result = await pending;
+      this.cachedSnapshot = result;
+      this.cachedAt = Date.now();
+      return result;
+    } finally {
+      if (this.inFlightSnapshot === pending) {
+        this.inFlightSnapshot = null;
+      }
+    }
+  }
+
+  private async computeSnapshot(): Promise<DesktopPermissionsSnapshot> {
     const items: DesktopPermissionItem[] = [await this.notificationItem()];
 
     if (this.backend.platform === "darwin") {
@@ -268,10 +307,10 @@ export class DesktopPermissionsService {
   async request(id: DesktopPermissionId): Promise<DesktopPermissionActionResult> {
     if (id === "notifications") {
       if (!this.backend.isNotificationSupported()) {
-        return { snapshot: await this.snapshot(), needsSettings: false, error: "unsupported" };
+        return { snapshot: await this.snapshot({ force: true }), needsSettings: false, error: "unsupported" };
       }
       const result = await this.backend.sendTestNotification();
-      const snapshot = await this.snapshot();
+      const snapshot = await this.snapshot({ force: true });
       const current = snapshot.items.find((item) => item.id === "notifications");
       const needsSettings = !result.ok || current?.state === "denied";
       return {
@@ -287,7 +326,7 @@ export class DesktopPermissionsService {
       } else {
         await this.backend.requestScreenRecording?.();
       }
-      const snapshot = await this.snapshot();
+      const snapshot = await this.snapshot({ force: true });
       const current = snapshot.items.find((item) => item.id === id);
       const needsSettings = current?.state !== "granted";
       if (needsSettings) {
@@ -296,7 +335,7 @@ export class DesktopPermissionsService {
       return { snapshot, needsSettings };
     }
 
-    return { snapshot: await this.snapshot(), needsSettings: false };
+    return { snapshot: await this.snapshot({ force: true }), needsSettings: false };
   }
 
   async openSettings(id: DesktopPermissionId): Promise<boolean> {
@@ -313,7 +352,7 @@ export class DesktopPermissionsService {
 
   async completeOnboarding(): Promise<DesktopPermissionsSnapshot> {
     this.backend.setOnboardingCompleted(true);
-    return this.snapshot();
+    return this.snapshot({ force: true });
   }
 
   private async notificationItem(): Promise<DesktopPermissionItem> {

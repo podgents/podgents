@@ -412,10 +412,10 @@ func (e *Executor) submitPending(ctx context.Context) {
 		}
 		_, err := e.client.ReportRunResult(ctx, record.RunID, *record.Result)
 		if err == nil {
+			e.store.MarkSessionFromResult(record)
 			if err := e.store.MarkSubmitted(record.AttemptID); err != nil {
 				e.logger().Warn("mark_submitted_failed", "error", err.Error())
 			}
-			e.store.MarkSessionFromResult(record)
 			continue
 		}
 		if controlplane.ErrAttemptSuperseded(err) {
@@ -755,8 +755,12 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = session.CloseInput()
+			e.stopSession(session, lease.RunID)
 			_ = session.Wait()
+			if events != nil {
+				for range events {
+				}
+			}
 			if stop == stopCancelled {
 				e.finishWithCancel(record, lease)
 				return nil

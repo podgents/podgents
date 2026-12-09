@@ -35,6 +35,7 @@ export function BotDesktopTab({
   remoteStage,
   remoteStagePresentation = "embedded",
   remoteStageFloatingOpen = false,
+  remoteStageExpanded = false,
   onRemoteStagePresentationChange,
   stageSurface = "browser",
   onStageSurfaceChange,
@@ -57,6 +58,7 @@ export function BotDesktopTab({
   remoteStage?: RemoteStageController;
   remoteStagePresentation?: DesktopLiveStagePresentation;
   remoteStageFloatingOpen?: boolean;
+  remoteStageExpanded?: boolean;
   onRemoteStagePresentationChange?: (presentation: DesktopLiveStagePresentation) => void;
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
@@ -334,6 +336,13 @@ export function BotDesktopTab({
                   {t("bot.desktop.dockIn")}
                 </button>
               ) : null}
+            </div>
+          ) : remoteStageExpanded ? (
+            <div className="flex aspect-[16/10] w-full items-center justify-center bg-[#060c0a] px-3.5 text-micro font-medium text-[#cbdcd4]">
+              <span className="inline-flex items-center gap-2">
+                <Maximize2 className="h-3.5 w-3.5 text-[#24d1a0]" aria-hidden="true" />
+                <span>{t("bot.desktop.expand")}</span>
+              </span>
             </div>
           ) : (
             <div className="bg-[#060c0a]">

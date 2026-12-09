@@ -684,4 +684,94 @@ describe("useRemoteStage", () => {
       { type: "control_acquire", takeover_id: "tk-custom" },
     ]);
   });
+
+  it("delivers steady-state live frames via subscriber without re-rendering host components", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            ticket: "signed-ticket-perf",
+            websocket_path: "/api/v1/bot/stage/web",
+            expires_at: "2026-12-07T12:01:00Z",
+            session_name: "bot-abc123",
+            machine_id: "m-remote",
+            machine_name: "vps-tokyo",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    let renderCount = 0;
+    const receivedSeqs: number[] = [];
+    const { result } = renderHook(() => {
+      renderCount += 1;
+      return useRemoteStage({
+        config: CONFIG,
+        agentId: "bot-1",
+        sessionName: "bot-abc123",
+        supported: true,
+        active: true,
+        expanded: false,
+      });
+    });
+
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    const ws = MockWebSocket.instances[0]!;
+    const unsubscribe = result.current.subscribeFrame?.((frame) => {
+      if (frame) receivedSeqs.push(frame.seq);
+    });
+
+    act(() => {
+      ws.emitOpen();
+      ws.emitMessage({
+        type: "frame",
+        seq: 1,
+        content_type: "image/jpeg",
+        width: 1280,
+        height: 800,
+        data: "QUJD",
+        url: "https://example.com/desktop",
+      });
+    });
+
+    expect(result.current.hasFrame).toBe(true);
+    const rendersAfterFirstFrame = renderCount;
+
+    act(() => {
+      for (let seq = 2; seq <= 25; seq += 1) {
+        ws.emitMessage({
+          type: "frame",
+          seq,
+          content_type: "image/jpeg",
+          width: 1280,
+          height: 800,
+          data: "QUJD",
+          url: "https://example.com/desktop",
+        });
+      }
+    });
+
+    expect(receivedSeqs).toHaveLength(25);
+    expect(renderCount).toBe(rendersAfterFirstFrame);
+    unsubscribe?.();
+  });
+
+  it("omits embedded remote canvas while the expanded stage modal is open", () => {
+    wrap(
+      <BotDesktopTab
+        agent={AGENT}
+        machine={REMOTE_MACHINE}
+        status={BOT_STATUS}
+        liveStage={makeLiveStage(false)}
+        remoteStage={makeRemoteStage()}
+        remoteStageExpanded={true}
+        currentUserId="u-1"
+      />,
+    );
+
+    expect(document.querySelector("canvas")).toBeNull();
+  });
 });

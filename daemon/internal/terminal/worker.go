@@ -145,11 +145,22 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 		w.pumpInput(inputCtx, session.ID, process, logger)
 	}()
 
+	// Terminate the shell process promptly when the daemon shuts down.
+	processDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			process.terminate()
+		case <-processDone:
+		}
+	}()
+
 	if process.master == nil {
 		// StdoutPipe/StderrPipe readers must drain before exec.Cmd.Wait closes pipe fds.
 		readers.Wait()
 	}
 	waitErr := process.command.Wait()
+	close(processDone)
 	stopInput()
 	if process.master != nil {
 		readers.Wait()
