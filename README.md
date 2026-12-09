@@ -107,8 +107,8 @@ PodGents ships native protocol adapters for **29 coding CLIs** (see [`docs/AGENT
 | **Claude `stream-json`** | Claude Code, CodeBuddy Code, Qoder CLI, Qoder CN CLI, Qwen Code |
 | **Codex `app-server`** | OpenAI Codex |
 | **Pi RPC** | Pi (also bundled in Control Plane & Desktop app) |
-| **ACP v1** | Gemini CLI, Kimi Code CLI, Hermes, Reasonix, Kiro CLI, TRAE CLI, Grok Build CLI, QwenPaw, MiniMax Code, DimCode, ZeroClaw, Cline CLI, Kilo Code CLI, Goose |
-| **Native JSON / Stream** | Cursor Agent, Antigravity, GitHub Copilot CLI, OpenCode, DevEco Code, CodeArts Agent, OpenClaw, DSH |
+| **ACP v1** | Gemini CLI, Antigravity, Kimi Code CLI, Hermes, Reasonix, Kiro CLI, TRAE CLI, Grok Build CLI, QwenPaw, MiniMax Code, DimCode, ZeroClaw, Cline CLI, Kilo Code CLI, Goose |
+| **Native JSON / Stream** | Cursor Agent, GitHub Copilot CLI, OpenCode, DevEco Code, CodeArts Agent, OpenClaw, DSH |
 
 ---
 
