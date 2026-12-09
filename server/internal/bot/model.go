@@ -986,9 +986,11 @@ type TakeoverFilter struct {
 	Limit  int
 }
 
-// StageTarget describes an authorized remote browser/desktop relay target for a Bot.
+// StageTarget describes an authorized remote browser/desktop relay target for a Bot or topic agent.
 type StageTarget struct {
 	WorkspaceID string `json:"workspace_id"`
+	TopicID     string `json:"topic_id,omitempty"`
+	TopicTitle  string `json:"topic_title,omitempty"`
 	AgentID     string `json:"agent_id"`
 	AgentName   string `json:"agent_name"`
 	MachineID   string `json:"machine_id"`

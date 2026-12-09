@@ -38,6 +38,7 @@ var botStageUpgrader = websocket.Upgrader{
 
 type botStageTicket struct {
 	WorkspaceID string `json:"workspace_id"`
+	TopicID     string `json:"topic_id,omitempty"`
 	AgentID     string `json:"agent_id"`
 	UserID      string `json:"user_id"`
 	ManagesAny  bool   `json:"manages_any,omitempty"`
@@ -47,6 +48,21 @@ type botStageTicket struct {
 	MaxWidth    int    `json:"max_width,omitempty"`
 	Quality     int    `json:"quality,omitempty"`
 	ExpiresAt   int64  `json:"exp"`
+}
+
+type createTopicStageTicketRequest struct {
+	AgentID     string `json:"agent_id"`
+	SessionName string `json:"session_name,omitempty"`
+	MaxFPS      int    `json:"max_fps,omitempty"`
+	MaxWidth    int    `json:"max_width,omitempty"`
+	Quality     int    `json:"quality,omitempty"`
+}
+
+type topicStageScreenshotRequest struct {
+	AgentID     string `json:"agent_id"`
+	SessionName string `json:"session_name,omitempty"`
+	Fresh       bool   `json:"fresh,omitempty"`
+	WaitSeconds int    `json:"wait_seconds,omitempty"`
 }
 
 type createBotStageTicketRequest struct {
@@ -342,9 +358,14 @@ func (s *Server) handleBotStageWeb(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, codeUnauthorized, map[string]any{"reason": "stage_ticket_invalid"})
 		return
 	}
-	// Re-verify live workspace membership, Bot visibility, CanUse, and machine readiness before upgrade.
+	// Re-verify live workspace membership, Bot/topic visibility, CanUse, and machine readiness before upgrade.
 	actor := bot.UserActor(ticket.UserID, ticket.ManagesAny)
-	target, err := s.Bots.AuthorizeStage(r.Context(), ticket.WorkspaceID, ticket.AgentID, actor, ticket.SessionName, ticket.TakeoverID)
+	var target bot.StageTarget
+	if ticket.TopicID != "" {
+		target, err = s.Bots.AuthorizeTopicStage(r.Context(), ticket.WorkspaceID, ticket.TopicID, ticket.AgentID, actor, ticket.SessionName)
+	} else {
+		target, err = s.Bots.AuthorizeStage(r.Context(), ticket.WorkspaceID, ticket.AgentID, actor, ticket.SessionName, ticket.TakeoverID)
+	}
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -455,11 +476,19 @@ func (s *Server) bridgeBotStageWeb(
 				s.BotStage.TriggerScreenshot(handle.SessionID)
 			case "control_acquire":
 				takeoverID := strings.TrimSpace(msg.TakeoverID)
-				if takeoverID == "" {
+				if target.TopicID != "" {
+					takeoverID = ""
+				} else if takeoverID == "" {
 					takeoverID = target.TakeoverID
 				}
 				// Re-verify live authorization before granting interactive control.
-				if _, authErr := s.Bots.AuthorizeStage(ctx, target.WorkspaceID, target.AgentID, actor, target.SessionName, takeoverID); authErr != nil {
+				var authErr error
+				if target.TopicID != "" {
+					_, authErr = s.Bots.AuthorizeTopicStage(ctx, target.WorkspaceID, target.TopicID, target.AgentID, actor, target.SessionName)
+				} else {
+					_, authErr = s.Bots.AuthorizeStage(ctx, target.WorkspaceID, target.AgentID, actor, target.SessionName, takeoverID)
+				}
+				if authErr != nil {
 					_ = writeStageWSJSON(conn, &writeMu, map[string]any{
 						"type":   "control_result",
 						"action": "acquire",

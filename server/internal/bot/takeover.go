@@ -1138,48 +1138,9 @@ func (s *Service) AuthorizeStage(ctx context.Context, workspaceID, agentID strin
 		}
 	}
 
-	var machineName, machineKind, daemonState, ownerUserID string
-	var lastSeen, revokedAt *time.Time
-	err = s.pool.QueryRow(ctx, `
-		SELECT name, kind, daemon_state, coalesce(owner_user_id::text, ''), last_seen_at, revoked_at
-		FROM machines
-		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, machineID).Scan(&machineName, &machineKind, &daemonState, &ownerUserID, &lastSeen, &revokedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "machine_not_found", "machine_id": machineID,
-		})
-	}
+	machineName, err := s.verifyStageMachine(ctx, workspaceID, machineID, actor)
 	if err != nil {
-		return StageTarget{}, unavailable()
-	}
-	if machineKind == "official" {
-		// Shared official runtime hosts run on the control-plane host and must never expose local browser streams.
-		return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "official_runtime_host", "machine_id": machineID,
-		})
-	}
-	if machineKind == "desktop" && (ownerUserID == "" || ownerUserID != actor.UserID) {
-		return StageTarget{}, forbidden("desktop_machine_owner_only")
-	}
-	if machineKind != "user" && machineKind != "desktop" {
-		return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "machine_unsupported", "machine_id": machineID,
-		})
-	}
-	if revokedAt != nil {
-		return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "machine_revoked", "machine_id": machineID,
-		})
-	}
-	offlineAfter := s.offlineAfter
-	if offlineAfter <= 0 {
-		offlineAfter = DefaultMachineOfflineAfter
-	}
-	if lastSeen == nil || lastSeen.Before(s.now().UTC().Add(-offlineAfter)) {
-		return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "machine_offline", "machine_id": machineID, "daemon_state": daemonState,
-		})
+		return StageTarget{}, err
 	}
 
 	var userName string
@@ -1240,6 +1201,186 @@ func (s *Service) AuthorizeVirtualDesktop(ctx context.Context, workspaceID, agen
 		return agent.Agent{}, forbidden("bot_manage_required")
 	}
 	return item, nil
+}
+
+// AuthorizeTopicStage verifies workspace membership, topic visibility, participant membership,
+// agent access, session isolation, and target machine readiness for a topic's live stage relay.
+func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID, agentID string, actor Actor, requestedSession string) (StageTarget, error) {
+	if actor.Kind != "user" {
+		return StageTarget{}, forbidden("stage_human_only")
+	}
+	if _, err := uuid.Parse(actor.UserID); err != nil {
+		return StageTarget{}, forbidden("origin_user_required")
+	}
+	if _, err := uuid.Parse(topicID); err != nil {
+		return StageTarget{}, notFound("topic")
+	}
+	if _, err := uuid.Parse(agentID); err != nil {
+		return StageTarget{}, notFound("agent")
+	}
+	var isMember bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM workspace_members
+			WHERE workspace_id = $1 AND user_id = $2 AND removed_at IS NULL
+		)`, workspaceID, actor.UserID).Scan(&isMember); err != nil {
+		return StageTarget{}, unavailable()
+	}
+	if !isMember {
+		return StageTarget{}, v1.NewAPIError(v1.ErrWorkspaceScope, nil)
+	}
+
+	var topicTitle, topicKind, visibility string
+	var userIsParticipant, agentIsParticipant bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT t.title, t.kind, t.visibility,
+		       EXISTS (
+		         SELECT 1 FROM topic_participants tp
+		         WHERE tp.workspace_id = t.workspace_id AND tp.topic_id = t.id
+		           AND tp.participant_kind = 'user' AND tp.participant_id = $3
+		       ),
+		       (
+		         EXISTS (
+		           SELECT 1 FROM topic_participants tp
+		           WHERE tp.workspace_id = t.workspace_id AND tp.topic_id = t.id
+		             AND tp.participant_kind = 'agent' AND tp.participant_id = $4
+		         )
+		         OR EXISTS (
+		           SELECT 1 FROM runs r
+		           WHERE r.workspace_id = t.workspace_id AND r.topic_id = t.id AND r.agent_id = $4
+		         )
+		       )
+		FROM topics t
+		WHERE t.workspace_id = $1 AND t.id = $2`,
+		workspaceID, topicID, actor.UserID, agentID).Scan(&topicTitle, &topicKind, &visibility, &userIsParticipant, &agentIsParticipant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StageTarget{}, notFound("topic")
+	}
+	if err != nil {
+		return StageTarget{}, unavailable()
+	}
+	if visibility == "private" && !userIsParticipant {
+		return StageTarget{}, notFound("topic")
+	}
+	if !agentIsParticipant {
+		return StageTarget{}, notFound("agent")
+	}
+
+	item, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, true)
+	if err != nil {
+		return StageTarget{}, err
+	}
+	isManager := isAgentManager(item, actor)
+	defaultSession := v1.TopicBrowserSessionName(topicID, agentID)
+	if topicKind == "bot_home" {
+		defaultSession = v1.BotBrowserSessionName(agentID)
+	}
+	sessionName := strings.TrimSpace(requestedSession)
+	if sessionName == "" {
+		sessionName = defaultSession
+	}
+	if !ValidateBrowserSessionName(sessionName) {
+		return StageTarget{}, invalid("session_name", "invalid_session_name")
+	}
+	if sessionName != defaultSession && sessionName != v1.VirtualDesktopStageSession && !isManager {
+		return StageTarget{}, forbidden("stage_session_forbidden")
+	}
+
+	machineID, err := s.resolveTopicAgentMachineID(ctx, workspaceID, topicID, item)
+	if err != nil {
+		return StageTarget{}, err
+	}
+	if machineID == "" {
+		return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason": "machine_missing",
+		})
+	}
+	machineName, err := s.verifyStageMachine(ctx, workspaceID, machineID, actor)
+	if err != nil {
+		return StageTarget{}, err
+	}
+
+	var userName string
+	_ = s.pool.QueryRow(ctx, `
+		SELECT coalesce(nullif(display_name, ''), email, '')
+		FROM users WHERE id = $1`, actor.UserID).Scan(&userName)
+
+	return StageTarget{
+		WorkspaceID: workspaceID,
+		TopicID:     topicID,
+		TopicTitle:  topicTitle,
+		AgentID:     item.ID,
+		AgentName:   item.Name,
+		MachineID:   machineID,
+		MachineName: machineName,
+		SessionName: sessionName,
+		UserID:      actor.UserID,
+		UserName:    userName,
+		IsManager:   isManager,
+	}, nil
+}
+
+func (s *Service) verifyStageMachine(ctx context.Context, workspaceID, machineID string, actor Actor) (string, error) {
+	var machineName, machineKind, daemonState, ownerUserID string
+	var lastSeen, revokedAt *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT name, kind, daemon_state, coalesce(owner_user_id::text, ''), last_seen_at, revoked_at
+		FROM machines
+		WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, machineID).Scan(&machineName, &machineKind, &daemonState, &ownerUserID, &lastSeen, &revokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason": "machine_not_found", "machine_id": machineID,
+		})
+	}
+	if err != nil {
+		return "", unavailable()
+	}
+	if machineKind == "official" {
+		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason": "official_runtime_host", "machine_id": machineID,
+		})
+	}
+	if machineKind == "desktop" && (ownerUserID == "" || ownerUserID != actor.UserID) {
+		return "", forbidden("desktop_machine_owner_only")
+	}
+	if machineKind != "user" && machineKind != "desktop" {
+		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason": "machine_unsupported", "machine_id": machineID,
+		})
+	}
+	if revokedAt != nil {
+		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason": "machine_revoked", "machine_id": machineID,
+		})
+	}
+	offlineAfter := s.offlineAfter
+	if offlineAfter <= 0 {
+		offlineAfter = DefaultMachineOfflineAfter
+	}
+	if lastSeen == nil || lastSeen.Before(s.now().UTC().Add(-offlineAfter)) {
+		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason": "machine_offline", "machine_id": machineID, "daemon_state": daemonState,
+		})
+	}
+	return machineName, nil
+}
+
+func (s *Service) resolveTopicAgentMachineID(ctx context.Context, workspaceID, topicID string, item agent.Agent) (string, error) {
+	var runMachineID string
+	err := s.pool.QueryRow(ctx, `
+		SELECT coalesce(machine_id::text, '')
+		FROM runs
+		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND machine_id IS NOT NULL
+		ORDER BY CASE WHEN state IN ('leased', 'running') THEN 0 ELSE 1 END, created_at DESC
+		LIMIT 1`, workspaceID, topicID, item.ID).Scan(&runMachineID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", unavailable()
+	}
+	if runMachineID != "" {
+		return runMachineID, nil
+	}
+	return s.resolveBotMachineID(ctx, workspaceID, item, botRow{})
 }
 
 func (s *Service) resolveBotMachineID(ctx context.Context, workspaceID string, item agent.Agent, cfg botRow) (string, error) {

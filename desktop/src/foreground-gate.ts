@@ -22,6 +22,8 @@ export type ForegroundStageState =
       reason?: string;
       command?: string;
       agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
       previousApp?: string;
       requestedAt: number;
       expiresAt: number;
@@ -35,6 +37,8 @@ export type ForegroundStageState =
       windowTitle?: string;
       reason?: string;
       agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
       previousApp?: string;
       previousWindowTitle?: string;
       approvedAt: number;
@@ -57,6 +61,8 @@ export interface ForegroundAcquireInput {
   command?: string;
   ownerId?: string;
   agentName?: string;
+  topicId?: string;
+  topicTitle?: string;
   timeoutMs?: number;
   ttlMs?: number;
 }
@@ -119,6 +125,8 @@ interface PendingEntry {
   command?: string;
   ownerId?: string;
   agentName?: string;
+  topicId?: string;
+  topicTitle?: string;
   ttlMs: number;
   timeoutMs: number;
   requestedAt: number;
@@ -137,6 +145,8 @@ interface ActiveLease {
   command?: string;
   ownerId?: string;
   agentName?: string;
+  topicId?: string;
+  topicTitle?: string;
   previousWindow: DesktopWindowTarget | null;
   approvedAt: number;
   expiresAt: number;
@@ -220,6 +230,8 @@ export class ForegroundGate {
         ...(p.reason ? { reason: p.reason } : {}),
         ...(p.command ? { command: p.command } : {}),
         ...(p.agentName ? { agentName: p.agentName } : {}),
+        ...(p.topicId ? { topicId: p.topicId } : {}),
+        ...(p.topicTitle ? { topicTitle: p.topicTitle } : {}),
         ...(p.previousWindow?.appName ? { previousApp: p.previousWindow.appName } : {}),
         requestedAt: p.requestedAt,
         expiresAt: p.expiresAt,
@@ -236,6 +248,8 @@ export class ForegroundGate {
         ...(a.target.windowTitle ? { windowTitle: a.target.windowTitle } : {}),
         ...(a.reason ? { reason: a.reason } : {}),
         ...(a.agentName ? { agentName: a.agentName } : {}),
+        ...(a.topicId ? { topicId: a.topicId } : {}),
+        ...(a.topicTitle ? { topicTitle: a.topicTitle } : {}),
         ...(a.previousWindow?.appName ? { previousApp: a.previousWindow.appName } : {}),
         ...(a.previousWindow?.windowTitle ? { previousWindowTitle: a.previousWindow.windowTitle } : {}),
         approvedAt: a.approvedAt,
@@ -362,6 +376,8 @@ export class ForegroundGate {
         command: bounded(input.command, 64),
         ownerId,
         agentName: bounded(input.agentName, 80),
+        topicId: bounded(input.topicId, 64),
+        topicTitle: bounded(input.topicTitle, 160),
         ttlMs,
         inheritedPrevious,
       });
@@ -376,6 +392,8 @@ export class ForegroundGate {
         command: bounded(input.command, 64),
         ownerId,
         agentName: bounded(input.agentName, 80),
+        topicId: bounded(input.topicId, 64),
+        topicTitle: bounded(input.topicTitle, 160),
         ttlMs,
         timeoutMs,
         requestedAt: now,
@@ -438,6 +456,8 @@ export class ForegroundGate {
       command: pending.command,
       ownerId: pending.ownerId,
       agentName: pending.agentName,
+      topicId: pending.topicId,
+      topicTitle: pending.topicTitle,
       previousWindow,
       approvedAt: now,
       expiresAt: now + pending.ttlMs,
@@ -602,6 +622,8 @@ export class ForegroundGate {
     command?: string;
     ownerId?: string;
     agentName?: string;
+    topicId?: string;
+    topicTitle?: string;
     ttlMs: number;
     inheritedPrevious: DesktopWindowTarget | null;
   }): Promise<ForegroundAcquireResult> {
@@ -620,6 +642,8 @@ export class ForegroundGate {
       command: params.command,
       ownerId: params.ownerId,
       agentName: params.agentName,
+      topicId: params.topicId,
+      topicTitle: params.topicTitle,
       previousWindow,
       approvedAt: now,
       expiresAt: now + params.ttlMs,
@@ -659,6 +683,8 @@ export class ForegroundGate {
         command: next.command,
         ownerId: next.ownerId,
         agentName: next.agentName,
+        topicId: next.topicId,
+        topicTitle: next.topicTitle,
         ttlMs: next.ttlMs,
         inheritedPrevious: next.inheritedPrevious,
       }).then((res) => this.settlePending(next, res));
@@ -936,6 +962,8 @@ export class ForegroundGate {
             command: strField(body, "command"),
             ownerId: strField(body, "owner_id"),
             agentName: strField(body, "agent_name"),
+            topicId: strField(body, "topic_id"),
+            topicTitle: strField(body, "topic_title"),
             timeoutMs: numField(body, "timeout_ms"),
             ttlMs: numField(body, "ttl_ms"),
           },

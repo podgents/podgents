@@ -47,7 +47,28 @@ export interface StageSessionSummary {
   id: string;
   kind: StageSessionKind;
   title: string;
+  sessionName?: string;
+  url?: string;
+  appName?: string;
+  windowTitle?: string;
+  lastCommand?: string;
+  status?: "running" | "idle" | "error";
+  recentActions?: string[];
+  topicId?: string;
+  topicTitle?: string;
+  agentId?: string;
+  agentName?: string;
   active: boolean;
+  updatedAt: number;
+}
+
+export interface DesktopFramePreview {
+  data: string;
+  contentType: string;
+  width: number;
+  height: number;
+  title?: string;
+  appName?: string;
 }
 
 export interface EmbeddedStageBounds {
@@ -66,6 +87,10 @@ export interface DesktopLiveStageStatus {
   sessionCount: number;
   activeSessionTitle?: string;
   activeSessionKind?: StageSessionKind;
+  activeSessionTopicId?: string;
+  activeSessionTopicTitle?: string;
+  activeSessionAgentId?: string;
+  activeSessionAgentName?: string;
   foregroundPending: boolean;
   foregroundActive: boolean;
   sessions: StageSessionSummary[];
@@ -113,6 +138,7 @@ export interface StageWindowControllerOptions {
   onDenyForeground?: (id?: string) => boolean;
   onReclaimForeground?: () => Promise<boolean>;
   onForegroundPromptHover?: (hovered: boolean) => void;
+  onOpenTopic?: (topicId: string) => void;
   extraExcludedMediaSourceIds?: () => Iterable<string>;
   onStatusChange: (status: DesktopLiveStageStatus) => void;
 }
@@ -286,6 +312,14 @@ export class StageWindowController {
         return false;
       }
     });
+
+    ipcMain.handle("podgents:stage:open-topic", (event, topicId: unknown) => {
+      if (!isStageSender(event.sender) || typeof topicId !== "string") return false;
+      const trimmed = topicId.trim();
+      if (!trimmed) return false;
+      this.opts.onOpenTopic?.(trimmed);
+      return true;
+    });
   }
 
   /** Returns the public status snapshot exposed to the main window shell and settings UI. */
@@ -295,14 +329,30 @@ export class StageWindowController {
       id: item.id,
       kind: item.kind,
       title: item.title,
+      ...(item.kind === "browser" ? { sessionName: item.sessionName, url: item.url } : {}),
+      ...(item.kind === "desktop"
+        ? {
+            appName: item.appName,
+            windowTitle: item.windowTitle,
+            lastCommand: item.lastCommand,
+            status: item.status,
+            recentActions: item.recentActions.map((entry) => entry.command),
+          }
+        : {}),
+      ...(item.topicId ? { topicId: item.topicId } : {}),
+      ...(item.topicTitle ? { topicTitle: item.topicTitle } : {}),
+      ...(item.agentId ? { agentId: item.agentId } : {}),
+      ...(item.agentName ? { agentName: item.agentName } : {}),
       active: item.active,
+      updatedAt: item.updatedAt,
     }));
-    const activeTitle =
-      this.foreground?.kind === "pending" || this.foreground?.kind === "active"
-        ? this.foreground.appName
-        : selected?.title;
-    const activeKind: StageSessionKind | undefined =
-      selected?.kind ?? (this.foreground?.kind === "pending" || this.foreground?.kind === "active" ? "desktop" : undefined);
+    const fgActive = this.foreground?.kind === "pending" || this.foreground?.kind === "active" ? this.foreground : null;
+    const activeTitle = fgActive ? fgActive.appName : selected?.title;
+    const activeKind: StageSessionKind | undefined = selected?.kind ?? (fgActive ? "desktop" : undefined);
+    const activeTopicId = fgActive?.topicId || selected?.topicId;
+    const activeTopicTitle = fgActive?.topicTitle || selected?.topicTitle;
+    const activeAgentId = selected?.agentId;
+    const activeAgentName = fgActive?.agentName || selected?.agentName;
 
     return {
       enabled: this.enabled,
@@ -312,6 +362,10 @@ export class StageWindowController {
       sessionCount: this.snapshot.sessions.length,
       ...(activeTitle ? { activeSessionTitle: activeTitle } : {}),
       ...(activeKind ? { activeSessionKind: activeKind } : {}),
+      ...(activeTopicId ? { activeSessionTopicId: activeTopicId } : {}),
+      ...(activeTopicTitle ? { activeSessionTopicTitle: activeTopicTitle } : {}),
+      ...(activeAgentId ? { activeSessionAgentId: activeAgentId } : {}),
+      ...(activeAgentName ? { activeSessionAgentName: activeAgentName } : {}),
       foregroundPending: this.foreground?.kind === "pending",
       foregroundActive: this.foreground?.kind === "active",
       sessions,
@@ -319,6 +373,55 @@ export class StageWindowController {
       supportsDesktopCursorOverlay: supportsAgentCursor(this.platform),
       foregroundApprovalRequired: this.foregroundApprovalRequired,
     };
+  }
+
+  /** Captures a JPEG preview frame of the active local desktop target window for embedded topic views. */
+  async captureDesktopFrame(): Promise<DesktopFramePreview | null> {
+    const desktopSession = this.snapshot.sessions.find((item) => item.kind === "desktop");
+    if (!desktopSession || desktopSession.kind !== "desktop") return null;
+    const permission = await this.opts.getScreenRecordingState();
+    if (permission === "denied") return null;
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ["window", "screen"],
+        thumbnailSize: { width: 960, height: 600 },
+        fetchWindowIcons: false,
+      });
+      const exclude = this.excludedMediaSourceIds();
+      const matched =
+        matchDesktopCaptureSource(desktopSession, sources, exclude) ??
+        matchDesktopScreenSource(sources, exclude);
+      const source = matched ? sources.find((item) => item.id === matched.id) : null;
+      if (!source) return null;
+      const image = source.thumbnail;
+      if (!image || image.isEmpty()) return null;
+      const size = image.getSize();
+      const jpeg = image.toJPEG(74);
+      if (jpeg.length === 0) return null;
+      return {
+        data: jpeg.toString("base64"),
+        contentType: "image/jpeg",
+        width: size.width,
+        height: size.height,
+        title: desktopSession.windowTitle || desktopSession.title,
+        appName: desktopSession.appName,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Brings the active local desktop automation target window to the foreground. */
+  async focusDesktopApp(): Promise<boolean> {
+    const desktopSession = this.snapshot.sessions.find((item) => item.kind === "desktop");
+    if (!desktopSession || desktopSession.kind !== "desktop") return false;
+    return focusDesktopTargetWindow({
+      binary: this.opts.agentDesktopBinary,
+      home: this.opts.agentDesktopHome,
+      windowId: desktopSession.windowId,
+      appName: desktopSession.appName,
+      windowTitle: desktopSession.windowTitle,
+    });
   }
 
   /** Returns the Electron media source ID of the floating stage window when instantiated. */
