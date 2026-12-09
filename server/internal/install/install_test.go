@@ -475,8 +475,13 @@ func TestGithubSourceSingleflightAndDetachedCacheFill(t *testing.T) {
 	}()
 	<-started
 	cancel1()
-	if err := <-errCh1; !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled caller err = %v, want context.Canceled", err)
+	if err := <-errCh1; err == nil {
+		t.Fatal("canceled caller must fail promptly")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrUnavailable {
+			t.Fatalf("canceled caller err = %v, want unavailable", err)
+		}
 	}
 
 	// Multiple concurrent callers attach to the same in-flight download.

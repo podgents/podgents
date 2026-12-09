@@ -283,7 +283,7 @@ func (s *githubSource) release(ctx context.Context) (*githubRelease, error) {
 	})
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, errUpstream
 	case result := <-ch:
 		if result.Err != nil {
 			return nil, result.Err
@@ -389,7 +389,7 @@ func (s *githubSource) Manifest(ctx context.Context) (Manifest, error) {
 	})
 	select {
 	case <-ctx.Done():
-		return Manifest{}, ctx.Err()
+		return Manifest{}, errUpstream
 	case result := <-ch:
 		if result.Err != nil {
 			return Manifest{}, result.Err
@@ -437,7 +437,7 @@ func (s *githubSource) Open(ctx context.Context, target ManifestTarget) (io.Read
 	})
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, errUpstream
 	case result := <-ch:
 		if result.Err != nil {
 			return nil, result.Err
