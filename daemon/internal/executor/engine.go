@@ -210,5 +210,23 @@ func usagePayload(usage toolchain.Usage) *v1.Usage {
 		value := usage.CacheWriteInputTokens
 		payload.CacheCreationTokens = &value
 	}
+	if usage.ContextTokens > 0 {
+		value := usage.ContextTokens
+		payload.ContextTokens = &value
+	}
+	if usage.ContextWindow > 0 {
+		value := usage.ContextWindow
+		payload.ContextWindow = &value
+	}
+	if usage.HasInitialSample && usage.InitialInputTokens > 0 {
+		initIn := usage.InitialInputTokens
+		initRead := usage.InitialCacheReadTokens
+		payload.InitialInputTokens = &initIn
+		payload.InitialCacheReadTokens = &initRead
+	}
+	if usage.CacheTTLSeconds > 0 {
+		value := usage.CacheTTLSeconds
+		payload.CacheTTLSeconds = &value
+	}
 	return payload
 }

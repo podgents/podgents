@@ -24,10 +24,10 @@ func TestAttemptSummaryProjectionOmitsToolCalls(t *testing.T) {
 	}
 	// One destination per column: both scans are written positionally, so a drifting projection would
 	// silently shift every field after it.
-	if got, want := columnCount(attemptColumns), 33; got != want {
+	if got, want := columnCount(attemptColumns), 35; got != want {
 		t.Fatalf("detail projection has %d columns, want %d", got, want)
 	}
-	if got, want := columnCount(attemptSummaryColumns), 33; got != want {
+	if got, want := columnCount(attemptSummaryColumns), 35; got != want {
 		t.Fatalf("list projection has %d columns, want %d", got, want)
 	}
 }
@@ -53,7 +53,7 @@ func TestScanAttemptSummaryReadsToolCallCount(t *testing.T) {
 func TestScanAttemptReportsToolCallCount(t *testing.T) {
 	values := attemptSummaryValues(0)
 	// Detail projection: the count column is replaced by the trace JSON.
-	values[25] = []byte(`[{"name":"bash"},{"name":"read"}]`)
+	values[27] = []byte(`[{"name":"bash"},{"name":"read"}]`)
 
 	attempt, err := scanAttempt(fakeRow{values: values})
 	if err != nil {
@@ -113,6 +113,8 @@ func attemptSummaryValues(count int) []any {
 		"",                 // context_gap
 		"hash",             // prefix_hash
 		"topic-hash",       // topic_state_hash
+		int64(0),           // bootstrap_tokens
+		int64(0),           // delta_tokens
 		"",                 // failure_stage
 		"",                 // failure_reason
 		"",                 // failure_detail
@@ -160,6 +162,12 @@ func assignProjectionValue(target, value any) error {
 		number, ok := value.(int)
 		if !ok {
 			return errors.New("expected int column")
+		}
+		*typed = number
+	case *int64:
+		number, ok := value.(int64)
+		if !ok {
+			return errors.New("expected int64 column")
 		}
 		*typed = number
 	case *bool:

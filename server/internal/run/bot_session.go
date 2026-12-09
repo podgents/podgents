@@ -125,31 +125,58 @@ func hashTopicState(topic topicPromptRow, participants []promptParticipant, repo
 }
 
 // prepareSessionPlanTx determines whether a run should resume its active runtime session with a
-// cache-friendly delta prompt or rotate to a fresh session on config drift or failure recovery.
+// cache-friendly delta prompt or rotate to a fresh session on config drift, failure recovery,
+// or cache expiry (for bot_home conversations). When rotating a bot_home session with synced
+// history, it writes an idempotent extractive archive entry inside tx and returns an optional
+// background job to upgrade the summary via the helper LLM after commit.
 func (s *Service) prepareSessionPlanTx(ctx context.Context, tx pgx.Tx, workspaceID string, run Run,
-	execution agent.Execution, contextRow *contextRow, now time.Time) (*sessionPlan, error) {
+	execution agent.Execution, contextRow *contextRow, now time.Time) (*sessionPlan, *pendingArchiveJob, error) {
 	var topicKind string
 	if err := tx.QueryRow(ctx, `
 		SELECT kind FROM topics WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, run.TopicID).Scan(&topicKind); err != nil {
-		return nil, unavailable()
+		return nil, nil, unavailable()
 	}
 
-	if reason := detectSessionResetReason(*contextRow, execution.ConfigVersion, execution.Model); reason != "" {
+	reason := detectSessionResetReason(*contextRow, execution.ConfigVersion, execution.Model)
+	if reason == "" && topicKind == "bot_home" {
+		scopeKey := cacheScopeKey(run.AgentID, execution.SlotID)
+		profile, err := s.loadCacheTTLProfileTx(ctx, tx, workspaceID, scopeKey, execution.Tool, execution.Model)
+		if err != nil {
+			return nil, nil, err
+		}
+		reason = evaluateBotCacheRotation(*contextRow, profile, execution, run.AttemptCount >= 1, now)
+	}
+
+	if reason != "" {
+		var archiveJob *pendingArchiveJob
+		if topicKind == "bot_home" && contextRow.LastSyncedSequence > 0 {
+			job, err := s.archiveBotSessionTx(ctx, tx, workspaceID, run.TopicID, run.AgentID, execution.Tool, *contextRow, reason, now)
+			if err != nil {
+				return nil, nil, err
+			}
+			archiveJob = job
+		}
 		nextEpoch := contextRow.SessionEpoch
 		if nextEpoch < 1 {
 			nextEpoch = 1
 		}
-		if strings.TrimSpace(contextRow.SessionRef) != "" {
+		if strings.TrimSpace(contextRow.SessionRef) != "" || (topicKind == "bot_home" && contextRow.LastSyncedSequence > 0) {
 			nextEpoch++
+		}
+		nextStartSeq := contextRow.SessionStartSequence
+		if topicKind == "bot_home" && contextRow.LastSyncedSequence > 0 {
+			nextStartSeq = contextRow.LastSyncedSequence + 1
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO run_contexts (
 				workspace_id, topic_id, agent_id, tool, session_ref, dir_ref,
 				session_epoch, config_version, model, prefix_hash, topic_state_hash,
-				last_synced_sequence, memory_hash, todos_hash,
-				pending_rotation_reason, updated_at)
-			VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, '', '', 0, '', '', '', $9)
+				last_synced_sequence, session_start_sequence, session_started_at, last_activity_at,
+				turn_count, context_tokens, context_window, estimated_tokens,
+				observed_cache_ttl_seconds, last_bootstrap_tokens,
+				memory_hash, todos_hash, pending_rotation_reason, updated_at)
+			VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, '', '', 0, $10, NULL, NULL, 0, 0, 0, 0, 0, 0, '', '', '', $9)
 			ON CONFLICT (workspace_id, topic_id, agent_id, tool) DO UPDATE
 			SET session_ref = '',
 			    session_epoch = $6,
@@ -158,19 +185,37 @@ func (s *Service) prepareSessionPlanTx(ctx context.Context, tx pgx.Tx, workspace
 			    prefix_hash = '',
 			    topic_state_hash = '',
 			    last_synced_sequence = 0,
+			    session_start_sequence = $10,
+			    session_started_at = NULL,
+			    last_activity_at = NULL,
+			    turn_count = 0,
+			    context_tokens = 0,
+			    context_window = 0,
+			    estimated_tokens = 0,
+			    observed_cache_ttl_seconds = 0,
+			    last_bootstrap_tokens = 0,
 			    memory_hash = '',
 			    todos_hash = '',
 			    pending_rotation_reason = '',
 			    updated_at = $9`,
 			workspaceID, run.TopicID, run.AgentID, execution.Tool, contextRow.DirRef,
-			nextEpoch, execution.ConfigVersion, execution.Model, now.UTC()); err != nil {
-			return nil, unavailable()
+			nextEpoch, execution.ConfigVersion, execution.Model, now.UTC(), nextStartSeq); err != nil {
+			return nil, nil, unavailable()
 		}
 		contextRow.SessionRef = ""
 		contextRow.SessionEpoch = nextEpoch
 		contextRow.PrefixHash = ""
 		contextRow.TopicStateHash = ""
 		contextRow.LastSyncedSequence = 0
+		contextRow.SessionStartSequence = nextStartSeq
+		contextRow.SessionStartedAt = nil
+		contextRow.LastActivityAt = nil
+		contextRow.TurnCount = 0
+		contextRow.ContextTokens = 0
+		contextRow.ContextWindow = 0
+		contextRow.EstimatedTokens = 0
+		contextRow.ObservedCacheTTLSeconds = 0
+		contextRow.LastBootstrapTokens = 0
 		contextRow.PendingRotationReason = ""
 
 		return &sessionPlan{
@@ -178,7 +223,7 @@ func (s *Service) prepareSessionPlanTx(ctx context.Context, tx pgx.Tx, workspace
 			CanResume:       false,
 			ForceNewSession: true,
 			RotationReason:  reason,
-		}, nil
+		}, archiveJob, nil
 	}
 
 	// Only build a delta resume prompt after at least one completed turn recorded its prefix hash;
@@ -192,7 +237,7 @@ func (s *Service) prepareSessionPlanTx(ctx context.Context, tx pgx.Tx, workspace
 		PrevTopicStateHash:  contextRow.TopicStateHash,
 		PrevMemoryHash:      contextRow.MemoryHash,
 		PrevTodosHash:       contextRow.TodosHash,
-	}, nil
+	}, nil, nil
 }
 
 // buildBotResumePrompt builds a compact, cache-friendly delta turn prompt for a resumed bot_home

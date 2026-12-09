@@ -52,6 +52,8 @@ type Options struct {
 	// Quota caps official model usage: a new official-runtime run is refused when its initiator
 	// already used the workspace limit in the current window. nil disables the check.
 	Quota *modelquota.Service
+	// LLM is an optional helper model client used to asynchronously summarize archived bot sessions.
+	LLM TextGenerator
 }
 
 const (
@@ -74,6 +76,7 @@ type Service struct {
 	opts      Options
 	now       func() time.Time
 	botMemory BotMemoryRecaller
+	llm       TextGenerator
 	// logStream is the in-process live broadcast of runtime logs (see logstream.go).
 	logStream *LogStream
 }
@@ -106,7 +109,7 @@ func New(pool *pgxpool.Pool, topics *topic.Service, agents *agent.Service, publi
 	}
 	return &Service{
 		pool: pool, topics: topics, agents: agents, pub: publisher,
-		opts: opts, now: opts.Now, logStream: NewLogStream(),
+		opts: opts, now: opts.Now, llm: opts.LLM, logStream: NewLogStream(),
 	}
 }
 
@@ -115,6 +118,9 @@ func (s *Service) SetClock(now func() time.Time) { s.now = now; s.opts.Now = now
 
 // SetBotMemoryRecaller registers the associative long-term memory recaller for bot runs.
 func (s *Service) SetBotMemoryRecaller(r BotMemoryRecaller) { s.botMemory = r }
+
+// SetLLM registers an optional helper LLM client for asynchronous bot session archive summaries.
+func (s *Service) SetLLM(gen TextGenerator) { s.llm = gen; s.opts.LLM = gen }
 
 // Options returns the effective settings (for tests and doc checks).
 func (s *Service) Options() Options { return s.opts }

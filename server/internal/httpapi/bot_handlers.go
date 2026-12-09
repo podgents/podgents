@@ -1031,3 +1031,41 @@ func (s *Server) handleCancelBotTakeover(w http.ResponseWriter, r *http.Request)
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, item)
 }
+
+func (s *Server) handleListBotArchives(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	q := r.URL.Query()
+	items, err := s.Bots.ListSessionArchives(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		s.botActor(r), strings.TrimSpace(q.Get("query")), queryLimit(q.Get("limit")))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleListBotArchiveMessages(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	epoch, err := strconv.Atoi(strings.TrimSpace(pathParam(r, "epoch")))
+	if err != nil || epoch < 1 {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "epoch", "reason": "invalid_value"}))
+		return
+	}
+	q := r.URL.Query()
+	after, _ := strconv.ParseInt(strings.TrimSpace(q.Get("after_sequence")), 10, 64)
+	result, err := s.Bots.ListSessionArchiveMessages(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		s.botActor(r), epoch, strings.TrimSpace(q.Get("tool")), after, strings.TrimSpace(q.Get("query")), queryLimit(q.Get("limit")))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, result)
+}

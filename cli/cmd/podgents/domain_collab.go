@@ -224,6 +224,15 @@ func runMessageList(inv *invocation) int {
 	if inv.flags.Changed("after-sequence") {
 		after = int64(inv.flags.Int("after-sequence"))
 	}
+	toSeq := int64(0)
+	if inv.flags.Changed("to-sequence") {
+		toSeq = int64(inv.flags.Int("to-sequence"))
+		if toSeq < 0 {
+			return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "invalid_value",
+				Details: map[string]any{"flag": "--to-sequence"}})
+		}
+	}
+	queryText := strings.TrimSpace(inv.flags.String("query"))
 	if inv.flags.Changed("latest") {
 		// Contract: derive the latest-window start from topic.watermark so loading forward from 0 does not return only the oldest messages.
 		latest := inv.flags.Int("latest")
@@ -255,6 +264,12 @@ func runMessageList(inv *invocation) int {
 		query := url.Values{}
 		if after > 0 {
 			query.Set("after_sequence", strconv.FormatInt(after, 10))
+		}
+		if toSeq > 0 {
+			query.Set("to_sequence", strconv.FormatInt(toSeq, 10))
+		}
+		if queryText != "" {
+			query.Set("query", queryText)
 		}
 		if limit > 0 {
 			query.Set("limit", strconv.Itoa(limit))

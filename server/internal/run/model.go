@@ -69,32 +69,34 @@ type Run struct {
 
 // Attempt is one actual execution try. Late reports apply only to their own attempt and never overwrite a newer one.
 type Attempt struct {
-	ID             string           `json:"attempt_id"`
-	RunID          string           `json:"run_id"`
-	AttemptNo      int              `json:"attempt_no"`
-	State          string           `json:"state"`
-	DaemonInstance string           `json:"daemon_instance,omitempty"`
-	MachineID      string           `json:"machine_id,omitempty"`
-	SlotID         string           `json:"slot_id,omitempty"`
-	Tool           string           `json:"tool"`
-	ToolVersion    string           `json:"tool_version,omitempty"`
-	Model          string           `json:"model,omitempty"`
-	ConfigVersion  int              `json:"config_version"`
-	SessionRef     string           `json:"session_ref,omitempty"`
-	SessionEpoch   int              `json:"session_epoch,omitempty"`
-	SessionReuse   string           `json:"session_reuse,omitempty"`
-	DirRef         string           `json:"dir_ref,omitempty"`
-	DirReuse       string           `json:"dir_reuse,omitempty"`
-	ContextGap     string           `json:"context_gap,omitempty"`
-	PrefixHash     string           `json:"prompt_prefix_hash,omitempty"`
-	TopicStateHash string           `json:"-"`
-	FailureStage   string           `json:"failure_stage,omitempty"`
-	FailureReason  string           `json:"failure_reason,omitempty"`
-	FailureDetail  string           `json:"failure_detail,omitempty"`
-	Retryable      bool             `json:"retryable"`
-	ContinueKey    string           `json:"continue_key,omitempty"`
-	Usage          *v1.Usage        `json:"usage,omitempty"`
-	ToolCalls      []v1.RunToolCall `json:"tool_calls,omitempty"`
+	ID              string           `json:"attempt_id"`
+	RunID           string           `json:"run_id"`
+	AttemptNo       int              `json:"attempt_no"`
+	State           string           `json:"state"`
+	DaemonInstance  string           `json:"daemon_instance,omitempty"`
+	MachineID       string           `json:"machine_id,omitempty"`
+	SlotID          string           `json:"slot_id,omitempty"`
+	Tool            string           `json:"tool"`
+	ToolVersion     string           `json:"tool_version,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	ConfigVersion   int              `json:"config_version"`
+	SessionRef      string           `json:"session_ref,omitempty"`
+	SessionEpoch    int              `json:"session_epoch,omitempty"`
+	SessionReuse    string           `json:"session_reuse,omitempty"`
+	DirRef          string           `json:"dir_ref,omitempty"`
+	DirReuse        string           `json:"dir_reuse,omitempty"`
+	ContextGap      string           `json:"context_gap,omitempty"`
+	PrefixHash      string           `json:"prompt_prefix_hash,omitempty"`
+	TopicStateHash  string           `json:"-"`
+	BootstrapTokens int64            `json:"-"`
+	DeltaTokens     int64            `json:"-"`
+	FailureStage    string           `json:"failure_stage,omitempty"`
+	FailureReason   string           `json:"failure_reason,omitempty"`
+	FailureDetail   string           `json:"failure_detail,omitempty"`
+	Retryable       bool             `json:"retryable"`
+	ContinueKey     string           `json:"continue_key,omitempty"`
+	Usage           *v1.Usage        `json:"usage,omitempty"`
+	ToolCalls       []v1.RunToolCall `json:"tool_calls,omitempty"`
 	// ToolCallCount counts this attempt's tool calls. List responses omit the trace itself and
 	// report only the count (0 included, so a client never has to distinguish "absent" from "no calls");
 	// run detail returns both.
@@ -136,7 +138,7 @@ const runColumns = `
 const attemptColumns = `
 	id, run_id, attempt_no, state, daemon_instance, coalesce(machine_id::text, ''), slot_id,
 	tool, tool_version, model, config_version, session_ref, session_epoch, session_reuse, dir_ref, dir_reuse,
-	context_gap, prefix_hash, topic_state_hash, failure_stage, failure_reason, failure_detail, retryable,
+	context_gap, prefix_hash, topic_state_hash, bootstrap_tokens, delta_tokens, failure_stage, failure_reason, failure_detail, retryable,
 	continue_key, usage, tool_calls, coalesce(result, '{}'::jsonb),
 	late_reports, lease_expires_at, last_heartbeat_at, started_at, finished_at, created_at`
 
@@ -147,7 +149,7 @@ const attemptColumns = `
 const attemptSummaryColumns = `
 	id, run_id, attempt_no, state, daemon_instance, coalesce(machine_id::text, ''), slot_id,
 	tool, tool_version, model, config_version, session_ref, session_epoch, session_reuse, dir_ref, dir_reuse,
-	context_gap, prefix_hash, topic_state_hash, failure_stage, failure_reason, failure_detail, retryable,
+	context_gap, prefix_hash, topic_state_hash, bootstrap_tokens, delta_tokens, failure_stage, failure_reason, failure_detail, retryable,
 	continue_key, usage,
 	case when jsonb_typeof(tool_calls) = 'array' then jsonb_array_length(tool_calls) else 0 end,
 	coalesce(result, '{}'::jsonb),
@@ -198,7 +200,7 @@ func scanAttempt(row scanner) (Attempt, error) {
 	err := row.Scan(&item.ID, &item.RunID, &item.AttemptNo, &item.State, &item.DaemonInstance,
 		&item.MachineID, &item.SlotID, &item.Tool, &item.ToolVersion, &item.Model, &item.ConfigVersion,
 		&item.SessionRef, &item.SessionEpoch, &item.SessionReuse, &item.DirRef, &item.DirReuse, &item.ContextGap,
-		&item.PrefixHash, &item.TopicStateHash, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
+		&item.PrefixHash, &item.TopicStateHash, &item.BootstrapTokens, &item.DeltaTokens, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
 		&item.Retryable, &item.ContinueKey, &usage,
 		&toolCalls, &resultJSON, &item.LateReports, &item.LeaseExpiresAt, &item.LastHeartbeatAt,
 		&item.StartedAt, &item.FinishedAt, &item.CreatedAt)
@@ -221,7 +223,7 @@ func scanAttemptSummary(row scanner) (Attempt, error) {
 	err := row.Scan(&item.ID, &item.RunID, &item.AttemptNo, &item.State, &item.DaemonInstance,
 		&item.MachineID, &item.SlotID, &item.Tool, &item.ToolVersion, &item.Model, &item.ConfigVersion,
 		&item.SessionRef, &item.SessionEpoch, &item.SessionReuse, &item.DirRef, &item.DirReuse, &item.ContextGap,
-		&item.PrefixHash, &item.TopicStateHash, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
+		&item.PrefixHash, &item.TopicStateHash, &item.BootstrapTokens, &item.DeltaTokens, &item.FailureStage, &item.FailureReason, &item.FailureDetail,
 		&item.Retryable, &item.ContinueKey, &usage,
 		&item.ToolCallCount, &resultJSON, &item.LateReports, &item.LeaseExpiresAt, &item.LastHeartbeatAt,
 		&item.StartedAt, &item.FinishedAt, &item.CreatedAt)

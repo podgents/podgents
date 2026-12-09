@@ -58,10 +58,11 @@ type promptContext struct {
 	Sources             []v1.ContextSource
 	// Attachments are the files referenced by this turn's context; the executor fetches them
 	// into the working directory so tools can read images and text as local files.
-	Attachments     []v1.RunAttachment
-	TrimmedMessages int
-	EstimatedTokens int
-	BudgetTokens    int
+	Attachments          []v1.RunAttachment
+	TrimmedMessages      int
+	EstimatedTokens      int
+	DeltaEstimatedTokens int
+	BudgetTokens         int
 }
 
 // estimateTokens is a deterministic rough estimate: about 3 characters per token, used for
@@ -532,7 +533,7 @@ func (s *Service) pendingInputs(ctx context.Context, workspaceID, runID string) 
 // assembleContext assembles the stable prefix and the dynamic context.
 //
 // inputs are the items delivered to this run; the topic history is loaded up to the watermark.
-func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID string, execution *agent.Execution,
+func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, workspaceID, topicID string, execution *agent.Execution,
 	run Run, inputs []RunInput, plan *sessionPlan) (promptContext, error) {
 	budget := s.opts.ContextBudgetTokens
 	if run.AttemptCount >= 1 && strings.TrimSpace(run.FailureReason) == "context_overflow" && budget > 4000 {
@@ -621,27 +622,65 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	if strings.TrimSpace(topicRow.Title) != "" {
 		recallCueParts = append(recallCueParts, topicRow.Title)
 	}
-	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID, strings.Join(recallCueParts, "\n"))
+	recallCue := strings.Join(recallCueParts, "\n")
+	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID, recallCue)
 	if botErr != nil {
 		return promptContext{}, botErr
+	}
+	var latestArchiveEndSeq int64
+	if topicRow.Kind == "bot_home" {
+		if botCtx == nil {
+			botCtx = &botPromptContext{MemoryMax: defaultBotMemoryMaxBytes}
+		}
+		botCtx.TopicID = topicID
+		q := archiveQ
+		if q == nil {
+			q = s.pool
+		}
+		archives, archiveTotal, maxEndSeq, archErr := loadPromptArchives(ctx, q, workspaceID, execution.AgentID, topicID, recallCue)
+		if archErr != nil {
+			return promptContext{}, archErr
+		}
+		botCtx.Archives = archives
+		botCtx.ArchiveTotal = archiveTotal
+		latestArchiveEndSeq = maxEndSeq
 	}
 	botBlock := renderBotPromptSection(execution.AgentID, topicRow.Kind, botCtx)
 
 	// Messages are added newest to oldest until the dynamic budget is exhausted; the newest one
-	// is always kept. The intro, bot context, and repository sections are already fixed, so their
-	// size comes off the budget before any message is selected.
+	// is always kept. When bot_home has archived earlier session epochs, uncovered messages keep
+	// full priority while already-archived history is capped to a small warm anchor tail so fresh
+	// sessions stay compact.
 	selected := make([]promptSource, 0, len(history))
 	used := estimateTokens(topicRow.Background) + estimateTokens(topicRow.GroupPrompt) +
 		estimateTokens(strings.Join(inputBodies, "\n")) +
 		estimateTokens(intro) + estimateTokens(botBlock) + estimateTokens(reposBlock)
-	var omitted int
+	var omitted, archivedOmitted int
 	var omittedNewest, omittedOldest int64
+	var archivedOldest, archivedNewest int64
+	anchorCount := 0
+	anchorTokens := 0
 	for index, message := range history {
 		if inputWatermarks[message.MessageID] {
 			// Pending inputs are listed separately in full and not counted against the history budget.
 			continue
 		}
 		cost := estimateTokens(message.Body) + 12
+		if latestArchiveEndSeq > 0 && message.Sequence <= latestArchiveEndSeq && len(selected) > 0 {
+			if anchorCount >= maxBotArchiveAnchorMessages || anchorTokens+cost > maxBotArchiveAnchorTokens || used+cost > dynamicBudget {
+				archivedOmitted++
+				if archivedNewest == 0 {
+					archivedNewest = message.Sequence
+				}
+				archivedOldest = message.Sequence
+				continue
+			}
+			anchorCount++
+			anchorTokens += cost
+			used += cost
+			selected = append(selected, message)
+			continue
+		}
 		if index > 0 && used+cost > dynamicBudget {
 			omitted++
 			if omittedNewest == 0 {
@@ -659,6 +698,10 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 			message.Body = truncateRunes(message.Body, remaining*3)
 			message.Truncated = true
 			cost = estimateTokens(message.Body)
+		}
+		if latestArchiveEndSeq > 0 && message.Sequence <= latestArchiveEndSeq {
+			anchorCount++
+			anchorTokens += cost
 		}
 		used += cost
 		selected = append(selected, message)
@@ -733,6 +776,10 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	builder.WriteString(reposBlock)
 	builder.WriteString("\n## 成员\n")
 	builder.WriteString(participantRoster(participants, execution.Name, execution.AgentID))
+	if archivedOmitted > 0 {
+		builder.WriteString(fmt.Sprintf("\n> 较早消息（序号 #%d–#%d，共 %d 条）已归档至上方阶段摘要，如需精确原文可用 `podgents topic message list %s --after-sequence %d --to-sequence %d` 回溯。\n",
+			archivedOldest, archivedNewest, archivedOmitted, topicID, archivedOldest-1, archivedNewest))
+	}
 	if omitted > 0 {
 		builder.WriteString(fmt.Sprintf("\n> 上下文按预算裁剪：省略 %d 条较早消息（序号 %d–%d）。需要时请明确说明信息不足。\n",
 			omitted, omittedOldest, omittedNewest))
@@ -794,17 +841,18 @@ func (s *Service) assembleContext(ctx context.Context, workspaceID, topicID stri
 	}
 
 	return promptContext{
-		Prefix:              prefix,
-		PrefixHash:          prefixHash,
-		TopicStateHash:      topicStateHash,
-		Dynamic:             builder.String(),
-		ResumePrompt:        resumePrompt,
-		ResumeAfterSequence: resumeAfterSeq,
-		Sources:             sources,
-		Attachments:         leaseAttachments(orderedAttachments),
-		TrimmedMessages:     omitted,
-		EstimatedTokens:     estimateTokens(prefix) + used,
-		BudgetTokens:        budget,
+		Prefix:               prefix,
+		PrefixHash:           prefixHash,
+		TopicStateHash:       topicStateHash,
+		Dynamic:              builder.String(),
+		ResumePrompt:         resumePrompt,
+		ResumeAfterSequence:  resumeAfterSeq,
+		Sources:              sources,
+		Attachments:          leaseAttachments(orderedAttachments),
+		TrimmedMessages:      omitted,
+		EstimatedTokens:      estimateTokens(prefix) + used,
+		DeltaEstimatedTokens: estimateTokens(resumePrompt),
+		BudgetTokens:         budget,
 	}, nil
 }
 

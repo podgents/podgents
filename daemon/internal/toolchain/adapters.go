@@ -306,8 +306,10 @@ func (claudeAdapter) parse(line string, run *Run) []Event {
 			rawUsage = event.Usage
 		}
 		if usage, ok := normalizeClaudeUsage(rawUsage); ok {
+			run.observeStepUsage(usage)
 			run.setUsage(usage)
-			events = append(events, Event{At: now, Kind: EventUsage, RawType: "assistant.usage", Usage: &usage})
+			observed := run.Usage()
+			events = append(events, Event{At: now, Kind: EventUsage, RawType: "assistant.usage", Usage: &observed})
 		}
 		return events
 	case "user":
@@ -355,11 +357,13 @@ func (claudeAdapter) parse(line string, run *Run) []Event {
 		}
 		run.setResult(event.Result)
 		usage, ok := normalizeClaudeUsage(event.Usage)
+		if ok {
+			run.observeAggregateUsage(usage)
+		}
 		if ok && (usage.TotalTokens > 0 || run.Usage().TotalTokens == 0) {
 			run.setUsage(usage)
-		} else {
-			usage = run.Usage()
 		}
+		usage = run.Usage()
 		return []Event{{
 			At: now, Kind: EventTurnCompleted, RawType: "result.success",
 			Text: event.Result, Usage: usagePointer(usage),
@@ -384,6 +388,10 @@ func normalizeClaudeUsage(raw json.RawMessage) (Usage, bool) {
 		CacheReadInputCamel      *int64 `json:"cacheReadInputTokens"`
 		CacheWriteCamel          *int64 `json:"cacheWriteTokens"`
 		CacheCreationInputCamel  *int64 `json:"cacheCreationInputTokens"`
+		CacheCreation            *struct {
+			Ephemeral5mInputTokens *int64 `json:"ephemeral_5m_input_tokens"`
+			Ephemeral1hInputTokens *int64 `json:"ephemeral_1h_input_tokens"`
+		} `json:"cache_creation"`
 	}
 	var rawMap map[string]any
 	_ = json.Unmarshal(raw, &rawMap)
@@ -430,6 +438,21 @@ func normalizeClaudeUsage(raw json.RawMessage) (Usage, bool) {
 	if cacheWrite != nil {
 		usage.CacheWriteInputTokens = *cacheWrite
 		usage.InputTokens += *cacheWrite
+	}
+	if fields.CacheCreation != nil {
+		var tok5m, tok1h int64
+		if fields.CacheCreation.Ephemeral5mInputTokens != nil {
+			tok5m = *fields.CacheCreation.Ephemeral5mInputTokens
+		}
+		if fields.CacheCreation.Ephemeral1hInputTokens != nil {
+			tok1h = *fields.CacheCreation.Ephemeral1hInputTokens
+		}
+		switch {
+		case tok1h > 0 && tok1h > tok5m:
+			usage.CacheTTLSeconds = 3600
+		case tok5m > 0:
+			usage.CacheTTLSeconds = 300
+		}
 	}
 	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	if usage.Completeness == CompletenessComplete && outTok == nil {
@@ -630,8 +653,10 @@ func (piAdapter) parse(line string, run *Run) []Event {
 			events = append(events, Event{At: now, Kind: EventAssistantMessage, RawType: "message_end", Text: text})
 		}
 		if usage, ok := normalizePiUsage(event.Message.Usage); ok {
+			run.observeStepUsage(usage)
 			run.setUsage(usage)
-			events = append(events, Event{At: now, Kind: EventUsage, RawType: "message_end.usage", Usage: &usage})
+			observed := run.Usage()
+			events = append(events, Event{At: now, Kind: EventUsage, RawType: "message_end.usage", Usage: &observed})
 		}
 		return events
 	case "turn_end":
@@ -640,7 +665,9 @@ func (piAdapter) parse(line string, run *Run) []Event {
 		// as completion would close input mid-run and lose the tool's later answers.
 		usage, ok := normalizePiUsage(event.Message.Usage)
 		if ok {
+			run.observeStepUsage(usage)
 			run.setUsage(usage)
+			usage = run.Usage()
 		}
 		return []Event{{At: now, Kind: EventProgress, RawType: "turn_end", Usage: usagePointer(usage)}}
 	case "agent_end":

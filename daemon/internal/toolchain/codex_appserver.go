@@ -466,6 +466,7 @@ func codexHandleNotification(frame codexFrame, run *Run) []Event {
 		if !ok {
 			return nil
 		}
+		run.observeStepUsage(usage)
 		run.setUsage(usage)
 		return nil
 	case "turn/completed":
@@ -623,6 +624,7 @@ func normalizeCodexAppServerUsage(raw json.RawMessage) (Usage, bool) {
 			CacheWriteInputTokens *int64 `json:"cacheWriteInputTokens"`
 			TotalTokens           *int64 `json:"totalTokens"`
 		} `json:"last"`
+		ModelContextWindow *int64 `json:"modelContextWindow"`
 	}
 	var rawMap map[string]any
 	_ = json.Unmarshal(raw, &rawMap)
@@ -643,6 +645,9 @@ func normalizeCodexAppServerUsage(raw json.RawMessage) (Usage, bool) {
 	}
 	if payload.Last.CacheWriteInputTokens != nil {
 		usage.CacheWriteInputTokens = *payload.Last.CacheWriteInputTokens
+	}
+	if payload.ModelContextWindow != nil && *payload.ModelContextWindow > 0 {
+		usage.ContextWindow = *payload.ModelContextWindow
 	}
 	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	if usage.TotalTokens == 0 && payload.Last.TotalTokens != nil {

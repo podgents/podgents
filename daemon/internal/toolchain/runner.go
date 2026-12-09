@@ -464,7 +464,16 @@ func (r *Run) logLine(stream, line string) {
 	_, _ = fmt.Fprintf(r.logFile, "%s %s\n", stream, line)
 }
 
-func (r *Run) emit(event Event) { r.queue.push(event) }
+func (r *Run) emit(event Event) {
+	if event.Kind == EventToolStarted || event.Kind == EventToolFinished {
+		r.mu.Lock()
+		if r.state != nil {
+			r.state.sawToolCall = true
+		}
+		r.mu.Unlock()
+	}
+	r.queue.push(event)
+}
 
 // classifyExit maps a process exit to a readable reason.
 //
@@ -526,8 +535,103 @@ func (r *Run) setResult(text string) {
 
 func (r *Run) setUsage(usage Usage) {
 	r.mu.Lock()
-	r.state.usage = usage
+	r.state.usage = r.applyUsageObservationsLocked(usage)
 	r.mu.Unlock()
+}
+
+// observeStepUsage records a single LLM step's usage so multi-step runs preserve both the first
+// step's cross-turn cache hit and the last step's live context occupancy.
+func (r *Run) observeStepUsage(step Usage) {
+	r.mu.Lock()
+	if step.ContextWindow > 0 {
+		r.state.contextWindow = step.ContextWindow
+	}
+	if step.CacheTTLSeconds > 0 {
+		r.state.cacheTTLSeconds = step.CacheTTLSeconds
+	}
+	ctxTokens := step.ContextTokens
+	if ctxTokens <= 0 {
+		ctxTokens = step.InputTokens
+	}
+	if ctxTokens > 0 {
+		if !r.state.hasInitialUsage {
+			r.state.hasInitialUsage = true
+			if step.HasInitialSample && step.InitialInputTokens > 0 {
+				r.state.initialInputTokens = step.InitialInputTokens
+				r.state.initialCacheReadTokens = step.InitialCacheReadTokens
+			} else {
+				r.state.initialInputTokens = ctxTokens
+				r.state.initialCacheReadTokens = step.CacheReadInputTokens
+			}
+		}
+		r.state.lastContextTokens = ctxTokens
+	}
+	r.mu.Unlock()
+}
+
+// observeContextOccupancy records live context size and window without fabricating cache-read samples.
+func (r *Run) observeContextOccupancy(used, window int64) {
+	if used <= 0 && window <= 0 {
+		return
+	}
+	r.mu.Lock()
+	if used > 0 {
+		r.state.lastContextTokens = used
+	}
+	if window > 0 {
+		r.state.contextWindow = window
+	}
+	if r.state.usage.Completeness != "" && r.state.usage.Completeness != CompletenessMissing {
+		r.state.usage = r.applyUsageObservationsLocked(r.state.usage)
+	}
+	r.mu.Unlock()
+}
+
+// observeAggregateUsage extracts explicit TTL, window, and step fields from a terminal usage payload,
+// falling back to treating it as a single step only when no tool calls occurred in the run.
+func (r *Run) observeAggregateUsage(usage Usage) {
+	r.mu.Lock()
+	if usage.ContextWindow > 0 {
+		r.state.contextWindow = usage.ContextWindow
+	}
+	if usage.CacheTTLSeconds > 0 {
+		r.state.cacheTTLSeconds = usage.CacheTTLSeconds
+	}
+	if usage.HasInitialSample && usage.InitialInputTokens > 0 && !r.state.hasInitialUsage {
+		r.state.hasInitialUsage = true
+		r.state.initialInputTokens = usage.InitialInputTokens
+		r.state.initialCacheReadTokens = usage.InitialCacheReadTokens
+	}
+	if usage.ContextTokens > 0 {
+		r.state.lastContextTokens = usage.ContextTokens
+	}
+	if !r.state.hasInitialUsage && !r.state.sawToolCall && usage.InputTokens > 0 {
+		r.state.hasInitialUsage = true
+		r.state.initialInputTokens = usage.InputTokens
+		r.state.initialCacheReadTokens = usage.CacheReadInputTokens
+		if r.state.lastContextTokens == 0 {
+			r.state.lastContextTokens = usage.InputTokens
+		}
+	}
+	r.mu.Unlock()
+}
+
+func (r *Run) applyUsageObservationsLocked(usage Usage) Usage {
+	if r.state.lastContextTokens > 0 {
+		usage.ContextTokens = r.state.lastContextTokens
+	}
+	if r.state.contextWindow > 0 {
+		usage.ContextWindow = r.state.contextWindow
+	}
+	if r.state.hasInitialUsage {
+		usage.HasInitialSample = true
+		usage.InitialInputTokens = r.state.initialInputTokens
+		usage.InitialCacheReadTokens = r.state.initialCacheReadTokens
+	}
+	if r.state.cacheTTLSeconds > 0 {
+		usage.CacheTTLSeconds = r.state.cacheTTLSeconds
+	}
+	return usage
 }
 
 func (r *Run) noteToolName(id, name string) {
@@ -535,6 +639,7 @@ func (r *Run) noteToolName(id, name string) {
 		return
 	}
 	r.mu.Lock()
+	r.state.sawToolCall = true
 	if r.state.toolNames == nil {
 		r.state.toolNames = map[string]string{}
 	}
@@ -587,7 +692,14 @@ type runState struct {
 	failure      string
 	// completed records that the turn-completed event was sent; duplicate
 	// completion signals are not forwarded.
-	completed bool
+	completed              bool
+	sawToolCall            bool
+	hasInitialUsage        bool
+	initialInputTokens     int64
+	initialCacheReadTokens int64
+	lastContextTokens      int64
+	contextWindow          int64
+	cacheTTLSeconds        int64
 }
 
 func newRunState() *runState {
@@ -649,6 +761,7 @@ func (r *Run) recordStepUsage(stepIndex int, usage Usage) Usage {
 		}
 	}
 	total.TotalTokens = total.InputTokens + total.OutputTokens
+	total = r.applyUsageObservationsLocked(total)
 	r.state.usage = total
 	return total
 }
@@ -673,6 +786,7 @@ func (r *Run) addUsage(delta Usage) Usage {
 	} else if delta.Completeness != "" {
 		total.Completeness = delta.Completeness
 	}
+	total = r.applyUsageObservationsLocked(total)
 	r.state.usage = total
 	return total
 }
