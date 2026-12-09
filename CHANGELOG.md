@@ -1,5 +1,69 @@
 # Changelog
 
+## [0.1.0.5] - 2026-12-10 — controlplane
+
+### Added
+
+- `command-code` runtime support (`0022_add_command_code_tool`) across agent pools, machine capabilities, usage analytics, and OpenAPI/Go contracts.
+- Topic-level Live Stage endpoints (`server/internal/httpapi/topic_stage.go`) and run attribution metadata on leases and execution context for embedded and window topic stages.
+- Topic summary and subtopic metadata support for tiled topic decks.
+
+### Fixed
+
+- Cached GitHub release artifacts in the install source with separate metadata and download timeouts, and mapped canceled caller waits to upstream API errors.
+- Repaired remote virtual desktop stage connection, origin validation, and takeover routing, and guarded stage takeover against soft-deleted topics.
+
+## [0.1.0.5] - 2026-12-10 — web
+
+### Added
+
+- Composer slash menu (`SlashMenu`) for quickly inserting skills, MCP servers, and workspace files across topic and Bot composers.
+- Embedded (`TopicStagePanel`) and floating window (`TopicStageWindow`) Live Stage modes with run attribution for topics.
+- Refactored tiled topic view (`TopicCardsView`, `TopicCard`) with a discrete snap grid, drag-to-pin, and expandable subtopic decks.
+- `command-code` runtime icon, catalog entries, usage stats filter, and updated runtime showcase and documentation baselines (including Antigravity ACP classification).
+
+### Changed
+
+- Reduced renderer and GPU resource usage across remote stage viewports, floating stage windows, Bot polling, run logs, and message rendering, and eliminated drag, resize, and hover jank on the tiled topic card grid.
+
+### Fixed
+
+- Repaired remote virtual desktop stage panel routing and dialog/workbench integration, and synced remote stage metadata cache on errors.
+- Guarded against native desktop stage overlap and compact drawer restore issues on topic views.
+- Preserved live drag transforms, header drag space, resize preview parity, and unfold timers in the tiled topic grid.
+- Kept attached image preview URLs alive and prevented duplicate slash insertion when clicking the composer toolbar trigger.
+
+## [0.1.0.5] - 2026-12-10 — daemon
+
+### Added
+
+- Command Code CLI (`command-code`) runtime integration via ACP v1 with capability detection, auth probing, and MCP support.
+- Topic and run stage attribution metadata propagation across `executor`, `desktopgate`, and `vdesktop`.
+
+### Changed
+
+- Reduced daemon and virtual desktop (`x11stage`, image `0.1.0.1`) CPU and memory usage via raw-pixel frame deduplication, `maphash` change detection, static-screen capture backoff, reusable JPEG encoder buffers, and lighter metrics, quota, and control-plane polling.
+
+### Fixed
+
+- Repaired `botstage` remote virtual desktop worker connection and routing.
+- Hardened self-update artifact downloading with separate request and download timeouts.
+- Decoded leading JSON and guarded unauthenticated fallback in the `command-code` auth probe.
+
+## [0.1.0-5] - 2026-12-10 — desktop
+
+### Added
+
+- Topic Live Stage attribution and embedded/window stage controller integration across `stage-watcher`, `stage-window`, `foreground-gate`, and `stage.html`.
+
+### Changed
+
+- Reduced Electron main-process and stage renderer resource usage across window capture, permissions checks, and foreground gate handling.
+
+### Fixed
+
+- Guarded the embedded stage capture loop against redundant work and stale state on errors.
+
 ## [0.1.0.4] - 2026-12-09 — controlplane
 
 ### Added
