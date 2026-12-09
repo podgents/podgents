@@ -54,18 +54,21 @@ export interface BotRemoteStageViewportProps {
   interactive?: boolean;
   /** Compact mode overlays the URL pill in the bottom-left and allows clicking to expand when read-only. */
   compact?: boolean;
+  /** Flush mode removes outer border radius when hosted edge-to-edge inside an obsidian stage chassis. */
+  flush?: boolean;
   onExpand?: () => void;
   className?: string;
 }
 
 /**
- * Shared remote browser/desktop canvas used in both the right-hand Desktop tab preview
- * and the full-window expanded modal.
+ * Shared obsidian-glass remote browser/desktop viewport used across embedded preview cards,
+ * floating PiP mini-windows, and the expanded focus studio modal.
  */
 export function BotRemoteStageViewport({
   stage,
   interactive = true,
   compact = false,
+  flush = false,
   onExpand,
   className,
 }: BotRemoteStageViewportProps) {
@@ -74,6 +77,8 @@ export function BotRemoteStageViewport({
   const lastMoveRef = useRef(0);
   const canSendInput = interactive && stage.youAreController && stage.connectionState === "open";
   const hasFrame = Boolean(stage.frame?.data);
+  const isVirtual = stage.sessionName === VIRTUAL_DESKTOP_STAGE_SESSION;
+  const accentColor = canSendInput ? "#24d1a0" : isVirtual ? "#9584ff" : "#24d1a0";
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -149,27 +154,27 @@ export function BotRemoteStageViewport({
           : t("bot.desktop.disconnected")
         : stage.streamState === "waiting_daemon"
           ? t("bot.desktop.waitingDaemon")
-          : stage.sessionName === VIRTUAL_DESKTOP_STAGE_SESSION
+          : isVirtual
             ? t("bot.desktop.virtualWaiting")
             : t("bot.desktop.waitingSession");
 
   const showRetry = stage.supported && (stage.connectionState === "error" || stage.streamState === "error");
+  const isConnecting =
+    !showRetry && (stage.connectionState === "connecting" || stage.streamState === "waiting_daemon");
 
   return (
     <div
       data-stage-viewport={compact ? "compact" : "expanded"}
       data-controlling={canSendInput ? "true" : "false"}
       className={cn(
-        "relative flex min-h-0 min-w-0 items-center justify-center overflow-hidden rounded-[9px] border bg-[#08110e] select-none",
-        canSendInput
-          ? "border-[#23b58e] ring-2 ring-[#23b58e]/30"
-          : "border-[#91c4b2]/20",
+        "relative flex min-h-0 min-w-0 items-center justify-center overflow-hidden bg-[#060c0a] select-none transition-[border-color,box-shadow] duration-200",
+        !flush && "rounded-[12px] border",
+        !flush && (canSendInput ? "border-[#24d1a0]/70 ring-2 ring-[#24d1a0]/25" : "border-white/10"),
         compact && !canSendInput && onExpand && "cursor-pointer",
         className,
       )}
       style={{
-        backgroundImage: "radial-gradient(rgba(145, 196, 178, 0.14) 1px, transparent 1px)",
-        backgroundSize: "18px 18px",
+        backgroundImage: `radial-gradient(65% 60% at 50% 45%, ${accentColor}14, transparent 72%)`,
       }}
       onClick={() => {
         if (compact && !canSendInput && onExpand && stage.supported) {
@@ -177,6 +182,31 @@ export function BotRemoteStageViewport({
         }
       }}
     >
+      {/* Subtle architectural mesh behind empty/loading viewport */}
+      {!hasFrame ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-60"
+          style={{
+            backgroundImage:
+              "linear-gradient(rgba(160, 210, 192, 0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(160, 210, 192, 0.045) 1px, transparent 1px)",
+            backgroundSize: "26px 26px",
+            maskImage: "radial-gradient(ellipse 74% 74% at 50% 50%, #000 25%, transparent 100%)",
+            WebkitMaskImage: "radial-gradient(ellipse 74% 74% at 50% 50%, #000 25%, transparent 100%)",
+          }}
+        />
+      ) : null}
+
+      {/* Optical corner viewfinder reticles illuminate when the user holds live control */}
+      {canSendInput ? (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-2 z-[3]">
+          <span className="absolute left-0 top-0 size-3 rounded-tl-[4px] border-l-2 border-t-2 border-[#5ff0c6] drop-shadow-[0_0_6px_rgba(36,209,160,0.65)]" />
+          <span className="absolute right-0 top-0 size-3 rounded-tr-[4px] border-r-2 border-t-2 border-[#5ff0c6] drop-shadow-[0_0_6px_rgba(36,209,160,0.65)]" />
+          <span className="absolute bottom-0 left-0 size-3 rounded-bl-[4px] border-b-2 border-l-2 border-[#5ff0c6] drop-shadow-[0_0_6px_rgba(36,209,160,0.65)]" />
+          <span className="absolute bottom-0 right-0 size-3 rounded-br-[4px] border-b-2 border-r-2 border-[#5ff0c6] drop-shadow-[0_0_6px_rgba(36,209,160,0.65)]" />
+        </div>
+      ) : null}
+
       <canvas
         ref={canvasRef}
         tabIndex={canSendInput ? 0 : -1}
@@ -281,20 +311,33 @@ export function BotRemoteStageViewport({
 
       {!hasFrame ? (
         <div className="relative z-[2] flex flex-col items-center gap-2.5 px-4 text-center">
-          <span className="inline-flex items-center gap-2 rounded-full border border-[#72baa0]/25 bg-[#10201a]/90 px-3 py-1.5 text-[12px] font-medium text-[#d6e7e0]">
+          <div className="relative grid size-8 place-items-center" aria-hidden="true">
+            <span
+              className="absolute inset-0 rounded-full border-[1.5px]"
+              style={{ borderColor: showRetry ? "rgba(242,109,102,0.28)" : `${accentColor}30` }}
+            />
             <span
               className={cn(
-                "size-1.5 rounded-full",
-                showRetry
-                  ? "bg-[#ec6d66]"
-                  : stage.connectionState === "connecting" || stage.streamState === "waiting_daemon"
-                    ? "animate-pulse bg-[#e6ac3a]"
-                    : "bg-[#788c83]",
+                "absolute inset-0 rounded-full border-[1.5px] border-transparent",
+                isConnecting && "animate-spin motion-reduce:animate-none",
               )}
-              aria-hidden="true"
+              style={{
+                borderTopColor: showRetry ? "#f26d66" : isConnecting ? "#f2b84b" : accentColor,
+              }}
             />
+            <span
+              className="size-1.5 rounded-full"
+              style={{
+                backgroundColor: showRetry ? "#f26d66" : isConnecting ? "#f2b84b" : accentColor,
+                boxShadow: `0 0 8px ${showRetry ? "#f26d66" : accentColor}`,
+              }}
+            />
+          </div>
+
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0c1613]/85 px-3 py-1 text-[11.5px] font-medium text-[#e4f2ec] backdrop-blur-md">
             <span>{statusText}</span>
           </span>
+
           {showRetry ? (
             <button
               type="button"
@@ -302,7 +345,7 @@ export function BotRemoteStageViewport({
                 event.stopPropagation();
                 stage.reconnect();
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#23b58e]/45 bg-[#1fa07e]/20 px-2.5 py-1 text-[11.5px] font-medium text-[#d8faf0] transition-colors hover:bg-[#1fa07e]/35"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#24d1a0]/45 bg-[#24d1a0]/18 px-3 py-1 text-[11.5px] font-medium text-[#d8faf0] transition-colors hover:bg-[#24d1a0]/32"
             >
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
               {t("bot.desktop.retry")}
@@ -312,8 +355,8 @@ export function BotRemoteStageViewport({
       ) : null}
 
       {compact && hasFrame && stage.frameUrl ? (
-        <div className="pointer-events-none absolute inset-x-2 bottom-2 z-[2] flex items-center justify-between gap-2">
-          <span className="max-w-[85%] truncate rounded-full border border-white/10 bg-[#070e0c]/80 px-2.5 py-0.5 font-mono text-[10.5px] text-[#dcebe4] backdrop-blur-sm">
+        <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-[2] flex items-center justify-between gap-2">
+          <span className="max-w-[85%] truncate rounded-full border border-white/10 bg-[#060c0a]/78 px-2.5 py-0.5 font-mono text-[10.5px] text-[#e4f2ec] backdrop-blur-md">
             {compactUrlLabel(stage.frameUrl)}
           </span>
         </div>

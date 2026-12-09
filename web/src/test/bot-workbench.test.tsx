@@ -870,10 +870,10 @@ describe("BotDesktopTab", () => {
 
     wrap(<BotDesktopTab agent={BOT_AGENT} machine={MACHINE} status={sampleBotView().status} liveStage={liveStage} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "打开小窗" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开视窗" }));
     expect(liveStage.open).toHaveBeenCalledWith("mini");
 
-    fireEvent.click(screen.getByRole("switch", { name: "自动弹出" }));
+    fireEvent.click(screen.getByRole("switch", { name: "自动显示" }));
     expect(liveStage.setEnabled).toHaveBeenCalledWith(false);
 
     fireEvent.click(screen.getByRole("switch", { name: "主桌面光标" }));
@@ -886,6 +886,6 @@ describe("BotDesktopTab", () => {
 
     expect(screen.getByText("mac-studio")).toBeInTheDocument();
     expect(screen.getByText("bot-bot1")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "打开小窗" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开视窗" })).toBeNull();
   });
 });

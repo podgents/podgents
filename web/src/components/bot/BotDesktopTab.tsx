@@ -1,4 +1,4 @@
-import { Camera, Check, ExternalLink, EyeOff, Hand, Maximize2, Monitor } from "lucide-react";
+import { Camera, Check, ExternalLink, EyeOff, Hand, Maximize2, Monitor, PanelRight, PictureInPicture2 } from "lucide-react";
 
 import { ToolBadge } from "@/components/agents/AgentMark";
 import { agentRuntimeLabel } from "@/components/agents/runtime";
@@ -12,7 +12,7 @@ import { useNow } from "@/hooks/useNow";
 import type { BotStatus, BotTakeover } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import { desktopVirtualDesktopBridge } from "@/lib/desktop";
+import { desktopVirtualDesktopBridge, type DesktopLiveStagePresentation } from "@/lib/desktop";
 import { formatDuration } from "@/lib/conversationFormat";
 import { useI18n } from "@/lib/i18n";
 
@@ -20,9 +20,8 @@ export type BotStageSurface = "browser" | "virtual";
 
 /**
  * Right-panel Desktop tab.
- * In the Electron desktop shell it preserves the floating Live Stage window controls;
- * for remote user machines it streams live frames on demand with full-window expand,
- * screenshot save, and exclusive takeover controls.
+ * Supports embedded (default) and floating mini-window modes for both local desktop hosts
+ * and remote user machines, with unified obsidian-glass preview and exclusive takeover controls.
  */
 export function BotDesktopTab({
   agent,
@@ -30,6 +29,9 @@ export function BotDesktopTab({
   status,
   liveStage,
   remoteStage,
+  remoteStagePresentation = "embedded",
+  remoteStageFloatingOpen = false,
+  onRemoteStagePresentationChange,
   stageSurface = "browser",
   onStageSurfaceChange,
   activeTakeover = null,
@@ -47,6 +49,9 @@ export function BotDesktopTab({
   status: BotStatus;
   liveStage: LiveStageController;
   remoteStage?: RemoteStageController;
+  remoteStagePresentation?: DesktopLiveStagePresentation;
+  remoteStageFloatingOpen?: boolean;
+  onRemoteStagePresentationChange?: (presentation: DesktopLiveStagePresentation) => void;
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover?: BotTakeover | null;
@@ -78,6 +83,7 @@ export function BotDesktopTab({
       : null;
 
   const stage = liveStage.status;
+  const localPresentation: DesktopLiveStagePresentation = stage?.presentation ?? "embedded";
   const isOfficial = agent.runtime_kind === "official";
   const isLocalDesktopHost = Boolean(
     liveStage.supported &&
@@ -106,50 +112,71 @@ export function BotDesktopTab({
   );
   const canResolveTakeover = Boolean(hasOpenTakeover && (!takeoverOccupiedByOther || canManage));
 
+  const accentColor = remoteStage?.youAreController
+    ? "#24d1a0"
+    : occupiedByOther || hasOpenTakeover
+      ? "#f2b84b"
+      : stageSurface === "virtual"
+        ? "#9584ff"
+        : "#24d1a0";
+
   const remoteBadge = remoteStage?.youAreController
-    ? { tone: "ok" as const, text: t("bot.desktop.inControl"), cls: "bg-ok-bg text-ok" }
+    ? { dot: "#24d1a0", text: t("bot.desktop.inControl"), cls: "border-[#24d1a0]/40 bg-[#24d1a0]/16 text-[#5ff0c6]" }
     : occupiedByOther
       ? {
-          tone: "warn" as const,
+          dot: "#f2b84b",
           text: t("bot.desktop.inControlBy", { name: controllerLabel }),
-          cls: "bg-warn-bg text-warn",
+          cls: "border-[#f2b84b]/40 bg-[#f2b84b]/16 text-[#f9d98c]",
         }
       : hasOpenTakeover
-        ? { tone: "warn" as const, text: t("bot.desktop.needsYou"), cls: "bg-warn-bg text-warn" }
+        ? { dot: "#f2b84b", text: t("bot.desktop.needsYou"), cls: "border-[#f2b84b]/40 bg-[#f2b84b]/16 text-[#f9d98c]" }
         : remoteStage?.streamState === "live"
-          ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
+          ? { dot: accentColor, text: t("bot.desktop.live"), cls: "border-white/12 bg-white/[0.06] text-[#eef7f3]" }
           : remoteStage?.connectionState === "connecting"
-            ? { tone: "warn" as const, text: t("bot.desktop.connecting"), cls: "bg-surface-2 text-ink-2" }
+            ? { dot: "#f2b84b", text: t("bot.desktop.connecting"), cls: "border-white/10 bg-white/[0.05] text-[#cbdcd4]" }
             : {
-                tone: "idle" as const,
+                dot: "#6c8279",
                 text:
                   runtimeState === "offline"
                     ? t("bot.desktop.offline")
                     : stageSurface === "virtual"
                       ? t("bot.desktop.virtualWaiting")
                       : t("bot.desktop.waitingSession"),
-                cls: "bg-surface-2 text-ink-3",
+                cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
               };
+
+  const isRemoteFloatingActive = remoteStagePresentation === "floating" && remoteStageFloatingOpen;
 
   return (
     <div className="flex flex-col gap-3">
       {showRemoteCard && remoteStage ? (
         <section
           className={cn(
-            "overflow-hidden rounded-[12px] border bg-surface",
+            "relative overflow-hidden rounded-[16px] bg-[#070d0b] text-[#eef7f3] shadow-sm transition-colors",
             remoteStage.youAreController
-              ? "border-ok-line"
+              ? "border border-[#24d1a0]/60"
               : hasOpenTakeover
-                ? "border-warn-line"
-                : "border-line-soft",
+                ? "border border-[#f2b84b]/55"
+                : "border border-white/12",
           )}
         >
-          <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2.5">
+          {/* Living top edge energy beam */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[1.5px]"
+            style={{
+              background: `linear-gradient(90deg, transparent 0%, ${accentColor}75 24%, ${accentColor} 50%, ${accentColor}75 76%, transparent 100%)`,
+              opacity:
+                remoteStage.streamState === "live" || remoteStage.youAreController || hasOpenTakeover ? 1 : 0.35,
+            }}
+          />
+
+          <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[#0b1512]/90 px-3 py-2.5">
             {showSurfaceSwitch ? (
               <div
                 role="tablist"
                 aria-label={t("bot.desktop.remoteTitle")}
-                className="inline-flex min-w-0 items-center rounded-lg bg-surface-2 p-0.5"
+                className="inline-flex min-w-0 items-center rounded-full bg-white/[0.06] p-0.5"
               >
                 {(["browser", "virtual"] as const).map((surface) => {
                   const selected = stageSurface === surface;
@@ -162,16 +189,14 @@ export function BotDesktopTab({
                       data-stage-surface={surface}
                       onClick={() => onStageSurfaceChange?.(surface)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] font-medium transition-colors",
-                        selected
-                          ? "bg-surface text-ink shadow-xs"
-                          : "text-ink-3 hover:text-ink-2",
+                        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        selected ? "bg-white/14 text-white" : "text-[#a9bfb5] hover:text-white",
                       )}
                     >
                       <span
                         className={cn(
                           "h-1.5 w-1.5 rounded-full",
-                          surface === "browser" ? "bg-[#23b58e]" : "bg-[#8b7cf6]",
+                          surface === "browser" ? "bg-[#24d1a0]" : "bg-[#9584ff]",
                         )}
                         aria-hidden="true"
                       />
@@ -184,11 +209,15 @@ export function BotDesktopTab({
               <span
                 data-stage-status-badge="panel"
                 className={cn(
-                  "inline-flex min-w-0 items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium",
+                  "inline-flex min-w-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-[11px] font-medium",
                   remoteBadge.cls,
                 )}
               >
-                <StatusDot tone={remoteBadge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
+                <span
+                  className="size-1.5 flex-none rounded-full"
+                  style={{ backgroundColor: remoteBadge.dot, boxShadow: `0 0 6px ${remoteBadge.dot}` }}
+                  aria-hidden="true"
+                />
                 <span className="truncate">{remoteBadge.text}</span>
               </span>
             )}
@@ -198,69 +227,110 @@ export function BotDesktopTab({
                 <span
                   data-stage-status-badge="panel"
                   className={cn(
-                    "mr-1 inline-flex items-center gap-1 rounded-pill px-1.5 py-0.5 text-[10.5px] font-medium",
+                    "mr-1 inline-flex items-center gap-1 rounded-pill border px-1.5 py-0.5 text-[10.5px] font-medium",
                     remoteBadge.cls,
                   )}
                 >
-                  <StatusDot tone={remoteBadge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
+                  <span
+                    className="size-1.5 flex-none rounded-full"
+                    style={{ backgroundColor: remoteBadge.dot }}
+                    aria-hidden="true"
+                  />
                   <span className="hidden sm:inline">{remoteBadge.text}</span>
                 </span>
               ) : null}
+
+              {onRemoteStagePresentationChange ? (
+                <button
+                  type="button"
+                  disabled={!remoteStage.supported}
+                  aria-label={isRemoteFloatingActive ? t("bot.desktop.dockIn") : t("bot.desktop.popOut")}
+                  title={isRemoteFloatingActive ? t("bot.desktop.dockIn") : t("bot.desktop.popOut")}
+                  onClick={() =>
+                    onRemoteStagePresentationChange(isRemoteFloatingActive ? "embedded" : "floating")
+                  }
+                  className="grid size-7 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
+                >
+                  {isRemoteFloatingActive ? (
+                    <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
+
               {onSaveScreenshot ? (
-                <Button
-                  size="icon"
-                  variant="ghost"
+                <button
+                  type="button"
                   disabled={!remoteStage.supported || remoteStage.screenshotBusy}
                   aria-label={t("bot.desktop.saveScreenshot")}
                   title={t("bot.desktop.saveScreenshot")}
                   onClick={onSaveScreenshot}
-                  className="size-7 text-ink-2 hover:text-ink"
+                  className="grid size-7 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
                 >
                   <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
+                </button>
               ) : null}
+
               {onExpandRemoteStage ? (
-                <Button
-                  size="icon"
-                  variant="ghost"
+                <button
+                  type="button"
                   disabled={!remoteStage.supported}
                   aria-label={t("bot.desktop.expand")}
                   title={t("bot.desktop.expand")}
                   onClick={onExpandRemoteStage}
-                  className="size-7 text-ink-2 hover:text-ink"
+                  className="grid size-7 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
                 >
                   <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
+                </button>
               ) : null}
             </div>
           </div>
 
-          <div className="p-2">
-            <BotRemoteStageViewport
-              stage={remoteStage}
-              interactive
-              compact
-              onExpand={onExpandRemoteStage}
-              className="aspect-[16/10] w-full"
-            />
-          </div>
+          {isRemoteFloatingActive ? (
+            <div className="flex items-center justify-between gap-2 bg-[#060c0a] px-3.5 py-5">
+              <span className="inline-flex items-center gap-2 text-micro font-medium text-[#cbdcd4]">
+                <PictureInPicture2 className="h-3.5 w-3.5 text-[#24d1a0]" aria-hidden="true" />
+                <span>{t("bot.desktop.floatingActive")}</span>
+              </span>
+              {onRemoteStagePresentationChange ? (
+                <button
+                  type="button"
+                  onClick={() => onRemoteStagePresentationChange("embedded")}
+                  className="inline-flex h-7 items-center gap-1 rounded-full border border-white/14 bg-white/[0.08] px-2.5 text-[11px] font-medium text-white transition-colors hover:bg-white/15"
+                >
+                  <PanelRight className="h-3 w-3" aria-hidden="true" />
+                  {t("bot.desktop.dockIn")}
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="bg-[#060c0a]">
+              <BotRemoteStageViewport
+                stage={remoteStage}
+                interactive
+                compact
+                flush
+                onExpand={onExpandRemoteStage}
+                className="aspect-[16/10] w-full"
+              />
+            </div>
+          )}
 
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-line-soft px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.07] bg-[#0b1512]/90 px-3 py-2.5">
             {remoteStage.youAreController ? (
-              <Button
-                size="sm"
-                variant="default"
+              <button
+                type="button"
                 disabled={remoteStage.controlBusy}
                 onClick={remoteStage.releaseControl}
-                className="h-7 flex-1 gap-1.5 border-ok-line bg-ok-bg px-2.5 text-micro text-ok hover:border-ok"
+                className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#24d1a0]/65 bg-[#24d1a0]/18 px-3 text-micro font-medium text-[#5ff0c6] transition-colors hover:bg-[#24d1a0]/28 disabled:opacity-45"
               >
                 <Hand className="h-3.5 w-3.5" aria-hidden="true" />
                 {t("bot.desktop.releaseControl")}
-              </Button>
+              </button>
             ) : (
-              <Button
-                size="sm"
-                variant={hasOpenTakeover ? "primary" : "default"}
+              <button
+                type="button"
                 disabled={
                   !remoteStage.supported ||
                   remoteStage.connectionState !== "open" ||
@@ -268,43 +338,51 @@ export function BotDesktopTab({
                   occupiedByOther
                 }
                 onClick={() => remoteStage.acquireControl(activeTakeover?.id)}
-                className="h-7 flex-1 gap-1.5 px-2.5 text-micro"
+                className={cn(
+                  "inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-full border px-3 text-micro font-medium transition-colors disabled:opacity-40",
+                  hasOpenTakeover
+                    ? "border-[#24d1a0]/80 bg-[#24d1a0] font-semibold text-[#04130e] hover:bg-[#5ff0c6]"
+                    : "border-white/14 bg-white/[0.08] text-[#eef7f3] hover:bg-white/14",
+                )}
               >
                 <Hand className="h-3.5 w-3.5" aria-hidden="true" />
                 {t("bot.desktop.takeControl")}
-              </Button>
+              </button>
             )}
 
             {canResolveTakeover && activeTakeover && onCompleteTakeover ? (
-              <Button
-                size="sm"
-                variant={remoteStage.youAreController ? "primary" : "default"}
+              <button
+                type="button"
                 disabled={takeoverBusy}
                 onClick={() => onCompleteTakeover(activeTakeover, "")}
-                className="h-7 gap-1 px-2.5 text-micro"
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-micro font-medium transition-colors disabled:opacity-45",
+                  remoteStage.youAreController
+                    ? "border-[#24d1a0]/80 bg-[#24d1a0] font-semibold text-[#04130e] hover:bg-[#5ff0c6]"
+                    : "border-white/14 bg-white/[0.08] text-[#eef7f3] hover:bg-white/14",
+                )}
               >
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 {t("bot.takeover.complete")}
-              </Button>
+              </button>
             ) : null}
 
             {canResolveTakeover && activeTakeover && onSkipTakeover ? (
-              <Button
-                size="sm"
-                variant="ghost"
+              <button
+                type="button"
                 disabled={takeoverBusy}
                 onClick={() => onSkipTakeover(activeTakeover, "")}
-                className="h-7 px-2 text-micro text-ink-2 hover:text-ink"
+                className="inline-flex h-7 items-center rounded-full px-2 text-micro text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-45"
               >
                 {t("bot.takeover.skip")}
-              </Button>
+              </button>
             ) : null}
           </div>
         </section>
       ) : null}
 
       {!showRemoteCard && !isOfficial && liveStage.supported ? (
-        <section className="overflow-hidden rounded-[12px] border border-line-soft bg-surface">
+        <section className="overflow-hidden rounded-[14px] border border-line-soft bg-surface">
           <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3.5 py-3">
             <div className="flex min-w-0 items-center gap-2">
               <Monitor className="h-4 w-4 flex-none text-brand-500" aria-hidden="true" />
@@ -326,6 +404,37 @@ export function BotDesktopTab({
                   : t("bot.desktop.noSessions")}
               </span>
             </div>
+
+            {stage && liveStage.setPresentation ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-micro font-medium text-ink-2">{t("bot.desktop.presentation")}</span>
+                <div
+                  role="tablist"
+                  aria-label={t("bot.desktop.presentation")}
+                  className="inline-flex items-center rounded-full bg-surface-2 p-0.5"
+                >
+                  {(["embedded", "floating"] as const).map((mode) => {
+                    const selected = localPresentation === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        disabled={liveStage.busy}
+                        onClick={() => void liveStage.setPresentation?.(mode)}
+                        className={cn(
+                          "rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                          selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2",
+                        )}
+                      >
+                        {t(`bot.desktop.presentation.${mode}`)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-1.5">
               {stage?.visible ? (
@@ -421,7 +530,7 @@ export function BotDesktopTab({
                       <span
                         className={cn(
                           "h-1.5 w-1.5 flex-none rounded-full",
-                          virtualDesktop?.state === "running" ? "bg-ok" : "bg-[#8b7cf6]",
+                          virtualDesktop?.state === "running" ? "bg-ok" : "bg-[#9584ff]",
                         )}
                         aria-hidden="true"
                       />

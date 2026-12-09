@@ -3,16 +3,17 @@ import {
   BrowserWindow,
   desktopCapturer,
   ipcMain,
-  nativeTheme,
   screen,
   shell,
+  WebContentsView,
   type Rectangle,
+  type Session,
 } from "electron";
 import path from "node:path";
 
 import { supportsAgentCursor } from "./agent-cursor";
 import type { ForegroundStageState } from "./foreground-gate";
-import type { StageBoundsState } from "./lib/store";
+import type { StageBoundsState, StagePresentation } from "./lib/store";
 import type { DesktopPermissionState } from "./permissions";
 import {
   focusDesktopTargetWindow,
@@ -24,27 +25,50 @@ import {
   type DesktopCapturePlan,
 } from "./stage-capture";
 import {
+  clampEmbeddedBounds,
   computeCollapsedBounds,
   computeExpandedBounds,
   computeMiniBounds,
+  snapMiniBoundsToEdges,
   STAGE_COLLAPSED_SIZE,
   STAGE_EXPANDED_MIN,
   STAGE_MINI_SIZE,
 } from "./stage-layout";
-import type { StageSession, StageSnapshot } from "./stage-watcher";
+import type { StageSession, StageSessionKind, StageSnapshot } from "./stage-watcher";
 
 /**
- * Manages the floating virtual stage window lifecycle, layout geometry, IPC, and cross-platform
- * capture resolution across macOS, Windows, and Linux.
+ * Manages the live stage lifecycle in both embedded (docked WebContentsView inside the main window)
+ * and floating (frameless transparent BrowserWindow) presentations across macOS, Windows, and Linux.
  */
 
 export type StageMode = "hidden" | "collapsed" | "mini" | "expanded";
+
+export interface StageSessionSummary {
+  id: string;
+  kind: StageSessionKind;
+  title: string;
+  active: boolean;
+}
+
+export interface EmbeddedStageBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
 
 export interface DesktopLiveStageStatus {
   enabled: boolean;
   visible: boolean;
   mode: StageMode;
+  presentation: StagePresentation;
   sessionCount: number;
+  activeSessionTitle?: string;
+  activeSessionKind?: StageSessionKind;
+  foregroundPending: boolean;
+  foregroundActive: boolean;
+  sessions: StageSessionSummary[];
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
   foregroundApprovalRequired: boolean;
@@ -52,6 +76,7 @@ export interface DesktopLiveStageStatus {
 
 export interface StageRenderState {
   mode: StageMode;
+  presentation: StagePresentation;
   platform: NodeJS.Platform;
   locale: string;
   sessions: StageSession[];
@@ -64,9 +89,11 @@ export interface StageWindowControllerOptions {
   platform?: NodeJS.Platform;
   locale: () => string;
   initialEnabled: boolean;
+  initialPresentation?: StagePresentation;
   initialDesktopCursorOverlay: boolean;
   initialForegroundApprovalRequired?: boolean;
   initialBounds?: StageBoundsState;
+  getHostWindow?: () => BrowserWindow | null;
   agentDesktopBinary: string;
   agentDesktopHome: string;
   /** Supplies the loopback bearer token for the isolated Linux virtual desktop stream. */
@@ -75,6 +102,7 @@ export interface StageWindowControllerOptions {
   requestScreenRecordingPermission: () => Promise<void>;
   onSavePreferences: (patch: {
     liveStageEnabled?: boolean;
+    liveStagePresentation?: StagePresentation;
     desktopCursorOverlay?: boolean;
     foregroundApprovalRequired?: boolean;
     stageBounds?: StageBoundsState;
@@ -92,13 +120,20 @@ export interface StageWindowControllerOptions {
 export const STAGE_SESSION_PARTITION = "podgents-live-stage";
 const AUTO_HIDE_DELAY_MS = 25_000;
 const CAPTURE_REFRESH_INTERVAL_MS = 3_000;
+const MINI_SNAP_DEBOUNCE_MS = 180;
+const EMBEDDED_BORDER_RADIUS = 16;
 
 export class StageWindowController {
   private readonly platform: NodeJS.Platform;
   private readonly opts: StageWindowControllerOptions;
 
   private window: BrowserWindow | null = null;
+  private embeddedView: WebContentsView | null = null;
+  private attachedHostWindow: BrowserWindow | null = null;
+  private embeddedSlot: EmbeddedStageBounds | null = null;
   private enabled: boolean;
+  private presentation: StagePresentation;
+  private temporaryFloatingForPrompt = false;
   private desktopCursorOverlay: boolean;
   private foregroundApprovalRequired: boolean;
   private savedBounds: StageBoundsState;
@@ -113,6 +148,8 @@ export class StageWindowController {
   private disposing = false;
   private autoHideTimer: ReturnType<typeof setTimeout> | null = null;
   private captureTimer: ReturnType<typeof setInterval> | null = null;
+  private snapTimer: ReturnType<typeof setTimeout> | null = null;
+  private snapping = false;
   private ipcRegistered = false;
   private displayMediaConfigured = false;
   private webRequestConfigured = false;
@@ -122,6 +159,7 @@ export class StageWindowController {
     this.opts = options;
     this.platform = options.platform ?? process.platform;
     this.enabled = options.initialEnabled;
+    this.presentation = options.initialPresentation === "floating" ? "floating" : "embedded";
     this.desktopCursorOverlay = options.initialDesktopCursorOverlay;
     this.foregroundApprovalRequired = options.initialForegroundApprovalRequired !== false;
     this.savedBounds = { ...(options.initialBounds ?? {}) };
@@ -132,13 +170,18 @@ export class StageWindowController {
     if (this.ipcRegistered) return;
     this.ipcRegistered = true;
 
-    const isStageSender = (sender: Electron.WebContents): boolean =>
-      Boolean(this.window && !this.window.isDestroyed() && sender === this.window.webContents);
+    const isStageSender = (sender: Electron.WebContents): boolean => {
+      if (this.window && !this.window.isDestroyed() && sender === this.window.webContents) return true;
+      if (this.embeddedView && !this.embeddedView.webContents.isDestroyed() && sender === this.embeddedView.webContents) {
+        return true;
+      }
+      return false;
+    };
 
     ipcMain.handle("podgents:stage:get-state", async (event) => {
       if (!isStageSender(event.sender)) return null;
       await this.refreshCapturePlan();
-      return this.renderState();
+      return this.renderStateForSender(event.sender);
     });
 
     ipcMain.handle("podgents:stage:set-mode", (event, nextMode: unknown) => {
@@ -148,7 +191,15 @@ export class StageWindowController {
       } else if (nextMode === "hidden") {
         this.hide(true);
       }
-      return this.renderState();
+      return this.renderStateForSender(event.sender);
+    });
+
+    ipcMain.handle("podgents:stage:set-presentation", (event, nextPresentation: unknown) => {
+      if (!isStageSender(event.sender)) return null;
+      if (nextPresentation === "embedded" || nextPresentation === "floating") {
+        this.setPresentation(nextPresentation, true);
+      }
+      return this.renderStateForSender(event.sender);
     });
 
     ipcMain.handle("podgents:stage:select-session", async (event, sessionId: unknown) => {
@@ -157,8 +208,9 @@ export class StageWindowController {
         this.selectedSessionId = sessionId;
         await this.refreshCapturePlan();
         this.pushRenderState();
+        this.opts.onStatusChange(this.status());
       }
-      return this.renderState();
+      return this.renderStateForSender(event.sender);
     });
 
     ipcMain.handle("podgents:stage:hide", (event) => {
@@ -236,26 +288,126 @@ export class StageWindowController {
     });
   }
 
-  /** Returns the public status snapshot exposed to the main window settings UI. */
+  /** Returns the public status snapshot exposed to the main window shell and settings UI. */
   status(): DesktopLiveStageStatus {
+    const selected = this.selectedSession();
+    const sessions: StageSessionSummary[] = this.snapshot.sessions.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      active: item.active,
+    }));
+    const activeTitle =
+      this.foreground?.kind === "pending" || this.foreground?.kind === "active"
+        ? this.foreground.appName
+        : selected?.title;
+    const activeKind: StageSessionKind | undefined =
+      selected?.kind ?? (this.foreground?.kind === "pending" || this.foreground?.kind === "active" ? "desktop" : undefined);
+
     return {
       enabled: this.enabled,
       visible: this.mode !== "hidden",
       mode: this.mode,
+      presentation: this.presentation,
       sessionCount: this.snapshot.sessions.length,
+      ...(activeTitle ? { activeSessionTitle: activeTitle } : {}),
+      ...(activeKind ? { activeSessionKind: activeKind } : {}),
+      foregroundPending: this.foreground?.kind === "pending",
+      foregroundActive: this.foreground?.kind === "active",
+      sessions,
       desktopCursorOverlay: this.desktopCursorOverlay,
       supportsDesktopCursorOverlay: supportsAgentCursor(this.platform),
       foregroundApprovalRequired: this.foregroundApprovalRequired,
     };
   }
 
-  /** Returns the Electron media source ID of the stage window when instantiated. */
+  /** Returns the Electron media source ID of the floating stage window when instantiated. */
   mediaSourceId(): string | null {
     if (!this.window || this.window.isDestroyed()) return null;
     try {
       return this.window.getMediaSourceId() || null;
     } catch {
       return null;
+    }
+  }
+
+  /** Switches between embedded (inside main window) and floating (independent OS window) presentation. */
+  setPresentation(nextPresentation: StagePresentation, userInitiated = false): DesktopLiveStageStatus {
+    const normalized: StagePresentation = nextPresentation === "floating" ? "floating" : "embedded";
+    if (this.presentation === normalized && !this.temporaryFloatingForPrompt) {
+      return this.status();
+    }
+
+    this.temporaryFloatingForPrompt = false;
+    this.presentation = normalized;
+    this.opts.onSavePreferences({ liveStagePresentation: normalized });
+
+    if (normalized === "floating") {
+      this.suspendEmbeddedView();
+      if (this.mode !== "hidden") {
+        const targetMode: Exclude<StageMode, "hidden"> = this.mode === "expanded" ? "expanded" : "mini";
+        this.applyMode(targetMode, userInitiated);
+        return this.status();
+      }
+    } else {
+      this.suspendFloatingWindow();
+      if (this.mode !== "hidden") {
+        const targetMode: Exclude<StageMode, "hidden"> = this.mode === "expanded" ? "expanded" : "mini";
+        const host = this.opts.getHostWindow?.() ?? null;
+        if (userInitiated && host && !host.isDestroyed()) {
+          if (host.isMinimized()) host.restore();
+          host.show();
+          host.focus();
+        }
+        this.applyMode(targetMode, userInitiated);
+        return this.status();
+      }
+    }
+
+    const next = this.status();
+    this.opts.onStatusChange(next);
+    return next;
+  }
+
+  /** Selects an active stage session from the main window shell. */
+  async selectSession(sessionId: string): Promise<DesktopLiveStageStatus> {
+    if (this.snapshot.sessions.some((item) => item.id === sessionId)) {
+      this.selectedSessionId = sessionId;
+      await this.refreshCapturePlan();
+      this.pushRenderState();
+    }
+    const next = this.status();
+    this.opts.onStatusChange(next);
+    return next;
+  }
+
+  /** Updates the embedded WebContentsView rectangle reported by the main window layout host. */
+  setEmbeddedBounds(slot: EmbeddedStageBounds | null): void {
+    this.embeddedSlot = slot;
+    this.syncEmbeddedView();
+  }
+
+  /** Detaches any embedded WebContentsView cleanly when the host window closes. */
+  detachHost(): void {
+    this.embeddedSlot = null;
+    if (this.effectivePresentation() === "embedded") {
+      this.stopCaptureLoop();
+    }
+    if (this.embeddedView) {
+      if (this.attachedHostWindow && !this.attachedHostWindow.isDestroyed()) {
+        try {
+          this.attachedHostWindow.contentView.removeChildView(this.embeddedView);
+        } catch {
+          /* Ignore removal failures during window teardown. */
+        }
+      }
+      this.attachedHostWindow = null;
+      try {
+        this.embeddedView.webContents.close();
+      } catch {
+        /* Already closed. */
+      }
+      this.embeddedView = null;
     }
   }
 
@@ -274,16 +426,31 @@ export class StageWindowController {
     this.foreground = next;
     if (next?.kind === "pending") {
       this.clearAutoHide();
+      const needsFloatingFallback = this.presentation === "embedded" && !this.isHostWindowVisible();
+      if (needsFloatingFallback) {
+        this.temporaryFloatingForPrompt = true;
+        this.suspendEmbeddedView();
+      }
       if (this.mode === "hidden") {
         this.openedForForeground = !this.enabled;
         this.applyMode("mini", false);
       } else if (this.mode === "collapsed") {
+        this.applyMode("mini", false);
+      } else if (needsFloatingFallback) {
         this.applyMode("mini", false);
       } else {
         void this.refreshCapturePlan().then(() => this.pushRenderState());
       }
       this.opts.onStatusChange(this.status());
       return;
+    }
+
+    if (this.temporaryFloatingForPrompt) {
+      this.temporaryFloatingForPrompt = false;
+      this.suspendFloatingWindow();
+      if (this.mode !== "hidden") {
+        this.syncEmbeddedView();
+      }
     }
 
     if (next?.kind === "active") {
@@ -301,6 +468,7 @@ export class StageWindowController {
       if (this.mode !== "hidden") {
         this.pushRenderState();
       }
+      this.opts.onStatusChange(this.status());
       return;
     }
 
@@ -322,9 +490,10 @@ export class StageWindowController {
         this.scheduleAutoHideIfIdle();
       }
     }
+    this.opts.onStatusChange(this.status());
   }
 
-  /** Enables or disables automatic floating stage display when agents automate the computer. */
+  /** Enables or disables automatic stage display when agents automate the computer. */
   setEnabled(enabled: boolean): DesktopLiveStageStatus {
     this.enabled = enabled === true;
     this.opts.onSavePreferences({ liveStageEnabled: this.enabled });
@@ -338,7 +507,7 @@ export class StageWindowController {
     return next;
   }
 
-  /** Toggles the OS-level desktop cursor overlay independently of the floating live stage. */
+  /** Toggles the OS-level desktop cursor overlay independently of the live stage. */
   setDesktopCursorOverlay(enabled: boolean): DesktopLiveStageStatus {
     const nextValue = supportsAgentCursor(this.platform) && enabled === true;
     this.desktopCursorOverlay = nextValue;
@@ -349,10 +518,11 @@ export class StageWindowController {
     return next;
   }
 
-  /** Manually opens or switches the stage window mode (e.g. from Settings or View menu). */
+  /** Manually opens or switches the stage mode (e.g. from Settings, topbar pill, or View menu). */
   open(targetMode: "mini" | "expanded" = "mini", sessionId?: string): DesktopLiveStageStatus {
     this.dismissedAt = 0;
     this.openedForForeground = false;
+    this.temporaryFloatingForPrompt = false;
     this.clearAutoHide();
     if (sessionId && this.snapshot.sessions.some((item) => item.id === sessionId)) {
       this.selectedSessionId = sessionId;
@@ -363,35 +533,34 @@ export class StageWindowController {
     return next;
   }
 
-  /** Toggles stage visibility from the native menu shortcut. */
+  /** Toggles stage visibility from the native menu shortcut or topbar trigger. */
   toggle(): DesktopLiveStageStatus {
-    if (this.mode === "hidden") return this.open("mini");
+    if (this.mode === "hidden" || this.mode === "collapsed") return this.open("mini");
     this.hide(true);
     return this.status();
   }
 
-  /** Hides the floating stage without stopping any running agent automation. */
+  /** Hides the live stage without stopping any running agent automation. */
   hide(userInitiated = false): DesktopLiveStageStatus {
     this.clearAutoHide();
+    this.clearSnapTimer();
     this.stopCaptureLoop();
     this.openedForForeground = false;
+    this.temporaryFloatingForPrompt = false;
     this.interacting = false;
     this.opts.onForegroundPromptHover?.(false);
     if (userInitiated) {
       this.dismissedAt = Math.max(Date.now(), this.snapshot.lastActivityAt);
     }
     this.mode = "hidden";
-    if (this.window && !this.window.isDestroyed()) {
-      // Notify the renderer before hiding so active WebSocket and MediaStream feeds tear down immediately.
-      this.pushRenderState();
-      this.window.hide();
-    }
+    this.suspendFloatingWindow();
+    this.suspendEmbeddedView();
     const next = this.status();
     this.opts.onStatusChange(next);
     return next;
   }
 
-  /** Applies a fresh StageWatcher snapshot and updates window visibility automatically. */
+  /** Applies a fresh StageWatcher snapshot and updates stage visibility automatically. */
   updateSnapshot(next: StageSnapshot): void {
     const hadSessions = this.snapshot.hasActiveSessions;
     this.snapshot = next;
@@ -419,11 +588,13 @@ export class StageWindowController {
     this.opts.onStatusChange(this.status());
   }
 
-  /** Destroys the stage window cleanly when the application quits or the main window closes. */
+  /** Destroys both floating and embedded views cleanly when the application quits. */
   dispose(): void {
     this.disposing = true;
     this.clearAutoHide();
+    this.clearSnapTimer();
     this.stopCaptureLoop();
+    this.detachHost();
     if (this.window && !this.window.isDestroyed()) {
       this.window.destroy();
     }
@@ -432,14 +603,27 @@ export class StageWindowController {
     this.disposing = false;
   }
 
+  private effectivePresentation(): StagePresentation {
+    if (this.presentation === "floating" || this.temporaryFloatingForPrompt) {
+      return "floating";
+    }
+    return "embedded";
+  }
+
+  private isHostWindowVisible(): boolean {
+    const host = this.opts.getHostWindow?.() ?? null;
+    return Boolean(host && !host.isDestroyed() && host.isVisible() && !host.isMinimized());
+  }
+
   private selectedSession(): StageSession | null {
     if (!this.selectedSessionId) return this.snapshot.sessions[0] ?? null;
     return this.snapshot.sessions.find((item) => item.id === this.selectedSessionId) ?? this.snapshot.sessions[0] ?? null;
   }
 
-  private renderState(): StageRenderState {
+  private renderState(overrideMode?: StageMode, overridePresentation?: StagePresentation): StageRenderState {
     return {
-      mode: this.mode,
+      mode: overrideMode ?? this.mode,
+      presentation: overridePresentation ?? this.effectivePresentation(),
       platform: this.platform,
       locale: this.opts.locale(),
       sessions: this.snapshot.sessions,
@@ -449,13 +633,50 @@ export class StageWindowController {
     };
   }
 
+  private renderStateForSender(sender: Electron.WebContents): StageRenderState {
+    const isEmbeddedSender = Boolean(
+      this.embeddedView && !this.embeddedView.webContents.isDestroyed() && sender === this.embeddedView.webContents,
+    );
+    const activePresentation = this.effectivePresentation();
+    if (isEmbeddedSender) {
+      const visible =
+        activePresentation === "embedded" &&
+        this.mode !== "hidden" &&
+        this.mode !== "collapsed" &&
+        Boolean(this.embeddedSlot?.visible && this.embeddedSlot.width >= 80 && this.embeddedSlot.height >= 80);
+      return this.renderState(visible ? this.mode : "hidden", "embedded");
+    }
+    const floatingActive = activePresentation === "floating" && this.mode !== "hidden";
+    return this.renderState(floatingActive ? this.mode : "hidden", "floating");
+  }
+
   private applyMode(nextMode: Exclude<StageMode, "hidden">, activate: boolean): void {
-    const window = this.ensureWindow();
     const prevMode = this.mode;
+    this.mode = nextMode;
+
+    if (this.effectivePresentation() === "embedded") {
+      this.suspendFloatingWindow();
+      if (nextMode === "collapsed") {
+        this.suspendEmbeddedView();
+        this.stopCaptureLoop();
+        this.opts.onStatusChange(this.status());
+        return;
+      }
+      if (nextMode === "expanded") {
+        this.clearAutoHide();
+      }
+      this.syncEmbeddedView();
+      this.startCaptureLoop();
+      void this.refreshCapturePlan().then(() => this.pushRenderState());
+      this.opts.onStatusChange(this.status());
+      return;
+    }
+
+    this.suspendEmbeddedView();
+    const window = this.ensureFloatingWindow();
     if (prevMode === "mini" && !window.isDestroyed()) {
       this.lastMiniBounds = window.getBounds();
     }
-    this.mode = nextMode;
 
     const workArea = this.currentWorkArea(window);
     if (nextMode === "mini") {
@@ -496,7 +717,111 @@ export class StageWindowController {
     this.opts.onStatusChange(this.status());
   }
 
-  private ensureWindow(): BrowserWindow {
+  private suspendFloatingWindow(): void {
+    if (!this.window || this.window.isDestroyed()) return;
+    this.window.webContents.send("podgents:stage:state", this.renderState("hidden", "floating"));
+    if (this.window.isVisible()) {
+      this.window.hide();
+    }
+  }
+
+  private suspendEmbeddedView(): void {
+    if (!this.embeddedView || this.embeddedView.webContents.isDestroyed()) return;
+    this.embeddedView.webContents.send("podgents:stage:state", this.renderState("hidden", "embedded"));
+    this.embeddedView.setVisible(false);
+    this.embeddedView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  }
+
+  private ensureEmbeddedView(hostWindow: BrowserWindow): WebContentsView {
+    if (this.embeddedView && !this.embeddedView.webContents.isDestroyed()) {
+      if (this.attachedHostWindow !== hostWindow) {
+        if (this.attachedHostWindow && !this.attachedHostWindow.isDestroyed()) {
+          try {
+            this.attachedHostWindow.contentView.removeChildView(this.embeddedView);
+          } catch {
+            /* Ignore removal failures from previous host. */
+          }
+        }
+        hostWindow.contentView.addChildView(this.embeddedView);
+        this.attachedHostWindow = hostWindow;
+      }
+      return this.embeddedView;
+    }
+
+    this.registerIpc();
+    const view = new WebContentsView({
+      webPreferences: {
+        preload: path.join(__dirname, "stage-preload.js"),
+        // Dedicated partition keeps display-media handlers and loopback stream auth isolated from the web client.
+        partition: STAGE_SESSION_PARTITION,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+    view.setBackgroundColor("#00000000");
+    try {
+      view.setBorderRadius(EMBEDDED_BORDER_RADIUS);
+    } catch {
+      /* Ignore on platforms where native view border radius is unsupported. */
+    }
+    view.setVisible(false);
+    view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+
+    this.configureDisplayMedia(view.webContents.session);
+    this.configureLoopbackStreamHeaders(view.webContents.session);
+
+    view.webContents.on("did-finish-load", () => {
+      this.pushRenderState();
+    });
+
+    hostWindow.contentView.addChildView(view);
+    this.embeddedView = view;
+    this.attachedHostWindow = hostWindow;
+
+    void view.webContents.loadFile(path.join(app.getAppPath(), "stage", "stage.html"), {
+      query: { locale: this.opts.locale() },
+    });
+    return view;
+  }
+
+  private syncEmbeddedView(): void {
+    const hostWindow = this.opts.getHostWindow?.() ?? null;
+    const slot = this.embeddedSlot;
+    const shouldShow =
+      this.effectivePresentation() === "embedded" &&
+      this.mode !== "hidden" &&
+      this.mode !== "collapsed" &&
+      Boolean(hostWindow && !hostWindow.isDestroyed()) &&
+      Boolean(slot && slot.visible && slot.width >= 80 && slot.height >= 80);
+
+    if (!shouldShow || !hostWindow || !slot) {
+      this.suspendEmbeddedView();
+      return;
+    }
+
+    const view = this.ensureEmbeddedView(hostWindow);
+    const [contentW = 0, contentH = 0] = hostWindow.getContentSize();
+    const clamped = clampEmbeddedBounds(slot, { width: contentW, height: contentH });
+    if (clamped.width < 80 || clamped.height < 80) {
+      this.suspendEmbeddedView();
+      return;
+    }
+
+    // Re-adding ensures the embedded view sits above the main webContents layer.
+    hostWindow.contentView.addChildView(view);
+    view.setBounds(clamped);
+    try {
+      view.setBorderRadius(EMBEDDED_BORDER_RADIUS);
+    } catch {
+      /* Ignore when unsupported. */
+    }
+    view.setVisible(true);
+    this.pushRenderState();
+  }
+
+  private ensureFloatingWindow(): BrowserWindow {
     if (this.window && !this.window.isDestroyed()) return this.window;
     this.registerIpc();
 
@@ -509,15 +834,16 @@ export class StageWindowController {
       height: initial.height,
       show: false,
       frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
       resizable: false,
       maximizable: false,
       fullscreenable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
-      hasShadow: true,
-      roundedCorners: true,
+      hasShadow: false,
+      roundedCorners: false,
       title: "PodGents Live Stage",
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#0c1714" : "#f6f8f5",
       webPreferences: {
         preload: path.join(__dirname, "stage-preload.js"),
         // Dedicated partition keeps display-media handlers isolated from the remote web client session.
@@ -531,15 +857,16 @@ export class StageWindowController {
     window.removeMenu();
     window.setMenuBarVisibility(false);
     this.applyWorkspaceVisibility(window, true);
-    this.configureDisplayMedia(window);
-    this.configureLoopbackStreamHeaders(window);
+    this.configureDisplayMedia(window.webContents.session);
+    this.configureLoopbackStreamHeaders(window.webContents.session);
 
     window.on("moved", () => {
-      if (this.mode !== "mini" || window.isDestroyed()) return;
+      if (this.mode !== "mini" || window.isDestroyed() || this.snapping) return;
       const bounds = window.getBounds();
       this.lastMiniBounds = bounds;
       this.savedBounds = { ...this.savedBounds, miniX: bounds.x, miniY: bounds.y };
       this.opts.onSavePreferences({ stageBounds: this.savedBounds });
+      this.scheduleMiniEdgeSnap(window);
     });
 
     window.on("resized", () => {
@@ -566,7 +893,9 @@ export class StageWindowController {
     window.on("closed", () => {
       if (this.window === window) {
         this.window = null;
-        this.mode = "hidden";
+        if (this.effectivePresentation() === "floating") {
+          this.mode = "hidden";
+        }
       }
     });
 
@@ -581,11 +910,38 @@ export class StageWindowController {
     return window;
   }
 
-  private configureDisplayMedia(window: BrowserWindow): void {
+  private scheduleMiniEdgeSnap(window: BrowserWindow): void {
+    this.clearSnapTimer();
+    this.snapTimer = setTimeout(() => {
+      this.snapTimer = null;
+      if (this.mode !== "mini" || window.isDestroyed()) return;
+      const current = window.getBounds();
+      const workArea = this.currentWorkArea(window);
+      const snapped = snapMiniBoundsToEdges(current, workArea);
+      if (snapped.x === current.x && snapped.y === current.y) return;
+      this.snapping = true;
+      try {
+        window.setBounds(snapped, true);
+        this.lastMiniBounds = snapped;
+        this.savedBounds = { ...this.savedBounds, miniX: snapped.x, miniY: snapped.y };
+        this.opts.onSavePreferences({ stageBounds: this.savedBounds });
+      } finally {
+        this.snapping = false;
+      }
+    }, MINI_SNAP_DEBOUNCE_MS);
+    this.snapTimer.unref?.();
+  }
+
+  private clearSnapTimer(): void {
+    if (!this.snapTimer) return;
+    clearTimeout(this.snapTimer);
+    this.snapTimer = null;
+  }
+
+  private configureDisplayMedia(targetSession: Session): void {
     if (this.displayMediaConfigured) return;
     this.displayMediaConfigured = true;
     try {
-      const targetSession = window.webContents.session;
       if (typeof targetSession.setDisplayMediaRequestHandler !== "function") return;
       targetSession.setDisplayMediaRequestHandler(
         async (request, callback) => {
@@ -626,19 +982,22 @@ export class StageWindowController {
 
   /**
    * Strips the opaque `Origin: null` header sent by `file://` pages on loopback WebSocket upgrades
-   * so agent-browser's same-origin loopback stream accepts connections from the isolated stage window.
+   * so agent-browser and virtual desktop loopback streams accept connections from the isolated stage.
    */
-  private configureLoopbackStreamHeaders(window: BrowserWindow): void {
+  private configureLoopbackStreamHeaders(targetSession: Session): void {
     if (this.webRequestConfigured) return;
     this.webRequestConfigured = true;
     try {
-      const targetSession = window.webContents.session;
       if (typeof targetSession.webRequest?.onBeforeSendHeaders !== "function") return;
       targetSession.webRequest.onBeforeSendHeaders(
         { urls: ["ws://127.0.0.1/*", "ws://localhost/*"] },
         (details, callback) => {
-          const ownContentsId = this.window && !this.window.isDestroyed() ? this.window.webContents.id : -1;
-          if (details.webContentsId !== ownContentsId) {
+          const floatingId = this.window && !this.window.isDestroyed() ? this.window.webContents.id : -1;
+          const embeddedId =
+            this.embeddedView && !this.embeddedView.webContents.isDestroyed()
+              ? this.embeddedView.webContents.id
+              : -1;
+          if (details.webContentsId !== floatingId && details.webContentsId !== embeddedId) {
             callback({ requestHeaders: details.requestHeaders });
             return;
           }
@@ -683,7 +1042,7 @@ export class StageWindowController {
   private startCaptureLoop(): void {
     if (this.captureTimer) return;
     this.captureTimer = setInterval(() => {
-      if (this.mode === "hidden") return;
+      if (this.mode === "hidden" || this.mode === "collapsed") return;
       const selected = this.selectedSession();
       const hasForegroundTarget = this.foreground?.kind === "pending" || this.foreground?.kind === "active";
       if (selected?.kind !== "desktop" && !hasForegroundTarget) return;
@@ -770,8 +1129,23 @@ export class StageWindowController {
   }
 
   private pushRenderState(): void {
-    if (!this.window || this.window.isDestroyed()) return;
-    this.window.webContents.send("podgents:stage:state", this.renderState());
+    const activePresentation = this.effectivePresentation();
+    if (this.window && !this.window.isDestroyed()) {
+      const floatingState =
+        activePresentation === "floating"
+          ? this.renderState(this.mode, "floating")
+          : this.renderState("hidden", "floating");
+      this.window.webContents.send("podgents:stage:state", floatingState);
+    }
+    if (this.embeddedView && !this.embeddedView.webContents.isDestroyed()) {
+      const embeddedVisible =
+        activePresentation === "embedded" &&
+        this.mode !== "hidden" &&
+        this.mode !== "collapsed" &&
+        Boolean(this.embeddedSlot?.visible && this.embeddedSlot.width >= 80 && this.embeddedSlot.height >= 80);
+      const embeddedState = this.renderState(embeddedVisible ? this.mode : "hidden", "embedded");
+      this.embeddedView.webContents.send("podgents:stage:state", embeddedState);
+    }
   }
 
   private scheduleAutoHideIfIdle(): void {

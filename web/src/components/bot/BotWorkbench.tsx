@@ -25,6 +25,7 @@ import { AgentMark } from "@/components/agents/AgentMark";
 import { BotConfigPane, botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
+import { BotFloatingStageWindow } from "@/components/bot/BotFloatingStageWindow";
 import { BotPanel, type BotPanelTab } from "@/components/bot/BotPanel";
 import { BotStageDialog } from "@/components/bot/BotStageDialog";
 import { BotStateBadge } from "@/components/bot/BotStateBadge";
@@ -83,6 +84,7 @@ import {
 } from "@/lib/bot";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import type { DesktopLiveStagePresentation } from "@/lib/desktop";
 import {
   cancelRun,
   downloadFile,
@@ -181,6 +183,8 @@ export function BotWorkbench({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<BotPanelTab>("routines");
   const [stageExpanded, setStageExpanded] = useState(false);
+  const [stageFloatingOpen, setStageFloatingOpen] = useState(false);
+  const [remoteStagePresentation, setRemoteStagePresentation] = useState<DesktopLiveStagePresentation>("embedded");
   const [stageTarget, setStageTarget] = useState<{ sessionName: string; takeoverId?: string } | null>(null);
   const [stageSurface, setStageSurface] = useState<"browser" | "virtual">("browser");
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
@@ -224,6 +228,8 @@ export function BotWorkbench({
   // Reset transient overlays when switching Bots inside the drawer.
   useEffect(() => {
     setStageExpanded(false);
+    setStageFloatingOpen(false);
+    setRemoteStagePresentation("embedded");
     setStageTarget(null);
     setOpenRunId(null);
     setPreviewAttachment(null);
@@ -372,8 +378,25 @@ export function BotWorkbench({
       : activeStageTarget?.sessionName || primaryActiveTakeover?.session_name || defaultBrowserSession;
   const desktopTabShowing = (compactPanel ? drawerOpen : panelOpen) && panelTab === "desktop";
   const remoteStageActive = Boolean(
-    botEnabled && !isOfficialRuntime && !isLocalDesktopHost && (stageExpanded || desktopTabShowing),
+    botEnabled &&
+      !isOfficialRuntime &&
+      !isLocalDesktopHost &&
+      (stageExpanded ||
+        stageFloatingOpen ||
+        (desktopTabShowing && !(remoteStagePresentation === "floating" && stageFloatingOpen))),
   );
+
+  const handleRemoteStagePresentationChange = useCallback((next: DesktopLiveStagePresentation) => {
+    setRemoteStagePresentation(next);
+    if (next === "floating") {
+      setStageFloatingOpen(true);
+    } else {
+      setStageFloatingOpen(false);
+      setPanelTab("desktop");
+      if (compactPanel) setDrawerOpen(true);
+      else setPanelOpen(true);
+    }
+  }, [compactPanel]);
 
   const remoteStage = useRemoteStage({
     config: session.config,
@@ -513,6 +536,10 @@ export function BotWorkbench({
   const handleDesktopButton = () => {
     if (isLocalDesktopHost) {
       void (liveStage.status?.visible ? liveStage.hide() : liveStage.open("mini"));
+      return;
+    }
+    if (remoteStagePresentation === "floating") {
+      setStageFloatingOpen((open) => !open);
       return;
     }
     setPanelTab("desktop");
@@ -1045,6 +1072,9 @@ export function BotWorkbench({
     onMemoryUpdated: (next: typeof memoryState.data) => memoryState.setData(next),
     liveStage,
     remoteStage,
+    remoteStagePresentation,
+    remoteStageFloatingOpen: stageFloatingOpen,
+    onRemoteStagePresentationChange: handleRemoteStagePresentationChange,
     stageSurface: resolvedStageSurface,
     onStageSurfaceChange: virtualDesktopEnabled ? handleStageSurfaceChange : undefined,
     activeTakeover: primaryActiveTakeover,
@@ -1070,7 +1100,7 @@ export function BotWorkbench({
 
   const desktopActive = isLocalDesktopHost
     ? Boolean(liveStage.status?.visible)
-    : stageExpanded || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
+    : stageExpanded || stageFloatingOpen || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
 
   const emptyStarter = (
     <div className={cn("mx-auto flex max-w-[560px] flex-col items-center gap-5 px-4 text-center", isDrawer ? "py-10" : "py-14")}>
@@ -1628,25 +1658,48 @@ export function BotWorkbench({
       ) : null}
 
       {!isLocalDesktopHost && !isOfficialRuntime ? (
-        <BotStageDialog
-          open={stageExpanded}
-          onOpenChange={(open) => {
-            setStageExpanded(open);
-            if (!open) setStageTarget(null);
-          }}
-          agentName={agent.name}
-          stage={remoteStage}
-          virtualDesktopEnabled={virtualDesktopEnabled}
-          stageSurface={resolvedStageSurface}
-          onStageSurfaceChange={virtualDesktopEnabled ? handleStageSurfaceChange : undefined}
-          activeTakeover={primaryActiveTakeover}
-          currentUserId={currentUserId}
-          canManage={canManage}
-          takeoverBusy={Boolean(primaryActiveTakeover && takeoverBusyId === primaryActiveTakeover.id)}
-          onSaveScreenshot={() => void handleSaveScreenshot()}
-          onCompleteTakeover={(tk, note) => void handleCompleteTakeover(tk, note)}
-          onSkipTakeover={(tk, note) => void handleSkipTakeover(tk, note)}
-        />
+        <>
+          <BotFloatingStageWindow
+            open={stageFloatingOpen && !stageExpanded}
+            agentName={agent.name}
+            stage={remoteStage}
+            virtualDesktopEnabled={virtualDesktopEnabled}
+            stageSurface={resolvedStageSurface}
+            onStageSurfaceChange={virtualDesktopEnabled ? handleStageSurfaceChange : undefined}
+            activeTakeover={primaryActiveTakeover}
+            onDock={() => handleRemoteStagePresentationChange("embedded")}
+            onExpand={() => {
+              setStageTarget({
+                sessionName: effectiveStageSession || defaultBrowserSession,
+                takeoverId: primaryActiveTakeover?.id,
+              });
+              setStageExpanded(true);
+            }}
+            onClose={() => {
+              setStageFloatingOpen(false);
+              setRemoteStagePresentation("embedded");
+            }}
+          />
+          <BotStageDialog
+            open={stageExpanded}
+            onOpenChange={(open) => {
+              setStageExpanded(open);
+              if (!open) setStageTarget(null);
+            }}
+            agentName={agent.name}
+            stage={remoteStage}
+            virtualDesktopEnabled={virtualDesktopEnabled}
+            stageSurface={resolvedStageSurface}
+            onStageSurfaceChange={virtualDesktopEnabled ? handleStageSurfaceChange : undefined}
+            activeTakeover={primaryActiveTakeover}
+            currentUserId={currentUserId}
+            canManage={canManage}
+            takeoverBusy={Boolean(primaryActiveTakeover && takeoverBusyId === primaryActiveTakeover.id)}
+            onSaveScreenshot={() => void handleSaveScreenshot()}
+            onCompleteTakeover={(tk, note) => void handleCompleteTakeover(tk, note)}
+            onSkipTakeover={(tk, note) => void handleSkipTakeover(tk, note)}
+          />
+        </>
       ) : null}
     </>
   );

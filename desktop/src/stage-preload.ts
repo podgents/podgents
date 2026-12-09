@@ -1,9 +1,10 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 
+import type { StagePresentation } from "./lib/store";
 import type { DesktopCapturePlan } from "./stage-capture";
 import type { StageMode, StageRenderState } from "./stage-window";
 
-/** Exposes only the live stage controls to the floating virtual desktop renderer. */
+/** Exposes only the live stage controls to the embedded or floating stage renderer. */
 contextBridge.exposeInMainWorld("podgentsStage", {
   getState: () => ipcRenderer.invoke("podgents:stage:get-state") as Promise<StageRenderState | null>,
   onState: (listener: (state: StageRenderState) => void) => {
@@ -15,6 +16,8 @@ contextBridge.exposeInMainWorld("podgentsStage", {
   },
   setMode: (mode: StageMode) =>
     ipcRenderer.invoke("podgents:stage:set-mode", mode) as Promise<StageRenderState | null>,
+  setPresentation: (presentation: StagePresentation) =>
+    ipcRenderer.invoke("podgents:stage:set-presentation", presentation) as Promise<StageRenderState | null>,
   selectSession: (sessionId: string) =>
     ipcRenderer.invoke("podgents:stage:select-session", sessionId) as Promise<StageRenderState | null>,
   hide: () => ipcRenderer.invoke("podgents:stage:hide") as Promise<boolean>,

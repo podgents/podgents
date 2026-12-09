@@ -17,6 +17,7 @@ import type {
 } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import type { DesktopLiveStagePresentation } from "@/lib/desktop";
 import type { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import type { Workflow } from "@/lib/workflows";
@@ -69,6 +70,9 @@ export interface BotPanelProps {
   onMemoryUpdated: (next: BotMemory) => void;
   liveStage: LiveStageController;
   remoteStage?: RemoteStageController;
+  remoteStagePresentation?: DesktopLiveStagePresentation;
+  remoteStageFloatingOpen?: boolean;
+  onRemoteStagePresentationChange?: (presentation: DesktopLiveStagePresentation) => void;
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover?: BotTakeover | null;
@@ -137,6 +141,9 @@ export function BotPanel({
   onMemoryUpdated,
   liveStage,
   remoteStage,
+  remoteStagePresentation = "embedded",
+  remoteStageFloatingOpen = false,
+  onRemoteStagePresentationChange,
   stageSurface,
   onStageSurfaceChange,
   activeTakeover = null,
@@ -275,6 +282,9 @@ export function BotPanel({
             status={bot.status}
             liveStage={liveStage}
             remoteStage={remoteStage}
+            remoteStagePresentation={remoteStagePresentation}
+            remoteStageFloatingOpen={remoteStageFloatingOpen}
+            onRemoteStagePresentationChange={onRemoteStagePresentationChange}
             stageSurface={stageSurface}
             onStageSurfaceChange={onStageSurfaceChange}
             activeTakeover={activeTakeover}

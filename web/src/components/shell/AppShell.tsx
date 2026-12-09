@@ -20,6 +20,11 @@ import { LogoMark } from "@/components/brand/Logo"
 import { CrumbContext, useCrumbEntity, usePageCrumb } from "@/components/shell/crumbs"
 import { CommandPalette, useCommandShortcut } from "@/components/shell/CommandPalette"
 import { BotDrawer, TopbarBotDock } from "@/components/shell/BotDock"
+import {
+  DesktopLiveStageProvider,
+  EmbeddedLiveStageDock,
+  TopbarLiveStagePill,
+} from "@/components/shell/DesktopLiveStageHost"
 import { NotificationBell, NotificationDrawer } from "@/components/shell/NotificationCenter"
 import { DEFAULT_NAV, visibleNav } from "@/components/shell/nav"
 import { NewTopicButton } from "@/components/shell/NewTopicButton"
@@ -100,67 +105,72 @@ export function AppFrame({
 
   return (
     <CrumbContext.Provider value={crumbStore}>
-      <SidebarProvider hoverExpand>
-        <AppSidebar active={active} desktopDownloadUrl={desktopDownloadUrl} />
-        <SidebarInset>
-          {desktopHeader ? (
-          <header className="relative z-10 hidden h-14 flex-none items-center gap-3 border-b border-line bg-surface px-5 desk:flex">
-            <Breadcrumb>
-              <BreadcrumbList>
-                {trail.map((crumb, index) => {
-                  const last = index === trail.length - 1
-                  return (
-                    <Fragment key={`${crumb}-${index}`}>
-                      {index > 0 ? <BreadcrumbSeparator /> : null}
-                      <BreadcrumbItem>
-                        {last ? (
-                          <BreadcrumbPage>{crumb}</BreadcrumbPage>
-                        ) : (
-                          <span className="max-w-[220px] truncate">{crumb}</span>
-                        )}
-                      </BreadcrumbItem>
-                    </Fragment>
-                  )
-                })}
-              </BreadcrumbList>
-            </Breadcrumb>
-            <span className="flex-1" />
-            <TopbarSearch onClick={() => setPaletteOpen(true)} />
-            <TopbarBotDock />
-            <NotificationBell />
-            <span data-guide="topbar-new-topic" className="inline-flex">
-              <NewTopicButton />
-            </span>
-          </header>
-          ) : null}
+      <DesktopLiveStageProvider>
+        <SidebarProvider hoverExpand>
+          <AppSidebar active={active} desktopDownloadUrl={desktopDownloadUrl} />
+          <SidebarInset>
+            {desktopHeader ? (
+            <header className="relative z-10 hidden h-14 flex-none items-center gap-3 border-b border-line bg-surface px-5 desk:flex">
+              <Breadcrumb>
+                <BreadcrumbList>
+                  {trail.map((crumb, index) => {
+                    const last = index === trail.length - 1
+                    return (
+                      <Fragment key={`${crumb}-${index}`}>
+                        {index > 0 ? <BreadcrumbSeparator /> : null}
+                        <BreadcrumbItem>
+                          {last ? (
+                            <BreadcrumbPage>{crumb}</BreadcrumbPage>
+                          ) : (
+                            <span className="max-w-[220px] truncate">{crumb}</span>
+                          )}
+                        </BreadcrumbItem>
+                      </Fragment>
+                    )
+                  })}
+                </BreadcrumbList>
+              </Breadcrumb>
+              <span className="flex-1" />
+              <TopbarSearch onClick={() => setPaletteOpen(true)} />
+              <TopbarLiveStagePill />
+              <TopbarBotDock />
+              <NotificationBell />
+              <span data-guide="topbar-new-topic" className="inline-flex">
+                <NewTopicButton />
+              </span>
+            </header>
+            ) : null}
 
-          <header
-            className={cn(
-              "flex min-h-12 flex-none items-center gap-2 border-b border-line bg-surface px-3 pt-[var(--safe-top)] desk:hidden",
-              !mobileHeader && "hidden",
-            )}
-          >
-            <SidebarTrigger aria-label={t("nav.workspace")}>
-              <MenuIcon className="ic" aria-hidden="true" />
-            </SidebarTrigger>
-            <span className="min-w-0 flex-1 truncate text-body-lg font-semibold text-ink">
-              {trail[trail.length - 1] ?? t("app.name")}
-            </span>
-            <TopbarBotDock compact />
-            <NotificationBell />
-            <NewTopicButton iconOnly />
-            <Button size="icon" variant="ghost" aria-label={t("cmdk.open")} onClick={() => setPaletteOpen(true)}>
-              <Search className="ic" aria-hidden="true" />
-            </Button>
-          </header>
+            <header
+              className={cn(
+                "flex min-h-12 flex-none items-center gap-2 border-b border-line bg-surface px-3 pt-[var(--safe-top)] desk:hidden",
+                !mobileHeader && "hidden",
+              )}
+            >
+              <SidebarTrigger aria-label={t("nav.workspace")}>
+                <MenuIcon className="ic" aria-hidden="true" />
+              </SidebarTrigger>
+              <span className="min-w-0 flex-1 truncate text-body-lg font-semibold text-ink">
+                {trail[trail.length - 1] ?? t("app.name")}
+              </span>
+              <TopbarLiveStagePill compact />
+              <TopbarBotDock compact />
+              <NotificationBell />
+              <NewTopicButton iconOnly />
+              <Button size="icon" variant="ghost" aria-label={t("cmdk.open")} onClick={() => setPaletteOpen(true)}>
+                <Search className="ic" aria-hidden="true" />
+              </Button>
+            </header>
 
-          <div className="min-h-0 flex-1 overflow-auto">{children}</div>
-        </SidebarInset>
+            <div className="min-h-0 flex-1 overflow-auto">{children}</div>
+            <EmbeddedLiveStageDock hasDesktopHeader={desktopHeader} />
+          </SidebarInset>
 
-        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-        <NotificationDrawer />
-        <BotDrawer />
-      </SidebarProvider>
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+          <NotificationDrawer />
+          <BotDrawer />
+        </SidebarProvider>
+      </DesktopLiveStageProvider>
     </CrumbContext.Provider>
   )
 }

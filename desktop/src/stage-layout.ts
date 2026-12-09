@@ -7,12 +7,14 @@ export interface StageRect {
   height: number;
 }
 
-export const STAGE_MINI_SIZE = { width: 344, height: 228 } as const;
-export const STAGE_COLLAPSED_SIZE = { width: 196, height: 42 } as const;
-export const STAGE_EXPANDED_SIZE = { width: 980, height: 660 } as const;
-export const STAGE_EXPANDED_MIN = { width: 640, height: 420 } as const;
+/** Floating window outer sizes include ambient shadow clearance for frameless translucent glass. */
+export const STAGE_MINI_SIZE = { width: 388, height: 252 } as const;
+export const STAGE_COLLAPSED_SIZE = { width: 228, height: 54 } as const;
+export const STAGE_EXPANDED_SIZE = { width: 1060, height: 690 } as const;
+export const STAGE_EXPANDED_MIN = { width: 680, height: 440 } as const;
 
-const STAGE_MARGIN = 20;
+const STAGE_MARGIN = 18;
+const EDGE_SNAP_THRESHOLD = 28;
 
 /** Clamps a rectangle inside a display work area so floating windows never drift off-screen. */
 export function clampBoundsToWorkArea(bounds: StageRect, workArea: StageRect): StageRect {
@@ -28,6 +30,41 @@ export function clampBoundsToWorkArea(bounds: StageRect, workArea: StageRect): S
     width: Math.round(width),
     height: Math.round(height),
   };
+}
+
+/** Gently snaps a dragged floating mini window to the nearest screen edge margin when close. */
+export function snapMiniBoundsToEdges(bounds: StageRect, workArea: StageRect): StageRect {
+  const clamped = clampBoundsToWorkArea(bounds, workArea);
+  const leftEdge = workArea.x + STAGE_MARGIN;
+  const rightEdge = Math.max(workArea.x, workArea.x + workArea.width - clamped.width - STAGE_MARGIN);
+  const topEdge = workArea.y + STAGE_MARGIN;
+  const bottomEdge = Math.max(workArea.y, workArea.y + workArea.height - clamped.height - STAGE_MARGIN);
+
+  let x = clamped.x;
+  let y = clamped.y;
+  if (Math.abs(x - leftEdge) <= EDGE_SNAP_THRESHOLD || x < leftEdge) {
+    x = leftEdge;
+  } else if (Math.abs(x - rightEdge) <= EDGE_SNAP_THRESHOLD || x > rightEdge) {
+    x = rightEdge;
+  }
+  if (Math.abs(y - topEdge) <= EDGE_SNAP_THRESHOLD || y < topEdge) {
+    y = topEdge;
+  } else if (Math.abs(y - bottomEdge) <= EDGE_SNAP_THRESHOLD || y > bottomEdge) {
+    y = bottomEdge;
+  }
+  return clampBoundsToWorkArea({ x, y, width: clamped.width, height: clamped.height }, workArea);
+}
+
+/** Clamps embedded WebContentsView bounds inside the main window content area. */
+export function clampEmbeddedBounds(bounds: StageRect, contentSize: { width: number; height: number }): StageRect {
+  const maxW = Math.max(0, Math.floor(contentSize.width));
+  const maxH = Math.max(0, Math.floor(contentSize.height));
+  if (maxW === 0 || maxH === 0) return { x: 0, y: 0, width: 0, height: 0 };
+  const x = Math.max(0, Math.min(maxW, Math.round(bounds.x)));
+  const y = Math.max(0, Math.min(maxH, Math.round(bounds.y)));
+  const width = Math.max(0, Math.min(maxW - x, Math.round(bounds.width)));
+  const height = Math.max(0, Math.min(maxH - y, Math.round(bounds.height)));
+  return { x, y, width, height };
 }
 
 /** Places the mini floating stage in the bottom-right corner unless the user moved it earlier. */

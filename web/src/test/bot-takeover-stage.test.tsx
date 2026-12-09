@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BotDesktopTab } from "@/components/bot/BotDesktopTab";
+import { BotFloatingStageWindow } from "@/components/bot/BotFloatingStageWindow";
 import { BotRemoteStageViewport } from "@/components/bot/BotRemoteStageViewport";
 import { BotStageDialog } from "@/components/bot/BotStageDialog";
 import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
@@ -402,7 +403,7 @@ describe("BotDesktopTab and BotStageDialog", () => {
     expect(onExpand).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves Electron local floating Live Stage controls for owned desktop machines", () => {
+  it("preserves Electron local Live Stage controls for owned desktop machines", () => {
     const liveStage = makeLiveStage(true);
     wrap(
       <BotDesktopTab
@@ -415,8 +416,37 @@ describe("BotDesktopTab and BotStageDialog", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "打开小窗" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开视窗" }));
     expect(liveStage.open).toHaveBeenCalledWith("mini");
+  });
+
+  it("supports floating PiP mini-window collapse, restore, and docking back to embedded", () => {
+    const onDock = vi.fn();
+    const onExpand = vi.fn();
+    const onClose = vi.fn();
+    const stage = makeRemoteStage();
+
+    wrap(
+      <BotFloatingStageWindow
+        open={true}
+        agentName="OpsBot"
+        stage={stage}
+        activeTakeover={makeTakeover()}
+        onDock={onDock}
+        onExpand={onExpand}
+        onClose={onClose}
+      />,
+    );
+
+    expect(document.querySelector('[data-bot-floating-stage=""]')).toHaveAttribute("data-collapsed", "false");
+    fireEvent.click(screen.getByRole("button", { name: "收起为胶囊" }));
+    expect(document.querySelector('[data-bot-floating-stage=""]')).toHaveAttribute("data-collapsed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "展开小窗" }));
+    expect(document.querySelector('[data-bot-floating-stage=""]')).toHaveAttribute("data-collapsed", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: "切回内嵌" }));
+    expect(onDock).toHaveBeenCalledTimes(1);
   });
 
   it("shows unsupported notice for official runtime hosts", () => {
