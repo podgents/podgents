@@ -1605,8 +1605,8 @@ const officialProviderID = "podgents"
 // the key never appears on the command line or in the generated file's plain text.
 const officialModelAPIKeyEnv = "PODGENTS_MODEL_API_KEY"
 
-// officialRuntimeEnv writes the workspace model endpoint into a private per-Agent home and returns
-// the environment this run needs plus the model reference to pass to the tool.
+// officialRuntimeEnv writes the workspace model endpoint and default Pi settings into a private
+// per-Agent home, returning the environment this run needs plus the model reference for the tool.
 func (e *Executor) officialRuntimeEnv(lease *v1.RunLease, workspaceID string) ([]string, string, error) {
 	if lease == nil || lease.Execution == nil || lease.Execution.ModelService == nil {
 		return nil, "", nil
@@ -1637,7 +1637,10 @@ func (e *Executor) officialRuntimeEnv(lease *v1.RunLease, workspaceID string) ([
 	if err != nil {
 		return nil, "", err
 	}
-	if err := os.WriteFile(filepath.Join(home, "models.json"), encoded, 0o600); err != nil {
+	if err := writeFileAtomic(filepath.Join(home, "models.json"), encoded, 0o600); err != nil {
+		return nil, "", err
+	}
+	if err := ensureOfficialPiSettings(home); err != nil {
 		return nil, "", err
 	}
 	model := strings.TrimSpace(lease.Model)
@@ -1651,6 +1654,68 @@ func (e *Executor) officialRuntimeEnv(lease *v1.RunLease, workspaceID string) ([
 		"PI_CODING_AGENT_DIR=" + home,
 		officialModelAPIKeyEnv + "=" + service.APIKey,
 	}, model, nil
+}
+
+// ensureOfficialPiSettings initializes settings.json in the managed Pi home with codemode enabled
+// by default while preserving existing settings and explicit defaultTools overrides.
+func ensureOfficialPiSettings(home string) error {
+	path := filepath.Join(home, "settings.json")
+	settings := map[string]any{}
+	if data, err := os.ReadFile(path); err == nil {
+		if len(strings.TrimSpace(string(data))) > 0 {
+			var existing map[string]any
+			if json.Unmarshal(data, &existing) == nil && existing != nil {
+				settings = existing
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	if raw, ok := settings["defaultTools"]; ok {
+		if _, isList := raw.([]any); isList {
+			return nil
+		}
+	}
+	settings["defaultTools"] = []string{"+codemode"}
+
+	encoded, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return writeFileAtomic(path, encoded, 0o600)
+}
+
+// writeFileAtomic writes data to a temporary file in the target directory and renames it into place.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if err := temp.Chmod(perm); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return err
+	}
+	keep = true
+	return nil
 }
 
 // modelCatalog converts the workspace models into the tool's model entry shape. Cost is omitted:
