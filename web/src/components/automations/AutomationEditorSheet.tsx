@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Boxes, Pencil, Plus, Save, Trash2 } from "lucide-react";
+import { Boxes, ChevronsDownUp, ChevronsUpDown, Pencil, Save, Trash2 } from "lucide-react";
 
 import {
   WorkflowMark,
   WORKFLOW_COLOR_VARS,
   WORKFLOW_ICONS as WORKFLOW_ICON_COMPONENTS,
 } from "@/components/automations/AutomationMark";
-import { AddStepMenu, STEP_TONES, StepFlow } from "@/components/automations/StepFlow";
-import { StepTuning } from "@/components/automations/StepTuning";
-import { TriggerPopover } from "@/components/automations/TriggerPopover";
+import { collectContainerStepIds, StepFlow } from "@/components/automations/StepFlow";
+import { StepTuning, TriggerInspector } from "@/components/automations/StepTuning";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { ConfirmDialog } from "@/components/settings/shared";
@@ -51,6 +50,8 @@ import {
   type WorkflowWrite,
 } from "@/lib/workflows";
 
+const TRIGGER_SELECTION = "__trigger__";
+
 function emptyDraft(groupId?: string): WorkflowWrite {
   return {
     work_group_id: groupId ?? "",
@@ -83,14 +84,16 @@ interface ValidationResult {
   problem: string | null;
   firstStepId: string | null;
   stepErrors: Map<string, string>;
+  triggerError: string | undefined;
   focusName: boolean;
 }
 
-/** Validates the workflow draft and records per-step errors so the editor can highlight them. */
+/** Validates the workflow draft and records per-step and trigger errors so the flowchart can highlight them. */
 function validateDraft(value: WorkflowWrite): ValidationResult {
   const stepErrors = new Map<string, string>();
   let problem: string | null = null;
   let firstStepId: string | null = null;
+  let triggerError: string | undefined;
   let focusName = false;
 
   const recordStep = (id: string, key: string) => {
@@ -103,11 +106,12 @@ function validateDraft(value: WorkflowWrite): ValidationResult {
     problem = "automation.error.name";
     focusName = true;
   }
+  if (value.trigger.kind === "event" && !value.work_group_id) {
+    triggerError = "automation.error.eventGroup";
+    if (!problem) problem = triggerError;
+  }
   if (!problem && (value.trigger.kind === "schedule" || value.trigger.kind === "event") && value.steps.length === 0) {
     problem = "automation.error.steps";
-  }
-  if (!problem && value.trigger.kind === "event" && !value.work_group_id) {
-    problem = "automation.error.eventGroup";
   }
 
   const first = value.steps[0];
@@ -144,7 +148,7 @@ function validateDraft(value: WorkflowWrite): ValidationResult {
   };
   walk(value.steps);
 
-  return { problem, firstStepId, stepErrors, focusName };
+  return { problem, firstStepId, stepErrors, triggerError, focusName };
 }
 
 /** Identity picker: icon and color palette anchored to the workflow's mark tile. */
@@ -222,10 +226,10 @@ function MarkPicker({
 }
 
 /**
- * Split-pane automation editor sheet.
+ * Visual flow-based automation editor sheet.
  *
- * Compact identity and trigger controls sit in a single top band; below it, the step outline
- * and dedicated step editor scroll side by side on desktop (and switch cleanly on narrow viewports).
+ * A centered structured flowchart takes the primary stage on the left, starting from the trigger node
+ * through tasks, branches, and loops; clicking any node opens its focused inspector on the right.
  */
 export function AutomationEditorSheet({
   open,
@@ -252,9 +256,9 @@ export function AutomationEditorSheet({
 
   const [draft, setDraft] = useState<WorkflowWrite>(() => emptyDraft(groupId));
   const [base, setBase] = useState<WorkflowWrite>(() => emptyDraft(groupId));
-  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(TRIGGER_SELECTION);
   const [autoFocusKey, setAutoFocusKey] = useState<string | null>(null);
-  const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
+  const [mobilePane, setMobilePane] = useState<"flow" | "inspector">("flow");
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [showValidation, setShowValidation] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -264,6 +268,7 @@ export function AutomationEditorSheet({
   const [deleting, setDeleting] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<ApiFailure | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const busyVisible = useMinimumVisible(saving, MIN_ACTION_MS);
   const deleteVisible = useMinimumVisible(deleting, MIN_ACTION_MS);
 
@@ -272,9 +277,9 @@ export function AutomationEditorSheet({
     const next = workflow ? draftOf(workflow, groupId) : emptyDraft(groupId);
     setDraft(next);
     setBase(next);
-    setSelectedStepId(next.steps[0]?.id ?? null);
+    setSelectedId(next.steps[0]?.id ?? TRIGGER_SELECTION);
     setAutoFocusKey(null);
-    setMobilePane("list");
+    setMobilePane("flow");
     setCollapsedIds(new Set());
     setShowValidation(false);
     setFailure(null);
@@ -291,14 +296,37 @@ export function AutomationEditorSheet({
   const groupName = selectedGroup?.name ?? workflow?.work_group_name ?? "";
   const groupMembers = (selectedGroup?.members ?? []).map((member) => ({ id: member.id, name: member.name }));
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(base), [draft, base]);
+  const effectiveNextRunAt = useMemo(() => {
+    if (!workflow?.next_run_at || !draft.enabled || draft.trigger.kind !== "schedule") return undefined;
+    return JSON.stringify(draft.trigger) === JSON.stringify(workflow.trigger) ? workflow.next_run_at : undefined;
+  }, [workflow?.next_run_at, workflow?.trigger, draft.enabled, draft.trigger]);
+
+  const isTriggerSelected = selectedId === TRIGGER_SELECTION;
   const selectedLocation = useMemo(
-    () => (selectedStepId ? findStepLocation(draft.steps, selectedStepId) : null),
-    [draft.steps, selectedStepId],
+    () => (selectedId && selectedId !== TRIGGER_SELECTION ? findStepLocation(draft.steps, selectedId) : null),
+    [draft.steps, selectedId],
   );
   const validation = useMemo(() => validateDraft(draft), [draft]);
   const activeStepErrors = showValidation ? validation.stepErrors : undefined;
+  const activeTriggerError = showValidation ? validation.triggerError : undefined;
   const activeProblem = showValidation ? validation.problem : null;
   const totalSteps = useMemo(() => countSteps(draft.steps), [draft.steps]);
+  const containerIds = useMemo(() => collectContainerStepIds(draft.steps), [draft.steps]);
+  const allContainersCollapsed =
+    containerIds.length > 0 && containerIds.every((id) => collapsedIds.has(id));
+
+  const scrollNodeIntoView = (stepId: string) => {
+    requestAnimationFrame(() => {
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(stepId)
+          : stepId.replace(/["\\]/g, "\\$&");
+      const target = stageRef.current?.querySelector(`[data-step-id="${escaped}"]`);
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+  };
 
   const expandAncestors = (steps: WorkflowStep[], stepId: string, includeSelf = false) => {
     const loc = findStepLocation(steps, stepId);
@@ -325,10 +353,16 @@ export function AutomationEditorSheet({
     });
   };
 
-  const selectStep = (id: string) => {
-    setSelectedStepId(id);
+  const selectTrigger = () => {
+    setSelectedId(TRIGGER_SELECTION);
     setAutoFocusKey(null);
-    setMobilePane("detail");
+    setMobilePane("inspector");
+  };
+
+  const selectStep = (id: string) => {
+    setSelectedId(id);
+    setAutoFocusKey(null);
+    setMobilePane("inspector");
     expandAncestors(draft.steps, id);
   };
 
@@ -349,9 +383,10 @@ export function AutomationEditorSheet({
     const step = blankStep(kind, groupScoped);
     setDraft((current) => ({ ...current, steps: insertStep(current.steps, parentId, container, index, step) }));
     if (parentId) expandAncestors(draft.steps, parentId, true);
-    setSelectedStepId(step.id);
+    setSelectedId(step.id);
     setAutoFocusKey(step.id);
-    setMobilePane("detail");
+    setMobilePane("inspector");
+    scrollNodeIntoView(step.id);
   };
 
   const handleDuplicateStep = (id: string) => {
@@ -366,24 +401,25 @@ export function AutomationEditorSheet({
         steps: insertStep(current.steps, latest.parentId, latest.container, latest.index + 1, copy),
       };
     });
-    setSelectedStepId(copyId);
+    setSelectedId(copyId);
     setAutoFocusKey(copyId);
-    setMobilePane("detail");
+    setMobilePane("inspector");
+    scrollNodeIntoView(copyId);
   };
 
   const handleRemoveStep = (id: string) => {
     const loc = findStepLocation(draft.steps, id);
     const preview = removeStep(draft.steps, id);
     setDraft((current) => ({ ...current, steps: removeStep(current.steps, id) }));
-    if (selectedStepId === id || (selectedStepId && !findStepLocation(preview, selectedStepId))) {
+    if (selectedId === id || (selectedId && selectedId !== TRIGGER_SELECTION && !findStepLocation(preview, selectedId))) {
       const fallback =
         loc?.siblings[loc.index + 1]?.id ??
         loc?.siblings[loc.index - 1]?.id ??
         loc?.parentId ??
         preview[0]?.id ??
-        null;
-      setSelectedStepId(fallback);
-      if (!fallback) setMobilePane("list");
+        TRIGGER_SELECTION;
+      setSelectedId(fallback);
+      if (fallback === TRIGGER_SELECTION) setMobilePane("flow");
     }
   };
 
@@ -398,7 +434,7 @@ export function AutomationEditorSheet({
       return nextSteps === current.steps ? current : { ...current, steps: nextSteps };
     });
     if (canMove && parentId) expandAncestors(draft.steps, parentId, true);
-    setSelectedStepId(id);
+    setSelectedId(id);
   };
 
   const close = () => {
@@ -413,10 +449,14 @@ export function AutomationEditorSheet({
       setShowValidation(true);
       if (result.focusName) {
         nameInputRef.current?.focus();
+      } else if (result.triggerError) {
+        setSelectedId(TRIGGER_SELECTION);
+        setMobilePane("inspector");
       } else if (result.firstStepId) {
         expandAncestors(draft.steps, result.firstStepId);
-        setSelectedStepId(result.firstStepId);
-        setMobilePane("detail");
+        setSelectedId(result.firstStepId);
+        setMobilePane("inspector");
+        scrollNodeIntoView(result.firstStepId);
       }
       return;
     }
@@ -452,8 +492,6 @@ export function AutomationEditorSheet({
     }
   };
 
-  const starterKinds: WorkflowStepKind[] = ["agent", "condition", "loop"];
-
   return (
     <>
       <Sheet
@@ -465,7 +503,7 @@ export function AutomationEditorSheet({
         <SheetContent
           side="right"
           aria-describedby={undefined}
-          className="w-full gap-0 bg-surface p-0 desk:w-[min(96vw,1120px)]"
+          className="w-full gap-0 bg-surface p-0 desk:w-[min(96vw,1240px)]"
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
               event.preventDefault();
@@ -478,7 +516,8 @@ export function AutomationEditorSheet({
             title={t(workflow ? "automation.edit.title" : "automation.new.title")}
           />
 
-          <div className="flex-none border-b border-line bg-surface px-4 py-3.5 desk:px-5">
+          {/* Compact identity and scope bar */}
+          <div className="flex-none border-b border-line bg-surface px-4 py-3 desk:px-5">
             <div className="flex items-start gap-3">
               <MarkPicker
                 icon={draft.icon}
@@ -524,16 +563,7 @@ export function AutomationEditorSheet({
               </label>
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <TriggerPopover
-                compact
-                trigger={draft.trigger}
-                nextRunAt={workflow?.next_run_at}
-                onChange={(trigger) => update({ trigger })}
-                disabled={!canManage}
-                groupScoped={groupScoped}
-              />
-
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <Select
                 value={draft.work_group_id || "__none__"}
                 onValueChange={(value) => update({ work_group_id: value === "__none__" ? "" : value })}
@@ -574,143 +604,118 @@ export function AutomationEditorSheet({
                   </span>
                 </label>
               )}
+
+              <div className="ml-auto flex items-center gap-1.5">
+                {totalSteps > 0 ? (
+                  <span className="rounded-pill bg-surface-2 px-2 py-0.5 text-micro tabular-nums text-ink-3 ring-1 ring-line-soft">
+                    {t("automation.steps", { count: totalSteps })}
+                  </span>
+                ) : null}
+                {containerIds.length > 0 ? (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() =>
+                      setCollapsedIds(allContainersCollapsed ? new Set() : new Set(containerIds))
+                    }
+                    aria-label={t(
+                      allContainersCollapsed ? "automation.step.expandAll" : "automation.step.collapseAll",
+                    )}
+                    title={t(
+                      allContainersCollapsed ? "automation.step.expandAll" : "automation.step.collapseAll",
+                    )}
+                  >
+                    {allContainersCollapsed ? (
+                      <ChevronsUpDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronsDownUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           </div>
 
-          {draft.steps.length === 0 ? (
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto bg-surface-2 px-6 py-10">
-              {canManage ? (
-                <div className="flex w-full max-w-[360px] flex-col gap-2">
-                  <span className="mb-1 text-center text-small text-ink-3">{t("automation.step.pickHint")}</span>
-                  {starterKinds.map((kind) => {
-                    const tone = STEP_TONES[kind];
-                    const Icon = tone.icon;
-                    return (
-                      <button
-                        key={kind}
-                        type="button"
-                        onClick={() => handleInsertStep(null, "root", 0, kind)}
-                        className="flex items-center gap-3 rounded-[11px] border border-line bg-surface px-3.5 py-3 text-left transition-colors duration-150 hover:border-line-2 hover:bg-surface-3 focus-visible:outline-none focus-visible:shadow-ring"
-                      >
-                        <span
-                          className="grid size-8 flex-none place-items-center rounded-[8px] border"
-                          style={{
-                            color: tone.color,
-                            borderColor: `color-mix(in srgb, ${tone.color} 24%, var(--line))`,
-                            background: `color-mix(in srgb, ${tone.color} 10%, var(--surface))`,
-                          }}
-                          aria-hidden="true"
-                        >
-                          <Icon className="h-4 w-4" strokeWidth={1.9} />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <b className="block text-body font-semibold text-ink">{t(`automation.step.${kind}`)}</b>
-                          <span className="block truncate text-micro text-ink-3">
-                            {t(`automation.step.${kind}Hint`)}
-                          </span>
-                        </span>
-                        <Plus className="h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <span className="text-small text-ink-3">{t("automation.step.none")}</span>
+          {/* Flow stage + docked contextual inspector */}
+          <div className="min-h-0 flex-1 overflow-hidden desk:grid desk:grid-cols-[minmax(0,1fr)_372px] xl:grid-cols-[minmax(0,1fr)_408px]">
+            <div
+              ref={stageRef}
+              className={cn(
+                "h-full min-h-0 min-w-0 overflow-y-auto overscroll-contain",
+                mobilePane === "inspector" ? "hidden desk:block" : "block",
               )}
+            >
+              <StepFlow
+                steps={draft.steps}
+                agents={agents}
+                groupName={groupName}
+                groupScoped={groupScoped}
+                trigger={draft.trigger}
+                nextRunAt={effectiveNextRunAt}
+                workflowColor={draft.color}
+                enabled={draft.enabled}
+                triggerSelected={isTriggerSelected}
+                triggerError={activeTriggerError}
+                onSelectTrigger={selectTrigger}
+                selectedId={selectedLocation?.step.id ?? null}
+                errors={activeStepErrors}
+                collapsedIds={collapsedIds}
+                onToggleCollapse={toggleCollapse}
+                onSelect={selectStep}
+                onInsert={handleInsertStep}
+                onRemove={handleRemoveStep}
+                onMove={handleMoveStep}
+                onRelocate={handleRelocateStep}
+                readOnly={!canManage}
+              />
             </div>
-          ) : (
-            <div className="min-h-0 flex-1 overflow-hidden desk:grid desk:grid-cols-[minmax(300px,380px)_minmax(0,1fr)] xl:grid-cols-[410px_minmax(0,1fr)]">
-              <aside
-                className={cn(
-                  "flex h-full min-h-0 flex-col bg-surface-2 desk:border-r desk:border-line",
-                  mobilePane === "detail" && selectedLocation ? "hidden desk:flex" : "flex",
-                )}
-              >
-                <div className="flex h-11 flex-none items-center justify-between border-b border-line-soft px-4">
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="text-small font-semibold text-ink">{t("automation.section.steps")}</span>
-                    <span className="text-micro tabular-nums text-ink-4">{totalSteps}</span>
-                  </div>
-                  {canManage ? (
-                    <AddStepMenu
-                      align="end"
-                      allowBreak={false}
-                      allowHandoff={draft.steps.length > 0}
-                      groupScoped={groupScoped}
-                      onAdd={(kind) => handleInsertStep(null, "root", draft.steps.length, kind)}
-                      trigger={
-                        <button
-                          type="button"
-                          className="inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-small text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
-                        >
-                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                          {t("automation.step.addShort")}
-                        </button>
-                      }
-                    />
-                  ) : null}
-                </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2.5">
-                  <StepFlow
-                    steps={draft.steps}
-                    agents={agents}
-                    groupName={groupName}
-                    groupScoped={groupScoped}
-                    selectedId={selectedLocation?.step.id ?? null}
-                    errors={activeStepErrors}
-                    collapsedIds={collapsedIds}
-                    onToggleCollapse={toggleCollapse}
-                    onSelect={selectStep}
-                    onInsert={handleInsertStep}
-                    onRemove={handleRemoveStep}
-                    onMove={handleMoveStep}
-                    onRelocate={handleRelocateStep}
-                    readOnly={!canManage}
-                  />
-                </div>
-              </aside>
-
-              <section
-                className={cn(
-                  "h-full min-h-0 min-w-0 flex-col bg-surface",
-                  mobilePane === "detail" && selectedLocation ? "flex" : "hidden desk:flex",
-                )}
-              >
-                {selectedLocation ? (
-                  <StepTuning
-                    location={selectedLocation}
-                    agents={agents}
-                    groupMembers={groupMembers}
-                    groupScoped={groupScoped}
-                    autoFocusKey={autoFocusKey}
-                    errorKey={activeStepErrors?.get(selectedLocation.step.id)}
-                    disabled={!canManage}
-                    onChange={(patch) => updateStep(selectedLocation.step.id, patch)}
-                    onSelectStep={selectStep}
-                    onInsertChild={(parentId, container, kind) => {
-                      const parent = findStepLocation(draft.steps, parentId)?.step;
-                      const list =
-                        container === "true"
-                          ? parent?.true_steps
-                          : container === "false"
-                            ? parent?.false_steps
-                            : parent?.body;
-                      handleInsertStep(parentId, container, list?.length ?? 0, kind);
-                    }}
-                    onDuplicate={() => handleDuplicateStep(selectedLocation.step.id)}
-                    onRemove={() => handleRemoveStep(selectedLocation.step.id)}
-                    onMove={(direction) => handleMoveStep(selectedLocation.step.id, direction)}
-                    onBack={() => setMobilePane("list")}
-                  />
-                ) : (
-                  <div className="grid h-full place-items-center px-6 text-small text-ink-4">
-                    {t("automation.step.selectHint")}
-                  </div>
-                )}
-              </section>
-            </div>
-          )}
+            <aside
+              className={cn(
+                "h-full min-h-0 min-w-0 flex-col bg-surface desk:border-l desk:border-line",
+                mobilePane === "inspector" ? "flex" : "hidden desk:flex",
+              )}
+            >
+              {selectedLocation ? (
+                <StepTuning
+                  location={selectedLocation}
+                  agents={agents}
+                  groupMembers={groupMembers}
+                  groupScoped={groupScoped}
+                  autoFocusKey={autoFocusKey}
+                  errorKey={activeStepErrors?.get(selectedLocation.step.id)}
+                  disabled={!canManage}
+                  onChange={(patch) => updateStep(selectedLocation.step.id, patch)}
+                  onSelectStep={selectStep}
+                  onInsertChild={(parentId, container, kind) => {
+                    const parent = findStepLocation(draft.steps, parentId)?.step;
+                    const list =
+                      container === "true"
+                        ? parent?.true_steps
+                        : container === "false"
+                          ? parent?.false_steps
+                          : parent?.body;
+                    handleInsertStep(parentId, container, list?.length ?? 0, kind);
+                  }}
+                  onDuplicate={() => handleDuplicateStep(selectedLocation.step.id)}
+                  onRemove={() => handleRemoveStep(selectedLocation.step.id)}
+                  onMove={(direction) => handleMoveStep(selectedLocation.step.id, direction)}
+                  onBack={() => setMobilePane("flow")}
+                />
+              ) : (
+                <TriggerInspector
+                  trigger={draft.trigger}
+                  nextRunAt={effectiveNextRunAt}
+                  workflowColor={draft.color}
+                  groupScoped={groupScoped}
+                  errorKey={activeTriggerError}
+                  disabled={!canManage}
+                  onChange={(trigger) => update({ trigger })}
+                  onBack={() => setMobilePane("flow")}
+                />
+              )}
+            </aside>
+          </div>
 
           {failure ? (
             <div className="flex-none border-t border-line-soft px-4 py-2.5 desk:px-5">
