@@ -85,8 +85,9 @@ func (s *Service) ListEnvironments(ctx context.Context, workspaceID string) ([]E
 	if err := rows.Err(); err != nil {
 		return nil, errUnavailable("")
 	}
+	rows.Close()
 	for index := range out {
-		clusters, err := s.environmentClusters(ctx, workspaceID, out[index].ID)
+		clusters, err := s.environmentClustersFrom(ctx, s.pool, workspaceID, out[index].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -104,11 +105,15 @@ func (s *Service) ListEnvironments(ctx context.Context, workspaceID string) ([]E
 
 // GetEnvironment returns a single environment.
 func (s *Service) GetEnvironment(ctx context.Context, workspaceID, environmentID string) (Environment, error) {
+	return s.getEnvironmentFrom(ctx, s.pool, workspaceID, environmentID)
+}
+
+func (s *Service) getEnvironmentFrom(ctx context.Context, q querier, workspaceID, environmentID string) (Environment, error) {
 	if !isUUID(environmentID) {
 		return Environment{}, errInvalid("environment_id", "")
 	}
 	var item Environment
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT id, name, description, version, created_at, updated_at
 		FROM environments WHERE workspace_id = $1 AND id = $2`, workspaceID, environmentID,
 	).Scan(&item.ID, &item.Name, &item.Description, &item.Version, &item.CreatedAt, &item.UpdatedAt)
@@ -120,7 +125,7 @@ func (s *Service) GetEnvironment(ctx context.Context, workspaceID, environmentID
 	}
 	item.CreatedAt = item.CreatedAt.UTC()
 	item.UpdatedAt = item.UpdatedAt.UTC()
-	clusters, err := s.environmentClusters(ctx, workspaceID, item.ID)
+	clusters, err := s.environmentClustersFrom(ctx, q, workspaceID, item.ID)
 	if err != nil {
 		return Environment{}, err
 	}
@@ -129,14 +134,14 @@ func (s *Service) GetEnvironment(ctx context.Context, workspaceID, environmentID
 	if len(clusters) > 0 {
 		item.Namespace = clusters[0].Namespace
 	}
-	_ = s.pool.QueryRow(ctx, `
+	_ = q.QueryRow(ctx, `
 		SELECT count(*) FROM app_environment_scopes WHERE workspace_id = $1 AND environment_id = $2`,
 		workspaceID, item.ID).Scan(&item.AppScopeCount)
 	return item, nil
 }
 
-func (s *Service) environmentClusters(ctx context.Context, workspaceID, environmentID string) ([]EnvironmentCluster, error) {
-	rows, err := s.pool.Query(ctx, `
+func (s *Service) environmentClustersFrom(ctx context.Context, q querier, workspaceID, environmentID string) ([]EnvironmentCluster, error) {
+	rows, err := q.Query(ctx, `
 		SELECT ec.cluster_id, c.name, c.state, ec.namespace, ec.state, ec.created_at
 		FROM environment_clusters ec JOIN clusters c ON c.id = ec.cluster_id
 		WHERE ec.workspace_id = $1 AND ec.environment_id = $2
@@ -548,11 +553,45 @@ func (s *Service) GetScope(ctx context.Context, workspaceID, appID, environmentI
 	if err := s.requireApp(ctx, workspaceID, appID); err != nil {
 		return ScopeView{}, err
 	}
+	return s.getScopeFrom(ctx, s.pool, workspaceID, appID, environmentID)
+}
+
+// GetScopeTx reads the app environment scope inside the caller's transaction to avoid nested pool connections.
+func (s *Service) GetScopeTx(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID string) (ScopeView, error) {
+	if !isUUID(appID) {
+		return ScopeView{}, errInvalid("app_id", "")
+	}
+	if !isUUID(environmentID) {
+		return ScopeView{}, errInvalid("environment_id", "")
+	}
+	if err := s.requireAppTx(ctx, tx, workspaceID, appID); err != nil {
+		return ScopeView{}, err
+	}
+	return s.getScopeFrom(ctx, tx, workspaceID, appID, environmentID)
+}
+
+func (s *Service) requireAppTx(ctx context.Context, tx pgx.Tx, workspaceID, appID string) error {
+	if s.apps == nil {
+		return nil
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM apps WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL)`,
+		workspaceID, appID).Scan(&exists); err != nil {
+		return errUnavailable("")
+	}
+	if !exists {
+		return errNotFound()
+	}
+	return nil
+}
+
+func (s *Service) getScopeFrom(ctx context.Context, q querier, workspaceID, appID, environmentID string) (ScopeView, error) {
 	var scope AppScope
 	var clusterIDs []string
 	var pending, effective []byte
 	var updatedAt time.Time
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT id, app_id, environment_id, mode, cluster_ids, pending, effective, version, updated_at
 		FROM app_environment_scopes
 		WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3`,
@@ -561,7 +600,7 @@ func (s *Service) GetScope(ctx context.Context, workspaceID, appID, environmentI
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Return environment defaults when no scope was saved: all clusters, no pending changes.
-			environment, envErr := s.GetEnvironment(ctx, workspaceID, environmentID)
+			environment, envErr := s.getEnvironmentFrom(ctx, q, workspaceID, environmentID)
 			if envErr != nil {
 				return ScopeView{}, envErr
 			}
@@ -584,6 +623,15 @@ func (s *Service) GetScope(ctx context.Context, workspaceID, appID, environmentI
 
 // SaveScope saves an app environment scope. Saves only write pending and do not change the effective scope.
 func (s *Service) SaveScope(ctx context.Context, workspaceID, appID, environmentID, actorID string, in ScopeInput, meta RequestMeta) (ScopeView, error) {
+	if !isUUID(appID) {
+		return ScopeView{}, errInvalid("app_id", "")
+	}
+	if !isUUID(environmentID) {
+		return ScopeView{}, errInvalid("environment_id", "")
+	}
+	if err := s.requireApp(ctx, workspaceID, appID); err != nil {
+		return ScopeView{}, err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ScopeView{}, errUnavailable("")
@@ -601,20 +649,20 @@ func (s *Service) SaveScope(ctx context.Context, workspaceID, appID, environment
 // SaveScopeTx writes the pending scope inside the caller's transaction and returns the saved snapshot.
 func (s *Service) SaveScopeTx(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID, actorID string,
 	in ScopeInput, meta RequestMeta) (ScopeView, error) {
-	return s.saveScope(ctx, tx, workspaceID, appID, environmentID, actorID, in, meta)
-}
-
-func (s *Service) saveScope(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID, actorID string,
-	in ScopeInput, meta RequestMeta) (ScopeView, error) {
 	if !isUUID(appID) {
 		return ScopeView{}, errInvalid("app_id", "")
 	}
 	if !isUUID(environmentID) {
 		return ScopeView{}, errInvalid("environment_id", "")
 	}
-	if err := s.requireApp(ctx, workspaceID, appID); err != nil {
+	if err := s.requireAppTx(ctx, tx, workspaceID, appID); err != nil {
 		return ScopeView{}, err
 	}
+	return s.saveScope(ctx, tx, workspaceID, appID, environmentID, actorID, in, meta)
+}
+
+func (s *Service) saveScope(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID, actorID string,
+	in ScopeInput, meta RequestMeta) (ScopeView, error) {
 	mode := strings.TrimSpace(in.Mode)
 	if mode == "" {
 		mode = "selected"
@@ -622,7 +670,7 @@ func (s *Service) saveScope(ctx context.Context, tx pgx.Tx, workspaceID, appID, 
 	if mode != "all" && mode != "selected" {
 		return ScopeView{}, errInvalid("mode", "must_be_all_or_selected")
 	}
-	environment, err := s.GetEnvironment(ctx, workspaceID, environmentID)
+	environment, err := s.getEnvironmentFrom(ctx, tx, workspaceID, environmentID)
 	if err != nil {
 		return ScopeView{}, err
 	}
@@ -731,6 +779,9 @@ func (s *Service) ApplyScope(ctx context.Context, workspaceID, appID, environmen
 		return ScopeView{}, errUnavailable("")
 	}
 	if len(pending) == 0 || string(pending) == "null" {
+		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			return ScopeView{}, errUnavailable("")
+		}
 		return s.GetScope(ctx, workspaceID, appID, environmentID)
 	}
 	snapshot := decodeSnapshot(pending)
