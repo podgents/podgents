@@ -699,3 +699,47 @@ func TestLogPodNameAllowsLongComponentPods(t *testing.T) {
 		t.Fatal("path traversal pod name must be rejected")
 	}
 }
+
+func TestComponentResourceNamingMatchesUnits(t *testing.T) {
+	appID := "11111111-2222-3333-4444-555555555555"
+	target := workloadTarget{
+		WorkspaceID: "ws-1", AppID: appID, EnvironmentID: "env-1", Namespace: "prod",
+		ReleaseID: "rel-1", ConfigVersion: 1, Image: "app:v1", Replicas: 1,
+		Spec: SnapshotSpec{
+			ServicePort: 8080,
+			Components: []app.ComponentConfig{
+				{Name: "redis", WorkloadKind: app.WorkloadKindStatefulSet, ImageRef: "redis:7", ServicePort: 6379, Replicas: 1},
+			},
+		},
+	}
+	units := target.units(nil)
+	if len(units) != 2 {
+		t.Fatalf("units = %d, want 2", len(units))
+	}
+	var comp workloadUnit
+	found := false
+	for _, u := range units {
+		if u.ComponentName == "redis" {
+			comp = u
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("redis component unit not found in %+v", units)
+	}
+	wantWk := componentWorkloadName(appID, "redis")
+	wantSec := componentSecretName(appID, "redis")
+	if comp.WorkloadName != wantWk || strings.Contains(wantWk, "podgents-app-podgents") {
+		t.Fatalf("component workload name = %q, want %q", comp.WorkloadName, wantWk)
+	}
+	if comp.SecretName != wantSec || strings.Contains(wantSec, "podgents-app-podgents") {
+		t.Fatalf("component secret name = %q, want %q", comp.SecretName, wantSec)
+	}
+	wantSvc := componentServiceName(target.Spec.ServiceName, "redis")
+	if wantSvc == "" {
+		wantSvc = wantWk
+	}
+	if comp.ServiceName != wantSvc {
+		t.Fatalf("component service name = %q, want %q", comp.ServiceName, wantSvc)
+	}
+}

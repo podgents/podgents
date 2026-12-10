@@ -341,3 +341,42 @@ func TestCancelledDeployDoesNotAdvanceOnBuildSuccess(t *testing.T) {
 		t.Fatalf("expected 0 releases for cancelled deploy, got %d", releaseCount)
 	}
 }
+
+func TestPodLogsNon2xxDoesNotPanic(t *testing.T) {
+	env := newT14Env(t)
+	token, workspaceID, _ := env.bootstrap("logs-non2xx")
+	fake := newFakeKube(t)
+	fake.allowAllRequired()
+	clusterID := env.adoptCluster(token, workspaceID, "logs-c1", fake)
+	environmentID := env.createEnvironment(token, workspaceID, "prod", clusterID)
+	appID := env.createImageApp(token, workspaceID, "logs-err-app")
+	version1 := env.seedVersion(workspaceID, appID, t14Digest1)
+	expectStatus(t, env.saveConfig(token, workspaceID, appID, environmentID, map[string]any{
+		"origin": map[string]any{"config_version": 0}, "app_version_id": version1, "replicas": 1,
+	}), http.StatusOK, "save config")
+	released := env.publish(token, workspaceID, appID, map[string]any{
+		"environment_id": environmentID, "app_version_id": version1,
+	})
+	expectStatus(t, released, http.StatusCreated, "publish")
+	podName := "podgents-app-" + shortAppID(appID) + "-0"
+
+	// Force kube API to return 500 so ClusterClient.Stream returns (nil, 500, nil).
+	fake.mu.Lock()
+	fake.podLogStatus = http.StatusInternalServerError
+	fake.mu.Unlock()
+
+	snap := env.request(http.MethodGet,
+		"/api/v1/workspaces/"+workspaceID+"/apps/"+appID+"/environments/"+environmentID+"/instances/"+podName+"/logs?cluster_id="+clusterID,
+		token, nil)
+	if snap.status == http.StatusOK {
+		t.Fatalf("expected non-200 error for 500 kube log response, got 200: %s", snap.raw)
+	}
+
+	stream := env.request(http.MethodGet,
+		"/api/v1/workspaces/"+workspaceID+"/apps/"+appID+"/environments/"+environmentID+"/instances/"+podName+"/logs?cluster_id="+clusterID+"&follow=true",
+		token, nil)
+	expectStatus(t, stream, http.StatusOK, "follow logs on 500 kube response")
+	if !strings.Contains(string(stream.raw), "event: error") {
+		t.Fatalf("expected SSE error event on 500 kube log response, got: %s", stream.raw)
+	}
+}

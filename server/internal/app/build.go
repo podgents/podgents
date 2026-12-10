@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -1057,7 +1058,11 @@ func (s *Service) appendBuildLog(ctx context.Context, buildID, level, stage, mes
 		level = "info"
 	}
 	if len(message) > 4000 {
-		message = message[:4000]
+		cut := 4000
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
 	}
 	now := s.now()
 	var seq int64

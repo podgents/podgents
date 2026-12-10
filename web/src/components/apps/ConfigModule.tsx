@@ -356,7 +356,11 @@ export function ConfigModule({
     return <ErrorNotice failure={configState.failure} onRetry={configState.reload} />;
   }
 
-  const otherEnvironments = environments.filter((item) => item.id !== environment.id);
+  const otherEnvironments = useMemo(
+    () => environments.filter((item) => item.id !== environment?.id),
+    [environments, environment?.id],
+  );
+  const canDeploy = session.can("app.release.deploy");
 
   return (
     <div className="flex flex-col gap-4 animate-rise">
@@ -628,7 +632,7 @@ export function ConfigModule({
             {savingMode === "save" ? <MosaicSpinner size={14} /> : <Save className="ic h-3.5 w-3.5" aria-hidden="true" />}
             {t("apps.config.saveOnly")}
           </Button>
-          {hasRunningRelease ? (
+          {hasRunningRelease && canDeploy ? (
             <Button size="sm" variant="primary" disabled={savingMode !== null || formInvalid} onClick={() => void handleSave(true)}>
               {savingMode === "restart" ? <MosaicSpinner size={14} /> : <RefreshCw className="ic h-3.5 w-3.5" aria-hidden="true" />}
               {t("apps.config.saveAndRestart")}
@@ -712,7 +716,9 @@ function CopyConfigDialog({
 
   useEffect(() => {
     if (!open) return;
-    setSourceId(sourceEnvironments[0]?.id ?? "");
+    setSourceId((cur) =>
+      cur && sourceEnvironments.some((item) => item.id === cur) ? cur : (sourceEnvironments[0]?.id ?? ""),
+    );
     setFailure(null);
   }, [open, sourceEnvironments]);
 

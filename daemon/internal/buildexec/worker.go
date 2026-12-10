@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/podgents/podgents/daemon/internal/controlplane"
 	"github.com/podgents/podgents/daemon/internal/draingate"
@@ -278,6 +279,10 @@ type reporter struct {
 	buildID string
 	secrets []string
 
+	// sendMu serializes all /progress HTTP calls so concurrent flushes, stage transitions, and heartbeats
+	// cannot collide on build log sequence numbers or overwrite a newer stage with an older one.
+	sendMu sync.Mutex
+
 	mu        sync.Mutex
 	stage     string
 	buf       []bufferedLog
@@ -304,9 +309,11 @@ func (r *reporter) report(ctx context.Context, in controlplane.AppBuildProgress)
 	}
 }
 
-// stageChanged flushes buffered logs and reports a stage transition.
+// stageChanged flushes buffered logs and reports a stage transition serially.
 func (r *reporter) stageChanged(ctx context.Context, stage string) {
-	r.flush(ctx)
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	r.flushLocked(ctx)
 	r.setStage(stage)
 	r.report(ctx, controlplane.AppBuildProgress{Stage: stage})
 }
@@ -317,9 +324,7 @@ func (r *reporter) log(ctx context.Context, stage, level, message string) {
 	if message == "" {
 		return
 	}
-	if len(message) > 3000 {
-		message = message[:3000]
-	}
+	message = truncateUTF8Prefix(message, 3000)
 	if level == "" {
 		level = "info"
 	}
@@ -339,8 +344,14 @@ func (r *reporter) log(ctx context.Context, stage, level, message string) {
 	}
 }
 
-// flush drains all buffered log lines into batched progress updates.
+// flush drains all buffered log lines into batched progress updates under sendMu.
 func (r *reporter) flush(ctx context.Context) {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	r.flushLocked(ctx)
+}
+
+func (r *reporter) flushLocked(ctx context.Context) {
 	r.mu.Lock()
 	if len(r.buf) == 0 {
 		r.mu.Unlock()
@@ -385,6 +396,8 @@ func (r *reporter) flush(ctx context.Context) {
 
 // heartbeat only renews the lease and writes no log.
 func (r *reporter) heartbeat(ctx context.Context) {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
 	r.report(ctx, controlplane.AppBuildProgress{Stage: r.currentStage()})
 }
 
@@ -408,11 +421,16 @@ func (b *builder) workDir(buildID string) string {
 	return filepath.Join(b.opts.DataDir, "builds", buildID)
 }
 
+func (b *builder) dockerConfigDir(buildID string) string {
+	return filepath.Join(b.opts.DataDir, "docker-configs", buildID)
+}
+
 func (b *builder) cleanup(buildID string) {
 	if strings.TrimSpace(b.opts.DataDir) == "" {
 		return
 	}
 	_ = b.fs.RemoveAll(b.workDir(buildID))
+	_ = b.fs.RemoveAll(b.dockerConfigDir(buildID))
 }
 
 func (b *builder) execute(ctx context.Context, task *controlplane.AppBuildTask,
@@ -460,12 +478,34 @@ func (b *builder) run(ctx context.Context, stage string, report *reporter,
 		if redact != nil {
 			message = redact(message)
 		}
-		if len(message) > 1200 {
-			message = message[len(message)-1200:]
-		}
+		message = truncateUTF8Suffix(message, 1200)
 		return result, &Failure{Stage: stage, Code: "command_failed", Message: message}
 	}
 	return result, nil
+}
+
+// truncateUTF8Prefix trims s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// truncateUTF8Suffix keeps the trailing maxBytes of s without splitting a multi-byte UTF-8 rune.
+func truncateUTF8Suffix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
 }
 
 func parseParams(task *controlplane.AppBuildTask) error {

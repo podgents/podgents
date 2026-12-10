@@ -101,11 +101,10 @@ export function DeployDialog({
     open && isGit && (mode === "trunk" || mode === "ref"),
     50,
   );
-  const commits = commitsState.data?.commits ?? [];
   // A branch switch keeps the previous branch's response in state until the new one lands; only the
-  // response for the selected branch feeds the commit picker.
+  // response for the selected branch feeds the commit picker and trunk preview.
   const branchCommits = commitsState.data?.branch === activeCommitBranch ? commitsState.data : null;
-  const latestTrunkCommit = mode === "trunk" ? commits[0] : undefined;
+  const latestTrunkCommit = mode === "trunk" ? branchCommits?.commits?.[0] : undefined;
 
   // Fetch ahead-of-trunk counts lazily for selected integration branches.
   useEffect(() => {

@@ -139,6 +139,7 @@ export function LogsModule({
   const liveNextSinceRef = useRef<string | undefined>(undefined);
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const appliedInitialTargetRef = useRef<string>("");
 
   // Reset buffered log lines and stream states when switching app or environment.
   useEffect(() => {
@@ -155,20 +156,34 @@ export function LogsModule({
     setLiveFollowing(false);
     liveNextSinceRef.current = undefined;
     appliedFilterRef.current = "";
+    appliedInitialTargetRef.current = "";
   }, [app.id, environmentId]);
 
-  // Sync navigation from DeploymentModule directly to that Pod in live mode.
+  const initialPod = initialTarget?.pod ?? "";
+  const initialClusterId = initialTarget?.clusterId ?? "";
+
+  // Sync navigation from DeploymentModule directly to that Pod in live mode once per target.
   useEffect(() => {
-    if (!initialTarget?.pod) return;
-    setInstance(initialTarget.pod);
-    setMode("live");
-    if (initialTarget.clusterId) {
-      setSelectedPodKey(`${initialTarget.clusterId}:${initialTarget.pod}`);
-    } else {
-      const match = livePods.find((item) => item.pod.name === initialTarget.pod);
-      if (match) setSelectedPodKey(match.key);
+    if (!initialPod) {
+      appliedInitialTargetRef.current = "";
+      return;
     }
-  }, [initialTarget, livePods]);
+    const targetSig = `${initialClusterId}:${initialPod}`;
+    if (appliedInitialTargetRef.current === targetSig) return;
+    if (initialClusterId) {
+      appliedInitialTargetRef.current = targetSig;
+      setInstance(initialPod);
+      setMode("live");
+      setSelectedPodKey(targetSig);
+      return;
+    }
+    const match = livePods.find((item) => item.pod.name === initialPod);
+    if (!match) return;
+    appliedInitialTargetRef.current = targetSig;
+    setInstance(initialPod);
+    setMode("live");
+    setSelectedPodKey(match.key);
+  }, [initialPod, initialClusterId, livePods]);
 
   // Keep a valid live pod selected when livePods load or environment changes.
   useEffect(() => {
@@ -183,18 +198,13 @@ export function LogsModule({
     () => livePods.find((item) => item.key === selectedPodKey) ?? null,
     [livePods, selectedPodKey],
   );
-
-  // Sync container selector with the selected pod's containers.
-  useEffect(() => {
-    const containers = selectedLivePod?.pod.containers ?? [];
-    if (containers.length === 0) {
-      setSelectedContainer("");
-      return;
-    }
-    setSelectedContainer((cur) =>
-      cur && containers.some((c) => c.name === cur) ? cur : (containers[0]?.name ?? ""),
-    );
-  }, [selectedLivePod]);
+  const selectedPodName = selectedLivePod?.pod.name ?? "";
+  const selectedClusterId = selectedLivePod?.clusterId ?? "";
+  const selectedContainerNames = (selectedLivePod?.pod.containers ?? []).map((c) => c.name);
+  const effectiveContainer =
+    selectedContainer && selectedContainerNames.includes(selectedContainer)
+      ? selectedContainer
+      : (selectedContainerNames[0] ?? "");
 
   // Debounce keyword input to avoid querying on every keystroke.
   useEffect(() => {
@@ -315,9 +325,9 @@ export function LogsModule({
     return () => controller.abort();
   }, [mode, following, environmentId, session.config, app.id, instance, level, keyword, t]);
 
-  // Load initial snapshot for live kubelet Pod logs.
+  // Load initial snapshot for live kubelet Pod logs using primitive pod/cluster keys so 15s instance polling does not reset logs.
   const loadLiveSnapshot = useCallback(async () => {
-    if (!environmentId || !session.config.workspaceId || !selectedLivePod) return;
+    if (!environmentId || !session.config.workspaceId || !selectedPodName || !selectedClusterId) return;
     setLiveLoading(true);
     setLiveFailure(null);
     setLiveStreamReason(null);
@@ -327,10 +337,10 @@ export function LogsModule({
         session.config.workspaceId,
         app.id,
         environmentId,
-        selectedLivePod.pod.name,
+        selectedPodName,
         {
-          cluster_id: selectedLivePod.clusterId,
-          container: selectedContainer || undefined,
+          cluster_id: selectedClusterId,
+          container: effectiveContainer || undefined,
           tail: liveTail,
           keyword: keyword || undefined,
         },
@@ -343,18 +353,18 @@ export function LogsModule({
     } finally {
       setLiveLoading(false);
     }
-  }, [environmentId, session.config, app.id, selectedLivePod, selectedContainer, liveTail, keyword]);
+  }, [environmentId, session.config, app.id, selectedPodName, selectedClusterId, effectiveContainer, liveTail, keyword]);
 
   useEffect(() => {
-    if (mode !== "live" || !selectedLivePod) return;
+    if (mode !== "live" || !selectedPodName || !selectedClusterId) return;
     setLiveFollowing(false);
     liveNextSinceRef.current = undefined;
     void loadLiveSnapshot();
-  }, [mode, selectedLivePod, selectedContainer, liveTail, keyword, loadLiveSnapshot]);
+  }, [mode, selectedPodName, selectedClusterId, effectiveContainer, liveTail, keyword, loadLiveSnapshot]);
 
   // Live kubelet Pod SSE follow consuming line, eof (with next_since), and error events.
   useEffect(() => {
-    if (mode !== "live" || !liveFollowing || !environmentId || !session.config.workspaceId || !selectedLivePod) return;
+    if (mode !== "live" || !liveFollowing || !environmentId || !session.config.workspaceId || !selectedPodName || !selectedClusterId) return;
     const controller = new AbortController();
     setLiveStreamReason(null);
     const since = liveNextSinceRef.current;
@@ -363,10 +373,10 @@ export function LogsModule({
       session.config.workspaceId,
       app.id,
       environmentId,
-      selectedLivePod.pod.name,
+      selectedPodName,
       {
-        cluster_id: selectedLivePod.clusterId,
-        container: selectedContainer || undefined,
+        cluster_id: selectedClusterId,
+        container: effectiveContainer || undefined,
         since: since || undefined,
         tail: since ? undefined : liveTail,
         keyword: keyword || undefined,
@@ -447,7 +457,7 @@ export function LogsModule({
     })();
 
     return () => controller.abort();
-  }, [mode, liveFollowing, environmentId, session.config, app.id, selectedLivePod, selectedContainer, liveTail, keyword]);
+  }, [mode, liveFollowing, environmentId, session.config, app.id, selectedPodName, selectedClusterId, effectiveContainer, liveTail, keyword]);
 
   // Auto-scroll to bottom while live follow is active.
   useEffect(() => {
@@ -575,7 +585,7 @@ export function LogsModule({
             </Select>
 
             {containers.length > 1 ? (
-              <Select value={selectedContainer} onValueChange={setSelectedContainer}>
+              <Select value={effectiveContainer} onValueChange={setSelectedContainer}>
                 <SelectTrigger className="h-8 w-[136px] text-mini">
                   <SelectValue />
                 </SelectTrigger>

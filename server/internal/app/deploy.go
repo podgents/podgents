@@ -452,24 +452,26 @@ func (s *Service) CancelDeploy(ctx context.Context, workspaceID, appID, deployID
 		return Deploy{}, errConflict("deploy_not_cancellable")
 	}
 	now := s.now()
-	tag, err := s.pool.Exec(ctx, `
+	var buildID string
+	err = s.pool.QueryRow(ctx, `
 		UPDATE app_deploys
 		SET state = 'cancelled', finished_at = $3, updated_at = $3
-		WHERE workspace_id = $1 AND id = $2 AND state IN ('building', 'conflict')`,
-		workspaceID, deployID, now)
+		WHERE workspace_id = $1 AND id = $2 AND state IN ('building', 'conflict')
+		RETURNING coalesce(build_id::text, '')`,
+		workspaceID, deployID, now).Scan(&buildID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Deploy{}, errConflict("deploy_not_cancellable")
+	}
 	if err != nil {
 		return Deploy{}, errUnavailable("")
 	}
-	if tag.RowsAffected() == 0 {
-		return Deploy{}, errConflict("deploy_not_cancellable")
-	}
-	if deploy.BuildID != "" {
+	if buildID != "" {
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE app_builds
 			SET state = 'cancelled', stage = 'cancelled', lease_expires_at = NULL,
 			    finished_at = coalesce(finished_at, $3), updated_at = $3, version = version + 1
 			WHERE workspace_id = $1 AND id = $2 AND state IN ('queued', 'running', 'conflict')`,
-			workspaceID, deploy.BuildID, now)
+			workspaceID, buildID, now)
 	}
 	_ = audit.Write(ctx, s.pool, audit.Entry{
 		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorUserID,

@@ -1455,10 +1455,13 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 		}
 	}
 	for _, comp := range target.Spec.Components {
-		wkName := componentWorkloadName(names.Deployment, comp.Name)
-		svcName := componentServiceName(firstNonEmpty(target.Spec.ServiceName, names.Service), comp.Name)
+		wkName := componentWorkloadName(target.AppID, comp.Name)
+		svcName := componentServiceName(target.Spec.ServiceName, comp.Name)
+		if svcName == "" {
+			svcName = wkName
+		}
 		hName := headlessServiceName(svcName, wkName)
-		secName := componentSecretName(names.Secret, comp.Name)
+		secName := componentSecretName(target.AppID, comp.Name)
 		pullName := pullSecretName(wkName)
 		removeComponent(wkName, svcName, hName, secName, pullName)
 	}

@@ -457,7 +457,7 @@ func (s *Service) scaleTarget(ctx context.Context, workspaceID, appID, environme
 	storedWorkload := s.loadTargetWorkload(ctx, workspaceID, appID, environmentID, target.ClusterID)
 	rawComps, _ := storedWorkload["components"].([]any)
 	if component != "" {
-		matchedName := componentWorkloadName(names.Deployment, component)
+		matchedName := componentWorkloadName(appID, component)
 		for _, raw := range rawComps {
 			comp, ok := raw.(map[string]any)
 			if !ok {
@@ -1282,7 +1282,11 @@ func (s *Service) Logs(ctx context.Context, workspaceID, appID, environmentID st
 	if err != nil {
 		return LogPage{}, logOpenError(err)
 	}
-	defer func() { _ = body.Close() }()
+	defer func() {
+		if body != nil {
+			_ = body.Close()
+		}
+	}()
 	if status < 200 || status >= 300 {
 		return LogPage{}, logStatusError(status)
 	}
@@ -1362,7 +1366,11 @@ func (s *Service) StreamLogs(ctx context.Context, workspaceID, appID, environmen
 	if err != nil {
 		return logOpenError(err)
 	}
-	defer func() { _ = body.Close() }()
+	defer func() {
+		if body != nil {
+			_ = body.Close()
+		}
+	}()
 	if status < 200 || status >= 300 {
 		return logStatusError(status)
 	}

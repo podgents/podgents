@@ -100,6 +100,7 @@ export function BranchPicker({
 
   return (
     <Popover
+      modal
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
@@ -217,6 +218,7 @@ export function CommitPicker({
 
   return (
     <Popover
+      modal
       open={open}
       onOpenChange={(next) => {
         setOpen(next);

@@ -2,7 +2,6 @@ package buildexec
 
 import (
 	"context"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -137,9 +136,10 @@ func (b *builder) resolveImage(ctx context.Context, task *controlplane.AppBuildT
 	return Outcome{ImageDigest: digest, Architecture: architecture, OS: osName}, nil
 }
 
-// prepareDockerEnv creates a per-build isolated DOCKER_CONFIG directory so registry logins never pollute host credentials.
+// prepareDockerEnv creates a per-build isolated DOCKER_CONFIG directory outside the source checkout directory
+// so registry credentials are never copied into docker build contexts or host config.
 func (b *builder) prepareDockerEnv(buildID string) ([]string, *Failure) {
-	dir := filepath.Join(b.workDir(buildID), ".docker")
+	dir := b.dockerConfigDir(buildID)
 	if err := b.fs.MkdirAll(dir, 0o700); err != nil {
 		return nil, &Failure{Stage: "preparing", Code: "workdir_unavailable", Message: "无法创建构建 Docker 配置目录"}
 	}

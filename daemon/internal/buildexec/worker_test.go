@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/podgents/podgents/daemon/internal/controlplane"
 )
@@ -536,13 +538,17 @@ func TestBuildPreservesStderrUsesIsolatedDockerConfigAndCleansImage(t *testing.T
 	task.RegistryAuth = &controlplane.AppBuildAuth{Host: "registry.example.dev", Username: "ci", Password: "reg-password-xyz"}
 	prepareGitFS(t, fs, builder.workDir(task.BuildID))
 
-	// Intercept env via wrapper runner to verify DOCKER_CONFIG isolation.
+	// Intercept env via wrapper runner to verify DOCKER_CONFIG isolation outside the source build context.
 	orig := runner
+	wantDockerConfig := builder.dockerConfigDir(task.BuildID)
+	workPrefix := builder.workDir(task.BuildID) + string(filepath.Separator)
 	envRunner := envCapturingRunner{inner: orig, onRun: func(cmd Command) {
 		if cmd.Name == "docker" {
 			for _, e := range cmd.Env {
-				if strings.HasPrefix(e, "DOCKER_CONFIG="+filepath.Join(builder.workDir(task.BuildID), ".docker")) {
-					seenDockerConfig = true
+				if val, ok := strings.CutPrefix(e, "DOCKER_CONFIG="); ok {
+					if val == wantDockerConfig && val != builder.workDir(task.BuildID) && !strings.HasPrefix(val, workPrefix) {
+						seenDockerConfig = true
+					}
 				}
 			}
 		}
@@ -586,6 +592,76 @@ func TestBuildPreservesStderrUsesIsolatedDockerConfigAndCleansImage(t *testing.T
 	if !runner.called("docker", "rmi", "-f", "registry.example.dev/pay/checkout:sha-8f3a2c1d") {
 		t.Fatalf("expected docker rmi -f cleanup, calls = %v", runner.calls)
 	}
+	builder.cleanup(task.BuildID)
+	if fs.Exists(wantDockerConfig) {
+		t.Fatalf("cleanup must remove isolated DOCKER_CONFIG directory %q", wantDockerConfig)
+	}
+}
+
+func TestReporterSerializesConcurrentProgressAndTruncatesUTF8(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	client := &serializedProgressClient{
+		onReport: func() {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(2 * time.Millisecond)
+			inFlight.Add(-1)
+		},
+	}
+	report := &reporter{client: client, buildID: "b-serial", stage: "preparing"}
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				report.log(context.Background(), "building", "info", "line")
+				if j%3 == 0 {
+					report.heartbeat(context.Background())
+				}
+			}
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		report.stageChanged(context.Background(), "building")
+		report.stageChanged(context.Background(), "pushing")
+	}()
+	wg.Wait()
+	report.flush(context.Background())
+
+	if maxInFlight.Load() > 1 {
+		t.Fatalf("ReportAppBuildProgress ran concurrently (%d in-flight), want serialized calls", maxInFlight.Load())
+	}
+
+	chinese := strings.Repeat("构建日志测试", 600)
+	prefix := truncateUTF8Prefix(chinese, 3000)
+	if len(prefix) > 3000 || !utf8.ValidString(prefix) {
+		t.Fatalf("prefix truncation produced invalid UTF-8 (len=%d)", len(prefix))
+	}
+	suffix := truncateUTF8Suffix(chinese, 1200)
+	if len(suffix) > 1200 || !utf8.ValidString(suffix) {
+		t.Fatalf("suffix truncation produced invalid UTF-8 (len=%d)", len(suffix))
+	}
+}
+
+type serializedProgressClient struct {
+	fakeClient
+	onReport func()
+}
+
+func (c *serializedProgressClient) ReportAppBuildProgress(ctx context.Context, buildID string, in controlplane.AppBuildProgress) error {
+	if c.onReport != nil {
+		c.onReport()
+	}
+	return c.fakeClient.ReportAppBuildProgress(ctx, buildID, in)
 }
 
 type envCapturingRunner struct {
