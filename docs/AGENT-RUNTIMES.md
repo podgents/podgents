@@ -20,7 +20,7 @@ Rules:
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
 | Codex | `codex` | Codex app-server | verified | 0.175.0 | 2026-12-09 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | verified | 1.8.0 | 2026-12-07 | `@earendil-works/pi-coding-agent` |
+| Pi | `pi` | Pi RPC | verified | 1.9.0 | 2026-12-10 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | verified | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | verified | - | - | vendor CLI |
@@ -231,7 +231,7 @@ Four or more "no" answers means do not integrate yet; record it as a candidate w
 
 | Candidate | Upstream | Status | Primary gap / note |
 | --- | --- | --- | --- |
-| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.1`) | Candidate | Ships `vibe-acp` ACP v1 entrypoint; needs protocol-frame and install-path verification |
+| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.2`) | Candidate | Ships `vibe-acp` ACP v1 entrypoint; needs protocol-frame and install-path verification |
 | Continue CLI | `continuedev/continue` (`@continuedev/cli`) | Candidate | Supports `--headless --format json --resume --auto`; JSON event schema unverified |
 | OpenHands | `OpenHands/OpenHands` | Candidate | Headless CLI protocol and local distribution footprint not yet verified |
 | Crush | `charmbracelet/crush` (`v0.105.0`) | Deferred | Non-interactive `run` prints plain text only; no structured JSON/ACP event stream |
