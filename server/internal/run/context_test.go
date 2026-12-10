@@ -260,7 +260,8 @@ func TestRespondingGuidelinesFollowTheMode(t *testing.T) {
 		"每回合只发一条消息",
 		"只输出 " + v1.NoReplyToken,
 		"@名字 就是请对方接着回应",
-		"不要发起结构化提问",
+		"不要调用运行器内置的本地阻塞提问工具",
+		"--form-file",
 		"使用话题正在使用的语言",
 	} {
 		if !strings.Contains(free, want) {
@@ -732,5 +733,26 @@ func TestBotPromptMemoryBudgetDisplay(t *testing.T) {
 	writeBotContextDelta(&delta, &agent.Execution{AgentID: "agent-1"}, &sessionPlan{PrevMemoryHash: "sha256:old"}, ctx)
 	if !strings.Contains(delta.String(), wantMeta) {
 		t.Fatalf("writeBotContextDelta missing %q:\n%s", wantMeta, delta.String())
+	}
+}
+
+// TestFormatPendingInputIncludesBlockSummary verifies pending input formatting preserves rich
+// block summaries even when the message body is empty.
+func TestFormatPendingInputIncludesBlockSummary(t *testing.T) {
+	blocksJSON := []byte(`[{"id":"b1","type":"form","title":"Deploy Config","fields":[{"name":"env","label":"Env","type":"text"}]}]`)
+
+	blocksOnly := formatPendingInput("11111111-2222-3333-4444-555555555555", "markdown", "", blocksJSON)
+	if !strings.Contains(blocksOnly, "Deploy Config") {
+		t.Fatalf("blocks-only pending input missing block summary: %s", blocksOnly)
+	}
+
+	withBody := formatPendingInput("11111111-2222-3333-4444-555555555555", "markdown", "Please configure:", blocksJSON)
+	if !strings.Contains(withBody, "Please configure:") || !strings.Contains(withBody, "Deploy Config") {
+		t.Fatalf("body+blocks pending input missing body or summary: %s", withBody)
+	}
+
+	plain := formatPendingInput("11111111-2222-3333-4444-555555555555", "markdown", "hello", nil)
+	if !strings.HasSuffix(plain, "\nhello") {
+		t.Fatalf("plain pending input unexpected format: %q", plain)
 	}
 }

@@ -2,6 +2,7 @@ import { baseUrl, idempotencyKey, request, type ClientConfig } from "./api";
 import type { RoutingRule } from "./catalog";
 import { parseApiFailure } from "./errors";
 import { loadFileBlob } from "./fileCache";
+import type { MessageBlock, MessageInteraction } from "./richBlocks";
 import { SseDecoder } from "./sse";
 
 /**
@@ -174,6 +175,8 @@ export interface Message {
   body?: string;
   mentions?: string[];
   meta?: Record<string, unknown>;
+  blocks?: MessageBlock[];
+  interactions?: MessageInteraction[];
   attachments?: MessageAttachment[];
   withdrawn_at?: string;
   withdrawn_by?: string;
@@ -468,10 +471,17 @@ export type MessageDeliveryMode = "queue" | "interrupt";
 interface MessageWrite {
   body_format: "markdown" | "code" | "attachment_only";
   body?: string;
+  blocks?: MessageBlock[];
   mentions?: string[];
   attachment_ids?: string[];
   client_message_id?: string;
   delivery_mode?: MessageDeliveryMode;
+}
+
+export interface SubmitMessageInteractionResult {
+  interaction: MessageInteraction;
+  message: Message;
+  reply_message?: Message;
 }
 
 interface UploadedFile {
@@ -560,6 +570,41 @@ export function listMessages(
     config,
     workspacePath(requireWorkspace(config), `/topics/${encodeURIComponent(topicId)}/messages${suffix}`),
     { signal },
+  );
+}
+
+/** Fetch a single message by ID including its latest interactive block states. */
+export function getMessage(config: ClientConfig, topicId: string, messageId: string, signal?: AbortSignal) {
+  return request<Message>(
+    config,
+    workspacePath(requireWorkspace(config), `/topics/${encodeURIComponent(topicId)}/messages/${encodeURIComponent(messageId)}`),
+    { signal },
+  );
+}
+
+/** Submit a user's response to an interactive block (form, confirm, or checklist) on a message. */
+export function submitMessageInteraction(
+  config: ClientConfig,
+  topicId: string,
+  messageId: string,
+  blockId: string,
+  payload: Record<string, unknown>,
+  options?: { clientMessageId?: string; idempotencyKey?: string },
+) {
+  return request<SubmitMessageInteractionResult>(
+    config,
+    workspacePath(
+      requireWorkspace(config),
+      `/topics/${encodeURIComponent(topicId)}/messages/${encodeURIComponent(messageId)}/interactions/${encodeURIComponent(blockId)}/submit`,
+    ),
+    {
+      method: "POST",
+      body: {
+        payload,
+        ...(options?.clientMessageId ? { client_message_id: options.clientMessageId } : {}),
+      },
+      idempotencyKey: options?.idempotencyKey ?? idempotencyKey(),
+    },
   );
 }
 

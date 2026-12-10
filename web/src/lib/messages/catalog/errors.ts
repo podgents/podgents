@@ -155,6 +155,9 @@ export const errorsMessages = {
     "error.reason.conflict.vdesktop_pinned_machine_mismatch": "当前已有运行在旧宿主机的实例，请先释放后再在新宿主机分配。",
     "error.reason.conflict.vdesktop_pool_capacity_exhausted": "虚拟桌面池配额已满，请稍后再试。",
     "error.reason.unavailable.vdesktop_host_offline": "虚拟桌面所在宿主机离线或 Docker 不可用。",
+    "error.reason.conflict.interaction_already_submitted": "该交互卡片已提交。",
+    "error.reason.forbidden.owner_only": "仅话题负责人可提交此项。",
+    "error.reason.invalid_argument.confirm_text_mismatch": "输入的确认文本不匹配。",
   },
   en: {
     "error.agent_usage_denied": "Only the creator can trigger a private agent",
@@ -309,5 +312,8 @@ export const errorsMessages = {
     "error.reason.conflict.vdesktop_pinned_machine_mismatch": "An existing instance is still leased on the previous host. Release it before starting on the new host.",
     "error.reason.conflict.vdesktop_pool_capacity_exhausted": "Virtual desktop pool capacity is full.",
     "error.reason.unavailable.vdesktop_host_offline": "Virtual desktop host is offline or Docker is unavailable.",
+    "error.reason.conflict.interaction_already_submitted": "This interactive card has already been submitted.",
+    "error.reason.forbidden.owner_only": "Only the topic owner can submit this card.",
+    "error.reason.invalid_argument.confirm_text_mismatch": "Confirmation text does not match.",
   },
 };

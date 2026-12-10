@@ -179,22 +179,24 @@ type Attachment struct {
 
 // Message is a topic message. state is delivery/processing state, not topic completion.
 type Message struct {
-	ID          string         `json:"id"`
-	TopicID     string         `json:"topic_id"`
-	RoundID     string         `json:"round_id,omitempty"`
-	Sequence    int64          `json:"sequence"`
-	AuthorKind  string         `json:"author_kind"`
-	AuthorID    string         `json:"author_id"`
-	CausedBy    string         `json:"caused_by,omitempty"`
-	BodyFormat  string         `json:"body_format"`
-	Body        string         `json:"body"`
-	Mentions    []string       `json:"mentions"`
-	State       string         `json:"state"`
-	Meta        map[string]any `json:"meta,omitempty"`
-	Attachments []Attachment   `json:"attachments"`
-	WithdrawnAt *time.Time     `json:"withdrawn_at,omitempty"`
-	WithdrawnBy string         `json:"withdrawn_by,omitempty"`
-	CreatedAt   time.Time      `json:"created_at"`
+	ID           string               `json:"id"`
+	TopicID      string               `json:"topic_id"`
+	RoundID      string               `json:"round_id,omitempty"`
+	Sequence     int64                `json:"sequence"`
+	AuthorKind   string               `json:"author_kind"`
+	AuthorID     string               `json:"author_id"`
+	CausedBy     string               `json:"caused_by,omitempty"`
+	BodyFormat   string               `json:"body_format"`
+	Body         string               `json:"body"`
+	Mentions     []string             `json:"mentions"`
+	State        string               `json:"state"`
+	Meta         map[string]any       `json:"meta,omitempty"`
+	Blocks       []MessageBlock       `json:"blocks,omitempty"`
+	Interactions []MessageInteraction `json:"interactions,omitempty"`
+	Attachments  []Attachment         `json:"attachments"`
+	WithdrawnAt  *time.Time           `json:"withdrawn_at,omitempty"`
+	WithdrawnBy  string               `json:"withdrawn_by,omitempty"`
+	CreatedAt    time.Time            `json:"created_at"`
 }
 
 // Round is a discussion round. silent is a derived value, not a state (see docs/ARCHITECTURE.md#5-state-machines).
@@ -234,10 +236,11 @@ type WorkItem struct {
 
 // MessageInput is the write representation of a message.
 type MessageInput struct {
-	BodyFormat    string   `json:"body_format"`
-	Body          string   `json:"body"`
-	Mentions      []string `json:"mentions"`
-	AttachmentIDs []string `json:"attachment_ids"`
+	BodyFormat    string         `json:"body_format"`
+	Body          string         `json:"body"`
+	Blocks        []MessageBlock `json:"blocks,omitempty"`
+	Mentions      []string       `json:"mentions"`
+	AttachmentIDs []string       `json:"attachment_ids"`
 	// ClientMessageID is a client-generated message identifier; it prevents duplicate messages across idempotency-key retries (EX-05, TP-06).
 	ClientMessageID string `json:"client_message_id"`
 	// DeliveryMode controls handling when targeted agents are currently executing:
@@ -308,16 +311,17 @@ type SubtopicInput struct {
 
 // AgentMessageInput is T05's visible reply reporting a claimed work item.
 type AgentMessageInput struct {
-	TopicID       string   `json:"topic_id"`
-	AgentID       string   `json:"agent_id"`
-	WorkID        string   `json:"work_id"`
-	RunID         string   `json:"run_id"`
-	BodyFormat    string   `json:"body_format"`
-	Body          string   `json:"body"`
-	Mentions      []string `json:"mentions"`
-	AttachmentIDs []string `json:"attachment_ids"`
-	DedupeKey     string   `json:"dedupe_key"`
-	RequestedBy   string   `json:"requested_by"`
+	TopicID       string         `json:"topic_id"`
+	AgentID       string         `json:"agent_id"`
+	WorkID        string         `json:"work_id"`
+	RunID         string         `json:"run_id"`
+	BodyFormat    string         `json:"body_format"`
+	Body          string         `json:"body"`
+	Blocks        []MessageBlock `json:"blocks,omitempty"`
+	Mentions      []string       `json:"mentions"`
+	AttachmentIDs []string       `json:"attachment_ids"`
+	DedupeKey     string         `json:"dedupe_key"`
+	RequestedBy   string         `json:"requested_by"`
 }
 
 // NoReplyInput is T05 reporting "judged but no visible reply"; it enters no chat and triggers no other Agent (TP-08).

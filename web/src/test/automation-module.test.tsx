@@ -262,4 +262,40 @@ describe("自动化模块", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: /智能体任务/ }));
     expect(within(sheet).getByLabelText("任务描述")).toBeTruthy();
   });
+
+  it("编辑时点击触发节点切换到触发器配置，并可在条件不满足分支直接插入步骤", async () => {
+    state.userId = "u1";
+    const update = vi.mocked(updateWorkflow);
+    update.mockClear();
+
+    wrap(<AutomationsPage id="wf1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const sheet = await screen.findByRole("dialog");
+
+    // Clicking the trigger head node switches the docked inspector to trigger configuration.
+    fireEvent.click(within(sheet).getByRole("button", { name: /触发.*工作日 09:00/ }));
+    expect(within(sheet).getAllByText(/下次/).length).toBeGreaterThan(0);
+    expect(within(sheet).getByRole("button", { name: "手动" })).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "手动" }));
+    // Switching away from the saved schedule clears the stale next-run readout.
+    expect(within(sheet).queryByText(/下次/)).toBeNull();
+
+    // Adding a step to the empty else lane opens the picker and selects the new step.
+    fireEvent.click(within(sheet).getByRole("button", { name: "添加不满足分支" }));
+    fireEvent.click(await screen.findByRole("button", { name: /让一个智能体做一件事/ }));
+    const instruction = within(sheet).getByLabelText("任务描述") as HTMLTextAreaElement;
+    fireEvent.change(instruction, { target: { value: "记录 {{previous}} 无差异结论。" } });
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0]?.[3]).toMatchObject({
+      trigger: { kind: "manual" },
+      steps: expect.arrayContaining([
+        expect.objectContaining({
+          id: "s2",
+          false_steps: [expect.objectContaining({ kind: "agent", instruction: "记录 {{previous}} 无差异结论。" })],
+        }),
+      ]),
+    });
+  });
 });

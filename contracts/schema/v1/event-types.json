@@ -105,6 +105,13 @@
   {
     "required_subject": [
       "topic_id",
+      "message_id"
+    ],
+    "type": "message.interacted"
+  },
+  {
+    "required_subject": [
+      "topic_id",
       "message_id",
       "agent_id"
     ],

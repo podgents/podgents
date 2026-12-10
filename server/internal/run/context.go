@@ -13,6 +13,7 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/routing"
+	"github.com/podgents/podgents/server/internal/topic"
 )
 
 // Context assembly has two parts:
@@ -33,6 +34,7 @@ type promptSource struct {
 	AuthorKind string
 	AuthorID   string
 	Body       string
+	BlocksRaw  []byte
 	CreatedAt  time.Time
 	Truncated  bool
 }
@@ -155,6 +157,9 @@ func buildPrefixFor(execution *agent.Execution, budget int, isBot bool) string {
 	builder.WriteString("- `git clone` 自动复用空间仓库缓存（默认分离 HEAD，需分支请自建）；只依据上下文与真实工具输出作答，附件缺失如实说明。\n")
 	builder.WriteString("- 交付文件：`podgents file upload --file <路径>` 后用 `![说明](attachment:<file_id>)` 或 `[文件名](attachment:<file_id>)` 引用；" +
 		"话题发文件用 `podgents topic message post --attach <路径>`。\n")
+	builder.WriteString("- 富消息形态：发言可附 `--blocks-file ./blocks.json`、`--form-file ./form.json` 或 `--card <kind>:<id>[:compact|standard]`（正文可用 `:::block <id>` 原地嵌入），" +
+		"支持控制台卡片（`entity_card`/`card_grid`/`monitoring`/`stats`）、交互式提问表单（`form`，支持单选/选项卡/多选/下拉/文本/数字/滑块/开关/日期/空间实体选择）、" +
+		"风险确认（`confirm`）、快捷按钮（`actions`）、KPI 指标（`metrics`）、图表（`chart`）、提示（`callout`）、键值（`key_value`）、清单（`checklist`）、时间线（`timeline`）、代码变更（`diff`）、折叠块（`collapsible`）、多标签（`tabs`），以及 Markdown 内原生 ```mermaid 图表。\n")
 	return builder.String()
 }
 
@@ -467,7 +472,7 @@ func hasPermissionPoint(points []string, point v1.PermissionPoint) bool {
 
 func (s *Service) loadPromptMessages(ctx context.Context, workspaceID, topicID string, maxSequence int64) ([]promptSource, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, sequence, author_kind, author_id, body, created_at
+		SELECT id, sequence, author_kind, author_id, body, blocks, created_at
 		FROM topic_messages
 		WHERE workspace_id = $1 AND topic_id = $2 AND sequence <= $3 AND withdrawn_at IS NULL
 		ORDER BY sequence DESC
@@ -480,7 +485,7 @@ func (s *Service) loadPromptMessages(ctx context.Context, workspaceID, topicID s
 	for rows.Next() {
 		var item promptSource
 		if err := rows.Scan(&item.MessageID, &item.Sequence, &item.AuthorKind, &item.AuthorID,
-			&item.Body, &item.CreatedAt); err != nil {
+			&item.Body, &item.BlocksRaw, &item.CreatedAt); err != nil {
 			return nil, unavailable()
 		}
 		item.CreatedAt = item.CreatedAt.UTC()
@@ -582,7 +587,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	}
 	if len(inputMessageIDs) > 0 {
 		rows, err := s.pool.Query(ctx, `
-			SELECT id, body_format, body FROM topic_messages
+			SELECT id, body_format, body, blocks FROM topic_messages
 			WHERE workspace_id = $1 AND topic_id = $2 AND id = ANY($3::uuid[]) AND withdrawn_at IS NULL`,
 			workspaceID, topicID, inputMessageIDs)
 		if err != nil {
@@ -590,11 +595,12 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 		}
 		for rows.Next() {
 			var id, format, body string
-			if err := rows.Scan(&id, &format, &body); err != nil {
+			var blocksRaw []byte
+			if err := rows.Scan(&id, &format, &body, &blocksRaw); err != nil {
 				rows.Close()
 				return promptContext{}, unavailable()
 			}
-			inputBodies = append(inputBodies, fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, body))
+			inputBodies = append(inputBodies, formatPendingInput(id, format, body, blocksRaw))
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -1237,7 +1243,7 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 		"完整方案、代码、清单写成文档附件，正文只留结论和要点。每回合只发一条消息。\n")
 	builder.WriteString("- 没有要说的，只输出 " + v1.NoReplyToken + "，不要输出别的内容，也不要宣布你保持沉默。\n")
 	builder.WriteString("- 只能提及上面列出的成员：在回复里写 @名字 就是请对方接着回应，只在需要它参与时才这样做。\n")
-	builder.WriteString("- 不要发起结构化提问或交互式表单；需要问什么，直接写在回复里。\n")
+	builder.WriteString("- 不要调用运行器内置的本地阻塞提问工具；需要向用户收集选择、参数或确认时，使用 `podgents topic message post` 的 `--form-file` / `--blocks-file`（`form` / `confirm` / `actions` / 交互式 `checklist`），用户提交后答案会自动回传唤醒你。\n")
 	builder.WriteString("- 使用话题正在使用的语言。\n")
 	return builder.String()
 }
@@ -1245,8 +1251,26 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 // messageLine is one message line in the context: sequence, time, author, body. Display names
 // let the agent tell itself apart from others and avoid repeating what it already said.
 func messageLine(message promptSource, names map[string]string) string {
-	return fmt.Sprintf("#%d %s %s：%s", message.Sequence,
+	line := fmt.Sprintf("#%d %s %s：%s", message.Sequence,
 		message.CreatedAt.Format(time.RFC3339), authorLabel(message, names), message.Body)
+	if summary := topic.SummarizeBlocksForPrompt(message.BlocksRaw); summary != "" {
+		line += "\n" + summary
+	}
+	return line
+}
+
+// formatPendingInput formats a newly arrived message for the pending-inputs section, appending any
+// structured rich block summary so card-only or form-only messages remain visible to the agent.
+func formatPendingInput(id, format, body string, blocksRaw []byte) string {
+	content := body
+	if summary := topic.SummarizeBlocksForPrompt(blocksRaw); summary != "" {
+		if strings.TrimSpace(content) == "" {
+			content = summary
+		} else {
+			content = content + "\n" + summary
+		}
+	}
+	return fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, content)
 }
 
 // participantNames indexes member names by kind:id for author labels in message lines.

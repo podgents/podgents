@@ -12,6 +12,7 @@ import "./styles/plaza.css";
 import "./styles/topicCards.css";
 import "./styles/infra.css";
 import "./styles/console.css";
+import "./styles/automationFlow.css";
 import "./styles/ops.css";
 
 import { App } from "./App";

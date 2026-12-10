@@ -1686,6 +1686,19 @@ export function TopicConversationPane({
                     </div>
                   ) : null
                 }
+                onSubmitInteraction={async (messageId, blockId, payload) => {
+                  await conversation.actions.submitInteraction(messageId, blockId, payload);
+                  onTopicMutated?.();
+                }}
+                onQuickReply={async (text, replyTo) => {
+                  const mentions =
+                    replyTo.author_kind === "agent" &&
+                    topic.participants.some((p) => p.kind === "agent" && p.id === replyTo.author_id)
+                      ? [replyTo.author_id]
+                      : undefined;
+                  await conversation.actions.send(text, { mentions });
+                  onTopicMutated?.();
+                }}
               />
               <div className="chat-composer" ref={composerRef}>
                 <Composer
