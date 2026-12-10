@@ -199,6 +199,32 @@ func (c *Collector) collectClusterMetrics(ctx context.Context, now time.Time) {
 		var nodes []infra.NodeObservation
 		var capacityCPU, capacityMem float64
 		if reached {
+			// Count active pods scheduled on each node so cluster_nodes.pods stays current.
+			podCounts := map[string]int{}
+			podsCollected := false
+			var podList struct {
+				Items []struct {
+					Spec struct {
+						NodeName string `json:"nodeName"`
+					} `json:"spec"`
+					Status struct {
+						Phase string `json:"phase"`
+					} `json:"status"`
+				} `json:"items"`
+			}
+			pCtx, pCancel := context.WithTimeout(ctx, client.Timeout())
+			pStatus, pErr := client.Do(pCtx, http.MethodGet, "/api/v1/pods", nil, &podList)
+			pCancel()
+			if pErr == nil && pStatus >= 200 && pStatus < 300 {
+				podsCollected = true
+				for _, p := range podList.Items {
+					if p.Spec.NodeName == "" || p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" {
+						continue
+					}
+					podCounts[p.Spec.NodeName]++
+				}
+			}
+
 			var readyCount int
 			for _, n := range nodeList.Items {
 				capacityCPU += parseKubeCPUMillicores(n.Status.Allocatable.CPU)
@@ -213,6 +239,11 @@ func (c *Collector) collectClusterMetrics(ctx context.Context, now time.Time) {
 				if ready {
 					readyCount++
 				}
+				var podCount *int
+				if podsCollected {
+					count := podCounts[n.Metadata.Name]
+					podCount = &count
+				}
 				nodes = append(nodes, infra.NodeObservation{
 					Name:           n.Metadata.Name,
 					Role:           nodeRole(n.Metadata.Labels),
@@ -221,6 +252,7 @@ func (c *Collector) collectClusterMetrics(ctx context.Context, now time.Time) {
 					KubeletVersion: n.Status.NodeInfo.KubeletVersion,
 					CPUMillicores:  int(parseKubeCPUMillicores(n.Status.Capacity.CPU)),
 					MemoryBytes:    int64(parseKubeMemoryBytes(n.Status.Capacity.Memory)),
+					PodCount:       podCount,
 				})
 			}
 			totalNodes := len(nodeList.Items)

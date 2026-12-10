@@ -124,13 +124,14 @@ func (s *Service) JoinNode(ctx context.Context, workspaceID, clusterID, actorID 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var clusterState, apiServer, caPEM, joinSecretID, kubernetesVersion, distribution string
+	var clusterState, origin, apiServer, caPEM, joinSecretID, kubernetesVersion, distribution, ingressMode string
+	var ingressHTTPPort, ingressHTTPSPort *int
 	if err := tx.QueryRow(ctx, `
-		SELECT state, api_server, coalesce(ca_cert_pem, ''), coalesce(join_token_secret_id::text, ''),
-		       kubernetes_version, distribution
+		SELECT state, origin, api_server, coalesce(ca_cert_pem, ''), coalesce(join_token_secret_id::text, ''),
+		       kubernetes_version, distribution, coalesce(ingress_mode, ''), ingress_http_port, ingress_https_port
 		FROM clusters WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
-		workspaceID, clusterID).Scan(&clusterState, &apiServer, &caPEM, &joinSecretID,
-		&kubernetesVersion, &distribution); err != nil {
+		workspaceID, clusterID).Scan(&clusterState, &origin, &apiServer, &caPEM, &joinSecretID,
+		&kubernetesVersion, &distribution, &ingressMode, &ingressHTTPPort, &ingressHTTPSPort); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Node{}, Operation{}, errNotFound()
 		}
@@ -151,6 +152,33 @@ func (s *Service) JoinNode(ctx context.Context, workspaceID, clusterID, actorID 
 			"reason": "distribution_not_supported", "distribution": distribution,
 			"detail": detail,
 		})
+	}
+	// Load original install parameters for platform-created clusters so joined nodes keep matching CIDRs, ingress mode, and mirror.
+	var podCIDR, serviceCIDR, mirror string
+	var createStepParams []byte
+	if origin == "created" {
+		_ = tx.QueryRow(ctx, `
+			SELECT st.params
+			FROM infra_operation_steps st
+			JOIN infra_operations op ON op.id = st.operation_id
+			WHERE op.workspace_id = $1 AND op.cluster_id = $2 AND op.kind = 'cluster.create'
+			  AND st.name = 'install_control_plane'
+			ORDER BY op.created_at DESC LIMIT 1`, workspaceID, clusterID).Scan(&createStepParams)
+		if len(createStepParams) > 0 {
+			params := unmarshalMap(createStepParams)
+			podCIDR, _ = params["pod_cidr"].(string)
+			serviceCIDR, _ = params["service_cidr"].(string)
+			mirror, _ = params["mirror"].(string)
+			if role == "control_plane" && distribution == "k3s" {
+				clusterInit, _ := params["cluster_init"].(bool)
+				if !clusterInit {
+					return Node{}, Operation{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+						"reason": "single_cp_sqlite_ha_unsupported",
+						"detail": "单控制面 SQLite 模式的 k3s 集群未启用嵌入式 etcd（--cluster-init），不支持追加控制面节点",
+					})
+				}
+			}
+		}
 	}
 	var machineName, machineOS, machineArch string
 	var machineRevoked *time.Time
@@ -211,6 +239,23 @@ func (s *Service) JoinNode(ctx context.Context, workspaceID, clusterID, actorID 
 		}
 		return Node{}, Operation{}, errUnavailable("")
 	}
+	stepParams := map[string]any{
+		"cluster_id": clusterID, "role": role, "api_server": apiServer,
+		"ca_cert_pem": caPEM, "join_token_secret_id": joinSecretID,
+		"kubernetes_version": kubernetesVersion, "distribution": distribution,
+		"mirror": mirror,
+	}
+	if role == "control_plane" {
+		stepParams["pod_cidr"] = podCIDR
+		stepParams["service_cidr"] = serviceCIDR
+		stepParams["ingress_mode"] = ingressMode
+		if ingressHTTPPort != nil {
+			stepParams["ingress_http_port"] = *ingressHTTPPort
+		}
+		if ingressHTTPSPort != nil {
+			stepParams["ingress_https_port"] = *ingressHTTPSPort
+		}
+	}
 	operationID, err := s.createOperation(ctx, tx, workspaceID, actorID, operationSpec{
 		Kind:      "node.join",
 		State:     v1.InfraOpQueued,
@@ -223,11 +268,7 @@ func (s *Service) JoinNode(ctx context.Context, workspaceID, clusterID, actorID 
 		Steps: []stepSpec{{
 			Name:      "join_node",
 			MachineID: in.MachineID,
-			Params: map[string]any{
-				"cluster_id": clusterID, "role": role, "api_server": apiServer,
-				"ca_cert_pem": caPEM, "join_token_secret_id": joinSecretID,
-				"kubernetes_version": kubernetesVersion, "distribution": distribution,
-			},
+			Params:    stepParams,
 		}},
 	}, meta)
 	if err != nil {
@@ -331,12 +372,34 @@ func (s *Service) DrainNode(ctx context.Context, workspaceID, clusterID, nodeID,
 	if timeout <= 0 || timeout > 300 {
 		timeout = 30
 	}
-	operationID, operation, err := s.beginControlPlaneOperation(ctx, workspaceID, clusterID, actorID, "node.drain", nodeID,
+	operationID, _, err := s.beginControlPlaneOperation(ctx, workspaceID, clusterID, actorID, "node.drain", nodeID,
 		map[string]any{"node_id": nodeID, "node_name": node.Name, "timeout_seconds": timeout},
 		[]string{"cordon_node", "evict_pods"}, meta)
 	if err != nil {
 		return Operation{}, err
 	}
+	return s.executeDrainOperationWithClient(ctx, client, workspaceID, operationID, clusterID, nodeID, node.Name, timeout)
+}
+
+func (s *Service) executeDrainOperation(ctx context.Context, workspaceID, operationID, clusterID, nodeID string, timeout int) (Operation, error) {
+	node, err := s.getNode(ctx, workspaceID, nodeID)
+	if err != nil {
+		return s.finishFailedControlPlane(ctx, workspaceID, operationID, "cordon_node", "node_not_found", "节点不存在，无法排空")
+	}
+	if node.State == string(v1.NodeRemoved) || node.State == string(v1.NodeDrained) {
+		return s.finishFailedControlPlane(ctx, workspaceID, operationID, "cordon_node", "node_not_drainable", "节点当前状态不允许排空："+node.State)
+	}
+	client, err := s.kubeClient(ctx, workspaceID, clusterID)
+	if err != nil {
+		return s.finishFailedControlPlane(ctx, workspaceID, operationID, "cordon_node", "cluster_unreachable", "无法连接集群执行排空")
+	}
+	if timeout <= 0 || timeout > 300 {
+		timeout = 30
+	}
+	return s.executeDrainOperationWithClient(ctx, client, workspaceID, operationID, clusterID, nodeID, node.Name, timeout)
+}
+
+func (s *Service) executeDrainOperationWithClient(ctx context.Context, client *kubeClient, workspaceID, operationID, clusterID, nodeID, nodeName string, timeout int) (Operation, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Operation{}, errUnavailable("")
@@ -350,17 +413,17 @@ func (s *Service) DrainNode(ctx context.Context, workspaceID, clusterID, nodeID,
 	}
 
 	// 1) cordon: prevent new pods from being scheduled onto the node.
-	if err := client.patchUnschedulable(ctx, node.Name, true); err != nil {
+	if err := client.patchUnschedulable(ctx, nodeName, true); err != nil {
 		return s.finishFailedControlPlane(ctx, workspaceID, operationID, "cordon_node", "cluster_unreachable",
 			"节点 cordon 失败，未能修改集群状态："+err.Error())
 	}
 	s.finishControlPlaneStep(ctx, workspaceID, operationID, "cordon_node", "节点已标记为不可调度", nil)
-	if err := s.appendLog(ctx, workspaceID, operationID, "info", "cordon_node", "cordon 完成", map[string]any{"node": node.Name}); err != nil {
+	if err := s.appendLog(ctx, workspaceID, operationID, "info", "cordon_node", "cordon 完成", map[string]any{"node": nodeName}); err != nil {
 		return Operation{}, err
 	}
 
-	// 2) Evict non-DaemonSet pods; aggregate blockers on PDB rejection.
-	pods, err := client.listPodsOnNode(ctx, node.Name)
+	// 2) Evict non-DaemonSet, non-static, non-terminal pods; aggregate blockers on PDB rejection.
+	pods, err := client.listPodsOnNode(ctx, nodeName)
 	if err != nil {
 		return s.finishFailedControlPlane(ctx, workspaceID, operationID, "evict_pods", "cluster_unreachable",
 			"读取节点 Pod 失败："+err.Error())
@@ -368,7 +431,7 @@ func (s *Service) DrainNode(ctx context.Context, workspaceID, clusterID, nodeID,
 	blockers := make([]map[string]any, 0)
 	evicted := 0
 	for _, pod := range pods {
-		if pod.DaemonSet || pod.Terminating {
+		if pod.isDrainExempt() || pod.Terminating {
 			continue
 		}
 		status, evictErr := client.evictPod(ctx, pod.Namespace, pod.Name)
@@ -402,14 +465,21 @@ func (s *Service) DrainNode(ctx context.Context, workspaceID, clusterID, nodeID,
 	}
 	deadline := s.now().Add(time.Duration(timeout) * time.Second)
 	for {
-		remaining, err := client.listPodsOnNode(ctx, node.Name)
+		remaining, err := client.listPodsOnNode(ctx, nodeName)
 		if err != nil {
+			if ctx.Err() != nil {
+				cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancelCleanup()
+				_, _ = s.finishFailedControlPlane(cleanupCtx, workspaceID, operationID, "evict_pods", "drain_cancelled",
+					"请求中断，排空未完成，节点状态已回退为排空失败")
+				return Operation{}, ctx.Err()
+			}
 			return s.finishFailedControlPlane(ctx, workspaceID, operationID, "evict_pods", "cluster_unreachable",
 				"等待 Pod 退出时读取节点失败："+err.Error())
 		}
 		active := 0
 		for _, pod := range remaining {
-			if !pod.DaemonSet {
+			if !pod.isDrainExempt() {
 				active++
 			}
 		}
@@ -422,6 +492,10 @@ func (s *Service) DrainNode(ctx context.Context, workspaceID, clusterID, nodeID,
 		}
 		select {
 		case <-ctx.Done():
+			cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelCleanup()
+			_, _ = s.finishFailedControlPlane(cleanupCtx, workspaceID, operationID, "evict_pods", "drain_cancelled",
+				"请求中断，排空未完成，节点状态已回退为排空失败")
 			return Operation{}, ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
@@ -432,14 +506,14 @@ func (s *Service) DrainNode(ctx context.Context, workspaceID, clusterID, nodeID,
 		WHERE workspace_id = $1 AND id = $2`, workspaceID, nodeID, s.now()); err != nil {
 		return Operation{}, errUnavailable("")
 	}
-	operation, err = s.completeControlPlaneOperation(ctx, workspaceID, operationID)
+	operation, err := s.completeControlPlaneOperation(ctx, workspaceID, operationID)
 	if err != nil {
 		return Operation{}, err
 	}
 	return operation, nil
 }
 
-// RemoveNode removes a drained node from the cluster. Rejects with workload impact when not drained.
+// RemoveNode removes a drained node from the cluster and schedules agent uninstall on platform-managed machines.
 func (s *Service) RemoveNode(ctx context.Context, workspaceID, clusterID, nodeID, actorID string, meta RequestMeta) (NodeRemovalResult, error) {
 	node, err := s.getNode(ctx, workspaceID, nodeID)
 	if err != nil {
@@ -462,7 +536,7 @@ func (s *Service) RemoveNode(ctx context.Context, workspaceID, clusterID, nodeID
 		}
 		blocking := make([]map[string]any, 0)
 		for _, pod := range pods {
-			if pod.DaemonSet {
+			if pod.isDrainExempt() {
 				continue
 			}
 			blocking = append(blocking, map[string]any{"namespace": pod.Namespace, "pod": pod.Name})
@@ -475,14 +549,43 @@ func (s *Service) RemoveNode(ctx context.Context, workspaceID, clusterID, nodeID
 			})
 		}
 	}
-	operationID, _, err := s.beginControlPlaneOperation(ctx, workspaceID, clusterID, actorID, "node.remove", nodeID,
-		map[string]any{"node_id": nodeID, "node_name": node.Name, "detail": "从集群移除节点对象；不销毁真实机器"},
-		[]string{"delete_node"}, meta)
+
+	var origin, distribution string
+	_ = s.pool.QueryRow(ctx, `
+		SELECT origin, distribution FROM clusters WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, clusterID).Scan(&origin, &distribution)
+	needsAgentUninstall := origin == "created" && node.MachineID != nil && *node.MachineID != "" && node.MachineDaemonState != "revoked"
+	steps := []stepSpec{{Name: "delete_node"}}
+	if needsAgentUninstall {
+		steps = append(steps, stepSpec{
+			Name:      "uninstall_node",
+			MachineID: *node.MachineID,
+			Params: map[string]any{
+				"cluster_id": clusterID, "node_id": nodeID, "node_name": node.Name,
+				"role": node.Role, "distribution": distribution,
+			},
+		})
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return NodeRemovalResult{}, errUnavailable("")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	operationID, err := s.createOperation(ctx, tx, workspaceID, actorID, operationSpec{
+		Kind:      "node.remove",
+		State:     v1.InfraOpRunning,
+		ClusterID: clusterID,
+		NodeID:    nodeID,
+		Target:    map[string]any{"node_id": nodeID, "node_name": node.Name, "detail": "从集群移除节点对象并卸载节点组件；不销毁真实机器"},
+		Steps:     steps,
+	}, meta)
 	if err != nil {
 		return NodeRemovalResult{}, err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return NodeRemovalResult{}, errUnavailable("")
+	}
 	if err := client.deleteNode(ctx, node.Name); err != nil {
-		// 403 is a permissions problem (permanent, retrying is pointless); only network/gateway errors are "cluster unreachable".
 		var statusErr *kubeStatusError
 		if errors.As(err, &statusErr) && statusErr.Status == http.StatusForbidden {
 			_, _ = s.finishFailedControlPlane(ctx, workspaceID, operationID, "delete_node", "node_delete_forbidden",
@@ -501,6 +604,33 @@ func (s *Service) RemoveNode(ctx context.Context, workspaceID, clusterID, nodeID
 		})
 	}
 	s.finishControlPlaneStep(ctx, workspaceID, operationID, "delete_node", "节点对象已从集群删除", nil)
+	if needsAgentUninstall {
+		// Transition node to removing while the daemon uninstalls the local agent; machine_id is released upon completion.
+		stateTx, stateErr := s.pool.Begin(ctx)
+		if stateErr != nil {
+			return NodeRemovalResult{}, errUnavailable("")
+		}
+		defer func() { _ = stateTx.Rollback(ctx) }()
+		_ = setNodeState(ctx, stateTx, workspaceID, nodeID, v1.NodeRemoving, s.now())
+		_, _ = s.refreshOperation(ctx, stateTx, operationID)
+		if err := stateTx.Commit(ctx); err != nil {
+			return NodeRemovalResult{}, errUnavailable("")
+		}
+		operation, err := s.GetOperation(ctx, workspaceID, operationID)
+		if err != nil {
+			return NodeRemovalResult{}, err
+		}
+		updated, err := s.getNode(ctx, workspaceID, nodeID)
+		if err != nil {
+			return NodeRemovalResult{}, err
+		}
+		return NodeRemovalResult{
+			Node:      updated,
+			Operation: operation,
+			External:  true,
+			Detail:    "节点对象已删除，正在机器端卸载节点组件并释放机器关联",
+		}, nil
+	}
 	operation, err := s.completeControlPlaneOperation(ctx, workspaceID, operationID)
 	if err != nil {
 		return NodeRemovalResult{}, err
@@ -515,6 +645,41 @@ func (s *Service) RemoveNode(ctx context.Context, workspaceID, clusterID, nodeID
 		External:  true,
 		Detail:    "节点已从集群移出；真实机器与 Daemon 不受影响",
 	}, nil
+}
+
+func (s *Service) retryRemoveNodeOperation(ctx context.Context, workspaceID, operationID, clusterID, nodeID string) (Operation, error) {
+	op, err := s.GetOperation(ctx, workspaceID, operationID)
+	if err != nil {
+		return Operation{}, err
+	}
+	deleteQueued := false
+	hasUninstallStep := false
+	for _, step := range op.Steps {
+		if step.Name == "delete_node" && step.State == "queued" {
+			deleteQueued = true
+		}
+		if step.Name == "uninstall_node" {
+			hasUninstallStep = true
+		}
+	}
+	if deleteQueued {
+		node, err := s.getNode(ctx, workspaceID, nodeID)
+		if err != nil {
+			return s.finishFailedControlPlane(ctx, workspaceID, operationID, "delete_node", "node_not_found", "节点不存在")
+		}
+		client, err := s.kubeClient(ctx, workspaceID, clusterID)
+		if err != nil {
+			return s.finishFailedControlPlane(ctx, workspaceID, operationID, "delete_node", "cluster_unreachable", "无法连接集群")
+		}
+		if err := client.deleteNode(ctx, node.Name); err != nil {
+			return s.finishFailedControlPlane(ctx, workspaceID, operationID, "delete_node", "cluster_unreachable", "删除节点对象失败："+err.Error())
+		}
+		s.finishControlPlaneStep(ctx, workspaceID, operationID, "delete_node", "节点对象已从集群删除", nil)
+	}
+	if !hasUninstallStep {
+		return s.completeControlPlaneOperation(ctx, workspaceID, operationID)
+	}
+	return s.GetOperation(ctx, workspaceID, operationID)
 }
 
 // --- Control-plane step recording ---
@@ -767,7 +932,14 @@ type podOnNode struct {
 	Namespace   string
 	Name        string
 	DaemonSet   bool
+	Static      bool
+	Terminal    bool
 	Terminating bool
+}
+
+// isDrainExempt reports whether a pod should be skipped during drain eviction and live workload checks.
+func (p podOnNode) isDrainExempt() bool {
+	return p.DaemonSet || p.Static || p.Terminal
 }
 
 func (c *kubeClient) listPodsOnNode(ctx context.Context, nodeName string) ([]podOnNode, error) {
@@ -784,13 +956,17 @@ func (c *kubeClient) listPodsOnNode(ctx context.Context, nodeName string) ([]pod
 	var decoded struct {
 		Items []struct {
 			Metadata struct {
-				Name              string  `json:"name"`
-				Namespace         string  `json:"namespace"`
-				DeletionTimestamp *string `json:"deletionTimestamp"`
+				Name              string            `json:"name"`
+				Namespace         string            `json:"namespace"`
+				DeletionTimestamp *string           `json:"deletionTimestamp"`
+				Annotations       map[string]string `json:"annotations"`
 				OwnerReferences   []struct {
 					Kind string `json:"kind"`
 				} `json:"ownerReferences"`
 			} `json:"metadata"`
+			Status struct {
+				Phase string `json:"phase"`
+			} `json:"status"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(&decoded); err != nil {
@@ -801,6 +977,8 @@ func (c *kubeClient) listPodsOnNode(ctx context.Context, nodeName string) ([]pod
 		pod := podOnNode{
 			Namespace:   item.Metadata.Namespace,
 			Name:        item.Metadata.Name,
+			Static:      strings.TrimSpace(item.Metadata.Annotations["kubernetes.io/config.mirror"]) != "",
+			Terminal:    item.Status.Phase == "Succeeded" || item.Status.Phase == "Failed",
 			Terminating: item.Metadata.DeletionTimestamp != nil,
 		}
 		for _, owner := range item.Metadata.OwnerReferences {

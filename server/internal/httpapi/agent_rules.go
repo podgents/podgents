@@ -127,6 +127,55 @@ func agentReleaseIntentPoint(r *http.Request, point v1.PermissionPoint) (v1.Perm
 	return "", false
 }
 
+// resolveAgentInfraPoint maps dynamic infrastructure routes to the exact permission point
+// required for the target cluster, scope, or operation kind.
+func (s *Server) resolveAgentInfraPoint(r *http.Request, run *auth.RunActor, pattern string, declared v1.PermissionPoint) (v1.PermissionPoint, bool) {
+	trimmed := strings.Trim(strings.TrimPrefix(pattern, "/api/v1"), "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) < 4 || parts[0] != "workspaces" {
+		return "", false
+	}
+	workspaceID := parts[1]
+
+	// Retry / cancel infra operations dynamically match the operation kind's permission point.
+	if r.Method == http.MethodPost && len(parts) == 5 && parts[2] == "infra-operations" && (parts[4] == "retry" || parts[4] == "cancel") {
+		if s.Infra == nil {
+			return "", false
+		}
+		op, err := s.Infra.GetOperation(r.Context(), workspaceID, parts[3])
+		if err != nil {
+			return "", false
+		}
+		return permissionForOperation(op.Kind), true
+	}
+
+	// Self-hosted (created) clusters allow credential rotation with PermClusterCreate when PermClusterAdopt is not held.
+	if r.Method == http.MethodPut && len(parts) == 5 && parts[2] == "clusters" && parts[4] == "credential" && declared == v1.PermClusterAdopt {
+		if s.Infra == nil {
+			return "", false
+		}
+		cluster, err := s.Infra.GetCluster(r.Context(), workspaceID, parts[3])
+		if err != nil || cluster.Origin != "created" {
+			return "", false
+		}
+		if !s.agentHasPoint(r.Context(), run, v1.PermClusterAdopt, "") && s.agentHasPoint(r.Context(), run, v1.PermClusterCreate, "") {
+			return v1.PermClusterCreate, true
+		}
+		return "", false
+	}
+
+	// App-scoped owners holding PermAppConfigSave may delete an app's environment scope without PermEnvManage.
+	if r.Method == http.MethodDelete && len(parts) == 7 && parts[2] == "apps" && parts[4] == "environments" && parts[6] == "scope" && declared == v1.PermEnvManage {
+		appID := parts[3]
+		if !s.agentHasPoint(r.Context(), run, v1.PermEnvManage, "") && s.agentHasPoint(r.Context(), run, v1.PermAppConfigSave, appID) {
+			return v1.PermAppConfigSave, true
+		}
+		return "", false
+	}
+
+	return "", false
+}
+
 // operationHeader lets an Agent retry the same operation after approval.
 const operationHeader = "X-PodGents-Operation-Id"
 
@@ -165,6 +214,9 @@ func (s *Server) agentRouteGuard(next http.Handler) http.Handler {
 		point := rule.point
 		if intentPoint, isIntent := agentReleaseIntentPoint(r, point); isIntent {
 			point = intentPoint
+		}
+		if infraPoint, ok := s.resolveAgentInfraPoint(r, principal.Run, pattern, point); ok {
+			point = infraPoint
 		}
 		startedAt := time.Now()
 		usedOperation, topicID, provenance, err := s.authorizeAgentRequest(r, principal, rule, point, pattern)
@@ -286,6 +338,11 @@ func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal
 	// body, avoiding buffering large uploads that cannot require elevation.
 	operationID := strings.TrimSpace(r.Header.Get(operationHeader))
 	appID := pathParam(r, "app_id")
+	if appID == "" {
+		if parts := strings.Split(strings.Trim(strings.TrimPrefix(pattern, "/api/v1"), "/"), "/"); len(parts) >= 4 && parts[0] == "workspaces" && parts[2] == "apps" {
+			appID = parts[3]
+		}
+	}
 	if appID == "" && point == v1.PermAppLogs {
 		src := strings.TrimSpace(r.URL.Query().Get("source"))
 		if src == "" || src == "app" {

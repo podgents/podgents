@@ -192,15 +192,18 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 			"detail": "安装包源只支持默认官方源或 cn 国内安装包镜像",
 		})
 	}
-	requiredPorts := []int{6443, 10250, 8472, 10256, 2379, 2380}
+	controlPlanePorts := []int{6443, 10250, 8472, 10256, 2379, 2380}
+	workerPorts := []int{10250, 8472, 10256}
 	if distro.ID == "rke2" {
-		requiredPorts = append(requiredPorts, 9345)
+		controlPlanePorts = append(controlPlanePorts, 9345)
 	}
 	switch ingressMode {
 	case "exclusive":
-		requiredPorts = append(requiredPorts, 80, 443)
+		controlPlanePorts = append(controlPlanePorts, 80, 443)
+		workerPorts = append(workerPorts, 80, 443)
 	case "shared":
-		requiredPorts = append(requiredPorts, ingressHTTPPort, ingressHTTPSPort)
+		controlPlanePorts = append(controlPlanePorts, ingressHTTPPort, ingressHTTPSPort)
+		workerPorts = append(workerPorts, ingressHTTPPort, ingressHTTPSPort)
 	}
 	seen := map[string]bool{}
 	controlPlanes := 0
@@ -257,6 +260,10 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 		targetMachines = append(targetMachines, map[string]any{
 			"machine_id": machine.MachineID, "machine": name, "role": role,
 		})
+		rolePorts := workerPorts
+		if role == "control_plane" {
+			rolePorts = controlPlanePorts
+		}
 		steps = append(steps, stepSpec{
 			Name:      "precheck",
 			MachineID: machine.MachineID,
@@ -268,7 +275,7 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 					"min_cpu_millicores":  2000,
 					"min_memory_bytes":    int64(2 * 1024 * 1024 * 1024),
 					"min_disk_bytes":      int64(10 * 1024 * 1024 * 1024),
-					"required_ports":      requiredPorts,
+					"required_ports":      rolePorts,
 					"forbidden_processes": []string{"k3s", "rke2", "kubelet", "kubeadm", "kube-apiserver", "etcd"},
 					"note":                "已有 Kubernetes 组件时不覆盖、不重装，直接判定不支持",
 				},
@@ -493,14 +500,22 @@ func (s *Service) CreateCluster(ctx context.Context, workspaceID, actorID string
 			controlPlane = machineID
 			continue
 		}
+		joinParams := map[string]any{
+			"cluster_id": clusterID, "role": role, "api_server": "",
+			"join_token_secret_id": "", "kubernetes_version": version,
+			"distribution": distribution, "mirror": mirror,
+		}
+		if role == "control_plane" {
+			joinParams["pod_cidr"] = podCIDR
+			joinParams["service_cidr"] = serviceCIDR
+			joinParams["ingress_mode"] = ingressMode
+			joinParams["ingress_http_port"] = ingressHTTPPort
+			joinParams["ingress_https_port"] = ingressHTTPSPort
+		}
 		joinStep := stepSpec{
 			Name:      "join_node",
 			MachineID: machineID,
-			Params: map[string]any{
-				"cluster_id": clusterID, "role": role, "api_server": "",
-				"join_token_secret_id": "", "kubernetes_version": version,
-				"distribution": distribution, "mirror": mirror,
-			},
+			Params:    joinParams,
 		}
 		if role == "control_plane" {
 			controlPlaneJoins = append(controlPlaneJoins, joinStep)
@@ -731,6 +746,42 @@ func (s *Service) applyStepExtras(ctx context.Context, tx pgx.Tx, workspaceID, o
 			workspaceID, *clusterID, apiServer, version, distribution, connectivity, capabilities, now); err != nil {
 			return errUnavailable("")
 		}
+	case "apply_control_plane_rbac":
+		if clusterID == nil {
+			return nil
+		}
+		kubeSecretID, _ := result["kube_token_secret_id"].(string)
+		caPEM, _ := result["ca_cert_pem"].(string)
+		var credExpiresAt *time.Time
+		if rawExp, ok := result["kube_token_expires_at"].(string); ok && rawExp != "" {
+			if parsed, err := time.Parse(time.RFC3339, rawExp); err == nil {
+				utc := parsed.UTC()
+				credExpiresAt = &utc
+			}
+		}
+		if kubeSecretID != "" {
+			var previousSecretID string
+			_ = tx.QueryRow(ctx, `
+				SELECT coalesce(credential_secret_id::text, '') FROM clusters
+				WHERE workspace_id = $1 AND id = $2`, workspaceID, *clusterID).Scan(&previousSecretID)
+			if previousSecretID != "" && previousSecretID != kubeSecretID {
+				if _, err := tx.Exec(ctx, `
+					UPDATE secrets SET cleared_at = $2
+					WHERE workspace_id = $1 AND id = $3 AND cleared_at IS NULL`,
+					workspaceID, now, previousSecretID); err != nil {
+					return errUnavailable("")
+				}
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE clusters SET credential_secret_id = $3::uuid,
+				       credential_expires_at = coalesce($4, credential_expires_at),
+				       ca_cert_pem = coalesce(NULLIF($5,''), ca_cert_pem),
+				       updated_at = $6, version = version + 1
+				WHERE workspace_id = $1 AND id = $2`,
+				workspaceID, *clusterID, kubeSecretID, credExpiresAt, caPEM, now); err != nil {
+				return errUnavailable("")
+			}
+		}
 	case "verify_cluster":
 		if clusterID == nil {
 			return nil
@@ -762,7 +813,7 @@ func (s *Service) applyStepExtras(ctx context.Context, tx pgx.Tx, workspaceID, o
 		if machineID == "" || reportedName == "" {
 			return nil
 		}
-		if indexOf(observed, reportedName) >= 0 {
+		if indexOf(observed, reportedName) < len(observed) {
 			// Rows under this machine that are neither the real node name nor in this observation are legacy placeholders:
 			// mark them removed and release the machine link (the unique index allows one machine per node), keeping the
 			// row and timeline, without deleting or touching nodes and workloads that really exist in the cluster.

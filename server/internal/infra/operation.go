@@ -515,6 +515,12 @@ func (s *Service) ClaimStep(ctx context.Context, workspaceID, machineID string) 
 		&step.Name, &step.Seq, &step.Attempt, &params, &clusterID, &environmentID, &step.LeaseExpiresAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			// Commit lease-expiration updates even when no queued step is available to claim.
+			if len(expiredOperations) > 0 {
+				if commitErr := tx.Commit(ctx); commitErr != nil {
+					return nil, errUnavailable("")
+				}
+			}
 			return nil, nil
 		}
 		return nil, errUnavailable("")
@@ -552,6 +558,88 @@ func (s *Service) ClaimStep(ctx context.Context, workspaceID, machineID string) 
 		return nil, errUnavailable("")
 	}
 	return &step, nil
+}
+
+// ReapExpiredSteps transitions running steps whose leases have expired to blocked across all workspaces.
+func (s *Service) ReapExpiredSteps(ctx context.Context) (int, error) {
+	if s.pool == nil {
+		return 0, nil
+	}
+	now := s.now()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, errUnavailable("")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		UPDATE infra_operation_steps SET state = 'blocked', lease_expires_at = NULL, updated_at = $1,
+		       error = jsonb_build_object('code','lease_expired','message','执行租约到期，需确认后重试',
+		                                  'stage', name, 'at', to_jsonb($1::timestamptz))
+		WHERE state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < $1
+		RETURNING operation_id, coalesce(machine_id::text, '')`, now)
+	if err != nil {
+		return 0, errUnavailable("")
+	}
+	type expiredItem struct {
+		operationID string
+		machineID   string
+	}
+	expired := make([]expiredItem, 0)
+	seen := map[string]bool{}
+	for rows.Next() {
+		var item expiredItem
+		if err := rows.Scan(&item.operationID, &item.machineID); err != nil {
+			rows.Close()
+			return 0, errUnavailable("")
+		}
+		if !seen[item.operationID] {
+			seen[item.operationID] = true
+			expired = append(expired, item)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, errUnavailable("")
+	}
+	if len(expired) == 0 {
+		return 0, nil
+	}
+	for _, item := range expired {
+		if _, err := s.refreshOperation(ctx, tx, item.operationID); err != nil {
+			return 0, errUnavailable("")
+		}
+		attrs := map[string]any{"source": "lease_reaper"}
+		if item.machineID != "" {
+			attrs["machine_id"] = item.machineID
+		}
+		if err := s.appendLogTx(ctx, tx, item.operationID, "warn", "", "lease_expired", attrs); err != nil {
+			return 0, errUnavailable("")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, errUnavailable("")
+	}
+	return len(expired), nil
+}
+
+// StartOperationReaper periodically expires stale step leases so offline machines never leave operations stuck running.
+func (s *Service) StartOperationReaper(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reapCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, _ = s.ReapExpiredSteps(reapCtx)
+			cancel()
+		}
+	}
 }
 
 // StepProgress is a stage log reported by an executor machine.
@@ -642,13 +730,13 @@ func (s *Service) ReportStepResult(ctx context.Context, workspaceID, machineID, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var operationID, stepName, stepState, ownerMachine string
+	var operationID, stepName, stepState, opState, ownerMachine string
 	var clusterID, nodeID *string
 	err = tx.QueryRow(ctx, `
-		SELECT st.operation_id, st.name, st.state, coalesce(st.machine_id::text, ''), op.cluster_id, op.node_id
+		SELECT st.operation_id, st.name, st.state, op.state, coalesce(st.machine_id::text, ''), op.cluster_id, op.node_id
 		FROM infra_operation_steps st JOIN infra_operations op ON op.id = st.operation_id
 		WHERE st.workspace_id = $1 AND st.id = $2 FOR UPDATE OF st`, workspaceID, stepID,
-	).Scan(&operationID, &stepName, &stepState, &ownerMachine, &clusterID, &nodeID)
+	).Scan(&operationID, &stepName, &stepState, &opState, &ownerMachine, &clusterID, &nodeID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Operation{}, errNotFound()
@@ -658,7 +746,14 @@ func (s *Service) ReportStepResult(ctx context.Context, workspaceID, machineID, 
 	if ownerMachine != machineID {
 		return Operation{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "step_not_owned_by_machine"})
 	}
-	if stepState == "succeeded" || stepState == "failed" || stepState == "blocked" {
+	if opState == string(v1.InfraOpCancelled) {
+		// Ignore late step reports after an operator cancelled the operation.
+		if err := tx.Commit(ctx); err != nil {
+			return Operation{}, errUnavailable("")
+		}
+		return s.GetOperation(ctx, workspaceID, operationID)
+	}
+	if stepState == "succeeded" || stepState == "failed" || stepState == "blocked" || stepState == "skipped" {
 		// Idempotent: repeated reports do not change a settled result; return the current operation snapshot.
 		if err := tx.Commit(ctx); err != nil {
 			return Operation{}, errUnavailable("")
@@ -702,7 +797,7 @@ func (s *Service) ReportStepResult(ctx context.Context, workspaceID, machineID, 
 		}
 		result[key+"_secret_id"] = secretID
 		result[key+"_configured"] = true
-		if stepName == "init_cluster" && key == "kube_token" {
+		if (stepName == "init_cluster" || stepName == "apply_control_plane_rbac") && key == "kube_token" {
 			if exp := parseJWTCredentialExpiry(value); exp != nil {
 				result["kube_token_expires_at"] = exp.Format(time.RFC3339)
 			}
@@ -876,10 +971,11 @@ func (s *Service) RetryOperation(ctx context.Context, workspaceID, operationID, 
 
 	var state string
 	var kind string
-	var clusterID *string
+	var clusterID, nodeID *string
+	var targetRaw []byte
 	if err := tx.QueryRow(ctx, `
-		SELECT state, kind, cluster_id FROM infra_operations
-		WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, workspaceID, operationID).Scan(&state, &kind, &clusterID); err != nil {
+		SELECT state, kind, cluster_id, node_id, target FROM infra_operations
+		WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, workspaceID, operationID).Scan(&state, &kind, &clusterID, &nodeID, &targetRaw); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Operation{}, errNotFound()
 		}
@@ -888,11 +984,20 @@ func (s *Service) RetryOperation(ctx context.Context, workspaceID, operationID, 
 	if state != string(v1.InfraOpFailed) && state != string(v1.InfraOpBlocked) && state != string(v1.InfraOpUnknown) {
 		return Operation{}, errConflict("operation_not_retryable", map[string]any{"state": state})
 	}
+	switch kind {
+	case "cluster.precheck", "cluster.create", "cluster.destroy", "cluster.reconcile",
+		"node.join", "node.drain", "node.remove", "ingress.apply":
+	default:
+		// Control-plane one-shot operations such as cluster.adopt and cluster.detach have no machine claim loop.
+		return Operation{}, errConflict("operation_not_retryable", map[string]any{
+			"kind": kind, "detail": "该类型操作不支持重试，请使用重新核验或重新发起操作",
+		})
+	}
 	now := s.now()
 	if _, err := tx.Exec(ctx, `
 		UPDATE infra_operation_steps SET state = 'queued', error = NULL, lease_expires_at = NULL,
 		       attempt = attempt + 1, started_at = NULL, finished_at = NULL, updated_at = $2
-		WHERE operation_id = $1 AND state IN ('failed', 'blocked')`, operationID, now); err != nil {
+		WHERE operation_id = $1 AND state IN ('failed', 'blocked', 'skipped')`, operationID, now); err != nil {
 		return Operation{}, errUnavailable("")
 	}
 	if _, err := tx.Exec(ctx, `
@@ -910,6 +1015,13 @@ func (s *Service) RetryOperation(ctx context.Context, workspaceID, operationID, 
 			}
 		}
 	}
+	if kind == "cluster.destroy" && clusterID != nil {
+		if _, err := tx.Exec(ctx, `
+			UPDATE clusters SET state = 'destroying', updated_at = $3, version = version + 1
+			WHERE workspace_id = $1 AND id = $2 AND state = 'failed'`, workspaceID, *clusterID, now); err != nil {
+			return Operation{}, errUnavailable("")
+		}
+	}
 	if err := s.appendLogTx(ctx, tx, operationID, "info", "", "operation_retried", map[string]any{"actor_id": actorID}); err != nil {
 		return Operation{}, errUnavailable("")
 	}
@@ -923,15 +1035,116 @@ func (s *Service) RetryOperation(ctx context.Context, workspaceID, operationID, 
 	if err := tx.Commit(ctx); err != nil {
 		return Operation{}, errUnavailable("")
 	}
-	if kind == "ingress.apply" {
-		// Control-plane steps have no machine claim loop, so continue the unsuccessful steps immediately after retry.
+	switch kind {
+	case "ingress.apply":
 		return s.runGatewayOperation(ctx, workspaceID, operationID)
-	}
-	if kind == "cluster.create" || kind == "cluster.reconcile" {
-		// Verification steps for self-built clusters also run on the control plane, so continue at once when only those remain after retry.
+	case "cluster.create", "cluster.reconcile":
 		if err := s.runClusterControlPlaneSteps(ctx, workspaceID, operationID); err != nil {
 			return Operation{}, err
 		}
+	case "node.drain":
+		if clusterID != nil && nodeID != nil {
+			target := unmarshalMap(targetRaw)
+			timeout, _ := toInt(target["timeout_seconds"])
+			return s.executeDrainOperation(ctx, workspaceID, operationID, *clusterID, *nodeID, timeout)
+		}
+	case "node.remove":
+		if clusterID != nil && nodeID != nil {
+			return s.retryRemoveNodeOperation(ctx, workspaceID, operationID, *clusterID, *nodeID)
+		}
+	}
+	return s.GetOperation(ctx, workspaceID, operationID)
+}
+
+// CancelOperation cancels a queued, running, blocked, failed, or unknown infrastructure operation
+// and reconciles cluster/node state so no resource remains stuck in a transitional state.
+func (s *Service) CancelOperation(ctx context.Context, workspaceID, operationID, actorID string, meta RequestMeta) (Operation, error) {
+	if !isUUID(operationID) {
+		return Operation{}, errInvalid("operation_id", "")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Operation{}, errUnavailable("")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var state, kind string
+	var clusterID, nodeID *string
+	if err := tx.QueryRow(ctx, `
+		SELECT state, kind, cluster_id, node_id FROM infra_operations
+		WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, workspaceID, operationID).Scan(&state, &kind, &clusterID, &nodeID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Operation{}, errNotFound()
+		}
+		return Operation{}, errUnavailable("")
+	}
+	if state == string(v1.InfraOpSucceeded) || state == string(v1.InfraOpCancelled) {
+		return Operation{}, errConflict("operation_not_cancellable", map[string]any{"state": state})
+	}
+	now := s.now()
+	if _, err := tx.Exec(ctx, `
+		UPDATE infra_operation_steps
+		SET state = 'skipped', lease_expires_at = NULL, finished_at = coalesce(finished_at, $2), updated_at = $2
+		WHERE operation_id = $1 AND state IN ('queued', 'running', 'blocked')`, operationID, now); err != nil {
+		return Operation{}, errUnavailable("")
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE infra_operations
+		SET state = 'cancelled', finished_at = $2, updated_at = $2, version = version + 1
+		WHERE id = $1`, operationID, now); err != nil {
+		return Operation{}, errUnavailable("")
+	}
+	switch kind {
+	case "cluster.create", "cluster.destroy":
+		if clusterID != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE clusters SET state = 'failed', updated_at = $3, version = version + 1
+				WHERE workspace_id = $1 AND id = $2 AND state IN ('installing', 'destroying')`,
+				workspaceID, *clusterID, now); err != nil {
+				return Operation{}, errUnavailable("")
+			}
+		}
+	case "node.join":
+		if nodeID != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE cluster_nodes SET state = 'not_ready', updated_at = $3, version = version + 1
+				WHERE workspace_id = $1 AND id = $2 AND state = 'joining'`,
+				workspaceID, *nodeID, now); err != nil {
+				return Operation{}, errUnavailable("")
+			}
+		}
+	case "node.drain":
+		if nodeID != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE cluster_nodes SET state = 'drain_failed', updated_at = $3, version = version + 1
+				WHERE workspace_id = $1 AND id = $2 AND state = 'draining'`,
+				workspaceID, *nodeID, now); err != nil {
+				return Operation{}, errUnavailable("")
+			}
+		}
+	case "node.remove":
+		if nodeID != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE cluster_nodes SET state = 'not_ready', updated_at = $3, version = version + 1
+				WHERE workspace_id = $1 AND id = $2 AND state = 'removing'`,
+				workspaceID, *nodeID, now); err != nil {
+				return Operation{}, errUnavailable("")
+			}
+		}
+	}
+	if err := s.appendLogTx(ctx, tx, operationID, "warn", "", "operation_cancelled", map[string]any{"actor_id": actorID}); err != nil {
+		return Operation{}, errUnavailable("")
+	}
+	if err := audit.Write(ctx, tx, audit.Entry{
+		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
+		Action: "infra.operation.cancel", TargetKind: "infra_operation", TargetID: operationID,
+		RequestID: meta.RequestID, TraceID: meta.TraceID,
+		Details: map[string]any{"kind": kind, "previous_state": state},
+	}); err != nil {
+		return Operation{}, errUnavailable("")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Operation{}, errUnavailable("")
 	}
 	return s.GetOperation(ctx, workspaceID, operationID)
 }
@@ -1071,9 +1284,11 @@ func (s *Service) applyOperationOutcome(ctx context.Context, tx pgx.Tx, workspac
 			}
 		}
 		if kind == "node.remove" && succeeded {
+			// Release machine_id when a node is removed so the same machine can rejoin a cluster later.
 			if _, err := tx.Exec(ctx, `
-				UPDATE cluster_nodes SET removed_at = $2, updated_at = $2, version = version + 1
-				WHERE workspace_id = $1 AND id = $3 AND removed_at IS NULL`, workspaceID, now, *nodeID); err != nil {
+				UPDATE cluster_nodes SET removed_at = coalesce(removed_at, $2), ready = false, machine_id = NULL,
+				       updated_at = $2, version = version + 1
+				WHERE workspace_id = $1 AND id = $3`, workspaceID, now, *nodeID); err != nil {
 				return errUnavailable("")
 			}
 		}

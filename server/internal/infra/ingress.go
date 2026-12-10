@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,13 +29,14 @@ type StatusCheck struct {
 
 // IngressStatus holds the four ingress layers: DNS, certificate, gateway sync, connectivity.
 type IngressStatus struct {
-	State        string      `json:"state"`
-	Detail       string      `json:"detail,omitempty"`
-	DNS          StatusCheck `json:"dns"`
-	Certificate  StatusCheck `json:"certificate"`
-	Gateway      StatusCheck `json:"gateway"`
-	Connectivity StatusCheck `json:"connectivity"`
-	CheckedAt    *time.Time  `json:"checked_at,omitempty"`
+	State          string               `json:"state"`
+	Detail         string               `json:"detail,omitempty"`
+	DNS            StatusCheck          `json:"dns"`
+	Certificate    StatusCheck          `json:"certificate"`
+	Gateway        StatusCheck          `json:"gateway"`
+	GatewayTargets []gatewayTargetState `json:"gateway_targets,omitempty"`
+	Connectivity   StatusCheck          `json:"connectivity"`
+	CheckedAt      *time.Time           `json:"checked_at,omitempty"`
 }
 
 // IngressRoute is one ingress of an application environment (host + path + service port).
@@ -70,7 +72,7 @@ type IngressInput struct {
 	Path          string         `json:"path"`
 	PathType      string         `json:"path_type"`
 	ServicePort   int            `json:"service_port"`
-	Priority      int            `json:"priority"`
+	Priority      *int           `json:"priority"`
 	TLS           bool           `json:"tls"`
 	CertificateID string         `json:"certificate_id"`
 	Backend       map[string]any `json:"backend"`
@@ -255,12 +257,22 @@ func (s *Service) assembleRoutes(ctx context.Context, workspaceID string, record
 	return out, nil
 }
 
+func formatURLHost(host string, port int) string {
+	if port > 0 {
+		return net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
 func ingressAddress(tls bool, host, path string) string {
 	scheme := "http"
 	if tls {
 		scheme = "https"
 	}
-	address := scheme + "://" + host
+	address := scheme + "://" + formatURLHost(host, 0)
 	if path != "" && path != "/" {
 		address += path
 	}
@@ -288,6 +300,9 @@ func (s *Service) computeIngressStatus(record ingressRecord, certificate *Certif
 	if value, ok := record.Observations["gateway"].(map[string]any); ok {
 		status.Gateway = decodeStatusCheck(value)
 	}
+	if rawTargets, ok := record.Observations["gateway_targets"].([]any); ok && len(rawTargets) > 0 {
+		status.GatewayTargets = decodeGatewayTargetStates(rawTargets)
+	}
 	if value, ok := record.Observations["connectivity"].(map[string]any); ok {
 		status.Connectivity = decodeStatusCheck(value)
 	}
@@ -303,9 +318,11 @@ func (s *Service) computeIngressStatus(record ingressRecord, certificate *Certif
 	case certificate == nil:
 		status.Certificate = StatusCheck{State: "missing", Detail: "已启用 HTTPS 但未绑定证书"}
 	default:
-		state := s.certificateState(certificate.NotAfter)
+		state := s.certificateState(certificate.NotBefore, certificate.NotAfter)
 		detail := "证书有效"
 		switch state {
+		case "not_yet_valid":
+			detail = "证书尚未生效，入口不能视为正常"
 		case "expired":
 			detail = "证书已过期，入口不能视为正常"
 		case "expiring":
@@ -334,7 +351,7 @@ func (s *Service) computeIngressStatus(record ingressRecord, certificate *Certif
 	summaries := make([]string, 0)
 	consider := func(name string, check StatusCheck) {
 		switch check.State {
-		case "unresolved", "expired", "missing", "domain_mismatch", "failed", "unreachable":
+		case "unresolved", "expired", "not_yet_valid", "missing", "domain_mismatch", "failed", "unreachable":
 			blocking = true
 			summaries = append(summaries, name+"："+check.State)
 		case "stale":
@@ -369,6 +386,40 @@ func (s *Service) computeIngressStatus(record ingressRecord, certificate *Certif
 		status.Detail = "DNS、证书、网关与连通性均正常"
 	}
 	return status
+}
+
+func decodeGatewayTargetStates(rawTargets []any) []gatewayTargetState {
+	out := make([]gatewayTargetState, 0, len(rawTargets))
+	for _, raw := range rawTargets {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		item := gatewayTargetState{
+			ClusterID: stringParam(entry, "cluster_id"),
+			Cluster:   stringParam(entry, "cluster"),
+			Namespace: stringParam(entry, "namespace"),
+			Name:      stringParam(entry, "ingress_name"),
+			State:     stringParam(entry, "state"),
+			Detail:    stringParam(entry, "detail"),
+			Backend:   stringParam(entry, "backend_state"),
+		}
+		if addrs, ok := entry["addresses"].([]any); ok {
+			for _, addr := range addrs {
+				if s, ok := addr.(string); ok && s != "" {
+					item.Addresses = append(item.Addresses, s)
+				}
+			}
+		}
+		if checkedAt, ok := entry["checked_at"].(string); ok {
+			if parsed, err := time.Parse(time.RFC3339Nano, checkedAt); err == nil {
+				utc := parsed.UTC()
+				item.CheckedAt = &utc
+			}
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func decodeStatusCheck(value map[string]any) StatusCheck {
@@ -435,9 +486,9 @@ func (s *Service) CreateIngress(ctx context.Context, workspaceID, actorID string
 	if in.ServicePort < 1 || in.ServicePort > 65535 {
 		return IngressRoute{}, errInvalid("service_port", "out_of_range")
 	}
-	priority := in.Priority
-	if priority == 0 {
-		priority = 100
+	priority := 100
+	if in.Priority != nil {
+		priority = *in.Priority
 	}
 	if priority < 0 || priority > 1000 {
 		return IngressRoute{}, errInvalid("priority", "out_of_range")
@@ -518,7 +569,7 @@ func (s *Service) resolveRouteCertificate(ctx context.Context, workspaceID strin
 		return "", err
 	}
 	if !certificateCoversHost(certificate.Domains, host) {
-		return "", v1.NewAPIError(v1.ErrCertExpired, map[string]any{
+		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
 			"reason": "certificate_domain_mismatch", "host": host, "domains": certificate.Domains,
 			"detail": "证书域名不覆盖该入口主机",
 		})
@@ -609,9 +660,9 @@ func (s *Service) UpdateIngress(ctx context.Context, workspaceID, ingressID, act
 	if in.ServicePort < 1 || in.ServicePort > 65535 {
 		return IngressRoute{}, errInvalid("service_port", "out_of_range")
 	}
-	priority := in.Priority
-	if priority == 0 {
-		priority = current.Priority
+	priority := current.Priority
+	if in.Priority != nil {
+		priority = *in.Priority
 	}
 	if priority < 0 || priority > 1000 {
 		return IngressRoute{}, errInvalid("priority", "out_of_range")
@@ -630,6 +681,22 @@ func (s *Service) UpdateIngress(ctx context.Context, workspaceID, ingressID, act
 			return IngressRoute{}, err
 		}
 	}
+	// Clean up previously pushed K8s resources before migrating environments or disabling TLS so nothing is leaked.
+	clearDeployedTargets := false
+	if current.EnvironmentID != environmentID {
+		if err := s.gatewayCleanup(ctx, workspaceID, current); err != nil {
+			return IngressRoute{}, err
+		}
+		clearDeployedTargets = true
+	} else if current.TLS && !in.TLS {
+		targets, loadErr := s.loadDeployedTargets(ctx, workspaceID, current.ID)
+		if loadErr != nil {
+			return IngressRoute{}, loadErr
+		}
+		if err := s.gatewayCleanupTLSSecrets(ctx, workspaceID, targets); err != nil {
+			return IngressRoute{}, err
+		}
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return IngressRoute{}, errUnavailable("")
@@ -639,16 +706,17 @@ func (s *Service) UpdateIngress(ctx context.Context, workspaceID, ingressID, act
 		return IngressRoute{}, err
 	}
 	now := s.now()
-	// After the ingress configuration changes, old DNS/connectivity/gateway observations no longer describe it: clear them and wait
-	// for the next push and verification instead of passing old results off as the new ingress taking effect.
+	// Ephemeral observations reset on config change while deployed_targets stays intact unless migrated and cleaned above.
 	tag, err := tx.Exec(ctx, `
 		UPDATE ingress_routes
 		SET app_id = $3, environment_id = $4, host = $5, path = $6, path_type = $7,
 		    service_port = $8, priority = $9, tls = $10, certificate_id = NULLIF($11,'')::uuid,
-		    backend = $12, observations = '{}'::jsonb, updated_at = $13, version = version + 1
+		    backend = $12, observations = '{}'::jsonb,
+		    deployed_targets = CASE WHEN $14 THEN '[]'::jsonb ELSE deployed_targets END,
+		    updated_at = $13, version = version + 1
 		WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, ingressID, appID, environmentID, host, path, pathType,
-		in.ServicePort, priority, in.TLS, certificateID, marshaled(backend), now)
+		in.ServicePort, priority, in.TLS, certificateID, marshaled(backend), now, clearDeployedTargets)
 	if err != nil {
 		return IngressRoute{}, errUnavailable("")
 	}
@@ -715,19 +783,27 @@ func (s *Service) VerifyIngress(ctx context.Context, workspaceID, ingressID, act
 	if err != nil {
 		return IngressRoute{}, err
 	}
+	dns, connectivity, err := s.verifyAndPersistIngress(ctx, workspaceID, route, true, actorID, meta)
+	if err != nil {
+		return IngressRoute{}, err
+	}
+	_ = dns
+	_ = connectivity
+	return s.GetIngress(ctx, workspaceID, ingressID)
+}
+
+func (s *Service) verifyAndPersistIngress(ctx context.Context, workspaceID string, route IngressRoute, writeAudit bool, actorID string, meta RequestMeta) (StatusCheck, StatusCheck, error) {
 	now := s.now()
 	observations := map[string]any{}
-	dns, connectivity := s.probeIngressConnectivity(ctx, route, now)
+	dns, connectivity := s.probeIngressConnectivity(ctx, workspaceID, route, now)
 	observations["dns"] = statusCheckPayload(dns)
 	previous := route.Status.Gateway
 	if previous.CheckedAt != nil {
 		observations["gateway"] = statusCheckPayload(previous)
 	}
-	// For an ingress already pushed: read the actual cluster state back (gateway object, backend endpoints, TLS Secret).
-	// An ingress never pushed stays unknown: without a push there is no gateway fact.
 	gatewayCheck, gatewayTargets, observeErr := s.refreshGatewayLive(ctx, workspaceID, route)
 	if observeErr != nil {
-		return IngressRoute{}, observeErr
+		return dns, connectivity, observeErr
 	}
 	if gatewayTargets != nil {
 		observations["gateway"] = statusCheckPayload(gatewayCheck)
@@ -738,33 +814,263 @@ func (s *Service) VerifyIngress(ctx context.Context, workspaceID, ingressID, act
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return IngressRoute{}, errUnavailable("")
+		return dns, connectivity, errUnavailable("")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
 		UPDATE ingress_routes SET observations = $3, updated_at = $4, version = version + 1
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, ingressID, marshaled(observations), now); err != nil {
-		return IngressRoute{}, errUnavailable("")
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, route.ID, marshaled(observations), now); err != nil {
+		return dns, connectivity, errUnavailable("")
 	}
-	if err := audit.Write(ctx, tx, audit.Entry{
-		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
-		Action: "infra.ingress.verify", TargetKind: "ingress_route", TargetID: ingressID,
-		RequestID: meta.RequestID, TraceID: meta.TraceID,
-		Details: map[string]any{"dns": dns.State, "connectivity": connectivity.State, "http_status": connectivity.HTTPStatus},
-	}); err != nil {
-		return IngressRoute{}, errUnavailable("")
+	if writeAudit {
+		if err := audit.Write(ctx, tx, audit.Entry{
+			WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
+			Action: "infra.ingress.verify", TargetKind: "ingress_route", TargetID: route.ID,
+			RequestID: meta.RequestID, TraceID: meta.TraceID,
+			Details: map[string]any{"dns": dns.State, "connectivity": connectivity.State, "http_status": connectivity.HTTPStatus},
+		}); err != nil {
+			return dns, connectivity, errUnavailable("")
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return IngressRoute{}, errUnavailable("")
+		return dns, connectivity, errUnavailable("")
 	}
-	return s.GetIngress(ctx, workspaceID, ingressID)
+	return dns, connectivity, nil
 }
 
-func (s *Service) probeIngressConnectivity(ctx context.Context, route IngressRoute, now time.Time) (StatusCheck, StatusCheck) {
+// VerifyActiveIngresses refreshes observations for applied or previously verified ingress routes across workspaces.
+func (s *Service) VerifyActiveIngresses(ctx context.Context) {
+	if s.pool == nil {
+		return
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT workspace_id::text, id::text
+		FROM ingress_routes
+		WHERE jsonb_array_length(deployed_targets) > 0 OR observations <> '{}'::jsonb`)
+	if err != nil {
+		return
+	}
+	type routeRef struct {
+		workspaceID string
+		ingressID   string
+	}
+	refs := make([]routeRef, 0)
+	for rows.Next() {
+		var ref routeRef
+		if rows.Scan(&ref.workspaceID, &ref.ingressID) == nil {
+			refs = append(refs, ref)
+		}
+	}
+	rows.Close()
+	for _, ref := range refs {
+		if ctx.Err() != nil {
+			return
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, s.opts.VerifyTimeout*3)
+		if route, err := s.GetIngress(probeCtx, ref.workspaceID, ref.ingressID); err == nil {
+			_, _, _ = s.verifyAndPersistIngress(probeCtx, ref.workspaceID, route, false, "", RequestMeta{})
+		}
+		cancel()
+	}
+}
+
+// StartIngressVerifier periodically refreshes active ingress observations before they become stale.
+func (s *Service) StartIngressVerifier(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 90 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.VerifyActiveIngresses(ctx)
+		}
+	}
+}
+
+// isBlockedProbeIP rejects loopback, private, link-local, CGNAT, multicast, and unspecified addresses to prevent SSRF.
+func isBlockedProbeIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		// RFC 6598 Carrier-Grade NAT (100.64.0.0/10)
+		if ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127 {
+			return true
+		}
+	}
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified()
+}
+
+// newSafeProbeHTTPClient builds an HTTP client that blocks connections and redirects to private/loopback/link-local IPs.
+func newSafeProbeHTTPClient(timeout time.Duration, resolver HostResolver) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if isBlockedProbeIP(ip) {
+					return nil, errors.New("probe target address is blocked (private or loopback)")
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			}
+			addrs, err := resolver.LookupHost(ctx, host)
+			if err != nil || len(addrs) == 0 {
+				if err != nil {
+					return nil, err
+				}
+				return nil, errors.New("probe target host did not resolve")
+			}
+			var safeIPs []string
+			for _, addr := range addrs {
+				parsed := net.ParseIP(addr)
+				if isBlockedProbeIP(parsed) {
+					return nil, errors.New("probe target resolved to blocked private or loopback address")
+				}
+				safeIPs = append(safeIPs, parsed.String())
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(safeIPs[0], port))
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			host := req.URL.Hostname()
+			if ip := net.ParseIP(host); ip != nil && isBlockedProbeIP(ip) {
+				return errors.New("redirect to private or loopback address blocked")
+			}
+			return nil
+		},
+	}
+}
+
+type clusterIngressProbeConfig struct {
+	ClusterID string
+	Mode      string
+	HTTPPort  int
+	HTTPSPort int
+}
+
+// resolveSharedProbePort returns the common NodePort when every targeted cluster uses shared ingress mode.
+func resolveSharedProbePort(clusters []clusterIngressProbeConfig, allowed map[string]bool, tls bool) int {
+	port := 0
+	count := 0
+	for _, c := range clusters {
+		if allowed != nil && !allowed[c.ClusterID] {
+			continue
+		}
+		count++
+		if c.Mode != "shared" {
+			return 0
+		}
+		candidate := c.HTTPPort
+		if tls {
+			candidate = c.HTTPSPort
+		}
+		if candidate <= 0 {
+			return 0
+		}
+		if port == 0 {
+			port = candidate
+		} else if port != candidate {
+			return 0
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return port
+}
+
+// sharedProbePort returns the NodePort to probe when all target clusters serving the route use shared ingress mode.
+func (s *Service) sharedProbePort(ctx context.Context, workspaceID string, route IngressRoute) int {
+	if s.pool == nil || !isUUID(route.EnvironmentID) {
+		return 0
+	}
+	var allowed map[string]bool
+	// Prefer deployed_targets when persisted so probes align with clusters actually serving the route.
+	if isUUID(route.ID) {
+		var deployedRaw []byte
+		if err := s.pool.QueryRow(ctx, `
+			SELECT deployed_targets FROM ingress_routes WHERE workspace_id = $1 AND id = $2`,
+			workspaceID, route.ID).Scan(&deployedRaw); err == nil {
+			if targets := decodeDeployedTargets(deployedRaw); len(targets) > 0 {
+				allowed = make(map[string]bool, len(targets))
+				for _, target := range targets {
+					if target.ClusterID != "" {
+						allowed[target.ClusterID] = true
+					}
+				}
+			}
+		}
+	}
+	// Fall back to app_environment_scopes when the route has not been applied yet.
+	if allowed == nil && isUUID(route.AppID) {
+		var scopeClusters []string
+		var effectiveRaw []byte
+		if err := s.pool.QueryRow(ctx, `
+			SELECT cluster_ids, effective FROM app_environment_scopes
+			WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3`,
+			workspaceID, route.AppID, route.EnvironmentID).Scan(&scopeClusters, &effectiveRaw); err == nil {
+			selected := scopeClusters
+			if snap := decodeSnapshot(effectiveRaw); snap != nil && len(snap.ClusterIDs) > 0 {
+				selected = snap.ClusterIDs
+			}
+			if len(selected) > 0 {
+				allowed = make(map[string]bool, len(selected))
+				for _, id := range selected {
+					allowed[id] = true
+				}
+			}
+		}
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT ec.cluster_id::text, coalesce(c.ingress_mode, ''), coalesce(c.ingress_http_port, 0), coalesce(c.ingress_https_port, 0)
+		FROM environment_clusters ec
+		JOIN clusters c ON c.id = ec.cluster_id
+		WHERE ec.workspace_id = $1 AND ec.environment_id = $2 AND ec.state = 'active'
+		  AND c.detached_at IS NULL AND c.destroyed_at IS NULL`,
+		workspaceID, route.EnvironmentID)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	configs := make([]clusterIngressProbeConfig, 0)
+	for rows.Next() {
+		var cfg clusterIngressProbeConfig
+		if err := rows.Scan(&cfg.ClusterID, &cfg.Mode, &cfg.HTTPPort, &cfg.HTTPSPort); err != nil {
+			return 0
+		}
+		configs = append(configs, cfg)
+	}
+	return resolveSharedProbePort(configs, allowed, route.TLS)
+}
+
+func (s *Service) probeIngressConnectivity(ctx context.Context, workspaceID string, route IngressRoute, now time.Time) (StatusCheck, StatusCheck) {
 	dns := StatusCheck{State: "unknown", CheckedAt: &now}
-	if net.ParseIP(route.Host) != nil {
+	blockedReason := ""
+	if ip := net.ParseIP(route.Host); ip != nil {
 		dns = StatusCheck{State: "not_required", Addresses: []string{route.Host}, CheckedAt: &now,
 			Detail: "入口使用 IP 地址，不需要 DNS 解析"}
+		if isBlockedProbeIP(ip) {
+			blockedReason = "目标 IP 属于回环、内网或保留地址，已拒绝探测（SSRF 防护）"
+		}
 	} else {
 		lookupCtx, cancel := context.WithTimeout(ctx, s.opts.VerifyTimeout)
 		addresses, lookupErr := s.opts.Resolver.LookupHost(lookupCtx, route.Host)
@@ -775,13 +1081,26 @@ func (s *Service) probeIngressConnectivity(ctx context.Context, route IngressRou
 			dns = StatusCheck{State: "unresolved", Detail: "域名没有解析结果", CheckedAt: &now}
 		} else {
 			dns = StatusCheck{State: "resolved", Addresses: addresses, CheckedAt: &now}
+			for _, addr := range addresses {
+				if isBlockedProbeIP(net.ParseIP(addr)) {
+					blockedReason = "目标域名解析到回环、内网或保留地址，已拒绝探测（SSRF 防护）"
+					break
+				}
+			}
 		}
+	}
+	if blockedReason != "" {
+		return dns, StatusCheck{State: "unreachable", Detail: blockedReason, CheckedAt: &now}
+	}
+	if dns.State == "unresolved" {
+		return dns, StatusCheck{State: "unreachable", Detail: "域名未解析，跳过连通性探测", CheckedAt: &now}
 	}
 	scheme := "http"
 	if route.TLS {
 		scheme = "https"
 	}
-	target := scheme + "://" + route.Host
+	probePort := s.sharedProbePort(ctx, workspaceID, route)
+	target := scheme + "://" + formatURLHost(route.Host, probePort)
 	if route.Path != "" && route.Path != "/" {
 		target += route.Path
 	}
@@ -789,7 +1108,11 @@ func (s *Service) probeIngressConnectivity(ctx context.Context, route IngressRou
 	requestCtx, cancelRequest := context.WithTimeout(ctx, s.opts.VerifyTimeout)
 	request, requestErr := http.NewRequestWithContext(requestCtx, http.MethodGet, target, nil)
 	if requestErr == nil {
-		response, doErr := s.opts.HTTPClient.Do(request)
+		doer := s.probeHTTPClient
+		if doer == nil {
+			doer = s.opts.HTTPClient
+		}
+		response, doErr := doer.Do(request)
 		if doErr != nil {
 			connectivity = StatusCheck{State: "unreachable", Detail: "请求入口失败：" + doErr.Error(), CheckedAt: &now}
 		} else {

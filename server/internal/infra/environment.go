@@ -273,6 +273,9 @@ func (s *Service) UpdateEnvironment(ctx context.Context, workspaceID, environmen
 	if name == "" {
 		return Environment{}, errInvalid("name", "required")
 	}
+	if len([]rune(name)) > 120 {
+		return Environment{}, errInvalid("name", "too_long")
+	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE environments SET name = $3, description = $4, updated_at = $5, version = version + 1
 		WHERE workspace_id = $1 AND id = $2`,
@@ -364,12 +367,26 @@ func (s *Service) appendScopeNote(ctx context.Context, tx pgx.Tx, workspaceID, e
 func marshalMap(value map[string]any) []byte { return marshaled(value) }
 
 // RemoveEnvironmentCluster removes the mapping between an environment and a cluster.
-// Rejected while still referenced by app scopes, deployment targets, or ingresses; dependencies must be resolved first.
+// Rejected while still referenced by app scopes, deployment targets, or cluster-scoped ingresses.
 func (s *Service) RemoveEnvironmentCluster(ctx context.Context, workspaceID, environmentID, clusterID, actorID string, meta RequestMeta) (Environment, error) {
 	if !isUUID(environmentID) || !isUUID(clusterID) {
 		return Environment{}, errInvalid("cluster_id", "")
 	}
-	report, err := s.checkEnvironmentClusterDependencies(ctx, workspaceID, environmentID, clusterID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Environment{}, errUnavailable("")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var lockedID string
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM environments WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
+		workspaceID, environmentID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Environment{}, errNotFound()
+		}
+		return Environment{}, errUnavailable("")
+	}
+	report, err := s.checkEnvironmentClusterDependenciesWith(ctx, tx, workspaceID, environmentID, clusterID)
 	if err != nil {
 		return Environment{}, err
 	}
@@ -378,11 +395,6 @@ func (s *Service) RemoveEnvironmentCluster(ctx context.Context, workspaceID, env
 			"reason": "dependencies_present", "checks": report.Checks,
 		})
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Environment{}, errUnavailable("")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx, `
 		DELETE FROM environment_clusters
 		WHERE workspace_id = $1 AND environment_id = $2 AND cluster_id = $3`,
@@ -407,9 +419,26 @@ func (s *Service) RemoveEnvironmentCluster(ctx context.Context, workspaceID, env
 	return s.GetEnvironment(ctx, workspaceID, environmentID)
 }
 
-// DeleteEnvironment deletes an environment. Rejected while app scopes, deployment targets, or ingresses remain.
+// DeleteEnvironment deletes an environment once all active dependencies are cleared inside one transaction.
 func (s *Service) DeleteEnvironment(ctx context.Context, workspaceID, environmentID, actorID string, meta RequestMeta) error {
-	report, err := s.checkEnvironmentDependencies(ctx, workspaceID, environmentID)
+	if !isUUID(environmentID) {
+		return errInvalid("environment_id", "")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return errUnavailable("")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var lockedID string
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM environments WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
+		workspaceID, environmentID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound()
+		}
+		return errUnavailable("")
+	}
+	report, err := s.checkEnvironmentDependenciesWith(ctx, tx, workspaceID, environmentID)
 	if err != nil {
 		return err
 	}
@@ -418,11 +447,35 @@ func (s *Service) DeleteEnvironment(ctx context.Context, workspaceID, environmen
 			"reason": "dependencies_present", "checks": report.Checks,
 		})
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
+	// Clean up non-FK agent assignments and detach historical operations before removing the environment record.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM object_agent_assignments
+		WHERE workspace_id = $1 AND object_kind = 'environment' AND object_id = $2`,
+		workspaceID, environmentID); err != nil {
 		return errUnavailable("")
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		UPDATE infra_operations SET environment_id = NULL
+		WHERE workspace_id = $1 AND environment_id = $2`,
+		workspaceID, environmentID); err != nil {
+		return errUnavailable("")
+	}
+	// Explicitly clear historical environment-scoped records (all active dependencies were verified absent above).
+	cleanupQueries := []string{
+		`DELETE FROM app_deploys WHERE workspace_id = $1 AND environment_id = $2`,
+		`DELETE FROM app_env_changes WHERE workspace_id = $1 AND environment_id = $2`,
+		`DELETE FROM app_env_configs WHERE workspace_id = $1 AND environment_id = $2`,
+		`DELETE FROM app_env_replica_baselines WHERE workspace_id = $1 AND environment_id = $2`,
+		`DELETE FROM deployment_targets WHERE workspace_id = $1 AND environment_id = $2`,
+		`DELETE FROM release_targets WHERE workspace_id = $1 AND environment_id = $2`,
+		`UPDATE releases SET retry_of_release_id = NULL, rollback_of_release_id = NULL WHERE workspace_id = $1 AND environment_id = $2`,
+		`DELETE FROM releases WHERE workspace_id = $1 AND environment_id = $2`,
+	}
+	for _, query := range cleanupQueries {
+		if _, err := tx.Exec(ctx, query, workspaceID, environmentID); err != nil {
+			return errUnavailable("")
+		}
+	}
 	tag, err := tx.Exec(ctx, `DELETE FROM environments WHERE workspace_id = $1 AND id = $2`, workspaceID, environmentID)
 	if err != nil {
 		return errUnavailable("")
@@ -772,7 +825,96 @@ func scopeDeltas(scope AppScope) ScopeDeltas {
 	return deltas
 }
 
+// DeleteScope retires an app's environment deployment scope once active workloads, routes, and in-flight releases are cleared.
+func (s *Service) DeleteScope(ctx context.Context, workspaceID, appID, environmentID, actorID string, meta RequestMeta) error {
+	if !isUUID(appID) {
+		return errInvalid("app_id", "")
+	}
+	if !isUUID(environmentID) {
+		return errInvalid("environment_id", "")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return errUnavailable("")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var scopeID string
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM app_environment_scopes
+		WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3 FOR UPDATE`,
+		workspaceID, appID, environmentID).Scan(&scopeID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound()
+		}
+		return errUnavailable("")
+	}
+
+	report := newReport()
+	var activeTargets int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM deployment_targets
+		WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3 AND state <> 'exited'`,
+		workspaceID, appID, environmentID).Scan(&activeTargets); err != nil {
+		return errUnavailable("")
+	}
+	targetCheck := DependencyCheck{Name: "deployment_targets", State: "ok", Items: []Dependency{}}
+	if activeTargets > 0 {
+		targetCheck.State = "blocked"
+		targetCheck.Detail = "应用在该环境仍有未退出的部署目标"
+		targetCheck.Items = append(targetCheck.Items, Dependency{Kind: "deployment_target", ID: appID + ":" + environmentID, State: "active"})
+	}
+	report.add(targetCheck)
+
+	var routeCount int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM ingress_routes
+		WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3`,
+		workspaceID, appID, environmentID).Scan(&routeCount); err != nil {
+		return errUnavailable("")
+	}
+	routeCheck := DependencyCheck{Name: "ingress_routes", State: "ok", Items: []Dependency{}}
+	if routeCount > 0 {
+		routeCheck.State = "blocked"
+		routeCheck.Detail = "应用在该环境仍绑定入口路由"
+		routeCheck.Items = append(routeCheck.Items, Dependency{Kind: "ingress_route", ID: appID + ":" + environmentID, State: "bound"})
+	}
+	report.add(routeCheck)
+
+	releaseDBCheck, err := s.environmentInFlightReleaseCheckWith(ctx, tx, workspaceID, environmentID, appID)
+	if err != nil {
+		return err
+	}
+	if releaseDBCheck.State == "blocked" {
+		report.add(releaseDBCheck)
+	} else {
+		report.add(s.releaseCheck(ctx, InFlightRequest{WorkspaceID: workspaceID, AppID: appID, EnvironmentID: environmentID}))
+	}
+
+	if report.Blocked {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{
+			"reason": "dependencies_present", "checks": report.Checks,
+			"detail": "请先退出该应用在当前环境的部署目标、删除入口路由并等待在途发布完成",
+		})
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM app_environment_scopes
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, scopeID); err != nil {
+		return errUnavailable("")
+	}
+	if err := audit.Write(ctx, tx, audit.Entry{
+		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
+		Action: "infra.scope.delete", TargetKind: "app_environment", TargetID: appID + ":" + environmentID,
+		RequestID: meta.RequestID, TraceID: meta.TraceID,
+		Details: map[string]any{"app_id": appID, "environment_id": environmentID},
+	}); err != nil {
+		return errUnavailable("")
+	}
+	return tx.Commit(ctx)
+}
+
 // ListEnvironmentScopes returns all app scopes in an environment with target deltas.
+// Queries scope rows directly so soft-deleted apps never cause the entire list to fail with 404.
 func (s *Service) ListEnvironmentScopes(ctx context.Context, workspaceID, environmentID string) ([]ScopeView, error) {
 	if !isUUID(environmentID) {
 		return nil, errInvalid("environment_id", "")
@@ -781,30 +923,32 @@ func (s *Service) ListEnvironmentScopes(ctx context.Context, workspaceID, enviro
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT app_id::text FROM app_environment_scopes
-		WHERE workspace_id = $1 AND environment_id = $2 ORDER BY created_at`, workspaceID, environmentID)
+		SELECT id, app_id::text, environment_id::text, mode, cluster_ids, pending, effective, version, updated_at
+		FROM app_environment_scopes
+		WHERE workspace_id = $1 AND environment_id = $2
+		ORDER BY created_at`, workspaceID, environmentID)
 	if err != nil {
 		return nil, errUnavailable("")
 	}
 	defer rows.Close()
-	appIDs := make([]string, 0)
+	out := make([]ScopeView, 0)
 	for rows.Next() {
-		var appID string
-		if err := rows.Scan(&appID); err != nil {
+		var scope AppScope
+		var clusterIDs []string
+		var pending, effective []byte
+		var updatedAt time.Time
+		if err := rows.Scan(&scope.ID, &scope.AppID, &scope.EnvironmentID, &scope.Mode,
+			&clusterIDs, &pending, &effective, &scope.Version, &updatedAt); err != nil {
 			return nil, errUnavailable("")
 		}
-		appIDs = append(appIDs, appID)
+		scope.ClusterIDs = append([]string{}, clusterIDs...)
+		scope.Pending = decodeSnapshot(pending)
+		scope.Effective = decodeSnapshot(effective)
+		scope.UpdatedAt = updatedAt.UTC()
+		out = append(out, ScopeView{AppScope: scope, Deltas: scopeDeltas(scope)})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, errUnavailable("")
-	}
-	out := make([]ScopeView, 0, len(appIDs))
-	for _, appID := range appIDs {
-		scope, err := s.GetScope(ctx, workspaceID, appID, environmentID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, scope)
 	}
 	return out, nil
 }

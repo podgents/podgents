@@ -5768,6 +5768,22 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ClusterOperation" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/infra-operations/{operation_id}/cancel:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/OperationID" }
+    post:
+      tags: [infra]
+      operationId: cancelInfraOperation
+      summary: 取消排队、执行中、阻塞或未知的基础设施操作
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 取消后的操作
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClusterOperation" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/environments:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -6013,6 +6029,15 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppEnvironmentScope" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [infra]
+      operationId: deleteAppEnvironmentScope
+      summary: 清理/退场应用环境部署范围
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: 范围已清理
         default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/ingresses:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]

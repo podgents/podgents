@@ -52,6 +52,27 @@ type gatewayTarget struct {
 	IngressClass string
 }
 
+// deployedGatewayTarget is a persisted record of a cluster where the platform actually applied this ingress.
+// Stored separately from ephemeral observations so backend/config updates never lose cleanup targets.
+type deployedGatewayTarget struct {
+	ClusterID string `json:"cluster_id"`
+	Cluster   string `json:"cluster"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"ingress_name"`
+	TLS       bool   `json:"tls,omitempty"`
+}
+
+func decodeDeployedTargets(raw []byte) []deployedGatewayTarget {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []deployedGatewayTarget
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
 // gatewayTargetState is the gateway observation for one cluster, stored per cluster to pinpoint which layer failed.
 type gatewayTargetState struct {
 	ClusterID string     `json:"cluster_id"`
@@ -86,6 +107,30 @@ func (s *Service) ApplyIngress(ctx context.Context, workspaceID, ingressID, acto
 	backend, err := gatewayBackend(route)
 	if err != nil {
 		return IngressRoute{}, Operation{}, err
+	}
+	// Clean up clusters that previously received this ingress but are no longer in the current target scope.
+	if previousDeployed, loadErr := s.loadDeployedTargets(ctx, workspaceID, ingressID); loadErr == nil && len(previousDeployed) > 0 {
+		desired := map[string]bool{}
+		for _, t := range targets {
+			desired[t.ClusterID+"|"+t.Namespace] = true
+		}
+		stale := make([]deployedGatewayTarget, 0)
+		kept := make([]deployedGatewayTarget, 0, len(previousDeployed))
+		for _, prev := range previousDeployed {
+			if desired[prev.ClusterID+"|"+prev.Namespace] {
+				kept = append(kept, prev)
+			} else {
+				stale = append(stale, prev)
+			}
+		}
+		if len(stale) > 0 {
+			if cleanupErr := s.gatewayCleanupTargets(ctx, workspaceID, stale); cleanupErr != nil {
+				return IngressRoute{}, Operation{}, cleanupErr
+			}
+			_, _ = s.pool.Exec(ctx, `
+				UPDATE ingress_routes SET deployed_targets = $3, updated_at = $4, version = version + 1
+				WHERE workspace_id = $1 AND id = $2`, workspaceID, ingressID, marshaled(kept), s.now())
+		}
 	}
 
 	steps := make([]stepSpec, 0, len(targets)*2)
@@ -186,18 +231,22 @@ func gatewayBackend(route IngressRoute) (gatewayBackendInfo, error) {
 		return gatewayBackendInfo{}, errInvalid("backend.service_name", "must_be_dns1123_label")
 	}
 	port := route.ServicePort
-	if value, ok := route.Backend["service_port"]; ok {
-		number, ok := toInt(value)
-		if !ok || number < 1 || number > 65535 {
-			return gatewayBackendInfo{}, errInvalid("backend.service_port", "out_of_range")
+	if port <= 0 {
+		if value, ok := route.Backend["service_port"]; ok {
+			number, ok := toInt(value)
+			if !ok || number < 1 || number > 65535 {
+				return gatewayBackendInfo{}, errInvalid("backend.service_port", "out_of_range")
+			}
+			port = number
 		}
-		port = number
+	}
+	if port < 1 || port > 65535 {
+		return gatewayBackendInfo{}, errInvalid("service_port", "out_of_range")
 	}
 	return gatewayBackendInfo{ServiceName: name, ServicePort: port}, nil
 }
 
-// gatewayTargets returns all deployable clusters in the environment mapping. New clusters do not automatically join a saved app scope,
-// but an ingress is environment-level config and is applied to the current mapping; unavailable clusters are rejected explicitly to avoid a silent "some clusters have no ingress" result.
+// gatewayTargets returns deployable clusters in the environment mapping that match the app's environment scope.
 func (s *Service) gatewayTargets(ctx context.Context, workspaceID string, route IngressRoute) ([]gatewayTarget, error) {
 	environment, err := s.GetEnvironment(ctx, workspaceID, route.EnvironmentID)
 	if err != nil {
@@ -209,10 +258,34 @@ func (s *Service) gatewayTargets(ctx context.Context, workspaceID string, route 
 			"detail": "环境尚未映射集群，入口没有可下发的位置",
 		})
 	}
+	// Respect app_environment_scopes when present so multi-cluster environments only push ingress to clusters hosting the app.
+	allowedClusters := map[string]bool(nil)
+	var scopeClusters []string
+	var effectiveRaw []byte
+	scopeErr := s.pool.QueryRow(ctx, `
+		SELECT cluster_ids, effective FROM app_environment_scopes
+		WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3`,
+		workspaceID, route.AppID, route.EnvironmentID).Scan(&scopeClusters, &effectiveRaw)
+	if scopeErr == nil {
+		allowedClusters = map[string]bool{}
+		selected := scopeClusters
+		if snap := decodeSnapshot(effectiveRaw); snap != nil && len(snap.ClusterIDs) > 0 {
+			selected = snap.ClusterIDs
+		}
+		for _, id := range selected {
+			allowedClusters[id] = true
+		}
+	} else if !errors.Is(scopeErr, pgx.ErrNoRows) {
+		return nil, errUnavailable("")
+	}
+
 	out := make([]gatewayTarget, 0, len(environment.Clusters))
 	unavailable := make([]map[string]any, 0)
 	for _, mapping := range environment.Clusters {
 		if mapping.State != "active" {
+			continue
+		}
+		if allowedClusters != nil && !allowedClusters[mapping.ClusterID] {
 			continue
 		}
 		var ingressClass, apiServer string
@@ -252,7 +325,7 @@ func (s *Service) gatewayTargets(ctx context.Context, workspaceID string, route 
 	}
 	if len(out) == 0 {
 		return nil, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "environment_has_no_cluster", "detail": "环境没有可下发的集群",
+			"reason": "environment_has_no_cluster", "detail": "环境或应用部署范围内没有可下发的集群",
 		})
 	}
 	return out, nil
@@ -314,9 +387,10 @@ func (s *Service) executeGatewayStep(ctx context.Context, workspaceID string, st
 		}
 		return result, nil
 	case "observe_gateway":
-		result, err := s.observeGatewayStep(stepCtx, workspaceID, endpoint, step.Params)
-		if err != nil {
-			return nil, gatewayFailureOf(now, step.Name, err)
+		result, checkErr := s.observeGatewayStep(stepCtx, workspaceID, endpoint, step.Params)
+		if checkErr != nil {
+			// Preserve the structured observation result alongside the failure so the operation does not succeed on failed checks.
+			return result, gatewayFailureOf(now, step.Name, checkErr)
 		}
 		return result, nil
 	default:
@@ -350,6 +424,16 @@ func (s *Service) applyGatewayStep(ctx context.Context, workspaceID string, endp
 		if err := s.ensureTLSSecret(ctx, endpoint, workspaceID, namespace, secretName, certificateID, host); err != nil {
 			return nil, err
 		}
+	} else {
+		// Remove any previously pushed TLS Secret when HTTPS is disabled.
+		delStatus, delErr := endpoint.do(ctx, http.MethodDelete,
+			"/api/v1/namespaces/"+namespace+"/secrets/"+gatewayTLSSecretName(ingressName), nil, nil)
+		if delErr != nil {
+			return nil, fmt.Errorf("清理旧 TLS Secret 失败：%w", delErr)
+		}
+		if delStatus != http.StatusNotFound && (delStatus < 200 || delStatus >= 300) {
+			return nil, fmt.Errorf("清理旧 TLS Secret 返回 HTTP %d", delStatus)
+		}
 	}
 	if err := s.upsertIngress(ctx, endpoint, gatewayIngressSpec{
 		Namespace: namespace, Name: ingressName, Host: host, Path: path, PathType: pathType,
@@ -381,6 +465,13 @@ func (s *Service) observeGatewayStep(ctx context.Context, workspaceID string, en
 	}
 	if check.HTTPStatus != 0 {
 		result["http_status"] = check.HTTPStatus
+	}
+	if check.State == "failed" {
+		detail := check.Detail
+		if detail == "" {
+			detail = "网关状态核验失败"
+		}
+		return result, errors.New(detail)
 	}
 	return result, nil
 }
@@ -515,7 +606,14 @@ func (s *Service) refreshGatewayObservation(ctx context.Context, workspaceID str
 	if ingressID == "" {
 		return nil
 	}
+	applySteps := map[string]OperationStep{}
+	for _, step := range operation.Steps {
+		if step.Name == "apply_gateway" {
+			applySteps[stringParam(step.Params, "cluster_id")] = step
+		}
+	}
 	targets := make([]gatewayTargetState, 0)
+	appliedNow := make([]deployedGatewayTarget, 0)
 	failed := 0
 	pending := 0
 	synced := 0
@@ -524,18 +622,44 @@ func (s *Service) refreshGatewayObservation(ctx context.Context, workspaceID str
 		if step.Name != "observe_gateway" {
 			continue
 		}
+		clusterID := stringParam(step.Params, "cluster_id")
+		applyStep, hasApply := applySteps[clusterID]
 		state, _ := step.Result["state"].(string)
+		detail := stringParam(step.Result, "detail")
 		if state == "" {
-			// The apply failed so the observe step never ran: keep the failure reason instead of leaving the gateway layer at a stale result.
-			state = "failed"
+			// Distinguish a failed cluster from later clusters that were never executed because an earlier step failed.
+			switch {
+			case step.State == "failed" || step.State == "blocked":
+				state = "failed"
+			case hasApply && (applyStep.State == "failed" || applyStep.State == "blocked"):
+				state = "failed"
+				if detail == "" && applyStep.Error != nil {
+					detail = applyStep.Error.Message
+				}
+			default:
+				state = "pending"
+				if detail == "" {
+					detail = "前序集群未完成，本集群尚未执行下发"
+				}
+			}
+		}
+		if hasApply && applyStep.State == "succeeded" {
+			tlsEnabled, _ := step.Params["tls"].(bool)
+			appliedNow = append(appliedNow, deployedGatewayTarget{
+				ClusterID: clusterID,
+				Cluster:   stringParam(step.Params, "cluster"),
+				Namespace: stringParam(step.Params, "namespace"),
+				Name:      stringParam(step.Params, "ingress_name"),
+				TLS:       tlsEnabled,
+			})
 		}
 		entry := gatewayTargetState{
-			ClusterID: stringParam(step.Params, "cluster_id"),
+			ClusterID: clusterID,
 			Cluster:   stringParam(step.Params, "cluster"),
 			Namespace: stringParam(step.Params, "namespace"),
 			Name:      stringParam(step.Params, "ingress_name"),
 			State:     state,
-			Detail:    stringParam(step.Result, "detail"),
+			Detail:    detail,
 			CheckedAt: step.FinishedAt,
 		}
 		if list, ok := step.Result["addresses"].([]any); ok {
@@ -582,7 +706,7 @@ func (s *Service) refreshGatewayObservation(ctx context.Context, workspaceID str
 	var dnsCheck, connCheck *StatusCheck
 	if check.State == "synced" {
 		if route, err := s.GetIngress(ctx, workspaceID, ingressID); err == nil {
-			dns, conn := s.probeIngressConnectivity(ctx, route, now)
+			dns, conn := s.probeIngressConnectivity(ctx, workspaceID, route, now)
 			dnsCheck = &dns
 			connCheck = &conn
 		}
@@ -593,15 +717,16 @@ func (s *Service) refreshGatewayObservation(ctx context.Context, workspaceID str
 		return errUnavailable("")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var observations []byte
+	var observations, deployedRaw []byte
 	if err := tx.QueryRow(ctx, `
-		SELECT observations FROM ingress_routes
-		WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, workspaceID, ingressID).Scan(&observations); err != nil {
+		SELECT observations, deployed_targets FROM ingress_routes
+		WHERE workspace_id = $1 AND id = $2 FOR UPDATE`, workspaceID, ingressID).Scan(&observations, &deployedRaw); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		return errUnavailable("")
 	}
+	deployed := mergeDeployedTargets(decodeDeployedTargets(deployedRaw), appliedNow)
 	payload := unmarshalMap(observations)
 	payload["gateway"] = statusCheckPayload(check)
 	payload["gateway_targets"] = targets
@@ -615,8 +740,8 @@ func (s *Service) refreshGatewayObservation(ctx context.Context, workspaceID str
 		payload["checked_at"] = now.Format(time.RFC3339Nano)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE ingress_routes SET observations = $3, updated_at = $4, version = version + 1
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, ingressID, marshaled(payload), now); err != nil {
+		UPDATE ingress_routes SET observations = $3, deployed_targets = $4, updated_at = $5, version = version + 1
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, ingressID, marshaled(payload), marshaled(deployed), now); err != nil {
 		return errUnavailable("")
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -625,33 +750,78 @@ func (s *Service) refreshGatewayObservation(ctx context.Context, workspaceID str
 	return nil
 }
 
-// refreshGatewayLive re-observes a previously applied ingress (manual verification path).
-//
-// An ingress that was never applied stays unknown: without an apply there is no gateway fact, and "not checked" must not be reported as "healthy".
-func (s *Service) refreshGatewayLive(ctx context.Context, workspaceID string, route IngressRoute) (StatusCheck, []gatewayTargetState, error) {
-	var observations []byte
-	if err := s.pool.QueryRow(ctx, `
-		SELECT observations FROM ingress_routes WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, route.ID).Scan(&observations); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return StatusCheck{}, nil, errNotFound()
+func mergeDeployedTargets(existing, applied []deployedGatewayTarget) []deployedGatewayTarget {
+	byKey := map[string]deployedGatewayTarget{}
+	order := make([]string, 0, len(existing)+len(applied))
+	add := func(t deployedGatewayTarget) {
+		if t.ClusterID == "" || t.Namespace == "" || t.Name == "" {
+			return
 		}
-		return StatusCheck{}, nil, errUnavailable("")
+		key := t.ClusterID + "|" + t.Namespace + "|" + t.Name
+		if _, seen := byKey[key]; !seen {
+			order = append(order, key)
+		}
+		byKey[key] = t
 	}
-	payload := unmarshalMap(observations)
-	rawTargets, ok := payload["gateway_targets"].([]any)
-	if !ok || len(rawTargets) == 0 {
+	for _, t := range existing {
+		add(t)
+	}
+	for _, t := range applied {
+		add(t)
+	}
+	out := make([]deployedGatewayTarget, 0, len(order))
+	for _, key := range order {
+		out = append(out, byKey[key])
+	}
+	return out
+}
+
+// loadDeployedTargets returns the union of persisted deployed_targets and any gateway_targets in observations.
+func (s *Service) loadDeployedTargets(ctx context.Context, workspaceID, ingressID string) ([]deployedGatewayTarget, error) {
+	var deployedRaw, obsRaw []byte
+	if err := s.pool.QueryRow(ctx, `
+		SELECT deployed_targets, observations FROM ingress_routes WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, ingressID).Scan(&deployedRaw, &obsRaw); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, errUnavailable("")
+	}
+	out := decodeDeployedTargets(deployedRaw)
+	payload := unmarshalMap(obsRaw)
+	if rawTargets, ok := payload["gateway_targets"].([]any); ok {
+		extra := make([]deployedGatewayTarget, 0, len(rawTargets))
+		for _, raw := range rawTargets {
+			entry, _ := raw.(map[string]any)
+			extra = append(extra, deployedGatewayTarget{
+				ClusterID: stringParam(entry, "cluster_id"),
+				Cluster:   stringParam(entry, "cluster"),
+				Namespace: stringParam(entry, "namespace"),
+				Name:      stringParam(entry, "ingress_name"),
+			})
+		}
+		out = mergeDeployedTargets(extra, out)
+	}
+	return out, nil
+}
+
+// refreshGatewayLive re-observes a previously applied ingress (manual or background verification path).
+func (s *Service) refreshGatewayLive(ctx context.Context, workspaceID string, route IngressRoute) (StatusCheck, []gatewayTargetState, error) {
+	deployed, err := s.loadDeployedTargets(ctx, workspaceID, route.ID)
+	if err != nil {
+		return StatusCheck{}, nil, err
+	}
+	if len(deployed) == 0 {
 		return StatusCheck{}, nil, nil
 	}
 	now := s.now()
-	targets := make([]gatewayTargetState, 0, len(rawTargets))
+	targets := make([]gatewayTargetState, 0, len(deployed))
 	addresses := make([]string, 0)
 	failed, synced := 0, 0
-	for _, raw := range rawTargets {
-		entry, _ := raw.(map[string]any)
+	for _, item := range deployed {
 		target := gatewayTargetState{
-			ClusterID: stringParam(entry, "cluster_id"), Cluster: stringParam(entry, "cluster"),
-			Namespace: stringParam(entry, "namespace"), Name: stringParam(entry, "ingress_name"),
+			ClusterID: item.ClusterID, Cluster: item.Cluster,
+			Namespace: item.Namespace, Name: item.Name,
 		}
 		endpoint, err := s.kubeEndpointFor(ctx, workspaceID, target.ClusterID)
 		if err != nil {
@@ -694,64 +864,105 @@ func (s *Service) refreshGatewayLive(ctx context.Context, workspaceID string, ro
 	return check, targets, nil
 }
 
-// gatewayCleanup deletes the ingress objects the platform applied. It must complete before the record is deleted so no unmanaged routes are left behind.
+// gatewayCleanup deletes all Ingress and dedicated TLS Secret objects the platform applied for this route.
 func (s *Service) gatewayCleanup(ctx context.Context, workspaceID string, route IngressRoute) error {
-	var observations []byte
-	if err := s.pool.QueryRow(ctx, `
-		SELECT observations FROM ingress_routes WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, route.ID).Scan(&observations); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return errUnavailable("")
+	targets, err := s.loadDeployedTargets(ctx, workspaceID, route.ID)
+	if err != nil {
+		return err
 	}
-	payload := unmarshalMap(observations)
-	rawTargets, ok := payload["gateway_targets"].([]any)
-	if !ok || len(rawTargets) == 0 {
+	return s.gatewayCleanupTargets(ctx, workspaceID, targets)
+}
+
+func (s *Service) gatewayCleanupTargets(ctx context.Context, workspaceID string, targets []deployedGatewayTarget) error {
+	if len(targets) == 0 {
 		return nil
 	}
 	failures := make([]map[string]any, 0)
-	for _, raw := range rawTargets {
-		entry, _ := raw.(map[string]any)
-		clusterID := stringParam(entry, "cluster_id")
-		namespace := stringParam(entry, "namespace")
-		name := stringParam(entry, "ingress_name")
-		if clusterID == "" || namespace == "" || name == "" {
+	for _, target := range targets {
+		if target.ClusterID == "" || target.Namespace == "" || target.Name == "" {
 			continue
 		}
-		endpoint, err := s.kubeEndpointFor(ctx, workspaceID, clusterID)
+		endpoint, err := s.kubeEndpointFor(ctx, workspaceID, target.ClusterID)
 		if err != nil {
-			failures = append(failures, map[string]any{"cluster_id": clusterID, "reason": apiReason(err)})
+			failures = append(failures, map[string]any{"cluster_id": target.ClusterID, "reason": apiReason(err)})
 			continue
 		}
 		cleanupCtx, cancel := context.WithTimeout(ctx, s.opts.GatewayTimeout)
-		status, err := endpoint.do(cleanupCtx, http.MethodDelete, ingressPath(namespace, name), nil, nil)
+		status, err := endpoint.do(cleanupCtx, http.MethodDelete, ingressPath(target.Namespace, target.Name), nil, nil)
 		cancel()
 		if err != nil {
 			failures = append(failures, map[string]any{
-				"cluster_id": clusterID, "reason": "gateway_cleanup_failed", "detail": err.Error(),
+				"cluster_id": target.ClusterID, "reason": "gateway_cleanup_failed", "detail": err.Error(),
 			})
 			continue
 		}
 		if status != http.StatusNotFound && (status < 200 || status >= 300) {
 			failures = append(failures, map[string]any{
-				"cluster_id": clusterID, "reason": "gateway_cleanup_failed",
+				"cluster_id": target.ClusterID, "reason": "gateway_cleanup_failed",
 				"detail": fmt.Sprintf("删除入口对象返回 HTTP %d", status),
 			})
 			continue
 		}
-		// Do not leave the certificate private key in the cluster: delete the TLS Secret dedicated to this ingress (named after it, not shared).
-		if route.TLS {
-			secretCtx, cancelSecret := context.WithTimeout(ctx, s.opts.GatewayTimeout)
-			_, _ = endpoint.do(secretCtx, http.MethodDelete,
-				"/api/v1/namespaces/"+namespace+"/secrets/"+gatewayTLSSecretName(name), nil, nil)
-			cancelSecret()
+		// Always remove the route's dedicated TLS Secret (404-safe) so disabling TLS before deleting never leaks private keys.
+		secretCtx, cancelSecret := context.WithTimeout(ctx, s.opts.GatewayTimeout)
+		secretStatus, secretErr := endpoint.do(secretCtx, http.MethodDelete,
+			"/api/v1/namespaces/"+target.Namespace+"/secrets/"+gatewayTLSSecretName(target.Name), nil, nil)
+		cancelSecret()
+		if secretErr != nil {
+			failures = append(failures, map[string]any{
+				"cluster_id": target.ClusterID, "reason": "gateway_cleanup_failed",
+				"detail": "删除 TLS Secret 失败：" + secretErr.Error(),
+			})
+		} else if secretStatus != http.StatusNotFound && (secretStatus < 200 || secretStatus >= 300) {
+			failures = append(failures, map[string]any{
+				"cluster_id": target.ClusterID, "reason": "gateway_cleanup_failed",
+				"detail": fmt.Sprintf("删除 TLS Secret 返回 HTTP %d", secretStatus),
+			})
 		}
 	}
 	if len(failures) > 0 {
 		return v1.NewAPIError(v1.ErrConflict, map[string]any{
 			"reason": "gateway_cleanup_failed", "clusters": failures,
-			"detail": "入口对象未能从集群移除；删除记录会留下无人管理的路由，因此拒绝。请先恢复集群连通性后重试",
+			"detail": "入口对象或 TLS Secret 未能从集群移除；删除记录会留下无人管理的路由或私钥，因此拒绝。请先恢复集群连通性后重试",
+		})
+	}
+	return nil
+}
+
+// gatewayCleanupTLSSecrets removes only the dedicated TLS Secret for each deployed target when HTTPS is turned off.
+func (s *Service) gatewayCleanupTLSSecrets(ctx context.Context, workspaceID string, targets []deployedGatewayTarget) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	failures := make([]map[string]any, 0)
+	for _, target := range targets {
+		if target.ClusterID == "" || target.Namespace == "" || target.Name == "" {
+			continue
+		}
+		endpoint, err := s.kubeEndpointFor(ctx, workspaceID, target.ClusterID)
+		if err != nil {
+			failures = append(failures, map[string]any{"cluster_id": target.ClusterID, "reason": apiReason(err)})
+			continue
+		}
+		secretCtx, cancelSecret := context.WithTimeout(ctx, s.opts.GatewayTimeout)
+		status, err := endpoint.do(secretCtx, http.MethodDelete,
+			"/api/v1/namespaces/"+target.Namespace+"/secrets/"+gatewayTLSSecretName(target.Name), nil, nil)
+		cancelSecret()
+		if err != nil {
+			failures = append(failures, map[string]any{
+				"cluster_id": target.ClusterID, "reason": "gateway_cleanup_failed", "detail": err.Error(),
+			})
+		} else if status != http.StatusNotFound && (status < 200 || status >= 300) {
+			failures = append(failures, map[string]any{
+				"cluster_id": target.ClusterID, "reason": "gateway_cleanup_failed",
+				"detail": fmt.Sprintf("删除 TLS Secret 返回 HTTP %d", status),
+			})
+		}
+	}
+	if len(failures) > 0 {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{
+			"reason": "gateway_cleanup_failed", "clusters": failures,
+			"detail": "关闭 HTTPS 时未能移除集群中的 TLS Secret，请先恢复集群连通性后重试",
 		})
 	}
 	return nil
@@ -802,7 +1013,10 @@ func (s *Service) ensureTLSSecret(ctx context.Context, endpoint kubeEndpoint, wo
 	if !certificateCoversHost(certificate.Domains, host) {
 		return fmt.Errorf("证书域名不覆盖入口主机 %s", host)
 	}
-	if state := s.certificateState(certificate.NotAfter); state == "expired" {
+	if state := s.certificateState(certificate.NotBefore, certificate.NotAfter); state == "expired" || state == "not_yet_valid" {
+		if state == "not_yet_valid" {
+			return fmt.Errorf("证书尚未生效，不能下发到网关")
+		}
 		return fmt.Errorf("证书已过期，不能下发到网关")
 	}
 	var certificatePEM, keySecretID string

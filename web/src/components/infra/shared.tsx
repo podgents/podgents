@@ -8,6 +8,7 @@ import { Pill, StatusDot, Tag, type DotProps } from "@/components/ui/pill";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
+  isOperationCancellable,
   isOperationTerminal,
   OPERATION_LABEL_KEY,
   type Cluster,
@@ -137,6 +138,7 @@ export function layerTone(state: string): Tone {
       return "warn";
     case "unresolved":
     case "expired":
+    case "not_yet_valid":
     case "domain_mismatch":
     case "missing":
     case "failed":
@@ -309,7 +311,7 @@ export function InfraError({
   checks?: DependencyCheck[];
   className?: string;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const reason = typeof failure.details.reason === "string" ? failure.details.reason : "";
   const reasonText = reason ? t(`infra.reason.${reason}`) : "";
   const details = failure.details.detail;
@@ -318,10 +320,10 @@ export function InfraError({
   return (
     <div className={cn("flex flex-col gap-2", className)}>
       <ErrorNotice failure={failure} onRetry={onRetry} />
-      {reasonText || typeof details === "string" ? (
+      {reasonText || (typeof details === "string" && details) ? (
         <div className="rounded-xl border border-err-line bg-err-bg/50 px-3.5 py-2.5 text-mini text-ink-2">
           {reasonText ? <div className="font-medium text-ink">{reasonText}</div> : null}
-          {typeof details === "string" && details && locale === "zh-CN" ? <div className="mt-0.5 text-small">{details}</div> : null}
+          {typeof details === "string" && details ? <div className="mt-0.5 text-small">{details}</div> : null}
         </div>
       ) : null}
       {resolvedChecks && resolvedChecks.length > 0 ? <DependencyChecks checks={resolvedChecks} /> : null}
@@ -330,7 +332,7 @@ export function InfraError({
 }
 
 function DependencyChecks({ checks }: { checks: DependencyCheck[] }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   return (
     <div className="rounded-xl border border-line bg-surface-2">
       {checks.map((check) => (
@@ -339,7 +341,7 @@ function DependencyChecks({ checks }: { checks: DependencyCheck[] }) {
             <StatePill tone={check.state === "ok" ? "ok" : check.state === "blocked" ? "err" : "warn"}>
               {t(`infra.dependency.${check.name}`)}
             </StatePill>
-            {check.detail && locale === "zh-CN" ? <span className="text-tiny text-ink-3">{check.detail}</span> : null}
+            {check.detail ? <span className="text-tiny text-ink-3">{check.detail}</span> : null}
           </div>
           {check.items.length > 0 ? (
             <ul className="m-0 flex list-none flex-col gap-1 p-0">
@@ -347,7 +349,7 @@ function DependencyChecks({ checks }: { checks: DependencyCheck[] }) {
                 <li key={`${item.kind}-${item.id}`} className="flex flex-wrap items-center gap-2 text-tiny text-ink-2">
                   <Tag className="h-[18px] text-micro">{t(`infra.dependency.kind.${item.kind}`)}</Tag>
                   <b className="font-medium">{item.name || item.id.slice(0, 8)}</b>
-                  {item.detail && locale === "zh-CN" ? <span className="text-ink-3">{item.detail}</span> : null}
+                  {item.detail ? <span className="text-ink-3">{item.detail}</span> : null}
                 </li>
               ))}
             </ul>
@@ -363,16 +365,22 @@ export function OperationProgress({
   operation,
   onRetry,
   retryDisabled,
+  onCancel,
+  cancelDisabled,
 }: {
   operation: ClusterOperation;
   onRetry?: () => void;
   retryDisabled?: boolean;
+  onCancel?: () => void;
+  cancelDisabled?: boolean;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const tone = operationTone(operation.state);
   const running = !isOperationTerminal(operation.state);
   const failedStep = operation.steps?.find((step) => step.state === "failed" || step.state === "blocked");
   const waiting = running && (operation.steps?.length ?? 0) > 0 && operation.steps?.every((step) => step.state === "queued");
+  const showRetry = Boolean(onRetry && (operation.state === "failed" || operation.state === "blocked"));
+  const showCancel = Boolean(onCancel && isOperationCancellable(operation.state));
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-3.5">
@@ -442,8 +450,9 @@ export function OperationProgress({
                 </div>
                 {step.error ? (
                   <div className="mt-0.5 font-mono text-micro text-err">
-                    {String(step.error.code ?? step.error.reason ?? "")}
-                    {locale === "zh-CN" ? ` ${String(step.error.detail ?? step.error.message ?? "")}` : ""}
+                    {[String(step.error.code ?? step.error.reason ?? ""), String(step.error.detail ?? step.error.message ?? "")]
+                      .filter(Boolean)
+                      .join(" ")}
                   </div>
                 ) : null}
               </div>
@@ -458,7 +467,7 @@ export function OperationProgress({
             {operation.error.code ?? operation.error.category ?? "failure"}
             {operation.error.stage ? ` · ${operation.error.stage}` : ""}
           </div>
-          {operation.error.message && locale === "zh-CN" ? <div className="mt-0.5">{operation.error.message}</div> : null}
+          {operation.error.message ? <div className="mt-0.5">{operation.error.message}</div> : null}
         </div>
       ) : null}
 
@@ -485,16 +494,29 @@ export function OperationProgress({
         <div className="text-tiny text-warn">{t("infra.op.unknownHint")}</div>
       ) : null}
 
-      {onRetry && (operation.state === "failed" || operation.state === "blocked") ? (
+      {showRetry || showCancel ? (
         <div className="flex items-center justify-end gap-2 border-t border-line-soft pt-2.5">
           {failedStep ? (
             <span className="mr-auto text-micro text-ink-3">
               {t("infra.op.error", { stage: failedStep.name })}
             </span>
           ) : null}
-          <Button size="sm" onClick={onRetry} disabled={retryDisabled}>
-            {t("infra.op.retry")}
-          </Button>
+          {showCancel ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-err-line text-err hover:bg-err-bg"
+              onClick={onCancel}
+              disabled={cancelDisabled}
+            >
+              {t("infra.op.cancel")}
+            </Button>
+          ) : null}
+          {showRetry ? (
+            <Button size="sm" onClick={onRetry} disabled={retryDisabled}>
+              {t("infra.op.retry")}
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </div>

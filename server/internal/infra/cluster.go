@@ -707,17 +707,20 @@ func indexOf(values []string, target string) int {
 
 func itoa(value int) string { return strconv.Itoa(value) }
 
-// upsertObservedNodes updates nodes from cluster observations; platform machine registrations are never used to create nodes.
+// upsertObservedNodes updates nodes from cluster observations and reconciles nodes that disappeared from the cluster API.
 func (s *Service) upsertObservedNodes(ctx context.Context, tx pgx.Tx, workspaceID, clusterID string, nodes []NodeObservation, now time.Time) error {
+	observedNames := make([]string, 0, len(nodes))
 	for _, node := range nodes {
-		if strings.TrimSpace(node.Name) == "" {
+		name := strings.TrimSpace(node.Name)
+		if name == "" {
 			continue
 		}
+		observedNames = append(observedNames, name)
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO cluster_nodes (
 				workspace_id, cluster_id, name, role, state, ready, schedulable,
-				kubelet_version, cpu_millicores, memory_bytes, last_observed_at, observation, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$11)
+				kubelet_version, cpu_millicores, memory_bytes, pods, last_observed_at, observation, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$12)
 			ON CONFLICT (cluster_id, name) DO UPDATE SET
 				role = EXCLUDED.role,
 				ready = EXCLUDED.ready,
@@ -725,6 +728,7 @@ func (s *Service) upsertObservedNodes(ctx context.Context, tx pgx.Tx, workspaceI
 				kubelet_version = EXCLUDED.kubelet_version,
 				cpu_millicores = EXCLUDED.cpu_millicores,
 				memory_bytes = EXCLUDED.memory_bytes,
+				pods = COALESCE(EXCLUDED.pods, cluster_nodes.pods),
 				last_observed_at = EXCLUDED.last_observed_at,
 				observation = EXCLUDED.observation,
 				state = CASE
@@ -735,10 +739,24 @@ func (s *Service) upsertObservedNodes(ctx context.Context, tx pgx.Tx, workspaceI
 				END,
 				updated_at = EXCLUDED.updated_at,
 				version = cluster_nodes.version + 1`,
-			workspaceID, clusterID, node.Name, node.Role,
+			workspaceID, clusterID, name, node.Role,
 			map[bool]string{true: "ready", false: "not_ready"}[node.Ready],
-			node.Ready, node.Schedulable, node.KubeletVersion, node.CPUMillicores, node.MemoryBytes,
+			node.Ready, node.Schedulable, node.KubeletVersion, node.CPUMillicores, node.MemoryBytes, node.PodCount,
 			now, marshaled(map[string]any{"source": "cluster_api", "role": node.Role})); err != nil {
+			return errUnavailable("")
+		}
+	}
+	if len(observedNames) > 0 {
+		// Reconcile previously observed nodes that are no longer reported by the Kubernetes API.
+		if _, err := tx.Exec(ctx, `
+			UPDATE cluster_nodes
+			SET state = 'removed', ready = false, machine_id = NULL,
+			    removed_at = coalesce(removed_at, $3), updated_at = $3, version = version + 1
+			WHERE workspace_id = $1 AND cluster_id = $2
+			  AND state NOT IN ('joining', 'removing', 'removed')
+			  AND last_observed_at IS NOT NULL
+			  AND NOT (name = ANY($4))`,
+			workspaceID, clusterID, now, observedNames); err != nil {
 			return errUnavailable("")
 		}
 	}
@@ -746,7 +764,7 @@ func (s *Service) upsertObservedNodes(ctx context.Context, tx pgx.Tx, workspaceI
 }
 
 // ReconnectCluster re-verifies connectivity, identity, and capabilities, and refreshes node observations.
-func (s *Service) ReconnectCluster(ctx context.Context, workspaceID, clusterID string, meta RequestMeta) (Cluster, error) {
+func (s *Service) ReconnectCluster(ctx context.Context, workspaceID, clusterID, actorID string, meta RequestMeta) (Cluster, error) {
 	cluster, err := s.GetCluster(ctx, workspaceID, clusterID)
 	if err != nil {
 		return Cluster{}, err
@@ -801,7 +819,7 @@ func (s *Service) ReconnectCluster(ctx context.Context, workspaceID, clusterID s
 		}
 	}
 	if err := audit.Write(ctx, tx, audit.Entry{
-		WorkspaceID: workspaceID, ActorKind: "user", ActorID: "",
+		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
 		Action: "infra.cluster.connectivity_check", TargetKind: "cluster", TargetID: clusterID,
 		RequestID: meta.RequestID, TraceID: meta.TraceID,
 		Details: map[string]any{"state": string(next), "category": connectivityCategory(result)},
@@ -829,12 +847,9 @@ type RotateCredentialInput struct {
 	CACertPEM  string
 }
 
-// RotateClusterCredential explicitly updates an adopted cluster's credential and optional CA, verifying authentication before writing.
+// RotateClusterCredential explicitly updates a cluster's credential and optional CA, verifying authentication before writing.
 //
-// Atomicity: first verify /version, /readyz, capabilities, and nodes for real with the new token and new CA (or the existing CA);
-// only on success write the new credential, CA, and results in one transaction. A verification failure returns a recoverable error and leaves
-// the old credential, old CA, environment mappings, and history untouched, so it cannot end up half-written and unrecoverable.
-// The platform never trusts a new CA automatically and never skips TLS or hostname verification.
+// Network probing runs outside the database transaction so row locks are never held across remote API calls.
 func (s *Service) RotateClusterCredential(ctx context.Context, workspaceID, clusterID, actorID string,
 	in RotateCredentialInput, meta RequestMeta) (Cluster, error) {
 	credential := strings.TrimSpace(in.Credential)
@@ -848,35 +863,28 @@ func (s *Service) RotateClusterCredential(ctx context.Context, workspaceID, clus
 	if err != nil {
 		return Cluster{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Cluster{}, errUnavailable("")
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var currentSecret, origin, currentCA, apiServer string
-	if err := tx.QueryRow(ctx, `
-		SELECT coalesce(credential_secret_id::text, ''), origin, coalesce(ca_cert_pem, ''), api_server
+	var origin, currentCA, apiServer string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT origin, coalesce(ca_cert_pem, ''), api_server
 		FROM clusters
-		WHERE workspace_id = $1 AND id = $2 AND detached_at IS NULL AND destroyed_at IS NULL FOR UPDATE`,
-		workspaceID, clusterID).Scan(&currentSecret, &origin, &currentCA, &apiServer); err != nil {
+		WHERE workspace_id = $1 AND id = $2 AND detached_at IS NULL AND destroyed_at IS NULL`,
+		workspaceID, clusterID).Scan(&origin, &currentCA, &apiServer); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Cluster{}, errNotFound()
 		}
 		return Cluster{}, errUnavailable("")
 	}
-	if origin != "adopted" {
-		return Cluster{}, errConflict("cluster_origin_not_configurable", map[string]any{"origin": origin})
-	}
 	nextCA := currentCA
 	if caPEM != "" {
 		nextCA = caPEM
 	}
-	// Authentication checks use the new credential in memory only; it is never logged or written to temp files.
+	// Authentication checks run outside any DB transaction using the new credential in memory only.
 	probeCtx, cancel := context.WithTimeout(ctx, s.opts.VerifyTimeout*2)
 	defer cancel()
 	result := s.probe.probe(probeCtx, probeInput{
 		APIServer: apiServer, CACertPEM: nextCA, Token: credential,
 		MinMinor: s.opts.KubernetesMinMinor, MaxMinor: s.opts.KubernetesMaxMinor,
+		Created: origin == "created",
 	}, s.now())
 	if result.Failure != nil {
 		details := map[string]any{
@@ -889,6 +897,23 @@ func (s *Service) RotateClusterCredential(ctx context.Context, workspaceID, clus
 			details["probe_retryable"] = spec.Retryable
 		}
 		return Cluster{}, v1.NewAPIError(v1.ErrPrecondition, details)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Cluster{}, errUnavailable("")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var currentSecret string
+	if err := tx.QueryRow(ctx, `
+		SELECT coalesce(credential_secret_id::text, '')
+		FROM clusters
+		WHERE workspace_id = $1 AND id = $2 AND detached_at IS NULL AND destroyed_at IS NULL FOR UPDATE`,
+		workspaceID, clusterID).Scan(&currentSecret); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Cluster{}, errNotFound()
+		}
+		return Cluster{}, errUnavailable("")
 	}
 	now := s.now()
 	secretID, err := s.storeSecretTx(ctx, tx, workspaceID, "infra.cluster_credential", clusterID, credential)
@@ -925,7 +950,7 @@ func (s *Service) RotateClusterCredential(ctx context.Context, workspaceID, clus
 	if err := s.upsertObservedNodes(ctx, tx, workspaceID, clusterID, result.Nodes, now); err != nil {
 		return Cluster{}, err
 	}
-	details := map[string]any{"ca_updated": caPEM != ""}
+	details := map[string]any{"ca_updated": caPEM != "", "origin": origin}
 	if caPEM != "" {
 		details["ca_sha256"] = sha256Hex([]byte(caPEM))
 	}
@@ -942,19 +967,31 @@ func (s *Service) RotateClusterCredential(ctx context.Context, workspaceID, clus
 	return s.GetCluster(ctx, workspaceID, clusterID)
 }
 
-// normalizeClusterCACert validates an explicitly submitted CA certificate: it must be a parseable PEM certificate.
-// Empty means no CA update this time; the platform never replaces the current trust anchor with unsubmitted material.
+// normalizeClusterCACert validates one or more PEM-encoded X.509 CA certificates.
+// Empty means no CA update; any trailing garbage or non-certificate PEM block is rejected.
 func normalizeClusterCACert(value string) (string, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
 		return "", nil
 	}
-	block, _ := pem.Decode([]byte(trimmed))
-	if block == nil || block.Type != "CERTIFICATE" {
-		return "", errInvalid("ca_cert_pem", "invalid_pem")
+	rest := []byte(trimmed)
+	count := 0
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return "", errInvalid("ca_cert_pem", "invalid_pem")
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return "", errInvalid("ca_cert_pem", "invalid_certificate")
+		}
+		count++
 	}
-	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-		return "", errInvalid("ca_cert_pem", "invalid_certificate")
+	if count == 0 || strings.TrimSpace(string(rest)) != "" {
+		return "", errInvalid("ca_cert_pem", "invalid_pem")
 	}
 	return trimmed, nil
 }

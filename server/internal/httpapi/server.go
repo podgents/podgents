@@ -602,6 +602,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/infra-operations", point(v1.PermInfraRead), s.handleListOperations)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/infra-operations/{operation_id}", point(v1.PermInfraRead), s.handleGetOperation)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/infra-operations/{operation_id}/retry", point(v1.PermNodeManage), s.handleRetryOperation)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/infra-operations/{operation_id}/cancel", point(v1.PermNodeManage), s.handleCancelOperation)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/environments", point(v1.PermInfraRead), s.handleListEnvironments)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/environments", point(v1.PermEnvManage), s.handleCreateEnvironment)
@@ -617,6 +618,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/environments", point(v1.PermAppRead), s.handleListAppEnvironments)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/scope", point(v1.PermAppRead), s.handleGetScope)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/scope", point(v1.PermAppConfigSave), s.handleSaveScope)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/scope", point(v1.PermEnvManage), s.handleDeleteScope)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ingresses", point(v1.PermInfraRead), s.handleListIngresses)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ingresses", point(v1.PermIngressManage), s.handleCreateIngress)

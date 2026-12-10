@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Layers, Plug, Plus, Server, Target } from "lucide-react";
+import { FileKey, Layers, Plug, Plus, Server, Target } from "lucide-react";
 
 import { BackLink, ModuleCreateCard, ModulePage } from "@/components/shell/ModulePage";
 import { PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
@@ -27,7 +27,7 @@ import { AdoptClusterDialog, CreateClusterDialog } from "@/components/infra/Clus
 import { ClusterDetailPage } from "@/components/infra/ClusterDetail";
 import { ClusterList } from "@/components/infra/ClusterList";
 import { ConnectMachineDialog } from "@/components/infra/ConnectMachineDialog";
-import { EnvironmentFormDialog } from "@/components/infra/EnvironmentDialogs";
+import { EnvironmentFormDialog, WorkspaceCertificatesDialog } from "@/components/infra/EnvironmentDialogs";
 import { EnvironmentDetailPage } from "@/components/infra/EnvironmentDetail";
 import { EnvironmentList } from "@/components/infra/EnvironmentList";
 import { FleetStatus } from "@/components/infra/FleetStatus";
@@ -75,6 +75,7 @@ export function InfrastructurePage({ tab, id }: { tab: InfraTab; id: string | nu
   const [adoptOpen, setAdoptOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createEnvironmentOpen, setCreateEnvironmentOpen] = useState(false);
+  const [certsOpen, setCertsOpen] = useState(false);
   const [showRevokedMachines, setShowRevokedMachines] = useState(false);
   const [showArchivedClusters, setShowArchivedClusters] = useState(false);
 
@@ -247,16 +248,17 @@ export function InfrastructurePage({ tab, id }: { tab: InfraTab; id: string | nu
   });
 
   // Machine, node and cluster readiness fold into one toolbar icon; the panel opens on hover.
-  const fleetStatus = activeMachines.length > 0 ? (
-    <FleetStatus
-      facts={{
-        attention,
-        machines: { ready: onlineMachines.length, total: activeMachines.length },
-        nodes: { ready: readyNodes.length, total: activeNodes.length },
-        clusters: { ready: readyClusters, total: activeClusters.length },
-      }}
-    />
-  ) : null;
+  const fleetStatus =
+    activeMachines.length > 0 || activeClusters.length > 0 ? (
+      <FleetStatus
+        facts={{
+          attention,
+          machines: { ready: onlineMachines.length, total: activeMachines.length },
+          nodes: { ready: readyNodes.length, total: activeNodes.length },
+          clusters: { ready: readyClusters, total: activeClusters.length },
+        }}
+      />
+    ) : null;
 
   const emptyByTab: Record<InfraTab, { title: string; body?: string; action?: ReactNode }> = {
     machines: {
@@ -396,11 +398,20 @@ export function InfrastructurePage({ tab, id }: { tab: InfraTab; id: string | nu
           </Button>
         ) : null}
       </>
-    ) : tab === "environments" && canManageEnv ? (
-      <Button variant="primary" onClick={() => setCreateEnvironmentOpen(true)}>
-        <Plus className="ic" aria-hidden="true" />
-        {t("infra.env.create")}
-      </Button>
+    ) : tab === "environments" ? (
+      <>
+        <Button onClick={() => setCertsOpen(true)}>
+          <FileKey className="ic" aria-hidden="true" />
+          {t("infra.env.certificates")}
+          <span className="font-mono text-micro text-ink-4">{(certificatesState.data ?? []).length}</span>
+        </Button>
+        {canManageEnv ? (
+          <Button variant="primary" onClick={() => setCreateEnvironmentOpen(true)}>
+            <Plus className="ic" aria-hidden="true" />
+            {t("infra.env.create")}
+          </Button>
+        ) : null}
+      </>
     ) : null;
 
   if (selectedMachine) {
@@ -585,6 +596,16 @@ export function InfrastructurePage({ tab, id }: { tab: InfraTab; id: string | nu
         onClose={() => setCreateEnvironmentOpen(false)}
         onDone={() => {
           environmentsState.reload();
+        }}
+      />
+
+      <WorkspaceCertificatesDialog
+        open={certsOpen}
+        certificates={certificatesState.data ?? []}
+        onClose={() => setCertsOpen(false)}
+        onChanged={() => {
+          certificatesState.reload();
+          ingressesState.reload();
         }}
       />
     </>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FileKey, KeyRound, Plus, Send } from "lucide-react";
+import { FileKey, KeyRound, Plus, Send, Trash2 } from "lucide-react";
 
 import { AgentDelegationStage, useAgentDelegation } from "@/components/create/delegation";
 import { AgentFillBack, AgentFillEntry } from "@/components/agents/AgentPicker";
@@ -91,7 +91,9 @@ export function EnvironmentFormDialog({
     }
   };
 
-  const availableClusters = clusters.filter((cluster) => cluster.state !== "detached" && cluster.state !== "destroyed");
+  const availableClusters = clusters.filter(
+    (cluster) => cluster.state === "ready" || cluster.state === "degraded",
+  );
 
   return (
     <Modal
@@ -209,7 +211,8 @@ export function AddEnvironmentClusterDialog({
 
   const available = clusters.filter(
     (cluster) =>
-      !environment.cluster_ids.includes(cluster.id) && cluster.state !== "detached" && cluster.state !== "destroyed",
+      !environment.cluster_ids.includes(cluster.id) &&
+      (cluster.state === "ready" || cluster.state === "degraded"),
   );
 
   useEffect(() => {
@@ -427,6 +430,98 @@ export function DeleteCertificateDialog({
       ) : null}
       {failure ? <InfraError failure={failure} /> : null}
     </Modal>
+  );
+}
+
+/** Workspace-level TLS certificate catalog accessible without opening an individual environment. */
+export function WorkspaceCertificatesDialog({
+  open,
+  certificates,
+  onClose,
+  onChanged,
+}: {
+  open: boolean;
+  certificates: Certificate[];
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const { t } = useI18n();
+  const format = useFormat();
+  const session = useSession();
+  const canManageCert = session.can("infra.cert.manage");
+  const [importing, setImporting] = useState(false);
+  const [certToDelete, setCertToDelete] = useState<Certificate | null>(null);
+
+  return (
+    <>
+      <Modal
+        open={open}
+        onClose={onClose}
+        parent={t("infra.title")}
+        title={t("infra.env.workspaceCertsTitle")}
+        size="wide"
+        lead={
+          <span className="grid h-9 w-9 place-items-center rounded-[10px] bg-sage-100 text-brand-500">
+            <FileKey className="ic" aria-hidden="true" />
+          </span>
+        }
+        footer={
+          <>
+            <Button onClick={onClose}>{t("common.close")}</Button>
+            {canManageCert ? (
+              <Button variant="primary" onClick={() => setImporting(true)}>
+                <Plus className="ic" aria-hidden="true" />
+                {t("infra.env.importCert")}
+              </Button>
+            ) : null}
+          </>
+        }
+      >
+        {certificates.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-line-2 bg-surface-2 px-4 py-6 text-center">
+            <div className="text-mini font-medium text-ink">{t("infra.env.certificatesEmpty")}</div>
+          </div>
+        ) : (
+          <div className="flex max-h-[420px] flex-col gap-2 overflow-auto">
+            {certificates.map((certificate) => (
+              <div
+                key={certificate.id}
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2.5"
+              >
+                <StatePill tone={certificate.state === "valid" ? "ok" : certificate.state === "expiring" ? "warn" : "err"}>
+                  {t(`infra.env.certState.${certificate.state}`)}
+                </StatePill>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-mini font-medium text-ink">{certificate.name}</div>
+                  <div className="truncate font-mono text-micro text-ink-3">{certificate.domains.join(", ")}</div>
+                </div>
+                <div className="text-right text-micro text-ink-3">
+                  <div>{t("infra.env.certExpires", { time: format.date(certificate.not_after) })}</div>
+                  <div>{t("infra.env.certBound", { count: certificate.bound_route_count ?? 0 })}</div>
+                </div>
+                {canManageCert ? (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={t("infra.env.deleteCert")}
+                    onClick={() => setCertToDelete(certificate)}
+                  >
+                    <Trash2 className="ic h-4 w-4" aria-hidden="true" />
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
+      <CertificateDialog open={importing} onClose={() => setImporting(false)} onDone={onChanged} />
+      <DeleteCertificateDialog
+        certificate={certToDelete}
+        open={Boolean(certToDelete)}
+        onClose={() => setCertToDelete(null)}
+        onDone={onChanged}
+      />
+    </>
   );
 }
 

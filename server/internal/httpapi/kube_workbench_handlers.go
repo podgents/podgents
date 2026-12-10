@@ -17,6 +17,10 @@ func (s *Server) handleGetKubeSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
 		return
 	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	summary, err := s.Infra.GetKubeSummary(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "cluster_id"))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -28,6 +32,10 @@ func (s *Server) handleGetKubeSummary(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListKubeResources(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	q := r.URL.Query()
@@ -87,6 +95,10 @@ func (s *Server) shouldRevealKubeSecrets(r *http.Request, rawKind string) bool {
 
 func (s *Server) handleGetKubeResource(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	q := r.URL.Query()
@@ -156,13 +168,19 @@ func (s *Server) handleDeleteKubeResource(w http.ResponseWriter, r *http.Request
 		return
 	}
 	q := r.URL.Query()
+	kind := q.Get("kind")
+	if strings.ToLower(strings.TrimSpace(kind)) == "secrets" {
+		if !s.requireDelegatedScope(w, r, ScopeSecrets) {
+			return
+		}
+	}
 	principal, _ := principalFrom(r.Context())
 	if err := s.Infra.DeleteKubeResource(
 		r.Context(),
 		pathParam(r, "workspace_id"),
 		pathParam(r, "cluster_id"),
 		principal.UserID,
-		q.Get("kind"),
+		kind,
 		q.Get("namespace"),
 		q.Get("name"),
 		requestMeta(r),

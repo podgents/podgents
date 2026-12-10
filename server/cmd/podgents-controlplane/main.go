@@ -304,6 +304,12 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Machine presence: persist stale heartbeats as offline and notify the owner once per transition.
 	go services.machines.WatchConnectivity(ctx, 30*time.Second)
 
+	// Infra operation lease reaper: expire stale step leases so offline machines do not strand operations in running.
+	go services.infra.StartOperationReaper(ctx, 30*time.Second)
+
+	// Ingress verifier: keep active ingress DNS, gateway, and connectivity observations fresh.
+	go services.infra.StartIngressVerifier(ctx, 90*time.Second)
+
 	// Automation schedules: scan due recipes and execute them through the normal run queue.
 	go services.workflows.StartScheduler(ctx, 15*time.Second)
 
