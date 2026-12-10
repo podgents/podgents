@@ -515,6 +515,8 @@ type Status struct {
 	ActiveTakeoverID     string                       `json:"active_takeover_id,omitempty"`
 	ActiveTakeoverStatus string                       `json:"active_takeover_status,omitempty"`
 	ActiveRunID          string                       `json:"active_run_id,omitempty"`
+	ActiveRunTopicID     string                       `json:"active_run_topic_id,omitempty"`
+	ActiveRunTopicTitle  string                       `json:"active_run_topic_title,omitempty"`
 	ActiveRunStartedAt   *time.Time                   `json:"active_run_started_at,omitempty"`
 	ActiveWakeupSource   string                       `json:"active_wakeup_source,omitempty"`
 	LastWakeAt           *time.Time                   `json:"last_wake_at,omitempty"`
@@ -969,11 +971,12 @@ type Takeover struct {
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
-// TakeoverCreateInput creates a pending human takeover card in a Bot's home topic.
+// TakeoverCreateInput creates a pending human takeover card in the active or specified topic.
 type TakeoverCreateInput struct {
 	Reason           string `json:"reason"`
 	TargetURL        string `json:"target_url,omitempty"`
 	SessionName      string `json:"session_name,omitempty"`
+	TopicID          string `json:"topic_id,omitempty"`
 	ExpiresInSeconds int    `json:"expires_in_seconds,omitempty"`
 }
 
@@ -982,10 +985,11 @@ type TakeoverResolveInput struct {
 	Note string `json:"note,omitempty"`
 }
 
-// TakeoverFilter scopes takeover listing for a Bot.
+// TakeoverFilter scopes takeover listing for a Bot or topic.
 type TakeoverFilter struct {
-	Status string
-	Limit  int
+	Status  string
+	TopicID string
+	Limit   int
 }
 
 // StageTarget describes an authorized remote browser/desktop relay target for a Bot or topic agent.

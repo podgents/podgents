@@ -32,6 +32,7 @@ export interface TopicParticipant {
   name?: string;
   avatar?: string;
   role: "owner" | "member";
+  is_bot?: boolean;
 }
 
 export interface SubtopicSummary {

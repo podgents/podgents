@@ -526,7 +526,7 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 	execPayload.VirtualDesktop = s.resolveRunVirtualDesktop(ctx, m.WorkspaceID, run.AgentID, m.MachineID)
 
 	browserSession := v1.TopicBrowserSessionName(run.TopicID, run.AgentID)
-	if assembled.TopicKind == "bot_home" {
+	if assembled.TopicKind == "bot_home" || assembled.BotEnabled {
 		browserSession = v1.BotBrowserSessionName(run.AgentID)
 	}
 

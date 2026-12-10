@@ -88,7 +88,7 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 	}
 
 	machineID, machineToken := env.enrollDualToolMachine(ownerToken, wsID, 2)
-	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "RadarBot", "public")
+	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "RadarBot", "private")
 
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{
 		"daily_wake_limit":          10,
@@ -132,10 +132,10 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 		expectStatus(t, bad, http.StatusBadRequest, "reject ssrf url "+badURL)
 	}
 
-	// Regular member cannot create watcher on another user's public bot.
+	// Regular member cannot see or create watchers on another user's private bot.
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/watchers", memberToken, map[string]any{
 		"name": "Unauthorized", "kind": "http", "target": "https://releases.example.test/status.json",
-	}), http.StatusForbidden, "member cannot create watcher")
+	}), http.StatusNotFound, "member cannot create watcher on private bot")
 
 	// Owner creates watcher with custom header, keyword & JSON field filter, and low-cost slot.
 	created := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/watchers", ownerToken, map[string]any{
@@ -161,23 +161,9 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 		t.Fatalf("ScanDue baseline: %v", err)
 	}
 
-	// Regular member can read watchers list, but sensitive target, headers, cwd, and digest are redacted.
+	// Regular member cannot list watchers of another user's private bot.
 	listResp := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", memberToken, nil)
-	expectStatus(t, listResp, http.StatusOK, "member list watchers")
-	memberItems := decodeArray(t, listResp)
-	if len(memberItems) != 1 {
-		t.Fatalf("expected 1 watcher, got %s", listResp.raw)
-	}
-	mw := memberItems[0]
-	if str(mw, "name") != "Release Feed" || str(mw, "kind") != "http" {
-		t.Fatalf("expected watcher summary preserved for member, got %s", listResp.raw)
-	}
-	if str(mw, "target") != "" || str(mw, "last_digest") != "" {
-		t.Fatalf("expected target and last_digest redacted for non-manager, got %s", listResp.raw)
-	}
-	if strings.Contains(string(listResp.raw), "watcher-secret-token") || strings.Contains(string(listResp.raw), "releases.example.test") {
-		t.Fatalf("non-manager watcher list leaked secret/target: %s", listResp.raw)
-	}
+	expectStatus(t, listResp, http.StatusNotFound, "member cannot list private bot watchers")
 
 	// Owner retains full target, headers, and digest visibility.
 	ownerListResp := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", ownerToken, nil)
@@ -223,14 +209,7 @@ func TestBotHTTPWatcherZeroTokenSSRFAndDiff(t *testing.T) {
 		t.Fatalf("expected error status on dial error, got %s", dialErrRun.raw)
 	}
 	memberErrList := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", memberToken, nil)
-	expectStatus(t, memberErrList, http.StatusOK, "member list watchers after dial error")
-	memberErrItems := decodeArray(t, memberErrList)
-	if len(memberErrItems) != 1 || str(memberErrItems[0], "last_error") != "" {
-		t.Fatalf("expected last_error redacted for non-manager, got %s", memberErrList.raw)
-	}
-	if strings.Contains(string(memberErrList.raw), "releases.example.test") || strings.Contains(string(memberErrList.raw), "dial tcp timeout") {
-		t.Fatalf("non-manager watcher list leaked error details: %s", memberErrList.raw)
-	}
+	expectStatus(t, memberErrList, http.StatusNotFound, "member hidden from private bot watchers after dial error")
 	ownerErrList := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/watchers", ownerToken, nil)
 	expectStatus(t, ownerErrList, http.StatusOK, "owner list watchers after dial error")
 	if !strings.Contains(string(ownerErrList.raw), "dial tcp timeout") {
@@ -433,15 +412,15 @@ func TestBotWebhookSecurityFiltersRotationAndSecrets(t *testing.T) {
 	}
 
 	machineID, _ := env.enrollDualToolMachine(ownerToken, wsID, 2)
-	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "HookBot", "public")
+	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "HookBot", "private")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{
 		"min_wake_interval_seconds": 0,
 	}), http.StatusOK, "enable")
 
-	// Member cannot create webhook.
+	// Member cannot create webhook on private bot.
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/webhooks", memberToken, map[string]any{
 		"name": "No",
-	}), http.StatusForbidden, "member cannot create webhook")
+	}), http.StatusNotFound, "member cannot create webhook")
 
 	// Owner creates webhook; plaintext whsec_ secret is returned once with Cache-Control: no-store.
 	created := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/webhooks", ownerToken, map[string]any{
@@ -468,13 +447,9 @@ func TestBotWebhookSecurityFiltersRotationAndSecrets(t *testing.T) {
 	if strings.Contains(string(listOwner.raw), secret1) || strings.Contains(string(listOwner.raw), "whsec_") {
 		t.Fatal("webhook list leaked signing secret")
 	}
-	// Non-manager does not receive ingest_path/webhook_url.
+	// Member cannot list webhooks on private bot.
 	listMember := env.request(http.MethodGet, base+"/agents/"+botID+"/bot/webhooks", memberToken, nil)
-	expectStatus(t, listMember, http.StatusOK, "list webhooks member")
-	memberItems := decodeArray(t, listMember)
-	if len(memberItems) != 1 || str(memberItems[0], "webhook_url") != "" || str(memberItems[0], "ingest_path") != "" {
-		t.Fatalf("non-manager should not receive webhook URL, got %s", listMember.raw)
-	}
+	expectStatus(t, listMember, http.StatusNotFound, "member cannot list private bot webhooks")
 
 	var leakCount int
 	_ = env.pool.QueryRow(context.Background(), `
@@ -617,7 +592,7 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 	base := "/api/v1/workspaces/" + wsID
 
 	machineID, machineToken := env.enrollDualToolMachine(ownerToken, wsID, 2)
-	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "GuardedBot", "public")
+	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "GuardedBot", "private")
 
 	// Pre-grant workspace.agent.manage_any and collab.topic.message to prove provenance isolation
 	// enforces a hard boundary independent of permission points or single-use elevation.
@@ -677,7 +652,7 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 
 	// All privileged config/prompt/webhook/watcher/delegator mutations are blocked with 403.
 	assertBlocked("modify agent role_prompt", env.request(http.MethodPut, base+"/agents/"+botID, whRunToken, map[string]any{
-		"name": "GuardedBot", "visibility": "public", "machine_id": machineID,
+		"name": "GuardedBot", "visibility": "private", "machine_id": machineID,
 		"tool": "claude-code", "role_prompt": "Hijacked prompt",
 	}))
 	assertBlocked("archive agent", env.request(http.MethodPatch, base+"/agents/"+botID, whRunToken, map[string]any{
@@ -770,7 +745,7 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
 	})
 	assertBlocked("child followup still cannot modify role_prompt", env.request(http.MethodPut, base+"/agents/"+botID, str(leaseChild, "run_token"), map[string]any{
-		"name": "GuardedBot", "visibility": "public", "machine_id": machineID,
+		"name": "GuardedBot", "visibility": "private", "machine_id": machineID,
 		"tool": "claude-code", "role_prompt": "Laundered hijack",
 	}))
 	_ = env.reportResult(machineToken, str(leaseChild, "run_id"), map[string]any{
@@ -793,7 +768,7 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
 	})
 	assertBlocked("watcher run cannot modify role_prompt", env.request(http.MethodPut, base+"/agents/"+botID, str(leaseWatcher, "run_token"), map[string]any{
-		"name": "GuardedBot", "visibility": "public", "machine_id": machineID,
+		"name": "GuardedBot", "visibility": "private", "machine_id": machineID,
 		"tool": "claude-code", "role_prompt": "Watcher hijack",
 	}))
 	assertBlocked("watcher run cannot create webhook", env.request(http.MethodPost, base+"/agents/"+botID+"/bot/webhooks", str(leaseWatcher, "run_token"), map[string]any{
@@ -813,7 +788,7 @@ func TestBotExternalProvenanceIsolation(t *testing.T) {
 		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
 	})
 	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID, str(leaseHuman, "run_token"), map[string]any{
-		"name": "GuardedBot", "visibility": "public", "machine_id": machineID,
+		"name": "GuardedBot", "visibility": "private", "machine_id": machineID,
 		"tool": "claude-code", "role_prompt": "Trusted updated prompt",
 	}), http.StatusOK, "human-provenance run can update agent")
 }
@@ -852,7 +827,7 @@ func TestBotHTTPWatcherBoundedConcurrency(t *testing.T) {
 	wsID := str(env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Concurrent Bot WS"}).body, "id")
 	base := "/api/v1/workspaces/" + wsID
 	machineID, _ := env.enrollDualToolMachine(ownerToken, wsID, 1)
-	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "ParallelBot", "public")
+	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "ParallelBot", "private")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, nil), http.StatusOK, "enable")
 
 	for i := range 3 {

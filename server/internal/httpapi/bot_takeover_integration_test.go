@@ -95,26 +95,24 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 	}
 
 	machineID, machineToken := env.enrollDualToolMachine(ownerToken, wsID, 2)
-	pubBotID := env.createDualSlotAgent(ownerToken, wsID, machineID, "OpsBot", "public")
+	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "OpsBot", "private")
 	privBotID := env.createDualSlotAgent(ownerToken, wsID, machineID, "PrivateBot", "private")
 
-	enResp := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/enable", ownerToken, map[string]any{})
-	expectStatus(t, enResp, http.StatusOK, "enable public bot")
+	enResp := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{})
+	expectStatus(t, enResp, http.StatusOK, "enable bot")
 	homeTopicID := str(enResp.body, "home_topic_id")
 
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+privBotID+"/bot/enable", ownerToken, map[string]any{}), http.StatusOK, "enable private bot")
-	env.grantAgentPermissions(ownerToken, wsID, pubBotID, []v1.PermissionPoint{v1.PermTopicMessage})
-	env.grantAgentPermissions(memberAToken, wsID, pubBotID, []v1.PermissionPoint{v1.PermTopicMessage})
-	env.grantAgentPermissions(memberBToken, wsID, pubBotID, []v1.PermissionPoint{v1.PermTopicMessage})
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+privBotID+"/bot/enable", ownerToken, map[string]any{}), http.StatusOK, "enable second private bot")
+	env.grantAgentPermissions(ownerToken, wsID, botID, []v1.PermissionPoint{v1.PermTopicMessage})
 
 	// Wake the bot once to obtain a live agent run token.
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/wake", ownerToken, map[string]any{"prompt": "Open console"}), http.StatusAccepted, "wake bot")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/wake", ownerToken, map[string]any{"prompt": "Open console"}), http.StatusAccepted, "wake bot")
 	lease := leaseOf(t, env.claim(machineToken), "claim wake run")
 	runID := str(lease, "run_id")
 	attemptID := str(lease, "attempt_id")
 	runToken := str(lease, "run_token")
 	_ = env.startRun(machineToken, runID, attemptID, map[string]any{
-		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, pubBotID),
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
 	})
 
 	// Validation checks reject unsafe URLs and traversal session names.
@@ -139,7 +137,7 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 	if str(createResp.body, "run_id") != runID || str(createResp.body, "message_id") == "" {
 		t.Fatalf("expected run_id and message_id populated, got %#v", createResp.body)
 	}
-	if str(createResp.body, "session_name") != bot.BrowserSessionName(pubBotID) {
+	if str(createResp.body, "session_name") != bot.BrowserSessionName(botID) {
 		t.Fatalf("expected default bot browser session, got %q", str(createResp.body, "session_name"))
 	}
 
@@ -150,7 +148,7 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 	})
 	expectStatus(t, repResp, http.StatusOK, "report run finished")
 
-	botView := env.request(http.MethodGet, base+"/agents/"+pubBotID+"/bot", ownerToken, nil)
+	botView := env.request(http.MethodGet, base+"/agents/"+botID+"/bot", ownerToken, nil)
 	expectStatus(t, botView, http.StatusOK, "get bot view")
 	statusObj, _ := botView.body["status"].(map[string]any)
 	if str(statusObj, "state") != bot.StateNeedsYou || statusObj["pending_takeover_count"] != float64(1) {
@@ -181,41 +179,40 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 	}
 
 	// Cross-workspace outsider & non-creator on private bot are rejected.
-	expectStatus(t, env.request(http.MethodGet, base+"/agents/"+pubBotID+"/bot/takeovers", outsiderToken, nil), http.StatusForbidden, "outsider forbidden")
+	expectStatus(t, env.request(http.MethodGet, base+"/agents/"+botID+"/bot/takeovers", outsiderToken, nil), http.StatusForbidden, "outsider forbidden")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+privBotID+"/bot/takeovers", memberAToken, map[string]any{"reason": "No access"}), http.StatusNotFound, "private bot hidden from non-creator")
+	_ = memberBToken
 
 	// Second takeover card while first is pending, to verify single-controller mutex across cards.
-	tk2Resp := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers", ownerToken, map[string]any{
+	tk2Resp := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", ownerToken, map[string]any{
 		"reason":             "Confirm billing CAPTCHA",
 		"expires_in_seconds": 3600,
 	})
 	expectStatus(t, tk2Resp, http.StatusCreated, "create second takeover")
 	tk2ID := str(tk2Resp.body, "id")
 
-	// Alice acquires exclusive control on tk1.
-	startA := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk1ID+"/start", memberAToken, nil)
-	expectStatus(t, startA, http.StatusOK, "alice starts takeover")
-	if str(startA.body, "status") != bot.TakeoverInControl || str(startA.body, "controller_user_id") != memberAID {
-		t.Fatalf("unexpected start response: %#v", startA.body)
+	// Owner acquires exclusive control on tk1.
+	startO := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk1ID+"/start", ownerToken, nil)
+	expectStatus(t, startO, http.StatusOK, "owner starts takeover")
+	if str(startO.body, "status") != bot.TakeoverInControl || str(startO.body, "controller_user_id") != ownerID {
+		t.Fatalf("unexpected start response: %#v", startO.body)
 	}
 
-	// Bob cannot start tk1 OR tk2 while Alice controls tk1, nor release/complete tk1.
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk1ID+"/start", memberBToken, nil), http.StatusConflict, "bob blocked on same takeover")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk2ID+"/start", memberBToken, nil), http.StatusConflict, "bob blocked on sibling takeover")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk1ID+"/release", memberBToken, nil), http.StatusConflict, "bob cannot release alice")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk1ID+"/complete", memberBToken, map[string]any{"note": "hijack"}), http.StatusConflict, "bob cannot complete alice")
+	// Sibling takeover tk2 cannot start while tk1 is held in_control; non-creator is hidden.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk2ID+"/start", ownerToken, nil), http.StatusConflict, "sibling takeover blocked while tk1 controlled")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk1ID+"/release", memberAToken, nil), http.StatusNotFound, "non-creator hidden from release")
 
 	// Ordinary chat message in home topic is NOT blocked while takeover is active.
-	chatResp := env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/messages", memberBToken, map[string]any{
+	chatResp := env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/messages", ownerToken, map[string]any{
 		"body": "Still chatting normally",
 	})
 	expectStatus(t, chatResp, http.StatusOK, "normal chat remains unblocked")
 
-	// Complete tk1 as Alice with a note -> creates resume wakeup with PR #76 provenance columns.
-	completeResp := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk1ID+"/complete", memberAToken, map[string]any{
+	// Complete tk1 as owner with a note -> creates resume wakeup with provenance columns.
+	completeResp := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk1ID+"/complete", ownerToken, map[string]any{
 		"note": "SSO signed in, stay logged in checked",
 	})
-	expectStatus(t, completeResp, http.StatusOK, "alice completes takeover")
+	expectStatus(t, completeResp, http.StatusOK, "owner completes takeover")
 	wakeup1ID := str(completeResp.body, "resume_wakeup_id")
 	if str(completeResp.body, "status") != bot.TakeoverCompleted || wakeup1ID == "" {
 		t.Fatalf("expected completed takeover with resume_wakeup_id, got %#v", completeResp.body)
@@ -228,7 +225,7 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 		&wSource, &wCreatedKind, &wCreatedID, &wOriginUser, &wPrompt, &wStatus, &wProv); err != nil {
 		t.Fatal(err)
 	}
-	if wSource != bot.SourceTakeover || wCreatedKind != "user" || wCreatedID != memberAID || wOriginUser != memberAID || wStatus != bot.WakeupQueued || wProv != "human" {
+	if wSource != bot.SourceTakeover || wCreatedKind != "user" || wCreatedID != ownerID || wOriginUser != ownerID || wStatus != bot.WakeupQueued || wProv != "human" {
 		t.Fatalf("unexpected resume wakeup fields: src=%s kind=%s by=%s origin=%s status=%s prov=%s",
 			wSource, wCreatedKind, wCreatedID, wOriginUser, wStatus, wProv)
 	}
@@ -236,18 +233,18 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 		t.Fatalf("resume prompt missing note/reason: %q", wPrompt)
 	}
 
-	// Skip tk2 as Bob -> queues another resume wakeup marked skipped.
-	skipResp := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk2ID+"/skip", memberBToken, map[string]any{
+	// Skip tk2 as owner -> queues another resume wakeup marked skipped.
+	skipResp := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk2ID+"/skip", ownerToken, map[string]any{
 		"note": "Use API key fallback instead",
 	})
-	expectStatus(t, skipResp, http.StatusOK, "bob skips tk2")
+	expectStatus(t, skipResp, http.StatusOK, "owner skips tk2")
 	wakeup2ID := str(skipResp.body, "resume_wakeup_id")
 	if str(skipResp.body, "status") != bot.TakeoverSkipped || wakeup2ID == "" {
 		t.Fatalf("expected skipped takeover with resume_wakeup_id, got %#v", skipResp.body)
 	}
 
 	// Human-only guards block agent run tokens from start/release/complete/skip; agent can cancel pending.
-	tk3Resp := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers", ownerToken, map[string]any{
+	tk3Resp := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", ownerToken, map[string]any{
 		"reason":             "Short lived check",
 		"expires_in_seconds": 120,
 	})
@@ -271,22 +268,22 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 	lease2 := leaseOf(t, env.claim(machineToken), "claim resumed run")
 	run2Token := str(lease2, "run_token")
 	_ = env.startRun(machineToken, str(lease2, "run_id"), str(lease2, "attempt_id"), map[string]any{
-		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, pubBotID),
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
 	})
 	tk4Resp := env.request(http.MethodPost, base+"/agents/self/bot/takeovers", run2Token, map[string]any{
 		"reason": "Need temporary verification",
 	})
 	expectStatus(t, tk4Resp, http.StatusCreated, "create tk4")
 	tk4ID := str(tk4Resp.body, "id")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk4ID+"/start", run2Token, nil), http.StatusForbidden, "agent blocked from start")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk4ID+"/complete", run2Token, nil), http.StatusForbidden, "agent blocked from complete")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk4ID+"/skip", run2Token, nil), http.StatusForbidden, "agent blocked from skip")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk4ID+"/release", run2Token, nil), http.StatusForbidden, "agent blocked from release")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk4ID+"/start", run2Token, nil), http.StatusForbidden, "agent blocked from start")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk4ID+"/complete", run2Token, nil), http.StatusForbidden, "agent blocked from complete")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk4ID+"/skip", run2Token, nil), http.StatusForbidden, "agent blocked from skip")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk4ID+"/release", run2Token, nil), http.StatusForbidden, "agent blocked from release")
 	// Agent cannot cancel while human holds control.
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk4ID+"/start", memberAToken, nil), http.StatusOK, "alice starts tk4")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk4ID+"/start", ownerToken, nil), http.StatusOK, "owner starts tk4")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/self/bot/takeovers/"+tk4ID+"/cancel", run2Token, nil), http.StatusConflict, "agent cannot cancel while controlled")
-	// Owner (manager) can release Alice's control; then agent can cancel pending tk4.
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tk4ID+"/release", ownerToken, nil), http.StatusOK, "manager releases alice")
+	// Owner releases control; then agent can cancel pending tk4.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tk4ID+"/release", ownerToken, nil), http.StatusOK, "owner releases tk4")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/self/bot/takeovers/"+tk4ID+"/cancel", run2Token, nil), http.StatusOK, "agent cancels pending tk4")
 
 	// External-provenance takeover preserves provenance on its resume wakeup (no provenance laundering).
@@ -299,7 +296,7 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 	})
 	expectStatus(t, tkExtResp, http.StatusCreated, "create external-provenance takeover")
 	tkExtID := str(tkExtResp.body, "id")
-	tkExtDone := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tkExtID+"/complete", ownerToken, map[string]any{"note": "Signed in"})
+	tkExtDone := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tkExtID+"/complete", ownerToken, map[string]any{"note": "Signed in"})
 	expectStatus(t, tkExtDone, http.StatusOK, "complete external-provenance takeover")
 	var resumedProv string
 	if err := env.pool.QueryRow(context.Background(), `
@@ -312,14 +309,14 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 	}
 
 	// Lazy expiry check on ReleaseTakeover and CancelTakeover before ScanDue runs.
-	tkExpRel := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers", ownerToken, map[string]any{
+	tkExpRel := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", ownerToken, map[string]any{
 		"reason":             "Expiring while controlled",
 		"expires_in_seconds": 60,
 	})
 	expectStatus(t, tkExpRel, http.StatusCreated, "create expiring controlled takeover")
 	tkExpRelID := str(tkExpRel.body, "id")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tkExpRelID+"/start", ownerToken, nil), http.StatusOK, "start expiring takeover")
-	tkExpCan := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers", ownerToken, map[string]any{
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tkExpRelID+"/start", ownerToken, nil), http.StatusOK, "start expiring takeover")
+	tkExpCan := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", ownerToken, map[string]any{
 		"reason":             "Expiring pending takeover",
 		"expires_in_seconds": 60,
 	})
@@ -327,9 +324,9 @@ func TestBotTakeoverWorkflowMutexWakeupAndExpiry(t *testing.T) {
 	tkExpCanID := str(tkExpCan.body, "id")
 
 	env.advance(2 * time.Minute)
-	relExpResp := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tkExpRelID+"/release", ownerToken, nil)
+	relExpResp := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tkExpRelID+"/release", ownerToken, nil)
 	expectStatus(t, relExpResp, http.StatusConflict, "release expired takeover returns conflict")
-	canExpResp := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers/"+tkExpCanID+"/cancel", ownerToken, nil)
+	canExpResp := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers/"+tkExpCanID+"/cancel", ownerToken, nil)
 	expectStatus(t, canExpResp, http.StatusConflict, "cancel expired takeover returns conflict")
 	for _, id := range []string{tkExpRelID, tkExpCanID} {
 		var st string
@@ -367,35 +364,37 @@ func TestBotRemoteStageRelayAuthMutexScreenshotAndDisconnect(t *testing.T) {
 	otherMachineID, otherMachineToken := env.enrollDualToolMachine(ownerToken, wsID, 1)
 	_ = otherMachineID
 
-	pubBotID := env.createDualSlotAgent(ownerToken, wsID, machineID, "StageBot", "public")
+	stageBotID := env.createDualSlotAgent(ownerToken, wsID, machineID, "StageBot", "private")
 	privBotID := env.createDualSlotAgent(ownerToken, wsID, machineID, "SecretBot", "private")
 
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/enable", ownerToken, map[string]any{}), http.StatusOK, "enable pub bot")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/enable", ownerToken, map[string]any{}), http.StatusOK, "enable stage bot")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+privBotID+"/bot/enable", ownerToken, map[string]any{}), http.StatusOK, "enable priv bot")
 
-	// Authz guards: outsider, non-creator on private bot, unauthorized custom session for non-manager.
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", outsiderToken, map[string]any{}), http.StatusForbidden, "outsider denied ticket")
+	// Authz guards: outsider, non-creator on private bot.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/stage/tickets", outsiderToken, map[string]any{}), http.StatusForbidden, "outsider denied ticket")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+privBotID+"/bot/stage/tickets", memberToken, map[string]any{}), http.StatusNotFound, "member denied private bot ticket")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", memberToken, map[string]any{"session_name": "other-bot-session"}), http.StatusForbidden, "non-manager denied arbitrary session")
 
 	// Official runtime machine is refused with precondition failed.
 	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET kind = 'official' WHERE id = $1`, machineID); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", ownerToken, map[string]any{}), http.StatusPreconditionFailed, "official host refused")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/stage/tickets", ownerToken, map[string]any{}), http.StatusPreconditionFailed, "official host refused")
 	// Personal desktop machine is accessible only to its owner.
+	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET kind = 'desktop', owner_user_id = $2 WHERE id = $1`, machineID, memberID); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/stage/tickets", ownerToken, map[string]any{}), http.StatusForbidden, "non-owner refused desktop machine")
 	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET kind = 'desktop', owner_user_id = $2 WHERE id = $1`, machineID, ownerID); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", memberToken, map[string]any{}), http.StatusForbidden, "non-owner refused desktop machine")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", ownerToken, map[string]any{}), http.StatusOK, "owner allowed own desktop machine")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/stage/tickets", ownerToken, map[string]any{}), http.StatusOK, "owner allowed own desktop machine")
 	// Restore shared user machine for multi-viewer mutex testing.
 	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET kind = 'user', owner_user_id = NULL, last_seen_at = $2 WHERE id = $1`, machineID, env.now()); err != nil {
 		t.Fatal(err)
 	}
 
-	// Create a takeover card tied to pubBotID.
-	tkID := str(env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/takeovers", ownerToken, map[string]any{
+	// Create a takeover card tied to stageBotID.
+	tkID := str(env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/takeovers", ownerToken, map[string]any{
 		"reason": "Enter MFA code",
 	}).body, "id")
 
@@ -406,21 +405,21 @@ func TestBotRemoteStageRelayAuthMutexScreenshotAndDisconnect(t *testing.T) {
 		t.Fatalf("expected nil session when idle, got %#v", idleClaim.body)
 	}
 
-	// Issue short-lived tickets for owner and member.
-	tOwner := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", ownerToken, map[string]any{"takeover_id": tkID, "max_fps": 6})
+	// Issue two short-lived viewer tickets for owner across two browser tabs.
+	tOwner := env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/stage/tickets", ownerToken, map[string]any{"takeover_id": tkID, "max_fps": 6})
 	expectStatus(t, tOwner, http.StatusOK, "owner ticket")
-	tMember := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", memberToken, map[string]any{"takeover_id": tkID, "max_fps": 4})
-	expectStatus(t, tMember, http.StatusOK, "member ticket")
+	tViewer2 := env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/stage/tickets", ownerToken, map[string]any{"takeover_id": tkID, "max_fps": 4})
+	expectStatus(t, tViewer2, http.StatusOK, "second viewer ticket")
 
 	// Connect both WebSockets.
 	wsOwner := dialStageWS(t, env.server.URL, str(tOwner.body, "websocket_path"), str(tOwner.body, "ticket"))
-	wsMember := dialStageWS(t, env.server.URL, str(tMember.body, "websocket_path"), str(tMember.body, "ticket"))
+	wsViewer2 := dialStageWS(t, env.server.URL, str(tViewer2.body, "websocket_path"), str(tViewer2.body, "ticket"))
 
 	// Wrong machine gets nil claim; owning machine receives the active subscription.
 	wrongClaim := env.request(http.MethodPost, "/api/v1/machines/bot-stage/claim", otherMachineToken, map[string]any{"wait_seconds": 0})
 	expectStatus(t, wrongClaim, http.StatusOK, "other machine claim")
 	if wrongClaim.body["session"] != nil {
-		t.Fatalf("other machine must not claim pubBot session, got %#v", wrongClaim.body)
+		t.Fatalf("other machine must not claim stageBot session, got %#v", wrongClaim.body)
 	}
 	claimResp := env.request(http.MethodPost, "/api/v1/machines/bot-stage/claim", machineToken, map[string]any{"wait_seconds": 0})
 	expectStatus(t, claimResp, http.StatusOK, "owning machine claim")
@@ -447,12 +446,12 @@ func TestBotRemoteStageRelayAuthMutexScreenshotAndDisconnect(t *testing.T) {
 		t.Fatalf("expected viewer_count=2, got %#v", ackResp.body)
 	}
 	fOwner := readWSUntil(t, wsOwner, 3*time.Second, func(m map[string]any) bool { return m["type"] == "frame" })
-	fMember := readWSUntil(t, wsMember, 3*time.Second, func(m map[string]any) bool { return m["type"] == "frame" })
-	if str(fOwner, "data") != jpegB64 || str(fMember, "url") != "https://portal.example.com/mfa" {
-		t.Fatalf("unexpected relayed frames: owner=%v member=%v", fOwner["url"], fMember["url"])
+	fViewer2 := readWSUntil(t, wsViewer2, 3*time.Second, func(m map[string]any) bool { return m["type"] == "frame" })
+	if str(fOwner, "data") != jpegB64 || str(fViewer2, "url") != "https://portal.example.com/mfa" {
+		t.Fatalf("unexpected relayed frames: owner=%v viewer2=%v", fOwner["url"], fViewer2["url"])
 	}
 
-	// Owner acquires exclusive control linked to takeover -> takeover moves to in_control.
+	// Tab 1 acquires exclusive control linked to takeover -> takeover moves to in_control.
 	if err := wsOwner.WriteJSON(map[string]any{"type": "control_acquire", "takeover_id": tkID}); err != nil {
 		t.Fatal(err)
 	}
@@ -470,45 +469,28 @@ func TestBotRemoteStageRelayAuthMutexScreenshotAndDisconnect(t *testing.T) {
 		t.Fatalf("expected takeover status in_control, got %q", tkStatus)
 	}
 
-	// Same user's second browser tab fails control_acquire with stage_control_occupied
-	// without resetting the active DB takeover lock held by the first tab.
-	ownerTab2Ticket := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", ownerToken, map[string]any{})
-	expectStatus(t, ownerTab2Ticket, http.StatusOK, "issue owner tab2 ticket")
-	wsOwnerTab2 := dialStageWS(t, env.server.URL, str(ownerTab2Ticket.body, "websocket_path"), str(ownerTab2Ticket.body, "ticket"))
-	defer wsOwnerTab2.Close()
-	if err := wsOwnerTab2.WriteJSON(map[string]any{"type": "control_acquire", "takeover_id": tkID}); err != nil {
+	// Second browser tab fails control_acquire with stage_control_occupied
+	// without resetting the active DB takeover lock held by the first tab, and cannot send input.
+	if err := wsViewer2.WriteJSON(map[string]any{"type": "control_acquire", "takeover_id": tkID}); err != nil {
 		t.Fatal(err)
 	}
-	tab2Denied := readWSUntil(t, wsOwnerTab2, 3*time.Second, func(m map[string]any) bool {
+	tab2Denied := readWSUntil(t, wsViewer2, 3*time.Second, func(m map[string]any) bool {
 		return m["type"] == "control_result" && m["action"] == "acquire"
 	})
 	if tab2Denied["ok"] != false || str(tab2Denied, "reason") != "stage_control_occupied" {
-		t.Fatalf("expected same-user second tab denied with stage_control_occupied, got %#v", tab2Denied)
+		t.Fatalf("expected second tab denied with stage_control_occupied, got %#v", tab2Denied)
 	}
 	var statusAfterTab2 string
 	if err := env.pool.QueryRow(context.Background(), `SELECT status FROM agent_bot_takeovers WHERE id = $1`, tkID).Scan(&statusAfterTab2); err != nil {
 		t.Fatal(err)
 	}
 	if statusAfterTab2 != bot.TakeoverInControl {
-		t.Fatalf("same-user second tab corrupted DB takeover status to %q", statusAfterTab2)
+		t.Fatalf("second tab corrupted DB takeover status to %q", statusAfterTab2)
 	}
-	_ = wsOwnerTab2.Close()
-	time.Sleep(40 * time.Millisecond)
-
-	// Member cannot acquire control nor send input while owner holds lock.
-	if err := wsMember.WriteJSON(map[string]any{"type": "control_acquire", "takeover_id": tkID}); err != nil {
+	if err := wsViewer2.WriteJSON(map[string]any{"type": "input_keyboard", "event_type": "char", "text": "hijack"}); err != nil {
 		t.Fatal(err)
 	}
-	ctrlDenied := readWSUntil(t, wsMember, 3*time.Second, func(m map[string]any) bool {
-		return m["type"] == "control_result" && m["action"] == "acquire"
-	})
-	if ctrlDenied["ok"] != false {
-		t.Fatalf("expected member control acquire denied, got %#v", ctrlDenied)
-	}
-	if err := wsMember.WriteJSON(map[string]any{"type": "input_keyboard", "event_type": "char", "text": "hijack"}); err != nil {
-		t.Fatal(err)
-	}
-	inpErr := readWSUntil(t, wsMember, 3*time.Second, func(m map[string]any) bool { return m["type"] == "error" })
+	inpErr := readWSUntil(t, wsViewer2, 3*time.Second, func(m map[string]any) bool { return m["type"] == "error" })
 	if str(inpErr, "code") != "stage_control_required" {
 		t.Fatalf("expected stage_control_required, got %#v", inpErr)
 	}
@@ -525,7 +507,7 @@ func TestBotRemoteStageRelayAuthMutexScreenshotAndDisconnect(t *testing.T) {
 	}
 
 	// Save screenshot returns raw JPEG bytes and logs an audit entry.
-	shotReq, _ := http.NewRequest(http.MethodPost, env.server.URL+base+"/agents/"+pubBotID+"/bot/stage/screenshot", strings.NewReader(`{}`))
+	shotReq, _ := http.NewRequest(http.MethodPost, env.server.URL+base+"/agents/"+stageBotID+"/bot/stage/screenshot", strings.NewReader(`{}`))
 	shotReq.Header.Set("Authorization", "Bearer "+ownerToken)
 	shotReq.Header.Set("Content-Type", "application/json")
 	shotHTTPResp, err := http.DefaultClient.Do(shotReq)
@@ -574,8 +556,8 @@ func TestBotRemoteStageRelayAuthMutexScreenshotAndDisconnect(t *testing.T) {
 		t.Fatalf("audit_log leaked typed input (%d rows)", leakCount)
 	}
 
-	// Disconnect last viewer (member) -> Daemon immediately observes state=closed/no_viewers.
-	_ = wsMember.Close()
+	// Disconnect last viewer (viewer2) -> Daemon immediately observes state=closed/no_viewers.
+	_ = wsViewer2.Close()
 	time.Sleep(60 * time.Millisecond)
 	finalAck := env.request(http.MethodPost, "/api/v1/machines/bot-stage/"+sessionID+"/frame", machineToken, map[string]any{"status": "live"})
 	expectStatus(t, finalAck, http.StatusOK, "frame after all viewers closed")
@@ -584,9 +566,9 @@ func TestBotRemoteStageRelayAuthMutexScreenshotAndDisconnect(t *testing.T) {
 	}
 
 	// Ticket re-verification rejects a removed workspace member before WebSocket upgrade.
-	revokedTicket := env.request(http.MethodPost, base+"/agents/"+pubBotID+"/bot/stage/tickets", memberToken, map[string]any{})
+	revokedTicket := env.request(http.MethodPost, base+"/agents/"+stageBotID+"/bot/stage/tickets", ownerToken, map[string]any{})
 	expectStatus(t, revokedTicket, http.StatusOK, "issue ticket before removal")
-	if _, err := env.pool.Exec(context.Background(), `UPDATE workspace_members SET removed_at = now() WHERE workspace_id = $1 AND user_id = $2`, wsID, memberID); err != nil {
+	if _, err := env.pool.Exec(context.Background(), `UPDATE workspace_members SET removed_at = now() WHERE workspace_id = $1 AND user_id = $2`, wsID, ownerID); err != nil {
 		t.Fatal(err)
 	}
 	wsURL := "ws" + strings.TrimPrefix(env.server.URL, "http") + str(revokedTicket.body, "websocket_path") + "?ticket=" + str(revokedTicket.body, "ticket")

@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronDown, MessageSquare, Monitor, PanelRight, Pencil, Sea
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
+import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import { AgentPresence } from "@/components/gent/AgentPresence";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { TopbarBotDock } from "@/components/shell/BotDock";
@@ -31,12 +32,21 @@ import { useToast } from "@/components/ui/toast";
 import { useBelow } from "@/hooks/use-mobile";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import { useConversation } from "@/hooks/useConversation";
+import { useTopicTakeovers } from "@/hooks/useBot";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { useLocalDesktopPreview, useStageDisplayMode, useTopicRemoteStage } from "@/hooks/useTopicStage";
 import { agentWho } from "@/lib/agentIdentity";
-import { VIRTUAL_DESKTOP_STAGE_SESSION } from "@/lib/bot";
-import { topicBrowserSessionName } from "@/lib/topicStage";
+import {
+  VIRTUAL_DESKTOP_STAGE_SESSION,
+  completeBotTakeover,
+  isVirtualDesktopStageSession,
+  releaseBotTakeover,
+  skipBotTakeover,
+  startBotTakeover,
+  type BotTakeover,
+} from "@/lib/bot";
+import { botBrowserSessionName, topicBrowserSessionName } from "@/lib/topicStage";
 import type { StageDisplayMode } from "@/lib/desktop";
 import { entityHref } from "@/lib/entityRoutes";
 import type { ClientConfig } from "@/lib/api";
@@ -244,6 +254,8 @@ export function TopicConversationPane({
   const [stageDrawerOpen, setStageDrawerOpen] = useState(false);
   const [selectedStageAgentId, setSelectedStageAgentId] = useState<string | null>(null);
   const [stageSurface, setStageSurface] = useState<TopicStageSurface>("browser");
+  const [takeoverTarget, setTakeoverTarget] = useState<{ takeoverId: string; sessionName: string } | null>(null);
+  const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const dismissedLocalActivityRef = useRef(0);
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(() => drawerStartsOpen(compactDetail));
@@ -269,6 +281,8 @@ export function TopicConversationPane({
     setStageDrawerOpen(false);
     setSelectedStageAgentId(null);
     setStageSurface("browser");
+    setTakeoverTarget(null);
+    setTakeoverBusyId(null);
     dismissedLocalActivityRef.current = 0;
     setSearching(false);
     setQuery("");
@@ -586,18 +600,6 @@ export function TopicConversationPane({
     LIVE_PRESENCE.has(presence.get(participant.id)?.state ?? "idle"),
   )?.id;
 
-  const topicLocalSessions = useMemo(() => {
-    if (!topic) return [];
-    const all = desktopStatus?.sessions ?? [];
-    return all.filter((item) => {
-      if (item.topicId === topic.id) return true;
-      if (item.kind === "browser" && item.sessionName) {
-        return agentParticipants.some((p) => topicBrowserSessionName(topic.id, p.id) === item.sessionName);
-      }
-      return false;
-    });
-  }, [desktopStatus?.sessions, topic, agentParticipants]);
-
   const machineById = useMemo(() => {
     const map = new Map<string, Machine>();
     for (const m of machines) map.set(m.id, m);
@@ -609,6 +611,27 @@ export function TopicConversationPane({
     for (const a of agents) map.set(a.id, a);
     return map;
   }, [agents]);
+
+  const workspacePoolEnabled = useMemo(
+    () => machines.some((item) => Boolean(item.virtual_desktop_pool?.enabled)),
+    [machines],
+  );
+
+  const topicLocalSessions = useMemo(() => {
+    if (!topic) return [];
+    const all = desktopStatus?.sessions ?? [];
+    return all.filter((item) => {
+      if (item.topicId === topic.id) return true;
+      if (item.kind === "browser" && item.sessionName) {
+        return agentParticipants.some((p) => {
+          if (topicBrowserSessionName(topic.id, p.id) === item.sessionName) return true;
+          const isBot = Boolean(p.is_bot || agentById.get(p.id)?.bot?.enabled);
+          return isBot && botBrowserSessionName(p.id) === item.sessionName;
+        });
+      }
+      return false;
+    });
+  }, [desktopStatus?.sessions, topic, agentParticipants, agentById]);
 
   const resolveAgentMachine = useCallback(
     (agentObj: Agent | undefined) => {
@@ -642,6 +665,8 @@ export function TopicConversationPane({
       const agentObj = agentById.get(participant.id);
       const entry = directory.get("agent", participant.id);
       const machine = resolveAgentMachine(agentObj);
+      const isBot = Boolean(participant.is_bot || agentObj?.bot?.enabled);
+      const canRemoteVDesktop = isBot && workspacePoolEnabled;
       const hasOnlyOfficialSlots =
         Boolean(agentObj?.runtime_pool?.slots?.length) &&
         !agentObj!.runtime_pool!.slots.some((slot) => slot.enabled && slot.runtime_kind !== "official");
@@ -649,7 +674,7 @@ export function TopicConversationPane({
       const isOtherUsersDesktop = Boolean(
         machine?.kind === "desktop" && machine.owner_user_id && machine.owner_user_id !== currentUserId,
       );
-      if (isOfficial || isOtherUsersDesktop) continue;
+      if ((isOfficial && !canRemoteVDesktop) || (!canRemoteVDesktop && isOtherUsersDesktop)) continue;
       if (!agentObj && !topicLocalSessions.some((s) => s.agentId === participant.id)) continue;
       const hasLocalActive = topicLocalSessions.some((s) => s.active && (!s.agentId || s.agentId === participant.id));
       const hasRunActive = conversation.runs.some((r) => r.agent_id === participant.id && isActiveRun(r.state));
@@ -658,18 +683,44 @@ export function TopicConversationPane({
         name: entry.name,
         avatar: entry.avatar,
         active: hasLocalActive || hasRunActive,
-        virtualDesktopEnabled: Boolean(machine?.virtual_desktop?.enabled),
+        virtualDesktopEnabled: Boolean(machine?.virtual_desktop?.enabled || canRemoteVDesktop),
+        officialBotPoolOnly: isOfficial && canRemoteVDesktop,
         machineName: machine?.name,
-        machineState: machine?.daemon_state ?? agentObj?.runtime?.machine_state ?? "unknown",
+        machineState: isOfficial && canRemoteVDesktop ? "online" : (machine?.daemon_state ?? agentObj?.runtime?.machine_state ?? "unknown"),
       });
     }
     return list;
-  }, [topic, agentParticipants, agentById, directory, resolveAgentMachine, currentUserId, topicLocalSessions, conversation.runs]);
+  }, [topic, agentParticipants, agentById, directory, resolveAgentMachine, workspacePoolEnabled, currentUserId, topicLocalSessions, conversation.runs]);
+
+  const hasBotParticipant = useMemo(
+    () => agentParticipants.some((p) => Boolean(p.is_bot || agentById.get(p.id)?.bot?.enabled)),
+    [agentParticipants, agentById],
+  );
+  const topicTakeoversState = useTopicTakeovers(config, topic?.id ?? "", {
+    enabled: Boolean(topic?.id && hasBotParticipant),
+    stream,
+  });
+  const topicTakeovers = topicTakeoversState.data ?? [];
+  const takeoverById = useMemo(() => {
+    const map = new Map<string, BotTakeover>();
+    for (const item of topicTakeovers) map.set(item.id, item);
+    return map;
+  }, [topicTakeovers]);
+  const activeTakeovers = useMemo(
+    () => topicTakeovers.filter((item) => item.status === "pending" || item.status === "in_control"),
+    [topicTakeovers],
+  );
 
   const effectiveStageAgent = useMemo(() => {
     if (selectedStageAgentId) {
       const explicit = stageAgents.find((item) => item.id === selectedStageAgentId);
       if (explicit) return explicit;
+    }
+    const activeTakeoverAgentId =
+      activeTakeovers.find((item) => item.status === "in_control")?.agent_id ?? activeTakeovers[0]?.agent_id;
+    if (activeTakeoverAgentId) {
+      const found = stageAgents.find((item) => item.id === activeTakeoverAgentId);
+      if (found) return found;
     }
     const localSessionAgentId = topicLocalSessions.find((s) => s.active && s.agentId)?.agentId;
     if (localSessionAgentId) {
@@ -682,7 +733,7 @@ export function TopicConversationPane({
       if (found) return found;
     }
     return stageAgents[0] ?? null;
-  }, [selectedStageAgentId, stageAgents, topicLocalSessions, activeRuns]);
+  }, [selectedStageAgentId, stageAgents, activeTakeovers, topicLocalSessions, activeRuns]);
 
   const selectedAgentRecord = effectiveStageAgent ? agentById.get(effectiveStageAgent.id) : undefined;
   const selectedAgentMachine = resolveAgentMachine(selectedAgentRecord);
@@ -700,6 +751,7 @@ export function TopicConversationPane({
   }, [topicLocalSessions, effectiveStageAgent]);
 
   const availableSurfaces = useMemo<TopicStageSurface[]>(() => {
+    if (effectiveStageAgent?.officialBotPoolOnly) return ["virtual"];
     const list: TopicStageSurface[] = ["browser"];
     if (effectiveStageAgent?.virtualDesktopEnabled || topicLocalSessions.some((s) => s.kind === "virtual")) {
       list.push("virtual");
@@ -708,7 +760,7 @@ export function TopicConversationPane({
       list.push("desktop");
     }
     return list;
-  }, [effectiveStageAgent?.virtualDesktopEnabled, topicLocalSessions, localDesktopSession]);
+  }, [effectiveStageAgent?.officialBotPoolOnly, effectiveStageAgent?.virtualDesktopEnabled, topicLocalSessions, localDesktopSession]);
 
   const resolvedStageSurface: TopicStageSurface = availableSurfaces.includes(stageSurface)
     ? stageSurface
@@ -753,14 +805,48 @@ export function TopicConversationPane({
     else if (newest.kind === "browser") setStageSurface("browser");
   }, [topic, stageDisplayMode, nativeEmbeddedDockActive, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
 
+  const primaryActiveTakeover = useMemo(() => {
+    if (takeoverTarget?.takeoverId) {
+      const targeted = takeoverById.get(takeoverTarget.takeoverId);
+      if (
+        targeted &&
+        (targeted.status === "pending" || targeted.status === "in_control") &&
+        (!effectiveStageAgent || targeted.agent_id === effectiveStageAgent.id)
+      ) {
+        return targeted;
+      }
+    }
+    const forAgent = effectiveStageAgent
+      ? activeTakeovers.filter((item) => item.agent_id === effectiveStageAgent.id)
+      : activeTakeovers;
+    return forAgent.find((item) => item.status === "in_control") ?? forAgent[0] ?? null;
+  }, [activeTakeovers, effectiveStageAgent, takeoverById, takeoverTarget?.takeoverId]);
+
   const effectiveStageSessionName = useMemo(() => {
     if (!topic || !effectiveStageAgent) return "";
     if (resolvedStageSurface === "virtual") return VIRTUAL_DESKTOP_STAGE_SESSION;
-    if (selectedAgentRecord?.bot?.home_topic_id === topic.id) {
-      return `bot-${effectiveStageAgent.id.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12)}`;
+    if (
+      takeoverTarget?.sessionName &&
+      !isVirtualDesktopStageSession(takeoverTarget.sessionName) &&
+      primaryActiveTakeover?.id === takeoverTarget.takeoverId
+    ) {
+      return takeoverTarget.sessionName;
+    }
+    const isBot = Boolean(selectedAgentRecord?.bot?.enabled || directory.get("agent", effectiveStageAgent.id).isBot);
+    if (isBot) {
+      return botBrowserSessionName(effectiveStageAgent.id);
     }
     return topicBrowserSessionName(topic.id, effectiveStageAgent.id);
-  }, [topic, effectiveStageAgent, resolvedStageSurface, selectedAgentRecord?.bot?.home_topic_id]);
+  }, [
+    topic,
+    effectiveStageAgent,
+    resolvedStageSurface,
+    takeoverTarget?.sessionName,
+    takeoverTarget?.takeoverId,
+    primaryActiveTakeover?.id,
+    selectedAgentRecord?.bot?.enabled,
+    directory,
+  ]);
 
   const showEmbeddedStageColumn =
     !isCreating &&
@@ -805,12 +891,13 @@ export function TopicConversationPane({
     topicId: topic?.id ?? null,
     agentId: effectiveStageAgent?.id ?? null,
     sessionName: effectiveStageSessionName,
+    takeoverId: primaryActiveTakeover?.id,
     supported: remoteStageSupported,
     unsupportedReason: remoteStageUnsupportedReason,
     active: stageViewportVisible && resolvedStageSurface !== "desktop",
     expanded: showExpandedStageDialog,
     onControlError: (reason, controllerName) => {
-      if (reason === "stage_control_occupied") {
+      if (reason === "stage_control_occupied" || reason === "takeover_already_controlled") {
         toast({
           message: controllerName
             ? t("bot.takeover.occupiedToast", { name: controllerName })
@@ -824,6 +911,9 @@ export function TopicConversationPane({
         errorReasonKey("precondition_failed", reason) ??
         errorReasonKey("forbidden", reason);
       toast({ message: t(key ?? "error.conflict"), tone: "error" });
+    },
+    onControlChanged: () => {
+      topicTakeoversState.reload();
     },
   });
 
@@ -925,17 +1015,260 @@ export function TopicConversationPane({
 
   const handleSaveStageScreenshot = useCallback(async () => {
     try {
-      await remoteStage.saveScreenshot();
+      await remoteStage.saveScreenshot(primaryActiveTakeover?.id);
       toast({ message: t("bot.desktop.screenshotSaved") });
     } catch (error) {
       toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unavailable"), tone: "error" });
     }
-  }, [remoteStage, toast, t, localizeFailure]);
+  }, [remoteStage, primaryActiveTakeover?.id, toast, t, localizeFailure]);
+
+  const workspaceId = config.workspaceId ?? "";
+
+  const replaceTopicTakeover = useCallback(
+    (updated: BotTakeover) => {
+      topicTakeoversState.setData((prev) => {
+        if (!prev) return [updated];
+        const exists = prev.some((item) => item.id === updated.id);
+        return exists ? prev.map((item) => (item.id === updated.id ? updated : item)) : [updated, ...prev];
+      });
+    },
+    [topicTakeoversState],
+  );
+
+  const canOpenTakeoverScreen = useCallback(
+    (takeover: BotTakeover) => stageAgents.some((item) => item.id === takeover.agent_id),
+    [stageAgents],
+  );
+
+  const openTakeoverInTopicStage = useCallback(
+    (takeover: BotTakeover) => {
+      const requested = takeover.session_name?.trim() || botBrowserSessionName(takeover.agent_id);
+      const targetSurface: TopicStageSurface = isVirtualDesktopStageSession(requested) ? "virtual" : "browser";
+      setSelectedStageAgentId(takeover.agent_id);
+      setStageSurface(targetSurface);
+      setTakeoverTarget({ takeoverId: takeover.id, sessionName: requested });
+      setDetailOpen(false);
+      if (useNativeFloatingStage && desktopBridge && targetSurface !== "virtual") {
+        void desktopBridge.open("expanded");
+      } else {
+        setStageExpanded(true);
+      }
+      return targetSurface === "virtual" ? VIRTUAL_DESKTOP_STAGE_SESSION : requested;
+    },
+    [useNativeFloatingStage, desktopBridge],
+  );
+
+  const handleOpenTakeoverScreen = useCallback(
+    (takeover: BotTakeover) => {
+      openTakeoverInTopicStage(takeover);
+    },
+    [openTakeoverInTopicStage],
+  );
+
+  const handleTakeTakeoverScreen = useCallback(
+    async (takeover: BotTakeover) => {
+      if (!workspaceId) return;
+      const requested = takeover.session_name?.trim() || botBrowserSessionName(takeover.agent_id);
+      const useLocalNative = useNativeFloatingStage && Boolean(desktopBridge) && !isVirtualDesktopStageSession(requested);
+      if (useLocalNative && desktopBridge) {
+        setTakeoverBusyId(takeover.id);
+        try {
+          const updated = await startBotTakeover(config, workspaceId, takeover.agent_id, takeover.id);
+          replaceTopicTakeover(updated);
+          await desktopBridge.open("expanded");
+        } catch (error) {
+          toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.conflict"), tone: "error" });
+          topicTakeoversState.reload();
+        } finally {
+          setTakeoverBusyId(null);
+        }
+        return;
+      }
+      const nextSession = openTakeoverInTopicStage(takeover);
+      remoteStage.acquireControl(takeover.id, nextSession);
+    },
+    [
+      workspaceId,
+      useNativeFloatingStage,
+      desktopBridge,
+      config,
+      replaceTopicTakeover,
+      toast,
+      localizeFailure,
+      topicTakeoversState,
+      openTakeoverInTopicStage,
+      remoteStage.acquireControl,
+    ],
+  );
+
+  const handleReleaseTakeover = useCallback(
+    async (takeover: BotTakeover) => {
+      if (!workspaceId) return;
+      setTakeoverBusyId(takeover.id);
+      try {
+        if (remoteStage.youAreController) {
+          remoteStage.releaseControl();
+        }
+        const updated = await releaseBotTakeover(config, workspaceId, takeover.agent_id, takeover.id);
+        replaceTopicTakeover(updated);
+        setTakeoverTarget((prev) => (prev?.takeoverId === takeover.id ? null : prev));
+        toast({ message: t("bot.takeover.releasedToast") });
+      } catch (error) {
+        toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.conflict"), tone: "error" });
+        topicTakeoversState.reload();
+      } finally {
+        setTakeoverBusyId(null);
+      }
+    },
+    [
+      workspaceId,
+      remoteStage.youAreController,
+      remoteStage.releaseControl,
+      config,
+      replaceTopicTakeover,
+      toast,
+      t,
+      localizeFailure,
+      topicTakeoversState,
+    ],
+  );
+
+  const handleCompleteTakeover = useCallback(
+    async (takeover: BotTakeover, note: string) => {
+      if (!workspaceId) return;
+      setTakeoverBusyId(takeover.id);
+      try {
+        const updated = await completeBotTakeover(
+          config,
+          workspaceId,
+          takeover.agent_id,
+          takeover.id,
+          note ? { note } : undefined,
+        );
+        replaceTopicTakeover(updated);
+        setTakeoverTarget((prev) => (prev?.takeoverId === takeover.id ? null : prev));
+        void conversation.actions.sync("delta");
+        onTopicMutated?.();
+        toast({ message: t("bot.takeover.completedToast") });
+      } catch (error) {
+        toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.conflict"), tone: "error" });
+        topicTakeoversState.reload();
+      } finally {
+        setTakeoverBusyId(null);
+      }
+    },
+    [
+      workspaceId,
+      config,
+      replaceTopicTakeover,
+      conversation.actions,
+      onTopicMutated,
+      toast,
+      t,
+      localizeFailure,
+      topicTakeoversState,
+    ],
+  );
+
+  const handleSkipTakeover = useCallback(
+    async (takeover: BotTakeover, note: string) => {
+      if (!workspaceId) return;
+      setTakeoverBusyId(takeover.id);
+      try {
+        const updated = await skipBotTakeover(
+          config,
+          workspaceId,
+          takeover.agent_id,
+          takeover.id,
+          note ? { note } : undefined,
+        );
+        replaceTopicTakeover(updated);
+        setTakeoverTarget((prev) => (prev?.takeoverId === takeover.id ? null : prev));
+        void conversation.actions.sync("delta");
+        onTopicMutated?.();
+        toast({ message: t("bot.takeover.skippedToast") });
+      } catch (error) {
+        toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.conflict"), tone: "error" });
+        topicTakeoversState.reload();
+      } finally {
+        setTakeoverBusyId(null);
+      }
+    },
+    [
+      workspaceId,
+      config,
+      replaceTopicTakeover,
+      conversation.actions,
+      onTopicMutated,
+      toast,
+      t,
+      localizeFailure,
+      topicTakeoversState,
+    ],
+  );
+
+  const anchoredTakeoverIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of conversation.messages) {
+      const meta = (message.meta ?? {}) as Record<string, unknown>;
+      if (meta["type"] === "bot_takeover" && typeof meta["takeover_id"] === "string") {
+        ids.add(meta["takeover_id"]);
+      }
+    }
+    return ids;
+  }, [conversation.messages]);
+
+  const unanchoredActiveTakeovers = useMemo(
+    () => activeTakeovers.filter((item) => !anchoredTakeoverIds.has(item.id)),
+    [activeTakeovers, anchoredTakeoverIds],
+  );
+
+  const renderTakeoverSystemNote = useCallback(
+    (message: { id: string; created_at: string; meta?: Record<string, unknown> }) => {
+      const meta = (message.meta ?? {}) as Record<string, unknown>;
+      if (meta["type"] !== "bot_takeover") return null;
+      const takeoverId = typeof meta["takeover_id"] === "string" ? meta["takeover_id"] : "";
+      if (!takeoverId) return null;
+      const item = takeoverById.get(takeoverId);
+      if (!item) return null;
+      return (
+        <div className="mx-4 my-2 desk:mx-6">
+          <BotTakeoverCard
+            takeover={item}
+            currentUserId={currentUserId}
+            canManage={canManage}
+            canOpenScreen={canOpenTakeoverScreen(item)}
+            defaultSessionName={botBrowserSessionName(item.agent_id)}
+            busy={takeoverBusyId === item.id}
+            onTakeScreen={(tk) => void handleTakeTakeoverScreen(tk)}
+            onOpenScreen={handleOpenTakeoverScreen}
+            onRelease={(tk) => void handleReleaseTakeover(tk)}
+            onComplete={(tk, note) => void handleCompleteTakeover(tk, note)}
+            onSkip={(tk, note) => void handleSkipTakeover(tk, note)}
+          />
+        </div>
+      );
+    },
+    [
+      takeoverById,
+      currentUserId,
+      canManage,
+      canOpenTakeoverScreen,
+      takeoverBusyId,
+      handleTakeTakeoverScreen,
+      handleOpenTakeoverScreen,
+      handleReleaseTakeover,
+      handleCompleteTakeover,
+      handleSkipTakeover,
+    ],
+  );
 
   const stageButtonPressed = useNativeFloatingStage
     ? Boolean(desktopStatus?.visible && desktopStatus.mode !== "collapsed")
     : stageViewportVisible;
-  const stageHasLiveDot = hasActiveLocalTopicSession || remoteStage.youAreController || remoteStage.streamState === "live";
+  const stageHasPendingTakeover = activeTakeovers.length > 0 && !remoteStage.youAreController;
+  const stageHasLiveDot =
+    hasActiveLocalTopicSession || remoteStage.youAreController || remoteStage.streamState === "live" || stageHasPendingTakeover;
 
   const failure = conversation.failure ?? listFailure;
   const detailVisible = detailOpen && !compactDetail && !showEmbeddedStageColumn;
@@ -1156,7 +1489,10 @@ export function TopicConversationPane({
                       <Monitor className="ic" aria-hidden="true" />
                       {stageHasLiveDot ? (
                         <span
-                          className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand-500"
+                          className={cn(
+                            "absolute right-1.5 top-1.5 size-1.5 rounded-full",
+                            stageHasPendingTakeover ? "bg-warn" : "bg-brand-500",
+                          )}
                           aria-hidden="true"
                         />
                       ) : null}
@@ -1323,6 +1659,29 @@ export function TopicConversationPane({
                 withdrawingMessageId={withdrawingMessageId}
                 onInterruptForMessage={(runIds) => void stopRuns(runIds)}
                 interruptingRuns={stopPending}
+                renderSystemNote={hasBotParticipant ? renderTakeoverSystemNote : undefined}
+                afterMessages={
+                  unanchoredActiveTakeovers.length > 0 ? (
+                    <div className="mx-4 mt-2 flex flex-col gap-2 desk:mx-6" aria-live="polite">
+                      {unanchoredActiveTakeovers.map((tk) => (
+                        <BotTakeoverCard
+                          key={tk.id}
+                          takeover={tk}
+                          currentUserId={currentUserId}
+                          canManage={canManage}
+                          canOpenScreen={canOpenTakeoverScreen(tk)}
+                          defaultSessionName={botBrowserSessionName(tk.agent_id)}
+                          busy={takeoverBusyId === tk.id}
+                          onTakeScreen={(item) => void handleTakeTakeoverScreen(item)}
+                          onOpenScreen={handleOpenTakeoverScreen}
+                          onRelease={(item) => void handleReleaseTakeover(item)}
+                          onComplete={(item, note) => void handleCompleteTakeover(item, note)}
+                          onSkip={(item, note) => void handleSkipTakeover(item, note)}
+                        />
+                      ))}
+                    </div>
+                  ) : null
+                }
               />
               <div className="chat-composer" ref={composerRef}>
                 <Composer

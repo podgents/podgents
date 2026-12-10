@@ -34,6 +34,7 @@ export function AgentConfigSheet({
   onOpenChange,
   onSectionChange,
   dirtySections,
+  headerAction,
   footer,
   children,
 }: {
@@ -44,6 +45,8 @@ export function AgentConfigSheet({
   onSectionChange: (section: ConfigSection) => void;
   /** Optional map of sections currently holding unsaved edits. */
   dirtySections?: Partial<Record<ConfigSection, boolean>>;
+  /** Optional compact action controls rendered in the drawer header. */
+  headerAction?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -58,7 +61,7 @@ export function AgentConfigSheet({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full gap-0 p-0 desk:w-[min(96vw,860px)]">
-        <EditorSheetHeader parent={t("nav.agents")} title={agent.name} />
+        <EditorSheetHeader parent={t("nav.agents")} title={agent.name} action={headerAction} />
 
         <div className="flex min-h-0 flex-1 flex-col desk:flex-row">
           <nav

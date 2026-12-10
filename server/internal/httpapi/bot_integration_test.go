@@ -288,6 +288,15 @@ func (e *botTestEnv) enrollDualToolMachine(token, workspaceID string, capacity i
 	return machineID, machineToken
 }
 
+func (e *botTestEnv) createPrivateRunAgent(token, workspaceID, machineID, name string) string {
+	e.t.Helper()
+	body := agentBody(machineID, name, "private", "claude-code")
+	body["role_prompt"] = "You are " + name + "."
+	resp := e.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/agents", token, body)
+	expectStatus(e.t, resp, http.StatusCreated, "create private agent")
+	return str(resp.body, "id")
+}
+
 func (e *botTestEnv) createDualSlotAgent(token, workspaceID, machineID, name, visibility string) string {
 	e.t.Helper()
 	resp := e.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/agents", token, map[string]any{
@@ -500,9 +509,19 @@ func TestBotLifecycleHistoryVisibilityAndTopicHome(t *testing.T) {
 	}
 
 	machineID, machineToken := env.enrollMachine(ownerToken, wsID, 4)
-	agentID := env.createRunAgent(ownerToken, wsID, machineID, "OpsBot")
+	pubAgentID := env.createRunAgent(ownerToken, wsID, machineID, "PublicAgent")
+	agentID := env.createPrivateRunAgent(ownerToken, wsID, machineID, "OpsBot")
 	otherID := env.createRunAgent(ownerToken, wsID, machineID, "PlainAgent")
 	_ = otherID
+
+	// Public agents cannot enable Bot mode (Bots are strictly private).
+	pubEnable := env.request(http.MethodPost, base+"/agents/"+pubAgentID+"/bot/enable", ownerToken, nil)
+	expectStatus(t, pubEnable, http.StatusConflict, "reject enabling bot on public agent")
+	if errObj, _ := pubEnable.body["error"].(map[string]any); errObj != nil {
+		if details, _ := errObj["details"].(map[string]any); str(details, "reason") != "bot_private_only" {
+			t.Fatalf("expected reason=bot_private_only, got %s", pubEnable.raw)
+		}
+	}
 
 	// Unconfigured bot returns disabled view.
 	before := env.request(http.MethodGet, base+"/agents/"+agentID+"/bot", ownerToken, nil)
@@ -514,7 +533,7 @@ func TestBotLifecycleHistoryVisibilityAndTopicHome(t *testing.T) {
 		t.Fatalf("state = %v, want disabled", st)
 	}
 
-	// Enable bot: creates public bot_home topic and empty memory row.
+	// Enable bot: creates private bot_home topic and empty memory row.
 	enabled := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", ownerToken, nil)
 	expectStatus(t, enabled, http.StatusOK, "enable bot")
 	homeTopicID := str(enabled.body, "home_topic_id")
@@ -523,6 +542,25 @@ func TestBotLifecycleHistoryVisibilityAndTopicHome(t *testing.T) {
 	}
 	if st, _ := enabled.body["status"].(map[string]any); str(st, "state") != bot.StateSleeping {
 		t.Fatalf("enabled state = %v, want sleeping", st)
+	}
+	var homeVis string
+	if err := env.pool.QueryRow(context.Background(), `SELECT visibility FROM topics WHERE id = $1`, homeTopicID).Scan(&homeVis); err != nil {
+		t.Fatalf("query home topic visibility: %v", err)
+	}
+	if homeVis != "private" {
+		t.Fatalf("bot_home visibility = %q, want private", homeVis)
+	}
+	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID, memberToken, nil), http.StatusNotFound, "private bot_home hidden from member")
+
+	// Enabled bot cannot be switched to public visibility.
+	pubBody := agentBody(machineID, "OpsBot", "public", "claude-code")
+	pubBody["role_prompt"] = "You are OpsBot."
+	flipPub := env.request(http.MethodPut, base+"/agents/"+agentID, ownerToken, pubBody)
+	if flipPub.status != http.StatusUnprocessableEntity && flipPub.status != http.StatusBadRequest {
+		t.Fatalf("expected enabled bot switch to public rejected, got %d (%s)", flipPub.status, flipPub.raw)
+	}
+	if !strings.Contains(string(flipPub.raw), "bot_private_only") {
+		t.Fatalf("expected bot_private_only error, got %s", flipPub.raw)
 	}
 
 	// Agent list ?bot=true filters and sets X-PodGents-Count-bot.
@@ -566,11 +604,11 @@ func TestBotLifecycleHistoryVisibilityAndTopicHome(t *testing.T) {
 	}
 
 	// Posting in bot_home WITHOUT @mention triggers OpsBot under speaker's origin_user_id.
-	postResp := env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/messages", memberToken, map[string]any{
+	postResp := env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/messages", ownerToken, map[string]any{
 		"body_format": "markdown",
 		"body":        "Check production disk usage without mentioning you.",
 	})
-	expectStatus(t, postResp, http.StatusOK, "member post in public bot_home")
+	expectStatus(t, postResp, http.StatusOK, "owner post in private bot_home")
 	lease := leaseOf(t, env.claim(machineToken), "claim direct bot_home run")
 	if str(lease, "agent_id") != agentID || str(lease, "topic_id") != homeTopicID {
 		t.Fatalf("unexpected lease: agent=%s topic=%s", str(lease, "agent_id"), str(lease, "topic_id"))
@@ -579,8 +617,8 @@ func TestBotLifecycleHistoryVisibilityAndTopicHome(t *testing.T) {
 	if err := env.pool.QueryRow(context.Background(), `SELECT origin_user_id::text FROM runs WHERE id = $1`, str(lease, "run_id")).Scan(&originUserID); err != nil {
 		t.Fatalf("query origin_user_id: %v", err)
 	}
-	if originUserID != memberID {
-		t.Fatalf("human message in public bot_home must run under speaker %s, got %s", memberID, originUserID)
+	if originUserID != ownerID {
+		t.Fatalf("human message in bot_home must run under speaker %s, got %s", ownerID, originUserID)
 	}
 	_ = env.startRun(machineToken, str(lease, "run_id"), str(lease, "attempt_id"), map[string]any{
 		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
@@ -622,28 +660,6 @@ func TestBotLifecycleHistoryVisibilityAndTopicHome(t *testing.T) {
 	badDelegate := env.request(http.MethodPatch, base+"/agents/"+agentID+"/bot", ownerToken,
 		map[string]any{"delegated_by": memberID})
 	expectStatus(t, badDelegate, http.StatusForbidden, "reject delegating to another user")
-
-	// Flipping public agent -> private hides bot_home from other members and resets delegated_by.
-	if _, err := env.pool.Exec(context.Background(),
-		`UPDATE agent_bots SET delegated_by = $1 WHERE agent_id = $2`, memberID, agentID); err != nil {
-		t.Fatalf("seed delegated_by: %v", err)
-	}
-	privBody := agentBody(machineID, "OpsBot", "private", "claude-code")
-	privBody["role_prompt"] = "You are OpsBot."
-	flip := env.request(http.MethodPut, base+"/agents/"+agentID, ownerToken, privBody)
-	expectStatus(t, flip, http.StatusOK, "flip agent private")
-	var homeVis string
-	if err := env.pool.QueryRow(context.Background(), `SELECT visibility FROM topics WHERE id = $1`, homeTopicID).Scan(&homeVis); err != nil {
-		t.Fatalf("query home topic visibility: %v", err)
-	}
-	if homeVis != "private" {
-		t.Fatalf("bot_home visibility = %q, want private", homeVis)
-	}
-	afterFlip := env.request(http.MethodGet, base+"/agents/"+agentID+"/bot", ownerToken, nil)
-	expectStatus(t, afterFlip, http.StatusOK, "get bot after flip")
-	if str(afterFlip.body, "delegated_by") != ownerID {
-		t.Fatalf("delegated_by = %s, want reset to creator %s", str(afterFlip.body, "delegated_by"), ownerID)
-	}
 }
 
 // TestBotMemoryTodosFollowupsAndOptimisticLock verifies byte limits, If-Match optimistic locking,
@@ -657,7 +673,7 @@ func TestBotMemoryTodosFollowupsAndOptimisticLock(t *testing.T) {
 	base := "/api/v1/workspaces/" + wsID
 
 	machineID, _ := env.enrollMachine(token, wsID, 2)
-	agentID := env.createRunAgent(token, wsID, machineID, "MemoBot")
+	agentID := env.createPrivateRunAgent(token, wsID, machineID, "MemoBot")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", token, nil), http.StatusOK, "enable")
 
 	// Memory set, optimistic lock, append, 32 KiB UTF-8 cap, clear.
@@ -786,7 +802,7 @@ func TestBotGuardrailsQuietHoursBudgetCooldownAndHeartbeat(t *testing.T) {
 	base := "/api/v1/workspaces/" + wsID
 
 	machineID, machineToken := env.enrollMachine(token, wsID, 4)
-	agentID := env.createRunAgent(token, wsID, machineID, "GuardBot")
+	agentID := env.createPrivateRunAgent(token, wsID, machineID, "GuardBot")
 
 	en := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", token, map[string]any{
 		"daily_wake_limit":          2,
@@ -1021,8 +1037,8 @@ func TestBotPromptCacheInvarianceSlotOverrideNoReplyAndSelfAuth(t *testing.T) {
 	base := "/api/v1/workspaces/" + wsID
 
 	machineID, machineToken := env.enrollDualToolMachine(token, wsID, 4)
-	botA := env.createDualSlotAgent(token, wsID, machineID, "BotA", "public")
-	botB := env.createDualSlotAgent(token, wsID, machineID, "BotB", "public")
+	botA := env.createDualSlotAgent(token, wsID, machineID, "BotA", "private")
+	botB := env.createDualSlotAgent(token, wsID, machineID, "BotB", "private")
 
 	// Grant BotA only collab.topic.message (no workspace.agent.manage_any).
 	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botA+"/permissions", token,
@@ -1140,7 +1156,7 @@ func TestBotWorkflowRoutineReusesHomeTopicAndGuardrails(t *testing.T) {
 	base := "/api/v1/workspaces/" + wsID
 
 	machineID, machineToken := env.enrollDualToolMachine(token, wsID, 4)
-	botID := env.createDualSlotAgent(token, wsID, machineID, "RoutineBot", "public")
+	botID := env.createDualSlotAgent(token, wsID, machineID, "RoutineBot", "private")
 	en := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", token, map[string]any{
 		"daily_wake_limit":          1,
 		"min_wake_interval_seconds": 60,
@@ -1254,10 +1270,10 @@ func TestBotWorkflowRoutineReusesHomeTopicAndGuardrails(t *testing.T) {
 	}
 }
 
-// TestBotPrivateSwitchRevokesFormerAdminDelegator verifies that when an admin enables Bot mode
-// on another user's public agent and the creator later switches the agent to private, the former
-// admin delegator is removed from home topic participants and can no longer read the private room.
-func TestBotPrivateSwitchRevokesFormerAdminDelegator(t *testing.T) {
+// TestBotPrivateOnlyEnforcedAcrossEnableUpdateAndRestore verifies that Bots cannot be enabled on
+// public agents, another admin cannot enable Bot mode on someone else's private agent, and an
+// enabled Bot cannot become public via update or version restore.
+func TestBotPrivateOnlyEnforcedAcrossEnableUpdateAndRestore(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_priv_revoke_it")
 	creatorToken, creatorID := env.registerUser("creator@example.dev", "Creator")
 	adminToken, adminID := env.registerUser("admin@example.dev", "Admin")
@@ -1276,49 +1292,39 @@ func TestBotPrivateSwitchRevokesFormerAdminDelegator(t *testing.T) {
 	machineID, _ := env.enrollMachine(creatorToken, wsID, 2)
 	agentID := env.createRunAgent(creatorToken, wsID, machineID, "CreatorBot")
 
-	// Another admin enables Bot mode on the creator's public agent, becoming delegated_by and a participant.
-	en := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", adminToken, nil)
-	expectStatus(t, en, http.StatusOK, "admin enables creator's public bot")
-	homeTopicID := str(en.body, "home_topic_id")
-	if str(en.body, "delegated_by") != adminID {
-		t.Fatalf("delegated_by = %s, want admin %s", str(en.body, "delegated_by"), adminID)
-	}
-	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID, adminToken, nil),
-		http.StatusOK, "admin reads public bot_home before switch")
+	// Public agent cannot enable Bot mode even by an admin.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", adminToken, nil),
+		http.StatusConflict, "reject enabling bot on public agent")
 
-	// Create a subtopic under bot_home with the admin as participant to verify subtree pruning too.
-	subResp := env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/subtopics", adminToken, map[string]any{
-		"title": "Public Subtopic",
-		"owner": map[string]any{"kind": "agent", "id": agentID},
-		"participants": []map[string]any{
-			{"kind": "agent", "id": agentID},
-			{"kind": "user", "id": adminID},
-		},
-		"first_message": map[string]any{"body_format": "markdown", "body": "initial"},
-	})
-	expectStatus(t, subResp, http.StatusCreated, "create subtopic under bot_home")
-	subTopicID := str(subResp.body, "id")
-
-	// Creator switches the agent to private.
+	// Switch to private (v2).
 	privBody := agentBody(machineID, "CreatorBot", "private", "claude-code")
 	privBody["role_prompt"] = "You are CreatorBot."
 	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+agentID, creatorToken, privBody),
 		http.StatusOK, "creator flips agent private")
 
-	// Former admin delegator must lose access to both bot_home and its subtopic; creator retains access.
-	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID, adminToken, nil),
-		http.StatusNotFound, "former admin must not read private bot_home")
-	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID+"/messages", adminToken, nil),
-		http.StatusNotFound, "former admin must not read private bot_home messages")
-	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+subTopicID, adminToken, nil),
-		http.StatusNotFound, "former admin must not read private bot_home subtopic")
+	// Another admin cannot take over delegation on creator's private agent.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", adminToken, nil),
+		http.StatusForbidden, "admin cannot enable creator's private bot")
 
+	// Creator enables Bot mode on private agent -> private bot_home, hidden from admin.
+	en := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", creatorToken, nil)
+	expectStatus(t, en, http.StatusOK, "creator enables private bot")
+	homeTopicID := str(en.body, "home_topic_id")
+	if str(en.body, "delegated_by") != creatorID {
+		t.Fatalf("delegated_by = %s, want creator %s", str(en.body, "delegated_by"), creatorID)
+	}
+	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID, adminToken, nil),
+		http.StatusNotFound, "admin must not read private bot_home")
 	expectStatus(t, env.request(http.MethodGet, base+"/topics/"+homeTopicID, creatorToken, nil),
-		http.StatusOK, "creator still reads private bot_home")
-	afterBot := env.request(http.MethodGet, base+"/agents/"+agentID+"/bot", creatorToken, nil)
-	expectStatus(t, afterBot, http.StatusOK, "creator reads bot config")
-	if str(afterBot.body, "delegated_by") != creatorID {
-		t.Fatalf("delegated_by = %s, want creator %s", str(afterBot.body, "delegated_by"), creatorID)
+		http.StatusOK, "creator reads private bot_home")
+
+	// Restoring historical public v1 while Bot is enabled is rejected with bot_private_only.
+	restoreResp := env.request(http.MethodPost, base+"/agents/"+agentID+"/versions/1/restore", creatorToken, nil)
+	if restoreResp.status != http.StatusUnprocessableEntity && restoreResp.status != http.StatusBadRequest {
+		t.Fatalf("expected restoring public version on enabled bot rejected, got %d (%s)", restoreResp.status, restoreResp.raw)
+	}
+	if !strings.Contains(string(restoreResp.raw), "bot_private_only") {
+		t.Fatalf("expected bot_private_only on restore, got %s", restoreResp.raw)
 	}
 }
 
@@ -1333,7 +1339,7 @@ func TestBotStaleSlotFallsBackToPool(t *testing.T) {
 	base := "/api/v1/workspaces/" + wsID
 
 	machineID, machineToken := env.enrollDualToolMachine(token, wsID, 4)
-	botID := env.createDualSlotAgent(token, wsID, machineID, "FallbackBot", "public")
+	botID := env.createDualSlotAgent(token, wsID, machineID, "FallbackBot", "private")
 	en := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", token, map[string]any{
 		"wake_slot_id": "cheap",
 	})
@@ -1347,7 +1353,7 @@ func TestBotStaleSlotFallsBackToPool(t *testing.T) {
 
 	disableCheap := map[string]any{
 		"name":        "FallbackBot",
-		"visibility":  "public",
+		"visibility":  "private",
 		"machine_id":  machineID,
 		"tool":        "claude-code",
 		"role_prompt": "You are FallbackBot.",
@@ -1386,7 +1392,7 @@ func TestBotStaleSlotFallsBackToPool(t *testing.T) {
 	// 2. Remove "cheap" from the pool entirely while agent_bots.wake_slot_id still points to "cheap".
 	removeCheap := map[string]any{
 		"name":        "FallbackBot",
-		"visibility":  "public",
+		"visibility":  "private",
 		"machine_id":  machineID,
 		"tool":        "claude-code",
 		"role_prompt": "You are FallbackBot.",
@@ -1422,21 +1428,17 @@ func TestBotStaleSlotFallsBackToPool(t *testing.T) {
 	}), http.StatusOK, "settle wake 2")
 }
 
-// TestBotPublicMemberAttributionAndMemoryRestriction verifies that on a public Bot:
-//   - Followups scheduled by a regular member (directly or via an agent run originated by that member)
-//     execute under the member's own origin_user_id rather than elevating to delegated_by.
-//   - Removing the member fails closed with origin_user_unavailable instead of falling back to delegated_by.
-//   - Regular members cannot cancel another user's followup or mutate shared MEMORY.md, whereas the
-//     creator, admins, and active delegator can.
-//   - Prompt dynamic context includes provenance attribution and reference-data guidance.
-//   - Scheduled workflows bound to a public Bot by a non-owner member run under the workflow creator.
-func TestBotPublicMemberAttributionAndMemoryRestriction(t *testing.T) {
+// TestBotPrivateAttributionIsolationAndOriginRemoval verifies that on a private Bot:
+//   - Other regular workspace members cannot view or mutate Bot memory, followups, or config (404).
+//   - Followups and agent-chained followups preserve origin_user_id and emit provenance markers.
+//   - Removing the creator from workspace_members fails pending followups closed with origin_user_unavailable.
+func TestBotPrivateAttributionIsolationAndOriginRemoval(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_authz_it")
 	env.setNow(time.Date(2026, 6, 5, 10, 0, 0, 0, time.UTC))
 
 	ownerToken, ownerID := env.registerUser("owner@example.dev", "Owner")
 	memberToken, memberID := env.registerUser("member@example.dev", "Member")
-	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Public Bot Space"})
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Private Bot Space"})
 	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
 	wsID := str(wsResp.body, "id")
 	base := "/api/v1/workspaces/" + wsID
@@ -1448,77 +1450,66 @@ func TestBotPublicMemberAttributionAndMemoryRestriction(t *testing.T) {
 	}
 
 	machineID, machineToken := env.enrollMachine(ownerToken, wsID, 4)
-	botID := env.createRunAgent(ownerToken, wsID, machineID, "SharedBot")
+	botID := env.createPrivateRunAgent(ownerToken, wsID, machineID, "PrivateBot")
 	en := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{
 		"min_wake_interval_seconds": 0,
 		"daily_wake_limit":          50,
 	})
-	expectStatus(t, en, http.StatusOK, "enable public bot")
+	expectStatus(t, en, http.StatusOK, "enable private bot")
 	homeTopicID := str(en.body, "home_topic_id")
 
-	// Owner writes shared memory; regular member can read but cannot mutate it.
+	// Owner writes memory; non-creator regular member cannot access private bot routes at all.
 	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/bot/memory", ownerToken,
 		map[string]any{"content": "Owner baseline note"}), http.StatusOK, "owner sets memory")
 	expectStatus(t, env.request(http.MethodGet, base+"/agents/"+botID+"/bot/memory", memberToken, nil),
-		http.StatusOK, "member reads memory")
+		http.StatusNotFound, "member cannot read private bot memory")
 	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/bot/memory", memberToken,
-		map[string]any{"content": "Poisoned"}), http.StatusForbidden, "member blocked from set memory")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/memory/append", memberToken,
-		map[string]any{"content": "Poisoned"}), http.StatusForbidden, "member blocked from append memory")
-	expectStatus(t, env.request(http.MethodDelete, base+"/agents/"+botID+"/bot/memory", memberToken, nil),
-		http.StatusForbidden, "member blocked from clear memory")
+		map[string]any{"content": "Poisoned"}), http.StatusNotFound, "member blocked from set memory")
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", memberToken,
+		map[string]any{"prompt": "unauthorized", "in_seconds": 60}), http.StatusNotFound, "member blocked from creating followup")
 
-	// Owner's scheduled followup cannot be cancelled by another regular member.
+	// Owner creates a followup directly: attributed to owner and executed under ownerID.
 	ownerFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", ownerToken, map[string]any{
-		"prompt": "owner task", "in_seconds": 3600,
+		"prompt": "owner followup task", "in_seconds": 30,
 	})
 	expectStatus(t, ownerFup, http.StatusCreated, "owner creates followup")
-	expectStatus(t, env.request(http.MethodDelete, base+"/agents/"+botID+"/bot/followups/"+str(ownerFup.body, "id"), memberToken, nil),
-		http.StatusForbidden, "member blocked from cancelling owner followup")
-
-	// Member creates a followup directly: attributed to member and executed under memberID.
-	memberFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", memberToken, map[string]any{
-		"prompt": "member followup task", "in_seconds": 30,
-	})
-	expectStatus(t, memberFup, http.StatusCreated, "member creates followup")
-	if str(memberFup.body, "created_by_kind") != "user" || str(memberFup.body, "origin_user_id") != memberID {
-		t.Fatalf("unexpected followup attribution: %s", memberFup.raw)
+	if str(ownerFup.body, "created_by_kind") != "user" || str(ownerFup.body, "origin_user_id") != ownerID {
+		t.Fatalf("unexpected followup attribution: %s", ownerFup.raw)
 	}
+	expectStatus(t, env.request(http.MethodDelete, base+"/agents/"+botID+"/bot/followups/"+str(ownerFup.body, "id"), memberToken, nil),
+		http.StatusNotFound, "member blocked from cancelling owner followup")
 
-	// Member grants collab.topic.message so the agent run token initiated by member can call bot routes.
-	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/permissions", memberToken, map[string]any{
+	// Grant collab.topic.message so the agent run token can chain followups.
+	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/permissions", ownerToken, map[string]any{
 		"permission_points": []string{string(v1.PermTopicMessage)},
-	}), http.StatusOK, "member grants topic.message")
+	}), http.StatusOK, "owner grants topic.message")
 
 	env.advance(60 * time.Second)
 	env.bots.ScanDue(context.Background())
 
-	l1 := leaseOf(t, env.claim(machineToken), "claim member followup")
+	l1 := leaseOf(t, env.claim(machineToken), "claim owner followup")
 	var runOrigin string
 	if err := env.pool.QueryRow(context.Background(), `SELECT origin_user_id::text FROM runs WHERE id = $1`, str(l1, "run_id")).Scan(&runOrigin); err != nil {
 		t.Fatal(err)
 	}
-	if runOrigin != memberID {
-		t.Fatalf("member followup executed as %s, want member %s (not owner %s)", runOrigin, memberID, ownerID)
+	if runOrigin != ownerID {
+		t.Fatalf("owner followup executed as %s, want owner %s", runOrigin, ownerID)
 	}
 	dyn := str(l1, "dynamic_context")
-	for _, want := range []string{"共享参考记录", "最后更新 user:Owner", "发起：user:Member"} {
+	for _, want := range []string{"共享参考记录", "最后更新 user:Owner", "发起：user:Owner"} {
 		if !strings.Contains(dyn, want) {
 			t.Fatalf("dynamic_context missing provenance marker %q:\n%s", want, dyn)
 		}
 	}
 
-	// During member's run, agent run token still cannot mutate shared memory, and any followup it creates
-	// stays bound to memberID rather than ownerID.
-	memberRunToken := str(l1, "run_token")
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/memory/append", memberRunToken,
-		map[string]any{"content": "indirect poison"}), http.StatusForbidden, "agent on member run blocked from mutating memory")
-	agentFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", memberRunToken, map[string]any{
+	// Agent run token chains a followup bound to ownerID.
+	runToken := str(l1, "run_token")
+	agentFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", runToken, map[string]any{
 		"prompt": "agent chained followup", "in_seconds": 30,
 	})
-	expectStatus(t, agentFup, http.StatusCreated, "agent schedules followup on member behalf")
-	if str(agentFup.body, "created_by_kind") != "agent" || str(agentFup.body, "origin_user_id") != memberID {
-		t.Fatalf("agent followup lost member attribution: %s", agentFup.raw)
+	expectStatus(t, agentFup, http.StatusCreated, "agent schedules followup on owner behalf")
+	if str(agentFup.body, "created_by_kind") != "agent" || str(agentFup.body, "origin_user_id") != ownerID {
+		t.Fatalf("agent followup lost owner attribution: %s", agentFup.raw)
 	}
 	_ = env.startRun(machineToken, str(l1, "run_id"), str(l1, "attempt_id"), map[string]any{
 		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
@@ -1526,93 +1517,23 @@ func TestBotPublicMemberAttributionAndMemoryRestriction(t *testing.T) {
 	expectStatus(t, env.reportResult(machineToken, str(l1, "run_id"), map[string]any{
 		"attempt_id": str(l1, "attempt_id"), "daemon_instance": "daemon-test-1",
 		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
-	}), http.StatusOK, "finish member followup run")
+	}), http.StatusOK, "finish owner followup run")
 
-	env.advance(60 * time.Second)
-	env.bots.ScanDue(context.Background())
-	l2 := leaseOf(t, env.claim(machineToken), "claim agent chained followup")
-	if err := env.pool.QueryRow(context.Background(), `SELECT origin_user_id::text FROM runs WHERE id = $1`, str(l2, "run_id")).Scan(&runOrigin); err != nil {
-		t.Fatal(err)
-	}
-	if runOrigin != memberID {
-		t.Fatalf("agent chained followup executed as %s, want member %s", runOrigin, memberID)
-	}
-	_ = env.startRun(machineToken, str(l2, "run_id"), str(l2, "attempt_id"), map[string]any{
-		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
-	})
-	expectStatus(t, env.reportResult(machineToken, str(l2, "run_id"), map[string]any{
-		"attempt_id": str(l2, "attempt_id"), "daemon_instance": "daemon-test-1",
-		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
-	}), http.StatusOK, "finish agent chained followup")
-
-	// Scheduled routine created by member runs under memberID, never owner's delegated_by.
-	memberRoutine := env.request(http.MethodPost, base+"/automations", memberToken, map[string]any{
-		"name":         "Member sweep",
-		"enabled":      true,
-		"bot_agent_id": botID,
-		"trigger": map[string]any{
-			"kind": "schedule", "mode": "interval", "interval_minutes": 60,
-		},
-		"steps": []map[string]any{
-			{"id": "s1", "kind": "agent", "instruction": "Check queue."},
-		},
-	})
-	expectStatus(t, memberRoutine, http.StatusCreated, "member creates bot routine")
-	if _, err := env.pool.Exec(context.Background(),
-		`UPDATE workflows SET next_run_at = $1 WHERE id = $2`, env.now().Add(-time.Minute), str(memberRoutine.body, "id")); err != nil {
-		t.Fatal(err)
-	}
-	env.workflows.ScanDue(context.Background())
-	var lRoutine map[string]any
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		claimed := env.claim(machineToken)
-		if l, ok := claimed["lease"].(map[string]any); ok && l != nil {
-			lRoutine = l
-			break
-		}
-		if str(claimed, "run_id") != "" {
-			lRoutine = claimed
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if lRoutine == nil {
-		t.Fatal("expected routine lease for member routine")
-	}
-	if err := env.pool.QueryRow(context.Background(), `SELECT origin_user_id::text FROM runs WHERE id = $1`, str(lRoutine, "run_id")).Scan(&runOrigin); err != nil {
-		t.Fatal(err)
-	}
-	if runOrigin != memberID {
-		t.Fatalf("member routine executed as %s, want member %s (not owner %s)", runOrigin, memberID, ownerID)
-	}
-	_ = env.startRun(machineToken, str(lRoutine, "run_id"), str(lRoutine, "attempt_id"), map[string]any{
-		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, botID),
-	})
-	_ = env.reportResult(machineToken, str(lRoutine, "run_id"), map[string]any{
-		"attempt_id": str(lRoutine, "attempt_id"), "daemon_instance": "daemon-test-1",
-		"state": "succeeded", "outcome": "no_reply", "duration_ms": 10,
-	})
-
-	// Removing member fails any pending followup closed without elevating to delegated_by.
-	orphanFup := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/followups", memberToken, map[string]any{
-		"prompt": "after removal", "in_seconds": 30,
-	})
-	expectStatus(t, orphanFup, http.StatusCreated, "schedule followup before removal")
+	// Removing owner from workspace fails pending followup closed with delegator_unavailable.
 	if _, err := env.pool.Exec(context.Background(),
 		`UPDATE workspace_members SET removed_at = now() WHERE workspace_id = $1 AND user_id = $2`,
-		wsID, memberID); err != nil {
+		wsID, ownerID); err != nil {
 		t.Fatal(err)
 	}
 	env.advance(60 * time.Second)
 	env.bots.ScanDue(context.Background())
 	var fStatus, fReason string
 	if err := env.pool.QueryRow(context.Background(),
-		`SELECT status, reason FROM agent_bot_wakeups WHERE id = $1`, str(orphanFup.body, "id")).Scan(&fStatus, &fReason); err != nil {
+		`SELECT status, reason FROM agent_bot_wakeups WHERE id = $1`, str(agentFup.body, "id")).Scan(&fStatus, &fReason); err != nil {
 		t.Fatal(err)
 	}
-	if fStatus != bot.WakeupFailed || fReason != "origin_user_unavailable" {
-		t.Fatalf("removed member followup = (%q, %q), want (failed, origin_user_unavailable)", fStatus, fReason)
+	if fStatus != bot.WakeupFailed || fReason != "delegator_unavailable" {
+		t.Fatalf("removed owner followup = (%q, %q), want (failed, delegator_unavailable)", fStatus, fReason)
 	}
 }
 
@@ -1630,7 +1551,7 @@ func TestBotWakeupReconciliationAndUniqueness(t *testing.T) {
 	base := "/api/v1/workspaces/" + wsID
 
 	machineID, machineToken := env.enrollMachine(token, wsID, 4)
-	botID := env.createRunAgent(token, wsID, machineID, "ReconcileBot")
+	botID := env.createPrivateRunAgent(token, wsID, machineID, "ReconcileBot")
 	en := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", token, map[string]any{
 		"heartbeat_enabled":          true,
 		"heartbeat_interval_minutes": 10,
@@ -1745,7 +1666,7 @@ func TestBotWakeGuardrailsAndAgentSelfWake(t *testing.T) {
 	base := "/api/v1/workspaces/" + wsID
 
 	machineID, machineToken := env.enrollMachine(token, wsID, 4)
-	botID := env.createRunAgent(token, wsID, machineID, "WakeBot")
+	botID := env.createPrivateRunAgent(token, wsID, machineID, "WakeBot")
 	expectStatus(t, env.request(http.MethodPut, base+"/agents/"+botID+"/permissions", token, map[string]any{
 		"permission_points": []string{string(v1.PermTopicMessage)},
 	}), http.StatusOK, "grant WakeBot topic.message")

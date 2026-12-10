@@ -377,6 +377,8 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 			topicRef = "<topic_id>"
 		}
 		b.WriteString(fmt.Sprintf("- 历史回溯：`podgents bot archive list|search|messages %s` / `podgents topic message list %s --after-sequence <n> --to-sequence <m> [--query \"...\"]`\n", agentID, topicRef))
+	} else if ctx.Enabled {
+		b.WriteString(fmt.Sprintf("- 历史回溯：`podgents bot archive list|search|messages %s`（检索主会话阶段归档）\n", agentID))
 	}
 	b.WriteString(fmt.Sprintf("- 待办：`podgents bot todo list|add|done|remove %s`\n", agentID))
 	b.WriteString(fmt.Sprintf("- 延迟跟进：`podgents bot followup list|add|cancel %s`（`--in 20m` / `--at <RFC3339>` / `--todo <id>`）\n", agentID))

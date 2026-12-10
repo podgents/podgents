@@ -65,6 +65,7 @@ export const botMessages = {
     "bot.config.saved": "Bot 配置已保存",
     "bot.config.conflict": "配置已在别处更新",
     "bot.config.agentUnavailable": "请先启用并取消归档智能体",
+    "bot.config.privateOnly": "仅私有智能体可开启 Bot",
     "bot.config.invalidQuietHours": "开始与结束时间不能相同",
     "bot.config.invalidRange": "数值超出允许范围",
 
@@ -76,6 +77,7 @@ export const botMessages = {
     "bot.workbench.tab.todos": "待办",
     "bot.workbench.tab.memory": "记忆",
     "bot.workbench.tab.desktop": "桌面",
+    "bot.workbench.tab.activity": "运行",
 
     "bot.starter.briefing": "定时简报",
     "bot.starter.briefingPrompt": "帮我建一个工作日 09:00 的例行简报，汇总待办与重点进展。",
@@ -457,6 +459,7 @@ export const botMessages = {
     "bot.config.saved": "Bot settings saved",
     "bot.config.conflict": "Settings updated elsewhere",
     "bot.config.agentUnavailable": "Enable and restore the agent first",
+    "bot.config.privateOnly": "Private agents only",
     "bot.config.invalidQuietHours": "Start and end time must differ",
     "bot.config.invalidRange": "Value is out of range",
 
@@ -468,6 +471,7 @@ export const botMessages = {
     "bot.workbench.tab.todos": "To-do",
     "bot.workbench.tab.memory": "Memory",
     "bot.workbench.tab.desktop": "Desktop",
+    "bot.workbench.tab.activity": "Runs",
 
     "bot.starter.briefing": "Daily briefing",
     "bot.starter.briefingPrompt": "Set up a weekday 09:00 briefing summarizing open to-dos and key updates.",

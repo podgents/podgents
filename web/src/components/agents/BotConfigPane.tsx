@@ -267,6 +267,7 @@ export function BotConfigPane({
   const slots = agent.runtime_pool?.slots ?? [];
   const zones = useMemo(() => listTimeZones(draft?.quietTimezone || profileZone || "UTC"), [draft?.quietTimezone, profileZone]);
   const agentUnavailable = !agent.enabled || Boolean(agent.archived_at);
+  const privateRequired = agent.public && !view?.enabled;
   const readOnly = !canManage || agentUnavailable;
 
   const changes = base && draft ? countDraftChanges(base, draft) : 0;
@@ -294,7 +295,7 @@ export function BotConfigPane({
     return undefined;
   }, [draft, t]);
 
-  // Server enforces `delegated_by` may only keep the current delegator or switch to the caller.
+  // Bots are private-only and always delegate to the agent creator.
   const memberOptions = useMemo(() => {
     const labelFor = (id: string) => {
       const found = members.find((item) => item.user_id === id);
@@ -303,22 +304,12 @@ export function BotConfigPane({
       if (id === currentUserId && session.user?.display_name) return session.user.display_name;
       return id.slice(0, 8);
     };
-    const allowed: string[] = [];
-    const add = (id: string | undefined) => {
-      if (id && !allowed.includes(id)) allowed.push(id);
-    };
-    if (!agent.public) {
-      add(view?.delegated_by || agent.created_by);
-    } else {
-      add(view?.delegated_by || agent.created_by);
-      add(currentUserId);
-      add(draft?.delegatedBy);
-    }
-    return allowed.map((id) => ({ id, label: labelFor(id) }));
-  }, [members, agent.public, agent.created_by, view?.delegated_by, view?.delegated_by_name, currentUserId, session.user?.display_name, draft?.delegatedBy]);
+    const ownerId = view?.delegated_by || agent.created_by;
+    return ownerId ? [{ id: ownerId, label: labelFor(ownerId) }] : [];
+  }, [members, agent.created_by, view?.delegated_by, view?.delegated_by_name, currentUserId, session.user?.display_name]);
 
   const toggleEnabled = async (nextEnabled: boolean) => {
-    if (!view || !workspaceId || toggling || readOnly) return;
+    if (!view || !workspaceId || toggling || readOnly || (nextEnabled && privateRequired)) return;
     setToggling(true);
     setFailure(null);
     try {
@@ -380,9 +371,6 @@ export function BotConfigPane({
     setSaving(true);
     setFailure(null);
     const body: BotUpdateInput = {};
-    if (agent.public && draft.delegatedBy !== base.delegatedBy && draft.delegatedBy) {
-      body.delegated_by = draft.delegatedBy;
-    }
     if (draft.wakeSlotId !== base.wakeSlotId) {
       body.wake_slot_id = draft.wakeSlotId;
     }
@@ -581,6 +569,8 @@ export function BotConfigPane({
             </div>
             {agentUnavailable ? (
               <span className="mt-0.5 block text-tiny text-warn">{t("bot.config.agentUnavailable")}</span>
+            ) : privateRequired ? (
+              <span className="mt-0.5 block text-tiny text-warn">{t("bot.config.privateOnly")}</span>
             ) : null}
           </div>
           {showOpenWorkbench && view.enabled && !agent.archived_at ? (
@@ -596,7 +586,7 @@ export function BotConfigPane({
           ) : null}
           <Switch
             checked={view.enabled}
-            disabled={readOnly || toggling}
+            disabled={readOnly || toggling || privateRequired}
             aria-label={t("bot.config.toggle")}
             onCheckedChange={(checked) => void toggleEnabled(checked)}
           />
@@ -638,16 +628,14 @@ export function BotConfigPane({
               <div className="flex flex-col gap-1.5">
                 <label className="flex items-center gap-1.5 text-small font-medium text-ink">
                   <span>{t("bot.config.delegatedBy")}</span>
-                  {!agent.public ? (
-                    <span className="inline-flex items-center gap-1 rounded-pill bg-surface-3 px-1.5 py-0.5 text-[11px] font-normal text-ink-3">
-                      <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                      {t("bot.config.delegatedByPrivate")}
-                    </span>
-                  ) : null}
+                  <span className="inline-flex items-center gap-1 rounded-pill bg-surface-3 px-1.5 py-0.5 text-[11px] font-normal text-ink-3">
+                    <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                    {t("bot.config.delegatedByPrivate")}
+                  </span>
                 </label>
                 <Select
                   value={draft.delegatedBy || undefined}
-                  disabled={readOnly || !agent.public || memberOptions.length <= 1}
+                  disabled
                   onValueChange={(value) => update({ delegatedBy: value })}
                 >
                   <SelectTrigger aria-label={t("bot.config.delegatedBy")}>

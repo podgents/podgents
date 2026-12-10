@@ -18,6 +18,8 @@ export interface TopicStageAgentOption {
   avatar?: string | null;
   active: boolean;
   virtualDesktopEnabled: boolean;
+  /** True when an official-runtime Bot exposes only the workspace remote virtual desktop pool. */
+  officialBotPoolOnly?: boolean;
   machineName?: string;
   machineState?: string;
 }

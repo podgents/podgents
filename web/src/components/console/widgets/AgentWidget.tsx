@@ -1,4 +1,4 @@
-import { ArchiveRestore, Bot, Copy, Lock, MessageSquarePlus, SlidersHorizontal } from "lucide-react";
+import { ArchiveRestore, Bot, Copy, Lock, MessageSquarePlus } from "lucide-react";
 
 import { AgentMark } from "@/components/agents/AgentMark";
 import { agentRuntimeLabel } from "@/components/agents/runtime";
@@ -140,33 +140,18 @@ export function AgentCard({
       overlay
       embedded={embedded}
       actions={
-        !archived && ((botSummary && usable) || onDuplicate) ? (
-          <>
-            {botSummary && usable ? (
-              <a
-                href={`#/agents/${agent.id}`}
-                aria-label={t("bot.openAgentDetail")}
-                title={t("bot.openAgentDetail")}
-                onClick={(event) => event.stopPropagation()}
-                className="console-icon-pill pointer-events-auto relative z-20 inline-grid size-7 place-items-center rounded-full text-ink-3 transition-colors hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              </a>
-            ) : null}
-            {onDuplicate ? (
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                className="console-icon-pill size-7 rounded-full"
-                aria-label={t("common.duplicate")}
-                title={t("common.duplicate")}
-                onClick={onDuplicate}
-                disabled={duplicating}
-              >
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            ) : null}
-          </>
+        !archived && onDuplicate ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            className="console-icon-pill size-7 rounded-full"
+            aria-label={t("common.duplicate")}
+            title={t("common.duplicate")}
+            onClick={onDuplicate}
+            disabled={duplicating}
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
         ) : undefined
       }
       media={
@@ -288,13 +273,24 @@ export function AgentWidget({ agent, size }: { agent: Agent; size: WidgetSize })
   const { t } = useI18n();
   const { machinesById, agentRunsById, runningTopicsByAgentId, openNewTopic } = useConsoleData();
   const runningTopics = runningTopicsByAgentId.get(agent.id) ?? [];
-  const isRunning = runningTopics.length > 0;
+  const archived = Boolean(agent.archived_at);
+  const botSummary = !archived && agent.bot?.enabled ? agent.bot : null;
+  const isRunning = runningTopics.length > 0 || botSummary?.state === "working";
   const runStats = agentRunsById.get(agent.id);
   const machine = machinesById.get(agent.machine_id);
   const hostLabel = agentRuntimeLabel(agent, machine?.name, t);
-  const statusTone = isRunning ? "run" : !agent.enabled ? "off" : agent.runtime?.blockers?.length ? "warn" : "ok";
+  const statusTone = botSummary
+    ? botStateTone(botSummary.state)
+    : isRunning
+      ? "run"
+      : !agent.enabled
+        ? "off"
+        : agent.runtime?.blockers?.length
+          ? "warn"
+          : "ok";
   // An unusable agent cannot be added to a topic, so its card offers no launch action.
   const canStartTopic = agentUsable(agent);
+  const targetHref = botSummary && canStartTopic ? `#/agents/${agent.id}/bot` : `#/agents/${agent.id}`;
 
   const avatar = (px: number) => (
     <EntityAvatar
@@ -309,13 +305,14 @@ export function AgentWidget({ agent, size }: { agent: Agent; size: WidgetSize })
     return (
       <div className="relative flex h-full flex-col justify-between p-3">
         <a
-          href={`#/agents/${agent.id}`}
+          href={targetHref}
           aria-label={t("console.agent.open", { name: agent.name })}
           className="absolute inset-0 z-0 rounded-[20px] focus-visible:outline-none focus-visible:shadow-ring"
         />
         <div className="pointer-events-none relative z-10 flex items-start justify-between">
           {avatar(40)}
           <div className="flex items-center gap-1">
+            {botSummary ? <Bot className="h-3.5 w-3.5 text-brand-500" aria-hidden="true" /> : null}
             <RuntimeLogo tool={agent.tool} className="h-3.5 w-3.5 opacity-80" />
             <StatusDot tone={statusTone} />
           </div>
@@ -332,7 +329,7 @@ export function AgentWidget({ agent, size }: { agent: Agent; size: WidgetSize })
     return (
       <div className="relative flex h-full items-center gap-3 px-3.5 py-2.5">
         <a
-          href={`#/agents/${agent.id}`}
+          href={targetHref}
           aria-label={t("console.agent.open", { name: agent.name })}
           className="absolute inset-0 z-0 rounded-[20px] focus-visible:outline-none focus-visible:shadow-ring"
         />
@@ -340,6 +337,7 @@ export function AgentWidget({ agent, size }: { agent: Agent; size: WidgetSize })
         <div className="pointer-events-none relative z-10 min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <b className="min-w-0 truncate text-body font-semibold text-ink">{agent.name}</b>
+            {botSummary ? <Bot className="h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" /> : null}
             <StatusDot tone={statusTone} />
           </div>
           <div className="mt-0.5 flex min-w-0 items-center gap-1 text-micro text-ink-3">

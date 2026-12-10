@@ -8,6 +8,7 @@ import type { RemoteStageController } from "@/hooks/useBot";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
 import {
+  botBrowserSessionName,
   readTopicStageDisplayMode,
   TOPIC_STAGE_MODE_STORAGE_KEY,
   topicBrowserSessionName,
@@ -100,10 +101,11 @@ describe("topicStage helpers", () => {
     expect(readTopicStageDisplayMode()).toBe("embedded");
   });
 
-  it("derives deterministic per-topic, per-agent browser session names", () => {
+  it("derives deterministic per-topic, per-agent and unified Bot browser session names", () => {
     expect(
       topicBrowserSessionName("394662f9-ca22-4691-a1b1-084c61d5634e", "849c4ce4-959c-4dd1-a814-2514e6e82485"),
     ).toBe("topic-394662f9-849c4ce4");
+    expect(botBrowserSessionName("849c4ce4-959c-4dd1-a814-2514e6e82485")).toBe("bot-849c4ce4959c");
   });
 });
 

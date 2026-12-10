@@ -210,6 +210,28 @@ func TestParticipantRosterNamesEveryone(t *testing.T) {
 	}
 }
 
+func TestBotIdentityInPrefixAndRoster(t *testing.T) {
+	prefix := buildPrefixFor(&agent.Execution{Name: "OpsBot", RolePrompt: "Watch prod"}, 8000, true)
+	for _, want := range []string{"你是 PodGents 空间内的 Bot「OpsBot」", "Bot 配置「我的授权」"} {
+		if !strings.Contains(prefix, want) {
+			t.Fatalf("bot prefix missing %q:\n%s", want, prefix)
+		}
+	}
+	roster := participantRoster([]promptParticipant{
+		{Kind: "user", ID: "user-1", Name: "Alice", Role: "owner"},
+		{Kind: "agent", ID: "agent-1", Name: "OpsBot", Role: "member", IsBot: true, Description: "常驻运维"},
+		{Kind: "agent", ID: "agent-2", Name: "Reviewer", Role: "member", IsBot: false},
+	}, "OpsBot", "agent-1")
+	for _, want := range []string{
+		"- OpsBot（Bot，你 · 职责：常驻运维）",
+		"- Reviewer（智能体）",
+	} {
+		if !strings.Contains(roster, want) {
+			t.Fatalf("bot roster missing %q:\n%s", want, roster)
+		}
+	}
+}
+
 // Role descriptions stay on one line to keep the roster readable.
 func TestParticipantRoleLineStaysOneLine(t *testing.T) {
 	participants := []promptParticipant{

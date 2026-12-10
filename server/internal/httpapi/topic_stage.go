@@ -25,14 +25,18 @@ func (s *Server) handleGetTopicStage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestedSession := strings.TrimSpace(r.URL.Query().Get("session_name"))
+	takeoverID := strings.TrimSpace(r.URL.Query().Get("takeover_id"))
 	actor := s.botActor(r)
-	target, authErr := s.Bots.AuthorizeTopicStage(r.Context(), workspaceID, topicID, agentID, actor, requestedSession)
+	target, authErr := s.Bots.AuthorizeTopicStage(r.Context(), workspaceID, topicID, agentID, actor, requestedSession, takeoverID)
 	if authErr != nil {
 		var stageErr v1.APIError
 		if errors.As(authErr, &stageErr) && stageErr.Code == v1.ErrPrecondition {
 			reason, _ := stageErr.Details["reason"].(string)
 			machineID, _ := stageErr.Details["machine_id"].(string)
-			sessionName := requestedSession
+			sessionName, _ := stageErr.Details["session_name"].(string)
+			if sessionName == "" {
+				sessionName = requestedSession
+			}
 			if sessionName == "" {
 				sessionName = v1.TopicBrowserSessionName(topicID, agentID)
 			}
@@ -103,7 +107,7 @@ func (s *Server) handleCreateTopicStageTicket(w http.ResponseWriter, r *http.Req
 	workspaceID := pathParam(r, "workspace_id")
 	topicID := pathParam(r, "topic_id")
 	actor := s.botActor(r)
-	target, err := s.Bots.AuthorizeTopicStage(r.Context(), workspaceID, topicID, agentID, actor, body.SessionName)
+	target, err := s.Bots.AuthorizeTopicStage(r.Context(), workspaceID, topicID, agentID, actor, body.SessionName, body.TakeoverID)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -120,6 +124,7 @@ func (s *Server) handleCreateTopicStageTicket(w http.ResponseWriter, r *http.Req
 		UserID:      principal.UserID,
 		ManagesAny:  actor.ManagesAny,
 		SessionName: target.SessionName,
+		TakeoverID:  target.TakeoverID,
 		MaxFPS:      cfg.MaxFPS,
 		MaxWidth:    cfg.MaxWidth,
 		Quality:     cfg.Quality,
@@ -140,6 +145,7 @@ func (s *Server) handleCreateTopicStageTicket(w http.ResponseWriter, r *http.Req
 		"session_name":   target.SessionName,
 		"machine_id":     target.MachineID,
 		"machine_name":   target.MachineName,
+		"takeover_id":    target.TakeoverID,
 	})
 }
 
@@ -161,7 +167,7 @@ func (s *Server) handleTopicStageScreenshot(w http.ResponseWriter, r *http.Reque
 	workspaceID := pathParam(r, "workspace_id")
 	topicID := pathParam(r, "topic_id")
 	actor := s.botActor(r)
-	target, err := s.Bots.AuthorizeTopicStage(r.Context(), workspaceID, topicID, agentID, actor, body.SessionName)
+	target, err := s.Bots.AuthorizeTopicStage(r.Context(), workspaceID, topicID, agentID, actor, body.SessionName, body.TakeoverID)
 	if err != nil {
 		s.failErr(w, r, err)
 		return

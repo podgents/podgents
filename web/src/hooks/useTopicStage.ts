@@ -4,6 +4,7 @@ import type { RemoteStageController } from "@/hooks/useBot";
 import type { ClientConfig } from "@/lib/api";
 import {
   botStageWebSocketUrl,
+  isVirtualDesktopStageSession,
   type BotStageController,
   type BotStageFrame,
   type BotStageInput,
@@ -32,11 +33,13 @@ export interface UseTopicRemoteStageOptions {
   topicId: string | null;
   agentId: string | null;
   sessionName: string;
+  takeoverId?: string;
   supported: boolean;
   unsupportedReason?: string | null;
   active: boolean;
   expanded: boolean;
   onControlError?: (reason: string, controllerName?: string) => void;
+  onControlChanged?: () => void;
 }
 
 /**
@@ -48,11 +51,13 @@ export function useTopicRemoteStage({
   topicId,
   agentId,
   sessionName,
+  takeoverId,
   supported,
   unsupportedReason = null,
   active,
   expanded,
   onControlError,
+  onControlChanged,
 }: UseTopicRemoteStageOptions): RemoteStageController {
   const workspaceId = config.workspaceId ?? "";
   const [pageHidden, setPageHidden] = useState(
@@ -75,12 +80,20 @@ export function useTopicRemoteStage({
   const [reconnectTick, setReconnectTick] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const connectedSessionRef = useRef<string | null>(null);
+  const takeoverIdRef = useRef<string | undefined>(takeoverId);
+  takeoverIdRef.current = takeoverId;
+  const pendingAcquireRef = useRef<{ requested: boolean; takeoverId?: string; sessionName?: string }>({
+    requested: false,
+  });
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const youControlRef = useRef(youAreController);
   youControlRef.current = youAreController;
   const onControlErrorRef = useRef(onControlError);
   onControlErrorRef.current = onControlError;
+  const onControlChangedRef = useRef(onControlChanged);
+  onControlChangedRef.current = onControlChanged;
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -111,6 +124,7 @@ export function useTopicRemoteStage({
           /* Already closed. */
         }
         wsRef.current = null;
+        connectedSessionRef.current = null;
       }
       setConnectionState("idle");
       setStreamState("stopped");
@@ -137,6 +151,7 @@ export function useTopicRemoteStage({
       {
         agent_id: agentId,
         session_name: sessionName,
+        ...(takeoverIdRef.current ? { takeover_id: takeoverIdRef.current } : {}),
         ...initialCfg,
       },
       abort.signal,
@@ -147,11 +162,39 @@ export function useTopicRemoteStage({
         const wsUrl = botStageWebSocketUrl(config, ticket.websocket_path, ticket.ticket);
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
+        connectedSessionRef.current = ticket.session_name || sessionName;
 
         ws.addEventListener("open", () => {
           if (cancelled || wsRef.current !== ws) return;
           setConnectionState("open");
           setErrorReason(null);
+          if (pendingAcquireRef.current.requested) {
+            const pending = pendingAcquireRef.current;
+            const sessionMatches =
+              !pending.sessionName ||
+              pending.sessionName === connectedSessionRef.current ||
+              pending.sessionName === sessionName ||
+              Boolean(
+                connectedSessionRef.current &&
+                  isVirtualDesktopStageSession(pending.sessionName) &&
+                  isVirtualDesktopStageSession(connectedSessionRef.current),
+              );
+            if (sessionMatches) {
+              const targetTakeover = pending.takeoverId ?? takeoverIdRef.current;
+              pendingAcquireRef.current = { requested: false };
+              setControlBusy(true);
+              try {
+                ws.send(
+                  JSON.stringify({
+                    type: "control_acquire",
+                    ...(targetTakeover ? { takeover_id: targetTakeover } : {}),
+                  }),
+                );
+              } catch {
+                setControlBusy(false);
+              }
+            }
+          }
         });
 
         ws.addEventListener("message", (event) => {
@@ -203,6 +246,8 @@ export function useTopicRemoteStage({
               const reason = typeof msg.reason === "string" ? msg.reason : "stage_control_occupied";
               const ctrl = msg.controller as { user_name?: string } | undefined;
               onControlErrorRef.current?.(reason, ctrl?.user_name);
+            } else {
+              onControlChangedRef.current?.();
             }
           } else if (msg.type === "error") {
             const code = typeof msg.code === "string" ? msg.code : "unavailable";
@@ -213,7 +258,10 @@ export function useTopicRemoteStage({
         });
 
         ws.addEventListener("close", () => {
-          if (wsRef.current === ws) wsRef.current = null;
+          if (wsRef.current === ws) {
+            wsRef.current = null;
+            connectedSessionRef.current = null;
+          }
           if (cancelled) return;
           setYouAreController(false);
           setControlBusy(false);
@@ -234,6 +282,7 @@ export function useTopicRemoteStage({
         setStreamState("error");
         setErrorReason(reason);
         setControlBusy(false);
+        pendingAcquireRef.current = { requested: false };
       });
 
     return () => {
@@ -246,6 +295,7 @@ export function useTopicRemoteStage({
           /* Already closed. */
         }
         wsRef.current = null;
+        connectedSessionRef.current = null;
       }
     };
   }, [shouldConnect, config.baseUrl, config.token, workspaceId, topicId, agentId, sessionName, reconnectTick]);
@@ -261,20 +311,46 @@ export function useTopicRemoteStage({
     }
   }, [expanded, youAreController]);
 
-  const acquireControl = useCallback(() => {
+  const acquireControl = useCallback((overrideTakeoverId?: string, overrideSessionName?: string) => {
+    const targetTakeover = overrideTakeoverId ?? takeoverIdRef.current;
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    setControlBusy(true);
-    try {
-      ws.send(JSON.stringify({ type: "control_acquire" }));
-    } catch {
-      setControlBusy(false);
+    const sessionMatches =
+      !overrideSessionName ||
+      overrideSessionName === connectedSessionRef.current ||
+      Boolean(
+        connectedSessionRef.current &&
+          isVirtualDesktopStageSession(overrideSessionName) &&
+          isVirtualDesktopStageSession(connectedSessionRef.current),
+      );
+    if (ws && ws.readyState === WebSocket.OPEN && sessionMatches) {
+      setControlBusy(true);
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "control_acquire",
+            ...(targetTakeover ? { takeover_id: targetTakeover } : {}),
+          }),
+        );
+      } catch {
+        setControlBusy(false);
+      }
+      return;
     }
+    pendingAcquireRef.current = {
+      requested: true,
+      takeoverId: targetTakeover,
+      sessionName: overrideSessionName,
+    };
   }, []);
 
   const releaseControl = useCallback(() => {
+    pendingAcquireRef.current = { requested: false };
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setYouAreController(false);
+      setControlBusy(false);
+      return;
+    }
     setControlBusy(true);
     try {
       ws.send(JSON.stringify({ type: "control_release" }));
@@ -303,19 +379,24 @@ export function useTopicRemoteStage({
     }
   }, []);
 
-  const saveScreenshot = useCallback(async () => {
-    if (!workspaceId || !topicId || !agentId) return "";
-    setScreenshotBusy(true);
-    try {
-      return await downloadTopicStageScreenshot(config, workspaceId, topicId, {
-        agent_id: agentId,
-        session_name: sessionName,
-        fresh: false,
-      });
-    } finally {
-      setScreenshotBusy(false);
-    }
-  }, [config, workspaceId, topicId, agentId, sessionName]);
+  const saveScreenshot = useCallback(
+    async (overrideTakeoverId?: string) => {
+      if (!workspaceId || !topicId || !agentId) return "";
+      setScreenshotBusy(true);
+      try {
+        const targetTakeover = overrideTakeoverId ?? takeoverIdRef.current;
+        return await downloadTopicStageScreenshot(config, workspaceId, topicId, {
+          agent_id: agentId,
+          session_name: sessionName,
+          ...(targetTakeover ? { takeover_id: targetTakeover } : {}),
+          fresh: false,
+        });
+      } finally {
+        setScreenshotBusy(false);
+      }
+    },
+    [config, workspaceId, topicId, agentId, sessionName],
+  );
 
   const reconnect = useCallback(() => {
     setReconnectTick((value) => value + 1);

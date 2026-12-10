@@ -41,7 +41,7 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 	}
 
 	machineID, machineToken := env.enrollMachine(ownerToken, wsID, 2)
-	agentID := env.createRunAgent(ownerToken, wsID, machineID, "RecallBot")
+	agentID := env.createPrivateRunAgent(ownerToken, wsID, machineID, "RecallBot")
 	enableResp := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", ownerToken, nil)
 	expectStatus(t, enableResp, http.StatusOK, "enable bot")
 	homeTopicID := str(enableResp.body, "home_topic_id")
@@ -68,14 +68,14 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 	expectStatus(t, e2, http.StatusCreated, "create procedural entry")
 	e2ID := str(e2.body, "id")
 
-	// Regular member can read and recall, but cannot mutate public bot memory.
+	// Regular member cannot see or mutate another user's private bot memory.
 	expectStatus(t, env.request(http.MethodGet, base+"/agents/"+agentID+"/bot/memory/entries", memberToken, nil),
-		http.StatusOK, "member list memory entries")
+		http.StatusNotFound, "member hidden from private bot memory entries")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", memberToken, map[string]any{
 		"kind":    "semantic",
 		"summary": "Unauthorized note",
 		"content": "Should be rejected",
-	}), http.StatusForbidden, "member cannot create public bot memory")
+	}), http.StatusNotFound, "member cannot create private bot memory")
 
 	// 2. Supersede e1 with updated release window fact.
 	e3 := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{
@@ -249,8 +249,7 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 		t.Fatalf("expected stale embedding to be cleared on text edit, got %s", clearedEmb.raw)
 	}
 
-	// Post-run distillation on a public bot must enforce shared-memory write boundaries:
-	// regular member turns must never invoke distillation or insert shared memories.
+	// Post-run distillation runs automatically in standard topics too, recording source_topic_id.
 	var chatCalls atomic.Int32
 	distillMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chatCalls.Add(1)
@@ -258,7 +257,7 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{
 				"message": map[string]any{
-					"content": `[{"kind":"semantic","summary":"Distilled member note","content":"Should only persist for authorized writers","tags":["distill"],"importance":3}]`,
+					"content": `[{"kind":"semantic","summary":"标准话题里提炼的长期偏好","content":"用户要求每次发布前先跑集成回归并附截图。","tags":["distill"],"importance":4}]`,
 				},
 			}},
 		})
@@ -270,22 +269,40 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 		DefaultModel: "mock-chat",
 	}))
 
-	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/messages", memberToken, map[string]any{
-		"body_format": "markdown",
-		"body":        "请帮我记住一条公开机器人长期记忆偏好，测试普通成员是否会触发后台提炼。",
-	}), http.StatusOK, "member post in public bot_home")
-	memLease := leaseOf(t, env.claim(machineToken), "claim member run")
-	_ = env.startRun(machineToken, str(memLease, "run_id"), str(memLease, "attempt_id"), map[string]any{
-		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
-	})
-	_ = env.reportResult(machineToken, str(memLease, "run_id"), map[string]any{
-		"attempt_id": str(memLease, "attempt_id"), "daemon_instance": "daemon-test-1",
+	stdTopic := env.createMentionTopic(ownerToken, wsID, agentID, "Release Review", "以后每次发版前都先跑集成测试再附截图。")
+	stdTopicID := str(stdTopic, "id")
+	stdLease := leaseOf(t, env.claim(machineToken), "claim standard topic run for distillation")
+	expectStatus(t, env.startRun(machineToken, str(stdLease, "run_id"), str(stdLease, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, stdTopicID, agentID),
+	}), http.StatusOK, "start standard topic run for distillation")
+	expectStatus(t, env.reportResult(machineToken, str(stdLease, "run_id"), map[string]any{
+		"attempt_id": str(stdLease, "attempt_id"), "daemon_instance": "daemon-test-1",
 		"state": "succeeded", "outcome": "replied", "duration_ms": 15,
-		"reply": map[string]any{"body_format": "markdown", "body": "收到，已完成你的查询请求。"},
-	})
-	time.Sleep(150 * time.Millisecond)
-	if got := chatCalls.Load(); got != 0 {
-		t.Fatalf("unauthorized member turn on public bot must not trigger distillation LLM calls, got %d", got)
+		"reply": map[string]any{"body_format": "markdown", "body": "好的，后续每次发版前都会先跑完集成回归并附上截图校验。"},
+	}), http.StatusOK, "report standard topic run result for distillation")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if chatCalls.Load() > 0 {
+			var srcTopic string
+			err := env.pool.QueryRow(context.Background(), `
+				SELECT coalesce(source_topic_id::text, '')
+				FROM agent_bot_memory_entries
+				WHERE workspace_id = $1 AND agent_id = $2 AND summary = '标准话题里提炼的长期偏好'
+				LIMIT 1`, wsID, agentID).Scan(&srcTopic)
+			if err == nil && srcTopic == stdTopicID {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	var distilledSourceTopic string
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT coalesce(source_topic_id::text, '')
+		FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND summary = '标准话题里提炼的长期偏好'
+		LIMIT 1`, wsID, agentID).Scan(&distilledSourceTopic); err != nil || distilledSourceTopic != stdTopicID {
+		t.Fatalf("expected auto-distilled memory from standard topic %s, got (%q, err=%v, calls=%d)",
+			stdTopicID, distilledSourceTopic, err, chatCalls.Load())
 	}
 	env.bots.SetLLM(nil)
 

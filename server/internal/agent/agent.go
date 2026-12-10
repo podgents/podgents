@@ -1113,6 +1113,20 @@ func (s *Service) validateConfig(ctx context.Context, tx pgx.Tx, workspaceID, ac
 	default:
 		return storedConfig{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "visibility"})
 	}
+	if agentID != "" && cfg.Visibility != "private" {
+		var botEnabled bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM agent_bots
+				WHERE workspace_id = $1 AND agent_id = $2 AND enabled = true
+			)`, workspaceID, agentID).Scan(&botEnabled); err != nil {
+			return storedConfig{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		if botEnabled {
+			return storedConfig{}, unsupportedConfig("visibility", "bot_private_only", "visibility",
+				"Bot 仅支持私有可见性", nil)
+		}
+	}
 	cfg.RolePrompt = in.RolePrompt
 	if utf8.RuneCountInString(cfg.RolePrompt) > maxRolePromptRunes {
 		return storedConfig{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "role_prompt"})

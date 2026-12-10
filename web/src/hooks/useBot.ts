@@ -17,6 +17,7 @@ import {
   listBotWakeups,
   listBotWatchers,
   listBotWebhooks,
+  listTopicTakeovers,
   type BotMemory,
   type BotMemoryEntry,
   type BotStageController,
@@ -502,6 +503,35 @@ export function useBotTakeovers(
     options?.stream?.resetCount,
     ready,
     (envelope) => envelope.type === "bot.takeover.updated" && envelope.subject?.agent_id === agentId,
+    state.reload,
+  );
+
+  return state;
+}
+
+/** Loads human takeover cards requested inside a topic and refreshes on `bot.takeover.updated` SSE events. */
+export function useTopicTakeovers(
+  config: ClientConfig,
+  topicId: string,
+  options?: { enabled?: boolean; stream?: BotStreamSource; limit?: number },
+) {
+  const workspaceId = config.workspaceId ?? "";
+  const ready = Boolean(config.token && workspaceId && topicId) && (options?.enabled ?? true);
+  const limit = options?.limit ?? 50;
+  const scope = `${config.baseUrl}|${workspaceId}|topic:${topicId}|takeovers:${limit}`;
+  const state = useLiveFetch<BotTakeover[]>(scope, ready, (signal) =>
+    listTopicTakeovers(config, workspaceId, topicId, { limit }, signal),
+  );
+
+  useEventRefresh(
+    options?.stream?.events,
+    options?.stream?.cursor,
+    options?.stream?.resetReason,
+    options?.stream?.resetCount,
+    ready,
+    (envelope) =>
+      envelope.type === "bot.takeover.updated" &&
+      (!envelope.subject?.topic_id || envelope.subject.topic_id === topicId),
     state.reload,
   );
 

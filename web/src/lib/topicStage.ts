@@ -9,6 +9,7 @@ const TOPIC_STAGE_MODE_EVENT = "podgents:topic-stage-mode";
 export interface TopicStageTicketInput {
   agent_id: string;
   session_name?: string;
+  takeover_id?: string;
   max_fps?: number;
   max_width?: number;
   quality?: number;
@@ -27,6 +28,12 @@ function compactStageId(raw: string, maxLen: number): string {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "")
     .slice(0, maxLen);
+}
+
+/** Derives the deterministic persistent browser session name matching Go `v1.BotBrowserSessionName`. */
+export function botBrowserSessionName(agentId: string): string {
+  const shortAgent = compactStageId(agentId, 12);
+  return shortAgent ? `bot-${shortAgent}` : "bot-default";
 }
 
 /** Derives the deterministic agent-browser session name matching Go `v1.TopicBrowserSessionName`. */
@@ -116,7 +123,7 @@ export async function downloadTopicStageScreenshot(
   config: ClientConfig,
   workspaceId: string,
   topicId: string,
-  body: { agent_id: string; session_name?: string; fresh?: boolean },
+  body: { agent_id: string; session_name?: string; takeover_id?: string; fresh?: boolean },
 ): Promise<string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",

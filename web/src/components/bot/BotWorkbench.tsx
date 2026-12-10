@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   Activity,
   ArrowLeft,
-  ArrowUpRight,
   BookMarked,
   Bot,
   Check,
@@ -21,8 +20,10 @@ import {
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import type { ConfigSection } from "@/components/agents/AgentConfigSheet";
 import { AgentMark } from "@/components/agents/AgentMark";
-import { BotConfigPane, botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
+import { AgentSettingsDrawer } from "@/components/agents/AgentSettingsDrawer";
+import { botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
 import { BotFloatingStageWindow } from "@/components/bot/BotFloatingStageWindow";
@@ -32,7 +33,6 @@ import { BotStateBadge } from "@/components/bot/BotStateBadge";
 import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import { GentFigure } from "@/components/gent/GentFigure";
 import { PagePad, usePageCrumb } from "@/components/shell/AppShell";
-import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { AttachmentPreviewDialog } from "@/components/topics/AttachmentPreviewDialog";
 import { Composer } from "@/components/topics/Composer";
 import { MessageStream } from "@/components/topics/MessageStream";
@@ -100,7 +100,7 @@ import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 import { RUN_NOTIFICATION_TYPES } from "@/lib/notifications";
 import { invalidateShared } from "@/lib/resourceCache";
-import { navigate } from "@/lib/router";
+import { navigate, replaceHash } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
 import { isBotRemoteVirtualDesktopMode } from "@/lib/vdesktop";
@@ -178,7 +178,7 @@ export function BotWorkbench({
   const botEnabled = Boolean(bot?.enabled && bot.home_topic_id);
   const homeTopicId = botEnabled ? (bot?.home_topic_id ?? null) : null;
 
-  usePageCrumb(!isDrawer && agent ? [agent.name, t("bot.badge")] : null);
+  usePageCrumb(!isDrawer && agent ? [agent.name] : null);
 
   const compactPanel = useBelow(isDrawer ? 980 : 1100);
   const [panelOpen, setPanelOpen] = useState(!isDrawer);
@@ -192,10 +192,12 @@ export function BotWorkbench({
   const [stageSurface, setStageSurface] = useState<"browser" | "virtual">("browser");
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
+  const [configSection, setConfigSection] = useState<ConfigSection>("basic");
+  const [agentDraftChanges, setAgentDraftChanges] = useState(0);
   const [memoryDraft, setMemoryDraft] = useState<BotMemoryDraftSession | null>(null);
   const [botConfigDraft, setBotConfigDraft] = useState<BotConfigDraftSession | null>(null);
   const [subtopicOpen, setSubtopicOpen] = useState(false);
-  const [openRunId, setOpenRunId] = useState<string | null>(null);
+  const [openRun, setOpenRun] = useState<{ runId: string; topicId: string } | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<MessageAttachment | null>(null);
   const [previewGallery, setPreviewGallery] = useState<MessageAttachment[] | undefined>(undefined);
 
@@ -235,7 +237,7 @@ export function BotWorkbench({
     setStageFloatingCollapsed(false);
     setRemoteStagePresentation("embedded");
     setStageTarget(null);
-    setOpenRunId(null);
+    setOpenRun(null);
     setPreviewAttachment(null);
     setPreviewGallery(undefined);
     setSendError(null);
@@ -278,7 +280,8 @@ export function BotWorkbench({
 
   const memoryDirty = isBotMemoryDraftDirty(memoryDraft, agentId);
   const botConfigDirty = botConfigDraftChanges(botConfigDraft, agentId) > 0;
-  const hasUnsavedDrafts = memoryDirty || botConfigDirty;
+  const hasConfigDrafts = botConfigDirty || agentDraftChanges > 0;
+  const hasUnsavedDrafts = memoryDirty || hasConfigDrafts;
 
   useEffect(() => {
     if (!hasUnsavedDrafts) return;
@@ -332,9 +335,6 @@ export function BotWorkbench({
   const botVirtualDesktop = bot?.status.virtual_desktop;
   const remotePoolInstance = botVirtualDesktop?.instance ?? null;
   const isRemotePoolMode = isBotRemoteVirtualDesktopMode(isOfficialRuntime, botVirtualDesktop);
-  const workspacePoolEnabled = Boolean(
-    botVirtualDesktop?.pool_ready || machines.some((item) => item.virtual_desktop_pool?.enabled),
-  );
   const runtimeMachineState = machine?.daemon_state ?? agent?.runtime?.machine_state ?? "unknown";
   const isOtherUsersDesktop = Boolean(
     machine?.kind === "desktop" && machine.owner_user_id && machine.owner_user_id !== currentUserId,
@@ -1059,6 +1059,7 @@ export function BotWorkbench({
 
   if (!bot.enabled) {
     const unavailable = !agent.enabled || Boolean(agent.archived_at);
+    const privateRequired = agent.public;
     return (
       <div className="flex h-full min-h-0 flex-col bg-bg">
         {isDrawer ? (
@@ -1093,14 +1094,22 @@ export function BotWorkbench({
             <div className="flex flex-col items-center gap-1.5">
               <h1 className="m-0 text-heading-sm font-semibold text-ink">{agent.name}</h1>
               <span className="text-small text-ink-3">{t("bot.workbench.notEnabled")}</span>
-              {unavailable ? <span className="text-micro text-warn">{t("bot.config.agentUnavailable")}</span> : null}
-              {!canManage && !unavailable ? (
+              {unavailable ? (
+                <span className="text-micro text-warn">{t("bot.config.agentUnavailable")}</span>
+              ) : privateRequired ? (
+                <span className="text-micro text-warn">{t("bot.config.privateOnly")}</span>
+              ) : null}
+              {!canManage && !unavailable && !privateRequired ? (
                 <span className="text-micro text-ink-4">{t("bot.workbench.readOnlyEnable")}</span>
               ) : null}
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               {canManage ? (
-                <Button variant="primary" disabled={enabling || unavailable} onClick={() => void handleEnable()}>
+                <Button
+                  variant="primary"
+                  disabled={enabling || unavailable || privateRequired}
+                  onClick={() => void handleEnable()}
+                >
                   <Bot className="ic" aria-hidden="true" />
                   {t("bot.action.enable")}
                 </Button>
@@ -1187,7 +1196,10 @@ export function BotWorkbench({
       botState.reload();
       invalidateAgentCaches();
     },
-    onOpenRun: (runId: string) => setOpenRunId(runId),
+    onOpenRun: (runId: string, topicId?: string) => {
+      const targetTopicId = topicId || homeTopicId;
+      if (targetTopicId) setOpenRun({ runId, topicId: targetTopicId });
+    },
   };
 
   const desktopActive =
@@ -1344,16 +1356,7 @@ export function BotWorkbench({
                 )}
               </Menu>
             ) : (
-              <a
-                href={`#/agents/${agent.id}`}
-                onClick={(event) => {
-                  if (!isDrawer) return;
-                  event.preventDefault();
-                  navigateOut(`agents/${agent.id}`);
-                }}
-                className="group flex min-w-0 items-center gap-2 rounded-[10px] py-1 pr-0.5 transition-colors focus-visible:outline-none focus-visible:shadow-ring sm:gap-2.5 sm:pr-1"
-                title={t("bot.openAgentDetail")}
-              >
+              <div className="flex min-w-0 items-center gap-2 py-1 pr-0.5 sm:gap-2.5 sm:pr-1">
                 <EntityAvatar
                   value={agent.avatar}
                   name={agent.name}
@@ -1367,10 +1370,10 @@ export function BotWorkbench({
                     />
                   }
                 />
-                <span className="min-w-0 truncate text-small font-semibold text-ink group-hover:text-brand-500 sm:text-body">
+                <span className="min-w-0 truncate text-small font-semibold text-ink sm:text-body">
                   {agent.name}
                 </span>
-              </a>
+              </div>
             )}
 
             <BotStateBadge
@@ -1452,11 +1455,14 @@ export function BotWorkbench({
                   variant="ghost"
                   aria-label={t("bot.action.config")}
                   title={t("bot.action.config")}
-                  onClick={() => setConfigOpen(true)}
+                  onClick={() => {
+                    setConfigSection(botConfigDirty && agentDraftChanges === 0 ? "bot" : "basic");
+                    setConfigOpen(true);
+                  }}
                   className="relative size-7 text-ink-2 hover:text-ink sm:size-8"
                 >
                   <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-                  {botConfigDirty ? (
+                  {hasConfigDrafts ? (
                     <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-terra" aria-hidden="true" />
                   ) : null}
                 </Button>
@@ -1548,7 +1554,7 @@ export function BotWorkbench({
                 onStopRun={(run) => void stopRuns([run.id])}
                 onRetryRun={(id) => void retryRunById(id)}
                 retryingRunId={retryingRunId}
-                onOpenRun={(id) => setOpenRunId(id)}
+                onOpenRun={(id) => setOpenRun({ runId: id, topicId: topic.id })}
                 onOpenSubtopic={(subtopicId) => navigateOut(`topics/${subtopicId}`)}
                 onDownload={(attachment) => void download(attachment)}
                 onPreviewAttachment={openPreview}
@@ -1674,47 +1680,53 @@ export function BotWorkbench({
         </Sheet>
       ) : null}
 
-      <Sheet open={configOpen} onOpenChange={setConfigOpen}>
-        <SheetContent side="right" className="w-full gap-0 p-0 desk:w-[min(94vw,640px)]">
-          <EditorSheetHeader
-            parent={agent.name}
-            title={t("bot.config.title")}
-            action={
-              <Button
-                size="sm"
-                variant="ghost"
-                className="gap-1 text-micro"
-                onClick={() => {
-                  setConfigOpen(false);
-                  navigateOut(`agents/${agent.id}`);
-                }}
-              >
-                {t("bot.openAgentDetail")}
-                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
+      <AgentSettingsDrawer
+        agent={agent}
+        members={members}
+        machines={machines}
+        canManage={canManage}
+        open={configOpen}
+        section={configSection}
+        onOpenChange={setConfigOpen}
+        onSectionChange={setConfigSection}
+        botView={bot}
+        onReloadBot={botState.reload}
+        botConfigDraft={botConfigDraft}
+        onBotConfigDraftChange={setBotConfigDraft}
+        showOpenWorkbench={false}
+        showLifecycleActions
+        onAgentDraftChangesChange={setAgentDraftChanges}
+        onAgentMutated={(updated) => {
+          if (updated?.archived_at) {
+            setConfigOpen(false);
+            if (isDrawer) {
+              onClose?.();
+              navigate(`agents/${agent.id}`);
+            } else {
+              replaceHash(`agents/${agent.id}`);
             }
-          />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+var(--safe-bottom))] desk:p-5">
-            <BotConfigPane
-              agent={agent}
-              members={members}
-              canManage={canManage}
-              botView={bot}
-              virtualDesktopEnabled={virtualDesktopEnabled}
-              workspacePoolEnabled={workspacePoolEnabled}
-              machines={machines}
-              draftSession={botConfigDraft}
-              onDraftSessionChange={setBotConfigDraft}
-              onReloadBot={botState.reload}
-              showOpenWorkbench={false}
-              onChanged={(next) => {
-                botState.setData(next);
-                agentState.reload();
-              }}
-            />
-          </div>
-        </SheetContent>
-      </Sheet>
+            return;
+          }
+          agentState.reload();
+          botState.reload();
+          invalidateAgentCaches();
+        }}
+        onBotChanged={(next) => {
+          botState.setData(next);
+          agentState.reload();
+          invalidateAgentCaches();
+          if (!next.enabled) {
+            setConfigOpen(false);
+            if (isDrawer) {
+              onClose?.();
+              navigate(`agents/${agent.id}`);
+            } else {
+              replaceHash(`agents/${agent.id}`);
+            }
+          }
+        }}
+        onDuplicated={(copy) => navigateOut(`agents/${copy.id}`)}
+      />
 
       {topic ? (
         <SubtopicDialog
@@ -1744,14 +1756,14 @@ export function BotWorkbench({
         onDownload={(attachment) => void download(attachment)}
       />
 
-      {homeTopicId && openRunId ? (
+      {openRun && openRun.topicId ? (
         <RunDetailDialog
-          key={openRunId}
-          topicId={homeTopicId}
-          runId={openRunId}
+          key={openRun.runId}
+          topicId={openRun.topicId}
+          runId={openRun.runId}
           config={session.config}
-          participants={topic?.participants}
-          onClose={() => setOpenRunId(null)}
+          participants={openRun.topicId === homeTopicId ? topic?.participants : undefined}
+          onClose={() => setOpenRun(null)}
         />
       ) : null}
 

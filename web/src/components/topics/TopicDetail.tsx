@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ArrowUpRight, ChevronDown, CornerDownRight, Folder, Globe, Lock, MessagesSquare, ShieldCheck, UserPlus } from "lucide-react";
+import { ArrowUpRight, Bot, ChevronDown, CornerDownRight, Folder, Globe, Lock, MessagesSquare, ShieldCheck, UserPlus } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
@@ -429,7 +429,9 @@ export function TopicDetail({
               participant.role === "owner"
                 ? t("detail.role.owner")
                 : entry.kind === "agent"
-                  ? "Agent"
+                  ? entry.isBot
+                    ? t("bot.badge")
+                    : "Agent"
                   : t("detail.role.member");
             const body = (
               <>
@@ -439,6 +441,9 @@ export function TopicDetail({
                   <UserAvatar name={entry.name} avatar={entry.avatar} size={28} />
                 )}
                 <span className="ppl-name">{entry.name}</span>
+                {entry.kind === "agent" && entry.isBot ? (
+                  <Bot className="h-3 w-3 flex-none text-brand-500" aria-hidden="true" />
+                ) : null}
                 <span className="sr-only">{roleName}</span>
               </>
             );
