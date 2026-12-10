@@ -88,6 +88,7 @@ export function ProfileModule({
   const { toast } = useToast();
   const { members } = useMembers(session.config);
   const projectsState = useProjects(session.config);
+  const archivedProjectsState = useProjects(session.config, true);
   const connectionsState = useDeliveryConnections(session.config);
 
   const initial = useMemo(() => draftFromApp(app), [app]);
@@ -103,7 +104,15 @@ export function ProfileModule({
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
   const gitConnections = (connectionsState.data ?? []).filter((c) => c.kind === "git");
   const registryConnections = (connectionsState.data ?? []).filter((c) => c.kind === "registry");
-  const projects = projectsState.data ?? [];
+  const projects = useMemo(() => {
+    const active = projectsState.data ?? [];
+    const activeIds = new Set(active.map((p) => p.id));
+    const linked = new Set([...(app.project_ids ?? []), ...draft.projectIds]);
+    const archivedLinked = (archivedProjectsState.data ?? []).filter(
+      (p) => !activeIds.has(p.id) && linked.has(p.id),
+    );
+    return [...active, ...archivedLinked];
+  }, [projectsState.data, archivedProjectsState.data, app.project_ids, draft.projectIds]);
 
   const patch = (updates: Partial<ProfileDraft>) => setDraft((cur) => ({ ...cur, ...updates }));
 
@@ -281,6 +290,9 @@ export function ProfileModule({
                           }
                         />
                         <span>{project.name}</span>
+                        {project.archived_at ? (
+                          <span className="text-micro text-ink-4">({t("projects.status.archived")})</span>
+                        ) : null}
                       </label>
                     );
                   })}

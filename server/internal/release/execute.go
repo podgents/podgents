@@ -28,6 +28,7 @@ type targetRun struct {
 	ReleaseID     string
 	AppID         string
 	EnvironmentID string
+	Intent        string
 	Actor         Actor
 	Meta          RequestMeta
 }
@@ -92,6 +93,7 @@ func (s *Service) executeWithFilter(ctx context.Context, workspaceID string, run
 	for _, clusterID := range only {
 		selected[clusterID] = true
 	}
+	preDeployRan := false
 	for index := range targets {
 		target := &targets[index]
 		if len(selected) > 0 && !selected[target.ClusterID] {
@@ -110,7 +112,7 @@ func (s *Service) executeWithFilter(ctx context.Context, workspaceID string, run
 		if targetIsExitRow(*target) {
 			result = s.exitTarget(ctx, workspaceID, run, *target, snapshot, namespaces)
 		} else {
-			result = s.deployTarget(ctx, workspaceID, run, *target, snapshot, replicas[target.ClusterID], namespaces)
+			result = s.deployTarget(ctx, workspaceID, run, *target, snapshot, replicas[target.ClusterID], namespaces, &preDeployRan)
 		}
 		targets[index] = result
 		if result.State != "succeeded" && result.State != "exited" {
@@ -140,7 +142,7 @@ func failureCode(failure *Failure, fallback string) string {
 
 // deployTarget performs one rolling update on a single cluster and reads back evidence.
 func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targetRun, target Target,
-	snapshot Snapshot, desired int, namespaces map[string]string) Target {
+	snapshot Snapshot, desired int, namespaces map[string]string, preDeployRan *bool) Target {
 	now := s.now()
 	target.State = "deploying"
 	target.Health = "unknown"
@@ -168,7 +170,7 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 	}
 
 	// Secret values are resolved in memory only and written to the cluster Secret; unavailable refs fail explicitly with no fallback to current values.
-	secretValues, err := s.apps.SecretValues(ctx, workspaceID, snapshot.SecretBindings)
+	secretValues, err := s.apps.SecretValues(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID, snapshot.SecretBindings)
 	if err != nil {
 		return fail("preparing", apiReason(err, "secret_ref_unavailable"),
 			"历史敏感引用不可用，不能部署该快照")
@@ -178,7 +180,7 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 		if len(comp.Secrets) == 0 {
 			continue
 		}
-		values, compErr := s.apps.SecretValues(ctx, workspaceID, comp.Secrets)
+		values, compErr := s.apps.SecretValues(ctx, workspaceID, snapshot.AppID, snapshot.EnvironmentID, comp.Secrets)
 		if compErr != nil {
 			return fail("preparing", apiReason(compErr, "secret_ref_unavailable"),
 				"组件敏感引用不可用，不能部署该快照")
@@ -252,7 +254,7 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 	}
 
 	callCtx, cancel = context.WithTimeout(ctx, client.Timeout())
-	if err := applyEnvironmentIsolation(callCtx, client, workload); err != nil {
+	if err := applyEnvironmentIsolation(callCtx, client, workload, s.opts.IngressNamespaces); err != nil {
 		cancel()
 		return fail("deploying", "network_policy_apply_failed", "写入环境隔离策略失败："+err.Error())
 	}
@@ -331,7 +333,8 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 		}
 	}
 
-	if len(workload.Spec.PreDeployCommand) > 0 {
+	// Skip pre_deploy_command on rollbacks and run at most once across multi-cluster targets in one release.
+	if len(workload.Spec.PreDeployCommand) > 0 && run.Intent != "rollback" && (preDeployRan == nil || !*preDeployRan) {
 		var preDeployEnv []any
 		var preDeployPullSecret string
 		if len(primaryUnits) > 0 {
@@ -348,6 +351,9 @@ func (s *Service) deployTarget(ctx context.Context, workspaceID string, run targ
 			}
 			target.Workload = failedWorkload
 			return fail("deploying", "pre_deploy_job_failed", jobErr.Error())
+		}
+		if preDeployRan != nil {
+			*preDeployRan = true
 		}
 	}
 
@@ -1056,11 +1062,12 @@ func (s *Service) closeUnresumableRelease(ctx context.Context, workspaceID, rele
 	}
 }
 
-// RecoverInFlight finalizes or completes in-flight releases left open when the control plane restarts.
+// RecoverInFlight finalizes or completes in-flight releases and orphaned change locks left open when the control plane restarts.
 func (s *Service) RecoverInFlight(ctx context.Context) {
+	cutoff := s.now()
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.id::text, r.workspace_id::text, r.app_id::text, r.environment_id::text,
-		       r.snapshot, r.actor_kind, r.actor_id::text,
+		       r.intent, r.snapshot, r.actor_kind, r.actor_id::text,
 		       coalesce(CASE WHEN r.actor_kind = 'user' THEN r.actor_id::text ELSE (SELECT owner_id::text FROM apps WHERE id = r.app_id) END, ''),
 		       coalesce(r.agent_run_id::text, ''), r.trace_id
 		FROM releases r
@@ -1077,6 +1084,7 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 		workspaceID   string
 		appID         string
 		environmentID string
+		intent        string
 		snapshotRaw   []byte
 		actor         Actor
 		traceID       string
@@ -1085,7 +1093,7 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 	for rows.Next() {
 		var item pendingRelease
 		if err := rows.Scan(&item.releaseID, &item.workspaceID, &item.appID, &item.environmentID,
-			&item.snapshotRaw, &item.actor.Kind, &item.actor.ID, &item.actor.UserID, &item.actor.RunID, &item.traceID); err != nil {
+			&item.intent, &item.snapshotRaw, &item.actor.Kind, &item.actor.ID, &item.actor.UserID, &item.actor.RunID, &item.traceID); err != nil {
 			continue
 		}
 		items = append(items, item)
@@ -1110,11 +1118,15 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 				"发布快照无法读取，发布未完成")
 			continue
 		}
+		if snapshot.Config.ServiceName == "" {
+			snapshot.Config.ServiceName = s.appServiceName(ctx, item.workspaceID, snapshot.AppID)
+		}
 
 		run := targetRun{
 			ReleaseID:     item.releaseID,
 			AppID:         item.appID,
 			EnvironmentID: item.environmentID,
+			Intent:        item.intent,
 			Actor:         item.actor,
 			Meta:          RequestMeta{TraceID: item.traceID},
 		}
@@ -1140,9 +1152,9 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 					reasons = append(reasons, Reason{Code: failureCode(res.Error, "controlplane_restarted"), Target: res.ClusterID, Detail: res.Detail})
 					continue
 				}
-				desired := replicas[target.ClusterID]
-				if target.Replicas > 0 {
-					desired = target.Replicas
+				desired := target.Replicas
+				if desired < 0 {
+					desired = replicas[target.ClusterID]
 				}
 				workload := workloadTarget{
 					WorkspaceID: item.workspaceID, AppID: snapshot.AppID, EnvironmentID: snapshot.EnvironmentID,
@@ -1162,5 +1174,18 @@ func (s *Service) RecoverInFlight(ctx context.Context) {
 			}
 		}
 		s.finishRelease(ctx, item.workspaceID, run, snapshot, changeID, reasons)
+	}
+
+	// Reap orphaned running app_env_changes left by interrupted restarts/scales before this startup.
+	now := s.now()
+	if tag, execErr := s.pool.Exec(ctx, `
+		UPDATE app_env_changes
+		SET state = 'failed',
+		    result = jsonb_build_object('reason', 'controlplane_restarted', 'detail', '控制端重启，在途变更已终止'),
+		    finished_at = $1, updated_at = $1
+		WHERE state = 'running' AND started_at <= $2`, now, cutoff); execErr != nil {
+		s.opts.Logger.Error("release_recovery_changes_failed", "error", execErr)
+	} else if tag.RowsAffected() > 0 {
+		s.opts.Logger.Info("release_recovery_changes_reaped", "count", tag.RowsAffected())
 	}
 }

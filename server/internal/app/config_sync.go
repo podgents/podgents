@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -121,8 +122,17 @@ func (s *Service) SyncConfig(ctx context.Context, workspaceID, appID, targetEnvi
 	if err != nil {
 		return ConfigSyncPlan{}, err
 	}
+	candidate.EnvironmentID = targetEnvironmentID
+	if sections["runtime"] {
+		if err := s.validateSyncRuntime(ctx, s.pool, workspaceID, app, targetEnvironmentID, previous, &candidate); err != nil {
+			return ConfigSyncPlan{}, err
+		}
+	}
 	change, diff := DiffConfigs(previous, &candidate)
-	diff.Secrets.Unavailable = s.AllSecretRefsAvailable(ctx, workspaceID, candidate.Secrets, candidate.Components)
+	fromSource, fromTarget := partitionSyncedSecretRefs(source, candidate, sections["secrets"])
+	missingFromSource := s.secretRefsAvailable(ctx, s.pool, workspaceID, appID, sourceEnvironmentID, fromSource)
+	missingFromTarget := s.secretRefsAvailable(ctx, s.pool, workspaceID, appID, targetEnvironmentID, fromTarget)
+	diff.Secrets.Unavailable = mergeSortedKeys(missingFromSource, missingFromTarget)
 	candidate.ChangeSummary = change
 	candidate.Origin = ConfigOrigin{Kind: "sync", SourceEnvironmentID: sourceEnvironmentID,
 		SourceConfigVersion: source.ConfigVersion}
@@ -139,11 +149,8 @@ func (s *Service) SyncConfig(ctx context.Context, workspaceID, appID, targetEnvi
 		Warnings:            syncWarnings(targetEnvironment, previous, source, sections, releaseInFlight),
 		Blockers:            []ConfigSyncIssue{},
 	}
-	if sections["secrets"] {
-		missing := s.AllSecretRefsAvailable(ctx, workspaceID, source.Secrets, source.Components)
-		if len(missing) > 0 {
-			plan.Blockers = append(plan.Blockers, ConfigSyncIssue{Code: "secret_ref_unavailable", Keys: missing})
-		}
+	if sections["secrets"] && len(missingFromSource) > 0 {
+		plan.Blockers = append(plan.Blockers, ConfigSyncIssue{Code: "secret_ref_unavailable", Keys: missingFromSource})
 	}
 	if in.DryRun || !plan.Changed {
 		return plan, nil
@@ -177,15 +184,21 @@ func (s *Service) SyncConfig(ctx context.Context, workspaceID, appID, targetEnvi
 		return ConfigSyncPlan{}, errPrecondition(actualVersion, targetVersion)
 	}
 	// Re-read the target scope after taking the app-environment lock so the snapshot cannot lag a concurrent scope save.
-	scope, err = s.scopes.GetScope(ctx, workspaceID, appID, targetEnvironmentID)
+	scope, err = s.scopes.GetScopeTx(ctx, tx, workspaceID, appID, targetEnvironmentID)
 	if err != nil {
 		return ConfigSyncPlan{}, err
 	}
-	candidate.ClusterIDs = scopeClusterIDs(scope)
+	candidate, err = buildSyncCandidate(app, source, actualPrevious, scopeClusterIDs(scope), sections)
+	if err != nil {
+		return ConfigSyncPlan{}, err
+	}
+	candidate.EnvironmentID = targetEnvironmentID
+	if sections["runtime"] {
+		if err := s.validateSyncRuntime(ctx, tx, workspaceID, app, targetEnvironmentID, actualPrevious, &candidate); err != nil {
+			return ConfigSyncPlan{}, err
+		}
+	}
 	change, diff = DiffConfigs(actualPrevious, &candidate)
-	candidate.ChangeSummary = change
-	candidate.Origin = ConfigOrigin{Kind: "sync", SourceEnvironmentID: sourceEnvironmentID,
-		SourceConfigVersion: source.ConfigVersion}
 	plan.Changes = diff
 	plan.ChangeSummary = change
 	plan.TargetClusterIDs = candidate.ClusterIDs
@@ -194,12 +207,18 @@ func (s *Service) SyncConfig(ctx context.Context, workspaceID, appID, targetEnvi
 		return plan, nil
 	}
 	if sections["secrets"] {
-		if missing := s.secretRefsAvailable(ctx, tx, workspaceID, AllSecretRefs(candidate.Secrets, candidate.Components)); len(missing) > 0 {
-			return ConfigSyncPlan{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-				"reason": "secret_ref_unavailable", "keys": missing,
-			})
+		// Re-seal synced secrets under the target environment so revoking a source secret never impacts the target.
+		if err := s.resealSyncedSecretsTx(ctx, tx, workspaceID, appID, sourceEnvironmentID, targetEnvironmentID,
+			source, actualPrevious, &candidate); err != nil {
+			return ConfigSyncPlan{}, err
 		}
+		change, diff = DiffConfigs(actualPrevious, &candidate)
+		plan.Changes = diff
+		plan.ChangeSummary = change
 	}
+	candidate.ChangeSummary = change
+	candidate.Origin = ConfigOrigin{Kind: "sync", SourceEnvironmentID: sourceEnvironmentID,
+		SourceConfigVersion: source.ConfigVersion}
 	configID, err := s.insertConfigVersionTx(ctx, tx, workspaceID, appID, targetEnvironmentID, actorUserID,
 		actualVersion+1, candidate, nil, meta)
 	if err != nil {
@@ -223,8 +242,188 @@ func (s *Service) SyncConfig(ctx context.Context, workspaceID, appID, targetEnvi
 		return ConfigSyncPlan{}, err
 	}
 	plan.Config = &saved
-	plan.TargetConfigVersion = actualVersion
+	plan.TargetConfigVersion = saved.ConfigVersion
 	return plan, nil
+}
+
+// validateSyncRuntime enforces the same topology, volume immutability, service name, service link,
+// and registry connection checks as SaveConfig when runtime fields are copied across environments.
+func (s *Service) validateSyncRuntime(ctx context.Context, q rowQuerier, workspaceID string, app App,
+	targetEnvironmentID string, previous *ConfigView, candidate *ConfigView) error {
+	ports, err := validateServicePorts("ports", candidate.Ports)
+	if err != nil {
+		return err
+	}
+	candidate.Ports = ports
+	cluster, err := validateClusterTopology("cluster", candidate.WorkloadKind, candidate.Cluster)
+	if err != nil {
+		return err
+	}
+	if err := validateClusterRuntimeConstraints("cluster", cluster, candidate.Resources, candidate.Replicas); err != nil {
+		return err
+	}
+	candidate.Cluster = cluster
+	volumes, err := validateVolumes("volumes", candidate.WorkloadKind, candidate.Volumes)
+	if err != nil {
+		return err
+	}
+	if previous != nil {
+		if err := validateVolumeChanges("volumes", previous.Volumes, volumes); err != nil {
+			return err
+		}
+	}
+	candidate.Volumes = volumes
+	components, err := validateComponents(candidate.Components)
+	if err != nil {
+		return err
+	}
+	previousComponents := map[string]ComponentConfig{}
+	if previous != nil {
+		for _, item := range previous.Components {
+			previousComponents[item.Name] = item
+		}
+	}
+	for _, item := range components {
+		if old, exists := previousComponents[item.Name]; exists {
+			if err := validateVolumeChanges("components.volumes", old.Volumes, item.Volumes); err != nil {
+				return err
+			}
+		}
+		if err := validateConnectionTx(ctx, q, workspaceID, "components.registry_connection_id",
+			item.RegistryConnectionID, "registry"); err != nil {
+			return err
+		}
+	}
+	candidate.Components = components
+	serviceName := app.ServiceName
+	if serviceName == "" {
+		serviceName = DeriveServiceName(app.Name, app.ID)
+	}
+	if err := s.serviceNameConflicts(ctx, q, workspaceID, app.ID, targetEnvironmentID,
+		serviceName, candidate.WorkloadKind, candidate.Cluster, candidate.Components); err != nil {
+		return err
+	}
+	serviceLinks, err := s.validateServiceLinks(ctx, q, workspaceID, app.ID, candidate.ServiceLinks)
+	if err != nil {
+		return err
+	}
+	candidate.ServiceLinks = serviceLinks
+	return nil
+}
+
+// partitionSyncedSecretRefs splits candidate secret refs by their owning environment so availability
+// checks validate only refs actually copied into the target candidate.
+func partitionSyncedSecretRefs(source, candidate ConfigView, syncSecrets bool) (fromSource, fromTarget []SecretRef) {
+	if !syncSecrets {
+		return nil, AllSecretRefs(candidate.Secrets, candidate.Components)
+	}
+	fromSource = append(fromSource, candidate.Secrets...)
+	sourceComps := make(map[string]bool, len(source.Components))
+	for _, comp := range source.Components {
+		sourceComps[comp.Name] = true
+	}
+	for _, comp := range candidate.Components {
+		for _, ref := range comp.Secrets {
+			scoped := SecretRef{
+				Key:           comp.Name + "." + ref.Key,
+				SecretID:      ref.SecretID,
+				SecretVersion: ref.SecretVersion,
+			}
+			if sourceComps[comp.Name] {
+				fromSource = append(fromSource, scoped)
+			} else {
+				fromTarget = append(fromTarget, scoped)
+			}
+		}
+	}
+	return fromSource, fromTarget
+}
+
+func mergeSortedKeys(groups ...[]string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0)
+	for _, group := range groups {
+		for _, key := range group {
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, key)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// resealSyncedSecretsTx decrypts source-owned secrets and stores fresh target-scoped secret rows.
+func (s *Service) resealSyncedSecretsTx(ctx context.Context, tx pgx.Tx, workspaceID, appID,
+	sourceEnvironmentID, targetEnvironmentID string, source ConfigView, previous *ConfigView, candidate *ConfigView) error {
+	fromSource, _ := partitionSyncedSecretRefs(source, *candidate, true)
+	if missing := s.secretRefsAvailable(ctx, tx, workspaceID, appID, sourceEnvironmentID, fromSource); len(missing) > 0 {
+		return v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason": "secret_ref_unavailable", "keys": missing,
+		})
+	}
+	prevPrimary := map[string]SecretRef{}
+	prevComps := map[string]map[string]SecretRef{}
+	if previous != nil {
+		prevPrimary = secretRefMap(previous.Secrets)
+		for _, comp := range previous.Components {
+			prevComps[comp.Name] = secretRefMap(comp.Secrets)
+		}
+	}
+	primaryValues, err := s.secretValuesFrom(ctx, tx, workspaceID, appID, sourceEnvironmentID, candidate.Secrets)
+	if err != nil {
+		return err
+	}
+	resealedPrimary := make([]SecretRef, 0, len(candidate.Secrets))
+	for _, ref := range candidate.Secrets {
+		version := 1
+		if prev, ok := prevPrimary[ref.Key]; ok {
+			version = prev.SecretVersion + 1
+		}
+		secretID, err := s.storeEnvSecret(ctx, tx, workspaceID, appID, targetEnvironmentID, ref.Key, primaryValues[ref.Key], version)
+		if err != nil {
+			return err
+		}
+		resealedPrimary = append(resealedPrimary, SecretRef{
+			Key: ref.Key, SecretID: secretID, SecretVersion: version,
+		})
+	}
+	sort.Slice(resealedPrimary, func(i, j int) bool { return resealedPrimary[i].Key < resealedPrimary[j].Key })
+	candidate.Secrets = resealedPrimary
+
+	sourceComps := make(map[string]bool, len(source.Components))
+	for _, comp := range source.Components {
+		sourceComps[comp.Name] = true
+	}
+	for i := range candidate.Components {
+		comp := &candidate.Components[i]
+		if !sourceComps[comp.Name] {
+			continue
+		}
+		values, err := s.secretValuesFrom(ctx, tx, workspaceID, appID, sourceEnvironmentID, comp.Secrets)
+		if err != nil {
+			return err
+		}
+		prevMap := prevComps[comp.Name]
+		resealed := make([]SecretRef, 0, len(comp.Secrets))
+		for _, ref := range comp.Secrets {
+			version := 1
+			if prev, ok := prevMap[ref.Key]; ok {
+				version = prev.SecretVersion + 1
+			}
+			secretID, err := s.storeEnvSecret(ctx, tx, workspaceID, appID, targetEnvironmentID, ref.Key, values[ref.Key], version)
+			if err != nil {
+				return err
+			}
+			resealed = append(resealed, SecretRef{
+				Key: ref.Key, SecretID: secretID, SecretVersion: version,
+			})
+		}
+		sort.Slice(resealed, func(i, j int) bool { return resealed[i].Key < resealed[j].Key })
+		comp.Secrets = resealed
+	}
+	return nil
 }
 
 func sortedSections(values map[string]bool) []string {

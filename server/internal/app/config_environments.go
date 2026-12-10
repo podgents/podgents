@@ -48,7 +48,13 @@ func (s *Service) ListAppEnvironments(ctx context.Context, workspaceID, appID st
 		return nil, errUnavailable("")
 	}
 	defer rows.Close()
+	type pendingRow struct {
+		index         int
+		configVersion int
+		clusterIDs    []string
+	}
 	out := make([]AppEnvironmentSummary, 0)
+	pendingChecks := make([]pendingRow, 0)
 	for rows.Next() {
 		var item AppEnvironmentSummary
 		var configVersion *int
@@ -62,11 +68,11 @@ func (s *Service) ListAppEnvironments(ctx context.Context, workspaceID, appID st
 		}
 		if configVersion != nil {
 			item.ConfigVersion = *configVersion
-			effective, err := s.effectiveConfigs(ctx, workspaceID, appID, item.EnvironmentID)
-			if err != nil {
-				return nil, err
-			}
-			item.ConfigPending = isPending(*configVersion, clusterIDs, effective)
+			pendingChecks = append(pendingChecks, pendingRow{
+				index:         len(out),
+				configVersion: *configVersion,
+				clusterIDs:    clusterIDs,
+			})
 			if configSavedAt != nil {
 				value := configSavedAt.UTC()
 				item.ConfigSavedAt = &value
@@ -83,6 +89,14 @@ func (s *Service) ListAppEnvironments(ctx context.Context, workspaceID, appID st
 	}
 	if err := rows.Err(); err != nil {
 		return nil, errUnavailable("")
+	}
+	rows.Close()
+	for _, check := range pendingChecks {
+		effective, err := s.effectiveConfigs(ctx, workspaceID, appID, out[check.index].EnvironmentID)
+		if err != nil {
+			return nil, err
+		}
+		out[check.index].ConfigPending = isPending(check.configVersion, check.clusterIDs, effective)
 	}
 	return out, nil
 }

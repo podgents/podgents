@@ -159,7 +159,7 @@ export function AppWidget({ app, size }: { app: App; size: WidgetSize }) {
       tone: targetToneOf(perEnv?.get(environment.id)?.states ?? []),
     }));
   const tone: AppHealthTone | null = envKnown ? worstTone(envRows.map((row) => row.tone)) : null;
-  const canManage = app.owner_id === session.user?.id || session.can("app.config.save");
+  const canManage = session.can("app.release.deploy");
   const branch = app.source === "git" ? app.git?.branch ?? app.git?.commit : app.image?.platform;
   const projectNames = (app.project_ids ?? [])
     .map((id) => projectsById.get(id)?.name)

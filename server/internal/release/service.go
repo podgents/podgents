@@ -57,6 +57,8 @@ type Options struct {
 	LogRetentionNote string
 	// LogFollowHeartbeat is the heartbeat interval for followed log streams.
 	LogFollowHeartbeat time.Duration
+	// IngressNamespaces lists additional Kubernetes namespaces allowed by the environment NetworkPolicy.
+	IngressNamespaces []string
 }
 
 // Actor is the origin of a change. Agent-initiated changes must carry a run ID;
@@ -375,14 +377,14 @@ func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string,
 // beginChange claims the change slot for (app, environment). Only one in-flight change is allowed at a time;
 // on conflict it returns the in-flight record so callers can report "operations are serialized or explicitly conflicting"
 // instead of running external actions in parallel.
-func (s *Service) beginChange(ctx context.Context, workspaceID, appID, environmentID, kind string,
+func (s *Service) beginChange(ctx context.Context, workspaceID, appID, environmentID, kind, releaseID string,
 	actor Actor, target map[string]any, meta RequestMeta) (string, error) {
 	changeID := s.newID()
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO app_env_changes (id, workspace_id, app_id, environment_id, kind, state,
+		INSERT INTO app_env_changes (id, workspace_id, app_id, environment_id, kind, state, release_id,
 		                             actor_kind, actor_id, agent_run_id, target, trace_id, started_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,'running',$6,$7,NULLIF($8,'')::uuid,$9,$10,$11,$11)`,
-		changeID, workspaceID, appID, environmentID, kind, actor.Kind, actor.ID, actor.RunID,
+		VALUES ($1,$2,$3,$4,$5,'running',NULLIF($6,'')::uuid,$7,$8,NULLIF($9,'')::uuid,$10,$11,$12,$12)`,
+		changeID, workspaceID, appID, environmentID, kind, releaseID, actor.Kind, actor.ID, actor.RunID,
 		marshaled(target), traceOr(meta.TraceID, meta.RequestID), s.now())
 	if err != nil {
 		var pgErr *pgconn.PgError

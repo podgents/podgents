@@ -367,6 +367,7 @@ func (s *Server) streamPodLogs(w http.ResponseWriter, r *http.Request, appID str
 	}()
 	heartbeat := time.NewTicker(s.Config.EffectiveEventStreamHeartbeat())
 	defer heartbeat.Stop()
+	lastSince := query.Since
 	for {
 		select {
 		case <-r.Context().Done():
@@ -392,10 +393,13 @@ func (s *Server) streamPodLogs(w http.ResponseWriter, r *http.Request, appID str
 				}
 				payload, _ := json.Marshal(map[string]any{
 					"retention_note": s.Release.RetentionNote(),
-					"next_since":     query.Since,
+					"next_since":     lastSince,
 				})
 				_ = frame("eof", "", string(payload))
 				return
+			}
+			if line.Timestamp != "" {
+				lastSince = line.Timestamp
 			}
 			payload, err := json.Marshal(line)
 			if err != nil {

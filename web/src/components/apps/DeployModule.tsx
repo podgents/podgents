@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -44,6 +44,7 @@ import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
 import {
   useAppBuild,
+  useAppConfig,
   useAppDeploys,
   useAppInstances,
   useRelease,
@@ -53,6 +54,7 @@ import {
   createRelease,
   restartAppInstances,
   retryAppDeploy,
+  retryFailedTargets,
   scaleAppReplicas,
   type App,
   type AppDeploy,
@@ -96,18 +98,60 @@ export function DeployModule({
 
   const deploysState = useAppDeploys(session.config, app.id, environmentId);
   const instancesState = useAppInstances(session.config, app.id, environmentId, {});
+  const configState = useAppConfig(session.config, app.id, environmentId);
 
   const [deployOpen, setDeployOpen] = useState(false);
   const [scaleOpen, setScaleOpen] = useState(false);
   const [scaleReplicas, setScaleReplicas] = useState("1");
+  const [scaleFailure, setScaleFailure] = useState<ApiFailure | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionFailure, setActionFailure] = useState<ApiFailure | null>(null);
 
   const deploys = deploysState.data ?? [];
+  const prevDeployStatusRef = useRef<Map<string, { state: string; releaseId?: string }>>(new Map());
+  const onReloadReleasesRef = useRef(onReloadReleases);
+  onReloadReleasesRef.current = onReloadReleases;
+  const reloadInstancesRef = useRef(instancesState.reload);
+  reloadInstancesRef.current = instancesState.reload;
+
+  // Refresh releases and instances whenever a polled deploy links a release or finishes.
+  useEffect(() => {
+    const prev = prevDeployStatusRef.current;
+    let shouldReload = false;
+    if (prev.size > 0) {
+      for (const deploy of deploys) {
+        const prior = prev.get(deploy.id);
+        if (!prior) continue;
+        const wasActive = prior.state === "building" || prior.state === "deploying";
+        const isActive = deploy.state === "building" || deploy.state === "deploying";
+        if ((wasActive && !isActive) || (!prior.releaseId && Boolean(deploy.release_id))) {
+          shouldReload = true;
+          break;
+        }
+      }
+    }
+    const next = new Map<string, { state: string; releaseId?: string }>();
+    for (const deploy of deploys) {
+      next.set(deploy.id, { state: deploy.state, releaseId: deploy.release_id });
+    }
+    prevDeployStatusRef.current = next;
+    if (shouldReload) {
+      onReloadReleasesRef.current();
+      reloadInstancesRef.current();
+    }
+  }, [deploys]);
+
+  useEffect(() => {
+    prevDeployStatusRef.current = new Map();
+  }, [app.id, environmentId]);
   const envReleases = useMemo(
     () => releases.filter((r) => r.environment_id === environmentId),
     [releases, environmentId],
+  );
+  const releaseById = useMemo(
+    () => new Map(envReleases.map((release) => [release.id, release])),
+    [envReleases],
   );
   const timeline = useMemo(() => buildReleaseTimeline(deploys, envReleases), [deploys, envReleases]);
   // A deploy left in deploying after its release ended has nothing running behind it, so closing the
@@ -149,8 +193,14 @@ export function DeployModule({
 
   const canDeploy = session.can("app.release.deploy");
   const canRollback = session.can("app.release.rollback");
+  const canRetryFailed = session.can("app.release.retry_failed");
   const canRestart = session.can("app.instance.restart");
   const canScale = session.can("app.instance.scale");
+
+  const baselineReplicas =
+    typeof configState.data?.replicas === "number"
+      ? configState.data.replicas
+      : Math.max(1, instancesState.data?.clusters?.[0]?.pods.length ?? 1);
 
   const handleRestart = async () => {
     if (!environmentId || busyAction) return;
@@ -170,13 +220,31 @@ export function DeployModule({
   const handleScale = async () => {
     if (!environmentId || busyAction) return;
     setBusyAction("scale");
-    setActionFailure(null);
+    setScaleFailure(null);
     try {
       await scaleAppReplicas(session.config, session.config.workspaceId ?? "", app.id, environmentId, {
         replicas: Math.max(0, Number(scaleReplicas) || 0),
       });
       toast({ message: t("apps.ops.scaleDone") });
       setScaleOpen(false);
+      instancesState.reload();
+      configState.reload();
+    } catch (error) {
+      setScaleFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRetryFailedTargets = async (releaseId: string) => {
+    if (busyAction) return;
+    setBusyAction(`retry-failed:${releaseId}`);
+    setActionFailure(null);
+    try {
+      const retried = await retryFailedTargets(session.config, session.config.workspaceId ?? "", app.id, releaseId);
+      toast({ message: t("apps.release.retryStarted", { id: retried.id.slice(0, 8) }) });
+      onReloadReleases();
+      deploysState.reload();
       instancesState.reload();
     } catch (error) {
       setActionFailure(error instanceof ApiFailure ? error : null);
@@ -331,7 +399,8 @@ export function DeployModule({
                       <DropdownMenuItem
                         disabled={busyAction !== null}
                         onSelect={() => {
-                          setScaleReplicas(String(Math.max(1, podStats.total || 1)));
+                          setScaleReplicas(String(baselineReplicas));
+                          setScaleFailure(null);
                           setScaleOpen(true);
                         }}
                       >
@@ -380,6 +449,15 @@ export function DeployModule({
               {timeline.map((entry) => {
                 const deploy = entry.kind === "deploy" ? entry.deploy : null;
                 const release = entry.kind === "release" ? entry.release : null;
+                const linkedRelease = deploy?.release_id ? releaseById.get(deploy.release_id) ?? null : null;
+                const retryableRelease =
+                  release && (release.state === "partial" || release.state === "failed") && release.targets_failed > 0
+                    ? release
+                    : linkedRelease &&
+                        (linkedRelease.state === "partial" || linkedRelease.state === "failed") &&
+                        linkedRelease.targets_failed > 0
+                      ? linkedRelease
+                      : null;
                 const expanded = expandedId === entry.key;
                 const toggle = () => setExpandedId(expanded ? null : entry.key);
                 const tone = deploy ? deployToneOf(deploy.state) : releaseToneOf(release?.state);
@@ -466,6 +544,19 @@ export function DeployModule({
                           </Button>
                         ) : null}
 
+                        {retryableRelease && canRetryFailed ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-micro"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleRetryFailedTargets(retryableRelease.id)}
+                          >
+                            <RefreshCw className="mr-1 h-3 w-3" aria-hidden="true" />
+                            {t("apps.release.retryFailed", { count: retryableRelease.targets_failed })}
+                          </Button>
+                        ) : null}
+
                         {deploy && (deploy.state === "failed" || deploy.state === "cancelled" || deploy.state === "partial") && canDeploy ? (
                           <Button
                             size="sm"
@@ -536,6 +627,9 @@ export function DeployModule({
                           appId={app.id}
                           deploy={deploy}
                           clusterNames={clusterNames}
+                          canRetryFailed={canRetryFailed && !retryableRelease}
+                          busy={busyAction !== null}
+                          onRetryFailed={handleRetryFailedTargets}
                         />
                       ) : release ? (
                         <ReleaseExpandedDetail
@@ -565,12 +659,18 @@ export function DeployModule({
         }}
       />
 
-      <Dialog open={scaleOpen} onOpenChange={setScaleOpen}>
+      <Dialog
+        open={scaleOpen}
+        onOpenChange={(next) => {
+          setScaleOpen(next);
+          if (!next) setScaleFailure(null);
+        }}
+      >
         <DialogContent className="max-w-[360px]">
           <DialogHeader>
             <DialogTitle>{t("apps.ops.scale")}</DialogTitle>
           </DialogHeader>
-          <div className="py-2">
+          <div className="flex flex-col gap-3 py-2">
             <FormField label={t("apps.config.replicas")} htmlFor="quick-scale-replicas">
               <Input
                 id="quick-scale-replicas"
@@ -581,6 +681,7 @@ export function DeployModule({
                 onChange={(e) => setScaleReplicas(e.target.value)}
               />
             </FormField>
+            {scaleFailure ? <ErrorNotice failure={scaleFailure} /> : null}
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setScaleOpen(false)}>
@@ -601,10 +702,16 @@ function DeployExpandedDetail({
   appId,
   deploy,
   clusterNames,
+  canRetryFailed,
+  busy,
+  onRetryFailed,
 }: {
   appId: string;
   deploy: AppDeploy;
   clusterNames: Map<string, string>;
+  canRetryFailed: boolean;
+  busy: boolean;
+  onRetryFailed: (releaseId: string) => Promise<void>;
 }) {
   const { t } = useI18n();
   const session = useSession();
@@ -612,6 +719,12 @@ function DeployExpandedDetail({
   const releaseState = useRelease(session.config, appId, deploy.release_id ?? null);
   const logs = buildState.data?.logs ?? [];
   const targets = releaseState.data?.targets ?? [];
+  const failedCount = targets.filter((target) => target.state === "failed").length;
+  const showRetryFailed =
+    canRetryFailed &&
+    Boolean(deploy.release_id) &&
+    failedCount > 0 &&
+    (releaseState.data?.state === "partial" || releaseState.data?.state === "failed");
 
   return (
     <div className="flex flex-col gap-3 border-t border-line-soft bg-surface-2/30 px-[18px] py-3.5 animate-rise">
@@ -621,7 +734,21 @@ function DeployExpandedDetail({
         </div>
       ) : null}
 
-      <TargetPills targets={targets} clusterNames={clusterNames} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <TargetPills targets={targets} clusterNames={clusterNames} />
+        {showRetryFailed && deploy.release_id ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2.5 text-micro"
+            disabled={busy}
+            onClick={() => void onRetryFailed(deploy.release_id!)}
+          >
+            <RefreshCw className="mr-1 h-3 w-3" aria-hidden="true" />
+            {t("apps.release.retryFailed", { count: failedCount })}
+          </Button>
+        ) : null}
+      </div>
 
       {deploy.build_id ? (
         <div className="flex flex-col gap-1.5">
@@ -700,14 +827,16 @@ function ReleaseExpandedDetail({
   const session = useSession();
   const releaseState = useRelease(session.config, appId, release.id);
   const targets = releaseState.data?.targets ?? [];
-  const reasons = releaseState.data?.reasons ?? [];
+  const reasonLines = (releaseState.data?.reasons ?? [])
+    .map((reason) => (typeof reason === "string" ? reason : reason.detail || reason.code))
+    .filter((line): line is string => Boolean(line && line.trim()));
 
   return (
     <div className="flex flex-col gap-3 border-t border-line-soft bg-surface-2/30 px-[18px] py-3.5 animate-rise">
-      {reasons.length > 0 ? (
+      {reasonLines.length > 0 ? (
         <div className="rounded-lg border border-err-line bg-err-bg px-3 py-2 text-mini text-err">
-          {reasons.map((reason, index) => (
-            <div key={`${reason.code}:${index}`}>{reason.detail || reason.code}</div>
+          {reasonLines.map((line, index) => (
+            <div key={`${index}:${line}`}>{line}</div>
           ))}
         </div>
       ) : null}

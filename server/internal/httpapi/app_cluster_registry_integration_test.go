@@ -124,6 +124,7 @@ func TestAppClusterStatefulSetAndServiceRegistry(t *testing.T) {
 		"app_version_id": apiVer,
 		"service_port":   8080,
 		"replicas":       2,
+		"resources":      map[string]any{"cpu_request_millicores": 100},
 		"workload_kind":  "deployment",
 		"cluster": map[string]any{
 			"pod_anti_affinity": "required",
@@ -165,6 +166,7 @@ func TestAppClusterStatefulSetAndServiceRegistry(t *testing.T) {
 		"app_version_id": apiVer,
 		"service_port":   8080,
 		"replicas":       2,
+		"resources":      map[string]any{"cpu_request_millicores": 100},
 		"workload_kind":  "deployment",
 		"components": []map[string]any{
 			{

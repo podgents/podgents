@@ -29,7 +29,10 @@ const (
 	maxPodsPerApp = 500
 )
 
-var dnsLabelPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+var (
+	dnsLabelPattern     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	dnsSubdomainPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+)
 
 // RestartInput is a restart request. An empty ClusterIDs means all current effective targets.
 type RestartInput struct {
@@ -40,6 +43,7 @@ type RestartInput struct {
 type ScaleInput struct {
 	Replicas   int      `json:"replicas"`
 	ClusterIDs []string `json:"cluster_ids"`
+	Component  string   `json:"component,omitempty"`
 }
 
 // InstanceFilter holds instance query filters.
@@ -157,15 +161,24 @@ func (s *Service) Restart(ctx context.Context, workspaceID, appID, environmentID
 			"namespace": target.Namespace, "detail": "滚动重启该集群上的应用实例",
 		})
 	}
-	changeID, err := s.beginChange(ctx, workspaceID, appID, environmentID, "restart", actor,
+	changeID, err := s.beginChange(ctx, workspaceID, appID, environmentID, "restart", "", actor,
 		map[string]any{"cluster_ids": clusterIDsOfSelected(targets), "preview": preview}, meta)
 	if err != nil {
 		return Change{}, err
 	}
+	// Detach from client cancellation after taking the change lock so a client disconnect cannot
+	// leave the (app, environment) slot permanently stuck in running.
+	opCtx := context.WithoutCancel(ctx)
+	finished := false
+	defer func() {
+		if !finished {
+			s.finishChange(opCtx, changeID, "failed", map[string]any{"reason": "interrupted"})
+		}
+	}()
 	results := make([]map[string]any, 0, len(targets))
 	failed := 0
 	for _, target := range targets {
-		result := s.restartTarget(ctx, workspaceID, appID, environmentID, target, actor)
+		result := s.restartTarget(opCtx, workspaceID, appID, environmentID, target, actor)
 		results = append(results, result)
 		if state, _ := result["state"].(string); state != "succeeded" {
 			failed++
@@ -178,16 +191,47 @@ func (s *Service) Restart(ctx context.Context, workspaceID, appID, environmentID
 		state = "partial"
 	}
 	summary := map[string]any{"state": state, "targets": results, "target_count": len(targets)}
-	s.finishChange(ctx, changeID, state, summary)
-	s.auditChange(ctx, workspaceID, "app.instance.restart", "app_environment",
+	s.finishChange(opCtx, changeID, state, summary)
+	finished = true
+	s.auditChange(opCtx, workspaceID, "app.instance.restart", "app_environment",
 		appID+":"+environmentID, actor, meta, map[string]any{
 			"app_id": appID, "environment_id": environmentID,
 			"cluster_ids": clusterIDsOfSelected(targets), "state": state,
 		})
-	return s.loadChange(ctx, workspaceID, appID, changeID)
+	return s.loadChange(opCtx, workspaceID, appID, changeID)
 }
 
-// restartTarget triggers a rolling restart on one cluster and waits for instances to be ready.
+// mutateWorkloadWithRetry reads an active workload, applies mutate, and PUTs with 409 conflict retries.
+func mutateWorkloadWithRetry(ctx context.Context, client *infra.ClusterClient, namespace, wkName string,
+	mutate func(object map[string]any) (desired int, skip bool)) (wkKind string, prevReplicas int, desired int, found bool, skipped bool, status int, err error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		object, kind, wkPath, ok, getErr := getActiveWorkload(ctx, client, namespace, wkName)
+		if getErr != nil {
+			return "", 0, 0, false, false, 0, getErr
+		}
+		if !ok {
+			return "", 0, 0, false, false, 0, nil
+		}
+		prev := intFromAny(object, "spec", "replicas")
+		nextDesired, skipUnit := mutate(object)
+		if skipUnit {
+			return kind, prev, nextDesired, true, true, http.StatusOK, nil
+		}
+		callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
+		code, putErr := client.Do(callCtx, http.MethodPut, wkPath, object, nil)
+		cancel()
+		if putErr != nil {
+			return kind, prev, nextDesired, true, false, 0, putErr
+		}
+		if code == http.StatusConflict && attempt < 2 {
+			continue
+		}
+		return kind, prev, nextDesired, true, false, code, nil
+	}
+	return "", 0, 0, false, false, http.StatusConflict, nil
+}
+
+// restartTarget triggers a rolling restart across primary and component workloads on one cluster and waits for readiness.
 func (s *Service) restartTarget(ctx context.Context, workspaceID, appID, environmentID string,
 	target selectedTarget, actor Actor) map[string]any {
 	names := namesForApp(appID)
@@ -201,50 +245,65 @@ func (s *Service) restartTarget(ctx context.Context, workspaceID, appID, environ
 		result["error"] = map[string]any{"code": apiReason(err, "cluster_credential_missing"), "stage": "preparing"}
 		return result
 	}
-	object, wkKind, wkPath, found, err := getActiveWorkload(ctx, client, target.Namespace, names.Deployment)
-	if err != nil {
-		result["state"] = "failed"
-		result["detail"] = "读取工作负载失败：" + err.Error()
-		result["error"] = map[string]any{"code": "cluster_unreachable", "stage": "preparing"}
-		return result
+	unitNames := s.targetUnitWorkloadNames(ctx, workspaceID, appID, environmentID, target.ClusterID)
+	restartedAt := s.now().Format(time.RFC3339)
+	restartedUnits := make([]workloadUnit, 0, len(unitNames))
+	foundAny := false
+	for _, wkName := range unitNames {
+		wkKind, prev, desired, found, skipped, status, mutErr := mutateWorkloadWithRetry(ctx, client, target.Namespace, wkName,
+			func(object map[string]any) (int, bool) {
+				replicas := intFromAny(object, "spec", "replicas")
+				if replicas == 0 {
+					return 0, true
+				}
+				applyRestartAnnotation(object, restartedAt)
+				return replicas, false
+			})
+		if mutErr != nil {
+			stage, code, msg := "preparing", "cluster_unreachable", "读取工作负载失败："+mutErr.Error()
+			if found {
+				stage, code, msg = "deploying", "deployment_apply_failed", "提交滚动重启失败："+mutErr.Error()
+			}
+			result["state"] = "failed"
+			result["detail"] = msg
+			result["error"] = map[string]any{"code": code, "stage": stage}
+			return result
+		}
+		if !found {
+			continue
+		}
+		foundAny = true
+		if wkName == names.Deployment {
+			result["replicas"] = prev
+		}
+		if skipped {
+			continue
+		}
+		if status < 200 || status >= 300 {
+			result["state"] = "failed"
+			result["detail"] = fmt.Sprintf("提交滚动重启返回 HTTP %d", status)
+			result["error"] = map[string]any{"code": "deployment_apply_failed", "stage": "deploying"}
+			return result
+		}
+		restartedUnits = append(restartedUnits, workloadUnit{
+			WorkspaceID: workspaceID, AppID: appID, EnvironmentID: environmentID,
+			ClusterID: target.ClusterID, Namespace: target.Namespace,
+			WorkloadName: wkName, WorkloadKind: wkKind, Replicas: desired,
+		})
 	}
-	if !found {
+	if !foundAny {
 		result["state"] = "failed"
 		result["detail"] = "该集群上没有该应用的负载，无法重启"
 		result["error"] = map[string]any{"code": "workload_not_found", "stage": "preparing"}
 		return result
 	}
-	desired := intFromAny(object, "spec", "replicas")
-	result["replicas"] = desired
-	if desired == 0 {
+	if len(restartedUnits) == 0 {
 		result["state"] = "failed"
 		result["detail"] = "副本数为 0（已停服），没有实例可重启；请先调整副本"
 		result["error"] = map[string]any{"code": "no_running_instances", "stage": "preparing"}
 		return result
 	}
-	restartedAt := s.now().Format(time.RFC3339)
-	applyRestartAnnotation(object, restartedAt)
-	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
-	status, err := client.Do(callCtx, http.MethodPut, wkPath, object, nil)
-	cancel()
-	if err != nil {
-		result["state"] = "failed"
-		result["detail"] = "提交滚动重启失败：" + err.Error()
-		result["error"] = map[string]any{"code": "deployment_apply_failed", "stage": "deploying"}
-		return result
-	}
-	if status < 200 || status >= 300 {
-		result["state"] = "failed"
-		result["detail"] = fmt.Sprintf("提交滚动重启返回 HTTP %d", status)
-		result["error"] = map[string]any{"code": "deployment_apply_failed", "stage": "deploying"}
-		return result
-	}
-	unit := workloadUnit{
-		WorkspaceID: workspaceID, AppID: appID, EnvironmentID: environmentID,
-		ClusterID: target.ClusterID, Namespace: target.Namespace,
-		WorkloadName: names.Deployment, WorkloadKind: wkKind, Replicas: desired,
-	}
-	rollout := s.waitUnitsRollout(ctx, client, []workloadUnit{unit})
+	rollout := s.waitUnitsRollout(ctx, client, restartedUnits)
 	result["health"] = rollout.Health
 	result["observed_at"] = s.now().Format(time.RFC3339)
 	result["evidence"] = rollout.Evidence
@@ -327,16 +386,25 @@ func (s *Service) Scale(ctx context.Context, workspaceID, appID, environmentID s
 	if in.Replicas == 0 {
 		warnings = append(warnings, "副本数为 0 表示停服：不会保留实例，入口没有就绪后端")
 	}
-	changeID, err := s.beginChange(ctx, workspaceID, appID, environmentID, "scale", actor, map[string]any{
-		"cluster_ids": clusterIDsOfSelected(targets), "replicas": in.Replicas, "preview": preview,
+	changeID, err := s.beginChange(ctx, workspaceID, appID, environmentID, "scale", "", actor, map[string]any{
+		"cluster_ids": clusterIDsOfSelected(targets), "replicas": in.Replicas, "component": strings.TrimSpace(in.Component), "preview": preview,
 	}, meta)
 	if err != nil {
 		return Change{}, err
 	}
+	// Detach from client cancellation after taking the change lock so a client disconnect cannot
+	// leave the (app, environment) slot permanently stuck in running.
+	opCtx := context.WithoutCancel(ctx)
+	finished := false
+	defer func() {
+		if !finished {
+			s.finishChange(opCtx, changeID, "failed", map[string]any{"reason": "interrupted"})
+		}
+	}()
 	results := make([]map[string]any, 0, len(targets))
 	failed := 0
 	for _, target := range targets {
-		result := s.scaleTarget(ctx, workspaceID, appID, environmentID, target, in.Replicas, actor)
+		result := s.scaleTarget(opCtx, workspaceID, appID, environmentID, target, in.Replicas, strings.TrimSpace(in.Component), actor)
 		results = append(results, result)
 		if state, _ := result["state"].(string); state != "succeeded" {
 			failed++
@@ -352,18 +420,20 @@ func (s *Service) Scale(ctx context.Context, workspaceID, appID, environmentID s
 		"state": state, "replicas": in.Replicas, "targets": results,
 		"target_count": len(targets), "warnings": warnings,
 	}
-	s.finishChange(ctx, changeID, state, summary)
-	s.auditChange(ctx, workspaceID, "app.instance.scale", "app_environment", appID+":"+environmentID,
+	s.finishChange(opCtx, changeID, state, summary)
+	finished = true
+	s.auditChange(opCtx, workspaceID, "app.instance.scale", "app_environment", appID+":"+environmentID,
 		actor, meta, map[string]any{
 			"app_id": appID, "environment_id": environmentID, "replicas": in.Replicas,
 			"cluster_ids": clusterIDsOfSelected(targets), "state": state,
 		})
-	return s.loadChange(ctx, workspaceID, appID, changeID)
+	return s.loadChange(opCtx, workspaceID, appID, changeID)
 }
 
-// scaleTarget adjusts replicas on one cluster, waits for convergence, and writes the confirmed replica baseline on success.
+// scaleTarget adjusts replicas on one cluster across primary and component workloads with 409 conflict retries,
+// waits for convergence, and updates the confirmed replica baseline on success.
 func (s *Service) scaleTarget(ctx context.Context, workspaceID, appID, environmentID string,
-	target selectedTarget, replicas int, actor Actor) map[string]any {
+	target selectedTarget, replicas int, component string, actor Actor) map[string]any {
 	names := namesForApp(appID)
 	result := map[string]any{
 		"cluster_id": target.ClusterID, "cluster": target.Cluster, "namespace": target.Namespace,
@@ -376,47 +446,113 @@ func (s *Service) scaleTarget(ctx context.Context, workspaceID, appID, environme
 		result["error"] = map[string]any{"code": apiReason(err, "cluster_credential_missing"), "stage": "preparing"}
 		return result
 	}
-	object, wkKind, wkPath, found, err := getActiveWorkload(ctx, client, target.Namespace, names.Deployment)
-	if err != nil {
-		result["state"] = "failed"
-		result["detail"] = "读取工作负载失败：" + err.Error()
-		result["error"] = map[string]any{"code": "cluster_unreachable", "stage": "preparing"}
-		return result
+
+	type scalePlan struct {
+		workloadName string
+		replicas     int
+		onlyIfZero   bool
+		isPrimary    bool
 	}
-	if !found {
+	plans := make([]scalePlan, 0, 4)
+	storedWorkload := s.loadTargetWorkload(ctx, workspaceID, appID, environmentID, target.ClusterID)
+	rawComps, _ := storedWorkload["components"].([]any)
+	if component != "" {
+		matchedName := componentWorkloadName(appID, component)
+		for _, raw := range rawComps {
+			comp, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if name, _ := comp["component"].(string); name == component {
+				if wkName, _ := comp["workload_name"].(string); wkName != "" {
+					matchedName = wkName
+				}
+				break
+			}
+		}
+		plans = append(plans, scalePlan{workloadName: matchedName, replicas: replicas})
+	} else {
+		plans = append(plans, scalePlan{workloadName: names.Deployment, replicas: replicas, isPrimary: true})
+		for _, raw := range rawComps {
+			comp, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			wkName, _ := comp["workload_name"].(string)
+			if wkName == "" || wkName == names.Deployment {
+				continue
+			}
+			if replicas == 0 {
+				plans = append(plans, scalePlan{workloadName: wkName, replicas: 0})
+			} else {
+				compReplicas := intFromMap(comp, "replicas")
+				if compReplicas <= 0 {
+					compReplicas = 1
+				}
+				plans = append(plans, scalePlan{workloadName: wkName, replicas: compReplicas, onlyIfZero: true})
+			}
+		}
+	}
+
+	scaledUnits := make([]workloadUnit, 0, len(plans))
+	foundPrimaryOrTarget := false
+	for _, plan := range plans {
+		wkKind, prev, desired, found, skipped, status, mutErr := mutateWorkloadWithRetry(ctx, client, target.Namespace, plan.workloadName,
+			func(object map[string]any) (int, bool) {
+				current := intFromAny(object, "spec", "replicas")
+				if plan.onlyIfZero && current > 0 {
+					return current, true
+				}
+				spec, _ := object["spec"].(map[string]any)
+				if spec == nil {
+					spec = map[string]any{}
+					object["spec"] = spec
+				}
+				spec["replicas"] = plan.replicas
+				return plan.replicas, false
+			})
+		if mutErr != nil {
+			stage, code, msg := "preparing", "cluster_unreachable", "读取工作负载失败："+mutErr.Error()
+			if found {
+				stage, code, msg = "deploying", "deployment_apply_failed", "提交副本变更失败："+mutErr.Error()
+			}
+			result["state"] = "failed"
+			result["detail"] = msg
+			result["error"] = map[string]any{"code": code, "stage": stage}
+			return result
+		}
+		if !found {
+			if plan.isPrimary || component != "" {
+				continue
+			}
+			continue
+		}
+		if plan.isPrimary || component != "" {
+			foundPrimaryOrTarget = true
+			result["previous_replicas"] = prev
+		}
+		if skipped {
+			continue
+		}
+		if status < 200 || status >= 300 {
+			result["state"] = "failed"
+			result["detail"] = fmt.Sprintf("提交副本变更返回 HTTP %d", status)
+			result["error"] = map[string]any{"code": "deployment_apply_failed", "stage": "deploying"}
+			return result
+		}
+		scaledUnits = append(scaledUnits, workloadUnit{
+			WorkspaceID: workspaceID, AppID: appID, EnvironmentID: environmentID,
+			ClusterID: target.ClusterID, Namespace: target.Namespace,
+			WorkloadName: plan.workloadName, WorkloadKind: wkKind, Replicas: desired,
+		})
+	}
+	if !foundPrimaryOrTarget {
 		result["state"] = "failed"
 		result["detail"] = "该集群上没有该应用的负载，无法调整副本"
 		result["error"] = map[string]any{"code": "workload_not_found", "stage": "preparing"}
 		return result
 	}
-	result["previous_replicas"] = intFromAny(object, "spec", "replicas")
-	spec, _ := object["spec"].(map[string]any)
-	if spec == nil {
-		spec = map[string]any{}
-		object["spec"] = spec
-	}
-	spec["replicas"] = replicas
-	callCtx, cancel := context.WithTimeout(ctx, client.Timeout())
-	status, err := client.Do(callCtx, http.MethodPut, wkPath, object, nil)
-	cancel()
-	if err != nil {
-		result["state"] = "failed"
-		result["detail"] = "提交副本变更失败：" + err.Error()
-		result["error"] = map[string]any{"code": "deployment_apply_failed", "stage": "deploying"}
-		return result
-	}
-	if status < 200 || status >= 300 {
-		result["state"] = "failed"
-		result["detail"] = fmt.Sprintf("提交副本变更返回 HTTP %d", status)
-		result["error"] = map[string]any{"code": "deployment_apply_failed", "stage": "deploying"}
-		return result
-	}
-	unit := workloadUnit{
-		WorkspaceID: workspaceID, AppID: appID, EnvironmentID: environmentID,
-		ClusterID: target.ClusterID, Namespace: target.Namespace,
-		WorkloadName: names.Deployment, WorkloadKind: wkKind, Replicas: replicas,
-	}
-	rollout := s.waitUnitsRollout(ctx, client, []workloadUnit{unit})
+	rollout := s.waitUnitsRollout(ctx, client, scaledUnits)
 	result["health"] = rollout.Health
 	result["stopped"] = rollout.Stopped
 	result["observed_at"] = s.now().Format(time.RFC3339)
@@ -439,7 +575,7 @@ func (s *Service) scaleTarget(ctx context.Context, workspaceID, appID, environme
 			"code": failureCode(rollout.Failure, "scale_not_converged"), "stage": "verifying_health",
 		}
 	}
-	if state, _ := result["state"].(string); state != "succeeded" {
+	if state, _ := result["state"].(string); state != "succeeded" || component != "" {
 		return result
 	}
 	if _, err := s.pool.Exec(ctx, `
@@ -952,8 +1088,8 @@ type LogPage struct {
 // resolveLogTarget validates the log query target (cluster, namespace, pod name) to prevent path injection.
 func (s *Service) resolveLogTarget(ctx context.Context, workspaceID, appID, environmentID string,
 	q LogQuery) (selectedTarget, string, error) {
-	if !dnsLabelPattern.MatchString(q.Pod) || len(q.Pod) > 63 {
-		return selectedTarget{}, "", errInvalid("pod", "must_be_dns1123_label")
+	if !dnsSubdomainPattern.MatchString(q.Pod) || len(q.Pod) > 253 {
+		return selectedTarget{}, "", errInvalid("pod", "must_be_dns1123_subdomain")
 	}
 	container := q.Container
 	if container == "" {
@@ -1146,10 +1282,14 @@ func (s *Service) Logs(ctx context.Context, workspaceID, appID, environmentID st
 	if err != nil {
 		return LogPage{}, logOpenError(err)
 	}
+	defer func() {
+		if body != nil {
+			_ = body.Close()
+		}
+	}()
 	if status < 200 || status >= 300 {
 		return LogPage{}, logStatusError(status)
 	}
-	defer func() { _ = body.Close() }()
 	page := LogPage{
 		Pod: q.Pod, ClusterID: target.ClusterID, Namespace: target.Namespace, Container: container,
 		RetentionNote: s.opts.LogRetentionNote, ObservedAt: s.now(),
@@ -1226,10 +1366,14 @@ func (s *Service) StreamLogs(ctx context.Context, workspaceID, appID, environmen
 	if err != nil {
 		return logOpenError(err)
 	}
+	defer func() {
+		if body != nil {
+			_ = body.Close()
+		}
+	}()
 	if status < 200 || status >= 300 {
 		return logStatusError(status)
 	}
-	defer func() { _ = body.Close() }()
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), maxLogBytes)
 	count := 0
@@ -1295,6 +1439,7 @@ func (s *Service) InFlight(ctx context.Context, req infra.InFlightRequest) ([]in
 	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
+	rows.Close()
 	changeRows, err := s.pool.Query(ctx, `
 		SELECT id::text, kind, state, app_id::text
 		FROM app_env_changes

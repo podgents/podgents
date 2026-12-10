@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/podgents/podgents/daemon/internal/controlplane"
 	"github.com/podgents/podgents/daemon/internal/draingate"
@@ -173,21 +174,26 @@ func (w *Worker) execute(parent context.Context, task *controlplane.AppBuildTask
 	ctx, cancel := context.WithTimeout(parent, w.opts.BuildTimeout)
 	defer cancel()
 	report := &reporter{client: w.client, buildID: task.BuildID, stage: "preparing",
-		password: authPassword(task)}
+		secrets: authSecrets(task)}
 	stopHeartbeat := make(chan struct{})
 	var heartbeat sync.WaitGroup
 	heartbeat.Add(1)
 	go func() {
 		defer heartbeat.Done()
-		ticker := time.NewTicker(w.opts.ProgressInterval)
-		defer ticker.Stop()
+		hbTicker := time.NewTicker(w.opts.ProgressInterval)
+		flushTicker := time.NewTicker(500 * time.Millisecond)
+		defer hbTicker.Stop()
+		defer flushTicker.Stop()
 		for {
 			select {
 			case <-stopHeartbeat:
 				return
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-flushTicker.C:
+				report.flush(ctx)
+			case <-hbTicker.C:
+				report.flush(ctx)
 				report.heartbeat(ctx)
 			}
 		}
@@ -196,6 +202,11 @@ func (w *Worker) execute(parent context.Context, task *controlplane.AppBuildTask
 	outcome, failure := w.builder.execute(ctx, task, report)
 	close(stopHeartbeat)
 	heartbeat.Wait()
+
+	// Submit remaining buffered logs and the terminal result with an independent context so timeouts still deliver diagnostics.
+	reportCtx, reportCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer reportCancel()
+	report.flush(reportCtx)
 
 	result := controlplane.AppBuildResult{State: "failed", Stage: "failed"}
 	if failure == nil {
@@ -210,13 +221,14 @@ func (w *Worker) execute(parent context.Context, task *controlplane.AppBuildTask
 		result.Architecture = outcome.Architecture
 		result.OS = outcome.OS
 	} else {
+		redactedMsg := report.redact(failure.Message)
 		result.Stage = failure.Stage
-		result.Message = failure.Message
+		result.Message = redactedMsg
 		result.Error = &struct {
 			Stage   string `json:"stage,omitempty"`
 			Code    string `json:"code,omitempty"`
 			Message string `json:"message,omitempty"`
-		}{Stage: failure.Stage, Code: failure.Code, Message: failure.Message}
+		}{Stage: failure.Stage, Code: failure.Code, Message: redactedMsg}
 		if failure.Conflict != nil {
 			result.State = "conflict"
 			result.Stage = "conflict"
@@ -228,9 +240,6 @@ func (w *Worker) execute(parent context.Context, task *controlplane.AppBuildTask
 			result.Error.Code = "build_timeout"
 		}
 	}
-	// Submit the result with an independent context: the parent may already be canceled by timeout, but the result must be delivered.
-	reportCtx, reportCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer reportCancel()
 	if _, err := w.client.ReportAppBuildResult(reportCtx, task.BuildID, result); err != nil {
 		w.opts.Logger.Error("build_result_report_failed", "build_id", task.BuildID, "error", err.Error())
 	}
@@ -238,25 +247,47 @@ func (w *Worker) execute(parent context.Context, task *controlplane.AppBuildTask
 	w.builder.cleanup(task.BuildID)
 }
 
-func authPassword(task *controlplane.AppBuildTask) string {
+// authSecrets collects every credential secret from the task so logs and errors redact both Git and Registry passwords.
+func authSecrets(task *controlplane.AppBuildTask) []string {
+	var out []string
 	if task.GitAuth != nil && task.GitAuth.Password != "" {
-		return task.GitAuth.Password
+		out = append(out, task.GitAuth.Password)
 	}
-	if task.RegistryAuth != nil {
-		return task.RegistryAuth.Password
+	if task.RegistryAuth != nil && task.RegistryAuth.Password != "" {
+		if len(out) == 0 || out[0] != task.RegistryAuth.Password {
+			out = append(out, task.RegistryAuth.Password)
+		}
 	}
-	return ""
+	return out
 }
 
-// reporter throttles stage and log reporting and renews the lease.
-type reporter struct {
-	client   Client
-	buildID  string
-	password string
+type bufferedLog struct {
+	stage   string
+	level   string
+	message string
+}
 
-	mu       sync.Mutex
-	stage    string
-	lastSent time.Time
+const (
+	logBatchMaxLines = 20
+	logBatchMaxBytes = 2800
+	logFlushInterval = 300 * time.Millisecond
+)
+
+// reporter buffers log lines for batched reporting, tracks stage transitions, redacts credentials, and renews the lease.
+type reporter struct {
+	client  Client
+	buildID string
+	secrets []string
+
+	// sendMu serializes all /progress HTTP calls so concurrent flushes, stage transitions, and heartbeats
+	// cannot collide on build log sequence numbers or overwrite a newer stage with an older one.
+	sendMu sync.Mutex
+
+	mu        sync.Mutex
+	stage     string
+	buf       []bufferedLog
+	bufBytes  int
+	lastFlush time.Time
 }
 
 func (r *reporter) currentStage() string {
@@ -278,41 +309,105 @@ func (r *reporter) report(ctx context.Context, in controlplane.AppBuildProgress)
 	}
 }
 
-// stageChanged reports a stage transition (without log text).
+// stageChanged flushes buffered logs and reports a stage transition serially.
 func (r *reporter) stageChanged(ctx context.Context, stage string) {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	r.flushLocked(ctx)
 	r.setStage(stage)
 	r.report(ctx, controlplane.AppBuildProgress{Stage: stage})
 }
 
-// log reports one build log line at most every 300ms; lines in between are skipped.
+// log buffers build log lines and flushes them in batches so lines are never dropped.
 func (r *reporter) log(ctx context.Context, stage, level, message string) {
 	message = strings.TrimSpace(r.redact(message))
 	if message == "" {
 		return
 	}
-	if len(message) > 3000 {
-		message = message[:3000]
+	message = truncateUTF8Prefix(message, 3000)
+	if level == "" {
+		level = "info"
 	}
+	shouldFlush := false
 	r.mu.Lock()
-	if time.Since(r.lastSent) < 300*time.Millisecond {
+	if len(r.buf) > 0 && (r.buf[len(r.buf)-1].stage != stage || r.buf[len(r.buf)-1].level != level) {
+		shouldFlush = true
+	}
+	r.buf = append(r.buf, bufferedLog{stage: stage, level: level, message: message})
+	r.bufBytes += len(message) + 1
+	if len(r.buf) >= logBatchMaxLines || r.bufBytes >= logBatchMaxBytes || time.Since(r.lastFlush) >= logFlushInterval {
+		shouldFlush = true
+	}
+	r.mu.Unlock()
+	if shouldFlush {
+		r.flush(ctx)
+	}
+}
+
+// flush drains all buffered log lines into batched progress updates under sendMu.
+func (r *reporter) flush(ctx context.Context) {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	r.flushLocked(ctx)
+}
+
+func (r *reporter) flushLocked(ctx context.Context) {
+	r.mu.Lock()
+	if len(r.buf) == 0 {
 		r.mu.Unlock()
 		return
 	}
-	r.lastSent = time.Now()
+	pending := r.buf
+	r.buf = nil
+	r.bufBytes = 0
+	r.lastFlush = time.Now()
 	r.mu.Unlock()
-	r.report(ctx, controlplane.AppBuildProgress{Stage: stage, Level: level, Message: message})
+
+	var (
+		curStage string
+		curLevel string
+		chunk    strings.Builder
+	)
+	sendChunk := func() {
+		if chunk.Len() == 0 {
+			return
+		}
+		r.report(ctx, controlplane.AppBuildProgress{
+			Stage:   curStage,
+			Level:   curLevel,
+			Message: chunk.String(),
+		})
+		chunk.Reset()
+	}
+	for _, entry := range pending {
+		if chunk.Len() > 0 && (entry.stage != curStage || entry.level != curLevel || chunk.Len()+1+len(entry.message) > 3000) {
+			sendChunk()
+		}
+		if chunk.Len() == 0 {
+			curStage = entry.stage
+			curLevel = entry.level
+		} else {
+			chunk.WriteByte('\n')
+		}
+		chunk.WriteString(entry.message)
+	}
+	sendChunk()
 }
 
 // heartbeat only renews the lease and writes no log.
 func (r *reporter) heartbeat(ctx context.Context) {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
 	r.report(ctx, controlplane.AppBuildProgress{Stage: r.currentStage()})
 }
 
 func (r *reporter) redact(value string) string {
-	if r.password == "" {
-		return value
+	for _, secret := range r.secrets {
+		if secret != "" {
+			value = strings.ReplaceAll(value, secret, "***")
+		}
 	}
-	return strings.ReplaceAll(value, r.password, "***")
+	return value
 }
 
 // builder executes the concrete build steps; Runner can be replaced with a fake.
@@ -326,11 +421,16 @@ func (b *builder) workDir(buildID string) string {
 	return filepath.Join(b.opts.DataDir, "builds", buildID)
 }
 
+func (b *builder) dockerConfigDir(buildID string) string {
+	return filepath.Join(b.opts.DataDir, "docker-configs", buildID)
+}
+
 func (b *builder) cleanup(buildID string) {
 	if strings.TrimSpace(b.opts.DataDir) == "" {
 		return
 	}
 	_ = b.fs.RemoveAll(b.workDir(buildID))
+	_ = b.fs.RemoveAll(b.dockerConfigDir(buildID))
 }
 
 func (b *builder) execute(ctx context.Context, task *controlplane.AppBuildTask,
@@ -362,16 +462,50 @@ func (b *builder) run(ctx context.Context, stage string, report *reporter,
 		if ctx.Err() != nil {
 			return result, &Failure{Stage: stage, Code: "build_interrupted", Message: "构建被中断"}
 		}
-		message := strings.TrimSpace(result.Stdout)
-		if message == "" {
+		stderr := strings.TrimSpace(result.Stderr)
+		stdout := strings.TrimSpace(result.Stdout)
+		var message string
+		switch {
+		case stderr != "" && stdout != "":
+			message = stdout + "\n" + stderr
+		case stderr != "":
+			message = stderr
+		case stdout != "":
+			message = stdout
+		default:
 			message = err.Error()
 		}
-		if len(message) > 800 {
-			message = message[len(message)-800:]
+		if redact != nil {
+			message = redact(message)
 		}
+		message = truncateUTF8Suffix(message, 1200)
 		return result, &Failure{Stage: stage, Code: "command_failed", Message: message}
 	}
 	return result, nil
+}
+
+// truncateUTF8Prefix trims s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// truncateUTF8Suffix keeps the trailing maxBytes of s without splitting a multi-byte UTF-8 rune.
+func truncateUTF8Suffix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
 }
 
 func parseParams(task *controlplane.AppBuildTask) error {

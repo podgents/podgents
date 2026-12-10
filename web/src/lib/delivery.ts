@@ -564,6 +564,7 @@ export interface AppEnvConfigWrite {
   secrets?: SecretWrite[];
   restore_from_config_version?: number;
   deploy_now: boolean;
+  acknowledge_scope_change?: boolean;
 }
 
 // Releases

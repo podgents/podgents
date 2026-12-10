@@ -344,6 +344,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 		services.apps.RecoverInterruptedDeploys(ctx, startedAt)
 	}()
 
+	// Build lease reaper: expires abandoned running builds across all workspaces even when their machine stays offline.
+	services.apps.StartBuildLeaseReaper(ctx, 30*time.Second)
+
 	// Official runtime: the platform-provided Pi host registers as a machine per workspace and
 	// executes through the normal claim/lease path.
 	go func() {
@@ -620,6 +623,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 			MaxLogLines:         cfg.Deploy.MaxLogLines,
 			LogFollowHeartbeat:  cfg.Deploy.LogFollowHeartbeat,
 			MetricsSampleTTL:    cfg.Limits.MetricsSampleInterval * 4,
+			IngressNamespaces:   cfg.Deploy.IngressNamespaces,
 		})
 	logStore := logstore.NewPGStore(store.Pool(), logger)
 	logCollector := logstore.NewCollector(store.Pool(), logStore, infraService, logger)

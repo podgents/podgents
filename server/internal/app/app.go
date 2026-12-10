@@ -276,17 +276,30 @@ func validImageRepository(value string) bool {
 	if strings.TrimSpace(value) == "" || len(value) > 512 || strings.ContainsAny(value, " \t\r\n\x00@") {
 		return false
 	}
-	if strings.Contains(value, ":") {
-		// Allows host:port but not :tag.
-		host := value
-		if slash := strings.Index(value, "/"); slash >= 0 {
-			host = value[:slash]
-		}
-		if !strings.Contains(host, ":") {
+	if strings.HasSuffix(value, "/") || strings.HasPrefix(value, "/") || strings.Contains(value, "//") {
+		return false
+	}
+	if slash := strings.Index(value, "/"); slash >= 0 {
+		host := value[:slash]
+		rest := value[slash+1:]
+		if strings.Contains(rest, ":") {
 			return false
 		}
+		if colon := strings.Index(host, ":"); colon >= 0 {
+			port := host[colon+1:]
+			if colon == 0 || port == "" || strings.Contains(port, ":") {
+				return false
+			}
+			for _, r := range port {
+				if r < '0' || r > '9' {
+					return false
+				}
+			}
+		}
+	} else if strings.Contains(value, ":") {
+		return false
 	}
-	return !strings.HasSuffix(value, "/") && !strings.HasPrefix(value, "/")
+	return true
 }
 
 // validImageReference validates a parseable image reference with optional tag or digest.
@@ -598,7 +611,7 @@ func requireProjectsTx(ctx context.Context, tx pgx.Tx, workspaceID string, proje
 	return nil
 }
 
-func validateConnectionTx(ctx context.Context, tx pgx.Tx, workspaceID, field, connectionID, kind string) error {
+func validateConnectionTx(ctx context.Context, q rowQuerier, workspaceID, field, connectionID, kind string) error {
 	if connectionID == "" {
 		return nil
 	}
@@ -606,7 +619,7 @@ func validateConnectionTx(ctx context.Context, tx pgx.Tx, workspaceID, field, co
 		return errInvalid(field, "invalid_uuid")
 	}
 	var foundKind string
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT kind FROM connections
 		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
 		workspaceID, connectionID).Scan(&foundKind)

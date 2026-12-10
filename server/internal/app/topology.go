@@ -479,7 +479,7 @@ func validateClusterTopology(field, workloadKind string, in ClusterTopology) (Cl
 	if out.MinAvailable != "" {
 		if strings.HasSuffix(out.MinAvailable, "%") {
 			pct, err := strconv.Atoi(strings.TrimSuffix(out.MinAvailable, "%"))
-			if err != nil || pct < 1 || pct > 100 {
+			if err != nil || pct < 1 || pct >= 100 {
 				return ClusterTopology{}, errInvalid(field+".min_available", "invalid_percentage")
 			}
 		} else {
@@ -516,6 +516,22 @@ func validateClusterTopology(field, workloadKind string, in ClusterTopology) (Cl
 		}
 	}
 	return out, nil
+}
+
+// validateClusterRuntimeConstraints ensures HPA has a CPU request to measure against and
+// integer PDB min_available cannot deadlock evictions on multi-replica workloads.
+func validateClusterRuntimeConstraints(field string, cluster ClusterTopology, resources Resources, replicas int) error {
+	if cluster.Autoscaling != nil && cluster.Autoscaling.Enabled {
+		if resources.CPURequestMillicores == nil || *resources.CPURequestMillicores <= 0 {
+			return errInvalid(field+".autoscaling", "cpu_request_required")
+		}
+	}
+	if cluster.MinAvailable != "" && !strings.HasSuffix(cluster.MinAvailable, "%") && replicas > 1 {
+		if n, err := strconv.Atoi(cluster.MinAvailable); err == nil && n >= replicas {
+			return errInvalid(field+".min_available", "must_be_less_than_replicas")
+		}
+	}
+	return nil
 }
 
 func validateVolumes(field, workloadKind string, volumes []VolumeClaim) ([]VolumeClaim, error) {
@@ -662,6 +678,9 @@ func validateComponents(components []ComponentConfig) ([]ComponentConfig, error)
 		}
 		cluster, err := validateClusterTopology("components.cluster", kind, item.Cluster)
 		if err != nil {
+			return nil, err
+		}
+		if err := validateClusterRuntimeConstraints("components.cluster", cluster, item.Resources, item.Replicas); err != nil {
 			return nil, err
 		}
 		volumes, err := validateVolumes("components.volumes", kind, item.Volumes)

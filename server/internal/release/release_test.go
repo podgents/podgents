@@ -647,3 +647,99 @@ func TestPreDeployJobRetriesAndFailsOnTerminalCondition(t *testing.T) {
 		t.Fatal("a completed job must not be reported as failed")
 	}
 }
+
+func TestEffectivePDBMinAvailablePreventsEvictionDeadlock(t *testing.T) {
+	if _, ok := effectivePDBMinAvailable("1", 1); ok {
+		t.Fatal("single-replica workload must not create a PDB")
+	}
+	if _, ok := effectivePDBMinAvailable("100%", 3); ok {
+		t.Fatal("100% minAvailable must not create a PDB")
+	}
+	if v, ok := effectivePDBMinAvailable("2", 2); !ok || v != 1 {
+		t.Fatalf("minAvailable=2 on 2 replicas = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := effectivePDBMinAvailable("80%", 2); !ok || v != 1 {
+		t.Fatalf("minAvailable=80%% on 2 replicas = (%v, %v), want (1, true)", v, ok)
+	}
+	if v, ok := effectivePDBMinAvailable("50%", 4); !ok || v != "50%" {
+		t.Fatalf("minAvailable=50%% on 4 replicas = (%v, %v), want (50%%, true)", v, ok)
+	}
+}
+
+func TestEnvironmentIsolationPolicyCustomIngressNamespaces(t *testing.T) {
+	np := environmentIsolationPolicyObject("prod", "ws-1", "env-1", "custom-ingress", "traefik")
+	spec := np["spec"].(map[string]any)
+	ingress := spec["ingress"].([]any)
+	from := ingress[1].(map[string]any)["from"].([]any)
+	if len(from) != 2 {
+		t.Fatalf("expected name + label selectors in NetworkPolicy, got %d", len(from))
+	}
+	exprs := from[0].(map[string]any)["namespaceSelector"].(map[string]any)["matchExpressions"].([]any)
+	vals := exprs[0].(map[string]any)["values"].([]any)
+	foundCustom := false
+	for _, v := range vals {
+		if v == "custom-ingress" {
+			foundCustom = true
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("custom ingress namespace missing from policy values: %v", vals)
+	}
+}
+
+func TestLogPodNameAllowsLongComponentPods(t *testing.T) {
+	longPod := strings.Repeat("a", 45) + "-" + strings.Repeat("b", 25) + "-7f9b8c-xyz12"
+	if len(longPod) <= 63 {
+		t.Fatalf("expected pod name > 63 chars, got %d", len(longPod))
+	}
+	if !dnsSubdomainPattern.MatchString(longPod) || len(longPod) > 253 {
+		t.Fatalf("valid long pod name %q must be accepted", longPod)
+	}
+	if dnsSubdomainPattern.MatchString("../etc/passwd") {
+		t.Fatal("path traversal pod name must be rejected")
+	}
+}
+
+func TestComponentResourceNamingMatchesUnits(t *testing.T) {
+	appID := "11111111-2222-3333-4444-555555555555"
+	target := workloadTarget{
+		WorkspaceID: "ws-1", AppID: appID, EnvironmentID: "env-1", Namespace: "prod",
+		ReleaseID: "rel-1", ConfigVersion: 1, Image: "app:v1", Replicas: 1,
+		Spec: SnapshotSpec{
+			ServicePort: 8080,
+			Components: []app.ComponentConfig{
+				{Name: "redis", WorkloadKind: app.WorkloadKindStatefulSet, ImageRef: "redis:7", ServicePort: 6379, Replicas: 1},
+			},
+		},
+	}
+	units := target.units(nil)
+	if len(units) != 2 {
+		t.Fatalf("units = %d, want 2", len(units))
+	}
+	var comp workloadUnit
+	found := false
+	for _, u := range units {
+		if u.ComponentName == "redis" {
+			comp = u
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("redis component unit not found in %+v", units)
+	}
+	wantWk := componentWorkloadName(appID, "redis")
+	wantSec := componentSecretName(appID, "redis")
+	if comp.WorkloadName != wantWk || strings.Contains(wantWk, "podgents-app-podgents") {
+		t.Fatalf("component workload name = %q, want %q", comp.WorkloadName, wantWk)
+	}
+	if comp.SecretName != wantSec || strings.Contains(wantSec, "podgents-app-podgents") {
+		t.Fatalf("component secret name = %q, want %q", comp.SecretName, wantSec)
+	}
+	wantSvc := componentServiceName(target.Spec.ServiceName, "redis")
+	if wantSvc == "" {
+		wantSvc = wantWk
+	}
+	if comp.ServiceName != wantSvc {
+		t.Fatalf("component service name = %q, want %q", comp.ServiceName, wantSvc)
+	}
+}

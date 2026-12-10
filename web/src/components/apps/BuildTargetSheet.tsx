@@ -9,11 +9,20 @@ import { Segmented } from "@/components/ui/segmented";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
 import { useMachines, type ResourceState } from "@/hooks/useCatalog";
+import type { Machine } from "@/lib/catalog";
 import { ApiFailure } from "@/lib/errors";
 import { BUILD_STRATEGY_KEY, setBuildTarget, type BuildStrategy, type BuildTarget } from "@/lib/delivery";
 import { useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 import { cn } from "@/lib/cn";
+
+function isMachineRevoked(machine: Machine, workspaceId: string | null | undefined): boolean {
+  const reg = workspaceId
+    ? machine.registrations?.find((item) => item.workspace_id === workspaceId)
+    : machine.registrations?.[0];
+  if (reg) return reg.state === "revoked";
+  return Boolean(machine.revocation_reason);
+}
 
 /** Workspace build target trigger chip shown in the apps toolbar. */
 export function BuildTargetChip({ target, onOpen }: { target: ResourceState<BuildTarget>; onOpen: () => void }) {
@@ -74,11 +83,14 @@ export function BuildTargetSheet({
     if (hydrated.current || target.loading) return;
     hydrated.current = true;
     setStrategy(target.data?.strategy ?? "auto");
-    setSelected((target.data?.machines ?? []).map((machine) => machine.machine_id));
+    setSelected((target.data?.machines ?? []).filter((machine) => !machine.revoked).map((machine) => machine.machine_id));
     setFailure(null);
   }, [open, target.loading, target.data]);
 
-  const machines = machinesState.data ?? [];
+  const machines = (machinesState.data ?? []).filter(
+    (machine) => !isMachineRevoked(machine, session.config.workspaceId),
+  );
+  const activeMachineIds = new Set(machines.map((machine) => machine.id));
   const ordered = strategy !== "auto";
   const movable = ordered && selected.length > 1;
 
@@ -105,7 +117,8 @@ export function BuildTargetSheet({
     setSaving(true);
     setFailure(null);
     try {
-      await setBuildTarget(session.config, session.config.workspaceId ?? "", { strategy, machine_ids: selected });
+      const machineIds = selected.filter((id) => activeMachineIds.has(id));
+      await setBuildTarget(session.config, session.config.workspaceId ?? "", { strategy, machine_ids: machineIds });
       target.reload();
       toast({ message: t("apps.buildTarget.saved") });
       onClose();

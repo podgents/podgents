@@ -9,10 +9,12 @@ import {
   Server,
   ShieldCheck,
   SlidersHorizontal,
+  TerminalSquare,
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import { TerminalSheet } from "@/components/terminal/TerminalSheet";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -55,7 +57,7 @@ export function DeploymentModule({
   app: App;
   environment: Environment | null;
   clusterNames: Map<string, string>;
-  onOpenPodLogs: (podName: string) => void;
+  onOpenPodLogs: (podName: string, clusterId: string) => void;
 }) {
   const { t } = useI18n();
   const format = useFormat();
@@ -69,12 +71,15 @@ export function DeploymentModule({
   const [scaleOpen, setScaleOpen] = useState(false);
   const [scaleReplicas, setScaleReplicas] = useState("1");
   const [scaleClusterIds, setScaleClusterIds] = useState<string[]>([]);
+  const [scaleFailure, setScaleFailure] = useState<ApiFailure | null>(null);
+  const [terminalTarget, setTerminalTarget] = useState<{ target: string; label: string } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionFailure, setActionFailure] = useState<ApiFailure | null>(null);
 
   const canRestart = session.can("app.instance.restart");
   const canScale = session.can("app.instance.scale");
   const canReadLogs = session.can("app.logs.read");
+  const canPodExec = session.can("infra.cluster.pod_exec");
 
   const clusters = instancesState.data?.clusters ?? [];
 
@@ -115,7 +120,7 @@ export function DeploymentModule({
   const openScaleDialog = () => {
     setScaleReplicas(String(desiredReplicas ?? Math.max(1, clusters[0]?.pods.length ?? 1)));
     setScaleClusterIds(clusters.map((c) => c.cluster_id));
-    setActionFailure(null);
+    setScaleFailure(null);
     setScaleOpen(true);
   };
 
@@ -144,7 +149,7 @@ export function DeploymentModule({
   const handleScale = async () => {
     if (!environmentId || busyAction) return;
     setBusyAction("scale");
-    setActionFailure(null);
+    setScaleFailure(null);
     try {
       const targetClusters =
         clusters.length > 1 && scaleClusterIds.length > 0 && scaleClusterIds.length < clusters.length
@@ -159,7 +164,7 @@ export function DeploymentModule({
       instancesState.reload();
       configState.reload();
     } catch (error) {
-      setActionFailure(error instanceof ApiFailure ? error : null);
+      setScaleFailure(error instanceof ApiFailure ? error : null);
     } finally {
       setBusyAction(null);
     }
@@ -305,10 +310,19 @@ export function DeploymentModule({
               clusterName={cluster.cluster || clusterNames.get(cluster.cluster_id) || cluster.cluster_id}
               canRestart={canRestart}
               canReadLogs={canReadLogs}
+              canPodExec={canPodExec}
               restarting={busyAction === `restart:${cluster.cluster_id}`}
               busy={busyAction !== null}
               onRestart={() => void handleRestart(cluster.cluster_id)}
-              onOpenPodLogs={onOpenPodLogs}
+              onOpenPodLogs={(podName) => onOpenPodLogs(podName, cluster.cluster_id)}
+              onOpenPodTerminal={(pod) => {
+                const container = pod.containers[0]?.name;
+                const suffix = container ? `:${container}` : "";
+                setTerminalTarget({
+                  target: `pod/${cluster.cluster_id}/${cluster.namespace}/${pod.name}${suffix}`,
+                  label: `${cluster.namespace}/${pod.name}${suffix}`,
+                });
+              }}
               formatRelative={(iso) => format.relative(iso)}
             />
           ))}
@@ -316,7 +330,13 @@ export function DeploymentModule({
       )}
 
       {/* Scale replicas dialog */}
-      <Dialog open={scaleOpen} onOpenChange={(next) => (!next ? setScaleOpen(false) : undefined)}>
+      <Dialog
+        open={scaleOpen}
+        onOpenChange={(next) => {
+          setScaleOpen(next);
+          if (!next) setScaleFailure(null);
+        }}
+      >
         <DialogContent className="max-w-[400px]">
           <DialogHeader>
             <DialogTitle>{t("apps.ops.scale")}</DialogTitle>
@@ -365,6 +385,8 @@ export function DeploymentModule({
                 </div>
               </div>
             ) : null}
+
+            {scaleFailure ? <ErrorNotice failure={scaleFailure} /> : null}
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setScaleOpen(false)}>
@@ -381,6 +403,15 @@ export function DeploymentModule({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {terminalTarget ? (
+        <TerminalSheet
+          open
+          onOpenChange={(next) => (!next ? setTerminalTarget(null) : undefined)}
+          target={terminalTarget.target}
+          label={terminalTarget.label}
+        />
+      ) : null}
     </div>
   );
 }
@@ -390,20 +421,24 @@ function ClusterCard({
   clusterName,
   canRestart,
   canReadLogs,
+  canPodExec,
   restarting,
   busy,
   onRestart,
   onOpenPodLogs,
+  onOpenPodTerminal,
   formatRelative,
 }: {
   cluster: InstanceCluster;
   clusterName: string;
   canRestart: boolean;
   canReadLogs: boolean;
+  canPodExec: boolean;
   restarting: boolean;
   busy: boolean;
   onRestart: () => void;
   onOpenPodLogs: (podName: string) => void;
+  onOpenPodTerminal: (pod: Instance) => void;
   formatRelative: (iso: string) => string;
 }) {
   const { t } = useI18n();
@@ -464,7 +499,7 @@ function ClusterCard({
                 <TableHead className="w-[80px]">{t("apps.deployment.col.restarts")}</TableHead>
                 <TableHead className="w-[170px]">{t("apps.deployment.col.resources")}</TableHead>
                 <TableHead className="w-[120px]">{t("apps.deployment.col.age")}</TableHead>
-                <TableHead className="w-[88px] text-right" />
+                <TableHead className="w-[150px] text-right" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -473,7 +508,9 @@ function ClusterCard({
                   key={pod.name}
                   pod={pod}
                   canReadLogs={canReadLogs}
+                  canPodExec={canPodExec}
                   onOpenLogs={() => onOpenPodLogs(pod.name)}
+                  onOpenTerminal={() => onOpenPodTerminal(pod)}
                   formatRelative={formatRelative}
                 />
               ))}
@@ -488,12 +525,16 @@ function ClusterCard({
 function PodRow({
   pod,
   canReadLogs,
+  canPodExec,
   onOpenLogs,
+  onOpenTerminal,
   formatRelative,
 }: {
   pod: Instance;
   canReadLogs: boolean;
+  canPodExec: boolean;
   onOpenLogs: () => void;
+  onOpenTerminal: () => void;
   formatRelative: (iso: string) => string;
 }) {
   const { t } = useI18n();
@@ -548,12 +589,20 @@ function PodRow({
         {pod.started_at ? formatRelative(pod.started_at) : "—"}
       </TableCell>
       <TableCell className="text-right">
-        {canReadLogs ? (
-          <Button size="sm" variant="ghost" onClick={onOpenLogs}>
-            <ScrollText className="ic h-3.5 w-3.5" aria-hidden="true" />
-            {t("apps.module.logs")}
-          </Button>
-        ) : null}
+        <div className="inline-flex items-center justify-end gap-1">
+          {canReadLogs ? (
+            <Button size="sm" variant="ghost" onClick={onOpenLogs}>
+              <ScrollText className="ic h-3.5 w-3.5" aria-hidden="true" />
+              {t("apps.module.logs")}
+            </Button>
+          ) : null}
+          {canPodExec && !pod.deleting && pod.phase === "Running" ? (
+            <Button size="sm" variant="ghost" onClick={onOpenTerminal}>
+              <TerminalSquare className="ic h-3.5 w-3.5" aria-hidden="true" />
+              {t("terminal.open")}
+            </Button>
+          ) : null}
+        </div>
       </TableCell>
     </TableRow>
   );
