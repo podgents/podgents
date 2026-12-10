@@ -44,6 +44,7 @@ type Collector struct {
 	logger *slog.Logger
 
 	mu              sync.Mutex
+	wg              sync.WaitGroup
 	streams         map[string]*streamHandle
 	leaderConn      *pgxpool.Conn
 	maintenanceDone bool
@@ -107,6 +108,7 @@ func (c *Collector) Run(ctx context.Context) {
 	}
 	defer func() {
 		c.stopAll()
+		c.wg.Wait()
 		c.releaseLeader(context.Background())
 	}()
 
@@ -231,7 +233,9 @@ func (c *Collector) ensureStream(parent context.Context, key, targetKey string, 
 	c.streams[key] = handle
 	c.mu.Unlock()
 
+	c.wg.Add(1)
 	go func() {
+		defer c.wg.Done()
 		defer func() {
 			c.mu.Lock()
 			if c.streams[key] == handle {

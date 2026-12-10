@@ -1123,7 +1123,6 @@ export function resolvePanelQueryFilter(
     } else {
       globalTargets = normalizeFilterIdList([
         ...(globalFilter.machineIds ?? []),
-        ...(globalFilter.environmentIds ?? []),
         ...(globalFilter.appIds ?? []),
       ]);
     }

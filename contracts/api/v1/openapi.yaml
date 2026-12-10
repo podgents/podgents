@@ -7611,16 +7611,13 @@ paths:
         - name: resource_id
           in: query
           schema: { type: string, format: uuid }
-        - name: app_id
-          in: query
-          schema: { type: string, format: uuid }
         - name: environment_id
           in: query
           schema: { type: string, format: uuid }
         - name: cluster_id
           in: query
           schema: { type: string, format: uuid }
-        - name: pod
+        - name: instance
           in: query
           schema: { type: string }
         - name: container
@@ -7632,18 +7629,24 @@ paths:
         - name: q
           in: query
           schema: { type: string }
+        - name: keyword
+          in: query
+          schema: { type: string }
         - name: from
           in: query
           schema: { type: string, format: date-time }
         - name: to
           in: query
           schema: { type: string, format: date-time }
-        - name: cursor
+        - name: before_ts
           in: query
-          schema: { type: string }
+          schema: { type: string, format: date-time }
+        - name: before_id
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
         - name: limit
           in: query
-          schema: { type: integer, minimum: 1, maximum: 2000 }
+          schema: { type: integer, minimum: 1, maximum: 1000 }
         - name: follow
           in: query
           schema: { type: boolean }
@@ -7670,7 +7673,7 @@ paths:
         - name: cluster_id
           in: query
           schema: { type: string, format: uuid }
-        - name: pod
+        - name: instance
           in: query
           schema: { type: string }
         - name: container
@@ -7682,18 +7685,24 @@ paths:
         - name: q
           in: query
           schema: { type: string }
+        - name: keyword
+          in: query
+          schema: { type: string }
         - name: from
           in: query
           schema: { type: string, format: date-time }
         - name: to
           in: query
           schema: { type: string, format: date-time }
-        - name: cursor
+        - name: before_ts
           in: query
-          schema: { type: string }
+          schema: { type: string, format: date-time }
+        - name: before_id
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
         - name: limit
           in: query
-          schema: { type: integer, minimum: 1, maximum: 2000 }
+          schema: { type: integer, minimum: 1, maximum: 1000 }
         - name: follow
           in: query
           schema: { type: boolean }
@@ -7702,7 +7711,7 @@ paths:
           description: Matching log entries or SSE stream
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/LogQueryResult" }
+              schema: { $ref: "#/components/schemas/AppEnvironmentLogQueryResult" }
             text/event-stream:
               schema: { type: string }
         default: { $ref: "#/components/responses/Error" }
@@ -7742,14 +7751,15 @@ paths:
         - name: label_selector
           in: query
           schema: { type: string }
+        - name: field_selector
+          in: query
+          schema: { type: string }
       responses:
         "200":
           description: Kubernetes resource list
           content:
             application/json:
-              schema:
-                type: array
-                items: { $ref: "#/components/schemas/KubeResourceItem" }
+              schema: { $ref: "#/components/schemas/KubeResourceList" }
         default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/resource:
     parameters:
@@ -7845,7 +7855,7 @@ paths:
               required: [yaml]
               properties:
                 yaml: { type: string }
-                namespace: { type: string }
+                default_namespace: { type: string }
       responses:
         "200":
           description: Apply results
@@ -7926,9 +7936,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, unschedulable]
+              required: [node_name, unschedulable]
               properties:
-                name: { type: string }
+                node_name: { type: string }
                 unschedulable: { type: boolean }
       responses:
         "200":
@@ -8014,18 +8024,33 @@ paths:
         - name: container
           in: query
           schema: { type: string }
-        - name: tail_lines
+        - name: tail
           in: query
           schema: { type: integer, minimum: 1 }
         - name: previous
           in: query
           schema: { type: boolean }
+        - name: timestamps
+          in: query
+          schema: { type: boolean }
+        - name: follow
+          in: query
+          schema: { type: boolean }
       responses:
         "200":
-          description: Pod logs
+          description: Pod logs or live SSE stream
           content:
             application/json:
-              schema: { type: object, additionalProperties: true }
+              schema:
+                type: object
+                required: [lines, truncated]
+                properties:
+                  lines:
+                    type: array
+                    items: { type: string }
+                  truncated: { type: boolean }
+            text/event-stream:
+              schema: { type: string }
         default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/alerting/summary:
     parameters:
@@ -8076,7 +8101,7 @@ paths:
           schema: { type: string }
         - name: builtin
           in: query
-          schema: { type: string, enum: ["true", "false"] }
+          schema: { type: string, enum: [builtin, custom] }
         - name: severity
           in: query
           schema: { type: string, enum: [critical, warning, info] }
@@ -13713,30 +13738,55 @@ components:
 
     LogEntry:
       type: object
-      required: [id, ts, source, level, message]
+      required: [id, workspace_id, ts, source, resource_id, level, message]
       properties:
         id: { type: integer, format: int64 }
+        workspace_id: { type: string, format: uuid }
         ts: { type: string, format: date-time }
         source: { type: string }
+        resource_id: { type: string }
+        environment_id: { type: string }
+        scope: { type: object, additionalProperties: true }
         level: { type: string }
         message: { type: string }
-        resource_id: { type: string }
-        scope: { type: object, additionalProperties: { type: string } }
-        fields: { type: object, additionalProperties: true }
+        attrs: { type: object, additionalProperties: true }
 
     LogQueryResult:
       type: object
-      required: [entries]
+      required: [items, has_more, retention_days]
       properties:
-        entries:
+        items:
           type: array
           items: { $ref: "#/components/schemas/LogEntry" }
-        next_cursor: { type: string }
         has_more: { type: boolean }
+        next_before_ts: { type: string, format: date-time }
+        next_before_id: { type: integer, format: int64 }
+        retention_days: { type: integer }
+
+    AppEnvironmentLogQueryResult:
+      allOf:
+        - { $ref: "#/components/schemas/LogQueryResult" }
+        - type: object
+          required: [instances]
+          properties:
+            instances:
+              type: array
+              items: { type: string }
 
     KubeSummary:
       type: object
       additionalProperties: true
+
+    KubeResourceList:
+      type: object
+      required: [kind, items]
+      properties:
+        kind: { type: string }
+        namespace: { type: string }
+        metrics_available: { type: boolean }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/KubeResourceItem" }
 
     KubeResourceItem:
       type: object

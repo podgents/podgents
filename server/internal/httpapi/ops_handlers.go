@@ -242,7 +242,7 @@ func (s *Server) handleOpsTriggerPatrol(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleOpsDispatchAlert(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
+	if s.Ops == nil || s.Alerting == nil {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
@@ -252,16 +252,14 @@ func (s *Server) handleOpsDispatchAlert(w http.ResponseWriter, r *http.Request) 
 	}
 	ws := pathParam(r, "workspace_id")
 	eventID := pathParam(r, "event_id")
-	if s.Alerting != nil && !s.can(r, v1.PermInfraRead, "") {
-		detail, err := s.Alerting.GetEventDetail(r.Context(), ws, eventID)
-		if err != nil {
-			s.failErr(w, r, err)
-			return
-		}
-		if _, err := s.authorizeOpsRead(r, detail.Event.ScopeKind, detail.Event.ScopeID); err != nil {
-			s.failErr(w, r, err)
-			return
-		}
+	detail, err := s.Alerting.GetEventDetail(r.Context(), ws, eventID)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	if _, err := s.authorizeOpsRead(r, detail.Event.ScopeKind, detail.Event.ScopeID); err != nil {
+		s.failErr(w, r, err)
+		return
 	}
 	principal, _ := principalFrom(r.Context())
 	inc, err := s.Ops.TriggerAlertDispatch(r.Context(), ws, principal.UserID, eventID, ops.RequestMeta{

@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -216,14 +217,18 @@ type sentMail struct {
 }
 
 type fakeMailer struct {
-	mu   sync.Mutex
-	sent []sentMail
+	mu     sync.Mutex
+	sent   []sentMail
+	failTo map[string]error
 }
 
 func (m *fakeMailer) Configured() bool { return true }
 func (m *fakeMailer) Send(_ context.Context, to, subject, body string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.failTo[to]; err != nil {
+		return err
+	}
 	m.sent = append(m.sent, sentMail{to: to, subject: subject, body: body})
 	return nil
 }
@@ -311,5 +316,122 @@ func TestExternalChannelsWebhookWeComAndEmail(t *testing.T) {
 	mac.Write([]byte("123.{}"))
 	if hex.EncodeToString(mac.Sum(nil)) == "" {
 		t.Fatal("hmac check failed")
+	}
+}
+
+func TestEmailPartialDeliveryAdvancesLastNotifiedAt(t *testing.T) {
+	pool := openAlertingTestPool(t, "podgents_alert_partial_mail_it")
+	ctx := context.Background()
+	wsID := uuid.NewString()
+	userID := uuid.NewString()
+	machineID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `INSERT INTO workspaces (id, name) VALUES ($1, 'ws')`, wsID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, email, display_name) VALUES ($1, 'owner@example.test', 'Owner')`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'admin')`, wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO machines (id, workspace_id, name, os, arch, daemon_state, last_seen_at, owner_user_id)
+		VALUES ($1, $2, 'node-mail', 'linux', 'amd64', 'online', now(), $3)`, machineID, wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+
+	monStore := monitoring.NewPGStore(pool, nil)
+	now := time.Now().UTC().Truncate(time.Minute)
+	if err := monStore.EnsurePartitions(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := monStore.Ingest(ctx, wsID, []monitoring.IngestSample{{
+		Timestamp: now, MetricName: "cpu_usage_active", TargetKind: "machine", TargetID: machineID,
+		Labels: map[string]string{"cpu": "cpu-total"}, Value: 97,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	v, err := vault.New(cfg.Secrets.EncryptionKey, cfg.Secrets.KeyVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailer := &fakeMailer{
+		failTo: map[string]error{"bad@example.test": errors.New("550 mailbox unavailable")},
+	}
+	svc := New(pool, monStore, nil, v, nil)
+	svc.SetMailer(mailer)
+	engine := NewEngine(svc, nil)
+
+	enabled := true
+	emailCh, err := svc.CreateChannel(ctx, wsID, "user", userID, ChannelInput{
+		Name:        "Partial Mail",
+		ChannelType: ChannelTypeEmail,
+		Enabled:     &enabled,
+		Config:      map[string]any{"recipients": "alerts@example.test,bad@example.test"},
+	}, RequestMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Disable default in-app channel so only the email channel dispatches.
+	if _, err := pool.Exec(ctx, `UPDATE alert_channels SET enabled = false WHERE workspace_id = $1 AND id <> $2`, wsID, emailCh.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct provider check: partial delivery error captures succeeded/failed counts.
+	emailProv, ok := svc.channels.Get(ChannelTypeEmail)
+	if !ok {
+		t.Fatal("missing email provider")
+	}
+	sendErr := emailProv.Send(ctx, emailCh, DispatchPayload{WorkspaceID: wsID, Event: Event{ID: "e-partial", RuleName: "CPU"}})
+	var partial *PartialDeliveryError
+	if !errors.As(sendErr, &partial) || partial.Succeeded != 1 || partial.Failed != 1 {
+		t.Fatalf("expected PartialDeliveryError(1,1), got %v", sendErr)
+	}
+	mailer.sent = nil
+
+	rule, err := svc.CreateRule(ctx, wsID, "user", userID, RuleInput{
+		Name:                  "CPU Partial Email",
+		ScopeKind:             ScopeMachine,
+		ScopeID:               machineID,
+		Enabled:               &enabled,
+		Severity:              SeverityCritical,
+		QueryMode:             QueryModeVisual,
+		MetricName:            "cpu_usage_active",
+		Aggregation:           "last",
+		WindowSeconds:         300,
+		Operator:              ">=",
+		Threshold:             90,
+		ForSeconds:            0,
+		RepeatIntervalSeconds: 3600,
+	}, RequestMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First eval sends to alerts@example.test (and owner@example.test) and fails bad@example.test.
+	if err := engine.EvaluateRule(ctx, rule, now); err != nil {
+		t.Fatal(err)
+	}
+	firstSent := len(mailer.sent)
+	if firstSent == 0 {
+		t.Fatal("expected at least one successful email delivery on first evaluation")
+	}
+
+	// Second eval 1 minute later (within repeat interval) must NOT resend to already-notified recipients.
+	if err := engine.EvaluateRule(ctx, rule, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if len(mailer.sent) != firstSent {
+		t.Fatalf("partial delivery must advance last_notified_at; sent grew from %d to %d", firstSent, len(mailer.sent))
+	}
+	var notifyCount int
+	var lastNotified *time.Time
+	if err := pool.QueryRow(ctx, `SELECT notify_count, last_notified_at FROM alert_events WHERE workspace_id = $1 AND rule_id = $2`, wsID, rule.ID).Scan(&notifyCount, &lastNotified); err != nil {
+		t.Fatal(err)
+	}
+	if notifyCount != 1 || lastNotified == nil {
+		t.Fatalf("notify_count=%d last_notified_at=%v, want 1 and non-nil", notifyCount, lastNotified)
 	}
 }

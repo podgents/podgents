@@ -519,6 +519,7 @@ func (s *PGStore) QueryAfter(ctx context.Context, q Query, afterTS time.Time, af
 	}
 	tsParam := arg(afterTS.UTC().Truncate(time.Microsecond))
 	idParam := arg(afterID)
+	conditions = append(conditions, "ts >= "+tsParam)
 	conditions = append(conditions, fmt.Sprintf("(ts > %s OR (ts = %s AND id > %s))", tsParam, tsParam, idParam))
 
 	limitParam := arg(limit)

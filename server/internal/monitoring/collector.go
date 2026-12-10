@@ -70,7 +70,7 @@ func (c *Collector) ensureLeader(ctx context.Context) bool {
 		}
 		c.leaderConn.Release()
 		c.leaderConn = nil
-		c.restartsHydrated = false
+		c.resetRestartState()
 		c.maintenanceDone = false
 	}
 	conn, err := c.pool.Acquire(ctx)
@@ -83,7 +83,7 @@ func (c *Collector) ensureLeader(ctx context.Context) bool {
 		return false
 	}
 	c.leaderConn = conn
-	c.restartsHydrated = false
+	c.resetRestartState()
 	c.maintenanceDone = false
 	return true
 }
@@ -95,8 +95,14 @@ func (c *Collector) releaseLeader(ctx context.Context) {
 	_, _ = c.leaderConn.Exec(ctx, "SELECT pg_advisory_unlock($1)", monitoringLeaderLockKey)
 	c.leaderConn.Release()
 	c.leaderConn = nil
-	c.restartsHydrated = false
+	c.resetRestartState()
 	c.maintenanceDone = false
+}
+
+func (c *Collector) resetRestartState() {
+	c.restartsHydrated = false
+	c.containerRestarts = nil
+	c.appRestartEvents = nil
 }
 
 // Run starts default cluster/container metric collection and partition maintenance until ctx is canceled.
@@ -802,7 +808,7 @@ func (c *Collector) collectSystemMetrics(ctx context.Context, now time.Time) {
 
 		var agentsTotal int
 		if err := c.pool.QueryRow(ctx, `
-			SELECT count(*)::int FROM agents WHERE workspace_id = $1 AND archived_at IS NULL`, ws.id).Scan(&agentsTotal); err == nil {
+			SELECT count(*)::int FROM agents WHERE workspace_id = $1 AND deleted_at IS NULL AND archived_at IS NULL`, ws.id).Scan(&agentsTotal); err == nil {
 			samples = append(samples,
 				IngestSample{MetricName: "podgents_agents_total", TargetKind: "system", TargetID: ws.id, Plugin: "podgents", Labels: labels, Timestamp: now, Value: float64(agentsTotal)},
 			)
@@ -932,12 +938,8 @@ func (c *Collector) hydrateRestartState(ctx context.Context, now time.Time) {
 	}
 	defer rows.Close()
 
-	if c.containerRestarts == nil {
-		c.containerRestarts = make(map[string]int)
-	}
-	if c.appRestartEvents == nil {
-		c.appRestartEvents = make(map[string][]restartDeltaEvent)
-	}
+	c.containerRestarts = make(map[string]int)
+	c.appRestartEvents = make(map[string][]restartDeltaEvent)
 	for rows.Next() {
 		var wsID, appID, clusterID, ns, pod, container string
 		var ts time.Time

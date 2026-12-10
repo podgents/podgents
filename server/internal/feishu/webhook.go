@@ -146,6 +146,9 @@ func NewSafeHTTPClient(timeout time.Duration) *http.Client {
 			},
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: timeout,
+			MaxIdleConns:          32,
+			MaxIdleConnsPerHost:   8,
+			IdleConnTimeout:       60 * time.Second,
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return errors.New("redirects are not allowed for webhook delivery")

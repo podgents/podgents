@@ -1932,7 +1932,10 @@ func (s *Service) isDefaultRecipientForTarget(ctx context.Context, workspaceID, 
 		if scopeID != "" || scopeKind == ScopeSystem {
 			return isObjectOwner(scopeKind, scopeID)
 		}
-		return isAdmin()
+		if isAdmin() {
+			return true
+		}
+		return s.ownsAnyObjectInScope(ctx, workspaceID, userID, scopeKind)
 	case SubTargetObject:
 		return isObjectOwner(strings.ToLower(strings.TrimSpace(item.ScopeKind)), strings.TrimSpace(item.ScopeID))
 	case SubTargetScope:
@@ -1940,6 +1943,43 @@ func (s *Service) isDefaultRecipientForTarget(ctx context.Context, workspaceID, 
 	default:
 		return false
 	}
+}
+
+// ownsAnyObjectInScope reports whether userID owns or created any active resource of scopeKind
+// in the workspace so workspace-wide rule opt-outs persist enabled=false overrides.
+func (s *Service) ownsAnyObjectInScope(ctx context.Context, workspaceID, userID, scopeKind string) bool {
+	var exists bool
+	switch scopeKind {
+	case ScopeMachine:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM machines m
+				WHERE m.workspace_id = $1 AND m.revoked_at IS NULL
+				  AND (m.owner_user_id = $2 OR EXISTS (
+				      SELECT 1 FROM machine_connect_tokens t
+				      WHERE t.workspace_id = m.workspace_id AND t.machine_id = m.id AND t.created_by = $2
+				  ))
+			)`, workspaceID, userID).Scan(&exists)
+	case ScopeCluster:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM clusters
+				WHERE workspace_id = $1 AND detached_at IS NULL AND destroyed_at IS NULL AND created_by = $2
+			)`, workspaceID, userID).Scan(&exists)
+	case ScopeEnvironment:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM environments
+				WHERE workspace_id = $1 AND created_by = $2
+			)`, workspaceID, userID).Scan(&exists)
+	case ScopeApp:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM apps
+				WHERE workspace_id = $1 AND deleted_at IS NULL AND (owner_id = $2 OR created_by = $2)
+			)`, workspaceID, userID).Scan(&exists)
+	}
+	return exists
 }
 
 // DeleteSubscription removes one subscription belonging to the user.

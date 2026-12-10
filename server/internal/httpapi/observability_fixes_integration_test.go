@@ -155,15 +155,26 @@ func TestAppResponsibleAgentCanQueryAppMonitoringAndAlertingWithoutInfraRead(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := alertSvc.CreateRule(ctx, wsID, "user", userID, alerting.RuleInput{
+	ruleDenied, err := alertSvc.CreateRule(ctx, wsID, "user", userID, alerting.RuleInput{
 		Name: "Billing CPU", ScopeKind: alerting.ScopeApp, ScopeID: appDenied, Enabled: &enabled,
 		Severity: alerting.SeverityWarning, QueryMode: alerting.QueryModeVisual,
 		MetricName: "app_cpu_millicores", Aggregation: "last", WindowSeconds: 300, Operator: ">=", Threshold: 100,
-	}, alerting.RequestMeta{}); err != nil {
+	}, alerting.RequestMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedEventID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO alert_events (id, workspace_id, rule_id, fingerprint, rule_name, scope_kind, scope_id, severity, state, started_at, last_eval_at)
+		VALUES ($1, $2, $3, 'fp-denied', 'Billing CPU', 'app', $4, 'warning', 'firing', now(), now())`,
+		deniedEventID, wsID, ruleDenied.ID, appDenied); err != nil {
 		t.Fatal(err)
 	}
 
-	srv := New(cfg, db, hub, auth.NewStaticResolver(nil), nil)
+	const memberTok = "member-limited-app-tok"
+	srv := New(cfg, db, hub, auth.NewStaticResolver([]auth.TokenEntry{{
+		Token: memberTok, UserID: userID, WorkspaceID: wsID, Role: "member", AppIDs: []string{appAllowed},
+	}}), nil)
 	srv.Agents = agentSvc
 	srv.Runs = runSvc
 	srv.Topics = topicSvc
@@ -254,6 +265,19 @@ func TestAppResponsibleAgentCanQueryAppMonitoringAndAlertingWithoutInfraRead(t *
 	}
 	if kind, id := inferOpsTarget("/workspaces/" + wsID + "/certificates/cert-1"); kind != ops.ObjectCertificate || id != "cert-1" {
 		t.Fatalf("inferOpsTarget cert = (%q, %q)", kind, id)
+	}
+
+	// 6. Member with default infra.read + alert.respond but limited app_ids cannot dispatch an unauthorized app alert.
+	dispatchReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/workspaces/"+wsID+"/ops/alerts/"+deniedEventID+"/dispatch", nil)
+	dispatchReq.Header.Set("Authorization", "Bearer "+memberTok)
+	dispatchReq.Header.Set("Idempotency-Key", uuid.NewString())
+	dispatchResp, err := http.DefaultClient.Do(dispatchReq)
+	if err != nil {
+		t.Fatalf("POST dispatch alert: %v", err)
+	}
+	_ = dispatchResp.Body.Close()
+	if dispatchResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unauthorized app alert dispatch status = %d, want 403", dispatchResp.StatusCode)
 	}
 }
 

@@ -389,7 +389,7 @@ export function MonitoringPage({
         {tab !== "configs" && tab !== "alerts" && tab !== "ops" ? (
           <Segmented
             size="sm"
-            value={range}
+            value={pinnedWindow && tab === "explorer" ? ("" as RangePreset) : range}
             label={t("monitoring.title")}
             options={[
               { value: "15m", label: t("monitoring.range.15m") },

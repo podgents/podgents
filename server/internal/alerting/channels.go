@@ -92,9 +92,34 @@ func NewChannelRegistry(notifier *notification.Service) *ChannelRegistry {
 	return NewChannelRegistryWithOptions(notifier, "", nil)
 }
 
+// PartialDeliveryError indicates a multi-recipient channel delivered to at least one
+// recipient while failing for one or more remaining recipients.
+type PartialDeliveryError struct {
+	Succeeded int
+	Failed    int
+	Err       error
+}
+
+func (e *PartialDeliveryError) Error() string {
+	if e == nil || e.Err == nil {
+		return "partial delivery failure"
+	}
+	return e.Err.Error()
+}
+
+func (e *PartialDeliveryError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // NewChannelRegistryWithOptions constructs a channel registry with an optional public URL and HTTP client.
 func NewChannelRegistryWithOptions(notifier *notification.Service, publicURL string, httpClient *http.Client) *ChannelRegistry {
 	trimmedPublic := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	if httpClient == nil {
+		httpClient = feishu.NewSafeHTTPClient(defaultChannelHTTPTimeout)
+	}
 	r := &ChannelRegistry{
 		providers: map[string]ChannelProvider{},
 	}
@@ -648,13 +673,20 @@ func (p *emailChannelProvider) Send(ctx context.Context, channel Channel, payloa
 	bodyText := body.String()
 
 	var sendErrs []string
+	succeeded := 0
 	for _, to := range addrs {
 		if err := p.mailer.Send(ctx, to, subject, bodyText); err != nil {
 			sendErrs = append(sendErrs, err.Error())
+		} else {
+			succeeded++
 		}
 	}
 	if len(sendErrs) > 0 {
-		return fmt.Errorf("email delivery failed: %s", strings.Join(sendErrs, "; "))
+		err := fmt.Errorf("email delivery failed: %s", strings.Join(sendErrs, "; "))
+		if succeeded > 0 {
+			return &PartialDeliveryError{Succeeded: succeeded, Failed: len(sendErrs), Err: err}
+		}
+		return err
 	}
 	return nil
 }

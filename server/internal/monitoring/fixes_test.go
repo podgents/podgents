@@ -303,3 +303,57 @@ func TestOverviewExcludesDeletedAppsAndPreservesAppTotals(t *testing.T) {
 		t.Fatalf("app cpu = %v, want 450 (must not be overwritten by container sample)", ov.Targets[0].CPUMillicores)
 	}
 }
+
+func TestHydrateRestartStateResetsMemoryOnReelection(t *testing.T) {
+	pool := openMonitoringTestPool(t, "podgents_mon_restarts_hydrate_it")
+	ctx := context.Background()
+	st := NewPGStore(pool, nil)
+	svc := New(pool, st, nil, nil)
+	collector := NewCollector(pool, svc, nil, nil)
+	now := time.Now().UTC().Truncate(time.Minute)
+
+	wsID := uuid.NewString()
+	clusterID := uuid.NewString()
+	appID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `INSERT INTO workspaces (id, name) VALUES ($1, 'ws')`, wsID); err != nil {
+		t.Fatalf("seed ws: %v", err)
+	}
+	if err := st.EnsurePartitions(ctx, now); err != nil {
+		t.Fatalf("ensure partitions: %v", err)
+	}
+	labels := map[string]string{
+		"cluster_id": clusterID,
+		"namespace":  "prod",
+		"pod":        "api-0",
+		"container":  "server",
+	}
+	if _, err := st.Ingest(ctx, wsID, []IngestSample{
+		{Timestamp: now.Add(-5 * time.Minute), MetricName: "container_restarts", TargetKind: "app", TargetID: appID, Labels: labels, Value: 1},
+		{Timestamp: now.Add(-2 * time.Minute), MetricName: "container_restarts", TargetKind: "app", TargetID: appID, Labels: labels, Value: 3},
+	}); err != nil {
+		t.Fatalf("ingest restarts: %v", err)
+	}
+
+	targetKey := wsID + "/" + clusterID + "/prod/" + appID
+	ckey := targetKey + "/api-0/server"
+
+	// Hydrate twice without manual map cleanup to simulate leader re-election in the same process.
+	collector.hydrateRestartState(ctx, now)
+	collector.hydrateRestartState(ctx, now)
+
+	total := 0
+	for _, ev := range collector.appRestartEvents[targetKey] {
+		total += ev.delta
+	}
+	if total != 2 {
+		t.Fatalf("hydrated restart delta total = %d, want 2 (events=%+v)", total, collector.appRestartEvents[targetKey])
+	}
+	if got := collector.containerRestarts[ckey]; got != 3 {
+		t.Fatalf("hydrated baseline = %d, want 3", got)
+	}
+
+	// Subsequent steady-state sample with no new restarts must still report 2, not doubled.
+	if got := collector.recordAppRestarts15m(targetKey, targetKey+"/", map[string]int{ckey: 3}, now); got != 2 {
+		t.Fatalf("recordAppRestarts15m = %d, want 2", got)
+	}
+}

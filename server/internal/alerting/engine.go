@@ -565,6 +565,13 @@ func (e *Engine) dispatchEventNotification(ctx context.Context, rule Rule, ev Ev
 		if sendErr != nil {
 			status = "failed"
 			errText = sendErr.Error()
+			var partial *PartialDeliveryError
+			if errors.As(sendErr, &partial) && partial.Succeeded > 0 {
+				dispatchedAny = true
+				for _, uid := range chRecipients {
+					notifiedUsers[uid] = true
+				}
+			}
 		} else {
 			dispatchedAny = true
 			for _, uid := range chRecipients {
