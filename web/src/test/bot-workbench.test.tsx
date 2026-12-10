@@ -39,8 +39,8 @@ const BOT_AGENT: Agent = {
   id: "bot-1",
   name: "值班助手",
   description: "7x24 巡检与待办跟进",
-  visibility: "public",
-  public: true,
+  visibility: "private",
+  public: false,
   enabled: true,
   config_version: 2,
   runtime_kind: "machine",
@@ -261,7 +261,7 @@ describe("Bot entries on Agent card and detail stage", () => {
 
     expect(screen.getByRole("link", { name: "值班助手" })).toHaveAttribute("href", "#/agents/bot-1/bot");
     expect(screen.getByRole("link", { name: "工作台" })).toHaveAttribute("href", "#/agents/bot-1/bot");
-    expect(screen.getByRole("link", { name: "智能体详情" })).toHaveAttribute("href", "#/agents/bot-1");
+    expect(screen.queryByRole("link", { name: "智能体详情" })).toBeNull();
     expect(screen.getByText("休眠中")).toBeInTheDocument();
     expect(screen.getByText(/下次/)).toBeInTheDocument();
   });
@@ -368,7 +368,13 @@ describe("BotConfigPane", () => {
     expect(screen.getByText("开始与结束时间不能相同")).toBeInTheDocument();
   });
 
-  it("restricts delegated_by picker to current delegator and signed-in user and maps server reason", () => {
+  it("enforces private-only Bot toggle, locks delegated_by to creator, and maps server reasons", () => {
+    expect(errorReasonKey("conflict", "bot_private_only")).toBe(
+      "error.reason.conflict.bot_private_only",
+    );
+    expect(errorReasonKey("unsupported_configuration", "bot_private_only")).toBe(
+      "error.reason.unsupported_configuration.bot_private_only",
+    );
     expect(errorReasonKey("forbidden", "delegated_by_must_be_self")).toBe(
       "error.reason.forbidden.delegated_by_must_be_self",
     );
@@ -385,19 +391,27 @@ describe("BotConfigPane", () => {
       "error.reason.conflict.cooldown_active",
     );
 
-    const selfDelegated = sampleBotView({ delegated_by: "u1", delegated_by_name: "陈鹏" });
-    const { unmount } = wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={selfDelegated} />);
-    expect(screen.getByRole("combobox", { name: "授权委托人" })).toBeDisabled();
+    const publicDisabled = sampleBotView({
+      configured: false,
+      enabled: false,
+      version: 0,
+      status: { ...sampleBotView().status, state: "disabled" },
+    });
+    const { unmount } = wrap(
+      <BotConfigPane
+        agent={{ ...BOT_AGENT, visibility: "public", public: true, bot: undefined }}
+        members={MEMBERS}
+        canManage
+        botView={publicDisabled}
+      />,
+    );
+    expect(screen.getByText("仅私有智能体可开启 Bot")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "启用 7×24 Bot 模式" })).toBeDisabled();
     unmount();
 
-    const otherDelegated = sampleBotView({ delegated_by: "u2", delegated_by_name: "林深" });
-    wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={otherDelegated} />);
-    const trigger = screen.getByRole("combobox", { name: "授权委托人" });
-    expect(trigger).not.toBeDisabled();
-    fireEvent.click(trigger);
-    expect(screen.getByRole("option", { name: "林深" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "陈鹏" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: "周岚" })).toBeNull();
+    const selfDelegated = sampleBotView({ delegated_by: "u1", delegated_by_name: "陈鹏" });
+    wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={selfDelegated} />);
+    expect(screen.getByRole("combobox", { name: "授权委托人" })).toBeDisabled();
   });
 
   it("preserves unsaved config draft on external version change and overwrites with latest If-Match", async () => {

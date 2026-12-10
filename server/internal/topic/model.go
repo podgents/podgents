@@ -68,6 +68,7 @@ type Participant struct {
 	Name   string `json:"name,omitempty"`
 	Avatar string `json:"avatar,omitempty"`
 	Role   string `json:"role"`
+	IsBot  bool   `json:"is_bot,omitempty"`
 }
 
 // Owner is the topic owner; may be a user or an Agent (TP-04).

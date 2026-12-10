@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, Folder, Globe, Lock, Paperclip, Search, SquareSlash, UserCheck, Users, X } from "lucide-react";
+import { ArrowUp, Bot, Check, Folder, Globe, Lock, Paperclip, Search, SquareSlash, UserCheck, Users, X } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
@@ -34,7 +34,7 @@ export interface NewTopicStageProps {
   onCreated: (topic: Topic) => void;
 }
 
-type Participant = { kind: "user" | "agent"; id: string; name: string; avatar?: string };
+type Participant = { kind: "user" | "agent"; id: string; name: string; avatar?: string; isBot?: boolean };
 
 const personKey = (person: { kind: "user" | "agent"; id: string }) => `${person.kind}:${person.id}`;
 
@@ -106,7 +106,7 @@ export function NewTopicStage({
   const people = useMemo(() => {
     const list: Participant[] = agents
       .filter(agentUsable)
-      .map((agent) => ({ kind: "agent", id: agent.id, name: agent.name, avatar: agent.avatar }));
+      .map((agent) => ({ kind: "agent", id: agent.id, name: agent.name, avatar: agent.avatar, isBot: Boolean(agent.bot?.enabled) }));
     for (const member of members) {
       list.push({
         kind: "user",
@@ -370,6 +370,7 @@ export function NewTopicStage({
                         <UserAvatar name={person.name} avatar={person.avatar} size={20} />
                       )}
                       <span className="max-w-[150px] truncate">{person.name}</span>
+                      {person.isBot ? <Bot className="h-3 w-3 flex-none text-brand-500" aria-hidden="true" /> : null}
                       <button
                         type="button"
                         aria-label={`${t("common.remove")} ${person.name}`}
@@ -547,6 +548,12 @@ export function NewTopicStage({
                             <UserAvatar name={person.name} avatar={person.avatar} size={22} />
                           )}
                           <span className="min-w-0 flex-1 truncate">{person.name}</span>
+                          {person.isBot ? (
+                            <span className="inline-flex flex-none items-center gap-0.5 rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-brand-500">
+                              <Bot className="h-2.5 w-2.5" aria-hidden="true" />
+                              {t("bot.badge")}
+                            </span>
+                          ) : null}
                           {active ? <Check className="size-3.5 flex-none text-brand-500" aria-hidden="true" /> : null}
                         </button>
                       );

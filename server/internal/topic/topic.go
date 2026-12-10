@@ -134,12 +134,16 @@ func (s *Service) loadTopic(ctx context.Context, q rowQuerier, workspaceID, topi
 const participantColumns = `
 	p.participant_kind, p.participant_id::text, p.role,
 	coalesce(u.display_name, a.name, ''),
-	coalesce(u.avatar, a.avatar, '')`
+	coalesce(u.avatar, a.avatar, ''),
+	coalesce(ab.enabled, false)`
 
 const participantJoins = `
 	FROM topic_participants p
 	LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
-	LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id`
+	LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id
+	LEFT JOIN agent_bots ab
+	  ON p.participant_kind = 'agent' AND ab.workspace_id = p.workspace_id
+	 AND ab.agent_id = p.participant_id AND ab.enabled = true`
 
 func (s *Service) participants(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
@@ -154,7 +158,7 @@ func (s *Service) participants(ctx context.Context, q interface {
 	out := make([]Participant, 0)
 	for rows.Next() {
 		var item Participant
-		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Avatar); err != nil {
+		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Avatar, &item.IsBot); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		out = append(out, item)
@@ -690,11 +694,15 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 			SELECT json_agg(json_build_object(
 				'kind', p.participant_kind, 'id', p.participant_id::text,
 				'role', p.role, 'name', coalesce(u.display_name, a.name, ''),
-				'avatar', coalesce(u.avatar, a.avatar, ''))
+				'avatar', coalesce(u.avatar, a.avatar, ''),
+				'is_bot', coalesce(ab.enabled, false))
 				ORDER BY (p.role = 'owner') DESC, p.added_at)
 			FROM topic_participants p
 			LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
 			LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id
+			LEFT JOIN agent_bots ab
+			  ON p.participant_kind = 'agent' AND ab.workspace_id = p.workspace_id
+			 AND ab.agent_id = p.participant_id AND ab.enabled = true
 			WHERE p.workspace_id = t.workspace_id AND p.topic_id = t.id AND p.removed_at IS NULL
 		), '[]'::json)
 		FROM topics t

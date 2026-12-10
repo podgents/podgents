@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Check, Clock, Copy, Undo2, Zap } from "lucide-react"
+import { Bot, Check, Clock, Copy, Undo2, Zap } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
@@ -159,9 +159,17 @@ export function MessageItem({
           )}
         >
           {mine ? null : isAgent ? (
-            <EntityLink kind="agent" id={author.id} name={author.name} className="truncate text-body font-semibold text-ink">
-              <b className="truncate font-semibold">{author.name}</b>
-            </EntityLink>
+            <>
+              <EntityLink kind="agent" id={author.id} name={author.name} className="truncate text-body font-semibold text-ink">
+                <b className="truncate font-semibold">{author.name}</b>
+              </EntityLink>
+              {author.isBot ? (
+                <span className="inline-flex flex-none items-center gap-0.5 rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-brand-500">
+                  <Bot className="h-2.5 w-2.5" aria-hidden="true" />
+                  {t("bot.badge")}
+                </span>
+              ) : null}
+            </>
           ) : (
             <b className="truncate text-body font-semibold text-ink">{author.name}</b>
           )}

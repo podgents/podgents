@@ -405,6 +405,9 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 	if !item.Enabled {
 		return View{}, conflict("agent_disabled")
 	}
+	if item.Visibility != "private" {
+		return View{}, conflict("bot_private_only")
+	}
 	if in.DelegatedBy != nil {
 		if actor.Kind == "agent" {
 			return View{}, forbidden("agent_cannot_change_delegator")
@@ -442,6 +445,9 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 	}
 	if !agentEnabled {
 		return View{}, conflict("agent_disabled")
+	}
+	if visibility != "private" {
+		return View{}, conflict("bot_private_only")
 	}
 
 	existing, found, err := loadBotRow(ctx, tx, workspaceID, agentID, true)
@@ -668,6 +674,17 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, agentID string,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var agentVisibility string
+	if err := tx.QueryRow(ctx, `
+		SELECT visibility FROM agents
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+		FOR SHARE`, workspaceID, agentID).Scan(&agentVisibility); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return View{}, notFound("agent")
+		}
+		return View{}, unavailable()
+	}
+
 	existing, found, err := loadBotRow(ctx, tx, workspaceID, agentID, true)
 	if err != nil {
 		return View{}, err
@@ -688,11 +705,18 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, agentID string,
 	}
 
 	cfg := existing
+	// Re-align stale delegator when a previously public disabled Bot was converted to private.
+	if agentVisibility == "private" && cfg.DelegatedBy != item.CreatedBy && in.DelegatedBy == nil && actor.UserID == item.CreatedBy {
+		cfg.DelegatedBy = item.CreatedBy
+	}
 	if err := applyConfigPatch(&cfg, item, in); err != nil {
 		return View{}, err
 	}
 	if in.Enabled != nil {
 		cfg.Enabled = *in.Enabled
+	}
+	if cfg.Enabled && agentVisibility != "private" {
+		return View{}, conflict("bot_private_only")
 	}
 	if err := s.verifyDelegator(ctx, tx, workspaceID, item, cfg.DelegatedBy); err != nil {
 		return View{}, err
@@ -1021,22 +1045,26 @@ func (s *Service) deriveStatus(ctx context.Context, workspaceID string, item age
 	}
 
 	// Active run check (leased or running).
-	var activeRunID, activeSource string
+	var activeRunID, activeRunTopicID, activeRunTopicTitle, activeSource string
 	var activeStartedAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT r.id::text, coalesce(ra.started_at, r.created_at), coalesce(bw.source, '')
+		SELECT r.id::text, r.topic_id::text, coalesce(t.title, ''),
+		       coalesce(ra.started_at, r.created_at), coalesce(bw.source, '')
 		FROM runs r
+		LEFT JOIN topics t ON t.workspace_id = r.workspace_id AND t.id = r.topic_id
 		LEFT JOIN run_attempts ra ON ra.id = r.current_attempt_id AND ra.workspace_id = r.workspace_id
 		LEFT JOIN agent_bot_wakeups bw ON bw.workspace_id = r.workspace_id
 		  AND (bw.run_id = r.id OR bw.work_item_id = r.work_item_id)
 		WHERE r.workspace_id = $1 AND r.agent_id = $2 AND r.state IN ('leased', 'running')
 		ORDER BY r.created_at ASC
-		LIMIT 1`, workspaceID, item.ID).Scan(&activeRunID, &activeStartedAt, &activeSource)
+		LIMIT 1`, workspaceID, item.ID).Scan(&activeRunID, &activeRunTopicID, &activeRunTopicTitle, &activeStartedAt, &activeSource)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Status{}, unavailable()
 	}
 	working := activeRunID != ""
 	status.ActiveRunID = activeRunID
+	status.ActiveRunTopicID = activeRunTopicID
+	status.ActiveRunTopicTitle = activeRunTopicTitle
 	status.ActiveRunStartedAt = utcPtr(activeStartedAt)
 	status.ActiveWakeupSource = activeSource
 

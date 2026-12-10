@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Plus } from "lucide-react";
+import { Bot, Check, Plus } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
@@ -50,13 +50,14 @@ export function ParticipantDialog({ open, config, topic, agents, members, curren
   }, [open, topic]);
 
   const people = useMemo(() => {
-    const list: Array<{ key: string; kind: "user" | "agent"; id: string; name: string; avatar?: string; usable: boolean }> = [
+    const list: Array<{ key: string; kind: "user" | "agent"; id: string; name: string; avatar?: string; isBot?: boolean; usable: boolean }> = [
       ...agents.map((agent) => ({
         key: `agent:${agent.id}`,
         kind: "agent" as const,
         id: agent.id,
         name: agent.name,
         avatar: agent.avatar,
+        isBot: Boolean(agent.bot?.enabled),
         usable: agentUsable(agent),
       })),
       ...members.map((member) => ({
@@ -138,6 +139,12 @@ export function ParticipantDialog({ open, config, topic, agents, members, curren
             >
               {person.kind === "agent" ? <AgentAvatar who={agentWho(person.id)} avatar={person.avatar} size={22} name={person.name} /> : <UserAvatar name={person.name} avatar={person.avatar} size={22} />}
               <span className="min-w-0 flex-1 truncate">{person.name}</span>
+              {person.isBot ? (
+                <span className="inline-flex flex-none items-center gap-0.5 rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-brand-500">
+                  <Bot className="h-2.5 w-2.5" aria-hidden="true" />
+                  {t("bot.badge")}
+                </span>
+              ) : null}
               {isOwner ? <span className="tag">{t("detail.role.owner")}</span> : null}
               {active ? <Check className="ic text-brand-500" aria-hidden="true" /> : <Plus className="ic text-ink-4" aria-hidden="true" />}
             </button>

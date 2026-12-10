@@ -53,6 +53,7 @@ type attachmentRef struct {
 type promptContext struct {
 	TopicTitle          string
 	TopicKind           string
+	BotEnabled          bool
 	Prefix              string
 	PrefixHash          string
 	TopicStateHash      string
@@ -91,8 +92,16 @@ func estimateTokens(text string) int {
 // actually needs; keeping names and versions still lets the run record's effective skill
 // versions be cross-checked.
 func buildPrefix(execution *agent.Execution, budget int) string {
+	return buildPrefixFor(execution, budget, false)
+}
+
+func buildPrefixFor(execution *agent.Execution, budget int, isBot bool) string {
 	var builder strings.Builder
-	builder.WriteString("你是 PodGents 空间内的 Agent「")
+	if isBot {
+		builder.WriteString("你是 PodGents 空间内的 Bot「")
+	} else {
+		builder.WriteString("你是 PodGents 空间内的 Agent「")
+	}
 	builder.WriteString(execution.Name)
 	builder.WriteString("」。\n\n## 角色\n")
 	builder.WriteString(strings.TrimSpace(execution.RolePrompt))
@@ -129,17 +138,21 @@ func buildPrefix(execution *agent.Execution, budget int) string {
 	// Permission point summary: tells the agent which operations this run's user granted. It is a
 	// snapshot taken at run start and is informational only; every tool request is still checked
 	// against the latest grants, so a revoked point does not keep passing because it is listed.
+	grantPage := "Agent 页「我的授权」"
+	if isBot {
+		grantPage = "Bot 配置「我的授权」"
+	}
 	if summary := formatPermissionSummary(execution.PermissionPoints); summary != "" {
 		builder.WriteString(fmt.Sprintf("- 已授予权限点：%s（实际以每次请求的实时判定为准；未列出的可提权点需单次批准）。\n", summary))
 	} else {
 		builder.WriteString("- 尚未授予任何权限点：不要假定可执行平台操作；需要时直接调用，" +
-			"可提权的点按返回的 `operation_id` 申请批准，不可提权的点请使用者在 Agent 页「我的授权」补勾。\n")
+			"可提权的点按返回的 `operation_id` 申请批准，不可提权的点请使用者在 " + grantPage + "补勾。\n")
 	}
 	builder.WriteString("- 平台操作统一走 `podgents` CLI（凭据已在 `PODGENTS_SERVER`、`PODGENTS_TOKEN`、`PODGENTS_WORKSPACE`，" +
 		"免登录免 `--workspace`，`podgents help --output json` 查命令）；禁止用 curl/kubectl/Docker 绕过平台。\n")
 	builder.WriteString("- 授权按每次请求实时判定，旧会话里的工具说明不构成授权；被拒时读 `reason`：" +
 		"可提权的点返回 `elevation_required` + `operation_id`（批准后带 `--operation-id <id>` 重试同一操作），" +
-		"`role_required`/`app_not_authorized` 不走提权，不可提权的点返回 `forbidden`（请使用者在 Agent 页「我的授权」补勾），" +
+		"`role_required`/`app_not_authorized` 不走提权，不可提权的点返回 `forbidden`（请使用者在 " + grantPage + "补勾），" +
 		"`agent_human_only` 等平台限制如实回报勿绕过。\n")
 	builder.WriteString("- `git clone` 自动复用空间仓库缓存（默认分离 HEAD，需分支请自建）；只依据上下文与真实工具输出作答，附件缺失如实说明。\n")
 	builder.WriteString("- 交付文件：`podgents file upload --file <路径>` 后用 `![说明](attachment:<file_id>)` 或 `[文件名](attachment:<file_id>)` 引用；" +
@@ -319,6 +332,7 @@ type promptParticipant struct {
 	// Description is the member's one-line duty summary from the agent config; including it in
 	// the roster tells other members who is suited for what.
 	Description string
+	IsBot       bool
 }
 
 // promptRepository is one workspace repository registered from a daemon cache report. Only the
@@ -366,10 +380,13 @@ func (s *Service) loadTopicPromptRow(ctx context.Context, workspaceID, topicID s
 func (s *Service) loadPromptParticipants(ctx context.Context, workspaceID, topicID string) ([]promptParticipant, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.participant_kind, p.participant_id::text, p.role, coalesce(u.display_name, a.name, ''),
-		       coalesce(a.description, '')
+		       coalesce(a.description, ''), coalesce(ab.enabled, false)
 		FROM topic_participants p
 		LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
 		LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id
+		LEFT JOIN agent_bots ab
+		  ON p.participant_kind = 'agent' AND ab.workspace_id = p.workspace_id
+		 AND ab.agent_id = p.participant_id AND ab.enabled = true
 		WHERE p.workspace_id = $1 AND p.topic_id = $2 AND p.removed_at IS NULL
 		ORDER BY (p.role = 'owner') DESC, p.added_at`, workspaceID, topicID)
 	if err != nil {
@@ -379,7 +396,7 @@ func (s *Service) loadPromptParticipants(ctx context.Context, workspaceID, topic
 	out := make([]promptParticipant, 0, 8)
 	for rows.Next() {
 		var item promptParticipant
-		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Description); err != nil {
+		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Description, &item.IsBot); err != nil {
 			return nil, unavailable()
 		}
 		out = append(out, item)
@@ -549,19 +566,9 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 			budget = 4000
 		}
 	}
-	prefix := buildPrefix(execution, budget)
-	sum := sha256.Sum256([]byte(prefix))
-	prefixHash := "sha256:" + hex.EncodeToString(sum[:])
-
 	topicRow, err := s.loadTopicPromptRow(ctx, workspaceID, topicID)
 	if err != nil {
 		return promptContext{}, err
-	}
-	// Dynamic budget is the total budget minus the estimated prefix, with at least 400 tokens
-	// left for messages and inputs.
-	dynamicBudget := budget - estimateTokens(prefix)
-	if dynamicBudget < 400 {
-		dynamicBudget = 400
 	}
 
 	history, err := s.loadPromptMessages(ctx, workspaceID, topicID, run.InputWatermark)
@@ -634,6 +641,16 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID, recallCue)
 	if botErr != nil {
 		return promptContext{}, botErr
+	}
+	botEnabled := botCtx != nil && botCtx.Enabled
+	prefix := buildPrefixFor(execution, budget, botEnabled)
+	sum := sha256.Sum256([]byte(prefix))
+	prefixHash := "sha256:" + hex.EncodeToString(sum[:])
+	// Dynamic budget is the total budget minus the estimated prefix, with at least 400 tokens
+	// left for messages and inputs.
+	dynamicBudget := budget - estimateTokens(prefix)
+	if dynamicBudget < 400 {
+		dynamicBudget = 400
 	}
 	var latestArchiveEndSeq int64
 	if topicRow.Kind == "bot_home" {
@@ -851,6 +868,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	return promptContext{
 		TopicTitle:           topicRow.Title,
 		TopicKind:            topicRow.Kind,
+		BotEnabled:           botEnabled,
 		Prefix:               prefix,
 		PrefixHash:           prefixHash,
 		TopicStateHash:       topicStateHash,
@@ -1132,7 +1150,11 @@ func participantRoster(participants []promptParticipant, selfName, selfAgentID s
 		}
 		kind := "人"
 		if item.Kind == "agent" {
-			kind = "智能体"
+			if item.IsBot {
+				kind = "Bot"
+			} else {
+				kind = "智能体"
+			}
 		}
 		role := ""
 		if duty := roleLine(item.Description); duty != "" {

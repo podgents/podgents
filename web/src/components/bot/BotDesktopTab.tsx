@@ -72,7 +72,7 @@ export function BotDesktopTab({
   onSaveScreenshot?: () => void;
   onCompleteTakeover?: (takeover: BotTakeover, note: string) => void;
   onSkipTakeover?: (takeover: BotTakeover, note: string) => void;
-  onOpenRun?: (runId: string) => void;
+  onOpenRun?: (runId: string, topicId?: string) => void;
   config?: ClientConfig;
   onBotMutated?: () => void;
 }) {
@@ -813,21 +813,21 @@ export function BotDesktopTab({
 
         {status.active_run_id ? (
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="inline-flex items-center gap-1.5 text-micro text-ink-3">
-              <StatusDot tone="run" className="h-1.5 w-1.5" />
-              {t("bot.desktop.activeRun")}
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-micro text-ink-3">
+              <StatusDot tone="run" className="h-1.5 w-1.5 flex-none" />
+              <span className="truncate">{status.active_run_topic_title || t("bot.desktop.activeRun")}</span>
             </span>
             {onOpenRun ? (
               <button
                 type="button"
-                onClick={() => onOpenRun(status.active_run_id!)}
-                className="inline-flex items-center gap-1 font-mono text-micro text-terra transition-opacity hover:opacity-80"
+                onClick={() => onOpenRun(status.active_run_id!, status.active_run_topic_id)}
+                className="inline-flex flex-none items-center gap-1 font-mono text-micro text-terra transition-opacity hover:opacity-80"
               >
                 <span>{activeElapsed ?? status.active_run_id.slice(0, 8)}</span>
                 <ExternalLink className="h-3 w-3" aria-hidden="true" />
               </button>
             ) : (
-              <span className="font-mono text-micro text-ink-2 tabular-nums">
+              <span className="flex-none font-mono text-micro text-ink-2 tabular-nums">
                 {activeElapsed ?? status.active_run_id.slice(0, 8)}
               </span>
             )}

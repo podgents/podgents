@@ -35,21 +35,22 @@ func (s *Service) maybeDistillRunTurn(workspaceID, agentID, runID, traceID strin
 }
 
 func (s *Service) distillRunTurn(ctx context.Context, workspaceID, agentID, runID, traceID string) {
-	var topicID, originUserID, provenance string
-	var homeTopicID, delegatedBy, visibility, createdBy string
+	var topicID, originUserID, provenance, resultMessageID string
+	var delegatedBy, visibility, createdBy string
 	var enabled bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT r.topic_id::text, coalesce(r.origin_user_id::text, ''), coalesce(r.provenance, ''),
-		       coalesce(b.home_topic_id::text, ''), coalesce(b.enabled, false),
+		       coalesce(r.result_message_id::text, ''),
+		       coalesce(b.enabled, false),
 		       coalesce(b.delegated_by::text, ''), a.visibility, a.created_by::text
 		FROM runs r
 		JOIN agent_bots b ON b.workspace_id = r.workspace_id AND b.agent_id = r.agent_id
 		JOIN agents a ON a.workspace_id = r.workspace_id AND a.id = r.agent_id AND a.deleted_at IS NULL
 		WHERE r.workspace_id = $1 AND r.agent_id = $2 AND r.id = $3`,
 		workspaceID, agentID, runID).Scan(
-		&topicID, &originUserID, &provenance, &homeTopicID, &enabled, &delegatedBy, &visibility, &createdBy,
+		&topicID, &originUserID, &provenance, &resultMessageID, &enabled, &delegatedBy, &visibility, &createdBy,
 	)
-	if err != nil || !enabled || topicID == "" || topicID != homeTopicID || originUserID == "" {
+	if err != nil || !enabled || topicID == "" || originUserID == "" {
 		return
 	}
 	if IsExternalProvenance(provenance) {
@@ -83,12 +84,21 @@ func (s *Service) distillRunTurn(ctx context.Context, workspaceID, agentID, runI
 	// Load the bot's reply produced by this run and the immediately preceding human message.
 	var replySeq int64
 	var replyBody string
-	err = s.pool.QueryRow(ctx, `
-		SELECT sequence, body
-		FROM topic_messages
-		WHERE workspace_id = $1 AND topic_id = $2 AND agent_run_id = $3
-		ORDER BY sequence DESC
-		LIMIT 1`, workspaceID, topicID, runID).Scan(&replySeq, &replyBody)
+	if resultMessageID != "" {
+		err = s.pool.QueryRow(ctx, `
+			SELECT sequence, body
+			FROM topic_messages
+			WHERE workspace_id = $1 AND topic_id = $2 AND id = $3::uuid AND withdrawn_at IS NULL`,
+			workspaceID, topicID, resultMessageID).Scan(&replySeq, &replyBody)
+	} else {
+		err = s.pool.QueryRow(ctx, `
+			SELECT sequence, body
+			FROM topic_messages
+			WHERE workspace_id = $1 AND topic_id = $2 AND author_kind = 'agent' AND author_id = $3
+			  AND meta->>'run_id' = $4 AND withdrawn_at IS NULL
+			ORDER BY sequence DESC
+			LIMIT 1`, workspaceID, topicID, agentID, runID).Scan(&replySeq, &replyBody)
+	}
 	if err != nil || strings.TrimSpace(replyBody) == "" {
 		return
 	}

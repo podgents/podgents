@@ -50,6 +50,8 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "unsupported.email_not_configured": "error.reason.unsupported.email_not_configured",
   "unsupported.provider_not_configured": "error.reason.unsupported.provider_not_configured",
   "conflict.bot_disabled": "error.reason.conflict.bot_disabled",
+  "conflict.bot_private_only": "error.reason.conflict.bot_private_only",
+  "unsupported_configuration.bot_private_only": "error.reason.unsupported_configuration.bot_private_only",
   "conflict.wakeup_already_queued": "error.reason.conflict.wakeup_already_queued",
   "conflict.cooldown_active": "error.reason.conflict.cooldown_active",
   "conflict.agent_archived": "error.reason.conflict.agent_archived",

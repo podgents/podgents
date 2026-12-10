@@ -162,6 +162,127 @@ func (s *Service) ListTakeovers(ctx context.Context, workspaceID, agentID string
 	args := []any{workspaceID, agentID}
 	conds := []string{"tk.workspace_id = $1", "tk.agent_id = $2"}
 
+	if topicID := strings.TrimSpace(filter.TopicID); topicID != "" {
+		if _, err := uuid.Parse(topicID); err != nil {
+			return nil, invalid("topic_id", "invalid_uuid")
+		}
+		args = append(args, topicID)
+		conds = append(conds, "tk.topic_id = $"+strconv.Itoa(len(args)))
+	}
+
+	st := strings.TrimSpace(filter.Status)
+	switch st {
+	case "", "all":
+	case "active":
+		args = append(args, now)
+		conds = append(conds, "tk.status IN ('pending', 'in_control') AND tk.expires_at > $"+strconv.Itoa(len(args)))
+	default:
+		if !validTakeoverStatus[st] {
+			return nil, invalid("status", "invalid_status")
+		}
+		args = append(args, st)
+		conds = append(conds, "tk.status = $"+strconv.Itoa(len(args)))
+	}
+	args = append(args, limit)
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+takeoverSelectColumns+takeoverFromClause+`
+		WHERE `+strings.Join(conds, " AND ")+`
+		ORDER BY tk.created_at DESC, tk.id DESC
+		LIMIT $`+strconv.Itoa(len(args)), args...)
+	if err != nil {
+		return nil, unavailable()
+	}
+	defer rows.Close()
+
+	out := make([]Takeover, 0)
+	for rows.Next() {
+		item, err := scanTakeover(rows)
+		if err != nil {
+			return nil, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if isTakeoverActive(item.Status) && !item.ExpiresAt.After(now) {
+			item.Status = TakeoverExpired
+			item.ControllerUserID = ""
+			item.ControllerName = ""
+		}
+		out = append(out, item)
+	}
+	if rows.Err() != nil {
+		return nil, unavailable()
+	}
+	return out, nil
+}
+
+// ListTopicTakeovers lists Bot human takeover cards posted in a topic, newest first.
+func (s *Service) ListTopicTakeovers(ctx context.Context, workspaceID, topicID string, actor Actor, filter TakeoverFilter) ([]Takeover, error) {
+	if _, err := uuid.Parse(topicID); err != nil {
+		return nil, notFound("topic")
+	}
+	var visibility string
+	var userIsParticipant, agentIsParticipant bool
+	if actor.Kind == "agent" {
+		err := s.pool.QueryRow(ctx, `
+			SELECT t.visibility,
+			       (
+			         EXISTS (
+			           SELECT 1 FROM topic_participants tp
+			           WHERE tp.workspace_id = t.workspace_id AND tp.topic_id = t.id
+			             AND tp.participant_kind = 'agent' AND tp.participant_id = $3 AND tp.removed_at IS NULL
+			         )
+			         OR EXISTS (
+			           SELECT 1 FROM runs r
+			           WHERE r.workspace_id = t.workspace_id AND r.topic_id = t.id AND r.agent_id = $3
+			         )
+			       )
+			FROM topics t
+			WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`,
+			workspaceID, topicID, actor.ID).Scan(&visibility, &agentIsParticipant)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, notFound("topic")
+		}
+		if err != nil {
+			return nil, unavailable()
+		}
+		if visibility == "private" && !agentIsParticipant {
+			return nil, notFound("topic")
+		}
+	} else {
+		if _, err := uuid.Parse(actor.UserID); err != nil {
+			return nil, forbidden("origin_user_required")
+		}
+		err := s.pool.QueryRow(ctx, `
+			SELECT t.visibility,
+			       EXISTS (
+			         SELECT 1 FROM topic_participants tp
+			         WHERE tp.workspace_id = t.workspace_id AND tp.topic_id = t.id
+			           AND tp.participant_kind = 'user' AND tp.participant_id = $3 AND tp.removed_at IS NULL
+			       )
+			FROM topics t
+			WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`,
+			workspaceID, topicID, actor.UserID).Scan(&visibility, &userIsParticipant)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, notFound("topic")
+		}
+		if err != nil {
+			return nil, unavailable()
+		}
+		if visibility == "private" && !userIsParticipant {
+			return nil, notFound("topic")
+		}
+	}
+
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	now := s.now().UTC()
+	args := []any{workspaceID, topicID}
+	conds := []string{"tk.workspace_id = $1", "tk.topic_id = $2"}
+
 	st := strings.TrimSpace(filter.Status)
 	switch st {
 	case "", "all":
@@ -264,6 +385,12 @@ func (s *Service) RequestTakeover(ctx context.Context, workspaceID, agentID stri
 	if ttlSeconds < MinTakeoverTTLSeconds || ttlSeconds > MaxTakeoverTTLSeconds {
 		return Takeover{}, invalid("expires_in_seconds", "out_of_range")
 	}
+	requestedTopicID := strings.TrimSpace(in.TopicID)
+	if requestedTopicID != "" {
+		if _, err := uuid.Parse(requestedTopicID); err != nil {
+			return Takeover{}, invalid("topic_id", "invalid_uuid")
+		}
+	}
 
 	now := s.now().UTC()
 	expiresAt := now.Add(time.Duration(ttlSeconds) * time.Second)
@@ -309,6 +436,59 @@ func (s *Service) RequestTakeover(ctx context.Context, workspaceID, agentID stri
 		return Takeover{}, conflict("takeover_limit_reached", map[string]any{"limit": MaxActiveTakeoversPerBot})
 	}
 
+	targetTopicID := requestedTopicID
+	if targetTopicID == "" && runIDArg != nil {
+		var runTopicID string
+		if qErr := tx.QueryRow(ctx, `
+			SELECT topic_id::text FROM runs
+			WHERE workspace_id = $1 AND id = $2 AND agent_id = $3`,
+			workspaceID, *runIDArg, agentID).Scan(&runTopicID); qErr == nil && runTopicID != "" {
+			targetTopicID = runTopicID
+		} else if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
+			return Takeover{}, unavailable()
+		}
+	}
+	if targetTopicID == "" {
+		targetTopicID = cfg.HomeTopicID
+	}
+	if targetTopicID != cfg.HomeTopicID {
+		var topicVisibility string
+		var agentInTopic, userInTopic bool
+		qErr := tx.QueryRow(ctx, `
+			SELECT t.visibility,
+			       (
+			         EXISTS (
+			           SELECT 1 FROM topic_participants tp
+			           WHERE tp.workspace_id = t.workspace_id AND tp.topic_id = t.id
+			             AND tp.participant_kind = 'agent' AND tp.participant_id = $3 AND tp.removed_at IS NULL
+			         )
+			         OR EXISTS (
+			           SELECT 1 FROM runs r
+			           WHERE r.workspace_id = t.workspace_id AND r.topic_id = t.id AND r.agent_id = $3
+			         )
+			       ),
+			       CASE WHEN $4::uuid IS NULL THEN true ELSE EXISTS (
+			         SELECT 1 FROM topic_participants tp
+			         WHERE tp.workspace_id = t.workspace_id AND tp.topic_id = t.id
+			           AND tp.participant_kind = 'user' AND tp.participant_id = $4::uuid AND tp.removed_at IS NULL
+			       ) END
+			FROM topics t
+			WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`,
+			workspaceID, targetTopicID, agentID, originUserArg).Scan(&topicVisibility, &agentInTopic, &userInTopic)
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return Takeover{}, notFound("topic")
+		}
+		if qErr != nil {
+			return Takeover{}, unavailable()
+		}
+		if !agentInTopic {
+			return Takeover{}, notFound("topic")
+		}
+		if actor.Kind == "user" && topicVisibility == "private" && !userInTopic {
+			return Takeover{}, notFound("topic")
+		}
+	}
+
 	takeoverID := uuid.NewString()
 	var noticePost topic.BotNoticePost
 	var messageIDArg *string
@@ -321,12 +501,13 @@ func (s *Service) RequestTakeover(ctx context.Context, workspaceID, agentID stri
 			"type":         "bot_takeover",
 			"takeover_id":  takeoverID,
 			"agent_id":     agentID,
+			"topic_id":     targetTopicID,
 			"reason":       reason,
 			"target_url":   targetURL,
 			"session_name": sessionName,
 			"run_id":       strings.TrimSpace(actor.RunID),
 		}
-		noticePost, err = s.topics.PostBotNoticeTx(ctx, tx, workspaceID, cfg.HomeTopicID, causedBy,
+		noticePost, err = s.topics.PostBotNoticeTx(ctx, tx, workspaceID, targetTopicID, causedBy,
 			takeoverNoticeBody(reason, targetURL), noticeMeta)
 		if err != nil {
 			return Takeover{}, err
@@ -352,7 +533,7 @@ func (s *Service) RequestTakeover(ctx context.Context, workspaceID, agentID stri
 			$11, $12, $13::uuid, 1,
 			$14, $15, $15
 		)`,
-		takeoverID, workspaceID, agentID, cfg.HomeTopicID, runIDArg, messageIDArg,
+		takeoverID, workspaceID, agentID, targetTopicID, runIDArg, messageIDArg,
 		reason, targetURL, sessionName, provenance,
 		createdByKind, actor.ID, originUserArg,
 		expiresAt, now); err != nil {
@@ -733,36 +914,55 @@ func (s *Service) resolveTakeover(ctx context.Context, workspaceID, agentID, tak
 
 	var resumeWakeup *Wakeup
 	var resumeWakeupIDArg *string
-	if s.topics != nil && cfgFound && cfg.Enabled && cfg.HomeTopicID != "" && item.Enabled && item.ArchivedAt == nil {
-		wakeupID := uuid.NewString()
-		work, wErr := s.topics.EnqueueSilentWorkTx(ctx, tx, workspaceID, cfg.HomeTopicID, agentID,
-			actor.UserID, "bot_takeover_resume:"+current.ID, []string{topic.TriggerDirect})
-		if wErr != nil {
-			return Takeover{}, wErr
+	if s.topics != nil && cfgFound && cfg.Enabled && item.Enabled && item.ArchivedAt == nil {
+		resumeTopicID := strings.TrimSpace(current.TopicID)
+		if resumeTopicID != "" {
+			var alive bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM topics
+					WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+				)`, workspaceID, resumeTopicID).Scan(&alive); err != nil {
+				return Takeover{}, unavailable()
+			}
+			if !alive {
+				resumeTopicID = ""
+			}
 		}
-		childProvenance := "human"
-		if IsExternalProvenance(current.Provenance) {
-			childProvenance = current.Provenance
+		if resumeTopicID == "" {
+			resumeTopicID = cfg.HomeTopicID
 		}
-		resumePrompt := buildTakeoverResumePrompt(current, outcome, note, resolverName)
-		w, insErr := scanWakeup(tx.QueryRow(ctx, `
-			INSERT INTO agent_bot_wakeups (
-				id, workspace_id, agent_id, source, source_id, provenance,
-				created_by_kind, created_by_id, origin_user_id,
-				prompt, slot_id, scheduled_at, status, work_item_id, reason, created_at
-			) VALUES (
-				$1, $2, $3, $4, $5, $6,
-				'user', $7, $8::uuid,
-				$9, '', $10, 'queued', $11, $12, $10
-			)
-			RETURNING `+wakeupColumns,
-			wakeupID, workspaceID, agentID, SourceTakeover, current.ID, childProvenance,
-			actor.UserID, actor.UserID, resumePrompt, now, work.ID, "takeover_"+outcome))
-		if insErr != nil {
-			return Takeover{}, v1.NewAPIError(v1.ErrInternal, nil)
+		if resumeTopicID != "" {
+			wakeupID := uuid.NewString()
+			work, wErr := s.topics.EnqueueSilentWorkTx(ctx, tx, workspaceID, resumeTopicID, agentID,
+				actor.UserID, "bot_takeover_resume:"+current.ID, []string{topic.TriggerDirect})
+			if wErr != nil {
+				return Takeover{}, wErr
+			}
+			childProvenance := "human"
+			if IsExternalProvenance(current.Provenance) {
+				childProvenance = current.Provenance
+			}
+			resumePrompt := buildTakeoverResumePrompt(current, outcome, note, resolverName)
+			w, insErr := scanWakeup(tx.QueryRow(ctx, `
+				INSERT INTO agent_bot_wakeups (
+					id, workspace_id, agent_id, source, source_id, provenance,
+					created_by_kind, created_by_id, origin_user_id,
+					prompt, slot_id, scheduled_at, status, work_item_id, reason, created_at
+				) VALUES (
+					$1, $2, $3, $4, $5, $6,
+					'user', $7, $8::uuid,
+					$9, '', $10, 'queued', $11, $12, $10
+				)
+				RETURNING `+wakeupColumns,
+				wakeupID, workspaceID, agentID, SourceTakeover, current.ID, childProvenance,
+				actor.UserID, actor.UserID, resumePrompt, now, work.ID, "takeover_"+outcome))
+			if insErr != nil {
+				return Takeover{}, v1.NewAPIError(v1.ErrInternal, nil)
+			}
+			resumeWakeup = &w
+			resumeWakeupIDArg = &w.ID
 		}
-		resumeWakeup = &w
-		resumeWakeupIDArg = &w.ID
 	}
 
 	if _, err := tx.Exec(ctx, `
@@ -1010,6 +1210,10 @@ func (s *Service) notifyTakeoverRequested(ctx context.Context, workspaceID strin
 	if len(recipients) == 0 {
 		return
 	}
+	link := "agents/" + item.ID + "/bot"
+	if tk.TopicID != "" && tk.TopicID != cfg.HomeTopicID {
+		link = "topics/" + tk.TopicID
+	}
 	nCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_ = s.notifier.Publish(nCtx, notification.Input{
@@ -1017,11 +1221,12 @@ func (s *Service) notifyTakeoverRequested(ctx context.Context, workspaceID strin
 		Category:    "agent",
 		Type:        notification.TypeBotTakeoverRequested,
 		Severity:    "warning",
-		Link:        "agents/" + item.ID + "/bot",
+		Link:        link,
 		Recipients:  recipients,
 		Metadata: map[string]any{
 			"agent_id":     item.ID,
 			"agent_name":   item.Name,
+			"topic_id":     tk.TopicID,
 			"takeover_id":  tk.ID,
 			"reason":       tk.Reason,
 			"target_url":   tk.TargetURL,
@@ -1101,31 +1306,11 @@ func (s *Service) AuthorizeStage(ctx context.Context, workspaceID, agentID strin
 		}
 	}
 
-	var machineID string
-	routedToPool := false
-	if v1.IsVirtualDesktopStageSession(sessionName) && normalizeDesktopSource(cfg.DesktopSource) != v1.DesktopSourceLocal {
-		var leaseID, leaseMachineID string
-		qErr := s.pool.QueryRow(ctx, `
-			SELECT id::text, machine_id::text
-			FROM virtual_desktop_instances
-			WHERE workspace_id = $1 AND agent_id = $2 AND state <> 'removing'
-			LIMIT 1`, workspaceID, agentID).Scan(&leaseID, &leaseMachineID)
-		if qErr == nil && leaseID != "" && leaseMachineID != "" {
-			leaseSession := v1.VirtualDesktopInstanceStageSession(leaseID)
-			if sessionName == v1.VirtualDesktopStageSession || strings.EqualFold(sessionName, leaseSession) {
-				machineID = leaseMachineID
-				sessionName = leaseSession
-				routedToPool = true
-			}
-		} else if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
-			return StageTarget{}, unavailable()
-		}
-		if !routedToPool && (sessionName != v1.VirtualDesktopStageSession || item.RuntimeKind == "official" || normalizeDesktopSource(cfg.DesktopSource) == v1.DesktopSourcePool || cfg.DesktopMachineID != "") {
-			return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-				"reason": "vdesktop_not_leased",
-			})
-		}
+	machineID, resolvedSession, routedToPool, err := s.resolveVirtualDesktopStageTarget(ctx, workspaceID, agentID, sessionName, item, cfg)
+	if err != nil {
+		return StageTarget{}, err
 	}
+	sessionName = resolvedSession
 	if !routedToPool {
 		machineID, err = s.resolveBotMachineID(ctx, workspaceID, item, cfg)
 		if err != nil {
@@ -1203,9 +1388,43 @@ func (s *Service) AuthorizeVirtualDesktop(ctx context.Context, workspaceID, agen
 	return item, nil
 }
 
+// resolveVirtualDesktopStageTarget routes a Bot's virtual desktop stage session to its active
+// pooled Docker desktop instance when remote pooling applies.
+func (s *Service) resolveVirtualDesktopStageTarget(
+	ctx context.Context,
+	workspaceID, agentID, sessionName string,
+	item agent.Agent,
+	cfg botRow,
+) (string, string, bool, error) {
+	if !v1.IsVirtualDesktopStageSession(sessionName) || normalizeDesktopSource(cfg.DesktopSource) == v1.DesktopSourceLocal {
+		return "", sessionName, false, nil
+	}
+	var leaseID, leaseMachineID string
+	qErr := s.pool.QueryRow(ctx, `
+		SELECT id::text, machine_id::text
+		FROM virtual_desktop_instances
+		WHERE workspace_id = $1 AND agent_id = $2 AND state <> 'removing'
+		LIMIT 1`, workspaceID, agentID).Scan(&leaseID, &leaseMachineID)
+	if qErr == nil && leaseID != "" && leaseMachineID != "" {
+		leaseSession := v1.VirtualDesktopInstanceStageSession(leaseID)
+		if sessionName == v1.VirtualDesktopStageSession || strings.EqualFold(sessionName, leaseSession) {
+			return leaseMachineID, leaseSession, true, nil
+		}
+	} else if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
+		return "", "", false, unavailable()
+	}
+	if sessionName != v1.VirtualDesktopStageSession || item.RuntimeKind == "official" || normalizeDesktopSource(cfg.DesktopSource) == v1.DesktopSourcePool || cfg.DesktopMachineID != "" {
+		return "", "", false, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason":       "vdesktop_not_leased",
+			"session_name": sessionName,
+		})
+	}
+	return "", sessionName, false, nil
+}
+
 // AuthorizeTopicStage verifies workspace membership, topic visibility, participant membership,
 // agent access, session isolation, and target machine readiness for a topic's live stage relay.
-func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID, agentID string, actor Actor, requestedSession string) (StageTarget, error) {
+func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID, agentID string, actor Actor, requestedSession, takeoverID string) (StageTarget, error) {
 	if actor.Kind != "user" {
 		return StageTarget{}, forbidden("stage_human_only")
 	}
@@ -1270,33 +1489,95 @@ func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID,
 	if err != nil {
 		return StageTarget{}, err
 	}
+	cfg, botFound, err := loadBotRow(ctx, s.pool, workspaceID, agentID, false)
+	if err != nil {
+		return StageTarget{}, err
+	}
+	botEnabled := botFound && cfg.Enabled
+
 	isManager := isAgentManager(item, actor)
 	defaultSession := v1.TopicBrowserSessionName(topicID, agentID)
-	if topicKind == "bot_home" {
+	if topicKind == "bot_home" || botEnabled {
 		defaultSession = v1.BotBrowserSessionName(agentID)
 	}
 	sessionName := strings.TrimSpace(requestedSession)
+	trimmedTakeover := strings.TrimSpace(takeoverID)
+	if trimmedTakeover != "" {
+		if _, err := uuid.Parse(trimmedTakeover); err != nil {
+			return StageTarget{}, notFound("takeover")
+		}
+		tk, err := loadTakeoverByID(ctx, s.pool, workspaceID, agentID, trimmedTakeover, false)
+		if err != nil {
+			return StageTarget{}, err
+		}
+		if tk.TopicID != topicID {
+			return StageTarget{}, notFound("takeover")
+		}
+		if sessionName == "" && tk.SessionName != "" {
+			sessionName = tk.SessionName
+		}
+	}
 	if sessionName == "" {
 		sessionName = defaultSession
 	}
 	if !ValidateBrowserSessionName(sessionName) {
 		return StageTarget{}, invalid("session_name", "invalid_session_name")
 	}
-	if sessionName != defaultSession && sessionName != v1.VirtualDesktopStageSession && !isManager {
-		return StageTarget{}, forbidden("stage_session_forbidden")
+	isAllowedVDesktop := sessionName == v1.VirtualDesktopStageSession || (botEnabled && v1.IsVirtualDesktopStageSession(sessionName))
+	if sessionName != defaultSession && !isAllowedVDesktop && !isManager {
+		allowed := false
+		if botEnabled {
+			if err := s.pool.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM agent_bot_takeovers
+					WHERE workspace_id = $1 AND agent_id = $2
+					  AND session_name = $3
+					  AND status IN ('pending', 'in_control')
+					  AND expires_at > $4
+				)`, workspaceID, agentID, sessionName, s.now().UTC()).Scan(&allowed); err != nil {
+				return StageTarget{}, unavailable()
+			}
+		}
+		if !allowed {
+			return StageTarget{}, forbidden("stage_session_forbidden")
+		}
 	}
 
-	machineID, err := s.resolveTopicAgentMachineID(ctx, workspaceID, topicID, item)
-	if err != nil {
-		return StageTarget{}, err
+	var machineID string
+	routedToPool := false
+	if botEnabled {
+		poolMachineID, poolSession, routed, poolErr := s.resolveVirtualDesktopStageTarget(ctx, workspaceID, agentID, sessionName, item, cfg)
+		if poolErr != nil {
+			return StageTarget{}, poolErr
+		}
+		if routed {
+			machineID = poolMachineID
+			sessionName = poolSession
+			routedToPool = true
+		}
 	}
-	if machineID == "" {
-		return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-			"reason": "machine_missing",
-		})
+	if !routedToPool {
+		machineID, err = s.resolveTopicAgentMachineID(ctx, workspaceID, topicID, item)
+		if err != nil {
+			return StageTarget{}, err
+		}
+		if machineID == "" {
+			return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason":       "machine_missing",
+				"session_name": sessionName,
+			})
+		}
 	}
-	machineName, err := s.verifyStageMachine(ctx, workspaceID, machineID, actor, false)
+	machineName, err := s.verifyStageMachine(ctx, workspaceID, machineID, actor, routedToPool)
 	if err != nil {
+		var stageErr v1.APIError
+		if errors.As(err, &stageErr) && stageErr.Code == v1.ErrPrecondition {
+			details := map[string]any{"session_name": sessionName}
+			for k, v := range stageErr.Details {
+				details[k] = v
+			}
+			return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, details)
+		}
 		return StageTarget{}, err
 	}
 
@@ -1314,6 +1595,7 @@ func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID,
 		MachineID:   machineID,
 		MachineName: machineName,
 		SessionName: sessionName,
+		TakeoverID:  trimmedTakeover,
 		UserID:      actor.UserID,
 		UserName:    userName,
 		IsManager:   isManager,

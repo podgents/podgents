@@ -106,6 +106,7 @@ type botStageTicket struct {
 type createTopicStageTicketRequest struct {
 	AgentID     string `json:"agent_id"`
 	SessionName string `json:"session_name,omitempty"`
+	TakeoverID  string `json:"takeover_id,omitempty"`
 	MaxFPS      int    `json:"max_fps,omitempty"`
 	MaxWidth    int    `json:"max_width,omitempty"`
 	Quality     int    `json:"quality,omitempty"`
@@ -114,6 +115,7 @@ type createTopicStageTicketRequest struct {
 type topicStageScreenshotRequest struct {
 	AgentID     string `json:"agent_id"`
 	SessionName string `json:"session_name,omitempty"`
+	TakeoverID  string `json:"takeover_id,omitempty"`
 	Fresh       bool   `json:"fresh,omitempty"`
 	WaitSeconds int    `json:"wait_seconds,omitempty"`
 }
@@ -415,7 +417,7 @@ func (s *Server) handleBotStageWeb(w http.ResponseWriter, r *http.Request) {
 	actor := bot.UserActor(ticket.UserID, ticket.ManagesAny)
 	var target bot.StageTarget
 	if ticket.TopicID != "" {
-		target, err = s.Bots.AuthorizeTopicStage(r.Context(), ticket.WorkspaceID, ticket.TopicID, ticket.AgentID, actor, ticket.SessionName)
+		target, err = s.Bots.AuthorizeTopicStage(r.Context(), ticket.WorkspaceID, ticket.TopicID, ticket.AgentID, actor, ticket.SessionName, ticket.TakeoverID)
 	} else {
 		target, err = s.Bots.AuthorizeStage(r.Context(), ticket.WorkspaceID, ticket.AgentID, actor, ticket.SessionName, ticket.TakeoverID)
 	}
@@ -540,15 +542,13 @@ func (s *Server) bridgeBotStageWeb(
 				s.BotStage.TriggerScreenshot(handle.SessionID)
 			case "control_acquire":
 				takeoverID := strings.TrimSpace(msg.TakeoverID)
-				if target.TopicID != "" {
-					takeoverID = ""
-				} else if takeoverID == "" {
+				if takeoverID == "" {
 					takeoverID = target.TakeoverID
 				}
 				// Re-verify live authorization before granting interactive control.
 				var authErr error
 				if target.TopicID != "" {
-					_, authErr = s.Bots.AuthorizeTopicStage(ctx, target.WorkspaceID, target.TopicID, target.AgentID, actor, target.SessionName)
+					_, authErr = s.Bots.AuthorizeTopicStage(ctx, target.WorkspaceID, target.TopicID, target.AgentID, actor, target.SessionName, takeoverID)
 				} else {
 					_, authErr = s.Bots.AuthorizeStage(ctx, target.WorkspaceID, target.AgentID, actor, target.SessionName, takeoverID)
 				}

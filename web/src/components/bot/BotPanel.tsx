@@ -1,3 +1,4 @@
+import { BotActivityTab } from "@/components/bot/BotActivityTab";
 import { BotDesktopTab, type BotStageSurface } from "@/components/bot/BotDesktopTab";
 import { BotMemoryTab, isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
 import { BotRoutinesTab } from "@/components/bot/BotRoutinesTab";
@@ -22,7 +23,7 @@ import type { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import type { Workflow } from "@/lib/workflows";
 
-export type BotPanelTab = "routines" | "todos" | "memory" | "desktop";
+export type BotPanelTab = "routines" | "todos" | "memory" | "desktop" | "activity";
 
 export interface BotPanelProps {
   tab: BotPanelTab;
@@ -85,7 +86,7 @@ export interface BotPanelProps {
   onCompleteTakeover?: (takeover: BotTakeover, note: string) => void;
   onSkipTakeover?: (takeover: BotTakeover, note: string) => void;
   onBotMutated: () => void;
-  onOpenRun?: (runId: string) => void;
+  onOpenRun?: (runId: string, topicId?: string) => void;
   /** Reserve right padding in the tab strip when rendered inside a Sheet with an overlay close button. */
   insetClose?: boolean;
   className?: string;
@@ -193,7 +194,7 @@ export function BotPanel({
       <TabsList
         aria-label={t("bot.workbench.tabs")}
         className={cn(
-          "flex-none gap-1 border-b border-line-soft bg-surface px-3 desk:gap-1",
+          "flex-none gap-0.5 border-b border-line-soft bg-surface px-2",
           insetClose
             ? "min-h-[54px] items-stretch pr-12 pt-[var(--safe-top)]"
             : "h-[54px] items-stretch",
@@ -207,6 +208,12 @@ export function BotPanel({
           label={t("bot.workbench.tab.desktop")}
           count={desktopTabCount}
           dirty={desktopTabCount === 0 && desktopAlert}
+        />
+        <TabHeader
+          value="activity"
+          label={t("bot.workbench.tab.activity")}
+          count={0}
+          dirty={Boolean(bot.status.active_run_id)}
         />
       </TabsList>
 
@@ -303,6 +310,15 @@ export function BotPanel({
             onBotMutated={onBotMutated}
           />
         </TabsContent>
+
+        <TabsContent value="activity" className="m-0">
+          <BotActivityTab
+            config={config}
+            agentId={agent.id}
+            onOpenRun={(run) => onOpenRun?.(run.id, run.topic_id)}
+            onMutated={onBotMutated}
+          />
+        </TabsContent>
       </div>
     </Tabs>
   );
@@ -310,7 +326,7 @@ export function BotPanel({
 
 function TabHeader({ value, label, count, dirty = false }: { value: BotPanelTab; label: string; count: number; dirty?: boolean }) {
   return (
-    <TabsTrigger value={value} className="flex-1 justify-center gap-1 px-2 py-2.5 text-small">
+    <TabsTrigger value={value} className="min-w-0 flex-1 justify-center gap-1 whitespace-nowrap px-1.5 py-2.5 text-small">
       <span>{label}</span>
       {count > 0 ? (
         <span className="rounded-pill bg-surface-3 px-1.5 py-0.2 font-mono text-[10px] leading-4 text-ink-2 tabular-nums">

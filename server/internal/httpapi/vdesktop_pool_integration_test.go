@@ -114,7 +114,7 @@ func TestVirtualDesktopPoolDynamicSchedulingRelayAndStageRouting(t *testing.T) {
 	expectStatus(t, machinesResp, http.StatusOK, "list machines")
 
 	// Create Bot on hostA with desktop_source='pool' and grant topic message permission.
-	botID := env.createDualSlotAgent(ownerToken, wsID, hostA, "PoolBot", "public")
+	botID := env.createDualSlotAgent(ownerToken, wsID, hostA, "PoolBot", "private")
 	enResp := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{
 		"desktop_preference": "virtual_only",
 		"desktop_source":     "pool",
@@ -126,7 +126,7 @@ func TestVirtualDesktopPoolDynamicSchedulingRelayAndStageRouting(t *testing.T) {
 	env.grantAgentPermissions(ownerToken, wsID, botID, []v1.PermissionPoint{v1.PermTopicMessage})
 
 	// Create an Official Runtime Bot with desktop_source='auto' (must resolve to remote pool).
-	officialBotID := env.createDualSlotAgent(ownerToken, wsID, officialHost, "OfficialPoolBot", "public")
+	officialBotID := env.createDualSlotAgent(ownerToken, wsID, officialHost, "OfficialPoolBot", "private")
 	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET kind = 'official' WHERE id = $1`, officialHost); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestVirtualDesktopPoolDynamicSchedulingRelayAndStageRouting(t *testing.T) {
 	env.grantAgentPermissions(ownerToken, wsID, officialBotID, []v1.PermissionPoint{v1.PermTopicMessage})
 
 	// Create a third Bot to test capacity exhaustion across the 2 total pool slots.
-	thirdBotID := env.createDualSlotAgent(ownerToken, wsID, hostA, "OverflowBot", "public")
+	thirdBotID := env.createDualSlotAgent(ownerToken, wsID, hostA, "OverflowBot", "private")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+thirdBotID+"/bot/enable", ownerToken, map[string]any{
 		"desktop_preference": "virtual_only",
 		"desktop_source":     "pool",
@@ -511,8 +511,8 @@ func TestVirtualDesktopPoolPinnedHostScheduling(t *testing.T) {
 	heartbeat(tokenA, true)
 	heartbeat(tokenB, true)
 
-	bot1 := env.createDualSlotAgent(ownerToken, wsID, hostA, "PinnedBot", "public")
-	bot2 := env.createDualSlotAgent(ownerToken, wsID, hostA, "SecondBot", "public")
+	bot1 := env.createDualSlotAgent(ownerToken, wsID, hostA, "PinnedBot", "private")
+	bot2 := env.createDualSlotAgent(ownerToken, wsID, hostA, "SecondBot", "private")
 
 	// Config validation failures on enable.
 	for _, tc := range []struct {

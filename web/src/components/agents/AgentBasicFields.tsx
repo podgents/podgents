@@ -57,6 +57,8 @@ export interface AgentBasicFieldsProps {
   machines: Machine[] | null;
   errors: { name?: string; machine?: string; tool?: string; model?: string };
   disabled?: boolean;
+  /** True while Bot mode is enabled; locks visibility to private. */
+  botEnabled?: boolean;
   onChange: (patch: Partial<AgentDraft>) => void;
   onNameBlur?: () => void;
   /** Ask the selected machine to re-detect its tool catalog; the refresh control is hidden when absent. */
@@ -97,6 +99,7 @@ export function AgentBasicFields({
   machines,
   errors,
   disabled,
+  botEnabled = false,
   onChange,
   onNameBlur,
   onProbeTools,
@@ -325,12 +328,12 @@ export function AgentBasicFields({
   const visibilityField = (
     <FormField
       label={t("agent.field.visibility")}
-      hint={local ? undefined : creating ? undefined : t("agent.field.visibilityHint")}
+      hint={local || botEnabled ? undefined : creating ? undefined : t("agent.field.visibilityHint")}
     >
       <Segmented<Visibility>
-        disabled={disabled || local}
+        disabled={disabled || local || botEnabled}
         className="w-fit self-start"
-        value={draft.visibility}
+        value={botEnabled ? "private" : draft.visibility}
         onValueChange={(value) => onChange({ visibility: value })}
         options={[
           {

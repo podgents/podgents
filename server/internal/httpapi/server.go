@@ -496,6 +496,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/start", point(v1.PermTopicMessage), s.handleStartTopic)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/conclusions", point(v1.PermTopicManage), s.handlePostConclusion)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/work-items", point(v1.PermTopicMessage), s.handleListWorkItems)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/takeovers", point(v1.PermTopicMessage), s.handleListTopicTakeovers)
 			// Topic live stage relay: interactive human preview and takeover scoped to one topic agent.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/stage", human(), s.handleGetTopicStage)
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/stage/tickets", human(), s.handleCreateTopicStageTicket)

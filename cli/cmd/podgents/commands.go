@@ -1101,12 +1101,14 @@ func commandTable() []command {
 		{Path: []string{"bot", "takeover", "list"}, Args: 1, Summary: "list human takeover requests for a bot",
 			Flags: []cli.FlagDef{
 				{Name: "agent", Kind: cli.FlagString, Summary: "target bot agent id (defaults to self in agent runs)"},
+				{Name: "topic", Kind: cli.FlagString, Summary: "optional topic id filter"},
 				{Name: "status", Kind: cli.FlagString, Summary: "active, pending, in_control, completed, skipped, expired, cancelled or all"},
 			},
 			Run: runBotTakeoverList, Scope: "read", Output: "list"},
-		{Path: []string{"bot", "takeover", "request"}, Args: 1, Summary: "request non-blocking human takeover in the bot home topic",
+		{Path: []string{"bot", "takeover", "request"}, Args: 1, Summary: "request non-blocking human takeover in the active or specified topic",
 			Flags: []cli.FlagDef{
 				{Name: "agent", Kind: cli.FlagString, Summary: "target bot agent id (defaults to self in agent runs)"},
+				{Name: "topic", Kind: cli.FlagString, Summary: "optional target topic id (defaults to the current run topic or bot home)"},
 				{Name: "reason", Kind: cli.FlagString, Required: true, Summary: "clear summary of what the human needs to complete"},
 				{Name: "url", Kind: cli.FlagString, Summary: "optional target http/https URL requiring human action"},
 				{Name: "session", Kind: cli.FlagString, Summary: "optional agent-browser session name (defaults to the bot session)"},

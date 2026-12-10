@@ -112,6 +112,8 @@ export interface BotStatus {
   active_takeover_id?: string;
   active_takeover_status?: BotTakeoverStatus | "";
   active_run_id?: string;
+  active_run_topic_id?: string;
+  active_run_topic_title?: string;
   active_run_started_at?: string;
   active_wakeup_source?: BotWakeupSource | "";
   last_wake_at?: string;
@@ -508,6 +510,7 @@ export interface BotTakeoverCreateInput {
   reason: string;
   target_url?: string;
   session_name?: string;
+  topic_id?: string;
   expires_in_seconds?: number;
 }
 
@@ -517,6 +520,7 @@ export interface BotTakeoverResolveInput {
 
 export interface BotTakeoverFilter {
   status?: BotTakeoverStatus | "active" | "all";
+  topic_id?: string;
   limit?: number;
 }
 
@@ -1095,9 +1099,28 @@ export function listBotTakeovers(
 ) {
   const query = new URLSearchParams();
   if (filter?.status) query.set("status", filter.status);
+  if (filter?.topic_id) query.set("topic_id", filter.topic_id);
   if (filter?.limit && filter.limit > 0) query.set("limit", String(filter.limit));
   const suffix = query.toString() ? `/takeovers?${query.toString()}` : "/takeovers";
   return request<BotTakeover[]>(config, botPath(workspaceId, agentId, suffix), { signal });
+}
+
+export function listTopicTakeovers(
+  config: ClientConfig,
+  workspaceId: string,
+  topicId: string,
+  filter?: Omit<BotTakeoverFilter, "topic_id">,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams();
+  if (filter?.status) query.set("status", filter.status);
+  if (filter?.limit && filter.limit > 0) query.set("limit", String(filter.limit));
+  const suffix = query.toString() ? `/takeovers?${query.toString()}` : "/takeovers";
+  return request<BotTakeover[]>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/topics/${encodeURIComponent(topicId)}${suffix}`,
+    { signal },
+  );
 }
 
 export function requestBotTakeover(

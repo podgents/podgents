@@ -1317,9 +1317,12 @@ func runBotTakeoverList(inv *invocation) int {
 	if st := strings.TrimSpace(inv.flags.String("status")); st != "" {
 		query.Set("status", st)
 	}
+	if topicID := strings.TrimSpace(inv.flags.String("topic")); topicID != "" {
+		query.Set("topic_id", topicID)
+	}
 	return inv.runList(listSpec{
 		path:    botBasePath(ws, agentID) + "/takeovers",
-		columns: []string{"id", "status", "reason", "session_name", "controller_name", "expires_at", "created_at"},
+		columns: []string{"id", "topic_id", "status", "reason", "session_name", "controller_name", "expires_at", "created_at"},
 	}, query)
 }
 
@@ -1340,6 +1343,9 @@ func runBotTakeoverRequest(inv *invocation) int {
 		})
 	}
 	body := map[string]any{"reason": reason}
+	if topicID := strings.TrimSpace(inv.flags.String("topic")); topicID != "" {
+		body["topic_id"] = topicID
+	}
 	if rawURL := strings.TrimSpace(inv.flags.String("url")); rawURL != "" {
 		body["target_url"] = rawURL
 	}
