@@ -33,7 +33,11 @@ export function FormField({ label, hint, error, htmlFor, required, labelHidden, 
         // Keep label and aside in normal flow so narrow viewports wrap instead of overlapping.
         // A hidden label keeps `sr-only` alone: mixing it with `relative` cancels its absolute
         // position, leaving a one-pixel strip of text inside the field.
-        <div className={cn(labelHidden ? "sr-only" : "flex flex-wrap items-center justify-between gap-x-2 gap-y-1")}>
+        <div
+          className={cn(
+            labelHidden ? "sr-only" : "flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-1",
+          )}
+        >
           <FieldLabel htmlFor={htmlFor} className="min-w-0">
             {label}
             {required ? (

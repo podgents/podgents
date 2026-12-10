@@ -29,7 +29,13 @@ import {
 } from "@/lib/catalog";
 import { activeMachines, capabilityAllows, capabilityOf, isDesktopPiTarget, machineStateKey, usableTools, toolReasonKey } from "./runtime";
 import { launchArgsIssue } from "./launchArgs";
-import { modelOptionOf, modelOptionsOf, modelSelectionPatch } from "./modelOptions";
+import {
+  bundledThinkingLevelsOf,
+  compatibleThinkingLevel,
+  modelOptionOf,
+  modelOptionsOf,
+  modelSelectionPatch,
+} from "./modelOptions";
 import type { AgentDraft } from "./draft";
 
 export interface AgentBasicFieldsProps {
@@ -74,9 +80,6 @@ export interface AgentBasicFieldsProps {
   /** Toggles one built-in skill in the creation draft. */
   onToggleBuiltinSkill?: (skillId: string) => void;
 }
-
-/** Thinking levels the bundled Pi accepts for a reasoning model. */
-const BUNDLED_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high"];
 
 /**
  * Agent basic settings: name, visibility, machine, tool, model, prompt and working directory.
@@ -159,6 +162,7 @@ export function AgentBasicFields({
       title={t("agent.field.modelRefresh")}
       disabled={disabled || probingTools}
       onClick={onProbeTools}
+      className="-my-0.5 text-ink-3 hover:text-ink"
     >
       <RefreshCw className={cn("ic h-3.5 w-3.5", probingTools && "animate-spin")} aria-hidden="true" />
     </Button>
@@ -292,11 +296,9 @@ export function AgentBasicFields({
     </FormField>
   );
 
-  // A model that declared its levels offers exactly those; otherwise the standard Pi set applies.
-  const bundledThinkingOptions = selectedBundledModel?.thinking_levels?.length
-    ? ["off", ...selectedBundledModel.thinking_levels]
-    : BUNDLED_THINKING_LEVELS;
-  const bundledThinkingField = selectedBundledModel?.reasoning ? (
+  const bundledThinkingOptions = bundledThinkingLevelsOf(selectedBundledModel);
+  const bundledThinkingField =
+    bundledThinkingOptions.length > 0 ? (
     <FormField label={t("agent.field.thinking")} htmlFor="agent-bundled-thinking">
       <Select
         value={draft.thinking_level || TOOL_DEFAULT}
@@ -364,12 +366,24 @@ export function AgentBasicFields({
           const nextTools = usableTools(machine);
           const keepTool = nextTools.some((tool) => tool.tool === draft.tool);
           const fallback = nextTools[0]?.tool;
+          if (!keepTool) {
+            onChange({
+              machine_id: next,
+              tool: fallback ?? draft.tool,
+              model: "",
+              thinking_level: "",
+              fast_mode: false,
+            });
+            return;
+          }
+          const nextModels = modelOptionsOf(machine?.tools.find((tool) => tool.tool === draft.tool));
+          const nextModel = modelOptionOf(nextModels, draft.model);
           onChange({
             machine_id: next,
-            tool: keepTool ? draft.tool : (fallback ?? draft.tool),
-            model: keepTool ? draft.model : "",
-            thinking_level: keepTool ? draft.thinking_level : "",
-            fast_mode: keepTool ? draft.fast_mode : false,
+            tool: draft.tool,
+            model: draft.model,
+            thinking_level: compatibleThinkingLevel(nextModel, draft.thinking_level),
+            fast_mode: nextModel?.fast_tier ? draft.fast_mode : false,
           });
         }}
       >
@@ -405,7 +419,7 @@ export function AgentBasicFields({
             size="icon-xs"
             variant="ghost"
             aria-label={t("agent.field.desktopPiHint")}
-            className="text-ink-4 hover:text-ink-2"
+            className="-my-0.5 text-ink-4 hover:text-ink-2"
           >
             <Info className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>

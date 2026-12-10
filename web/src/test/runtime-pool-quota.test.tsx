@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
+import { AgentBasicFields } from "@/components/agents/AgentBasicFields";
 import {
   applyDraftPatch,
   countChanges,
+  createRuntimeSlotDraft,
   draftFrom,
   emptyDraft,
   toAgentWrite,
+  type RuntimePoolDraft,
 } from "@/components/agents/draft";
 import { RuntimePoolSection } from "@/components/agents/RuntimePoolEditor";
 import { QuotaCompactStrip, QuotaWindowGrid } from "@/components/quota/QuotaSummary";
@@ -18,7 +21,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
 import { PreferencesProvider } from "@/providers/preferences";
-import type { Agent, Machine, ToolQuota } from "@/lib/catalog";
+import type { Agent, Machine, ToolQuota, WorkspaceModel } from "@/lib/catalog";
 
 function wrap(node: ReactNode) {
   return (
@@ -82,6 +85,33 @@ const machines: Machine[] = [
         version: "0.4.0",
         authenticated: true,
         version_supported: true,
+        models: [
+          {
+            id: "gpt-5-codex",
+            label: "GPT-5 Codex",
+            thinking_levels: ["low", "medium", "high"],
+            default_thinking_level: "medium",
+          },
+          {
+            id: "gpt-5-mini",
+            label: "GPT-5 Mini",
+          },
+        ],
+      },
+      {
+        tool: "pi",
+        installed: true,
+        version: "1.9.0",
+        authenticated: true,
+        version_supported: true,
+        models: [
+          {
+            id: "google-ai-ultra/gemini-4-neon",
+            label: "Gemini 4 Neon",
+            thinking_levels: ["low", "medium", "high"],
+            default_thinking_level: "medium",
+          },
+        ],
       },
     ],
     tool_quotas: [sampleQuotaClaude],
@@ -90,6 +120,40 @@ const machines: Machine[] = [
     created_at: "2026-11-01T00:00:00Z",
     version: 1,
   },
+  {
+    id: "m-2",
+    name: "linux-runner",
+    os: "linux",
+    arch: "amd64",
+    daemon_state: "online",
+    last_seen_at: "2026-11-20T07:00:00Z",
+    tools: [
+      {
+        tool: "codex",
+        installed: true,
+        version: "0.4.0",
+        authenticated: true,
+        version_supported: true,
+        models: [
+          {
+            id: "gpt-5-codex",
+            label: "GPT-5 Codex",
+            thinking_levels: ["low", "medium"],
+            default_thinking_level: "low",
+          },
+        ],
+      },
+    ],
+    runtime_skills: [],
+    registrations: [{ workspace_id: "w-1", state: "active" }],
+    created_at: "2026-11-02T00:00:00Z",
+    version: 1,
+  },
+];
+
+const workspaceModels: WorkspaceModel[] = [
+  { id: "reasoner-1", name: "Reasoner 1", reasoning: true, thinking_levels: ["low", "high"] },
+  { id: "fast-1", name: "Fast 1", reasoning: false },
 ];
 
 describe("runtime pool draft synchronization", () => {
@@ -172,7 +236,125 @@ describe("runtime pool draft synchronization", () => {
     expect(write.runtime_pool?.slots).toHaveLength(2);
     expect(write.runtime_pool?.failover.allow_cross_tool).toBe(true);
   });
+
+  it("reads and writes independent thinking_level values for primary and backup slots", () => {
+    const baseAgent = {
+      id: "agent-2",
+      name: "Planner",
+      visibility: "private",
+      public: false,
+      enabled: true,
+      config_version: 3,
+      runtime_kind: "machine",
+      machine_id: "m-1",
+      tool: "pi",
+      model: "google-ai-ultra/gemini-4-neon",
+      thinking_level: "medium",
+      fast_mode: false,
+      launch_args: [],
+      role_prompt: "",
+      work_dir: "",
+      my_permission_points: [],
+      grantable_permission_points: [],
+      can_use: true,
+      skills: [],
+      runtime_skills: [],
+      mcp_servers: [],
+      variables: [],
+      avatar: "",
+      created_by: "u-1",
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+      runtime_pool: {
+        scheduling_mode: "priority",
+        failover: { enabled: true, allow_cross_tool: true, max_attempts: 3, cooldown_seconds: 300 },
+        slots: [
+          {
+            id: "primary",
+            enabled: true,
+            priority: 0,
+            weight: 1,
+            runtime_kind: "machine",
+            machine_id: "m-1",
+            tool: "pi",
+            model: "google-ai-ultra/gemini-4-neon",
+            thinking_level: "medium",
+            fast_mode: false,
+            launch_args: [],
+          },
+          {
+            id: "backup",
+            enabled: true,
+            priority: 1,
+            weight: 1,
+            runtime_kind: "machine",
+            machine_id: "m-1",
+            tool: "codex",
+            model: "gpt-5-codex",
+            thinking_level: "high",
+            fast_mode: false,
+            launch_args: [],
+          },
+        ],
+      },
+    } as Agent;
+
+    const base = draftFrom(baseAgent);
+    expect(base.thinking_level).toBe("medium");
+    expect(base.runtime_pool.slots[0]?.thinking_level).toBe("medium");
+    expect(base.runtime_pool.slots[1]?.thinking_level).toBe("high");
+
+    // Editing backup slot thinking level keeps primary unchanged and marks draft dirty.
+    const editedBackup = applyDraftPatch(base, {
+      runtime_pool: {
+        ...base.runtime_pool,
+        slots: [
+          base.runtime_pool.slots[0]!,
+          { ...base.runtime_pool.slots[1]!, thinking_level: "low" },
+        ],
+      },
+    });
+    expect(editedBackup.thinking_level).toBe("medium");
+    expect(editedBackup.runtime_pool.slots[1]?.thinking_level).toBe("low");
+    expect(countChanges(base, editedBackup)).toBe(1);
+
+    // Editing primary thinking level keeps backup unchanged.
+    const editedPrimary = applyDraftPatch(editedBackup, { thinking_level: "high" });
+    expect(editedPrimary.thinking_level).toBe("high");
+    expect(editedPrimary.runtime_pool.slots[0]?.thinking_level).toBe("high");
+    expect(editedPrimary.runtime_pool.slots[1]?.thinking_level).toBe("low");
+
+    const write = toAgentWrite(editedPrimary);
+    expect(write.thinking_level).toBe("high");
+    expect(write.runtime_pool?.slots[0]?.thinking_level).toBe("high");
+    expect(write.runtime_pool?.slots[1]?.thinking_level).toBe("low");
+  });
 });
+
+function ControlledPool({
+  initial,
+  serviceModels,
+  modelServiceConfigured,
+}: {
+  initial: RuntimePoolDraft;
+  serviceModels?: WorkspaceModel[];
+  modelServiceConfigured?: boolean;
+}) {
+  const [pool, setPool] = useState(initial);
+  return (
+    <>
+      <RuntimePoolSection
+        pool={pool}
+        machines={machines}
+        serviceModels={serviceModels}
+        modelServiceConfigured={modelServiceConfigured}
+        onChange={setPool}
+      />
+      <output data-testid="slot-1-thinking">{pool.slots[1]?.thinking_level ?? ""}</output>
+      <output data-testid="slot-1-model">{pool.slots[1]?.model ?? ""}</output>
+    </>
+  );
+}
 
 describe("RuntimePoolEditor component", () => {
   it("adds a backup slot when clicking add backup button", () => {
@@ -197,6 +379,158 @@ describe("RuntimePoolEditor component", () => {
     const nextPool = onChange.mock.calls[0]![0];
     expect(nextPool.slots).toHaveLength(2);
     expect(nextPool.slots[1].tool).toBe("codex");
+  });
+
+  it("shows thinking level selector for backup slots whose model supports it and resets on model or tool change", () => {
+    const base = applyDraftPatch(emptyDraft(), {
+      machine_id: "m-1",
+      tool: "pi",
+      model: "google-ai-ultra/gemini-4-neon",
+      thinking_level: "medium",
+    });
+    const initialPool: RuntimePoolDraft = {
+      ...base.runtime_pool,
+      slots: [
+        base.runtime_pool.slots[0]!,
+        createRuntimeSlotDraft(
+          {
+            id: "backup-1",
+            machine_id: "m-1",
+            tool: "codex",
+            model: "gpt-5-codex",
+            thinking_level: "high",
+          },
+          1,
+        ),
+      ],
+    };
+
+    render(wrap(<ControlledPool initial={initialPool} />));
+
+    const thinkingTrigger = screen.getByRole("combobox", { name: "思考等级" });
+    expect(thinkingTrigger).toHaveTextContent("high");
+
+    // Pick a different thinking level on the backup slot.
+    fireEvent.click(thinkingTrigger);
+    fireEvent.click(screen.getByRole("option", { name: "low" }));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("low");
+
+    // Switch back to tool default.
+    fireEvent.click(screen.getByRole("combobox", { name: "思考等级" }));
+    fireEvent.click(screen.getByRole("option", { name: "工具默认" }));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("");
+
+    // Set high again, then switch to a model without thinking levels: selector hides and value clears.
+    fireEvent.click(screen.getByRole("combobox", { name: "思考等级" }));
+    fireEvent.click(screen.getByRole("option", { name: "high" }));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("high");
+
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByText("GPT-5 Mini"));
+    expect(screen.getByTestId("slot-1-model")).toHaveTextContent("gpt-5-mini");
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("");
+    expect(screen.queryByRole("combobox", { name: "思考等级" })).toBeNull();
+
+    // Pick GPT-5 Codex again: default_thinking_level ("medium") is restored.
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByText("GPT-5 Codex"));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("medium");
+    expect(screen.getByRole("combobox", { name: "思考等级" })).toHaveTextContent("medium");
+
+    // Switch tool to claude-code: model and thinking level clear cleanly.
+    fireEvent.click(screen.getByRole("combobox", { name: "执行工具" }));
+    fireEvent.click(screen.getByRole("option", { name: "Claude Code" }));
+    expect(screen.getByTestId("slot-1-model")).toHaveTextContent("");
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("");
+    expect(screen.queryByRole("combobox", { name: "思考等级" })).toBeNull();
+  });
+
+  it("falls back incompatible thinking_level when switching a backup slot to another machine", () => {
+    const base = applyDraftPatch(emptyDraft(), { machine_id: "m-1", tool: "claude-code" });
+    const initialPool: RuntimePoolDraft = {
+      ...base.runtime_pool,
+      slots: [
+        base.runtime_pool.slots[0]!,
+        createRuntimeSlotDraft(
+          {
+            id: "backup-1",
+            machine_id: "m-1",
+            tool: "codex",
+            model: "gpt-5-codex",
+            thinking_level: "high",
+          },
+          1,
+        ),
+      ],
+    };
+
+    render(wrap(<ControlledPool initial={initialPool} />));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("high");
+
+    // m-2 only supports ["low", "medium"] with default "low", so "high" falls back to "low".
+    fireEvent.click(screen.getByRole("combobox", { name: "执行机器" }));
+    fireEvent.click(screen.getByRole("option", { name: /linux-runner/ }));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("low");
+  });
+
+  it("shows thinking level for bundled reasoning models on backup slots", () => {
+    const base = applyDraftPatch(emptyDraft(), { machine_id: "m-1", tool: "claude-code" });
+    const initialPool: RuntimePoolDraft = {
+      ...base.runtime_pool,
+      slots: [
+        base.runtime_pool.slots[0]!,
+        createRuntimeSlotDraft(
+          {
+            id: "backup-official",
+            runtime_kind: "official",
+            machine_id: "",
+            tool: "pi",
+            model: "reasoner-1",
+            thinking_level: "high",
+          },
+          1,
+        ),
+      ],
+    };
+
+    render(wrap(<ControlledPool initial={initialPool} serviceModels={workspaceModels} modelServiceConfigured />));
+    expect(screen.getByRole("combobox", { name: "思考等级" })).toHaveTextContent("high");
+
+    // Switching to non-reasoning model clears thinking_level and hides selector.
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByRole("option", { name: "Fast 1" }));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("");
+    expect(screen.queryByRole("combobox", { name: "思考等级" })).toBeNull();
+  });
+
+  it("keeps model and thinking level label rows at uniform height when model refresh button is shown", () => {
+    const draft = applyDraftPatch(emptyDraft(), {
+      machine_id: "m-1",
+      tool: "pi",
+      model: "google-ai-ultra/gemini-4-neon",
+      thinking_level: "medium",
+    });
+
+    render(
+      wrap(
+        <AgentBasicFields
+          draft={draft}
+          machines={machines}
+          errors={{}}
+          onChange={() => {}}
+          onProbeTools={() => {}}
+        />,
+      ),
+    );
+
+    const refreshBtn = screen.getByRole("button", { name: "重新探测模型" });
+    const modelHeader = refreshBtn.parentElement?.parentElement;
+    const thinkingLabel = screen.getByText("思考等级");
+    const thinkingHeader = thinkingLabel.parentElement;
+
+    expect(modelHeader?.className).toContain("min-h-5");
+    expect(thinkingHeader?.className).toContain("min-h-5");
+    expect(refreshBtn.className).toContain("-my-0.5");
   });
 });
 

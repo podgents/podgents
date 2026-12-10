@@ -1,5 +1,5 @@
 import type { AgentDraft } from "./draft";
-import type { MachineTool, ModelOption } from "@/lib/catalog";
+import type { MachineTool, ModelOption, WorkspaceModel } from "@/lib/catalog";
 
 /**
  * An agent's model options are selectable only when the tool reports a catalog;
@@ -9,6 +9,9 @@ import type { MachineTool, ModelOption } from "@/lib/catalog";
 
 type ModelSelectionPatch = Pick<AgentDraft, "model" | "thinking_level" | "fast_mode">;
 
+/** Thinking levels the bundled Pi accepts for a reasoning model without an explicit list. */
+export const BUNDLED_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high"];
+
 export function modelOptionsOf(tool?: MachineTool): ModelOption[] {
   return tool?.models ?? [];
 }
@@ -16,6 +19,23 @@ export function modelOptionsOf(tool?: MachineTool): ModelOption[] {
 export function modelOptionOf(models: ModelOption[], id: string): ModelOption | undefined {
   if (!id) return undefined;
   return models.find((model) => model.id === id);
+}
+
+/** Thinking levels offered for a workspace model service entry; empty when reasoning is unsupported. */
+export function bundledThinkingLevelsOf(model?: WorkspaceModel): string[] {
+  if (!model?.reasoning) return [];
+  if (!model.thinking_levels?.length) return BUNDLED_THINKING_LEVELS;
+  return Array.from(new Set(["off", ...model.thinking_levels]));
+}
+
+/**
+ * Keeps the current thinking level only if the target model supports it;
+ * otherwise falls back to that model's default or clears it.
+ */
+export function compatibleThinkingLevel(model: ModelOption | undefined, current: string): string {
+  if (!model?.thinking_levels?.length) return "";
+  if (current && model.thinking_levels.includes(current)) return current;
+  return model.default_thinking_level ?? "";
 }
 
 /**
