@@ -1,8 +1,10 @@
 package executor
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -66,14 +68,121 @@ func TestOfficialRuntimeEnvWritesModelConfig(t *testing.T) {
 	if strings.Contains(content, "sk-official-test") {
 		t.Fatal("models.json must reference the key variable, not contain the key")
 	}
+
+	settingsData, err := os.ReadFile(filepath.Join(home, "ws-1", "agent-1", "settings.json"))
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+	var settings struct {
+		DefaultTools []string `json:"defaultTools"`
+	}
+	if err := json.Unmarshal(settingsData, &settings); err != nil {
+		t.Fatalf("parse settings.json: %v", err)
+	}
+	if !reflect.DeepEqual(settings.DefaultTools, []string{"+codemode"}) {
+		t.Fatalf("defaultTools = %v, want [+codemode]", settings.DefaultTools)
+	}
+}
+
+func TestOfficialRuntimeEnvPreservesExistingPiSettings(t *testing.T) {
+	home := t.TempDir()
+	agentHome := filepath.Join(home, "ws-1", "agent-1")
+	if err := os.MkdirAll(agentHome, 0o700); err != nil {
+		t.Fatalf("mkdir agent home: %v", err)
+	}
+	settingsPath := filepath.Join(agentHome, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte(`{"deviceId":"dev-1"}`), 0o600); err != nil {
+		t.Fatalf("seed settings.json: %v", err)
+	}
+
+	executor := &Executor{opts: Options{RuntimeHome: home}}
+	if _, _, err := executor.officialRuntimeEnv(officialLease(), "ws-1"); err != nil {
+		t.Fatalf("officialRuntimeEnv: %v", err)
+	}
+
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+	var merged map[string]any
+	if err := json.Unmarshal(raw, &merged); err != nil {
+		t.Fatalf("parse settings.json: %v", err)
+	}
+	if merged["deviceId"] != "dev-1" {
+		t.Fatalf("deviceId = %v, want dev-1", merged["deviceId"])
+	}
+	if !reflect.DeepEqual(merged["defaultTools"], []any{"+codemode"}) {
+		t.Fatalf("defaultTools = %v, want [+codemode]", merged["defaultTools"])
+	}
+
+	// Explicit defaultTools overrides in the managed home must remain intact across runs.
+	custom := `{"deviceId":"dev-1","defaultTools":["-codemode"]}`
+	if err := os.WriteFile(settingsPath, []byte(custom), 0o600); err != nil {
+		t.Fatalf("write custom settings.json: %v", err)
+	}
+	if _, _, err := executor.officialRuntimeEnv(officialLease(), "ws-1"); err != nil {
+		t.Fatalf("officialRuntimeEnv with override: %v", err)
+	}
+	after, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read overridden settings.json: %v", err)
+	}
+	if string(after) != custom {
+		t.Fatalf("settings.json = %s, want explicit override %s untouched", string(after), custom)
+	}
+}
+
+func TestOfficialRuntimeEnvRecoversInvalidPiSettings(t *testing.T) {
+	home := t.TempDir()
+	agentHome := filepath.Join(home, "ws-1", "agent-1")
+	if err := os.MkdirAll(agentHome, 0o700); err != nil {
+		t.Fatalf("mkdir agent home: %v", err)
+	}
+	settingsPath := filepath.Join(agentHome, "settings.json")
+	executor := &Executor{opts: Options{RuntimeHome: home}}
+
+	for _, seed := range []string{"{broken", `{"defaultTools":null}`, `{"defaultTools":"codemode"}`} {
+		if err := os.WriteFile(settingsPath, []byte(seed), 0o600); err != nil {
+			t.Fatalf("seed %q: %v", seed, err)
+		}
+		if _, _, err := executor.officialRuntimeEnv(officialLease(), "ws-1"); err != nil {
+			t.Fatalf("officialRuntimeEnv for seed %q: %v", seed, err)
+		}
+		data, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatalf("read settings.json for seed %q: %v", seed, err)
+		}
+		var parsed struct {
+			DefaultTools []string `json:"defaultTools"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			t.Fatalf("parse settings.json for seed %q: %v", seed, err)
+		}
+		if !reflect.DeepEqual(parsed.DefaultTools, []string{"+codemode"}) {
+			t.Fatalf("seed %q: defaultTools = %v, want [+codemode]", seed, parsed.DefaultTools)
+		}
+	}
 }
 
 // Runs on a user-connected machine carry no model service and must stay untouched.
 func TestOfficialRuntimeEnvSkipsMachineRuns(t *testing.T) {
-	executor := &Executor{opts: Options{RuntimeHome: t.TempDir()}}
-	env, model, err := executor.officialRuntimeEnv(&v1.RunLease{Model: "sonnet"}, "ws-1")
+	home := t.TempDir()
+	executor := &Executor{opts: Options{RuntimeHome: home}}
+	env, model, err := executor.officialRuntimeEnv(&v1.RunLease{
+		AgentID:   "agent-1",
+		Tool:      "pi",
+		Model:     "sonnet",
+		Execution: &v1.RunExecution{Tool: "pi"},
+	}, "ws-1")
 	if err != nil || len(env) != 0 || model != "" {
 		t.Fatalf("machine run = (%v, %q, %v), want nothing injected", env, model, err)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatalf("read runtime home: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("machine run created runtime home files: %v", entries)
 	}
 }
 
