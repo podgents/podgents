@@ -32,6 +32,7 @@ type fakeDockerHost struct {
 	now          time.Time
 	verifyErr    error
 	runFn        func(ctx context.Context, name string, args ...string) ([]byte, int, error)
+	runSplitFn   func(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error)
 	elevatedFn   func(ctx context.Context, filePath string, args ...string) (int, bool, error)
 	launchFn     func(exePath string, args ...string) error
 	elevatedLog  [][]string
@@ -73,6 +74,14 @@ func (f *fakeDockerHost) Run(ctx context.Context, name string, args ...string) (
 		return f.runFn(ctx, name, args...)
 	}
 	return nil, 1, errors.New("unexpected command")
+}
+
+func (f *fakeDockerHost) RunSplit(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+	if f.runSplitFn != nil {
+		return f.runSplitFn(ctx, name, args...)
+	}
+	out, code, err := f.Run(ctx, name, args...)
+	return out, nil, code, err
 }
 
 func (f *fakeDockerHost) RunElevated(ctx context.Context, filePath string, args ...string) (int, bool, error) {

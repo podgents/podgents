@@ -69,12 +69,16 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	backends := opts.Backends
 	if len(backends) == 0 {
 		backends = map[string]Backend{
 			v1.VirtualDesktopBackendXvfb:    &XvfbBackend{DataDir: opts.DataDir, SelfBinary: opts.SelfBinary, GOOS: goos},
 			v1.VirtualDesktopBackendBoxLite: &BoxLiteBackend{DataDir: opts.DataDir, GOOS: goos, GOARCH: goarch},
-			v1.VirtualDesktopBackendDocker:  &DockerBackend{DataDir: opts.DataDir, GOOS: goos, GOARCH: goarch},
+			v1.VirtualDesktopBackendDocker:  &DockerBackend{DataDir: opts.DataDir, GOOS: goos, GOARCH: goarch, Logger: logger},
 		}
 	}
 	probeHealth := opts.ProbeHealth
@@ -88,10 +92,6 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
-	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.Default()
 	}
 	checkEvery := opts.IdleCheckEvery
 	if checkEvery <= 0 {
