@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.1.0.7] - 2026-12-10 — controlplane
+
+### Added
+
+- Extensible Agent Integrations Hub (`0024_feishu_and_agent_integrations`) with vault-encrypted credentials, provider catalog, CRUD/test/reconnect/send/thread management endpoints, `Agent.Integrations` hydration, and `agent.integration.updated` events.
+- Bidirectional Feishu (Lark) integration supporting WebSocket long connections, HTTP Event/Card Callbacks, QR device provisioning, DM and group `@mention` topic routing, slash commands (`/help`, `/new`, `/status`, `/bind`), external identity binding, interactive approval cards, and proactive outbound messaging.
+- Feishu alerting channel provider (Custom Bot Webhook and App Bot push) and personal Feishu notification push channels for workspace members.
+- Virtual desktop image version catalog in `/api/v1/meta` (`repository`, `recommended_tag`, `recommended_image`, `available_tags`) and in-place pooled instance upgrade endpoint (`POST /api/v1/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/upgrade`).
+
+## [0.1.0.7] - 2026-12-10 — web
+
+### Added
+
+- Agent Integrations Hub UI (`AgentIntegrationsPane`, `FeishuIntegrationModal`, `QrCodeSvg`, `IntegrationBindPage`) supporting Feishu QR provisioning, App Bot (WebSocket/Webhook), Group Webhook setup, thread management, external identity binding, and connected provider badges on console Agent widgets.
+- Workspace alerting Feishu channel configuration (`AlertChannelDialog`, `AlertsView`) and personal Feishu notification push settings (`FeishuPushCard` in `NotificationsPane`).
+- Virtual desktop image update prompts, official version picker, custom image/tag input, same-tag force pull, and per-instance or batch pool upgrade controls across `VirtualDesktopCard`, `VirtualDesktopPoolCard`, and `MachineDetail`.
+- Inline `ForegroundRequestCard` in `MessageStream` for desktop and browser foreground approvals and active takeover notices across Topics, Console cards, Bot workbench, and Bot drawer, with non-duplicate fallback toasts.
+
+### Fixed
+
+- Kept embedded Live Stage views docked in their inline sidebars instead of popping open collapsed panels or floating windows on foreground activity.
+
+## [0.1.0.7] - 2026-12-10 — daemon
+
+### Added
+
+- `podgents integration` CLI commands (`catalog`, `list`, `get`, `create`, `update`, `delete`, `test`, `reconnect`, `send`, `threads`, `unbind-thread`) and `podgents alert channel` management (`create`, `delete`, `test`, `--secrets-file`, `--clear-secrets`).
+- Virtual desktop `running_image` / `image_digest` tracking and `ForcePull` / `--pull` support across local and pooled Docker backends (`vdesktop prepare/start/restart`), pulling target images before recreating containers while preserving `/home/podgents` volumes.
+- Headed `agent-browser` (`--headed`, `AGENT_BROWSER_HEADED`) foreground gate interception and `agent_id` / `topic_id` / `topic_title` attribution propagation.
+
+### Fixed
+
+- Hardened `agent-desktop` foreground gate inspection (nested `batch` args, `open-system-surface`, `key-down`/`key-up`, `restore`/`maximize`, untargeted `press`, `launch --no-attach|--arg`, `permissions --guide`, `AGENT_DESKTOP_HEADED`, `@<snapshot>:eN` ref resolution, and stricter window/app matching).
+- Stopped freezing the default virtual desktop image tag into `daemon.yaml` when patching unrelated settings, and rejected failed streaming image pulls with config rollback.
+
+## [0.1.0-7] - 2026-12-10 — desktop
+
+### Changed
+
+- Redesigned the foreground takeover shield (`shield.html`, `shield-bar.html`) with a click-through prismatic aurora frame, optical HUD corners, live action pulse sweeps, animated PodGents mascot capsule, aurora agent cursor, and real-time localized action telemetry.
+
+### Fixed
+
+- Prevented `StageWindowController` from auto-opening floating or docked mini-windows when Live Stage presentation is set to `embedded`, and added OS notification fallback when the main window is hidden during foreground requests.
+- Aligned foreground state contracts and guarded against stale shield telemetry.
+
 ## [0.1.0.6] - 2026-12-10 — controlplane
 
 ### Added
