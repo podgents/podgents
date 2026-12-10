@@ -242,4 +242,71 @@ describe("LogsModule live pod polling stability", () => {
     expect(screen.getByRole("radio", { name: "历史日志" })).toHaveAttribute("aria-checked", "true");
     expect(mockGetAppInstanceLogs).toHaveBeenCalledTimes(1);
   });
+
+  it("selects non-first initialTarget pod once livePods finish loading asynchronously", async () => {
+    mockGetAppInstanceLogs.mockReset();
+    mockGetAppInstanceLogs.mockResolvedValue({
+      pod: "checkout-api-second",
+      cluster_id: "c-1",
+      namespace: "pg-prod",
+      container: "app",
+      lines: [],
+      returned: 0,
+      truncated: false,
+    });
+
+    const prevSnapshot = mockInstancesSnapshot.current;
+    mockInstancesSnapshot.current = {
+      ...prevSnapshot,
+      clusters: [],
+    };
+
+    const app = { id: "app-1", name: "checkout-api", source: "image", owner_id: "u1" } as never;
+    const environment = { id: "env-1", name: "prod" } as never;
+    const initialTarget = { pod: "checkout-api-second", clusterId: "c-1" };
+
+    const { rerender } = render(
+      wrap(<LogsModule app={app} environment={environment} initialTarget={initialTarget} />),
+    );
+    expect(mockGetAppInstanceLogs).not.toHaveBeenCalled();
+
+    // Instances load asynchronously with two pods; initialTarget must pick the second pod, not the first.
+    mockInstancesSnapshot.current = {
+      ...prevSnapshot,
+      clusters: [
+        {
+          cluster_id: "c-1",
+          cluster: "hk-prod-1",
+          namespace: "pg-prod",
+          pods: [
+            {
+              name: "checkout-api-first",
+              cluster_id: "c-1",
+              cluster: "hk-prod-1",
+              namespace: "pg-prod",
+              phase: "Running",
+              ready: true,
+              restarts: 0,
+              containers: [{ name: "app", ready: true, restarts: 0, state: "running" }],
+            },
+            {
+              name: "checkout-api-second",
+              cluster_id: "c-1",
+              cluster: "hk-prod-1",
+              namespace: "pg-prod",
+              phase: "Running",
+              ready: true,
+              restarts: 0,
+              containers: [{ name: "app", ready: true, restarts: 0, state: "running" }],
+            },
+          ],
+        },
+      ],
+    };
+    rerender(wrap(<LogsModule app={app} environment={environment} initialTarget={initialTarget} />));
+
+    await waitFor(() => expect(mockGetAppInstanceLogs).toHaveBeenCalledTimes(1));
+    expect(mockGetAppInstanceLogs.mock.calls[0]?.[4]).toBe("checkout-api-second");
+    mockInstancesSnapshot.current = prevSnapshot;
+  });
 });

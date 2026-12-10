@@ -162,7 +162,7 @@ export function LogsModule({
   const initialPod = initialTarget?.pod ?? "";
   const initialClusterId = initialTarget?.clusterId ?? "";
 
-  // Sync navigation from DeploymentModule directly to that Pod in live mode once per target.
+  // Sync navigation from DeploymentModule directly to that Pod in live mode once livePods load.
   useEffect(() => {
     if (!initialPod) {
       appliedInitialTargetRef.current = "";
@@ -170,14 +170,9 @@ export function LogsModule({
     }
     const targetSig = `${initialClusterId}:${initialPod}`;
     if (appliedInitialTargetRef.current === targetSig) return;
-    if (initialClusterId) {
-      appliedInitialTargetRef.current = targetSig;
-      setInstance(initialPod);
-      setMode("live");
-      setSelectedPodKey(targetSig);
-      return;
-    }
-    const match = livePods.find((item) => item.pod.name === initialPod);
+    const match = initialClusterId
+      ? livePods.find((item) => item.key === targetSig)
+      : livePods.find((item) => item.pod.name === initialPod);
     if (!match) return;
     appliedInitialTargetRef.current = targetSig;
     setInstance(initialPod);

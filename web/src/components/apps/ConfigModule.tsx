@@ -336,6 +336,12 @@ export function ConfigModule({
     }
   };
 
+  const otherEnvironments = useMemo(
+    () => environments.filter((item) => item.id !== environment?.id),
+    [environments, environment?.id],
+  );
+  const canDeploy = session.can("app.release.deploy");
+
   if (!environment) {
     return (
       <Card>
@@ -355,12 +361,6 @@ export function ConfigModule({
   if (configState.failure) {
     return <ErrorNotice failure={configState.failure} onRetry={configState.reload} />;
   }
-
-  const otherEnvironments = useMemo(
-    () => environments.filter((item) => item.id !== environment?.id),
-    [environments, environment?.id],
-  );
-  const canDeploy = session.can("app.release.deploy");
 
   return (
     <div className="flex flex-col gap-4 animate-rise">
