@@ -454,6 +454,14 @@
       "app_scoped": false,
       "min_user_role": "admin",
       "elevatable": true
+    },
+    {
+      "point": "workspace.audit.read",
+      "category": "workspace_admin",
+      "label_key": "perm.workspace.audit_read",
+      "app_scoped": false,
+      "min_user_role": "admin",
+      "elevatable": false
     }
   ],
   "roles": [

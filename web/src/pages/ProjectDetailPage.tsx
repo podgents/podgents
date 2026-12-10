@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Archive, ArchiveRestore, ArrowUpRight, Link2, Pencil } from "lucide-react";
 
+import { targetToneOf, worstTone, type AppHealthTone } from "@/components/apps/shared";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { ProjectMark } from "@/components/avatars/EntityMarks";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -18,19 +19,21 @@ import { NewTopicButton } from "@/components/shell/NewTopicButton";
 import { Button } from "@/components/ui/button";
 import { EmptyHint } from "@/components/ui/empty";
 import { EntityLink } from "@/components/ui/entity-link";
-import { Pill } from "@/components/ui/pill";
+import { Pill, StatusDot } from "@/components/ui/pill";
 import { Segmented } from "@/components/ui/segmented";
 import { StatePanel } from "@/components/ui/state-panel";
 import { Timeline, TimelineIndicator, TimelineItem, TimelineSeparator } from "@/components/ui/timeline";
 import { useToast } from "@/components/ui/toast";
-import { useApps } from "@/hooks/useDelivery";
+import { useAppEnvironmentIndex, useApps } from "@/hooks/useDelivery";
+import { useEnvironments } from "@/hooks/useInfra";
 import { useMembers } from "@/hooks/useMembers";
 import { useProjectDetails } from "@/hooks/useProjectDetails";
 import { useFormat } from "@/lib/useFormat";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
-import { setProjectArchived, type TopicStatus } from "@/lib/catalog";
+import { canManageProject, setProjectArchived, type TopicStatus } from "@/lib/catalog";
+import type { App } from "@/lib/delivery";
 import { ApiFailure } from "@/lib/errors";
 
 type TopicFilter = "all" | "open" | "closed";
@@ -51,6 +54,9 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
   const { project, allProjects, loading, failure, reload } = useProjectDetails(session.config, projectId);
   const { members } = useMembers(session.config);
   const appsState = useApps(session.config);
+  const environmentsState = useEnvironments(session.config);
+  const environments = environmentsState.data ?? [];
+  const envIndex = useAppEnvironmentIndex(session.config, environments);
   const [editing, setEditing] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const { toast } = useToast();
@@ -61,12 +67,33 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
 
   const creator = members.find((member) => member.user_id === project?.created_by);
   const creatorLabel = creator ? memberName(creator) : project?.created_by.slice(0, 8) ?? "";
-  const canManage = Boolean(project && (project.created_by === session.user?.id || session.can("collab.project.manage")));
+  const canManage = Boolean(project && canManageProject(session, project));
+  const canCreateTopic = canManage && session.can("collab.topic.create");
 
-  const appNames = useMemo(
-    () => new Map((appsState.data ?? []).map((app) => [app.id, app.name])),
+  const appsById = useMemo(
+    () => new Map((appsState.data ?? []).map((app) => [app.id, app])),
     [appsState.data],
   );
+  const linkedApps = useMemo(
+    () => (project?.apps ?? []).map((appId) => appsById.get(appId)).filter((app): app is App => Boolean(app)),
+    [project?.apps, appsById],
+  );
+  const envKnown = Boolean(envIndex.data) || environments.length === 0;
+  const appEnvRows = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; tone: AppHealthTone }[]>();
+    for (const app of linkedApps) {
+      const perEnv = envIndex.data?.byApp.get(app.id);
+      const rows = environments
+        .filter((env) => perEnv?.has(env.id))
+        .map((env) => ({
+          id: env.id,
+          name: env.name,
+          tone: targetToneOf(perEnv?.get(env.id)?.states ?? []),
+        }));
+      map.set(app.id, rows);
+    }
+    return map;
+  }, [linkedApps, environments, envIndex.data]);
 
   const appOwners = useMemo(() => {
     const owners = new Map<string, Array<{ id: string; name: string }>>();
@@ -189,7 +216,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
                         objectName={project.name}
                         canManage={canManage}
                       />
-                      <NewTopicButton projectId={project.id} />
+                      {canCreateTopic ? <NewTopicButton projectId={project.id} /> : null}
                     </>
                   )}
                   {canManage ? (
@@ -277,7 +304,11 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
                   prop="box"
                   expression="idle"
                   size="sm"
-                  action={<NewTopicButton projectId={project.id} className="h-7 px-2.5 text-mini" />}
+                  action={
+                    !project.archived_at && canCreateTopic ? (
+                      <NewTopicButton projectId={project.id} className="h-7 px-2.5 text-mini" />
+                    ) : undefined
+                  }
                 />
               ) : filteredTopics.length === 0 ? (
                 <EmptyHint className="py-10" title={t("projects.topicFilter.empty")} />
@@ -320,43 +351,63 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
           }
           rail={
             <>
-              <SectionCard title={t("projects.apps")} count={project.apps.length} bodyClassName="px-3 pb-3 pt-1">
-                {project.apps.length === 0 ? (
+              <SectionCard title={t("projects.apps")} count={linkedApps.length} bodyClassName="px-3 pb-3 pt-1">
+                {linkedApps.length === 0 ? (
                   <p className="m-0 px-1 py-3 text-small text-ink-4">{t("projects.noApps")}</p>
                 ) : (
                   <div className="flex flex-col gap-1.5">
-                    {project.apps.map((appId) => {
-                      const others = (appOwners.get(appId) ?? []).filter((item) => item.id !== project.id);
-                      const name = appNames.get(appId) ?? appId.slice(0, 8);
+                    {linkedApps.map((app) => {
+                      const others = (appOwners.get(app.id) ?? []).filter((item) => item.id !== project.id);
+                      const envRows = appEnvRows.get(app.id) ?? [];
+                      const overallTone: AppHealthTone = envKnown ? worstTone(envRows.map((row) => row.tone)) : "off";
                       return (
                         <div
-                          key={appId}
-                          className="group relative flex items-center gap-2.5 rounded-lg border border-line-soft bg-surface-2 p-2 transition-colors duration-150 hover:border-sage-300 hover:bg-surface"
+                          key={app.id}
+                          className="group relative flex flex-col gap-2 rounded-lg border border-line-soft bg-surface-2 p-2.5 transition-colors duration-150 hover:border-sage-300 hover:bg-surface"
                         >
                           <a
-                            href={`#/apps/${appId}`}
-                            aria-label={name}
+                            href={`#/apps/${app.id}`}
+                            aria-label={app.name}
                             className="absolute inset-0 z-0 rounded-lg focus-visible:outline-none focus-visible:shadow-ring"
                           />
-                          <ProjectAppMonogram id={appId} name={name} size={30} className="pointer-events-none relative z-10" />
-                          <div className="pointer-events-none relative z-10 min-w-0 flex-1">
-                            <span className="block truncate text-mini font-medium text-ink">{name}</span>
-                            {others.length > 0 ? (
-                              <span className="flex items-center gap-1 truncate text-[10.5px] text-ink-4">
-                                <EntityLink
-                                  kind="project"
-                                  id={others[0]!.id}
-                                  name={t("projects.alsoIn", { name: others[0]!.name })}
-                                  className="text-ink-4"
-                                />
-                                {others.length > 1 ? <span>+{others.length - 1}</span> : null}
-                              </span>
-                            ) : null}
+                          <div className="pointer-events-none relative z-10 flex items-center gap-2.5">
+                            <ProjectAppMonogram id={app.id} name={app.name} size={30} />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-mini font-medium text-ink">{app.name}</span>
+                                {envKnown && envRows.length > 0 ? <StatusDot tone={overallTone} /> : null}
+                              </div>
+                              {others.length > 0 ? (
+                                <span className="pointer-events-auto flex items-center gap-1 truncate text-[10.5px] text-ink-4">
+                                  <EntityLink
+                                    kind="project"
+                                    id={others[0]!.id}
+                                    name={t("projects.alsoIn", { name: others[0]!.name })}
+                                    className="text-ink-4"
+                                  />
+                                  {others.length > 1 ? <span>+{others.length - 1}</span> : null}
+                                </span>
+                              ) : null}
+                            </div>
+                            <ArrowUpRight
+                              className="ic h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                              aria-hidden="true"
+                            />
                           </div>
-                          <ArrowUpRight
-                            className="ic pointer-events-none relative z-10 h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-                            aria-hidden="true"
-                          />
+                          {envRows.length > 0 ? (
+                            <div className="relative z-20 flex flex-wrap gap-1.5 pl-[40px]">
+                              {envRows.map((env) => (
+                                <a
+                                  key={env.id}
+                                  href={`#/apps/${app.id}/${env.id}/deploy`}
+                                  className="inline-flex items-center gap-1.5 rounded-pill border border-line-soft bg-surface px-2 py-0.5 text-micro text-ink-2 transition-colors hover:border-sage-300 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
+                                >
+                                  <StatusDot tone={env.tone} />
+                                  <span className="max-w-[110px] truncate">{env.name}</span>
+                                </a>
+                              ))}
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })}

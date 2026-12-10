@@ -21,6 +21,7 @@ import (
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/alerting"
 	"github.com/podgents/podgents/server/internal/app"
+	"github.com/podgents/podgents/server/internal/audit"
 	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/bot"
 	"github.com/podgents/podgents/server/internal/botstage"
@@ -58,6 +59,11 @@ import (
 // FileVisibility reports whether a user may access a file; false is treated as resource-not-found.
 type FileVisibility interface {
 	CanAccessFile(ctx context.Context, workspaceID, fileID, userID string) (bool, error)
+}
+
+// TopicVisibility reports whether a user may view a topic; used to filter workspace event streams.
+type TopicVisibility interface {
+	CanViewTopic(ctx context.Context, workspaceID, topicID, userID string) (bool, error)
 }
 
 // Server aggregates control-plane dependencies. All are interfaces or values so contract tests can inject them.
@@ -126,6 +132,8 @@ type Server struct {
 	Alerting *alerting.Service
 	// Ops provides responsible-agent assignments, autonomous alert triage, patrols, and action audit logs.
 	Ops *ops.Service
+	// Audit provides read-only workspace audit log queries.
+	Audit *audit.Service
 	// Stats, regionalization and export; nil makes the related endpoints return unavailable.
 	Stats *stats.Service
 	// Workflow automation recipes, schedules and execution history; nil makes the related endpoints return unavailable.
@@ -140,6 +148,10 @@ type Server struct {
 	Repositories *repository.Service
 	// FileVisibility is injected by the topic module so private topic attachments cannot be downloaded by unrelated members via generic file links.
 	FileVisibility FileVisibility
+	// TopicVisibility overrides Topics for event-stream visibility checks in unit tests; when nil, Topics is used.
+	TopicVisibility TopicVisibility
+	// ObserveModeCheck overrides Ops.IsObserveModeRun in unit tests.
+	ObserveModeCheck func(ctx context.Context, workspaceID, runID, topicID string) (bool, error)
 	// Now lets tests control time; zero means the current UTC time.
 	Now func() time.Time
 
@@ -355,6 +367,7 @@ func (s *Server) Routes() http.Handler {
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/events", point(v1.PermEventRead), s.handleListEvents)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/events/stream", point(v1.PermEventRead), s.handleStreamEvents)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/audit-logs", point(v1.PermAuditRead), s.handleListAuditLogs)
 
 			// Personal in-app notifications: every member manages only their own read state and preferences.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/notifications", human(), s.handleListNotifications)
@@ -640,8 +653,8 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/versions", point(v1.PermAppRead), s.handleListAppVersions)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/versions/{version_id}", point(v1.PermAppRead), s.handleGetAppVersion)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/apps/{app_id}/builds", point(v1.PermAppBuild), s.handleCreateAppBuild)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/builds", point(v1.PermAppBuild), s.handleListAppBuilds)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/builds/{build_id}", point(v1.PermAppBuild), s.handleGetAppBuild)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/builds", point(v1.PermAppRead), s.handleListAppBuilds)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/builds/{build_id}", point(v1.PermAppRead), s.handleGetAppBuild)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/apps/{app_id}/builds/{build_id}/retry", point(v1.PermAppBuild), s.handleRetryAppBuild)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/config", point(v1.PermAppRead), s.handleGetAppConfig)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/config", point(v1.PermAppConfigSave), s.handleSaveAppConfig)

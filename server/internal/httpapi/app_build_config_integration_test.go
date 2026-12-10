@@ -331,10 +331,10 @@ func TestAppLifecycleAndAuthorization(t *testing.T) {
 	env := newT13Env(t)
 	ownerToken, workspaceID, ownerID := env.bootstrap("apps")
 
-	project := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/projects", ownerToken,
-		map[string]any{"name": "结算中心", "description": "billing"})
-	expectStatus(t, project, http.StatusCreated, "create project")
-	projectID := str(project.body, "id")
+	ownerProject := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/projects", ownerToken,
+		map[string]any{"name": "管理员项目", "description": "owner project"})
+	expectStatus(t, ownerProject, http.StatusCreated, "create owner project")
+	ownerProjectID := str(ownerProject.body, "id")
 
 	// Invite a member; members who create apps automatically receive app grants.
 	second := env.request(http.MethodPost, "/api/v1/auth/register", "",
@@ -348,6 +348,21 @@ func TestAppLifecycleAndAuthorization(t *testing.T) {
 	accepted := env.request(http.MethodPost, "/api/v1/auth/invitations/accept", memberToken,
 		map[string]any{"token": str(invitation.body, "token")})
 	expectStatus(t, accepted, http.StatusCreated, "accept invitation")
+
+	// Members cannot attach a new app to a project they do not manage.
+	unmanagedAttach := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/apps", memberToken, map[string]any{
+		"name": "unmanaged-attach", "source": "git", "project_ids": []string{ownerProjectID},
+		"git": map[string]any{
+			"repository": "https://git.example.dev/pay/checkout.git", "branch": "main",
+			"dockerfile_path": "Dockerfile", "context_dir": ".", "image_repository": "registry.example.dev/pay/checkout",
+		},
+	})
+	expectStatus(t, unmanagedAttach, http.StatusForbidden, "member cannot attach app to another user's project")
+
+	project := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/projects", memberToken,
+		map[string]any{"name": "结算中心", "description": "billing"})
+	expectStatus(t, project, http.StatusCreated, "member creates own project")
+	projectID := str(project.body, "id")
 
 	created := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/apps", memberToken, map[string]any{
 		"name": "checkout-api", "description": "结算服务", "source": "git", "service_port": 8080,
@@ -447,13 +462,19 @@ func TestAppLifecycleAndAuthorization(t *testing.T) {
 		t.Fatalf("admin must see all apps: %s", adminList.raw)
 	}
 
-	// Project linking uses the same app directory; creators can link, unauthorized members cannot.
+	// Project linking requires both project management permission and app authorization.
 	linked := env.request(http.MethodPut, "/api/v1/workspaces/"+workspaceID+"/projects/"+projectID+"/apps/"+appID,
 		memberToken, nil)
-	expectStatus(t, linked, http.StatusOK, "link app to project")
-	deniedLink := env.request(http.MethodPut, "/api/v1/workspaces/"+workspaceID+"/projects/"+projectID+"/apps/"+appID,
+	expectStatus(t, linked, http.StatusOK, "link app to own project")
+	deniedProjectLink := env.request(http.MethodPut, "/api/v1/workspaces/"+workspaceID+"/projects/"+projectID+"/apps/"+appID,
 		thirdToken, nil)
-	expectCode(t, deniedLink, "app_not_authorized", "outsider links app")
+	expectStatus(t, deniedProjectLink, http.StatusForbidden, "outsider cannot mutate another user's project")
+	thirdProject := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/projects", thirdToken,
+		map[string]any{"name": "外人项目"})
+	expectStatus(t, thirdProject, http.StatusCreated, "outsider creates own project")
+	deniedLink := env.request(http.MethodPut, "/api/v1/workspaces/"+workspaceID+"/projects/"+str(thirdProject.body, "id")+"/apps/"+appID,
+		thirdToken, nil)
+	expectCode(t, deniedLink, "app_not_authorized", "outsider links unauthorized app to own project")
 
 	// Owner updates: stale versions return precondition_failed; the current version succeeds.
 	current := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/apps/"+appID, ownerToken, nil)

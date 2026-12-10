@@ -17,6 +17,7 @@ export const SETTINGS_SECTIONS = [
   "repositories",
   "modelService",
   "modelUsage",
+  "audit",
   "workspace",
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];

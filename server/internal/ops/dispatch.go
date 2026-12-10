@@ -254,6 +254,10 @@ func (s *Service) dispatchIncident(ctx context.Context, p dispatchParams) (Incid
 	prompt := buildIncidentPrompt(p, granted)
 
 	now := s.now()
+	autonomyMode := strings.TrimSpace(p.Assignment.AutonomyMode)
+	if autonomyMode != AutonomyObserve {
+		autonomyMode = AutonomyAuto
+	}
 	var assignmentUUID, alertUUID any
 	if _, err := uuid.Parse(p.Assignment.ID); err == nil {
 		assignmentUUID = p.Assignment.ID
@@ -272,12 +276,12 @@ func (s *Service) dispatchIncident(ctx context.Context, p dispatchParams) (Incid
 		err = s.pool.QueryRow(ctx, `
 			INSERT INTO agent_ops_incidents (
 				workspace_id, assignment_id, object_kind, object_id, object_name,
-				agent_id, delegated_by, trigger_kind, alert_event_id,
+				agent_id, delegated_by, trigger_kind, alert_event_id, autonomy_mode,
 				state, title, started_at, created_at, updated_at
 			) VALUES (
 				$1, $2, $3, $4, $5,
-				$6, $7, $8, $9,
-				'queued', $10, $11, $11, $11
+				$6, $7, $8, $9, $10,
+				'queued', $11, $12, $12, $12
 			)
 			ON CONFLICT (workspace_id, alert_event_id)
 				WHERE alert_event_id IS NOT NULL
@@ -285,7 +289,7 @@ func (s *Service) dispatchIncident(ctx context.Context, p dispatchParams) (Incid
 			DO NOTHING
 			RETURNING id::text`,
 			p.WorkspaceID, assignmentUUID, p.ObjectKind, p.ObjectID, p.ObjectName,
-			p.Assignment.AgentID, delegatedBy, p.TriggerKind, alertUUID,
+			p.Assignment.AgentID, delegatedBy, p.TriggerKind, alertUUID, autonomyMode,
 			title, now).Scan(&incID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			var existingID string
@@ -306,16 +310,16 @@ func (s *Service) dispatchIncident(ctx context.Context, p dispatchParams) (Incid
 		err = s.pool.QueryRow(ctx, `
 			INSERT INTO agent_ops_incidents (
 				workspace_id, assignment_id, object_kind, object_id, object_name,
-				agent_id, delegated_by, trigger_kind, alert_event_id,
+				agent_id, delegated_by, trigger_kind, alert_event_id, autonomy_mode,
 				state, title, started_at, created_at, updated_at
 			) VALUES (
 				$1, $2, $3, $4, $5,
-				$6, $7, $8, NULL,
-				'queued', $9, $10, $10, $10
+				$6, $7, $8, NULL, $9,
+				'queued', $10, $11, $11, $11
 			)
 			RETURNING id::text`,
 			p.WorkspaceID, assignmentUUID, p.ObjectKind, p.ObjectID, p.ObjectName,
-			p.Assignment.AgentID, delegatedBy, p.TriggerKind,
+			p.Assignment.AgentID, delegatedBy, p.TriggerKind, autonomyMode,
 			title, now).Scan(&incID)
 		if err != nil {
 			return Incident{}, v1.NewAPIError(v1.ErrInternal, nil)
@@ -343,9 +347,10 @@ func (s *Service) dispatchIncident(ctx context.Context, p dispatchParams) (Incid
 			Body:       prompt,
 			Mentions:   []string{p.Assignment.AgentID},
 			Meta: map[string]any{
-				"ops_trigger": p.TriggerKind,
-				"object_kind": p.ObjectKind,
-				"object_id":   p.ObjectID,
+				"ops_incident_id": incID,
+				"ops_trigger":     p.TriggerKind,
+				"object_kind":     p.ObjectKind,
+				"object_id":       p.ObjectID,
 			},
 		},
 	}, topic.RequestMeta{RequestID: p.Meta.RequestID, TraceID: p.Meta.TraceID})
@@ -663,7 +668,7 @@ func buildIncidentPrompt(p dispatchParams, granted []string) string {
 	b.WriteString("\n### Instructions\n")
 	if p.Assignment.AutonomyMode == AutonomyObserve {
 		b.WriteString("1. Investigate the object's health, metrics, logs, and recent changes in read-only mode.\n")
-		b.WriteString("2. Do not execute mutating remediation actions in `observe` mode.\n")
+		b.WriteString("2. Non-read-only API mutations and SSH/PodExec sessions are enforced as blocked in `observe` mode.\n")
 		b.WriteString("3. Reply with a concise diagnosis and recommended remediation steps.\n")
 	} else {
 		b.WriteString("1. Investigate the object's status, logs, metrics, and recent changes.\n")

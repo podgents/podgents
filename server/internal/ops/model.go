@@ -195,6 +195,7 @@ type Incident struct {
 	AlertState      string         `json:"alert_state,omitempty"`
 	TopicID         string         `json:"topic_id,omitempty"`
 	RunID           string         `json:"run_id,omitempty"`
+	AutonomyMode    string         `json:"autonomy_mode,omitempty"`
 	State           string         `json:"state"`
 	Title           string         `json:"title"`
 	Diagnosis       string         `json:"diagnosis,omitempty"`

@@ -336,24 +336,15 @@ func (s *Server) handleQueryWorkspaceLogs(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	// Enforce per-app authorization when querying app logs, and restrict unscoped cross-app queries to admins.
-	if resourceID != "" && (source == "" || source == "app") {
-		if err := s.authorize(r, v1.PermAppLogs, resourceID); err != nil {
-			s.failErr(w, r, err)
-			return
-		}
-	} else {
-		if membership, ok := membershipFrom(r); ok && membership.Role == v1.RoleMember {
-			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{
-				"permission_point": string(v1.PermAppLogs),
-				"reason":           "resource_id_required_for_member",
-			}))
-			return
-		}
-		if err := s.authorize(r, v1.PermAppLogs, ""); err != nil {
-			s.failErr(w, r, err)
-			return
-		}
+	// Enforce per-app authorization for app logs and defer unscoped or non-app queries
+	// directly to unified authorization so custom roles are evaluated by their permission points.
+	appID := ""
+	if source == "" || source == "app" {
+		appID = resourceID
+	}
+	if err := s.authorize(r, v1.PermAppLogs, appID); err != nil {
+		s.failErr(w, r, err)
+		return
 	}
 	query, follow, err := parseUnifiedLogQuery(workspaceID, source,
 		resourceID, values.Get("environment_id"), r)

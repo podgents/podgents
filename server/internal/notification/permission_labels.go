@@ -65,6 +65,7 @@ var permissionLabelByKey = map[string][2]string{
 	"perm.workspace.agent_manage_any":  {"管理全部智能体", "Manage all agents"},
 	"perm.workspace.skill_manage":      {"管理技能目录", "Manage skills"},
 	"perm.workspace.field_define":      {"管理扩展字段", "Define custom fields"},
+	"perm.workspace.audit_read":        {"查看审计日志", "View audit logs"},
 }
 
 // LocalizedPermissionLabel resolves a contract permission point to a localized, user-friendly

@@ -464,7 +464,10 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if in.ProjectID != "" {
-		if err := s.requireProject(ctx, tx, workspaceID, in.ProjectID); err != nil {
+		if _, err := s.authorizeActor(ctx, tx, workspaceID, actor, v1.PermProjectManage); err != nil {
+			return Topic{}, err
+		}
+		if err := s.requireManageableProject(ctx, tx, workspaceID, in.ProjectID, actorUserID, false); err != nil {
 			return Topic{}, err
 		}
 	}
@@ -891,10 +894,21 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 		}
 		visibilityChanged = true
 	}
-	if in.ProjectID != nil {
+	if in.ProjectID != nil && *in.ProjectID != item.ProjectID {
+		if _, err := s.authorizeActor(ctx, tx, workspaceID, actor, v1.PermProjectManage); err != nil {
+			return Topic{}, err
+		}
 		if *in.ProjectID != "" {
-			if err := s.requireProject(ctx, tx, workspaceID, *in.ProjectID); err != nil {
+			if err := s.requireManageableProject(ctx, tx, workspaceID, *in.ProjectID, actorUserID, false); err != nil {
 				return Topic{}, err
+			}
+		}
+		if item.ProjectID != "" {
+			if err := s.requireManageableProject(ctx, tx, workspaceID, item.ProjectID, actorUserID, true); err != nil {
+				var apiErr v1.APIError
+				if !(errors.As(err, &apiErr) && apiErr.Code == v1.ErrInvalidArgument) {
+					return Topic{}, err
+				}
 			}
 		}
 		if _, err := tx.Exec(ctx, `
@@ -1296,21 +1310,31 @@ func (v *RunVisibility) Visible(ctx context.Context, workspaceID, runID, userID 
 	return v.service.CanViewTopic(ctx, workspaceID, topicID, userID)
 }
 
-// requireProject verifies the project exists and is not deleted.
-func (s *Service) requireProject(ctx context.Context, q rowQuerier, workspaceID, projectID string) error {
+// requireManageableProject verifies the project exists, is active when allowArchived is false,
+// and can be managed by actorUserID (project creator or workspace admin/superadmin).
+func (s *Service) requireManageableProject(ctx context.Context, q rowQuerier, workspaceID, projectID, actorUserID string, allowArchived bool) error {
 	if _, err := uuid.Parse(projectID); err != nil {
 		return invalid("project_id", "invalid_uuid")
 	}
-	var exists bool
+	var createdBy, role string
+	var archived bool
 	err := q.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM projects
-		 WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL)`,
-		workspaceID, projectID).Scan(&exists)
+		SELECT p.created_by::text, (p.archived_at IS NOT NULL), m.role
+		FROM projects p
+		JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.user_id = $3 AND m.removed_at IS NULL
+		WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
+		workspaceID, projectID, actorUserID).Scan(&createdBy, &archived, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return invalid("project_id", "project_not_found")
+	}
 	if err != nil {
 		return v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	if !exists {
-		return invalid("project_id", "project_not_found")
+	if !allowArchived && archived {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived", "project_id": projectID})
+	}
+	if createdBy != actorUserID && role != "admin" && role != "superadmin" {
+		return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager", "project_id": projectID})
 	}
 	return nil
 }

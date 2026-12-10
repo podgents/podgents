@@ -86,8 +86,9 @@ func New(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool, now: func() time.Time { return time.Now().UTC() }}
 }
 
+// allowedKinds lists resource types that actively read and persist custom field values.
 var allowedKinds = map[string]bool{
-	"topic": true, "subtopic": true, "app": true, "machine": true, "project": true,
+	"topic": true, "subtopic": true,
 }
 
 var allowedTypes = map[string]bool{"text": true, "number": true, "date": true, "select": true}

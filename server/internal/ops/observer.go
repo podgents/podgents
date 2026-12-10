@@ -361,7 +361,7 @@ func (s *Service) ReapTimedOutIncidents(ctx context.Context) int {
 		       i.delegated_by::text, coalesce(nullif(u.display_name, ''), u.email, ''),
 		       i.trigger_kind, coalesce(i.alert_event_id::text, ''),
 		       '', '', '',
-		       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''),
+		       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''), i.autonomy_mode,
 		       i.state, i.title, i.diagnosis, i.resolution, i.actions_count,
 		       i.started_at, i.finished_at, i.created_at, i.updated_at
 		FROM agent_ops_incidents i
@@ -435,7 +435,7 @@ func (s *Service) findIncidentForEvent(ctx context.Context, envelope v1.EventEnv
 			       i.delegated_by::text, coalesce(nullif(u.display_name, ''), u.email, ''),
 			       i.trigger_kind, coalesce(i.alert_event_id::text, ''),
 			       '', '', '',
-			       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''),
+			       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''), i.autonomy_mode,
 			       i.state, i.title, i.diagnosis, i.resolution, i.actions_count,
 			       i.started_at, i.finished_at, i.created_at, i.updated_at
 			FROM agent_ops_incidents i
@@ -450,7 +450,7 @@ func (s *Service) findIncidentForEvent(ctx context.Context, envelope v1.EventEnv
 			&row.DelegatedBy, &row.DelegatedByName,
 			&row.TriggerKind, &row.AlertEventID,
 			&row.AlertRuleName, &row.AlertSeverity, &row.AlertState,
-			&row.TopicID, &row.RunID,
+			&row.TopicID, &row.RunID, &row.AutonomyMode,
 			&row.State, &row.Title, &row.Diagnosis, &row.Resolution, &row.ActionsCount,
 			&row.StartedAt, &row.FinishedAt, &row.CreatedAt, &row.UpdatedAt,
 		)
@@ -466,7 +466,7 @@ func (s *Service) findIncidentForEvent(ctx context.Context, envelope v1.EventEnv
 			       i.delegated_by::text, coalesce(nullif(u.display_name, ''), u.email, ''),
 			       i.trigger_kind, coalesce(i.alert_event_id::text, ''),
 			       '', '', '',
-			       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''),
+			       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''), i.autonomy_mode,
 			       i.state, i.title, i.diagnosis, i.resolution, i.actions_count,
 			       i.started_at, i.finished_at, i.created_at, i.updated_at
 			FROM agent_ops_incidents i
@@ -481,7 +481,7 @@ func (s *Service) findIncidentForEvent(ctx context.Context, envelope v1.EventEnv
 			&row.DelegatedBy, &row.DelegatedByName,
 			&row.TriggerKind, &row.AlertEventID,
 			&row.AlertRuleName, &row.AlertSeverity, &row.AlertState,
-			&row.TopicID, &row.RunID,
+			&row.TopicID, &row.RunID, &row.AutonomyMode,
 			&row.State, &row.Title, &row.Diagnosis, &row.Resolution, &row.ActionsCount,
 			&row.StartedAt, &row.FinishedAt, &row.CreatedAt, &row.UpdatedAt,
 		)

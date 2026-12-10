@@ -65,6 +65,9 @@ type ProjectWrite struct {
 	// Links are the project's public links (usually Git repository URLs); omitting the field keeps existing values,
 	// an explicit empty array clears them.
 	Links []string `json:"links"`
+	// Apps optionally replaces the project's linked app IDs atomically in the same transaction.
+	// Omitting the field keeps existing app links untouched.
+	Apps *[]string `json:"apps,omitempty"`
 }
 
 // ProjectService manages projects and project-app links.
@@ -150,28 +153,27 @@ func decodeLinks(raw []byte) []string {
 	return out
 }
 
-func (s *ProjectService) loadProject(ctx context.Context, q rowQuerier, workspaceID, projectID string) (Project, error) {
-	if _, err := uuid.Parse(projectID); err != nil {
-		return Project{}, v1.NewAPIError(v1.ErrNotFound, nil)
+func normalizeProjectApps(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, raw := range items {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
 	}
+	return out
+}
+
+func scanProjectRow(row interface{ Scan(dest ...any) error }) (Project, error) {
 	var item Project
 	var appsRaw []byte
 	var linksRaw []byte
-	err := q.QueryRow(ctx, `
-		SELECT p.id::text, p.name, p.description, p.links, p.avatar, p.created_by::text,
-		       p.created_at, p.updated_at, p.version, p.archived_at,
-		       coalesce((SELECT json_agg(pa.app_id ORDER BY pa.app_id)
-		                 FROM project_apps pa
-		                 WHERE pa.workspace_id = p.workspace_id AND pa.project_id = p.id), '[]'::json)
-		FROM projects p
-		WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
-		workspaceID, projectID).Scan(&item.ID, &item.Name, &item.Description, &linksRaw, &item.Avatar, &item.CreatedBy,
-		&item.CreatedAt, &item.UpdatedAt, &item.Version, &item.ArchivedAt, &appsRaw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Project{}, v1.NewAPIError(v1.ErrNotFound, nil)
-	}
-	if err != nil {
-		return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	if err := row.Scan(&item.ID, &item.Name, &item.Description, &linksRaw, &item.Avatar, &item.CreatedBy,
+		&item.CreatedAt, &item.UpdatedAt, &item.Version, &item.ArchivedAt, &appsRaw); err != nil {
+		return Project{}, err
 	}
 	item.CreatedAt = item.CreatedAt.UTC()
 	item.UpdatedAt = item.UpdatedAt.UTC()
@@ -189,42 +191,101 @@ func (s *ProjectService) loadProject(ctx context.Context, q rowQuerier, workspac
 	return item, nil
 }
 
-// List returns workspace projects with linked app IDs. Archived projects are one list of their
-// own: the default list only carries projects in use.
+func (s *ProjectService) loadProject(ctx context.Context, q rowQuerier, workspaceID, projectID string) (Project, error) {
+	if _, err := uuid.Parse(projectID); err != nil {
+		return Project{}, v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+	item, err := scanProjectRow(q.QueryRow(ctx, `
+		SELECT p.id::text, p.name, p.description, p.links, p.avatar, p.created_by::text,
+		       p.created_at, p.updated_at, p.version, p.archived_at,
+		       coalesce((SELECT json_agg(pa.app_id ORDER BY pa.app_id)
+		                 FROM project_apps pa
+		                 WHERE pa.workspace_id = p.workspace_id AND pa.project_id = p.id), '[]'::json)
+		FROM projects p
+		WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
+		workspaceID, projectID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Project{}, v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+	if err != nil {
+		var apiErr v1.APIError
+		if errors.As(err, &apiErr) {
+			return Project{}, apiErr
+		}
+		return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	return item, nil
+}
+
+// List returns workspace projects with linked app IDs and visible topics in two batch queries.
+// Archived projects are one list of their own: the default list only carries projects in use.
 func (s *ProjectService) List(ctx context.Context, workspaceID, viewerID string, archived bool) ([]Project, error) {
 	if err := requireMember(ctx, s.pool, workspaceID, viewerID); err != nil {
 		return nil, err
 	}
-	archivedFilter := ` AND archived_at IS NULL`
+	archivedFilter := ` AND p.archived_at IS NULL`
 	if archived {
-		archivedFilter = ` AND archived_at IS NOT NULL`
+		archivedFilter = ` AND p.archived_at IS NOT NULL`
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text FROM projects
-		WHERE workspace_id = $1 AND deleted_at IS NULL`+archivedFilter+`
-		ORDER BY created_at DESC`, workspaceID)
+		SELECT p.id::text, p.name, p.description, p.links, p.avatar, p.created_by::text,
+		       p.created_at, p.updated_at, p.version, p.archived_at,
+		       coalesce((SELECT json_agg(pa.app_id ORDER BY pa.app_id)
+		                 FROM project_apps pa
+		                 WHERE pa.workspace_id = p.workspace_id AND pa.project_id = p.id), '[]'::json)
+		FROM projects p
+		WHERE p.workspace_id = $1 AND p.deleted_at IS NULL`+archivedFilter+`
+		ORDER BY p.created_at DESC`, workspaceID)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	defer rows.Close()
-	ids := make([]string, 0)
+	out := make([]Project, 0)
+	projectIDs := make([]string, 0)
+	indexByID := make(map[string]int)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		item, err := scanProjectRow(rows)
+		if err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
-		ids = append(ids, id)
+		item.Topics = []ProjectTopic{}
+		indexByID[item.ID] = len(out)
+		projectIDs = append(projectIDs, item.ID)
+		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	out := make([]Project, 0, len(ids))
-	for _, id := range ids {
-		item, err := s.loadProject(ctx, s.pool, workspaceID, id)
-		if err != nil {
-			return nil, err
+	if len(projectIDs) == 0 {
+		return out, nil
+	}
+	topicRows, err := s.pool.Query(ctx, `
+		SELECT project_id::text, id::text, title, visibility, status, created_at
+		FROM topics
+		WHERE workspace_id = $1 AND project_id = ANY($2::uuid[]) AND deleted_at IS NULL
+		  AND NOT hidden
+		  AND (visibility = 'public' OR EXISTS (
+		      SELECT 1 FROM topic_participants p
+		      WHERE p.workspace_id = topics.workspace_id AND p.topic_id = topics.id
+		        AND p.participant_kind = 'user' AND p.participant_id = $3 AND p.removed_at IS NULL))
+		ORDER BY created_at DESC`, workspaceID, projectIDs, viewerID)
+	if err != nil {
+		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer topicRows.Close()
+	for topicRows.Next() {
+		var projectID string
+		var child ProjectTopic
+		if err := topicRows.Scan(&projectID, &child.ID, &child.Title, &child.Visibility, &child.Status, &child.CreatedAt); err != nil {
+			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
-		out = append(out, item)
+		child.CreatedAt = child.CreatedAt.UTC()
+		if idx, ok := indexByID[projectID]; ok {
+			out[idx].Topics = append(out[idx].Topics, child)
+		}
+	}
+	if err := topicRows.Err(); err != nil {
+		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return out, nil
 }
@@ -267,13 +328,31 @@ func (s *ProjectService) Get(ctx context.Context, workspaceID, projectID, viewer
 	return item, nil
 }
 
-// Create creates a project.
+// Create creates a project and optionally links authorized apps in the same transaction.
 func (s *ProjectService) Create(ctx context.Context, workspaceID, actorUserID string, in ProjectWrite, meta RequestMeta) (Project, error) {
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return Project{}, err
 	}
 	if err := normalizeProjectWrite(&in); err != nil {
 		return Project{}, err
+	}
+	var desiredApps []string
+	if in.Apps != nil {
+		desiredApps = normalizeProjectApps(*in.Apps)
+		if len(desiredApps) > 0 {
+			if s.directory == nil {
+				return Project{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "app_directory_unavailable"})
+			}
+			for _, appID := range desiredApps {
+				allowed, err := s.directory.CanAssociate(ctx, workspaceID, appID, actorUserID)
+				if err != nil {
+					return Project{}, err
+				}
+				if !allowed {
+					return Project{}, v1.NewAPIError(v1.ErrAppNotAuthorized, map[string]any{"app_id": appID})
+				}
+			}
+		}
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -300,34 +379,51 @@ func (s *ProjectService) Create(ctx context.Context, workspaceID, actorUserID st
 		}
 		return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	for _, appID := range desiredApps {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO project_apps (workspace_id, project_id, app_id, linked_by)
+			VALUES ($1,$2,$3,$4)
+			ON CONFLICT (project_id, app_id) DO UPDATE SET linked_by = EXCLUDED.linked_by, linked_at = now()`,
+			workspaceID, projectID, appID, actorUserID); err != nil {
+			return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+	}
 	if err := rememberLinks(ctx, tx, workspaceID, actorUserID, in.Links); err != nil {
 		return Project{}, err
 	}
-	s.audit(ctx, tx, workspaceID, UserActor(actorUserID), "project.created", "project", projectID, nil, meta)
+	var details map[string]any
+	if len(desiredApps) > 0 {
+		details = map[string]any{"apps": desiredApps}
+	}
+	s.audit(ctx, tx, workspaceID, UserActor(actorUserID), "project.created", "project", projectID, details, meta)
 	if err := tx.Commit(ctx); err != nil {
 		return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return s.loadProject(ctx, s.pool, workspaceID, projectID)
 }
 
-func (s *ProjectService) canManage(ctx context.Context, q rowQuerier, workspaceID, projectID, actorUserID string) (bool, error) {
+func (s *ProjectService) projectAccess(ctx context.Context, q rowQuerier, workspaceID, projectID, actorUserID string) (bool, bool, error) {
+	if _, err := uuid.Parse(projectID); err != nil {
+		return false, false, v1.NewAPIError(v1.ErrNotFound, nil)
+	}
 	var createdBy, role string
+	var archived bool
 	err := q.QueryRow(ctx, `
-		SELECT p.created_by::text, m.role
+		SELECT p.created_by::text, (p.archived_at IS NOT NULL), m.role
 		FROM projects p
 		JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.user_id = $3 AND m.removed_at IS NULL
 		WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
-		workspaceID, projectID, actorUserID).Scan(&createdBy, &role)
+		workspaceID, projectID, actorUserID).Scan(&createdBy, &archived, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, v1.NewAPIError(v1.ErrNotFound, nil)
+		return false, false, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
 	if err != nil {
-		return false, v1.NewAPIError(v1.ErrUnavailable, nil)
+		return false, false, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	return createdBy == actorUserID || role == "admin" || role == "superadmin", nil
+	return createdBy == actorUserID || role == "admin" || role == "superadmin", archived, nil
 }
 
-// Update modifies the project description; linked apps and topics are untouched.
+// Update modifies project properties and, when Apps is provided, reconciles linked apps in the same transaction.
 func (s *ProjectService) Update(ctx context.Context, workspaceID, projectID, actorUserID string, in ProjectWrite, ifMatch *int, meta RequestMeta) (Project, error) {
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return Project{}, err
@@ -340,12 +436,15 @@ func (s *ProjectService) Update(ctx context.Context, workspaceID, projectID, act
 		return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	manage, err := s.canManage(ctx, tx, workspaceID, projectID, actorUserID)
+	manage, archived, err := s.projectAccess(ctx, tx, workspaceID, projectID, actorUserID)
 	if err != nil {
 		return Project{}, err
 	}
 	if !manage {
 		return Project{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
+	}
+	if archived {
+		return Project{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
 	}
 	var current int
 	var currentLinks []byte
@@ -368,6 +467,64 @@ func (s *ProjectService) Update(ctx context.Context, workspaceID, projectID, act
 	if err != nil {
 		return Project{}, err
 	}
+	var addedApps, removedApps []string
+	if in.Apps != nil {
+		desiredApps := normalizeProjectApps(*in.Apps)
+		existingRows, err := tx.Query(ctx, `
+			SELECT app_id FROM project_apps WHERE workspace_id = $1 AND project_id = $2`,
+			workspaceID, projectID)
+		if err != nil {
+			return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		existingSet := map[string]bool{}
+		for existingRows.Next() {
+			var appID string
+			if err := existingRows.Scan(&appID); err != nil {
+				existingRows.Close()
+				return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
+			}
+			existingSet[appID] = true
+		}
+		existingRows.Close()
+		if err := existingRows.Err(); err != nil {
+			return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		desiredSet := map[string]bool{}
+		for _, appID := range desiredApps {
+			desiredSet[appID] = true
+			if !existingSet[appID] {
+				addedApps = append(addedApps, appID)
+			}
+		}
+		for appID := range existingSet {
+			if !desiredSet[appID] {
+				removedApps = append(removedApps, appID)
+			}
+		}
+		if len(addedApps) > 0 || len(removedApps) > 0 {
+			if s.directory == nil {
+				return Project{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "app_directory_unavailable"})
+			}
+			for _, appID := range addedApps {
+				allowed, err := s.directory.CanAssociate(ctx, workspaceID, appID, actorUserID)
+				if err != nil {
+					return Project{}, err
+				}
+				if !allowed {
+					return Project{}, v1.NewAPIError(v1.ErrAppNotAuthorized, map[string]any{"app_id": appID})
+				}
+			}
+			for _, appID := range removedApps {
+				allowed, err := s.directory.CanAssociate(ctx, workspaceID, appID, actorUserID)
+				if err != nil {
+					return Project{}, err
+				}
+				if !allowed {
+					return Project{}, v1.NewAPIError(v1.ErrAppNotAuthorized, map[string]any{"app_id": appID})
+				}
+			}
+		}
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE projects SET name = $3, description = $4, avatar = $5, links = $6,
 		       version = version + 1, updated_at = now()
@@ -379,17 +536,37 @@ func (s *ProjectService) Update(ctx context.Context, workspaceID, projectID, act
 		}
 		return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	for _, appID := range removedApps {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM project_apps WHERE workspace_id = $1 AND project_id = $2 AND app_id = $3`,
+			workspaceID, projectID, appID); err != nil {
+			return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+	}
+	for _, appID := range addedApps {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO project_apps (workspace_id, project_id, app_id, linked_by)
+			VALUES ($1,$2,$3,$4)
+			ON CONFLICT (project_id, app_id) DO UPDATE SET linked_by = EXCLUDED.linked_by, linked_at = now()`,
+			workspaceID, projectID, appID, actorUserID); err != nil {
+			return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+	}
 	if err := rememberLinks(ctx, tx, workspaceID, actorUserID, in.Links); err != nil {
 		return Project{}, err
 	}
-	s.audit(ctx, tx, workspaceID, UserActor(actorUserID), "project.updated", "project", projectID, nil, meta)
+	var details map[string]any
+	if len(addedApps) > 0 || len(removedApps) > 0 {
+		details = map[string]any{"added_apps": addedApps, "removed_apps": removedApps}
+	}
+	s.audit(ctx, tx, workspaceID, UserActor(actorUserID), "project.updated", "project", projectID, details, meta)
 	if err := tx.Commit(ctx); err != nil {
 		return Project{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return s.loadProject(ctx, s.pool, workspaceID, projectID)
 }
 
-// Delete soft-deletes a project: removes project-app links and clears topic project assignments, without deleting apps or results.
+// Delete soft-deletes a project: removes project-app links, ops assignments, and clears topic project assignments.
 func (s *ProjectService) Delete(ctx context.Context, workspaceID, projectID, actorUserID string, meta RequestMeta) error {
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return err
@@ -399,7 +576,7 @@ func (s *ProjectService) Delete(ctx context.Context, workspaceID, projectID, act
 		return v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	manage, err := s.canManage(ctx, tx, workspaceID, projectID, actorUserID)
+	manage, _, err := s.projectAccess(ctx, tx, workspaceID, projectID, actorUserID)
 	if err != nil {
 		return err
 	}
@@ -412,6 +589,12 @@ func (s *ProjectService) Delete(ctx context.Context, workspaceID, projectID, act
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM project_apps WHERE workspace_id = $1 AND project_id = $2`,
+		workspaceID, projectID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM object_agent_assignments
+		WHERE workspace_id = $1 AND object_kind = 'project' AND object_id = $2`,
 		workspaceID, projectID); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
@@ -435,7 +618,7 @@ func (s *ProjectService) SetArchived(ctx context.Context, workspaceID, projectID
 		return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	manage, err := s.canManage(ctx, tx, workspaceID, projectID, actorUserID)
+	manage, _, err := s.projectAccess(ctx, tx, workspaceID, projectID, actorUserID)
 	if err != nil {
 		return Project{}, err
 	}
@@ -471,7 +654,7 @@ func (s *ProjectService) SetArchived(ctx context.Context, workspaceID, projectID
 	return s.loadProject(ctx, s.pool, workspaceID, projectID)
 }
 
-// LinkApp links an app; existence and authorization are decided by the app directory, which returns unavailable when not wired in.
+// LinkApp links an app to an active project the caller can manage.
 func (s *ProjectService) LinkApp(ctx context.Context, workspaceID, projectID, appID, actorUserID string, meta RequestMeta) (Project, error) {
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return Project{}, err
@@ -479,8 +662,24 @@ func (s *ProjectService) LinkApp(ctx context.Context, workspaceID, projectID, ap
 	if s.directory == nil {
 		return Project{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "app_directory_unavailable"})
 	}
-	if strings.TrimSpace(appID) == "" {
+	appID = strings.TrimSpace(appID)
+	if appID == "" {
 		return Project{}, invalid("app_id", "app_id_required")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	manage, archived, err := s.projectAccess(ctx, tx, workspaceID, projectID, actorUserID)
+	if err != nil {
+		return Project{}, err
+	}
+	if !manage {
+		return Project{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
+	}
+	if archived {
+		return Project{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
 	}
 	allowed, err := s.directory.CanAssociate(ctx, workspaceID, appID, actorUserID)
 	if err != nil {
@@ -488,21 +687,6 @@ func (s *ProjectService) LinkApp(ctx context.Context, workspaceID, projectID, ap
 	}
 	if !allowed {
 		return Project{}, v1.NewAPIError(v1.ErrAppNotAuthorized, map[string]any{"app_id": appID})
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var exists bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM projects
-		 WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL)`,
-		workspaceID, projectID).Scan(&exists); err != nil {
-		return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	if !exists {
-		return Project{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO project_apps (workspace_id, project_id, app_id, linked_by)
@@ -519,16 +703,40 @@ func (s *ProjectService) LinkApp(ctx context.Context, workspaceID, projectID, ap
 	return s.loadProject(ctx, s.pool, workspaceID, projectID)
 }
 
-// UnlinkApp removes the link; the app itself is not deleted or reset.
+// UnlinkApp removes an app link after verifying project existence, management rights, and app authorization.
 func (s *ProjectService) UnlinkApp(ctx context.Context, workspaceID, projectID, appID, actorUserID string, meta RequestMeta) (Project, error) {
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return Project{}, err
+	}
+	if s.directory == nil {
+		return Project{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "app_directory_unavailable"})
+	}
+	appID = strings.TrimSpace(appID)
+	if appID == "" {
+		return Project{}, invalid("app_id", "app_id_required")
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Project{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	manage, archived, err := s.projectAccess(ctx, tx, workspaceID, projectID, actorUserID)
+	if err != nil {
+		return Project{}, err
+	}
+	if !manage {
+		return Project{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
+	}
+	if archived {
+		return Project{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
+	}
+	allowed, err := s.directory.CanAssociate(ctx, workspaceID, appID, actorUserID)
+	if err != nil {
+		return Project{}, err
+	}
+	if !allowed {
+		return Project{}, v1.NewAPIError(v1.ErrAppNotAuthorized, map[string]any{"app_id": appID})
+	}
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM project_apps WHERE workspace_id = $1 AND project_id = $2 AND app_id = $3`,
 		workspaceID, projectID, appID); err != nil {

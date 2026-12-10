@@ -29,6 +29,7 @@ import (
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/alerting"
 	"github.com/podgents/podgents/server/internal/app"
+	"github.com/podgents/podgents/server/internal/audit"
 	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/bot"
 	"github.com/podgents/podgents/server/internal/config"
@@ -264,6 +265,7 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	server.Monitoring = services.monitoring
 	server.Alerting = services.alerting
 	server.Ops = services.ops
+	server.Audit = audit.NewService(store.Pool())
 	server.Repositories = services.repository
 	server.Stats = services.stats
 	server.Workflows = services.workflows
