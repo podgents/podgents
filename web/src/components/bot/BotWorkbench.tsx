@@ -1560,6 +1560,17 @@ export function BotWorkbench({
                 withdrawingMessageId={withdrawingMessageId}
                 onInterruptForMessage={(runIds) => void stopRuns(runIds)}
                 interruptingRuns={stopPending}
+                onSubmitInteraction={async (messageId, blockId, payload) => {
+                  await conversation.actions.submitInteraction(messageId, blockId, payload);
+                }}
+                onQuickReply={async (text, replyTo) => {
+                  const mentions =
+                    replyTo.author_kind === "agent" &&
+                    topic.participants.some((p) => p.kind === "agent" && p.id === replyTo.author_id)
+                      ? [replyTo.author_id]
+                      : undefined;
+                  await conversation.actions.send(text, { mentions });
+                }}
                 emptyContent={emptyStarter}
                 renderSystemNote={renderTakeoverSystemNote}
                 afterMessages={

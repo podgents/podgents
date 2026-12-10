@@ -258,6 +258,23 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+// handleGetMessage returns a single message (with attachments, blocks, and interactions).
+func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Topics.GetMessage(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"), pathParam(r, "message_id"), principal.UserID)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
 // handleWithdrawMessage cancels an unread user message before any agent reads it.
 func (s *Server) handleWithdrawMessage(w http.ResponseWriter, r *http.Request) {
 	if s.Topics == nil {
@@ -273,6 +290,36 @@ func (s *Server) handleWithdrawMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, item)
+}
+
+// handleSubmitMessageInteraction persists a user's response to an interactive message block.
+func (s *Server) handleSubmitMessageInteraction(w http.ResponseWriter, r *http.Request) {
+	if s.Topics == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body topic.SubmitInteractionInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	result, err := s.Topics.SubmitInteraction(
+		r.Context(),
+		pathParam(r, "workspace_id"),
+		pathParam(r, "topic_id"),
+		pathParam(r, "message_id"),
+		pathParam(r, "block_id"),
+		topicActor(principal),
+		body,
+		requestMeta(r),
+	)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, result)
 }
 
 // handleListTopicAttachments returns all message attachments in the topic for the detail pane.

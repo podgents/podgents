@@ -78,6 +78,8 @@ export interface MessageStreamProps {
   withdrawingMessageId?: string | null
   onInterruptForMessage?: (runIds: string[]) => void
   interruptingRuns?: boolean
+  onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>
+  onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void
 }
 
 /**
@@ -120,6 +122,8 @@ export function MessageStream({
   withdrawingMessageId,
   onInterruptForMessage,
   interruptingRuns = false,
+  onSubmitInteraction,
+  onQuickReply,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -339,6 +343,10 @@ export function MessageStream({
                         withdrawing={withdrawingMessageId === message.id}
                         onInterruptForMessage={onInterruptForMessage}
                         interrupting={interruptingRuns}
+                        isTopicOwner={topic.owner.kind === "user" && topic.owner.id === currentUserId}
+                        compactLayout={compact}
+                        onSubmitInteraction={onSubmitInteraction}
+                        onQuickReply={onQuickReply}
                       />
                     )}
                   </MessageScrollerItem>

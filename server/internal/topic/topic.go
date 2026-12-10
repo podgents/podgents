@@ -542,7 +542,7 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 	}
 	result, err := s.startMessageTx(ctx, tx, &item, messageDraft{
 		AuthorKind: authorKind(actor), AuthorID: authorID(actor), CausedBy: actorUserID,
-		BodyFormat: in.FirstMessage.BodyFormat, Body: in.FirstMessage.Body,
+		BodyFormat: in.FirstMessage.BodyFormat, Body: in.FirstMessage.Body, Blocks: in.FirstMessage.Blocks,
 		Mentions: in.FirstMessage.Mentions, AttachmentIDs: in.FirstMessage.AttachmentIDs,
 		BodyRefs:        in.FirstMessage.BodyRefs,
 		Meta:            in.FirstMessage.Meta,
@@ -1101,7 +1101,7 @@ func (s *Service) CreateSubtopic(ctx context.Context, workspaceID, parentID stri
 	}
 	result, err := s.startMessageTx(ctx, tx, &item, messageDraft{
 		AuthorKind: authorKind(actor), AuthorID: authorID(actor), CausedBy: actorUserID,
-		BodyFormat: in.FirstMessage.BodyFormat, Body: in.FirstMessage.Body,
+		BodyFormat: in.FirstMessage.BodyFormat, Body: in.FirstMessage.Body, Blocks: in.FirstMessage.Blocks,
 		Mentions: in.FirstMessage.Mentions, AttachmentIDs: in.FirstMessage.AttachmentIDs,
 		BodyRefs:        in.FirstMessage.BodyRefs,
 		Meta:            in.FirstMessage.Meta,
@@ -1405,10 +1405,15 @@ func normalizeMessageInput(in *MessageInput) error {
 	default:
 		return invalid("delivery_mode", "invalid_delivery_mode")
 	}
+	normalizedBlocks, err := NormalizeBlocks(in.Blocks)
+	if err != nil {
+		return err
+	}
+	in.Blocks = normalizedBlocks
 	if in.BodyFormat == "attachment_only" && len(in.AttachmentIDs) == 0 {
 		return invalid("body_format", "attachments_required")
 	}
-	if in.Body == "" && len(in.AttachmentIDs) == 0 {
+	if in.Body == "" && len(in.AttachmentIDs) == 0 && len(in.Blocks) == 0 {
 		return invalid("body", "body_required")
 	}
 	return nil

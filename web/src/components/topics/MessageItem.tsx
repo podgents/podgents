@@ -13,6 +13,7 @@ import { isActiveRun, type Message as MessageModel, type MessageAttachment, type
 import { referencedAttachmentIds } from "@/lib/attachmentRef"
 import type { Directory } from "./directory"
 import { MessageAttachments, imageAttachmentsOf } from "./AttachmentPreview"
+import { MessageBlocks } from "./MessageBlocks"
 import { MessageBody } from "./MessageBody"
 import type { MessageDelivery } from "./messageDelivery"
 import { RunActivity } from "./RunActivity"
@@ -49,6 +50,10 @@ export interface MessageItemProps {
   withdrawing?: boolean
   onInterruptForMessage?: (runIds: string[]) => void
   interrupting?: boolean
+  isTopicOwner?: boolean
+  compactLayout?: boolean
+  onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>
+  onQuickReply?: (text: string, replyToMessage: MessageModel) => Promise<void> | void
 }
 
 /**
@@ -74,6 +79,10 @@ export function MessageItem({
   withdrawing = false,
   onInterruptForMessage,
   interrupting = false,
+  isTopicOwner = false,
+  compactLayout = false,
+  onSubmitInteraction,
+  onQuickReply,
 }: MessageItemProps) {
   const { t } = useI18n()
   const format = useFormat()
@@ -201,13 +210,44 @@ export function MessageItem({
               </div>
               {failure.hint ? <p className="m-0 text-tiny text-ink-3">{failure.hint}</p> : null}
             </div>
-          ) : message.body_format === "attachment_only" ? null : (
-            <MessageBody
-              body={message.body ?? ""}
-              bodyFormat={message.body_format}
+          ) : message.blocks && message.blocks.length > 0 && message.body_format !== "code" ? (
+            <MessageBlocks
+              message={message}
               attachments={attachmentContext}
               mentionNames={mentionNames}
+              config={config}
+              isTopicOwner={isTopicOwner}
+              compactLayout={compactLayout}
+              hideBody={message.body_format === "attachment_only"}
+              onSubmitInteraction={onSubmitInteraction}
+              onQuickReply={onQuickReply}
             />
+          ) : (
+            <>
+              {message.body_format !== "attachment_only" ? (
+                <MessageBody
+                  body={message.body ?? ""}
+                  bodyFormat={message.body_format}
+                  attachments={attachmentContext}
+                  mentionNames={mentionNames}
+                />
+              ) : null}
+              {message.blocks && message.blocks.length > 0 ? (
+                <div className="mt-2.5">
+                  <MessageBlocks
+                    message={message}
+                    attachments={attachmentContext}
+                    mentionNames={mentionNames}
+                    config={config}
+                    isTopicOwner={isTopicOwner}
+                    compactLayout={compactLayout}
+                    hideBody
+                    onSubmitInteraction={onSubmitInteraction}
+                    onQuickReply={onQuickReply}
+                  />
+                </div>
+              ) : null}
+            </>
           )}
 
           {unreferenced.length > 0 ? (

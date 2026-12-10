@@ -169,6 +169,12 @@ export interface MessageFailedPayload {
   code: string;
   retryable: boolean;
 }
+export interface MessageInteractedPayload {
+  actor_id: string;
+  block_id: string;
+  kind: "form" | "confirm" | "checklist";
+  reply_message_id?: string;
+}
 export interface MessageProcessedPayload {
   reply: boolean;
   run_id?: string;
