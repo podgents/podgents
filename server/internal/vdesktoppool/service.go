@@ -603,7 +603,12 @@ func (s *Service) BotSummary(ctx context.Context, workspaceID, agentID string) (
 			out.Mode = v1.VirtualDesktopModeRemote
 		}
 	default:
-		if localEnabled {
+		if pinnedMachineID != "" {
+			if out.PoolReady || lease != nil {
+				out.Available = true
+				out.Mode = v1.VirtualDesktopModeRemote
+			}
+		} else if localEnabled {
 			out.Available = true
 			out.Mode = v1.VirtualDesktopModeLocal
 		} else if out.PoolReady || lease != nil {

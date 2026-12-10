@@ -103,6 +103,7 @@ import { invalidateShared } from "@/lib/resourceCache";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
+import { isBotRemoteVirtualDesktopMode } from "@/lib/vdesktop";
 import { applyWorkStates, describeWorkItems } from "@/lib/workQueue";
 import { useOptionalNotifications } from "@/providers/notifications";
 import { usePreferences } from "@/providers/preferences";
@@ -330,9 +331,7 @@ export function BotWorkbench({
   const isOfficialRuntime = agent?.runtime_kind === "official";
   const botVirtualDesktop = bot?.status.virtual_desktop;
   const remotePoolInstance = botVirtualDesktop?.instance ?? null;
-  const isRemotePoolMode = Boolean(
-    botVirtualDesktop?.mode === "remote" || (isOfficialRuntime && (botVirtualDesktop?.pool_ready || remotePoolInstance)),
-  );
+  const isRemotePoolMode = isBotRemoteVirtualDesktopMode(isOfficialRuntime, botVirtualDesktop);
   const workspacePoolEnabled = Boolean(
     botVirtualDesktop?.pool_ready || machines.some((item) => item.virtual_desktop_pool?.enabled),
   );

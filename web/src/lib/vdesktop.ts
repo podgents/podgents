@@ -112,6 +112,20 @@ export interface BotVirtualDesktopSummary {
   instance?: VirtualDesktopInstance | null;
 }
 
+/** Reports whether a Bot's virtual desktop targets the remote pool (including a pinned remote host). */
+export function isBotRemoteVirtualDesktopMode(
+  isOfficialRuntime: boolean,
+  summary?: BotVirtualDesktopSummary | null,
+): boolean {
+  if (!summary) return false;
+  const hasPinnedHost = summary.source !== "local" && Boolean(summary.pinned_machine_id);
+  return Boolean(
+    summary.mode === "remote" ||
+      hasPinnedHost ||
+      (isOfficialRuntime && summary.source !== "local" && (summary.pool_ready || summary.instance)),
+  );
+}
+
 function wsPath(config: ClientConfig, suffix: string, workspaceId?: string): string {
   const ws = workspaceId ?? config.workspaceId ?? "";
   return `/api/v1/workspaces/${encodeURIComponent(ws)}${suffix}`;

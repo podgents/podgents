@@ -20,7 +20,7 @@ import { formatDuration } from "@/lib/conversationFormat";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
-import { acquireBotVirtualDesktop, releaseBotVirtualDesktop, resetBotVirtualDesktop } from "@/lib/vdesktop";
+import { acquireBotVirtualDesktop, isBotRemoteVirtualDesktopMode, releaseBotVirtualDesktop, resetBotVirtualDesktop } from "@/lib/vdesktop";
 
 export type BotStageSurface = "browser" | "virtual";
 
@@ -112,11 +112,7 @@ export function BotDesktopTab({
   const pinnedHostMismatch = Boolean(
     remotePoolInstance && pinnedMachineId && remotePoolInstance.machine_id !== pinnedMachineId,
   );
-  const isRemotePoolMode = Boolean(
-    botVirtualDesktop?.mode === "remote" ||
-      (isOfficial && (botVirtualDesktop?.pool_ready || remotePoolInstance || pinnedMachineId)) ||
-      (botVirtualDesktop?.source !== "local" && Boolean(pinnedMachineId)),
-  );
+  const isRemotePoolMode = isBotRemoteVirtualDesktopMode(isOfficial, botVirtualDesktop);
   const virtualDesktopEnabled = Boolean(virtualDesktop?.enabled || isRemotePoolMode);
   const showRemoteCard = Boolean(remoteStage && ((!isOfficial && !isLocalDesktopHost) || isRemotePoolMode));
   const showSurfaceSwitch = Boolean(virtualDesktopEnabled && !isOfficial && !isLocalDesktopHost && onStageSurfaceChange);

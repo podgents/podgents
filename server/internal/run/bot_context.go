@@ -466,7 +466,13 @@ func (s *Service) resolveRunVirtualDesktop(ctx context.Context, workspaceID, age
 				mode = v1.VirtualDesktopModeRemote
 			}
 		default:
-			mode = v1.VirtualDesktopModeAuto
+			if desktopMachineID != "" {
+				if poolReady || desktopID != "" {
+					mode = v1.VirtualDesktopModeRemote
+				}
+			} else {
+				mode = v1.VirtualDesktopModeAuto
+			}
 		}
 	}
 	return &v1.RunVirtualDesktop{

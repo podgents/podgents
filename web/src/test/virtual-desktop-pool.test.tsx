@@ -10,7 +10,7 @@ import type { BotStatus } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
-import type { MachineVirtualDesktopPool } from "@/lib/vdesktop";
+import { isBotRemoteVirtualDesktopMode, type MachineVirtualDesktopPool } from "@/lib/vdesktop";
 import { PreferencesProvider } from "@/providers/preferences";
 
 function wrap(node: ReactNode) {
@@ -550,5 +550,69 @@ describe("BotDesktopTab remote virtual desktop pool", () => {
       ),
     );
     expect(screen.getByLabelText("已切换指定宿主机，释放当前实例后生效")).toBeTruthy();
+  });
+
+  it("resolves remote pool mode consistently for pinned auto bots and offline official pinned hosts", () => {
+    // Non-official bot with source="auto" and a pinned remote host always targets remote mode (even if offline/unleased).
+    expect(
+      isBotRemoteVirtualDesktopMode(false, {
+        available: false,
+        mode: "none",
+        source: "auto",
+        pinned_machine_id: "m-pool-2",
+        pinned_machine_name: "gpu-linux-02",
+        pinned_machine_ready: false,
+        pool_ready: false,
+        pool_machines: 0,
+        pool_capacity: 0,
+        pool_in_use: 0,
+        instance: null,
+      }),
+    ).toBe(true);
+
+    // Non-official bot with source="auto" and no pinned host stays local when local virtual desktop is active.
+    expect(
+      isBotRemoteVirtualDesktopMode(false, {
+        available: true,
+        mode: "local",
+        source: "auto",
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 2,
+        pool_in_use: 0,
+        instance: null,
+      }),
+    ).toBe(false);
+
+    // Official bot with an offline pinned host and no lease still stays in remote pool mode across parent and child views.
+    expect(
+      isBotRemoteVirtualDesktopMode(true, {
+        available: false,
+        mode: "none",
+        source: "auto",
+        pinned_machine_id: "m-pool-2",
+        pinned_machine_name: "gpu-linux-02",
+        pinned_machine_ready: false,
+        pool_ready: false,
+        pool_machines: 0,
+        pool_capacity: 0,
+        pool_in_use: 0,
+        instance: null,
+      }),
+    ).toBe(true);
+
+    // Local-only source never enters remote pool mode.
+    expect(
+      isBotRemoteVirtualDesktopMode(false, {
+        available: true,
+        mode: "local",
+        source: "local",
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 2,
+        pool_in_use: 0,
+        instance: null,
+      }),
+    ).toBe(false);
   });
 });

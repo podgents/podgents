@@ -536,12 +536,41 @@ func TestVirtualDesktopPoolPinnedHostScheduling(t *testing.T) {
 		t.Fatalf("unexpected virtual_desktop summary: %#v", vdSummary)
 	}
 
-	// Enable bot2 also pinned to hostB (capacity 1) to test pinned-host capacity error without drifting to hostA.
-	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/enable", ownerToken, map[string]any{
+	// Enable bot2 also pinned to hostB (capacity 1) with desktop_source='auto' even when its own runtime host
+	// (hostA) has a local virtual desktop enabled: pinning must consistently resolve to remote across BotSummary,
+	// stage routing, and RunExecution.VirtualDesktop.
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE machines SET virtual_desktop_status = '{"enabled":true,"state":"running"}'::jsonb WHERE id = $1`, hostA); err != nil {
+		t.Fatal(err)
+	}
+	en2 := env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/enable", ownerToken, map[string]any{
 		"desktop_preference": "virtual_only",
 		"desktop_source":     "auto",
 		"desktop_machine_id": hostB,
-	}), http.StatusOK, "enable bot2 pinned to hostB")
+	})
+	expectStatus(t, en2, http.StatusOK, "enable bot2 pinned to hostB")
+	statusMap2, _ := en2.body["status"].(map[string]any)
+	vdSummary2, _ := statusMap2["virtual_desktop"].(map[string]any)
+	if str(vdSummary2, "mode") != "remote" || vdSummary2["available"] != true || str(vdSummary2, "pinned_machine_id") != hostB {
+		t.Fatalf("expected pinned auto bot2 summary mode=remote even with local vdesktop enabled, got %#v", vdSummary2)
+	}
+	// Before leasing, vdesktop stage must report vdesktop_not_leased instead of falling back to local hostA.
+	stageBeforeLease := env.request(http.MethodGet, base+"/agents/"+bot2+"/bot/stage?session_name=vdesktop", ownerToken, nil)
+	expectStatus(t, stageBeforeLease, http.StatusOK, "pinned auto bot2 stage status")
+	if stageBeforeLease.body["supported"] != false || str(stageBeforeLease.body, "reason") != "vdesktop_not_leased" {
+		t.Fatalf("expected supported=false reason=vdesktop_not_leased, got %#v", stageBeforeLease.body)
+	}
+	// Waking bot2 must deliver RunVirtualDesktop.Mode == "remote" so the executor never falls back to local desktop.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/wake", ownerToken, map[string]any{"prompt": "Check pinned desktop"}), http.StatusAccepted, "wake bot2")
+	lease2 := leaseOf(t, env.claim(tokenA), "claim bot2 run")
+	execMap2, _ := lease2["execution"].(map[string]any)
+	vdExec2, _ := execMap2["virtual_desktop"].(map[string]any)
+	if vdExec2 == nil || str(vdExec2, "mode") != "remote" || vdExec2["pool_ready"] != true {
+		t.Fatalf("expected remote RunVirtualDesktop for pinned auto bot2, got %#v", vdExec2)
+	}
+	if _, err := env.pool.Exec(context.Background(), `UPDATE runs SET state = 'succeeded' WHERE id = $1`, str(lease2, "run_id")); err != nil {
+		t.Fatal(err)
+	}
 
 	// Start simulated pool daemons on both hosts.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -665,6 +694,12 @@ func TestVirtualDesktopPoolPinnedHostScheduling(t *testing.T) {
 
 	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET last_seen_at = now() - interval '10 minutes' WHERE id = $1`, hostB); err != nil {
 		t.Fatal(err)
+	}
+	// When the pinned host is offline with no lease, BotSummary must NOT silently fall back to local desktop.
+	sumOffline := env.request(http.MethodGet, base+"/agents/"+bot2+"/bot/virtual-desktop", ownerToken, nil)
+	expectStatus(t, sumOffline, http.StatusOK, "bot2 summary while pinned host offline")
+	if str(sumOffline.body, "mode") != "none" || sumOffline.body["available"] != false || str(sumOffline.body, "pinned_machine_id") != hostB {
+		t.Fatalf("expected mode=none available=false when pinned host offline, got %#v", sumOffline.body)
 	}
 	acq2Offline := env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
 	expectStatus(t, acq2Offline, http.StatusServiceUnavailable, "pinned host offline")

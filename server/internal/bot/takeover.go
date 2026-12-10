@@ -1120,7 +1120,7 @@ func (s *Service) AuthorizeStage(ctx context.Context, workspaceID, agentID strin
 		} else if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
 			return StageTarget{}, unavailable()
 		}
-		if !routedToPool && (sessionName != v1.VirtualDesktopStageSession || item.RuntimeKind == "official" || normalizeDesktopSource(cfg.DesktopSource) == v1.DesktopSourcePool) {
+		if !routedToPool && (sessionName != v1.VirtualDesktopStageSession || item.RuntimeKind == "official" || normalizeDesktopSource(cfg.DesktopSource) == v1.DesktopSourcePool || cfg.DesktopMachineID != "") {
 			return StageTarget{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
 				"reason": "vdesktop_not_leased",
 			})
