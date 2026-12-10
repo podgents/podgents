@@ -81,6 +81,35 @@ func TestRunVDesktopMissingConfigFallback(t *testing.T) {
 	if !reloaded.VirtualDesktop.Enabled || reloaded.VirtualDesktop.IdleSleepMinutes == nil || *reloaded.VirtualDesktop.IdleSleepMinutes != 15 {
 		t.Fatalf("unexpected reloaded virtual_desktop config: %+v", reloaded.VirtualDesktop)
 	}
+	if reloaded.VirtualDesktop.Image != "" {
+		t.Fatalf("unrelated config patch must not freeze default image in daemon.yaml, got %q", reloaded.VirtualDesktop.Image)
+	}
+
+	// Explicitly pinning an image persists it, and patching image to "" clears it back to follow defaults.
+	code, out, err = captureRunVDesktop(t, []string{
+		"--config", configPath,
+		"--data-dir", dataDir,
+		"config", "--json", `{"image":"ghcr.io/podgents/podgents-vdesktop:0.2.0"}`,
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("pin image failed: code=%d err=%v out=%q", code, err, out)
+	}
+	reloaded, err = config.Load(configPath)
+	if err != nil || reloaded.VirtualDesktop.Image != "ghcr.io/podgents/podgents-vdesktop:0.2.0" {
+		t.Fatalf("expected pinned image in daemon.yaml, got %q err=%v", reloaded.VirtualDesktop.Image, err)
+	}
+	code, out, err = captureRunVDesktop(t, []string{
+		"--config", configPath,
+		"--data-dir", dataDir,
+		"config", "--json", `{"image":""}`,
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("clear image failed: code=%d err=%v out=%q", code, err, out)
+	}
+	reloaded, err = config.Load(configPath)
+	if err != nil || reloaded.VirtualDesktop.Image != "" {
+		t.Fatalf("expected cleared image in daemon.yaml, got %q err=%v", reloaded.VirtualDesktop.Image, err)
+	}
 	shimName := "vdesktop"
 	if runtime.GOOS == "windows" {
 		shimName = "vdesktop.exe"

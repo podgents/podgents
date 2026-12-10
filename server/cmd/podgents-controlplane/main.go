@@ -41,6 +41,7 @@ import (
 	"github.com/podgents/podgents/server/internal/identity"
 	"github.com/podgents/podgents/server/internal/infra"
 	"github.com/podgents/podgents/server/internal/install"
+	"github.com/podgents/podgents/server/internal/integration"
 	"github.com/podgents/podgents/server/internal/llm"
 	"github.com/podgents/podgents/server/internal/logstore"
 	"github.com/podgents/podgents/server/internal/machine"
@@ -240,8 +241,10 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	server.Installs = services.installs
 	server.Agents = services.agents
 	server.Bots = services.bots
+	server.Integrations = services.integrations
 	server.VDesktopPool = vdesktoppool.New(store.Pool(), vdesktoppool.Options{
-		Logger: logger,
+		Logger:       logger,
+		DefaultImage: cfg.EffectiveVirtualDesktopMeta().RecommendedImage,
 		HasActiveViewers: func(workspaceID, agentID, sessionName string) bool {
 			if server.BotStage == nil {
 				return false
@@ -306,6 +309,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 
 	// Bot scheduler: scan due delayed followups and optional periodic heartbeats.
 	go services.bots.StartScheduler(ctx, bot.DefaultSchedulerInterval)
+
+	// Feishu long-connection manager: maintains persistent WebSocket tunnels for enabled Feishu agent integrations.
+	go services.integrations.StartFeishuManager(ctx)
 
 	// Bot remote stage relay: close stale/expired viewer streams and release idle controller locks.
 	go server.BotStage.StartReaper(ctx, 10*time.Second)
@@ -399,6 +405,7 @@ type services struct {
 	installs            *install.Service
 	agents              *agent.Service
 	bots                *bot.Service
+	integrations        *integration.Service
 	skills              *skill.Service
 	idempotency         *idempotency.Service
 	mailer              mail.Sender
@@ -488,10 +495,17 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		PublicURL: cfg.HTTP.PublicURL,
 		LLM:       titleGenerator,
 	})
+	integrationService := integration.New(store.Pool(), agentService, topicService, runService, fileService, publisher, integration.Options{
+		Logger:    logger,
+		Vault:     secretVault,
+		PublicURL: cfg.HTTP.PublicURL,
+	})
 	agentService.SetBotSummaryLoader(botService)
+	agentService.SetIntegrationSummaryLoader(integrationService)
+	notificationService.SetPushHook(integrationService.DeliverUserNotification)
 	workflowService.SetBotHook(botService)
 	runService.SetBotMemoryRecaller(botMemoryRecallerAdapter{bots: botService})
-	publisher.Observers = append(publisher.Observers, botService)
+	publisher.Observers = append(publisher.Observers, botService, integrationService)
 	topicService.SetWorkflowEvents(workflowService)
 	// Run visibility follows run → topic ownership in the runs table: elevation approvals
 	// only see topics the caller can see.
@@ -538,15 +552,16 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	}
 	repositoryService := repository.New(store.Pool())
 	machineService := machine.New(store.Pool(), machine.Options{
-		Installer:         installService,
-		UpdateArtifacts:   updateArtifacts,
-		TargetVersion:     cfg.Artifacts.Version,
-		MinDaemonVersion:  cfg.Support.MinDaemonVersion,
-		ConnectTokenTTL:   cfg.Machine.ConnectTokenTTL,
-		HeartbeatInterval: cfg.Machine.HeartbeatInterval,
-		OfflineAfter:      cfg.Machine.OfflineAfter,
-		CredentialTTL:     cfg.Machine.CredentialTTL,
-		Repositories:      repositoryService,
+		Installer:            installService,
+		UpdateArtifacts:      updateArtifacts,
+		TargetVersion:        cfg.Artifacts.Version,
+		MinDaemonVersion:     cfg.Support.MinDaemonVersion,
+		ConnectTokenTTL:      cfg.Machine.ConnectTokenTTL,
+		HeartbeatInterval:    cfg.Machine.HeartbeatInterval,
+		OfflineAfter:         cfg.Machine.OfflineAfter,
+		CredentialTTL:        cfg.Machine.CredentialTTL,
+		DefaultVDesktopImage: cfg.EffectiveVirtualDesktopMeta().RecommendedImage,
+		Repositories:         repositoryService,
 	})
 	machineService.SetNotifier(notificationService)
 
@@ -603,6 +618,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	monitoringService := monitoring.New(store.Pool(), monitoringStore, secretVault, logger)
 	monitoringCollector := monitoring.NewCollector(store.Pool(), monitoringService, infraService, logger)
 	alertingService := alerting.New(store.Pool(), monitoringStore, notificationService, secretVault, logger)
+	alertingService.SetPublicURL(cfg.HTTP.PublicURL)
 	alertingEngine := alerting.NewEngine(alertingService, logger)
 	opsService := ops.New(store.Pool(), topicService, agentService, notificationService, logger)
 	publisher.Observers = append(publisher.Observers, opsService)
@@ -659,6 +675,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		fields:              field.New(store.Pool()),
 		agents:              agentService,
 		bots:                botService,
+		integrations:        integrationService,
 		skills:              skillService,
 		machines:            machineService,
 		idempotency:         idempotency.New(store.Pool(), 24*time.Hour),

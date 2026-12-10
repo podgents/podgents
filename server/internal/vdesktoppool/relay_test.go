@@ -72,3 +72,14 @@ func TestRelayHubClaimTimeoutWhenNoDaemon(t *testing.T) {
 		t.Fatal("expected timeout error when no daemon claims command")
 	}
 }
+
+func TestBuildPoolSummaryUsesServerDefaultImage(t *testing.T) {
+	cfgRaw := []byte(`{"enabled":true,"max_instances":2}`)
+	summary := BuildPoolSummary(cfgRaw, nil, 0, 0, "registry.example.com/podgents-vdesktop:0.2.0")
+	if summary == nil {
+		t.Fatal("expected non-nil summary")
+	}
+	if summary.Image != "registry.example.com/podgents-vdesktop:0.2.0" {
+		t.Fatalf("summary.Image = %q, want custom default", summary.Image)
+	}
+}

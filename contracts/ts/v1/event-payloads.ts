@@ -6,12 +6,13 @@
  */
 
 export type EventPayloads =
+  | AgentIntegrationUpdatedPayload
   | AppBuildFinishedPayload
   | AppBuildStageChangedPayload
   | AppConfigSavedPayload
   | AppVersionCreatedPayload
-  | BotMemoryEntryUpdatedPayload
   | BotMemoryUpdatedPayload
+  | BotMemoryEntryUpdatedPayload
   | BotTakeoverUpdatedPayload
   | BotTodoUpdatedPayload
   | BotUpdatedPayload
@@ -48,6 +49,14 @@ export type EventPayloads =
   | RunSucceededPayload
   | RunWaitingPayload;
 
+export interface AgentIntegrationUpdatedPayload {
+  action: "created" | "updated" | "deleted" | "status_changed";
+  enabled: boolean;
+  integration_id: string;
+  provider: string;
+  status?: "disconnected" | "connecting" | "connected" | "error";
+  version?: number;
+}
 export interface AppBuildFinishedPayload {
   app_version_id?: string;
   code?: string;
@@ -76,19 +85,19 @@ export interface AppVersionCreatedPayload {
   os?: string;
   source: "git" | "image";
 }
-export interface BotMemoryEntryUpdatedPayload {
-  action: "created" | "updated" | "deleted" | "consolidated";
-  entry_id?: string;
-  kind?: "semantic" | "episodic" | "procedural";
-  status?: "active" | "superseded" | "archived";
-  version?: number;
-}
 export interface BotMemoryUpdatedPayload {
   max_bytes: number;
   size_bytes: number;
   updated_by_id: string;
   updated_by_kind: "user" | "agent" | "system";
   version: number;
+}
+export interface BotMemoryEntryUpdatedPayload {
+  action: "created" | "updated" | "deleted" | "consolidated";
+  entry_id?: string;
+  kind?: "semantic" | "episodic" | "procedural";
+  status?: "active" | "superseded" | "archived";
+  version?: number;
 }
 export interface BotTakeoverUpdatedPayload {
   action: "requested" | "started" | "released" | "completed" | "skipped" | "expired" | "cancelled";

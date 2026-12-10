@@ -31,6 +31,8 @@ export interface VirtualDesktopStatus {
   idle_sleep_minutes?: number;
   mount_workspace?: boolean;
   image?: string;
+  running_image?: string;
+  image_digest?: string;
   progress?: number;
   progress_phase?: string;
   can_setup?: boolean;
@@ -45,6 +47,11 @@ export interface VirtualDesktopConfigPatch {
   idle_sleep_minutes?: number;
   mount_workspace?: boolean;
   image?: string;
+}
+
+export interface VirtualDesktopActionOptions {
+  /** Forces re-pulling the configured OCI image even if a local image with the same tag exists. */
+  pull?: boolean;
 }
 
 export interface VirtualDesktopStreamAuth {
@@ -166,9 +173,14 @@ export class VirtualDesktopController {
     return this.runStreamingAction("setup");
   }
 
+  /** Pulls or refreshes the virtual desktop runtime and image without disrupting an idle desktop. */
+  async prepare(options?: VirtualDesktopActionOptions): Promise<VirtualDesktopStatus> {
+    return this.runStreamingAction("prepare", options);
+  }
+
   /** Prepares (if missing) and starts the virtual desktop, emitting incremental progress events. */
-  async start(): Promise<VirtualDesktopStatus> {
-    return this.runStreamingAction("start");
+  async start(options?: VirtualDesktopActionOptions): Promise<VirtualDesktopStatus> {
+    return this.runStreamingAction("start", options);
   }
 
   /** Stops the running virtual desktop into sleeping/off state while keeping persistent files. */
@@ -180,9 +192,9 @@ export class VirtualDesktopController {
     return parsed;
   }
 
-  /** Restarts the virtual desktop so updated resolution or resource profile take effect. */
-  async restart(): Promise<VirtualDesktopStatus> {
-    return this.runStreamingAction("restart");
+  /** Restarts the virtual desktop so updated resolution, profile, or image take effect. */
+  async restart(options?: VirtualDesktopActionOptions): Promise<VirtualDesktopStatus> {
+    return this.runStreamingAction("restart", options);
   }
 
   /** Wipes the virtual desktop persistent disk volume and returns to sleeping/off state. */
@@ -220,9 +232,17 @@ export class VirtualDesktopController {
     return runner(this.opts.daemonBinary, args, { env: process.env, timeout });
   }
 
-  private runStreamingAction(action: "setup" | "start" | "restart"): Promise<VirtualDesktopStatus> {
+  private runStreamingAction(
+    action: "setup" | "prepare" | "start" | "restart",
+    options?: VirtualDesktopActionOptions,
+  ): Promise<VirtualDesktopStatus> {
     this.cancelPrepare();
-    const args = this.baseArgs([action, "--stream"]);
+    const subArgs: string[] = [action];
+    if (options?.pull && action !== "setup") {
+      subArgs.push("--pull");
+    }
+    subArgs.push("--stream");
+    const args = this.baseArgs(subArgs);
     if (action === "setup") {
       this.publish({
         ...this.lastStatus,
@@ -230,6 +250,14 @@ export class VirtualDesktopController {
         progress: 5,
         progress_phase: "setup",
         can_setup: false,
+        error_reason: undefined,
+      });
+    } else if (action === "prepare") {
+      this.publish({
+        ...this.lastStatus,
+        state: "preparing",
+        progress: 5,
+        progress_phase: "image",
         error_reason: undefined,
       });
     } else {
@@ -265,7 +293,7 @@ export class VirtualDesktopController {
               const pct = typeof ev.percent === "number" ? Math.max(0, Math.min(100, Math.round(ev.percent))) : 0;
               this.publish({
                 ...this.lastStatus,
-                enabled: action === "setup" ? this.lastStatus.enabled : true,
+                enabled: action === "setup" || action === "prepare" ? this.lastStatus.enabled : true,
                 state: "preparing",
                 progress: pct,
                 progress_phase: typeof ev.phase === "string" ? ev.phase : this.lastStatus.progress_phase,
@@ -292,26 +320,32 @@ export class VirtualDesktopController {
 
       child.on("close", (code, signal) => {
         if (this.activeChild === child) this.activeChild = null;
-        if (finalStatus) {
-          resolve(finalStatus);
-          return;
-        }
         if (this.canceledChildren.has(child) || signal === "SIGTERM" || signal === "SIGINT") {
           void this.status().then(resolve, () => resolve(this.lastStatus));
           return;
         }
+        if (action === "setup" && finalStatus) {
+          resolve(finalStatus);
+          return;
+        }
         if (code === 0) {
+          if (finalStatus) {
+            resolve(finalStatus);
+            return;
+          }
           void this.status().then(resolve, () => resolve(this.lastStatus));
           return;
         }
-        const failed: VirtualDesktopStatus = {
-          ...this.lastStatus,
-          state: "error",
-          progress: 0,
-          progress_phase: undefined,
-          error_reason: action === "setup" ? "setup_failed" : "start_failed",
-        };
-        this.publish(failed);
+        if (!finalStatus) {
+          const failed: VirtualDesktopStatus = {
+            ...this.lastStatus,
+            state: "error",
+            progress: 0,
+            progress_phase: undefined,
+            error_reason: action === "setup" ? "setup_failed" : "start_failed",
+          };
+          this.publish(failed);
+        }
         reject(new Error(errBuf.trim() || `virtual desktop ${action} failed (exit ${code ?? -1})`));
       });
     });

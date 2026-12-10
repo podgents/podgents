@@ -478,7 +478,7 @@ func (e *Engine) dispatchEventNotification(ctx context.Context, rule Rule, ev Ev
 	if len(recipientRoutes) == 0 {
 		return
 	}
-	channels, err := e.svc.ListChannels(ctx, rule.WorkspaceID)
+	channels, err := e.svc.listChannelsWithSecrets(ctx, rule.WorkspaceID)
 	if err != nil {
 		return
 	}

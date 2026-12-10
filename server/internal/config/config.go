@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
 // InstanceMode distinguishes the official hosted control plane from a user self-hosted one; product capabilities are identical.
@@ -142,6 +144,12 @@ type Artifacts struct {
 	// DesktopVersion is the desktop app version this instance ships (optional). It is published in
 	// /api/v1/meta so a client without in-place updates can compare against it.
 	DesktopVersion string `yaml:"desktop_version"`
+	// VDesktopImageRepository overrides the default OCI repository for virtual desktop images (optional).
+	VDesktopImageRepository string `yaml:"vdesktop_image_repository"`
+	// VDesktopImageTag pins the recommended virtual desktop OCI image tag advertised in /api/v1/meta (optional).
+	VDesktopImageTag string `yaml:"vdesktop_image_tag"`
+	// VDesktopImageTags lists additional official tags selectable in the UI (optional).
+	VDesktopImageTags []string `yaml:"vdesktop_image_tags"`
 	// MinDaemonVersion is the minimum Daemon version declared by the manifest (optional).
 	MinDaemonVersion string `yaml:"min_daemon_version"`
 	// Targets is the list of installable os/arch values, the single source of truth; falls back to the built-in allowlist when empty.
@@ -561,6 +569,11 @@ func applyEnv(cfg *Config) error {
 	setString("PODGENTS_ARTIFACTS_CONTROLPLANE_VERSION", &cfg.Artifacts.ControlplaneVersion)
 	setString("PODGENTS_ARTIFACTS_WEB_VERSION", &cfg.Artifacts.WebVersion)
 	setString("PODGENTS_ARTIFACTS_DESKTOP_VERSION", &cfg.Artifacts.DesktopVersion)
+	setString("PODGENTS_ARTIFACTS_VDESKTOP_IMAGE_REPOSITORY", &cfg.Artifacts.VDesktopImageRepository)
+	setString("PODGENTS_ARTIFACTS_VDESKTOP_IMAGE_TAG", &cfg.Artifacts.VDesktopImageTag)
+	if value, ok := os.LookupEnv("PODGENTS_ARTIFACTS_VDESKTOP_IMAGE_TAGS"); ok {
+		cfg.Artifacts.VDesktopImageTags = splitList(value)
+	}
 	setString("PODGENTS_ARTIFACTS_LOCAL_DIR", &cfg.Artifacts.LocalDir)
 	setString("PODGENTS_ARTIFACTS_CACHE_DIR", &cfg.Artifacts.CacheDir)
 	setString("PODGENTS_ARTIFACTS_GITHUB_REPO", &cfg.Artifacts.GitHubRepo)
@@ -820,6 +833,21 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if raw := strings.TrimSpace(c.Artifacts.VDesktopImageRepository); raw != "" {
+		if len(raw) > 200 || strings.ContainsAny(raw, " \t\r\n@") || strings.HasPrefix(raw, "-") {
+			problems = append(problems, fmt.Sprintf("artifacts.vdesktop_image_repository %q is invalid", c.Artifacts.VDesktopImageRepository))
+		}
+	}
+	if raw := strings.TrimSpace(c.Artifacts.VDesktopImageTag); raw != "" {
+		if _, err := v1.ValidateVirtualDesktopImageTag(raw); err != nil {
+			problems = append(problems, fmt.Sprintf("artifacts.vdesktop_image_tag %q is invalid", c.Artifacts.VDesktopImageTag))
+		}
+	}
+	for _, rawTag := range c.Artifacts.VDesktopImageTags {
+		if _, err := v1.ValidateVirtualDesktopImageTag(rawTag); err != nil {
+			problems = append(problems, fmt.Sprintf("artifacts.vdesktop_image_tags entry %q is invalid", rawTag))
+		}
+	}
 	if len(c.DevTokens) > 0 && c.Environment != EnvDev {
 		problems = append(problems, "dev_tokens are only allowed in the dev environment")
 	}
@@ -881,6 +909,15 @@ func (c Config) EffectiveOfficialControlPlaneURL() string {
 		return "http://" + net.JoinHostPort(host, port)
 	}
 	return strings.TrimRight(c.HTTP.PublicURL, "/")
+}
+
+// EffectiveVirtualDesktopMeta resolves the recommended virtual desktop OCI image and selectable tags.
+func (c Config) EffectiveVirtualDesktopMeta() v1.MetaVirtualDesktop {
+	return v1.BuildVirtualDesktopMeta(
+		c.Artifacts.VDesktopImageRepository,
+		c.Artifacts.VDesktopImageTag,
+		c.Artifacts.VDesktopImageTags,
+	)
 }
 
 // RequiresDatabase reports whether the command needs a database connection.

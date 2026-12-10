@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +64,25 @@ func New(pool *pgxpool.Pool, monStore *monitoring.PGStore, notifier *notificatio
 func (s *Service) SetClock(fn func() time.Time) {
 	if fn != nil {
 		s.now = fn
+	}
+}
+
+// SetPublicURL configures the public control-plane URL used for deep links inside external alert cards.
+func (s *Service) SetPublicURL(publicURL string) {
+	if p, ok := s.channels.Get(ChannelTypeFeishu); ok {
+		if fp, ok := p.(*feishuChannelProvider); ok {
+			fp.publicURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
+		}
+	}
+}
+
+// SetFeishuTransport overrides the HTTP client and base URL for Feishu alert delivery tests.
+func (s *Service) SetFeishuTransport(client *http.Client, baseURL string) {
+	if p, ok := s.channels.Get(ChannelTypeFeishu); ok {
+		if fp, ok := p.(*feishuChannelProvider); ok {
+			fp.httpClient = client
+			fp.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		}
 	}
 }
 
@@ -1724,11 +1745,11 @@ func (s *Service) DeleteSubscription(ctx context.Context, workspaceID, userID, s
 	return nil
 }
 
-// ListChannels ensures the built-in in-app channel exists and returns all workspace channels.
+// ListChannels ensures the built-in in-app channel exists and returns all workspace channels without secrets.
 func (s *Service) ListChannels(ctx context.Context, workspaceID string) ([]Channel, error) {
 	_ = s.EnsureWorkspaceDefaults(ctx, workspaceID)
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, workspace_id::text, name, channel_type, enabled, is_default, config, has_secrets, created_at, updated_at
+		SELECT id::text, workspace_id::text, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_at, updated_at
 		FROM alert_channels
 		WHERE workspace_id = $1
 		ORDER BY is_default DESC, created_at ASC`, workspaceID)
@@ -1739,27 +1760,207 @@ func (s *Service) ListChannels(ctx context.Context, workspaceID string) ([]Chann
 
 	out := make([]Channel, 0)
 	for rows.Next() {
-		var ch Channel
-		var rawCfg []byte
-		if err := rows.Scan(&ch.ID, &ch.WorkspaceID, &ch.Name, &ch.ChannelType, &ch.Enabled, &ch.IsDefault, &rawCfg, &ch.HasSecrets, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+		ch, err := s.scanChannel(rows, false)
+		if err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
-		ch.Config = unmarshalAnyMap(rawCfg)
-		ch.CreatedAt = ch.CreatedAt.UTC()
-		ch.UpdatedAt = ch.UpdatedAt.UTC()
 		out = append(out, ch)
 	}
 	return out, rows.Err()
 }
 
-// UpdateChannel updates an alert notification channel's name, enabled flag, or configuration.
+// listChannelsWithSecrets loads workspace channels with decrypted secret maps for server-side dispatch.
+func (s *Service) listChannelsWithSecrets(ctx context.Context, workspaceID string) ([]Channel, error) {
+	_ = s.EnsureWorkspaceDefaults(ctx, workspaceID)
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, workspace_id::text, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_at, updated_at
+		FROM alert_channels
+		WHERE workspace_id = $1
+		ORDER BY is_default DESC, created_at ASC`, workspaceID)
+	if err != nil {
+		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer rows.Close()
+
+	out := make([]Channel, 0)
+	for rows.Next() {
+		ch, err := s.scanChannel(rows, true)
+		if err != nil {
+			return nil, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		out = append(out, ch)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) scanChannel(row rowScanner, includePlaintext bool) (Channel, error) {
+	var ch Channel
+	var rawCfg []byte
+	var ciphertext []byte
+	if err := row.Scan(&ch.ID, &ch.WorkspaceID, &ch.Name, &ch.ChannelType, &ch.Enabled, &ch.IsDefault, &rawCfg, &ciphertext, &ch.HasSecrets, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+		return Channel{}, err
+	}
+	ch.Config = unmarshalAnyMap(rawCfg)
+	ch.CreatedAt = ch.CreatedAt.UTC()
+	ch.UpdatedAt = ch.UpdatedAt.UTC()
+	if len(ciphertext) > 0 && s.vault != nil {
+		if plain, err := s.openChannelSecrets(ciphertext); err == nil {
+			ch.SecretFields = sortedSecretKeys(plain)
+			if includePlaintext {
+				ch.secretPlaintext = plain
+			}
+		}
+	}
+	return ch, nil
+}
+
+func (s *Service) sealChannelSecrets(secrets map[string]string) ([]byte, bool, error) {
+	clean := make(map[string]string, len(secrets))
+	for k, v := range secrets {
+		tk := strings.TrimSpace(k)
+		tv := strings.TrimSpace(v)
+		if tk != "" && tv != "" {
+			clean[tk] = tv
+		}
+	}
+	if len(clean) == 0 {
+		return nil, false, nil
+	}
+	if s.vault == nil {
+		return nil, false, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "secret_key_not_configured"})
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return nil, false, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	sealed, err := s.vault.Seal(raw)
+	if err != nil {
+		return nil, false, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return sealed, true, nil
+}
+
+func (s *Service) openChannelSecrets(ciphertext []byte) (map[string]string, error) {
+	if len(ciphertext) == 0 || s.vault == nil {
+		return map[string]string{}, nil
+	}
+	raw, err := s.vault.Open(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	return out, nil
+}
+
+func sortedSecretKeys(m map[string]string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k, v := range m {
+		if strings.TrimSpace(v) != "" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func sanitizeChannelConfig(cfg map[string]any) map[string]any {
+	out := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "webhook_url", "sign_secret", "app_secret", "api_key", "secret":
+			// Secret fields are stored only in encrypted ciphertext, never in plaintext config jsonb.
+			continue
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// CreateChannel creates a new external alert notification channel with encrypted write-only secrets.
+func (s *Service) CreateChannel(ctx context.Context, workspaceID, actorKind, actorID string, in ChannelInput, meta RequestMeta) (Channel, error) {
+	channelType := strings.ToLower(strings.TrimSpace(in.ChannelType))
+	if channelType == "" || channelType == ChannelTypeInApp {
+		return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_type"})
+	}
+	provider, ok := s.channels.Get(channelType)
+	if !ok || !provider.Descriptor().Available {
+		return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_type", "reason": "channel_type_unavailable"})
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" || len([]rune(name)) > 80 {
+		return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "name"})
+	}
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	cfg := sanitizeChannelConfig(in.Config)
+	secrets := make(map[string]string, len(in.Secrets))
+	for k, v := range in.Secrets {
+		if tv := strings.TrimSpace(v); tv != "" {
+			secrets[strings.TrimSpace(k)] = tv
+		}
+	}
+	if validator, ok := provider.(ChannelSecretValidator); ok {
+		if err := validator.ValidateWithSecrets(cfg, secrets); err != nil {
+			return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": err.Error()})
+		}
+	} else if err := provider.ValidateConfig(cfg); err != nil {
+		return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": err.Error()})
+	}
+
+	ciphertext, hasSecrets, err := s.sealChannelSecrets(secrets)
+	if err != nil {
+		return Channel{}, err
+	}
+	cfgJSON, _ := json.Marshal(cfg)
+	var actorUUID any
+	if _, parseErr := uuid.Parse(actorID); parseErr == nil {
+		actorUUID = actorID
+	}
+
+	ch, err := s.scanChannel(s.pool.QueryRow(ctx, `
+		INSERT INTO alert_channels (workspace_id, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_by)
+		VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8)
+		RETURNING id::text, workspace_id::text, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_at, updated_at`,
+		workspaceID, name, channelType, enabled, cfgJSON, ciphertext, hasSecrets, actorUUID), false)
+	if err != nil {
+		return Channel{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	_ = audit.Write(ctx, s.pool, audit.Entry{
+		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
+		Action: "alert.channel.create", TargetKind: "alert_channel", TargetID: ch.ID,
+		RequestID: meta.RequestID, TraceID: meta.TraceID,
+		Details: map[string]any{"channel_type": ch.ChannelType, "name": ch.Name},
+	})
+	return ch, nil
+}
+
+// UpdateChannel updates an alert notification channel's name, enabled flag, configuration, and encrypted secrets.
 func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, actorKind, actorID string, in ChannelInput, meta RequestMeta) (Channel, error) {
 	if _, err := uuid.Parse(channelID); err != nil {
 		return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_id"})
 	}
 	var existingType string
+	var existingName string
 	var existingEnabled bool
-	err := s.pool.QueryRow(ctx, `SELECT channel_type, enabled FROM alert_channels WHERE workspace_id = $1 AND id = $2`, workspaceID, channelID).Scan(&existingType, &existingEnabled)
+	var existingRawCfg []byte
+	var existingCipher []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT channel_type, name, enabled, config, secret_ciphertext
+		FROM alert_channels
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, channelID).Scan(
+		&existingType, &existingName, &existingEnabled, &existingRawCfg, &existingCipher)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Channel{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
@@ -1772,34 +1973,142 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		name = existingType
+		name = existingName
 	}
-	cfg := in.Config
-	if cfg == nil {
-		cfg = map[string]any{}
+	if len([]rune(name)) > 80 {
+		return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "name"})
 	}
+	cfg := unmarshalAnyMap(existingRawCfg)
+	if in.Config != nil {
+		cfg = sanitizeChannelConfig(in.Config)
+	}
+
+	mergedSecrets, err := s.openChannelSecrets(existingCipher)
+	if err != nil {
+		mergedSecrets = map[string]string{}
+	}
+	switch strings.ToLower(strings.TrimSpace(in.SecretOperation)) {
+	case "clear":
+		mergedSecrets = map[string]string{}
+	default:
+		for _, key := range in.ClearSecrets {
+			delete(mergedSecrets, strings.TrimSpace(key))
+		}
+		for k, v := range in.Secrets {
+			tk := strings.TrimSpace(k)
+			tv := strings.TrimSpace(v)
+			if tk != "" && tv != "" {
+				mergedSecrets[tk] = tv
+			}
+		}
+	}
+
 	if provider, ok := s.channels.Get(existingType); ok {
-		if err := provider.ValidateConfig(cfg); err != nil {
+		if validator, ok := provider.(ChannelSecretValidator); ok {
+			if err := validator.ValidateWithSecrets(cfg, mergedSecrets); err != nil {
+				return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": err.Error()})
+			}
+		} else if err := provider.ValidateConfig(cfg); err != nil {
 			return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": err.Error()})
 		}
 	}
+
+	ciphertext, hasSecrets, err := s.sealChannelSecrets(mergedSecrets)
+	if err != nil {
+		return Channel{}, err
+	}
 	cfgJSON, _ := json.Marshal(cfg)
-	var ch Channel
-	var rawCfg []byte
-	err = s.pool.QueryRow(ctx, `
+	ch, err := s.scanChannel(s.pool.QueryRow(ctx, `
 		UPDATE alert_channels
-		SET name = $3, enabled = $4, config = $5, updated_at = now()
+		SET name = $3, enabled = $4, config = $5, secret_ciphertext = $6, has_secrets = $7, updated_at = now()
 		WHERE workspace_id = $1 AND id = $2
-		RETURNING id::text, workspace_id::text, name, channel_type, enabled, is_default, config, has_secrets, created_at, updated_at`,
-		workspaceID, channelID, name, enabled, cfgJSON).Scan(
-		&ch.ID, &ch.WorkspaceID, &ch.Name, &ch.ChannelType, &ch.Enabled, &ch.IsDefault, &rawCfg, &ch.HasSecrets, &ch.CreatedAt, &ch.UpdatedAt)
+		RETURNING id::text, workspace_id::text, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_at, updated_at`,
+		workspaceID, channelID, name, enabled, cfgJSON, ciphertext, hasSecrets), false)
 	if err != nil {
 		return Channel{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	ch.Config = unmarshalAnyMap(rawCfg)
-	ch.CreatedAt = ch.CreatedAt.UTC()
-	ch.UpdatedAt = ch.UpdatedAt.UTC()
+	_ = audit.Write(ctx, s.pool, audit.Entry{
+		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
+		Action: "alert.channel.update", TargetKind: "alert_channel", TargetID: ch.ID,
+		RequestID: meta.RequestID, TraceID: meta.TraceID,
+		Details: map[string]any{"channel_type": ch.ChannelType, "enabled": ch.Enabled},
+	})
 	return ch, nil
+}
+
+// DeleteChannel removes a non-built-in alert notification channel.
+func (s *Service) DeleteChannel(ctx context.Context, workspaceID, channelID, actorKind, actorID string, meta RequestMeta) error {
+	if _, err := uuid.Parse(channelID); err != nil {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_id"})
+	}
+	var channelType string
+	var isDefault bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT channel_type, is_default FROM alert_channels WHERE workspace_id = $1 AND id = $2`,
+		workspaceID, channelID).Scan(&channelType, &isDefault)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+	if err != nil {
+		return v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	if isDefault || channelType == ChannelTypeInApp {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "builtin_channel_protected"})
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM alert_channels WHERE workspace_id = $1 AND id = $2`, workspaceID, channelID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	_ = audit.Write(ctx, s.pool, audit.Entry{
+		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
+		Action: "alert.channel.delete", TargetKind: "alert_channel", TargetID: channelID,
+		RequestID: meta.RequestID, TraceID: meta.TraceID,
+		Details: map[string]any{"channel_type": channelType},
+	})
+	return nil
+}
+
+// TestChannel delivers a synthetic test notification through a configured alert channel.
+func (s *Service) TestChannel(ctx context.Context, workspaceID, channelID, recipientUserID string) error {
+	if _, err := uuid.Parse(channelID); err != nil {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_id"})
+	}
+	ch, err := s.scanChannel(s.pool.QueryRow(ctx, `
+		SELECT id::text, workspace_id::text, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_at, updated_at
+		FROM alert_channels
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, channelID), true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+	if err != nil {
+		return v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	provider, ok := s.channels.Get(ch.ChannelType)
+	if !ok || !provider.Descriptor().Available {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "channel_type_unavailable"})
+	}
+	recipients := []string{}
+	if strings.TrimSpace(recipientUserID) != "" {
+		recipients = append(recipients, recipientUserID)
+	}
+	if err := provider.Send(ctx, ch, DispatchPayload{
+		WorkspaceID: workspaceID,
+		Event: Event{
+			ID:         uuid.NewString(),
+			RuleName:   "PodGents Test Alert",
+			ScopeKind:  ScopeSystem,
+			TargetName: "PodGents",
+			Severity:   SeverityInfo,
+			MetricName: "alerting.test",
+		},
+		Resolved:   false,
+		Recipients: recipients,
+		Summary:    "这是一条来自 PodGents 的测试告警推送，验证通道配置是否正常。",
+		ValueText:  "OK",
+		Link:       "monitoring/alerts",
+	}); err != nil {
+		return v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "channel_delivery_failed", "detail": err.Error()})
+	}
+	return nil
 }
 
 // --- Helpers ---

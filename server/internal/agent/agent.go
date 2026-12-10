@@ -97,6 +97,23 @@ type Agent struct {
 	Runtime    *RuntimeSummary `json:"runtime,omitempty"`
 	// Bot carries the lightweight Bot summary when Bot mode has been configured for this agent.
 	Bot *BotSummary `json:"bot,omitempty"`
+	// Integrations carries lightweight summaries of external channel integrations attached to this agent.
+	Integrations []IntegrationSummary `json:"integrations,omitempty"`
+}
+
+// IntegrationSummary is a lightweight projection of one agent integration embedded in agent list/detail responses.
+type IntegrationSummary struct {
+	ID           string `json:"id"`
+	Provider     string `json:"provider"`
+	Name         string `json:"name"`
+	Enabled      bool   `json:"enabled"`
+	Status       string `json:"status"`
+	ExternalName string `json:"external_name,omitempty"`
+}
+
+// IntegrationSummaryLoader batch-loads lightweight integration summaries for rendered agents.
+type IntegrationSummaryLoader interface {
+	LoadAgentIntegrationSummaries(ctx context.Context, workspaceID string, agents []Agent) (map[string][]IntegrationSummary, error)
 }
 
 // BotSummary is the lightweight Bot mode projection embedded in agent list and detail responses
@@ -247,7 +264,8 @@ type Service struct {
 	// models reads the workspace model service used by the official runtime; nil means unconfigured.
 	models ModelService
 	// bots hydrates lightweight Bot summaries onto list and detail responses without N+1 queries.
-	bots BotSummaryLoader
+	bots         BotSummaryLoader
+	integrations IntegrationSummaryLoader
 }
 
 // OfficialRuntime provisions the platform-provided execution host for a workspace.
@@ -294,6 +312,11 @@ func (s *Service) SetModelService(models ModelService) { s.models = models }
 
 // SetBotSummaryLoader injects batch Bot summary hydration for agent list and detail responses.
 func (s *Service) SetBotSummaryLoader(loader BotSummaryLoader) { s.bots = loader }
+
+// SetIntegrationSummaryLoader injects batch integration summary hydration for agent list and detail responses.
+func (s *Service) SetIntegrationSummaryLoader(loader IntegrationSummaryLoader) {
+	s.integrations = loader
+}
 
 var (
 	variableKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
@@ -591,6 +614,7 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, manage
 			access.forAgent(p.row.ID, p.row.CreatedBy, p.row.Visibility), service))
 	}
 	s.attachBotSummaries(ctx, workspaceID, out)
+	s.attachIntegrationSummaries(ctx, workspaceID, out)
 	return out, nil
 }
 
@@ -657,6 +681,7 @@ func (s *Service) Get(ctx context.Context, workspaceID, agentID, viewerID string
 		access.forAgent(row.ID, row.CreatedBy, row.Visibility), s.modelServiceView(ctx, workspaceID))
 	slice := []Agent{rendered}
 	s.attachBotSummaries(ctx, workspaceID, slice)
+	s.attachIntegrationSummaries(ctx, workspaceID, slice)
 	return slice[0], nil
 }
 
@@ -675,6 +700,24 @@ func (s *Service) attachBotSummaries(ctx context.Context, workspaceID string, it
 		if summary, ok := summaries[items[i].ID]; ok {
 			copySummary := summary
 			items[i].Bot = &copySummary
+		}
+	}
+}
+
+func (s *Service) attachIntegrationSummaries(ctx context.Context, workspaceID string, items []Agent) {
+	if s.integrations == nil || len(items) == 0 {
+		return
+	}
+	summaries, err := s.integrations.LoadAgentIntegrationSummaries(ctx, workspaceID, items)
+	if err != nil {
+		if s.opts.Logger != nil {
+			s.opts.Logger.Warn("integration_summary_load_failed", "workspace_id", workspaceID, "error", err)
+		}
+		return
+	}
+	for i := range items {
+		if list, ok := summaries[items[i].ID]; ok && len(list) > 0 {
+			items[i].Integrations = list
 		}
 	}
 }

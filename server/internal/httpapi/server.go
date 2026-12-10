@@ -32,6 +32,7 @@ import (
 	"github.com/podgents/podgents/server/internal/identity"
 	"github.com/podgents/podgents/server/internal/infra"
 	"github.com/podgents/podgents/server/internal/install"
+	"github.com/podgents/podgents/server/internal/integration"
 	"github.com/podgents/podgents/server/internal/logstore"
 	"github.com/podgents/podgents/server/internal/machine"
 	"github.com/podgents/podgents/server/internal/mail"
@@ -86,6 +87,8 @@ type Server struct {
 	Agents *agent.Service
 	// Bots manages always-on Bot mode, persistent memory, Open Work todos, followups, takeovers, and wakeups.
 	Bots *bot.Service
+	// Integrations manages extensible Agent external integrations (such as Feishu), external identity bindings, and personal push channels.
+	Integrations *integration.Service
 	// BotStage relays on-demand remote browser/desktop frames and single-controller input between Daemons and web clients.
 	BotStage *botstage.Service
 	// VDesktopPool manages dynamic multi-instance Docker virtual desktops and relays remote commands to host Daemons.
@@ -237,6 +240,8 @@ func (s *Server) Routes() http.Handler {
 		api.Post("/machines/vdesktop/commands/{command_id}/result", s.handlePostVDesktopResult)
 		// Signed inbound Bot webhooks: authenticated by Standard Webhooks HMAC-SHA256 signature and replay protection, not user sessions.
 		api.Post("/webhooks/bot/{path_token}", s.handleReceiveBotWebhook)
+		// Inbound Feishu event and interactive card callbacks authenticated by path token and Feishu signature/verification token.
+		api.Post("/integrations/feishu/events/{path_token}", s.handleFeishuEventCallback)
 		// Run scheduling protocol: claim, lease renewal, start, input, result, reconcile and tool authorization.
 		api.Post("/machines/runs/claim", s.handleClaimRun)
 		api.Post("/machines/runs/{run_id}/lease", s.handleRenewRunLease)
@@ -282,6 +287,9 @@ func (s *Server) Routes() http.Handler {
 			s.route(protected, http.MethodGet, "/me", human(), s.handleMe)
 			s.route(protected.With(s.idempotent("user")), http.MethodPatch, "/me", human(), s.handleUpdateMe)
 			s.route(protected.With(s.idempotent("user")), http.MethodPost, "/auth/invitations/accept", human(), s.handleAcceptInvitation)
+			// External account binding confirmation (interactive human session only).
+			s.route(protected, http.MethodGet, "/integrations/bind/preview", human(), s.handlePreviewIntegrationBind)
+			s.route(protected.With(s.idempotent("user")), http.MethodPost, "/integrations/bind/complete", human(), s.handleCompleteIntegrationBind)
 
 			s.route(protected.With(s.idempotent("user")), http.MethodPost, "/workspaces", human(), s.handleCreateWorkspace)
 			s.route(protected, http.MethodGet, "/workspaces", human(), s.handleListWorkspaces)
@@ -349,6 +357,13 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/notifications/stream", human(), s.handleStreamNotifications)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/notification-preferences", human(), s.handleGetNotificationPreferences)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/notification-preferences", human(), s.handleSaveNotificationPreferences)
+			// Personal external push channels (such as Feishu push) and bound external accounts.
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/external-identities", human(), s.handleListMyExternalIdentities)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/external-identities/{identity_id}", human(), s.handleDeleteMyExternalIdentity)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/notification-channels/{provider}", human(), s.handleGetMyPushChannel)
+			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/notification-channels/{provider}", human(), s.handleSaveMyPushChannel)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/notification-channels/{provider}", human(), s.handleDeleteMyPushChannel)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/notification-channels/{provider}/test", human(), s.handleTestMyPushChannel)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/skills", point(v1.PermSkillManage), s.handleListSkills)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/skills/{skill_id}", point(v1.PermSkillManage), s.handleGetSkill)
@@ -444,6 +459,20 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/stop", point(v1.PermTopicMessage), s.handleStopBotVirtualDesktop)
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/reset", point(v1.PermTopicMessage), s.handleResetBotVirtualDesktop)
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/release", point(v1.PermTopicMessage), s.handleReleaseBotVirtualDesktop)
+			// Agent external integrations hub (Feishu bidirectional messaging and extensible future providers).
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/integrations/catalog", point(v1.PermTopicMessage), s.handleIntegrationCatalog)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/integrations", point(v1.PermTopicMessage), s.handleListAgentIntegrations)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations", noExternal(v1.PermAgentManageAny), s.handleCreateAgentIntegration)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}", point(v1.PermTopicMessage), s.handleGetAgentIntegration)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}", noExternal(v1.PermAgentManageAny), s.handleUpdateAgentIntegration)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}", noExternal(v1.PermAgentManageAny), s.handleDeleteAgentIntegration)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/test", noExternal(v1.PermAgentManageAny), s.handleTestAgentIntegration)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/reconnect", noExternal(v1.PermAgentManageAny), s.handleReconnectAgentIntegration)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/send", point(v1.PermTopicMessage), s.handleSendAgentIntegrationMessage)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/threads", point(v1.PermTopicMessage), s.handleListAgentIntegrationThreads)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/threads/{thread_id}", noExternal(v1.PermAgentManageAny), s.handleUnbindAgentIntegrationThread)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/feishu/qr/begin", human(), s.handleBeginFeishuQR)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/feishu/qr/poll", human(), s.handlePollFeishuQR)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics", point(v1.PermTopicMessage), s.handleListTopics)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics", point(v1.PermTopicCreate), s.handleCreateTopic)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}", point(v1.PermTopicMessage), s.handleGetTopic)
@@ -528,6 +557,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/virtual-desktops", point(v1.PermInfraRead), s.handleListVirtualDesktops)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/stop", point(v1.PermMachineVirtualDesktop), s.handleStopVirtualDesktop)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/reset", point(v1.PermMachineVirtualDesktop), s.handleResetVirtualDesktop)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/upgrade", point(v1.PermMachineVirtualDesktop), s.handleUpgradeVirtualDesktop)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}", point(v1.PermMachineVirtualDesktop), s.handleReleaseVirtualDesktop)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/runtime-skills", point(v1.PermInfraRead), s.handleListRuntimeSkills)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/runtime-mcp-servers", point(v1.PermInfraRead), s.handleListRuntimeMCPServers)
@@ -680,7 +710,10 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/subscriptions/batch", point(v1.PermInfraRead), s.handleAlertingSubscriptionBatch)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/alerting/subscriptions/{subscription_id}", point(v1.PermInfraRead), s.handleAlertingSubscriptionDelete)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/channels", point(v1.PermInfraRead), s.handleAlertingChannelsList)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/channels", point(v1.PermAlertManage), s.handleAlertingChannelCreate)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/alerting/channels/{channel_id}", point(v1.PermAlertManage), s.handleAlertingChannelUpdate)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/alerting/channels/{channel_id}", point(v1.PermAlertManage), s.handleAlertingChannelDelete)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/channels/{channel_id}/test", point(v1.PermAlertManage), s.handleAlertingChannelTest)
 			// Autonomous ops: responsible-agent assignments, on-demand patrols, alert dispatch, incidents, and action audit logs.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/overview", point(v1.PermInfraRead), s.handleOpsOverview)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/assignments", point(v1.PermInfraRead), s.handleOpsAssignmentsList)

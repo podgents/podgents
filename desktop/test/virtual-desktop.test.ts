@@ -179,4 +179,67 @@ describe("virtual desktop shell integration", () => {
       can_setup: true,
     });
   });
+
+  it("forwards --pull on prepare and restart streaming actions", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-pull-"));
+    const logFile = path.join(dir, "args.log");
+    const fakeBin = path.join(dir, "podgents");
+    fs.writeFileSync(
+      fakeBin,
+      [
+        "#!/bin/sh",
+        `echo "$@" >> "${logFile}"`,
+        'echo \'{"event":"progress","phase":"image","percent":60}\'',
+        'echo \'{"event":"status","status":{"enabled":true,"state":"running","backend":"docker","image":"ghcr.io/podgents/podgents-vdesktop:0.2.0","running_image":"ghcr.io/podgents/podgents-vdesktop:0.2.0"}}\'',
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+
+    const controller = new VirtualDesktopController({
+      daemonBinary: fakeBin,
+      runtimeDataDir: dir,
+    });
+
+    const prep = await controller.prepare({ pull: true });
+    expect(prep.image).toBe("ghcr.io/podgents/podgents-vdesktop:0.2.0");
+
+    const restarted = await controller.restart({ pull: true });
+    expect(restarted.running_image).toBe("ghcr.io/podgents/podgents-vdesktop:0.2.0");
+
+    const lines = fs.readFileSync(logFile, "utf8").trim().split("\n");
+    expect(lines[0]).toContain("prepare --pull --stream");
+    expect(lines[1]).toContain("restart --pull --stream");
+  });
+
+  it("rejects prepare and restart on non-zero exit even when a final status event was streamed", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-pull-fail-"));
+    const fakeBin = path.join(dir, "podgents");
+    fs.writeFileSync(
+      fakeBin,
+      [
+        "#!/bin/sh",
+        'echo \'{"event":"progress","phase":"image","percent":20}\'',
+        'echo \'{"event":"status","status":{"enabled":true,"state":"running","backend":"docker","image":"ghcr.io/podgents/podgents-vdesktop:0.1.0","running_image":"ghcr.io/podgents/podgents-vdesktop:0.1.0"}}\'',
+        'echo "docker pull failed: manifest unknown" >&2',
+        "exit 1",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+
+    const emitted: VirtualDesktopStatus[] = [];
+    const controller = new VirtualDesktopController({
+      daemonBinary: fakeBin,
+      runtimeDataDir: dir,
+      onStatus: (st) => emitted.push(st),
+    });
+
+    await expect(controller.restart({ pull: true })).rejects.toThrow("manifest unknown");
+    await expect(controller.prepare({ pull: true })).rejects.toThrow("manifest unknown");
+    expect(emitted[emitted.length - 1]).toMatchObject({
+      state: "running",
+      running_image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+    });
+  });
 });

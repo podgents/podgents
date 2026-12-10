@@ -271,6 +271,46 @@ func (s *Server) handleResetVirtualDesktop(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, inst)
 }
 
+func (s *Server) handleUpgradeVirtualDesktop(w http.ResponseWriter, r *http.Request) {
+	if s.VDesktopPool == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermMachineVirtualDesktop, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body struct {
+		Image     string `json:"image"`
+		ForcePull bool   `json:"force_pull"`
+	}
+	if err := decodeOptionalBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	actorKind, actorID := "user", principal.UserID
+	if principal.Run != nil {
+		actorKind, actorID = "agent", principal.Run.AgentID
+	}
+	inst, err := s.VDesktopPool.UpgradeInstance(
+		r.Context(),
+		pathParam(r, "workspace_id"),
+		pathParam(r, "desktop_id"),
+		actorKind,
+		actorID,
+		body.Image,
+		body.ForcePull,
+		requestMeta(r),
+	)
+	if err != nil {
+		s.failErr(w, r, vdesktoppool.ErrorToAPI(err))
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, inst)
+}
+
 func (s *Server) handleReleaseVirtualDesktop(w http.ResponseWriter, r *http.Request) {
 	if s.VDesktopPool == nil {
 		s.failErr(w, r, s.serviceUnavailable())

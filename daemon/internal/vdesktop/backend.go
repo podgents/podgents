@@ -69,6 +69,7 @@ type Instance struct {
 	HomeDir        string
 	RuntimeDir     string
 	InstanceID     string
+	ImageDigest    string
 	WorkspaceMount string
 }
 
