@@ -399,16 +399,24 @@ export function BotWorkbench({
           : !hasRemoteMachine
             ? "machine_missing"
             : null;
+  const localStagePresentation: DesktopLiveStagePresentation = liveStage.status?.presentation ?? "embedded";
   const useLocalLiveStage = isLocalDesktopHost && !isRemotePoolMode;
   const showRemoteStageSurfaces = (!isLocalDesktopHost && !isOfficialRuntime) || isRemotePoolMode;
   const desktopTabShowing = (compactPanel ? drawerOpen : panelOpen) && panelTab === "desktop";
   const floatingViewportVisible = stageFloatingOpen && !stageFloatingCollapsed;
+  const localEmbeddedViewportActive = Boolean(
+    useLocalLiveStage &&
+      localStagePresentation === "embedded" &&
+      desktopTabShowing &&
+      !liveStage.status?.visible,
+  );
   const remoteStageActive = Boolean(
     botEnabled &&
-      showRemoteStageSurfaces &&
-      (stageExpanded ||
-        floatingViewportVisible ||
-        (desktopTabShowing && !(remoteStagePresentation === "floating" && stageFloatingOpen))),
+      (localEmbeddedViewportActive ||
+        (showRemoteStageSurfaces &&
+          (stageExpanded ||
+            floatingViewportVisible ||
+            (desktopTabShowing && !(remoteStagePresentation === "floating" && stageFloatingOpen))))),
   );
 
   // Refresh Bot status when opening the remote virtual desktop view so leases started or
@@ -582,11 +590,11 @@ export function BotWorkbench({
   };
 
   const handleDesktopButton = () => {
-    if (useLocalLiveStage) {
+    if (useLocalLiveStage && localStagePresentation === "floating") {
       void (liveStage.status?.visible ? liveStage.hide() : liveStage.open("mini"));
       return;
     }
-    if (remoteStagePresentation === "floating") {
+    if (!useLocalLiveStage && remoteStagePresentation === "floating") {
       setStageFloatingOpen((open) => !open);
       return;
     }
@@ -1182,9 +1190,10 @@ export function BotWorkbench({
     onOpenRun: (runId: string) => setOpenRunId(runId),
   };
 
-  const desktopActive = useLocalLiveStage
-    ? Boolean(liveStage.status?.visible)
-    : stageExpanded || stageFloatingOpen || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
+  const desktopActive =
+    useLocalLiveStage && localStagePresentation === "floating"
+      ? Boolean(liveStage.status?.visible)
+      : stageExpanded || stageFloatingOpen || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
 
   const emptyStarter = (
     <div className={cn("mx-auto flex max-w-[560px] flex-col items-center gap-5 px-4 text-center", isDrawer ? "py-10" : "py-14")}>

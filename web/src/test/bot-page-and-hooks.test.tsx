@@ -377,6 +377,10 @@ describe("BotWorkbenchPage interactions", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "恢复自主" })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "实时桌面" }));
+    // In embedded mode, clicking the desktop button opens the right sidebar desktop tab instead of popping a mini-window.
+    expect(openStage).not.toHaveBeenCalled();
+    const openMiniBtn = await screen.findByRole("button", { name: "打开视窗" });
+    fireEvent.click(openMiniBtn);
     await waitFor(() => expect(openStage).toHaveBeenCalledWith("mini"));
   });
 });

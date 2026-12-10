@@ -2,26 +2,34 @@ import { app, BrowserWindow, ipcMain, screen, type Rectangle } from "electron";
 import path from "node:path";
 
 import type { ForegroundStageState } from "./foreground-gate";
+import type { StageSnapshot } from "./stage-watcher";
 import { STAGE_SESSION_PARTITION } from "./stage-window";
 
 /**
- * Manages full-screen click-through visual shields and floating top-center stop pills across all
- * connected displays while an agent holds an active foreground desktop lease.
+ * Manages full-screen click-through visual shields and floating top-center holographic control
+ * capsules across all connected displays while an agent holds an active foreground desktop lease.
  */
 
 export const SHIELD_BACKDROP_TITLE = "PodGents Foreground Shield";
 export const SHIELD_BAR_TITLE = "PodGents Foreground Shield Bar";
 
-export const SHIELD_BAR_HEIGHT = 56;
-export const SHIELD_BAR_SHADOW_PAD_X = 18;
-export const SHIELD_BAR_TOP_MARGIN = 8;
-export const SHIELD_BAR_MIN_WIDTH = 176;
-export const SHIELD_BAR_MAX_WIDTH = 440;
+export const SHIELD_BAR_HEIGHT = 76;
+export const SHIELD_BAR_SHADOW_PAD_X = 24;
+export const SHIELD_BAR_TOP_MARGIN = 10;
+export const SHIELD_BAR_MIN_WIDTH = 220;
+export const SHIELD_BAR_MAX_WIDTH = 560;
 
 export interface ShieldRenderState {
   leaseId: string;
   appName: string;
+  windowTitle?: string;
   previousApp?: string;
+  agentId?: string;
+  agentName?: string;
+  command?: string;
+  reason?: string;
+  actionAt?: number;
+  approvedAt?: number;
   locale: string;
 }
 
@@ -83,28 +91,53 @@ export function shieldRenderStateFromForeground(
 ): ShieldRenderState | null {
   if (!state || state.kind !== "active") return null;
   const appName = state.appName.trim() || "Desktop";
+  const windowTitle = state.windowTitle?.trim() || undefined;
   const previousApp = state.previousApp?.trim() || undefined;
+  const agentId = state.agentId?.trim() || undefined;
+  const agentName = state.agentName?.trim() || undefined;
+  const command = state.command?.trim() || undefined;
+  const reason = state.reason?.trim() || undefined;
+  const actionAt = typeof state.actionAt === "number" && Number.isFinite(state.actionAt) ? state.actionAt : undefined;
   return {
     leaseId: state.leaseId,
     appName,
+    ...(windowTitle ? { windowTitle } : {}),
     ...(previousApp ? { previousApp } : {}),
+    ...(agentId ? { agentId } : {}),
+    ...(agentName ? { agentName } : {}),
+    ...(command ? { command } : {}),
+    ...(reason ? { reason } : {}),
+    ...(actionAt !== undefined ? { actionAt } : {}),
     locale,
   };
 }
 
-/** Estimates an initial outer window width for the floating stop bar before DOM measurement. */
-export function estimateShieldBarWidth(appName: string, locale: string): number {
+/** Estimates an initial outer window width for the floating control capsule before DOM measurement. */
+export function estimateShieldBarWidth(
+  appName: string,
+  locale: string,
+  agentName?: string,
+  liveText?: string,
+): number {
   const isZh = locale.toLowerCase().startsWith("zh");
+  const measureText = (text: string, cjkPx: number, latinPx: number): number => {
+    let total = 0;
+    for (const ch of text) {
+      const code = ch.codePointAt(0) ?? 0;
+      total += code > 0x2e7f ? cjkPx : latinPx;
+    }
+    return total;
+  };
   const label = appName.trim() || (isZh ? "桌面" : "Desktop");
-  let labelPx = 0;
-  for (const ch of label) {
-    const code = ch.codePointAt(0) ?? 0;
-    labelPx += code > 0x2e7f ? 13 : 7.8;
-  }
-  const cappedLabelPx = Math.min(240, Math.ceil(labelPx));
-  const stopBtnPx = isZh ? 58 : 62;
-  const chromePx = 13 + 8 + 8 + 10 + 1 + 10 + 5 + 2;
-  const total = cappedLabelPx + stopBtnPx + chromePx + SHIELD_BAR_SHADOW_PAD_X * 2;
+  const titleText = agentName?.trim() ? `${agentName.trim()} · ${label}` : label;
+  const topPx = Math.min(270, Math.ceil(measureText(titleText, 13, 7.8)) + 34);
+  const subText = liveText?.trim() || (isZh ? "智能体正在操作桌面" : "Autopilot active");
+  const subPx = Math.min(270, Math.ceil(measureText(subText, 11.5, 6.8)));
+  const textColPx = Math.max(topPx, subPx);
+  const botAvatarPx = 44;
+  const stopBtnPx = isZh ? 92 : 76;
+  const chromePx = 44;
+  const total = botAvatarPx + textColPx + stopBtnPx + chromePx + SHIELD_BAR_SHADOW_PAD_X * 2;
   return Math.max(SHIELD_BAR_MIN_WIDTH, Math.min(SHIELD_BAR_MAX_WIDTH, Math.ceil(total)));
 }
 
@@ -156,7 +189,7 @@ export class ForegroundShieldController {
     this.ipcRegistered = true;
 
     ipcMain.handle("podgents:shield:get-state", (event) => {
-      if (!this.findEntryByWebContentsId(event.sender.id)) return null;
+      if (!this.findAnyEntryByWebContentsId(event.sender.id)) return null;
       return this.activeState;
     });
 
@@ -179,11 +212,24 @@ export class ForegroundShieldController {
       this.hide();
       return;
     }
+    const prev = this.activeState;
+    const merged: ShieldRenderState =
+      prev && prev.leaseId === renderState.leaseId
+        ? {
+            ...renderState,
+            command: renderState.command ?? prev.command,
+            windowTitle: renderState.windowTitle ?? prev.windowTitle,
+            actionAt: renderState.actionAt ?? prev.actionAt,
+          }
+        : renderState;
     const labelChanged =
-      !this.activeState ||
-      this.activeState.appName !== renderState.appName ||
-      this.activeState.locale !== renderState.locale;
-    this.activeState = renderState;
+      !prev ||
+      prev.appName !== merged.appName ||
+      prev.agentName !== merged.agentName ||
+      prev.command !== merged.command ||
+      prev.reason !== merged.reason ||
+      prev.locale !== merged.locale;
+    this.activeState = merged;
     if (labelChanged) {
       for (const entry of this.entries.values()) {
         entry.measuredWidth = undefined;
@@ -192,6 +238,65 @@ export class ForegroundShieldController {
     this.registerIpc();
     this.attachScreenListeners();
     this.syncDisplays();
+  }
+
+  /** Streams live desktop/browser action telemetry into the active foreground shield HUD. */
+  updateDesktopActivity(snapshot: StageSnapshot): void {
+    if (this.disposed || !this.activeState) return;
+    const current = this.activeState;
+    const appLower = current.appName.trim().toLowerCase();
+    const isBrowserTarget = appLower === "browser" || appLower === "chrome" || appLower === "firefox" || appLower === "safari";
+
+    let nextCommand: string | undefined;
+    let nextWindowTitle: string | undefined;
+    let nextActionAt: number | undefined;
+
+    if (isBrowserTarget) {
+      const browserSessions = snapshot.sessions.filter(
+        (session): session is Extract<StageSnapshot["sessions"][number], { kind: "browser" }> =>
+          session.kind === "browser" && session.active,
+      );
+      const matched =
+        browserSessions.find((session) => current.agentId && session.agentId === current.agentId) ??
+        browserSessions[0];
+      if (!matched) return;
+      nextWindowTitle = matched.title?.trim() || undefined;
+      nextActionAt = typeof matched.updatedAt === "number" && Number.isFinite(matched.updatedAt) ? matched.updatedAt : undefined;
+    } else {
+      const desktopSessions = snapshot.sessions.filter(
+        (session): session is Extract<StageSnapshot["sessions"][number], { kind: "desktop" }> =>
+          session.kind === "desktop" && session.active,
+      );
+      const matched =
+        desktopSessions.find(
+          (session) =>
+            (current.agentId && session.agentId === current.agentId) ||
+            (session.appName && session.appName.trim().toLowerCase() === appLower),
+        ) ??
+        desktopSessions[0];
+      if (!matched) return;
+      nextCommand = matched.lastCommand?.trim() || undefined;
+      nextWindowTitle = matched.windowTitle?.trim() || undefined;
+      nextActionAt = typeof matched.updatedAt === "number" && Number.isFinite(matched.updatedAt) ? matched.updatedAt : undefined;
+    }
+
+    if (nextActionAt !== undefined && current.actionAt !== undefined && nextActionAt < current.actionAt) {
+      return;
+    }
+
+    const changed =
+      (nextCommand && nextCommand !== current.command) ||
+      (nextWindowTitle && nextWindowTitle !== current.windowTitle) ||
+      (nextActionAt !== undefined && (current.actionAt === undefined || nextActionAt > current.actionAt));
+    if (!changed) return;
+
+    this.activeState = {
+      ...current,
+      ...(nextCommand ? { command: nextCommand } : {}),
+      ...(nextWindowTitle ? { windowTitle: nextWindowTitle } : {}),
+      ...(nextActionAt !== undefined ? { actionAt: nextActionAt } : {}),
+    };
+    this.broadcastState(this.activeState);
   }
 
   /** Immediately hides and destroys all active screen shield windows. */
@@ -272,6 +377,29 @@ export class ForegroundShieldController {
     return null;
   }
 
+  private findAnyEntryByWebContentsId(webContentsId: number): DisplayShieldPair | null {
+    for (const entry of this.entries.values()) {
+      if (!entry.bar.isDestroyed() && entry.bar.webContentsId === webContentsId) {
+        return entry;
+      }
+      if (entry.backdrop && !entry.backdrop.isDestroyed() && entry.backdrop.webContentsId === webContentsId) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  private broadcastState(state: ShieldRenderState): void {
+    for (const entry of this.entries.values()) {
+      if (!entry.bar.isDestroyed()) {
+        entry.bar.send("podgents:shield:state", state);
+      }
+      if (entry.backdrop && !entry.backdrop.isDestroyed()) {
+        entry.backdrop.send("podgents:shield:state", state);
+      }
+    }
+  }
+
   private attachScreenListeners(): void {
     if (this.screenListening) return;
     this.screenListening = true;
@@ -301,7 +429,7 @@ export class ForegroundShieldController {
       }
     }
 
-    const estimatedWidth = estimateShieldBarWidth(state.appName, state.locale);
+    const estimatedWidth = estimateShieldBarWidth(state.appName, state.locale, state.agentName, state.reason);
     for (const display of displays) {
       const existing = this.entries.get(display.id);
       if (existing && !existing.bar.isDestroyed() && (!existing.backdrop || !existing.backdrop.isDestroyed())) {
@@ -316,6 +444,7 @@ export class ForegroundShieldController {
           existing.bar.setBounds(nextBarBounds);
         }
         existing.bar.send("podgents:shield:state", state);
+        existing.backdrop?.send("podgents:shield:state", state);
         continue;
       }
 
@@ -347,6 +476,11 @@ export class ForegroundShieldController {
 
       backdrop?.onClosed(() => {
         if (pair.backdrop === backdrop) pair.backdrop = null;
+      });
+      backdrop?.onDidFinishLoad(() => {
+        if (this.activeState && !backdrop.isDestroyed()) {
+          backdrop.send("podgents:shield:state", this.activeState);
+        }
       });
       bar.onClosed(() => {
         if (this.entries.get(display.id) === pair) {
@@ -442,6 +576,7 @@ export class ForegroundShieldController {
       ...(this.platform === "darwin" ? { type: "panel" } : {}),
       title: SHIELD_BACKDROP_TITLE,
       webPreferences: {
+        preload: path.join(__dirname, "shield-preload.js"),
         partition: STAGE_SESSION_PARTITION,
         contextIsolation: true,
         nodeIntegration: false,
@@ -492,7 +627,12 @@ export class ForegroundShieldController {
     void window.loadFile(path.join(app.getAppPath(), "stage", "shield-bar.html"), {
       query: {
         app: state.appName,
+        ...(state.windowTitle ? { title: state.windowTitle } : {}),
         ...(state.previousApp ? { prev: state.previousApp } : {}),
+        ...(state.agentId ? { agentId: state.agentId } : {}),
+        ...(state.agentName ? { agent: state.agentName } : {}),
+        ...(state.command ? { cmd: state.command } : {}),
+        ...(state.reason ? { reason: state.reason } : {}),
         locale: state.locale,
       },
     });

@@ -120,6 +120,8 @@ type Options struct {
 	RealGit string
 	// RealAgentDesktop is the real agent-desktop executable invoked by the foreground approval shim.
 	RealAgentDesktop string
+	// RealAgentBrowser is the real agent-browser executable invoked by the headed browser approval shim.
+	RealAgentBrowser string
 	// RuntimeHome stores per-Agent tool homes for the bundled-Pi runtimes; empty disables injecting the
 	// workspace model endpoint.
 	RuntimeHome string
@@ -1582,6 +1584,9 @@ func (e *Executor) foregroundEnv(lease *v1.RunLease) []string {
 	if lease != nil && strings.TrimSpace(lease.RunID) != "" {
 		env = append(env, desktopgate.EnvOwner+"="+lease.RunID)
 	}
+	if lease != nil && strings.TrimSpace(lease.AgentID) != "" {
+		env = append(env, desktopgate.EnvAgentID+"="+strings.TrimSpace(lease.AgentID))
+	}
 	if lease != nil && strings.TrimSpace(lease.AgentName) != "" {
 		env = append(env, desktopgate.EnvAgentName+"="+strings.TrimSpace(lease.AgentName))
 	}
@@ -1593,6 +1598,9 @@ func (e *Executor) foregroundEnv(lease *v1.RunLease) []string {
 	}
 	if strings.TrimSpace(e.opts.RealAgentDesktop) != "" {
 		env = append(env, desktopgate.EnvRealBin+"="+e.opts.RealAgentDesktop)
+	}
+	if strings.TrimSpace(e.opts.RealAgentBrowser) != "" {
+		env = append(env, desktopgate.EnvRealBrowserBin+"="+e.opts.RealAgentBrowser)
 	}
 	return env
 }

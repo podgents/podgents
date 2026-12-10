@@ -621,4 +621,45 @@ describe("桌面端本地运行时", () => {
       command: "sudo podgents daemon service uninstall",
     });
   });
+
+  it("temporarily enables themed cursor overlay during foreground takeover and restores user preference", async () => {
+    const setOverlayEnabled = vi.fn();
+    const { runtime, dataDir } = makeRuntime({
+      desktopCursorOverlay: false,
+      agentCursor: async () => ({
+        id: "sess-fg",
+        setOverlayEnabled,
+        close: vi.fn(),
+      }),
+    });
+
+    // Trigger agentCursor initialization via start with a registration present.
+    const runtimeDir = path.join(dataDir, "runtime");
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(runtimeDir, "registrations.json"),
+      JSON.stringify({ registrations: [{ workspace_id: "ws-1", machine_id: "m-1", control_plane_url: "https://podgents.example.com" }] }),
+    );
+    runtime.start();
+    await vi.waitFor(() => expect(runtime.agentDesktopSessionId()).toBe("sess-fg"));
+
+    const fgStyle = { accent: "#24D1A0", fill: "#0B191C", rim: "#74FBD8", size: 0.9, label: "OpsBot" };
+    runtime.setForegroundCursorOverride(fgStyle);
+    expect(setOverlayEnabled).toHaveBeenLastCalledWith(true, fgStyle);
+
+    // Persisted preference file stays disabled ("0").
+    const flagPath = path.join(runtimeDir, "agent-desktop", ".podgents-cursor-overlay");
+    expect(fs.readFileSync(flagPath, "utf8").trim()).toBe("0");
+
+    // Releasing foreground disables the overlay again when user setting is off.
+    runtime.setForegroundCursorOverride(null);
+    expect(setOverlayEnabled).toHaveBeenLastCalledWith(false);
+
+    // When user enabled the global cursor overlay, releasing foreground restores the plain overlay.
+    runtime.setDesktopCursorOverlay(true);
+    runtime.setForegroundCursorOverride(fgStyle);
+    runtime.setForegroundCursorOverride(null);
+    expect(setOverlayEnabled).toHaveBeenLastCalledWith(true);
+    runtime.stop();
+  });
 });

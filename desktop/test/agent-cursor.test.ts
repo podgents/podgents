@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  foregroundCursorStyleForAgent,
   startAgentCursorSession,
   supportsAgentCursor,
   supportsAgentDesktopSession,
@@ -131,5 +132,36 @@ describe("桌面端 Agent 会话与光标", () => {
       startAgentCursorSession({ binary: "agent-desktop", home: "/tmp/home", platform: "freebsd", run }),
     ).resolves.toBeNull();
     expect(run.calls).toHaveLength(0);
+  });
+
+  it("前台接管光标支持极光配色与 Agent 名称标签并过滤危险前缀", async () => {
+    const run = fakeRunner(envelope({ session_id: "run-fg" }), envelope({}), envelope({}), envelope({}));
+    const session = await startAgentCursorSession({
+      binary: "agent-desktop",
+      home: "/tmp/home",
+      platform: "darwin",
+      run,
+    });
+    session?.setOverlayEnabled?.(true, foregroundCursorStyleForAgent("  --Gemini NeonX\nExtra  "));
+    session?.setOverlayEnabled?.(false);
+
+    await vi.waitFor(() => expect(run.calls).toHaveLength(4));
+    expect(run.calls[2]?.args).toEqual([
+      "cursor-overlay",
+      "enable",
+      "--session",
+      "run-fg",
+      "--size",
+      "0.9",
+      "--accent",
+      "#24D1A0",
+      "--fill",
+      "#0B191C",
+      "--rim",
+      "#74FBD8",
+      "--label",
+      "Gemini NeonX Extra",
+    ]);
+    expect(run.calls[3]?.args).toEqual(["cursor-overlay", "disable", "--session", "run-fg"]);
   });
 });

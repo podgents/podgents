@@ -54,6 +54,15 @@ func runDesktopForegroundRequest(inv *invocation) int {
 	ctx, cancel := context.WithTimeout(sigCtx, waitTimeout+10*time.Second)
 	defer cancel()
 
+	firstEnvValue := func(keys ...string) string {
+		for _, k := range keys {
+			if v := strings.TrimSpace(inv.env(k)); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+
 	resp, err := client.Acquire(ctx, desktopgate.AcquireRequest{
 		App:         appName,
 		WindowID:    windowID,
@@ -61,7 +70,10 @@ func runDesktopForegroundRequest(inv *invocation) int {
 		Reason:      reason,
 		Command:     "focus-window",
 		OwnerID:     strings.TrimSpace(inv.env(desktopgate.EnvOwner)),
-		AgentName:   strings.TrimSpace(inv.env(desktopgate.EnvAgentName)),
+		AgentID:     firstEnvValue(desktopgate.EnvAgentID, "PODGENTS_AGENT_ID"),
+		AgentName:   firstEnvValue(desktopgate.EnvAgentName, "PODGENTS_AGENT_NAME"),
+		TopicID:     firstEnvValue(desktopgate.EnvTopicID, "PODGENTS_TOPIC_ID"),
+		TopicTitle:  firstEnvValue(desktopgate.EnvTopicTitle, "PODGENTS_TOPIC_TITLE"),
 		TimeoutMs:   waitTimeout.Milliseconds(),
 		TTLMs:       ttl.Milliseconds(),
 	})

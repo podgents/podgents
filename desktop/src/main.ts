@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { startAgentCursorSession } from "./agent-cursor";
+import { foregroundCursorStyleForAgent, startAgentCursorSession } from "./agent-cursor";
 import { bakedRepoPath, bakedServerUrl } from "./baked";
 import { probeInstance } from "./instance";
 import { loadState, saveState } from "./lib/store";
@@ -71,6 +71,7 @@ let virtualDesktop: VirtualDesktopController | null = null;
 let messages: DesktopMessages;
 let loadFailureOpen = false;
 let openSettingsOnLoad = false;
+let lastNotifiedForegroundId = "";
 
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) {
@@ -203,6 +204,7 @@ function boot(): void {
     return snapshot;
   });
 
+  let lastForegroundCursorKey = "";
   foregroundGate = new ForegroundGate({
     initialRequireApproval: state.foregroundApprovalRequired !== false,
     captureFocusedWindow: () => {
@@ -238,6 +240,36 @@ function boot(): void {
     onStateChange: (fgState) => {
       foregroundShield?.updateForegroundState(fgState);
       stageWindow?.updateForegroundState(fgState);
+      if (fgState?.kind === "active") {
+        const cursorKey = `${fgState.leaseId}:${fgState.agentName ?? ""}`;
+        if (cursorKey !== lastForegroundCursorKey) {
+          lastForegroundCursorKey = cursorKey;
+          localRuntime?.setForegroundCursorOverride(foregroundCursorStyleForAgent(fgState.agentName));
+        }
+      } else if (lastForegroundCursorKey !== "") {
+        lastForegroundCursorKey = "";
+        localRuntime?.setForegroundCursorOverride(null);
+      }
+      if (fgState?.kind === "pending" && fgState.id !== lastNotifiedForegroundId) {
+        const hostVisibleAndFocused = Boolean(
+          mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused(),
+        );
+        if (!hostVisibleAndFocused && stageWindow?.status().presentation !== "floating") {
+          lastNotifiedForegroundId = fgState.id;
+          const isZh = app.getLocale().toLowerCase().startsWith("zh");
+          const actor = fgState.agentName?.trim() || "PodGents";
+          const target = fgState.appName?.trim() || (isZh ? "桌面" : "Desktop");
+          systemNotifications.show({
+            id: `fg-${fgState.id}`,
+            title: isZh ? `${actor} 请求切到 ${target}` : `${actor} wants to switch to ${target}`,
+            body: fgState.reason?.trim() || fgState.windowTitle?.trim() || (isZh ? "点击前往消息中确认" : "Click to review in messages"),
+            link: fgState.topicId ? `topics/${fgState.topicId}` : "",
+            workspaceId: "",
+          });
+        }
+      } else if (fgState?.kind !== "pending") {
+        lastNotifiedForegroundId = "";
+      }
     },
   });
 
@@ -326,7 +358,10 @@ function boot(): void {
         sessionId,
         hint,
       }),
-    onChange: (snapshot) => stageWindow?.updateSnapshot(snapshot),
+    onChange: (snapshot) => {
+      stageWindow?.updateSnapshot(snapshot);
+      foregroundShield?.updateDesktopActivity(snapshot);
+    },
   });
   stageWatcher.start();
 
@@ -400,6 +435,21 @@ function boot(): void {
   ipcMain.handle("podgents:live-stage:focus-desktop", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return false;
     return stageWindow?.focusDesktopApp() ?? false;
+  });
+  ipcMain.handle("podgents:live-stage:approve-foreground", async (event, id: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    const requestId = typeof id === "string" && id.trim() ? id.trim() : undefined;
+    return (await foregroundGate?.approve(requestId)) ?? false;
+  });
+  ipcMain.handle("podgents:live-stage:deny-foreground", (event, id: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    const requestId = typeof id === "string" && id.trim() ? id.trim() : undefined;
+    return foregroundGate?.deny(requestId) ?? false;
+  });
+  ipcMain.handle("podgents:live-stage:reclaim-foreground", async (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    foregroundShield?.hide();
+    return (await foregroundGate?.reclaim()) ?? false;
   });
   ipcMain.handle("podgents:vdesktop:status", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react"
 import { ChevronDown, MessageSquare } from "lucide-react"
 
 import { EmptyState } from "@/components/EmptyState"
+import { useDesktopLiveStage } from "@/components/shell/DesktopLiveStageHost"
 import { cn } from "@/lib/cn"
 import { AutoLoadMore } from "@/components/ui/auto-load-more"
 import { EmptyHint } from "@/components/ui/empty"
@@ -24,6 +25,7 @@ import { isActiveRun, type Message, type MessageAttachment, type Operation, type
 import type { WorkProgress } from "@/lib/workQueue"
 import type { Directory } from "./directory"
 import { ElevationCard } from "./ElevationCard"
+import { ForegroundRequestCard } from "./ForegroundRequestCard"
 import { HistoryRail } from "./HistoryRail"
 import { MessageItem, type MessageFailure } from "./MessageItem"
 import type { MessageDelivery } from "./messageDelivery"
@@ -168,6 +170,38 @@ export function MessageStream({
     () => placePendingReplies(pending, messages, { hasEarlier, searching }),
     [pending, messages, hasEarlier, searching],
   )
+
+  const liveStage = useDesktopLiveStage()
+  const topicForeground = useMemo(() => {
+    const fg = liveStage?.status?.foreground
+    if (!fg) return null
+    if (fg.topicId) {
+      return fg.topicId === topic.id ? fg : null
+    }
+    if (fg.agentId) {
+      const inTopic =
+        topic.participants.some((p) => p.kind === "agent" && p.id === fg.agentId) ||
+        runs.some((r) => r.agent_id === fg.agentId)
+      return inTopic ? fg : null
+    }
+    if (fg.agentName) {
+      const matched = topic.participants.some(
+        (p) => p.kind === "agent" && directory.get("agent", p.id).name === fg.agentName,
+      )
+      return matched ? fg : null
+    }
+    return null
+  }, [liveStage?.status?.foreground, topic.id, topic.participants, runs, directory])
+
+  const registerInlinePrompt = liveStage?.registerInlineForegroundPrompt
+  const inlinePendingForegroundId = topicForeground?.kind === "pending" ? topicForeground.id : null
+  useEffect(() => {
+    if (!registerInlinePrompt || !inlinePendingForegroundId) return
+    return registerInlinePrompt(inlinePendingForegroundId)
+  }, [registerInlinePrompt, inlinePendingForegroundId])
+
+  const foregroundAgentAvatar =
+    topicForeground?.agentId ? directory.get("agent", topicForeground.agentId).avatar : undefined
 
   const pendingOperations = useMemo(() => {
     const now = Date.now()
@@ -344,6 +378,21 @@ export function MessageStream({
             {afterMessages ? (
               <MessageScrollerItem messageId="after-messages">
                 {afterMessages}
+              </MessageScrollerItem>
+            ) : null}
+
+            {topicForeground && liveStage ? (
+              <MessageScrollerItem messageId="foreground-request">
+                <div className={cn("mt-2", compact ? "mx-3" : "mx-4 desk:mx-6")} aria-live="polite">
+                  <ForegroundRequestCard
+                    state={topicForeground}
+                    agentAvatar={foregroundAgentAvatar}
+                    compact={compact}
+                    onApprove={liveStage.approveForeground}
+                    onDeny={liveStage.denyForeground}
+                    onReclaim={liveStage.reclaimForeground}
+                  />
+                </div>
               </MessageScrollerItem>
             ) : null}
 
