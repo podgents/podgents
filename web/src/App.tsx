@@ -53,6 +53,7 @@ const WorkGroupsPage = lazy(() => import("@/pages/WorkGroupsPage").then((module)
 const ConversationPage = lazy(() => import("@/pages/ConversationPage").then((module) => ({ default: module.ConversationPage })));
 const TopicPlazaPage = lazy(() => import("@/pages/TopicPlazaPage").then((module) => ({ default: module.TopicPlazaPage })));
 import { PreferencesProvider, usePreferences } from "@/providers/preferences";
+import { DesktopDownloadProvider } from "@/providers/desktopDownload";
 import { OnboardingProvider } from "@/providers/onboarding";
 import { PageGuideOverlay } from "@/components/onboarding/PageGuideOverlay";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
@@ -75,14 +76,19 @@ export function App() {
     <PreferencesProvider>
       <I18nProvider available={locales} preferred={preferred}>
         <ToastProvider>
-          <SessionProvider baseUrl={plane.baseUrl}>
-            <CommandRegistryProvider>
-              <SessionProfileSync />
-              <DesktopRuntimeSync />
-              <DesktopUpdateHost />
-              <AppRoutes plane={plane} route={route} />
-            </CommandRegistryProvider>
-          </SessionProvider>
+          <DesktopDownloadProvider
+            baseUrl={plane.baseUrl}
+            downloadUrl={plane.meta.meta?.desktop_download_url}
+          >
+            <SessionProvider baseUrl={plane.baseUrl}>
+              <CommandRegistryProvider>
+                <SessionProfileSync />
+                <DesktopRuntimeSync />
+                <DesktopUpdateHost />
+                <AppRoutes plane={plane} route={route} />
+              </CommandRegistryProvider>
+            </SessionProvider>
+          </DesktopDownloadProvider>
         </ToastProvider>
       </I18nProvider>
     </PreferencesProvider>

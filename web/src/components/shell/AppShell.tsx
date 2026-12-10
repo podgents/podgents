@@ -59,6 +59,7 @@ import { desktopBridge } from "@/lib/desktop"
 import { navigate } from "@/lib/router"
 import { useOptionalSession } from "@/lib/session"
 import { cn } from "@/lib/cn"
+import { useDesktopDownloadTrigger } from "@/providers/desktopDownload"
 import { usePreferences } from "@/providers/preferences"
 import { useUnread } from "@/providers/unread"
 
@@ -446,12 +447,14 @@ function AccountMenu({
   const menuWidth = useSidebarMenuWidth()
   const desktop = desktopBridge()
   const { isMobile, setOpenMobile } = useSidebar()
+  const { openDownload, fallbackModal } = useDesktopDownloadTrigger({ downloadUrl })
   const closeDrawer = () => {
     if (isMobile) setOpenMobile(false)
   }
 
   return (
-    <Menu
+    <>
+      <Menu
       align="start"
       className="w-full"
       panelClassName={menuWidth}
@@ -522,7 +525,8 @@ function AccountMenu({
               icon={<MonitorDown className="ic" aria-hidden="true" />}
               onSelect={() => {
                 close()
-                window.open(downloadUrl, "_blank", "noopener,noreferrer")
+                closeDrawer()
+                openDownload()
               }}
             >
               {t("desktop.download")}
@@ -558,7 +562,9 @@ function AccountMenu({
           ) : null}
         </>
       )}
-    </Menu>
+      </Menu>
+      {fallbackModal}
+    </>
   )
 }
 

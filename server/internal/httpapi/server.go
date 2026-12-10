@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -145,6 +146,9 @@ type Server struct {
 	// agentRules declares how protected routes treat run credentials (Agents), populated by Routes:
 	// each route declares the permission points it requires or that it only accepts interactive sessions. See agent_rules.go.
 	agentRules map[string]agentRule
+
+	desktopReleasesOnce sync.Once
+	desktopReleases     *desktopReleaseResolver
 }
 
 // New constructs the server.
@@ -170,6 +174,7 @@ func New(cfg config.Config, journal events.Journal, hub *events.Hub, resolver au
 		Logger:            logger,
 		OnControlReleased: srv.onStageControlReleased,
 	})
+	srv.desktopReleases = newDesktopReleaseResolver(srv.now)
 	return srv
 }
 
@@ -192,6 +197,7 @@ func (s *Server) Routes() http.Handler {
 
 	router.Route("/api/v1", func(api chi.Router) {
 		api.Get("/meta", s.handleMeta)
+		api.Get("/desktop/release", s.handleDesktopRelease)
 		// SSH gateway connection metadata and the WebSocket transport. The handshake endpoint
 		// authenticates its own bearer token before upgrading; the SSH layer authorizes targets.
 		api.Get("/shell/gateway", s.handleShellGateway)

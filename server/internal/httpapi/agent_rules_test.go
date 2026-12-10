@@ -23,6 +23,7 @@ var publicRoutes = []string{
 	"/readyz",
 	"/install.sh",
 	"/api/v1/meta",
+	"/api/v1/desktop/release",
 	"/api/v1/shell/gateway",
 	"/api/v1/shell/ssh",
 	"/api/v1/shell/web",

@@ -11,6 +11,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { useDesktopDownloadTrigger } from "@/providers/desktopDownload";
 import { usePreferences } from "@/providers/preferences";
 
 export const SITE_DOMAIN = "podgents.com";
@@ -427,15 +428,20 @@ function MobileNavItem({ children, onClick }: { children: React.ReactNode; onCli
 export function SiteFooter({
   meta,
   onJumpContact,
+  onOpenDownload,
 }: {
   meta?: Meta | null;
   onJumpContact?: () => void;
+  onOpenDownload?: () => void;
 }) {
   const { locale, t } = useI18n();
   const zh = locale === "zh-CN";
   const icpNumber = meta?.icp_number?.trim() || "";
   const icpUrl = meta?.icp_url?.trim() || DEFAULT_ICP_URL;
-  const downloadUrl = meta?.desktop_download_url || `${GITHUB_REPO_URL}/releases`;
+  const { openDownload, fallbackModal } = useDesktopDownloadTrigger({
+    downloadUrl: meta?.desktop_download_url,
+  });
+  const handleDesktopDownload = onOpenDownload ?? openDownload;
 
   function handleContactClick() {
     if (onJumpContact) {
@@ -480,7 +486,7 @@ export function SiteFooter({
 
           <FooterCol title={zh ? "产品" : "Product"}>
             <FooterButton onClick={() => navigate("login")}>{zh ? "进入工作空间" : "Workspace"}</FooterButton>
-            <FooterExternal href={downloadUrl}>{zh ? "桌面客户端" : "Desktop App"}</FooterExternal>
+            <FooterButton onClick={handleDesktopDownload}>{zh ? "桌面客户端" : "Desktop App"}</FooterButton>
             <FooterExternal href={`${GITHUB_REPO_URL}/releases`}>{zh ? "版本发布" : "Releases"}</FooterExternal>
             <FooterButton onClick={() => navigate("docs/self-hosting")}>{zh ? "自部署指南" : "Self-Hosting"}</FooterButton>
           </FooterCol>
@@ -525,6 +531,7 @@ export function SiteFooter({
           </div>
         </div>
       </div>
+      {onOpenDownload ? null : fallbackModal}
     </footer>
   );
 }
