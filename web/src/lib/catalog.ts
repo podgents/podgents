@@ -578,6 +578,18 @@ interface ProjectWrite {
   avatar?: string;
   /** Public links; when omitted the server keeps existing values, an empty array clears them. */
   links?: string[];
+  /** Linked app IDs; when provided the server reconciles links atomically with project fields. */
+  apps?: string[];
+}
+
+/** Matches server-side project management authorization: collab.project.manage plus creator or admin/superadmin role. */
+export function canManageProject(
+  session: { user?: { id: string } | null; role?: string | null; can: (point: string) => boolean },
+  project: Pick<Project, "created_by">,
+): boolean {
+  if (!session.can("collab.project.manage")) return false;
+  if (session.role === "admin" || session.role === "superadmin") return true;
+  return Boolean(session.user?.id && project.created_by === session.user.id);
 }
 
 /**

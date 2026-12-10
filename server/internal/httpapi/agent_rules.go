@@ -154,6 +154,9 @@ func (s *Server) resolveAgentInfraPoint(r *http.Request, run *auth.RunActor, pat
 		return "", false
 	}
 	workspaceID := parts[1]
+	if run == nil || workspaceID != run.WorkspaceID {
+		return "", false
+	}
 
 	// Retry / cancel infra operations dynamically match the operation kind's permission point.
 	if r.Method == http.MethodPost && len(parts) == 5 && parts[2] == "infra-operations" && (parts[4] == "retry" || parts[4] == "cancel") {
@@ -164,7 +167,10 @@ func (s *Server) resolveAgentInfraPoint(r *http.Request, run *auth.RunActor, pat
 		if err != nil {
 			return "", false
 		}
-		return permissionForOperation(op.Kind), true
+		if p := permissionForOperation(op.Kind); p != "" {
+			return p, true
+		}
+		return "", false
 	}
 
 	// Self-hosted (created) clusters allow credential rotation with PermClusterCreate when PermClusterAdopt is not held.
@@ -192,6 +198,120 @@ func (s *Server) resolveAgentInfraPoint(r *http.Request, run *auth.RunActor, pat
 	}
 
 	return "", false
+}
+
+// agentClusterCreateIntentPoint switches POST /clusters between adopt and create points based on body.source.
+//
+// Adopting an existing cluster (source="adopted" or omitted) requires infra.cluster.adopt, while provisioning
+// a new cluster (source="created") requires infra.cluster.create. Both directions must hold so neither point
+// can be used to bypass the other, and the request body is restored unchanged for later digesting and decoding.
+func agentClusterCreateIntentPoint(r *http.Request, pattern string, point v1.PermissionPoint) (v1.PermissionPoint, bool) {
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(pattern, "/api/v1"), "/")
+	if r.Method != http.MethodPost || point != v1.PermClusterCreate || !matchPattern("/workspaces/{workspace_id}/clusters", trimmed) {
+		return "", false
+	}
+	if r.Body == nil {
+		return v1.PermClusterAdopt, true
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxElevationBodyBytes+1))
+	remaining := r.Body
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), remaining))
+	if err != nil || len(body) > maxElevationBodyBytes {
+		return "", false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return v1.PermClusterAdopt, true
+	}
+	var probe struct {
+		Source string `json:"source"`
+	}
+	if json.Unmarshal(body, &probe) != nil {
+		return "", false
+	}
+	switch strings.TrimSpace(probe.Source) {
+	case "adopted", "":
+		return v1.PermClusterAdopt, true
+	case "created":
+		return v1.PermClusterCreate, true
+	default:
+		return "", false
+	}
+}
+
+// extractPathParam extracts a single {param} segment from a request path matching pattern.
+func extractPathParam(pattern, path, name string) (string, bool) {
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1"), "/")
+	want := strings.Split(strings.Trim(pattern, "/"), "/")
+	got := strings.Split(strings.Trim(trimmed, "/"), "/")
+	if len(want) != len(got) {
+		return "", false
+	}
+	target := "{" + name + "}"
+	value := ""
+	found := false
+	for index, segment := range want {
+		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
+			if got[index] == "" {
+				return "", false
+			}
+			if segment == target {
+				value = got[index]
+				found = true
+			}
+			continue
+		}
+		if segment != got[index] {
+			return "", false
+		}
+	}
+	return value, found
+}
+
+// isObserveModeAllowedHTTP reports whether an HTTP request is permitted when the run belongs to
+// an autonomous ops incident operating in read-only observe mode.
+func isObserveModeAllowedHTTP(method, path, incidentTopicID string) bool {
+	switch strings.ToUpper(method) {
+	case http.MethodGet, http.MethodHead:
+		return true
+	case http.MethodPost:
+		trimmed := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1"), "/")
+		// Allow posting the diagnosis reply back to the incident's own topic.
+		if topicID, ok := extractPathParam("/workspaces/{workspace_id}/topics/{topic_id}/messages", trimmed, "topic_id"); ok {
+			return incidentTopicID != "" && topicID == incidentTopicID
+		}
+		// Allow pure read-only query/validation endpoints.
+		if matchPattern("/workspaces/{workspace_id}/monitoring/configs/validate", trimmed) ||
+			matchPattern("/workspaces/{workspace_id}/alerting/rules/preview", trimmed) ||
+			matchPattern("/workspaces/{workspace_id}/agents/{agent_id}/bot/memory/recall", trimmed) {
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// isReadOnlyPermissionPoint reports whether a permission point is strictly read-only for observe-mode tool proxy checks.
+func isReadOnlyPermissionPoint(point v1.PermissionPoint) bool {
+	switch point {
+	case v1.PermInfraRead, v1.PermAppRead, v1.PermAppLogs, v1.PermAppMetrics,
+		v1.PermProjectRead, v1.PermEventRead, v1.PermStatsRead, v1.PermRepoRead,
+		v1.PermFileDownload, v1.PermAuditRead:
+		return true
+	default:
+		return false
+	}
+}
+
+// isObserveModeRun checks whether the run or topic belongs to an observe-mode ops incident.
+func (s *Server) isObserveModeRun(ctx context.Context, workspaceID, runID, topicID string) (bool, error) {
+	if s.ObserveModeCheck != nil {
+		return s.ObserveModeCheck(ctx, workspaceID, runID, topicID)
+	}
+	if s.Ops == nil {
+		return false, nil
+	}
+	return s.Ops.IsObserveModeRun(ctx, workspaceID, runID, topicID)
 }
 
 // operationHeader lets an Agent retry the same operation after approval.
@@ -232,12 +352,14 @@ func (s *Server) agentRouteGuard(next http.Handler) http.Handler {
 		point := rule.point
 		if intentPoint, isIntent := agentReleaseIntentPoint(r, point); isIntent {
 			point = intentPoint
-		}
-		if infraPoint, ok := s.resolveAgentInfraPoint(r, principal.Run, pattern, point); ok {
-			point = infraPoint
+		} else if clusterPoint, isCluster := agentClusterCreateIntentPoint(r, pattern, point); isCluster {
+			point = clusterPoint
 		}
 		startedAt := time.Now()
-		usedOperation, topicID, provenance, err := s.authorizeAgentRequest(r, principal, rule, point, pattern)
+		usedOperation, topicID, provenance, resolvedPoint, err := s.authorizeAgentRequest(r, principal, rule, point, pattern)
+		if resolvedPoint != "" {
+			point = resolvedPoint
+		}
 		if err != nil {
 			s.recordAgentMutation(r, principal.Run, topicID, point, pattern, usedOperation, 0, err, time.Since(startedAt))
 			s.failErr(w, r, err)
@@ -331,26 +453,42 @@ func (s *Server) recordAgentMutation(
 	})
 }
 
-// authorizeAgentRequest is the full run-credential check: run facts -> provenance isolation -> permission point -> single-use elevation.
-// It returns the approved operation_id used by this call (empty when no elevation was used), topic_id, and live run provenance.
+// authorizeAgentRequest is the full run-credential check: run facts -> provenance/observe isolation -> permission point -> single-use elevation.
+// It returns the approved operation_id used by this call (empty when no elevation was used), topic_id, live run provenance, and effective permission point.
 func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal,
-	rule agentRule, point v1.PermissionPoint, pattern string) (string, string, string, error) {
+	rule agentRule, point v1.PermissionPoint, pattern string) (string, string, string, v1.PermissionPoint, error) {
 	if s.Runs == nil || s.Agents == nil {
-		return "", "", "", s.serviceUnavailable()
+		return "", "", "", point, s.serviceUnavailable()
 	}
 	run := principal.Run
 	// Tokens are stateless signatures with no revocation: re-check run facts on every request and reject once the run ends or the lease expires.
 	subject, err := s.Runs.AuthorizeCredential(r.Context(), run.WorkspaceID, run.RunID, run.AttemptID)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", point, err
 	}
 	if rule.blockExternal && auth.IsExternalProvenance(subject.Provenance) {
-		return "", subject.TopicID, subject.Provenance, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+		return "", subject.TopicID, subject.Provenance, point, v1.NewAPIError(v1.ErrForbidden, map[string]any{
 			"reason":     "external_provenance_restricted",
 			"provenance": subject.Provenance,
 			"method":     r.Method,
 			"pattern":    pattern,
 		})
+	}
+	if !isObserveModeAllowedHTTP(r.Method, pattern, subject.TopicID) {
+		observe, obsErr := s.isObserveModeRun(r.Context(), run.WorkspaceID, run.RunID, subject.TopicID)
+		if obsErr != nil {
+			return "", subject.TopicID, subject.Provenance, point, obsErr
+		}
+		if observe {
+			return "", subject.TopicID, subject.Provenance, point, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+				"reason":  "ops_observe_mode_read_only",
+				"method":  r.Method,
+				"pattern": pattern,
+			})
+		}
+	}
+	if infraPoint, ok := s.resolveAgentInfraPoint(r, run, pattern, point); ok {
+		point = infraPoint
 	}
 	// Only the elevation path needs the body in the digest: calls that already have the point do not read the
 	// body, avoiding buffering large uploads that cannot require elevation.
@@ -370,7 +508,7 @@ func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal
 	var params map[string]any
 	if operationID == "" && len(rule.altPoints) > 0 {
 		if s.agentHasPoint(r.Context(), run, point, appID) {
-			return "", subject.TopicID, subject.Provenance, nil
+			return "", subject.TopicID, subject.Provenance, point, nil
 		}
 		for _, alt := range rule.altPoints {
 			spec, ok := v1.PermissionSpecFor(alt)
@@ -380,22 +518,22 @@ func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal
 			if spec.AppScoped {
 				if appID != "" {
 					if s.agentHasPoint(r.Context(), run, alt, appID) {
-						return "", subject.TopicID, subject.Provenance, nil
+						return "", subject.TopicID, subject.Provenance, alt, nil
 					}
 					continue
 				}
 				if allowed, _, _, scopeErr := s.Agents.AppScopeForPoint(r.Context(), run.WorkspaceID, run.AgentID, run.OriginUserID, alt); scopeErr == nil && allowed {
-					return "", subject.TopicID, subject.Provenance, nil
+					return "", subject.TopicID, subject.Provenance, alt, nil
 				}
 			} else if s.agentHasPoint(r.Context(), run, alt, "") {
-				return "", subject.TopicID, subject.Provenance, nil
+				return "", subject.TopicID, subject.Provenance, alt, nil
 			}
 		}
 	}
 	if operationID != "" || !s.agentHasPoint(r.Context(), run, point, appID) {
 		params, err = agentRequestParams(r)
 		if err != nil {
-			return "", subject.TopicID, subject.Provenance, err
+			return "", subject.TopicID, subject.Provenance, point, err
 		}
 	}
 	decision, err := s.Agents.AuthorizeTool(r.Context(), agent.ToolRequest{
@@ -413,26 +551,26 @@ func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal
 		OperationID: operationID,
 	}, agent.RequestMeta{RequestID: requestID(r.Context()), TraceID: traceID(r.Context())})
 	if err != nil {
-		return "", subject.TopicID, subject.Provenance, err
+		return "", subject.TopicID, subject.Provenance, point, err
 	}
 	if decision.Operation != nil && !decision.Allowed {
 		// An elevation request was created or reused: return the operation_id so the Agent can retry with the header after approval.
-		return "", subject.TopicID, subject.Provenance, v1.NewAPIError(v1.ErrElevationRequired, map[string]any{
+		return "", subject.TopicID, subject.Provenance, point, v1.NewAPIError(v1.ErrElevationRequired, map[string]any{
 			"operation_id":     decision.Operation.ID,
 			"permission_point": string(point),
 		})
 	}
 	if !decision.Elevated {
-		return "", subject.TopicID, subject.Provenance, nil
+		return "", subject.TopicID, subject.Provenance, point, nil
 	}
 	// A retry with the header is redeemed by the approved operation itself; a retry without it reuses an approval for the same target and digest.
 	if operationID != "" {
-		return operationID, subject.TopicID, subject.Provenance, nil
+		return operationID, subject.TopicID, subject.Provenance, point, nil
 	}
 	if decision.Operation != nil {
-		return decision.Operation.ID, subject.TopicID, subject.Provenance, nil
+		return decision.Operation.ID, subject.TopicID, subject.Provenance, point, nil
 	}
-	return "", subject.TopicID, subject.Provenance, nil
+	return "", subject.TopicID, subject.Provenance, point, nil
 }
 
 // applyOperation marks a single-use approval as applied; failures are only logged and do not change the

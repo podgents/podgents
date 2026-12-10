@@ -34,8 +34,11 @@ func (s *Server) statsReady(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// statsScope returns the workspace ID and stats visibility scope; membership grants access and viewer narrows it.
+// statsScope authorizes stats reads and returns the workspace ID and visibility scope.
 func (s *Server) statsScope(r *http.Request) (string, stats.Viewer, error) {
+	if err := s.authorize(r, v1.PermStatsRead, ""); err != nil {
+		return "", stats.Viewer{}, err
+	}
 	principal, ok := principalFrom(r.Context())
 	if !ok {
 		return "", stats.Viewer{}, v1.NewAPIError(v1.ErrUnauthorized, nil)
@@ -401,9 +404,13 @@ func (s *Server) handleStatsQuotas(w http.ResponseWriter, r *http.Request) {
 	if !s.statsReady(w, r) {
 		return
 	}
+	if err := s.authorize(r, v1.PermStatsRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	workspaceID := pathParam(r, "workspace_id")
 	var modelUsage *modelquota.UsageView
-	if s.ModelQuotas != nil {
+	if s.ModelQuotas != nil && s.can(r, v1.PermWorkspaceSettings, "") {
 		if view, err := s.ModelQuotas.Usage(r.Context(), workspaceID); err == nil {
 			modelUsage = &view
 		}

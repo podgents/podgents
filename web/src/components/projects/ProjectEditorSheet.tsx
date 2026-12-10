@@ -27,8 +27,6 @@ import { useWorkspaceLinks } from "@/hooks/useCatalog";
 import {
   createProject,
   deleteProject,
-  linkProjectApp,
-  unlinkProjectApp,
   updateProject,
   type Project,
 } from "@/lib/catalog";
@@ -64,8 +62,6 @@ export function ProjectEditorSheet({
   const workspaceId = session.config.workspaceId ?? "";
   const appsState = useApps(session.config);
   const workspaceLinks = useWorkspaceLinks(session.config, open);
-  // Last saved server state: a partial app change advances it, so a retry only does the rest.
-  const [base, setBase] = useState<Project | null>(project);
   const [name, setName] = useState(project?.name ?? "");
   const [description, setDescription] = useState(project?.description ?? "");
   const [avatar, setAvatar] = useState(project?.avatar ?? "");
@@ -85,7 +81,6 @@ export function ProjectEditorSheet({
 
   useEffect(() => {
     if (!open) return;
-    setBase(project);
     setName(project?.name ?? "");
     setDescription(project?.description ?? "");
     setAvatar(project?.avatar ?? "");
@@ -100,14 +95,15 @@ export function ProjectEditorSheet({
     delegation.reset();
   }, [open, project]);
 
-  const initialLinks = base?.links ?? [];
+  const initialLinks = project?.links ?? [];
   const linksDirty = links.length !== initialLinks.length || links.some((value, index) => value !== initialLinks[index]);
+  const initialApps = project?.apps ?? [];
   const appsDirty =
-    apps.length !== (base?.apps.length ?? 0) || apps.some((appId) => !(base?.apps ?? []).includes(appId));
+    apps.length !== initialApps.length || apps.some((appId) => !initialApps.includes(appId));
   const dirty =
-    name !== (base?.name ?? "") ||
-    description !== (base?.description ?? "") ||
-    avatar !== (base?.avatar ?? "") ||
+    name !== (project?.name ?? "") ||
+    description !== (project?.description ?? "") ||
+    avatar !== (project?.avatar ?? "") ||
     linksDirty ||
     appsDirty;
 
@@ -115,6 +111,11 @@ export function ProjectEditorSheet({
   const usedLinks = new Set(links.filter(Boolean));
   const linkOptions = (workspaceLinks.data ?? []).map((item) => item.url).filter((url) => !usedLinks.has(url));
 
+  const visibleAppIds = useMemo(() => new Set((appsState.data ?? []).map((app) => app.id)), [appsState.data]);
+  const visibleAppCount = useMemo(
+    () => (appsState.data ? apps.filter((id) => visibleAppIds.has(id)).length : apps.length),
+    [apps, appsState.data, visibleAppIds],
+  );
   const appOptions = useMemo(() => {
     const keyword = appQuery.trim().toLowerCase();
     const items = appsState.data ?? [];
@@ -163,30 +164,25 @@ export function ProjectEditorSheet({
           description: description.trim(),
           avatar,
           links: normalized.links,
+          ...(apps.length > 0 ? { apps } : {}),
         });
         toast({ message: t("projects.created") });
         onSaved(created);
         return;
       }
 
-      // Detach and attach apps first: each call returns the new project version, which the
-      // following patch uses, so the version check stays accurate.
-      let working = base ?? project;
-      const target = new Set(apps);
-      for (const appId of working.apps.filter((id) => !target.has(id))) {
-        working = await unlinkProjectApp(session.config, workspaceId, project.id, appId);
-        setBase(working);
-      }
-      for (const appId of apps.filter((id) => !working.apps.includes(id))) {
-        working = await linkProjectApp(session.config, workspaceId, project.id, appId);
-        setBase(working);
-      }
       const saved = await updateProject(
         session.config,
         workspaceId,
         project.id,
-        { name: trimmed, description: description.trim(), avatar, links: normalized.links },
-        working.version,
+        {
+          name: trimmed,
+          description: description.trim(),
+          avatar,
+          links: normalized.links,
+          ...(appsDirty ? { apps } : {}),
+        },
+        project.version,
       );
       toast({ message: t("projects.saved") });
       onSaved(saved);
@@ -311,77 +307,75 @@ export function ProjectEditorSheet({
                     {linkError ? <p className="m-0 text-tiny text-err">{linkError}</p> : null}
                   </FormSection>
 
-                  {project ? (
-                    <FormSection
-                      title={t("projects.apps")}
-                      count={apps.length}
-                      action={
-                        <div className="relative w-full sm:w-[220px]">
-                          <Search
-                            className="ic pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3"
-                            aria-hidden="true"
-                          />
-                          <Input
-                            value={appQuery}
-                            onChange={(event) => setAppQuery(event.target.value)}
-                            placeholder={t("apps.search")}
-                            aria-label={t("apps.search")}
-                            className="h-8 pl-8 text-mini"
-                          />
-                        </div>
-                      }
-                    >
-                      {appsState.loading && !appsState.data ? (
-                        <p className="m-0 px-1 py-3 text-small text-ink-3">{t("common.loading")}</p>
-                      ) : appsState.failure ? (
-                        <p className="m-0 px-1 py-3 text-small text-ink-3">{t("error.unavailable")}</p>
-                      ) : appsState.data?.length === 0 ? (
-                        <EmptyHint className="rounded-[10px] border border-dashed border-line-2 py-4" title={t("projects.noLinkableApps")} />
-                      ) : appOptions.length === 0 ? (
-                        <EmptyHint className="py-3" title={t("projects.appSearchEmpty")} />
-                      ) : (
-                        <div
-                          role="group"
-                          aria-label={t("projects.apps")}
-                          className="sheet-pair grid gap-2 desk:max-h-[248px] desk:overflow-y-auto desk:pr-0.5"
-                        >
-                          {appOptions.map((app) => {
-                            const included = apps.includes(app.id);
-                            return (
-                              <button
-                                key={app.id}
-                                type="button"
-                                aria-pressed={included}
-                                onClick={() => toggleApp(app.id)}
+                  <FormSection
+                    title={t("projects.apps")}
+                    count={visibleAppCount}
+                    action={
+                      <div className="relative w-full sm:w-[220px]">
+                        <Search
+                          className="ic pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3"
+                          aria-hidden="true"
+                        />
+                        <Input
+                          value={appQuery}
+                          onChange={(event) => setAppQuery(event.target.value)}
+                          placeholder={t("apps.search")}
+                          aria-label={t("apps.search")}
+                          className="h-8 pl-8 text-mini"
+                        />
+                      </div>
+                    }
+                  >
+                    {appsState.loading && !appsState.data ? (
+                      <p className="m-0 px-1 py-3 text-small text-ink-3">{t("common.loading")}</p>
+                    ) : appsState.failure ? (
+                      <p className="m-0 px-1 py-3 text-small text-ink-3">{t("error.unavailable")}</p>
+                    ) : appsState.data?.length === 0 ? (
+                      <EmptyHint className="rounded-[10px] border border-dashed border-line-2 py-4" title={t("projects.noLinkableApps")} />
+                    ) : appOptions.length === 0 ? (
+                      <EmptyHint className="py-3" title={t("projects.appSearchEmpty")} />
+                    ) : (
+                      <div
+                        role="group"
+                        aria-label={t("projects.apps")}
+                        className="sheet-pair grid gap-2 desk:max-h-[248px] desk:overflow-y-auto desk:pr-0.5"
+                      >
+                        {appOptions.map((app) => {
+                          const included = apps.includes(app.id);
+                          return (
+                            <button
+                              key={app.id}
+                              type="button"
+                              aria-pressed={included}
+                              onClick={() => toggleApp(app.id)}
+                              className={cn(
+                                "group flex min-w-0 items-center gap-2.5 rounded-[10px] border px-2.5 py-2 text-left",
+                                "transition-[border-color,background-color] duration-200",
+                                "focus-visible:outline-none focus-visible:shadow-ring",
+                                included
+                                  ? "border-brand bg-sage-100/70"
+                                  : "border-line bg-surface hover:border-sage-300 hover:bg-surface-2",
+                              )}
+                            >
+                              <ProjectAppMonogram id={app.id} name={app.name} size={26} />
+                              <b className="min-w-0 flex-1 truncate text-body font-medium text-ink">{app.name}</b>
+                              <span
+                                aria-hidden="true"
                                 className={cn(
-                                  "group flex min-w-0 items-center gap-2.5 rounded-[10px] border px-2.5 py-2 text-left",
-                                  "transition-[border-color,background-color] duration-200",
-                                  "focus-visible:outline-none focus-visible:shadow-ring",
+                                  "grid size-[18px] flex-none place-items-center rounded-full border transition-colors duration-150",
                                   included
-                                    ? "border-brand bg-sage-100/70"
-                                    : "border-line bg-surface hover:border-sage-300 hover:bg-surface-2",
+                                    ? "border-brand bg-brand text-on-brand"
+                                    : "border-line-2 text-transparent group-hover:border-sage-300",
                                 )}
                               >
-                                <ProjectAppMonogram id={app.id} name={app.name} size={26} />
-                                <b className="min-w-0 flex-1 truncate text-body font-medium text-ink">{app.name}</b>
-                                <span
-                                  aria-hidden="true"
-                                  className={cn(
-                                    "grid size-[18px] flex-none place-items-center rounded-full border transition-colors duration-150",
-                                    included
-                                      ? "border-brand bg-brand text-on-brand"
-                                      : "border-line-2 text-transparent group-hover:border-sage-300",
-                                  )}
-                                >
-                                  <Check className="h-3 w-3" />
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </FormSection>
-                  ) : null}
+                                <Check className="h-3 w-3" />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </FormSection>
 
                   {failure ? <ErrorNotice failure={failure} /> : null}
                 </>

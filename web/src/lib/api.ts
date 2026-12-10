@@ -646,4 +646,62 @@ export function searchWorkspace(
   return request<WorkspaceSearchResponse>(config, `/api/v1/workspaces/${workspaceId}/search${suffix}`, { signal });
 }
 
+export interface AuditLogRecord {
+  id: number;
+  workspace_id?: string;
+  actor_kind: string;
+  actor_id: string;
+  actor_name?: string;
+  action: string;
+  target_kind: string;
+  target_id: string;
+  target_name?: string;
+  request_id?: string;
+  trace_id?: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AuditLogPage {
+  items: AuditLogRecord[];
+  has_more: boolean;
+  next_before_id?: number;
+}
+
+export interface AuditLogQuery {
+  from?: string;
+  to?: string;
+  actor_kind?: string;
+  actor_id?: string;
+  action?: string;
+  action_prefix?: string;
+  target_kind?: string;
+  target_id?: string;
+  q?: string;
+  before_id?: number;
+  limit?: number;
+}
+
+export function listAuditLogs(
+  config: ClientConfig,
+  workspaceId: string,
+  query: AuditLogQuery = {},
+  signal?: AbortSignal,
+): Promise<AuditLogPage> {
+  const params = new URLSearchParams();
+  if (query.from) params.set("from", query.from);
+  if (query.to) params.set("to", query.to);
+  if (query.actor_kind) params.set("actor_kind", query.actor_kind);
+  if (query.actor_id) params.set("actor_id", query.actor_id);
+  if (query.action) params.set("action", query.action);
+  if (query.action_prefix) params.set("action_prefix", query.action_prefix);
+  if (query.target_kind) params.set("target_kind", query.target_kind);
+  if (query.target_id) params.set("target_id", query.target_id);
+  if (query.q?.trim()) params.set("q", query.q.trim());
+  if (query.before_id && query.before_id > 0) params.set("before_id", String(query.before_id));
+  if (query.limit && query.limit > 0) params.set("limit", String(query.limit));
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request<AuditLogPage>(config, workspacePath(workspaceId, `/audit-logs${suffix}`), { signal });
+}
+
 export type { LoginProvider };

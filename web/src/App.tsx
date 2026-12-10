@@ -176,8 +176,6 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
     return <PageBoundary>{<HomePage plane={plane} />}</PageBoundary>;
   }
 
-  if (route.name === "baseline") return <PageBoundary>{<BaselinePage plane={plane} />}</PageBoundary>;
-
   if (!isDesktop && (serverFailed || contactFallback)) {
     return (
       <PageBoundary>
@@ -301,7 +299,7 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
               desktopHeader={route.name !== "console"}
               desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
             >
-              {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route)}</PageBoundary>}
+              {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route, plane)}</PageBoundary>}
             </AppFrame>
             <PageGuideOverlay />
           </OnboardingProvider>
@@ -334,7 +332,7 @@ function PageLoading() {
 }
 
 /** Post-login page content: `AppFrame` provides the shell; pages render only their own area. */
-function renderPage(route: Route): ReactNode {
+function renderPage(route: Route, plane: Plane): ReactNode {
   switch (route.name) {
     case "welcome":
       return <WelcomePage />;
@@ -388,6 +386,8 @@ function renderPage(route: Route): ReactNode {
       return <SettingsPage section={route.section} />;
     case "new-workspace":
       return <NewWorkspacePage />;
+    case "baseline":
+      return import.meta.env.DEV ? <BaselinePage plane={plane} /> : <NotFoundPage path="/__baseline" />;
     case "not-found":
       return <NotFoundPage path={route.path} />;
     case "home":

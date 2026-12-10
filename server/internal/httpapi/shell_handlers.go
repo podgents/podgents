@@ -52,10 +52,31 @@ func (s *Server) AuthorizeSSH(ctx context.Context, principal auth.Principal, tar
 			return v1.NewAPIError(v1.ErrWorkspaceScope, nil)
 		}
 		if s.Runs == nil || s.Agents == nil {
+			if s.ObserveModeCheck != nil {
+				if observe, obsErr := s.isObserveModeRun(ctx, principal.Run.WorkspaceID, principal.Run.RunID, ""); obsErr != nil {
+					return obsErr
+				} else if observe {
+					return v1.NewAPIError(v1.ErrForbidden, map[string]any{
+						"reason": "ops_observe_mode_read_only",
+						"detail": "SSH and PodExec sessions are disabled in observe mode",
+					})
+				}
+			}
 			return s.serviceUnavailable()
 		}
-		if _, err := s.Runs.AuthorizeCredential(ctx, principal.Run.WorkspaceID, principal.Run.RunID, principal.Run.AttemptID); err != nil {
+		subject, err := s.Runs.AuthorizeCredential(ctx, principal.Run.WorkspaceID, principal.Run.RunID, principal.Run.AttemptID)
+		if err != nil {
 			return err
+		}
+		observe, obsErr := s.isObserveModeRun(ctx, principal.Run.WorkspaceID, principal.Run.RunID, subject.TopicID)
+		if obsErr != nil {
+			return obsErr
+		}
+		if observe {
+			return v1.NewAPIError(v1.ErrForbidden, map[string]any{
+				"reason": "ops_observe_mode_read_only",
+				"detail": "SSH and PodExec sessions are disabled in observe mode",
+			})
 		}
 		if !s.agentHasPoint(ctx, principal.Run, point, "") {
 			return v1.NewAPIError(v1.ErrForbidden, map[string]any{
@@ -185,9 +206,52 @@ func (s *Server) handleShellSSH(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, codeUnauthorized, map[string]any{"reason": "token_missing"})
 		return
 	}
-	if _, err := s.AuthenticateSSH(r.Context(), token); err != nil {
+	principal, err := s.AuthenticateSSH(r.Context(), token)
+	if err != nil {
 		s.fail(w, r, codeUnauthorized, nil)
 		return
+	}
+	if principal.Run != nil {
+		topicID := ""
+		if s.Runs != nil {
+			subject, authErr := s.Runs.AuthorizeCredential(r.Context(), principal.Run.WorkspaceID, principal.Run.RunID, principal.Run.AttemptID)
+			if authErr != nil {
+				s.failErr(w, r, authErr)
+				return
+			}
+			topicID = subject.TopicID
+		}
+		observe, obsErr := s.isObserveModeRun(r.Context(), principal.Run.WorkspaceID, principal.Run.RunID, topicID)
+		if obsErr != nil {
+			s.failErr(w, r, obsErr)
+			return
+		}
+		if observe {
+			if s.Ops != nil {
+				s.Ops.RecordAgentAction(r.Context(), ops.RecordActionInput{
+					WorkspaceID:     principal.Run.WorkspaceID,
+					AgentID:         principal.Run.AgentID,
+					RunID:           principal.Run.RunID,
+					TopicID:         topicID,
+					DelegatedBy:     principal.Run.OriginUserID,
+					PermissionPoint: string(v1.PermMachineShell),
+					HTTPMethod:      "SSH",
+					TargetPath:      shellSSHPath,
+					AuthMode:        ops.AuthPregranted,
+					StatusCode:      http.StatusForbidden,
+					Outcome:         ops.OutcomeDenied,
+					RequestSummary:  map[string]any{"path": shellSSHPath},
+					ResponseSummary: map[string]any{"reason": "ops_observe_mode_read_only"},
+					RequestID:       requestID(r.Context()),
+					TraceID:         traceID(r.Context()),
+				})
+			}
+			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+				"reason": "ops_observe_mode_read_only",
+				"detail": "SSH and PodExec sessions are disabled in observe mode",
+			}))
+			return
+		}
 	}
 	s.SSHGateway.ServeWebSocket(w, r)
 }

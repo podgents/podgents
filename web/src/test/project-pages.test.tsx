@@ -14,7 +14,7 @@ const PROJECT: Project = {
   name: "结算中心 2.0",
   description: "统一收银、退款与对账。",
   links: ["https://github.com/podgents-lab/settlement"],
-  apps: ["app-1", "app-2"],
+  apps: ["app-1", "app-2", "secret-unauth-uuid-9999"],
   avatar: "",
   created_by: "u1",
   created_at: "2026-10-01T00:00:00Z",
@@ -50,17 +50,33 @@ const EXTRA_APPS = [
   { ...APP, id: "app-3", name: "通知网关", project_ids: [] },
 ] as App[];
 
+const sessionState = vi.hoisted(() => ({
+  userId: "u1",
+  role: "member" as "member" | "admin" | "superadmin",
+  can: (_point: string) => true,
+}));
+
 vi.mock("@/lib/session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/session")>();
-  const session = {
-    config: { baseUrl: "", workspaceId: "w1", token: "t" },
-    user: { id: "u1", display_name: "陈鹏" },
-    can: () => true,
+  return {
+    ...actual,
+    useSession: () => ({
+      config: { baseUrl: "", workspaceId: "w1", token: "t" },
+      user: { id: sessionState.userId, display_name: "陈鹏" },
+      role: sessionState.role,
+      can: (point: string) => sessionState.can(point),
+    }),
+    useOptionalSession: () => ({
+      config: { baseUrl: "", workspaceId: "w1", token: "t" },
+      user: { id: sessionState.userId, display_name: "陈鹏" },
+      role: sessionState.role,
+      can: (point: string) => sessionState.can(point),
+    }),
   };
-  return { ...actual, useSession: () => session, useOptionalSession: () => session };
 });
 
 const catalogMocks = vi.hoisted(() => ({
+  getProject: vi.fn(),
   linkProjectApp: vi.fn(),
   unlinkProjectApp: vi.fn(),
   updateProject: vi.fn(),
@@ -69,7 +85,7 @@ const catalogMocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/catalog", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/catalog")>();
-  return { ...actual, getProject: vi.fn(async () => PROJECT), ...catalogMocks };
+  return { ...actual, ...catalogMocks };
 });
 
 vi.mock("@/hooks/useCatalog", async (importOriginal) => {
@@ -77,9 +93,34 @@ vi.mock("@/hooks/useCatalog", async (importOriginal) => {
   return { ...actual, useProjects: () => ({ data: [PROJECT], loading: false, failure: null, reload: () => undefined }) };
 });
 
-vi.mock("@/hooks/useDelivery", () => ({
-  useApps: () => ({ data: [APP, ...EXTRA_APPS], loading: false, failure: null, reload: () => undefined }),
-}));
+const ENV_PROD = { id: "env-prod", name: "生产", kind: "prod" };
+const ENV_STAGE = { id: "env-stage", name: "预发", kind: "staging" };
+
+vi.mock("@/hooks/useInfra", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/useInfra")>();
+  return {
+    ...actual,
+    useEnvironments: () => ({ data: [ENV_PROD, ENV_STAGE], loading: false, failure: null, reload: () => undefined }),
+  };
+});
+
+vi.mock("@/hooks/useDelivery", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/useDelivery")>();
+  const byApp = new Map([
+    [
+      "app-1",
+      new Map([
+        ["env-prod", { states: ["running"] }],
+        ["env-stage", { states: ["failed"] }],
+      ]),
+    ],
+  ]);
+  return {
+    ...actual,
+    useApps: () => ({ data: [APP, ...EXTRA_APPS], loading: false, failure: null, reload: () => undefined }),
+    useAppEnvironmentIndex: () => ({ data: { byApp }, loading: false, failure: null, reload: () => undefined }),
+  };
+});
 
 vi.mock("@/hooks/useMembers", () => ({
   useMembers: () => ({ members: [], loading: false, failure: null, reload: () => undefined }),
@@ -106,7 +147,12 @@ function wrap(node: React.ReactNode) {
 }
 
 describe("项目页", () => {
-  it("项目卡片里的项目、话题与应用都可直接跳转", async () => {
+  it("项目卡片直接用列表数据渲染，不触发逐条详情请求，也不渲染无权限应用 UUID", async () => {
+    sessionState.userId = "u1";
+    sessionState.role = "member";
+    sessionState.can = () => true;
+    catalogMocks.getProject.mockClear();
+
     wrap(<ProjectsPage />);
 
     expect(screen.getByRole("link", { name: "打开项目「结算中心 2.0」" })).toHaveAttribute("href", "#/projects/p1");
@@ -114,15 +160,40 @@ describe("项目页", () => {
     const topic = await screen.findByRole("link", { name: "打开话题「沙箱对账差异定位」" });
     expect(topic).toHaveAttribute("href", "#/topics/t1");
     expect(screen.getByRole("link", { name: "结算服务" })).toHaveAttribute("href", "#/apps/app-1");
+    expect(screen.queryByText(/secret-u/)).toBeNull();
+    expect(catalogMocks.getProject).not.toHaveBeenCalled();
   });
 
-  it("话题列表中的话题可直接打开", () => {
+  it("普通成员对他人创建的项目不展示编辑入口", () => {
+    sessionState.userId = "u2";
+    sessionState.role = "member";
+    sessionState.can = () => true;
+
+    wrap(<ProjectDetailPage projectId="p1" />);
+    expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "归档" })).toBeNull();
+
+    sessionState.userId = "u1";
+  });
+
+  it("话题列表中的话题可直接打开，且展示关联应用的环境状态并隐藏无权限应用", () => {
+    sessionState.userId = "u1";
+    sessionState.role = "member";
+    sessionState.can = () => true;
+
     wrap(<ProjectDetailPage projectId="p1" />);
 
     expect(screen.getByRole("link", { name: "打开话题「沙箱对账差异定位」" })).toHaveAttribute("href", "#/topics/t1");
+    expect(screen.getByRole("link", { name: "生产" })).toHaveAttribute("href", "#/apps/app-1/env-prod/deploy");
+    expect(screen.getByRole("link", { name: "预发" })).toHaveAttribute("href", "#/apps/app-1/env-stage/deploy");
+    expect(screen.queryByText(/secret-u/)).toBeNull();
   });
 
   it("详情只做展示：应用不在这里增删，编辑从侧边弹出层进入", async () => {
+    sessionState.userId = "u1";
+    sessionState.role = "member";
+    sessionState.can = () => true;
+
     wrap(<ProjectDetailPage projectId="p1" />);
 
     expect(screen.queryByRole("button", { name: "关联应用" })).toBeNull();
@@ -131,10 +202,36 @@ describe("项目页", () => {
     expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
-  it("应用的增减随表单一起保存", async () => {
-    catalogMocks.unlinkProjectApp.mockResolvedValue({ ...PROJECT, apps: ["app-1"], version: 2 });
-    catalogMocks.linkProjectApp.mockResolvedValue({ ...PROJECT, apps: ["app-1", "app-3"], version: 3 });
-    catalogMocks.updateProject.mockResolvedValue({ ...PROJECT, apps: ["app-1", "app-3"], version: 4 });
+  it("创建项目时可直接勾选关联应用并原子提交", async () => {
+    sessionState.userId = "u1";
+    sessionState.role = "member";
+    sessionState.can = () => true;
+    catalogMocks.createProject.mockReset();
+    catalogMocks.createProject.mockResolvedValue({ ...PROJECT, id: "p-new", name: "新项目", apps: ["app-1"] });
+
+    wrap(<ProjectsPage />);
+    fireEvent.click(screen.getAllByRole("button", { name: "新建项目" })[0]!);
+    const sheet = await screen.findByRole("dialog");
+    fireEvent.change(within(sheet).getByLabelText("名称"), { target: { value: "新项目" } });
+    const apps = within(sheet).getByRole("group", { name: "应用" });
+    fireEvent.click(within(apps).getByRole("button", { name: "结算服务" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(catalogMocks.createProject).toHaveBeenCalledTimes(1));
+    expect(catalogMocks.createProject.mock.calls[0]?.[2]).toMatchObject({
+      name: "新项目",
+      apps: ["app-1"],
+    });
+  });
+
+  it("应用的增减随表单原子保存，不再拆成多次请求", async () => {
+    sessionState.userId = "u1";
+    sessionState.role = "member";
+    sessionState.can = () => true;
+    catalogMocks.unlinkProjectApp.mockReset();
+    catalogMocks.linkProjectApp.mockReset();
+    catalogMocks.updateProject.mockReset();
+    catalogMocks.updateProject.mockResolvedValue({ ...PROJECT, apps: ["app-1", "secret-unauth-uuid-9999", "app-3"], version: 2 });
     wrap(<ProjectDetailPage projectId="p1" />);
 
     fireEvent.click(screen.getByRole("button", { name: "编辑" }));
@@ -144,14 +241,18 @@ describe("项目页", () => {
     fireEvent.click(within(apps).getByRole("button", { name: "通知网关" }));
     fireEvent.click(within(sheet).getByRole("button", { name: "保存" }));
 
-    await waitFor(() => expect(catalogMocks.unlinkProjectApp).toHaveBeenCalledTimes(1));
-    expect(catalogMocks.unlinkProjectApp.mock.calls[0]?.[3]).toBe("app-2");
-    await waitFor(() => expect(catalogMocks.linkProjectApp).toHaveBeenCalledTimes(1));
-    expect(catalogMocks.linkProjectApp.mock.calls[0]?.[3]).toBe("app-3");
     await waitFor(() => expect(catalogMocks.updateProject).toHaveBeenCalledTimes(1));
+    expect(catalogMocks.unlinkProjectApp).not.toHaveBeenCalled();
+    expect(catalogMocks.linkProjectApp).not.toHaveBeenCalled();
+    expect(catalogMocks.updateProject.mock.calls[0]?.[3]).toMatchObject({
+      apps: ["app-1", "secret-unauth-uuid-9999", "app-3"],
+    });
   });
 
   it("按状态筛选只留下已结束的话题", async () => {
+    sessionState.userId = "u1";
+    sessionState.role = "member";
+    sessionState.can = () => true;
     wrap(<ProjectDetailPage projectId="p1" />);
 
     const closed = screen.getByText("已结束").closest("button");

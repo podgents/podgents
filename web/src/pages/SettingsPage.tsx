@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Bot, Compass, Gauge, GitBranch, KeyRound, Laptop, List, Plug, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Users } from "lucide-react";
+import { Bell, Bot, Compass, Gauge, GitBranch, KeyRound, Laptop, List, Plug, ScrollText, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Users } from "lucide-react";
 
 import { PageScaffold, PageToolbar } from "@/components/shell/AppShell";
+import { AuditLogsPane } from "@/components/settings/AuditLogsPane";
 import { ConnectionsPane } from "@/components/settings/ConnectionsPane";
 import { CredentialsPane } from "@/components/settings/CredentialsPane";
 import { DesktopPane } from "@/components/settings/DesktopPane";
@@ -71,6 +72,7 @@ const SECTIONS: { key: SettingsSection; icon: typeof Users; permissions?: string
   // The model endpoint is part of workspace settings and is edited by the superadmin.
   { key: "modelService", icon: Bot, permissions: ["workspace.settings.update"] },
   { key: "modelUsage", icon: Gauge, permissions: ["workspace.settings.update"] },
+  { key: "audit", icon: ScrollText, permissions: ["workspace.audit.read"] },
   { key: "workspace", icon: Settings2, permissions: ["workspace.settings.update"] },
 ];
 
@@ -204,6 +206,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
             {currentSection === "repositories" ? <RepositoriesPane /> : null}
             {currentSection === "modelService" ? <ModelServicePane /> : null}
             {currentSection === "modelUsage" ? <ModelUsagePane /> : null}
+            {currentSection === "audit" ? <AuditLogsPane /> : null}
             {currentSection === "workspace" ? <WorkspacePane /> : null}
           </div>
         </div>

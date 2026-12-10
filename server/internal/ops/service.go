@@ -321,6 +321,63 @@ func (s *Service) ListAssignments(ctx context.Context, workspaceID string, filte
 	return out, nil
 }
 
+// IsObserveModeRun reports whether the given run or topic belongs to an autonomous ops
+// incident operating in read-only observe mode.
+func (s *Service) IsObserveModeRun(ctx context.Context, workspaceID, runID, topicID string) (bool, error) {
+	if s == nil || s.pool == nil {
+		return false, nil
+	}
+	if _, err := uuid.Parse(workspaceID); err != nil {
+		return false, nil
+	}
+	var runUUID, topicUUID any
+	if _, err := uuid.Parse(runID); err == nil {
+		runUUID = runID
+	}
+	if _, err := uuid.Parse(topicID); err == nil {
+		topicUUID = topicID
+	}
+	if runUUID == nil && topicUUID == nil {
+		return false, nil
+	}
+	var incMode, assignMode string
+	err := s.pool.QueryRow(ctx, `
+		SELECT i.autonomy_mode, coalesce(oa.autonomy_mode, '')
+		FROM agent_ops_incidents i
+		LEFT JOIN object_agent_assignments oa
+		  ON oa.workspace_id = i.workspace_id AND oa.id = i.assignment_id
+		WHERE i.workspace_id = $1
+		  AND (($2::uuid IS NOT NULL AND i.run_id = $2::uuid)
+		    OR ($3::uuid IS NOT NULL AND i.topic_id = $3::uuid))
+		ORDER BY i.created_at DESC
+		LIMIT 1`, workspaceID, runUUID, topicUUID).Scan(&incMode, &assignMode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if topicUUID == nil {
+			return false, nil
+		}
+		// Fall back to the incident link stored in the topic's opening message metadata so observe mode
+		// is enforced even if a run claims work before agent_ops_incidents.topic_id is updated.
+		err = s.pool.QueryRow(ctx, `
+			SELECT i.autonomy_mode, coalesce(oa.autonomy_mode, '')
+			FROM topic_messages m
+			JOIN agent_ops_incidents i
+			  ON i.workspace_id = m.workspace_id
+			 AND i.id::text = m.meta->>'ops_incident_id'
+			LEFT JOIN object_agent_assignments oa
+			  ON oa.workspace_id = i.workspace_id AND oa.id = i.assignment_id
+			WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.sequence = 1
+			  AND m.meta ? 'ops_incident_id'
+			LIMIT 1`, workspaceID, topicUUID).Scan(&incMode, &assignMode)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+	}
+	if err != nil {
+		return false, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	return incMode == AutonomyObserve || assignMode == AutonomyObserve, nil
+}
+
 // ResolveResponsibleAgent returns the effective active assignment for an object,
 // skipping archived/deleted/disabled agents and walking multi-hop parent scopes
 // (machine -> cluster -> environment, cluster -> environment, app -> project).
@@ -336,6 +393,19 @@ func (s *Service) resolveResponsibleAgent(ctx context.Context, workspaceID, kind
 	}
 	if _, err := uuid.Parse(objectID); err != nil {
 		return ResolvedAssignment{}, nil
+	}
+	if kind == ObjectProject {
+		var active bool
+		err := s.pool.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM projects
+			 WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL AND archived_at IS NULL)`,
+			workspaceID, objectID).Scan(&active)
+		if err != nil {
+			return ResolvedAssignment{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		if !active {
+			return ResolvedAssignment{}, nil
+		}
 	}
 
 	var pausedDirect *Assignment
@@ -548,7 +618,7 @@ func (s *Service) ListIncidents(ctx context.Context, workspaceID string, filter 
 		       i.delegated_by::text, coalesce(nullif(u.display_name, ''), u.email, ''),
 		       i.trigger_kind, coalesce(i.alert_event_id::text, ''),
 		       coalesce(ae.rule_name, ''), coalesce(ae.severity, ''), coalesce(ae.state, ''),
-		       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''),
+		       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''), i.autonomy_mode,
 		       i.state, i.title, i.diagnosis, i.resolution, i.actions_count,
 		       i.started_at, i.finished_at, i.created_at, i.updated_at
 		FROM agent_ops_incidents i
@@ -591,7 +661,7 @@ func (s *Service) GetIncidentDetail(ctx context.Context, workspaceID, incidentID
 		       i.delegated_by::text, coalesce(nullif(u.display_name, ''), u.email, ''),
 		       i.trigger_kind, coalesce(i.alert_event_id::text, ''),
 		       coalesce(ae.rule_name, ''), coalesce(ae.severity, ''), coalesce(ae.state, ''),
-		       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''),
+		       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''), i.autonomy_mode,
 		       i.state, i.title, i.diagnosis, i.resolution, i.actions_count,
 		       i.started_at, i.finished_at, i.created_at, i.updated_at
 		FROM agent_ops_incidents i
@@ -931,9 +1001,13 @@ func (s *Service) verifyObjectExists(ctx context.Context, workspaceID, kind, obj
 			SELECT name FROM apps
 			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`, workspaceID, objectID).Scan(&name)
 	case ObjectProject:
+		var archivedAt *time.Time
 		err = s.pool.QueryRow(ctx, `
-			SELECT name FROM projects
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`, workspaceID, objectID).Scan(&name)
+			SELECT name, archived_at FROM projects
+			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`, workspaceID, objectID).Scan(&name, &archivedAt)
+		if err == nil && archivedAt != nil {
+			return "", v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
+		}
 	default:
 		return "", v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "object_kind"})
 	}
@@ -1087,7 +1161,7 @@ func scanIncident(row rowScanner) (Incident, error) {
 		&inc.DelegatedBy, &inc.DelegatedByName,
 		&inc.TriggerKind, &inc.AlertEventID,
 		&inc.AlertRuleName, &inc.AlertSeverity, &inc.AlertState,
-		&inc.TopicID, &inc.RunID,
+		&inc.TopicID, &inc.RunID, &inc.AutonomyMode,
 		&inc.State, &inc.Title, &inc.Diagnosis, &inc.Resolution, &inc.ActionsCount,
 		&inc.StartedAt, &inc.FinishedAt, &inc.CreatedAt, &inc.UpdatedAt,
 	)

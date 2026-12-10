@@ -977,28 +977,19 @@ func (s *Service) expireDue(ctx context.Context, workspaceID, runID string) erro
 	rows, err := s.pool.Query(ctx, `
 		UPDATE operation_journal SET state = 'expired'
 		WHERE workspace_id = $1 AND run_id = $2 AND state = 'requested' AND expires_at <= now()
-		RETURNING id`, workspaceID, runID)
+		RETURNING id, COALESCE(topic_id::text, ''), COALESCE(run_id::text, ''), COALESCE(agent_id::text, '')`, workspaceID, runID)
 	if err != nil {
 		return v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	ids := make([]string, 0)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		ids = append(ids, id)
+	ops, err := scanOperationRefs(rows)
+	if err != nil {
+		return err
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	for _, id := range ids {
+	for _, op := range ops {
 		s.emit(ctx, v1.EventEnvelope{
 			Type: v1.EventOperationExpired, WorkspaceID: workspaceID,
 			Source:    v1.EventSource{Kind: v1.SourceKindSystem, ID: "controlplane"},
-			Subject:   v1.Subject{OperationID: id, RunID: runID},
+			Subject:   v1.Subject{TopicID: op.TopicID, RunID: op.RunID, AgentID: op.AgentID, OperationID: op.ID},
 			Causality: v1.Causality{TraceID: uuid.NewString()},
 			Payload:   mustPayload(v1.OperationExpiredPayload{Reason: "ttl"}),
 		})
@@ -1036,20 +1027,23 @@ type execer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+type operationRef struct {
+	ID      string
+	TopicID string
+	RunID   string
+	AgentID string
+}
+
 // voidRunOperations voids unexecuted requests for a run.
-func voidRunOperations(ctx context.Context, db execer, workspaceID, runID string) ([]string, error) {
+func voidRunOperations(ctx context.Context, db execer, workspaceID, runID string) ([]operationRef, error) {
 	rows, err := db.Query(ctx, `
 		UPDATE operation_journal SET state = 'voided'
 		WHERE workspace_id = $1 AND run_id = $2 AND state IN ('requested', 'approved', 'unknown')
-		RETURNING id`, workspaceID, runID)
+		RETURNING id, COALESCE(topic_id::text, ''), COALESCE(run_id::text, ''), COALESCE(agent_id::text, '')`, workspaceID, runID)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	ids, err := scanIDs(rows)
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return scanOperationRefs(rows)
 }
 
 // voidRevokedOperations voids invalid pending requests inside the config-save or personal-grant transaction.
@@ -1059,7 +1053,7 @@ func voidRunOperations(ctx context.Context, db execer, workspaceID, runID string
 //     other users' grants are independent and are not voided by this save.
 //   - enabled=true and userID empty: a config save affects no requests (grants are not part of config).
 func voidRevokedOperations(ctx context.Context, db execer, workspaceID, agentID, userID string,
-	points []string, enabled bool) ([]string, error) {
+	points []string, enabled bool) ([]operationRef, error) {
 	query := `
 		UPDATE operation_journal SET state = 'voided'
 		WHERE workspace_id = $1 AND agent_id = $2 AND state IN ('requested', 'approved', 'unknown')`
@@ -1070,37 +1064,37 @@ func voidRevokedOperations(ctx context.Context, db execer, workspaceID, agentID,
 		query += ` AND requested_by = $3 AND NOT (permission_point = ANY($4::text[]))`
 		args = append(args, userID, points)
 	default:
-		return []string{}, nil
+		return []operationRef{}, nil
 	}
-	rows, err := db.Query(ctx, query+` RETURNING id`, args...)
+	rows, err := db.Query(ctx, query+` RETURNING id, COALESCE(topic_id::text, ''), COALESCE(run_id::text, ''), COALESCE(agent_id::text, '')`, args...)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	return scanIDs(rows)
+	return scanOperationRefs(rows)
 }
 
-func scanIDs(rows pgx.Rows) ([]string, error) {
+func scanOperationRefs(rows pgx.Rows) ([]operationRef, error) {
 	defer rows.Close()
-	ids := make([]string, 0)
+	out := make([]operationRef, 0)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var ref operationRef
+		if err := rows.Scan(&ref.ID, &ref.TopicID, &ref.RunID, &ref.AgentID); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
-		ids = append(ids, id)
+		out = append(out, ref)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	return ids, nil
+	return out, nil
 }
 
-func (s *Service) emitVoided(ctx context.Context, workspaceID string, ids []string, reason string, meta RequestMeta) {
-	for _, id := range ids {
+func (s *Service) emitVoided(ctx context.Context, workspaceID string, ops []operationRef, reason string, meta RequestMeta) {
+	for _, op := range ops {
 		s.emit(ctx, v1.EventEnvelope{
 			Type: v1.EventOperationVoided, WorkspaceID: workspaceID,
 			Source:    v1.EventSource{Kind: v1.SourceKindSystem, ID: "controlplane"},
-			Subject:   v1.Subject{OperationID: id},
+			Subject:   v1.Subject{TopicID: op.TopicID, RunID: op.RunID, AgentID: op.AgentID, OperationID: op.ID},
 			Causality: v1.Causality{TraceID: traceOr(meta.TraceID, meta.RequestID)},
 			Payload:   mustPayload(v1.OperationVoidedPayload{Reason: reason}),
 		})

@@ -23,7 +23,7 @@ import { useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 import type { FieldDefinition, FieldResourceKind, FieldType } from "@/lib/identity";
 
-const RESOURCES: FieldResourceKind[] = ["topic", "subtopic", "app", "machine", "project"];
+const RESOURCES: FieldResourceKind[] = ["topic", "subtopic"];
 const TYPES: FieldType[] = ["text", "number", "date", "select"];
 
 function useFields(config: ClientConfig) {

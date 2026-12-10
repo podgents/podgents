@@ -11,12 +11,13 @@ import { ModuleCard } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
 import { EntityLink } from "@/components/ui/entity-link";
 import { Pill, StatusDot } from "@/components/ui/pill";
-import type { Project, ProjectTopic, WorkGroup } from "@/lib/catalog";
+import { canManageProject, type Project, type ProjectTopic, type WorkGroup } from "@/lib/catalog";
 import type { WidgetSize } from "@/lib/console";
 import type { App } from "@/lib/delivery";
 import type { OpsAssignment } from "@/lib/ops";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useOptionalSession } from "@/lib/session";
 import { useFormat } from "@/lib/useFormat";
 
 /**
@@ -112,12 +113,15 @@ export function ProjectCard({
   wide?: boolean;
   onEdit?: () => void;
   onRestore?: () => void;
-  onNewTopic: () => void;
+  onNewTopic?: () => void;
 }) {
   const { t } = useI18n();
   const format = useFormat();
   const isArchived = Boolean(project.archived_at);
   const latest = topics[0];
+  const visibleApps = project.apps
+    .map((id) => appsById.get(id))
+    .filter((app): app is App => Boolean(app));
 
   return (
     <ModuleCard
@@ -159,24 +163,21 @@ export function ProjectCard({
       footer={
         <>
           {responsibleAgent ? <ResponsibleAgentCardPill assignment={responsibleAgent} /> : null}
-          {!isArchived && project.apps.length > 0 ? (
+          {!isArchived && visibleApps.length > 0 ? (
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-              {project.apps.slice(0, wide ? 4 : 2).map((appId) => {
-                const name = appsById.get(appId)?.name ?? appId.slice(0, 6);
-                return (
-                  <a
-                    key={appId}
-                    href={`#/apps/${appId}`}
-                    aria-label={name}
-                    className="console-inset-tile console-inset-tile-interactive min-w-0 max-w-[120px] truncate rounded-pill px-2 py-0.5 text-micro text-ink-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
-                  >
-                    {name}
-                  </a>
-                );
-              })}
-              {project.apps.length > (wide ? 4 : 2) ? (
+              {visibleApps.slice(0, wide ? 4 : 2).map((app) => (
+                <a
+                  key={app.id}
+                  href={`#/apps/${app.id}`}
+                  aria-label={app.name}
+                  className="console-inset-tile console-inset-tile-interactive min-w-0 max-w-[120px] truncate rounded-pill px-2 py-0.5 text-micro text-ink-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
+                >
+                  {app.name}
+                </a>
+              ))}
+              {visibleApps.length > (wide ? 4 : 2) ? (
                 <span className="flex-none font-mono text-micro text-ink-4">
-                  +{project.apps.length - (wide ? 4 : 2)}
+                  +{visibleApps.length - (wide ? 4 : 2)}
                 </span>
               ) : null}
             </div>
@@ -200,9 +201,9 @@ export function ProjectCard({
               {t("common.restore")}
             </button>
           ) : undefined
-        ) : (
+        ) : onNewTopic ? (
           <ProjectTopicTrigger projectName={project.name} onNewTopic={onNewTopic} />
-        )
+        ) : undefined
       }
     >
       {topics.length > 0 ? (
@@ -368,12 +369,16 @@ export function WorkGroupCard({
 /** Single-project desktop widget with inset topic rows, linked apps and tactile new-topic pill. */
 export function ProjectWidget({ project, size }: { project: Project; size: WidgetSize }) {
   const { t } = useI18n();
+  const session = useOptionalSession();
   const { topics, appsById, openNewTopic } = useConsoleData();
   const matchedTopics = topics.filter((topic) => !topic.archived_at && topic.project_id === project.id);
   const projectTopics = matchedTopics.length > 0 ? matchedTopics : (project.topics ?? []);
   const linkedApps = (project.apps ?? [])
     .map((id) => appsById.get(id))
     .filter((app): app is NonNullable<typeof app> => Boolean(app));
+  const canStartTopic = Boolean(
+    !project.archived_at && (!session || (canManageProject(session, project) && session.can("collab.topic.create"))),
+  );
 
   const avatar = (px: number) => (
     <EntityAvatar
@@ -418,7 +423,9 @@ export function ProjectWidget({ project, size }: { project: Project; size: Widge
             {t("console.project.appCount", { count: linkedApps.length })}
           </span>
         </div>
-        <ProjectTopicTrigger projectName={project.name} compact onNewTopic={() => openNewTopic({ projectId: project.id })} />
+        {canStartTopic ? (
+          <ProjectTopicTrigger projectName={project.name} compact onNewTopic={() => openNewTopic({ projectId: project.id })} />
+        ) : null}
       </div>
     );
   }
@@ -430,7 +437,7 @@ export function ProjectWidget({ project, size }: { project: Project; size: Widge
       appsById={appsById}
       embedded
       wide={size === "3x2" || size === "4x2"}
-      onNewTopic={() => openNewTopic({ projectId: project.id })}
+      onNewTopic={canStartTopic ? () => openNewTopic({ projectId: project.id }) : undefined}
     />
   );
 }

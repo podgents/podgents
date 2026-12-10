@@ -427,7 +427,7 @@ func (s *Service) Create(ctx context.Context, workspaceID, actorUserID string, i
 	if err := requireMemberTx(ctx, tx, workspaceID, in.OwnerID); err != nil {
 		return App{}, err
 	}
-	if err := requireProjectsTx(ctx, tx, workspaceID, projectIDs); err != nil {
+	if err := requireManageableProjectsTx(ctx, tx, workspaceID, actorUserID, projectIDs, nil); err != nil {
 		return App{}, err
 	}
 	connectionID, err := s.validateConnectionsTx(ctx, tx, workspaceID, source, in.Git, in.Image)
@@ -595,20 +595,82 @@ func requireMemberTx(ctx context.Context, tx pgx.Tx, workspaceID, userID string)
 	return nil
 }
 
-func requireProjectsTx(ctx context.Context, tx pgx.Tx, workspaceID string, projectIDs []string) error {
-	for _, projectID := range projectIDs {
-		var exists bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM projects
-			 WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL)`,
-			workspaceID, projectID).Scan(&exists); err != nil {
+func requireManageableProjectsTx(ctx context.Context, tx pgx.Tx, workspaceID, actorUserID string, addedIDs, removedIDs []string) error {
+	if len(addedIDs) == 0 && len(removedIDs) == 0 {
+		return nil
+	}
+	var role string
+	if err := tx.QueryRow(ctx, `
+		SELECT role FROM workspace_members
+		WHERE workspace_id = $1 AND user_id = $2 AND removed_at IS NULL`,
+		workspaceID, actorUserID).Scan(&role); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return v1.NewAPIError(v1.ErrWorkspaceScope, nil)
+		}
+		return errUnavailable("")
+	}
+	isAdmin := role == "admin" || role == "superadmin"
+	for _, projectID := range addedIDs {
+		var createdBy string
+		var archived bool
+		err := tx.QueryRow(ctx, `
+			SELECT created_by::text, (archived_at IS NOT NULL) FROM projects
+			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
+			workspaceID, projectID).Scan(&createdBy, &archived)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errInvalid("project_ids", "project_not_found")
+		}
+		if err != nil {
 			return errUnavailable("")
 		}
-		if !exists {
-			return errInvalid("project_ids", "project_not_found")
+		if archived {
+			return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived", "project_id": projectID})
+		}
+		if !isAdmin && createdBy != actorUserID {
+			return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager", "project_id": projectID})
+		}
+	}
+	for _, projectID := range removedIDs {
+		var createdBy string
+		var archived bool
+		err := tx.QueryRow(ctx, `
+			SELECT created_by::text, (archived_at IS NOT NULL) FROM projects
+			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
+			workspaceID, projectID).Scan(&createdBy, &archived)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return errUnavailable("")
+		}
+		if archived {
+			return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived", "project_id": projectID})
+		}
+		if !isAdmin && createdBy != actorUserID {
+			return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager", "project_id": projectID})
 		}
 	}
 	return nil
+}
+
+func diffStringSets(current, desired []string) (added, removed []string) {
+	currentSet := make(map[string]bool, len(current))
+	for _, id := range current {
+		currentSet[id] = true
+	}
+	desiredSet := make(map[string]bool, len(desired))
+	for _, id := range desired {
+		desiredSet[id] = true
+		if !currentSet[id] {
+			added = append(added, id)
+		}
+	}
+	for _, id := range current {
+		if !desiredSet[id] {
+			removed = append(removed, id)
+		}
+	}
+	return added, removed
 }
 
 func validateConnectionTx(ctx context.Context, q rowQuerier, workspaceID, field, connectionID, kind string) error {
@@ -1000,12 +1062,14 @@ func (s *Service) Update(ctx context.Context, workspaceID, appID, actorUserID st
 		return App{}, errInvalid("source", "invalid")
 	}
 	var projectIDs []string
+	var addedProjects, removedProjects []string
 	if in.ProjectIDs != nil {
 		projectIDs, err = normalizeProjectIDs(*in.ProjectIDs)
 		if err != nil {
 			return App{}, err
 		}
-		if err := requireProjectsTx(ctx, tx, workspaceID, projectIDs); err != nil {
+		addedProjects, removedProjects = diffStringSets(current.ProjectIDs, projectIDs)
+		if err := requireManageableProjectsTx(ctx, tx, workspaceID, actorUserID, addedProjects, removedProjects); err != nil {
 			return App{}, err
 		}
 	}
@@ -1027,12 +1091,14 @@ func (s *Service) Update(ctx context.Context, workspaceID, appID, actorUserID st
 		}
 		return App{}, errUnavailable("")
 	}
-	if in.ProjectIDs != nil {
-		if _, err := tx.Exec(ctx, `DELETE FROM project_apps WHERE workspace_id = $1 AND app_id = $2`,
-			workspaceID, appID); err != nil {
-			return App{}, errUnavailable("")
+	if in.ProjectIDs != nil && (len(addedProjects) > 0 || len(removedProjects) > 0) {
+		for _, projectID := range removedProjects {
+			if _, err := tx.Exec(ctx, `DELETE FROM project_apps WHERE workspace_id = $1 AND project_id = $2 AND app_id = $3`,
+				workspaceID, projectID, appID); err != nil {
+				return App{}, errUnavailable("")
+			}
 		}
-		for _, projectID := range projectIDs {
+		for _, projectID := range addedProjects {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO project_apps (workspace_id, project_id, app_id, linked_by)
 				VALUES ($1,$2,$3,$4)

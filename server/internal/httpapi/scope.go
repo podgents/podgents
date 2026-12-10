@@ -104,6 +104,10 @@ func isSecretsPath(path string) bool {
 		return true
 	case strings.HasSuffix(path, "/config"):
 		return true
+	case strings.HasSuffix(path, "/config/save-and-restart"):
+		return true
+	case strings.Contains(path, "/monitoring/configs"):
+		return true
 	case strings.HasSuffix(path, "/agents"):
 		return true
 	case strings.Contains(path, "/agents/"):
