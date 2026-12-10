@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, Archive, ArchiveRestore, Boxes, CalendarClock, Copy, History, Pencil, Play } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, Boxes, Copy, History, Pencil, Play } from "lucide-react";
 
 import { WorkflowMark } from "@/components/automations/AutomationMark";
 import { AutomationEditorSheet } from "@/components/automations/AutomationEditorSheet";
 import { RunPanel } from "@/components/automations/RunPanel";
 import { collectExpandableStepIds, StepFlow } from "@/components/automations/StepFlow";
-import { TriggerReadout } from "@/components/automations/TriggerPopover";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { BackLink, DetailHeader, DetailSplit, SectionCard } from "@/components/shell/ModulePage";
 import { PagePad, PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
@@ -295,6 +294,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
         }
       >
         <DetailSplit
+          columns="desk:grid-cols-[minmax(0,1fr)_288px]"
           mainClassName="order-2 desk:order-1"
           railClassName="order-1 desk:order-2"
           main={
@@ -320,13 +320,17 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                     </Button>
                   ) : undefined
                 }
-                bodyClassName="px-2 py-2 desk:px-3 desk:py-2.5"
+                bodyClassName="p-2.5 desk:p-3"
               >
                 <StepFlow
                   steps={current.steps}
                   agents={agentsState.data ?? []}
                   groupName={groupName}
                   groupScoped={Boolean(current.work_group_id)}
+                  trigger={current.trigger}
+                  nextRunAt={current.archived_at ? undefined : current.next_run_at}
+                  workflowColor={current.color}
+                  enabled={current.enabled && !current.archived_at}
                   expandedIds={expandedStepIds}
                   onToggleExpand={(id) =>
                     setExpandedStepIds((prev) => {
@@ -343,18 +347,6 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
           }
           rail={
             <div className="flex min-w-0 flex-col gap-4">
-              <SectionCard
-                title={t("automation.trigger")}
-                icon={
-                  <span className="grid size-7 flex-none place-items-center rounded-[8px] bg-sage-100 text-brand-500">
-                    <CalendarClock className="ic" aria-hidden="true" />
-                  </span>
-                }
-                bodyClassName="p-3.5"
-              >
-                <TriggerReadout trigger={current.trigger} nextRunAt={current.next_run_at} />
-              </SectionCard>
-
               <SectionCard
                 title={t("automation.section.runs")}
                 icon={
