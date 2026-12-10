@@ -161,8 +161,30 @@ export function ClusterDetailPage({
   const canDetach = session.can("infra.cluster.detach");
   const canDestroy = session.can("infra.cluster.destroy");
   const canReconcile = session.can("infra.cluster.create");
+  const canManageIngress = session.can("infra.ingress.manage");
   const canRotateCredential = canAdopt || (cluster.origin === "created" && canReconcile);
   const canManage = canAdopt || canNodeManage || canDetach || canDestroy || canReconcile;
+  const canOperateOn = (kind: ClusterOperation["kind"]) => {
+    switch (kind) {
+      case "cluster.create":
+      case "cluster.precheck":
+      case "cluster.reconcile":
+        return canReconcile;
+      case "cluster.destroy":
+        return canDestroy;
+      case "cluster.detach":
+        return canDetach;
+      case "cluster.adopt":
+        return canAdopt;
+      case "ingress.apply":
+        return canManageIngress;
+      case "node.join":
+      case "node.drain":
+      case "node.remove":
+      default:
+        return canNodeManage;
+    }
+  };
 
   const reloadPlatform = useCallback(
     async (signal?: AbortSignal) => {
@@ -880,11 +902,12 @@ export function ClusterDetailPage({
       >
         {activeOperation ? (() => {
           const displayedOp = operationTracker.operation ?? activeOperation;
+          const allowed = canOperateOn(displayedOp.kind);
           return (
             <OperationProgress
               operation={displayedOp}
-              onRetry={isOperationRetryable(displayedOp.kind) ? () => void retry(displayedOp) : undefined}
-              onCancel={() => void cancelOp(displayedOp)}
+              onRetry={allowed && isOperationRetryable(displayedOp.kind) ? () => void retry(displayedOp) : undefined}
+              onCancel={allowed ? () => void cancelOp(displayedOp) : undefined}
               cancelDisabled={cancellingOp}
             />
           );

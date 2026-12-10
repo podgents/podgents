@@ -221,6 +221,21 @@ func TestGatewayBackendPreservesCustomRouteServicePort(t *testing.T) {
 	if info.ServiceName != "api-svc" || info.ServicePort != 9090 {
 		t.Fatalf("gatewayBackend = %+v, want service_port 9090", info)
 	}
+
+	// Mixed exclusive + shared environment filtered to the shared target cluster must probe its NodePort.
+	mixed := []clusterIngressProbeConfig{
+		{ClusterID: "c-excl", Mode: "exclusive", HTTPPort: 80, HTTPSPort: 443},
+		{ClusterID: "c-shared", Mode: "shared", HTTPPort: 30080, HTTPSPort: 30443},
+	}
+	if got := resolveSharedProbePort(mixed, nil, false); got != 0 {
+		t.Fatalf("unfiltered mixed modes = %d, want 0", got)
+	}
+	if got := resolveSharedProbePort(mixed, map[string]bool{"c-shared": true}, false); got != 30080 {
+		t.Fatalf("scoped shared HTTP port = %d, want 30080", got)
+	}
+	if got := resolveSharedProbePort(mixed, map[string]bool{"c-shared": true}, true); got != 30443 {
+		t.Fatalf("scoped shared HTTPS port = %d, want 30443", got)
+	}
 }
 
 func TestKubeWorkbenchSystemNamespaceProtectionDryRunInitAndEvents(t *testing.T) {

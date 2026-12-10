@@ -177,9 +177,6 @@ func (s *Service) CreateEnvironment(ctx context.Context, workspaceID, actorID st
 	if len([]rune(name)) > 120 {
 		return Environment{}, errInvalid("name", "too_long")
 	}
-	if len([]rune(name)) > 120 {
-		return Environment{}, errInvalid("name", "too_long")
-	}
 	environmentID := s.newID()
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)

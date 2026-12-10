@@ -960,37 +960,28 @@ func newSafeProbeHTTPClient(timeout time.Duration, resolver HostResolver) *http.
 	}
 }
 
-// sharedProbePort returns the NodePort to probe when all target clusters in the route's environment use shared ingress mode.
-func (s *Service) sharedProbePort(ctx context.Context, workspaceID string, route IngressRoute) int {
-	if s.pool == nil || !isUUID(route.EnvironmentID) {
-		return 0
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT coalesce(c.ingress_mode, ''), coalesce(c.ingress_http_port, 0), coalesce(c.ingress_https_port, 0)
-		FROM environment_clusters ec
-		JOIN clusters c ON c.id = ec.cluster_id
-		WHERE ec.workspace_id = $1 AND ec.environment_id = $2 AND ec.state = 'active'
-		  AND c.detached_at IS NULL AND c.destroyed_at IS NULL`,
-		workspaceID, route.EnvironmentID)
-	if err != nil {
-		return 0
-	}
-	defer rows.Close()
+type clusterIngressProbeConfig struct {
+	ClusterID string
+	Mode      string
+	HTTPPort  int
+	HTTPSPort int
+}
+
+// resolveSharedProbePort returns the common NodePort when every targeted cluster uses shared ingress mode.
+func resolveSharedProbePort(clusters []clusterIngressProbeConfig, allowed map[string]bool, tls bool) int {
 	port := 0
 	count := 0
-	for rows.Next() {
-		var mode string
-		var httpPort, httpsPort int
-		if err := rows.Scan(&mode, &httpPort, &httpsPort); err != nil {
-			return 0
+	for _, c := range clusters {
+		if allowed != nil && !allowed[c.ClusterID] {
+			continue
 		}
 		count++
-		if mode != "shared" {
+		if c.Mode != "shared" {
 			return 0
 		}
-		candidate := httpPort
-		if route.TLS {
-			candidate = httpsPort
+		candidate := c.HTTPPort
+		if tls {
+			candidate = c.HTTPSPort
 		}
 		if candidate <= 0 {
 			return 0
@@ -1005,6 +996,70 @@ func (s *Service) sharedProbePort(ctx context.Context, workspaceID string, route
 		return 0
 	}
 	return port
+}
+
+// sharedProbePort returns the NodePort to probe when all target clusters serving the route use shared ingress mode.
+func (s *Service) sharedProbePort(ctx context.Context, workspaceID string, route IngressRoute) int {
+	if s.pool == nil || !isUUID(route.EnvironmentID) {
+		return 0
+	}
+	var allowed map[string]bool
+	// Prefer deployed_targets when persisted so probes align with clusters actually serving the route.
+	if isUUID(route.ID) {
+		var deployedRaw []byte
+		if err := s.pool.QueryRow(ctx, `
+			SELECT deployed_targets FROM ingress_routes WHERE workspace_id = $1 AND id = $2`,
+			workspaceID, route.ID).Scan(&deployedRaw); err == nil {
+			if targets := decodeDeployedTargets(deployedRaw); len(targets) > 0 {
+				allowed = make(map[string]bool, len(targets))
+				for _, target := range targets {
+					if target.ClusterID != "" {
+						allowed[target.ClusterID] = true
+					}
+				}
+			}
+		}
+	}
+	// Fall back to app_environment_scopes when the route has not been applied yet.
+	if allowed == nil && isUUID(route.AppID) {
+		var scopeClusters []string
+		var effectiveRaw []byte
+		if err := s.pool.QueryRow(ctx, `
+			SELECT cluster_ids, effective FROM app_environment_scopes
+			WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3`,
+			workspaceID, route.AppID, route.EnvironmentID).Scan(&scopeClusters, &effectiveRaw); err == nil {
+			selected := scopeClusters
+			if snap := decodeSnapshot(effectiveRaw); snap != nil && len(snap.ClusterIDs) > 0 {
+				selected = snap.ClusterIDs
+			}
+			if len(selected) > 0 {
+				allowed = make(map[string]bool, len(selected))
+				for _, id := range selected {
+					allowed[id] = true
+				}
+			}
+		}
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT ec.cluster_id::text, coalesce(c.ingress_mode, ''), coalesce(c.ingress_http_port, 0), coalesce(c.ingress_https_port, 0)
+		FROM environment_clusters ec
+		JOIN clusters c ON c.id = ec.cluster_id
+		WHERE ec.workspace_id = $1 AND ec.environment_id = $2 AND ec.state = 'active'
+		  AND c.detached_at IS NULL AND c.destroyed_at IS NULL`,
+		workspaceID, route.EnvironmentID)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	configs := make([]clusterIngressProbeConfig, 0)
+	for rows.Next() {
+		var cfg clusterIngressProbeConfig
+		if err := rows.Scan(&cfg.ClusterID, &cfg.Mode, &cfg.HTTPPort, &cfg.HTTPSPort); err != nil {
+			return 0
+		}
+		configs = append(configs, cfg)
+	}
+	return resolveSharedProbePort(configs, allowed, route.TLS)
 }
 
 func (s *Service) probeIngressConnectivity(ctx context.Context, workspaceID string, route IngressRoute, now time.Time) (StatusCheck, StatusCheck) {
