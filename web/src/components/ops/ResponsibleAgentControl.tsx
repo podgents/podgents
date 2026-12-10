@@ -277,6 +277,7 @@ function ResponsibleAgentSheet({
   const [selectedAgentId, setSelectedAgentId] = useState<string>(directAssignment?.agent_id ?? effectiveAssignment?.agent_id ?? "");
   const [autonomyMode, setAutonomyMode] = useState<OpsAutonomyMode>(directAssignment?.autonomy_mode ?? "auto");
   const [severities, setSeverities] = useState<string[]>(directAssignment?.alert_severities ?? ["critical", "warning"]);
+  const [cooldownSeconds, setCooldownSeconds] = useState<string>(String(directAssignment?.cooldown_seconds ?? 300));
   const [notifyOnAction, setNotifyOnAction] = useState<boolean>(directAssignment?.notify_on_action ?? true);
   const [note, setNote] = useState<string>(directAssignment?.note ?? "");
   const [grant, setGrant] = useState<AgentGrantSnapshot | null>(null);
@@ -348,12 +349,17 @@ function ResponsibleAgentSheet({
     setSaving(true);
     setFailure(null);
     try {
+      const parsedCooldown = Number.parseInt(cooldownSeconds, 10);
+      const clampedCooldown = Number.isFinite(parsedCooldown)
+        ? Math.max(0, Math.min(86400, parsedCooldown))
+        : (directAssignment?.cooldown_seconds ?? 300);
       await upsertOpsAssignment(config, ws, {
         object_kind: objectKind,
         object_id: objectId,
         agent_id: selectedAgentId,
         autonomy_mode: autonomyMode,
         alert_severities: severities,
+        cooldown_seconds: clampedCooldown,
         notify_on_action: notifyOnAction,
         note: note.trim(),
       });
@@ -576,6 +582,26 @@ function ResponsibleAgentSheet({
               </div>
 
               <div className="flex items-center justify-between gap-3">
+                <label htmlFor="ops-cooldown-seconds" className="text-small font-medium text-ink">
+                  {t("ops.cooldown")}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    id="ops-cooldown-seconds"
+                    type="number"
+                    min={0}
+                    max={86400}
+                    step={30}
+                    disabled={!canManage}
+                    value={cooldownSeconds}
+                    onChange={(e) => setCooldownSeconds(e.target.value)}
+                    className="h-8 w-24 text-right font-mono"
+                  />
+                  <span className="font-mono text-micro text-ink-4">s</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-small font-medium text-ink">{t("ops.notifyOnAction")}</span>
                 <Switch
                   checked={notifyOnAction}
@@ -676,6 +702,51 @@ function ResponsibleAgentSheet({
                     </div>
                   </button>
                 ))}
+                {recentActions.slice(0, 5).map((act) => {
+                  const outcomeTone =
+                    act.outcome === "succeeded"
+                      ? "ok"
+                      : act.outcome === "awaiting_approval"
+                        ? "warn"
+                        : "err";
+                  const label = act.action_label || permissionLabel(t, act.permission_point);
+                  const rowBody = (
+                    <>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Tag className="flex-none font-mono">{act.http_method}</Tag>
+                        <div className="min-w-0">
+                          <span className="block truncate text-small font-medium text-ink">{label}</span>
+                          <span className="block truncate text-micro text-ink-4">
+                            {act.agent_name} · {format.relative(act.created_at)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-none items-center gap-1.5">
+                        <Pill tone={outcomeTone} size="sm">
+                          {t(`ops.outcome.${act.outcome}`)}
+                        </Pill>
+                        {act.incident_id ? <ChevronRight className="h-4 w-4 text-ink-4" aria-hidden="true" /> : null}
+                      </div>
+                    </>
+                  );
+                  return act.incident_id ? (
+                    <button
+                      key={act.id}
+                      type="button"
+                      onClick={() => onOpenReplay(act.incident_id!)}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-left transition-colors hover:border-brand/35 hover:bg-surface-2/60"
+                    >
+                      {rowBody}
+                    </button>
+                  ) : (
+                    <div
+                      key={act.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2"
+                    >
+                      {rowBody}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ) : null}

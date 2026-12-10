@@ -110,6 +110,7 @@ export interface MetricLabelFacet {
 
 export interface MonitoringFilter {
   cluster_ids?: string[];
+  environment_ids?: string[];
   machine_ids?: string[];
   app_ids?: string[];
   labels?: Record<string, string[]>;
@@ -152,7 +153,7 @@ export interface MonitoringDashboardPanelPayload {
   title: string;
   viz: "line" | "area" | "bar" | "stat" | "gauge" | "table";
   metric: string;
-  target_kind?: "all" | "machine" | "cluster" | "app" | "container";
+  target_kind?: "all" | "machine" | "cluster" | "environment" | "app" | "container" | "system";
   target_id?: string;
   target_ids?: string[];
   labels?: Record<string, string[]>;

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -116,10 +117,7 @@ func (s *Service) UpsertAssignment(ctx context.Context, workspaceID, actorID str
 	if in.NotifyOnAction != nil {
 		notifyOnAction = *in.NotifyOnAction
 	}
-	note := strings.TrimSpace(in.Note)
-	if len(note) > 2000 {
-		note = note[:2000]
-	}
+	note := truncateRunes(strings.TrimSpace(in.Note), 2000)
 
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)
@@ -228,8 +226,11 @@ func (s *Service) DeleteAssignment(ctx context.Context, workspaceID, actorID, ki
 
 // ListAssignments returns enriched responsible-agent assignments matching the filter.
 func (s *Service) ListAssignments(ctx context.Context, workspaceID string, filter AssignmentFilter) ([]Assignment, error) {
+	if filter.Scope != nil && filter.Scope.IsEmpty() {
+		return []Assignment{}, nil
+	}
 	args := []any{workspaceID}
-	conds := []string{"oa.workspace_id = $1"}
+	conds := []string{"oa.workspace_id = $1", "a.deleted_at IS NULL", "a.archived_at IS NULL"}
 	if filter.ObjectKind != "" {
 		args = append(args, filter.ObjectKind)
 		conds = append(conds, fmt.Sprintf("oa.object_kind = $%d", len(args)))
@@ -247,6 +248,9 @@ func (s *Service) ListAssignments(ctx context.Context, workspaceID string, filte
 		}
 		args = append(args, filter.AgentID)
 		conds = append(conds, fmt.Sprintf("oa.agent_id = $%d", len(args)))
+	}
+	if scopeCond := appendReadScopeCond("oa", filter.Scope, &args); scopeCond != "" {
+		conds = append(conds, scopeCond)
 	}
 
 	query := `
@@ -317,9 +321,16 @@ func (s *Service) ListAssignments(ctx context.Context, workspaceID string, filte
 	return out, nil
 }
 
-// ResolveResponsibleAgent returns the effective assignment for an object, falling back
-// to parent scopes (machine -> cluster, cluster -> environment, app -> project) when unassigned.
+// ResolveResponsibleAgent returns the effective active assignment for an object,
+// skipping archived/deleted/disabled agents and walking multi-hop parent scopes
+// (machine -> cluster -> environment, cluster -> environment, app -> project).
 func (s *Service) ResolveResponsibleAgent(ctx context.Context, workspaceID, kind, objectID string) (ResolvedAssignment, error) {
+	return s.resolveResponsibleAgent(ctx, workspaceID, kind, objectID, false)
+}
+
+// resolveResponsibleAgent finds the active responsible agent, optionally returning a directly
+// assigned paused agent for UI inspection when no active direct or inherited agent exists.
+func (s *Service) resolveResponsibleAgent(ctx context.Context, workspaceID, kind, objectID string, fallbackPausedDirect bool) (ResolvedAssignment, error) {
 	if !IsValidObjectKind(kind) || objectID == "" {
 		return ResolvedAssignment{}, nil
 	}
@@ -327,37 +338,78 @@ func (s *Service) ResolveResponsibleAgent(ctx context.Context, workspaceID, kind
 		return ResolvedAssignment{}, nil
 	}
 
+	var pausedDirect *Assignment
 	direct, err := s.ListAssignments(ctx, workspaceID, AssignmentFilter{ObjectKind: kind, ObjectID: objectID})
 	if err != nil {
 		return ResolvedAssignment{}, err
 	}
 	if len(direct) > 0 {
 		a := direct[0]
-		return ResolvedAssignment{Assignment: &a, Inherited: false}, nil
+		if a.AgentEnabled {
+			return ResolvedAssignment{Assignment: &a, Inherited: false}, nil
+		}
+		pausedDirect = &a
 	}
 
-	// Fallback hierarchy: machine -> cluster, cluster -> environment, app -> project.
+	resolveParent := func(parentKind, parentID string) (ResolvedAssignment, bool) {
+		list, lErr := s.ListAssignments(ctx, workspaceID, AssignmentFilter{ObjectKind: parentKind, ObjectID: parentID})
+		if lErr != nil || len(list) == 0 || !list[0].AgentEnabled {
+			return ResolvedAssignment{}, false
+		}
+		a := list[0]
+		return ResolvedAssignment{
+			Assignment:        &a,
+			Inherited:         true,
+			InheritedFromKind: parentKind,
+			InheritedFromID:   parentID,
+			InheritedFromName: a.ObjectName,
+		}, true
+	}
+
+	// Fallback hierarchy: machine -> cluster -> environment, cluster -> environment, app -> project.
 	switch kind {
 	case ObjectMachine:
 		var clusterID string
 		err := s.pool.QueryRow(ctx, `
 			SELECT cn.cluster_id::text
 			FROM cluster_nodes cn
+			JOIN clusters c
+			  ON c.id = cn.cluster_id AND c.workspace_id = cn.workspace_id
+			 AND c.detached_at IS NULL AND c.destroyed_at IS NULL
 			JOIN object_agent_assignments oa
 			  ON oa.workspace_id = cn.workspace_id AND oa.object_kind = 'cluster' AND oa.object_id = cn.cluster_id
-			WHERE cn.workspace_id = $1 AND cn.machine_id = $2
+			JOIN agents a
+			  ON a.id = oa.agent_id AND a.workspace_id = oa.workspace_id
+			 AND a.deleted_at IS NULL AND a.archived_at IS NULL AND a.enabled = true
+			WHERE cn.workspace_id = $1 AND cn.machine_id = $2 AND cn.state <> 'removed'
 			ORDER BY oa.updated_at DESC
 			LIMIT 1`, workspaceID, objectID).Scan(&clusterID)
 		if err == nil && clusterID != "" {
-			if list, lErr := s.ListAssignments(ctx, workspaceID, AssignmentFilter{ObjectKind: ObjectCluster, ObjectID: clusterID}); lErr == nil && len(list) > 0 {
-				a := list[0]
-				return ResolvedAssignment{
-					Assignment:        &a,
-					Inherited:         true,
-					InheritedFromKind: ObjectCluster,
-					InheritedFromID:   clusterID,
-					InheritedFromName: a.ObjectName,
-				}, nil
+			if res, ok := resolveParent(ObjectCluster, clusterID); ok {
+				return res, nil
+			}
+		}
+		// Multi-hop: machine -> active cluster -> active environment.
+		var envID string
+		err = s.pool.QueryRow(ctx, `
+			SELECT ec.environment_id::text
+			FROM cluster_nodes cn
+			JOIN clusters c
+			  ON c.id = cn.cluster_id AND c.workspace_id = cn.workspace_id
+			 AND c.detached_at IS NULL AND c.destroyed_at IS NULL
+			JOIN environment_clusters ec
+			  ON ec.workspace_id = cn.workspace_id AND ec.cluster_id = cn.cluster_id AND ec.state = 'active'
+			JOIN object_agent_assignments oa
+			  ON oa.workspace_id = ec.workspace_id AND oa.object_kind = 'environment' AND oa.object_id = ec.environment_id
+			JOIN agents a
+			  ON a.id = oa.agent_id AND a.workspace_id = oa.workspace_id
+			 AND a.deleted_at IS NULL AND a.archived_at IS NULL AND a.enabled = true
+			WHERE cn.workspace_id = $1 AND cn.machine_id = $2 AND cn.state <> 'removed'
+			ORDER BY oa.updated_at DESC
+			LIMIT 1`, workspaceID, objectID).Scan(&envID)
+		if err == nil && envID != "" {
+			if res, ok := resolveParent(ObjectEnvironment, envID); ok {
+				return res, nil
 			}
 		}
 	case ObjectCluster:
@@ -367,19 +419,15 @@ func (s *Service) ResolveResponsibleAgent(ctx context.Context, workspaceID, kind
 			FROM environment_clusters ec
 			JOIN object_agent_assignments oa
 			  ON oa.workspace_id = ec.workspace_id AND oa.object_kind = 'environment' AND oa.object_id = ec.environment_id
-			WHERE ec.workspace_id = $1 AND ec.cluster_id = $2
+			JOIN agents a
+			  ON a.id = oa.agent_id AND a.workspace_id = oa.workspace_id
+			 AND a.deleted_at IS NULL AND a.archived_at IS NULL AND a.enabled = true
+			WHERE ec.workspace_id = $1 AND ec.cluster_id = $2 AND ec.state = 'active'
 			ORDER BY oa.updated_at DESC
 			LIMIT 1`, workspaceID, objectID).Scan(&envID)
 		if err == nil && envID != "" {
-			if list, lErr := s.ListAssignments(ctx, workspaceID, AssignmentFilter{ObjectKind: ObjectEnvironment, ObjectID: envID}); lErr == nil && len(list) > 0 {
-				a := list[0]
-				return ResolvedAssignment{
-					Assignment:        &a,
-					Inherited:         true,
-					InheritedFromKind: ObjectEnvironment,
-					InheritedFromID:   envID,
-					InheritedFromName: a.ObjectName,
-				}, nil
+			if res, ok := resolveParent(ObjectEnvironment, envID); ok {
+				return res, nil
 			}
 		}
 	case ObjectApp:
@@ -387,25 +435,27 @@ func (s *Service) ResolveResponsibleAgent(ctx context.Context, workspaceID, kind
 		err := s.pool.QueryRow(ctx, `
 			SELECT pa.project_id::text
 			FROM project_apps pa
+			JOIN projects p
+			  ON p.id = pa.project_id AND p.workspace_id = pa.workspace_id
+			 AND p.deleted_at IS NULL AND p.archived_at IS NULL
 			JOIN object_agent_assignments oa
 			  ON oa.workspace_id = pa.workspace_id AND oa.object_kind = 'project' AND oa.object_id = pa.project_id
+			JOIN agents a
+			  ON a.id = oa.agent_id AND a.workspace_id = oa.workspace_id
+			 AND a.deleted_at IS NULL AND a.archived_at IS NULL AND a.enabled = true
 			WHERE pa.workspace_id = $1 AND pa.app_id = $2
 			ORDER BY pa.linked_at ASC
 			LIMIT 1`, workspaceID, objectID).Scan(&projectID)
 		if err == nil && projectID != "" {
-			if list, lErr := s.ListAssignments(ctx, workspaceID, AssignmentFilter{ObjectKind: ObjectProject, ObjectID: projectID}); lErr == nil && len(list) > 0 {
-				a := list[0]
-				return ResolvedAssignment{
-					Assignment:        &a,
-					Inherited:         true,
-					InheritedFromKind: ObjectProject,
-					InheritedFromID:   projectID,
-					InheritedFromName: a.ObjectName,
-				}, nil
+			if res, ok := resolveParent(ObjectProject, projectID); ok {
+				return res, nil
 			}
 		}
 	}
 
+	if fallbackPausedDirect && pausedDirect != nil {
+		return ResolvedAssignment{Assignment: pausedDirect, Inherited: false}, nil
+	}
 	return ResolvedAssignment{}, nil
 }
 
@@ -417,7 +467,7 @@ func (s *Service) GetObjectDetail(ctx context.Context, workspaceID, kind, object
 	if _, err := uuid.Parse(objectID); err != nil {
 		return ObjectDetailPayload{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "object_id"})
 	}
-	resolved, err := s.ResolveResponsibleAgent(ctx, workspaceID, kind, objectID)
+	resolved, err := s.resolveResponsibleAgent(ctx, workspaceID, kind, objectID, true)
 	if err != nil {
 		return ObjectDetailPayload{}, err
 	}
@@ -439,12 +489,18 @@ func (s *Service) GetObjectDetail(ctx context.Context, workspaceID, kind, object
 
 // ListIncidents lists autonomous ops incidents matching the filter.
 func (s *Service) ListIncidents(ctx context.Context, workspaceID string, filter IncidentFilter) ([]Incident, error) {
+	if filter.Scope != nil && filter.Scope.IsEmpty() {
+		return []Incident{}, nil
+	}
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	args := []any{workspaceID}
 	conds := []string{"i.workspace_id = $1"}
+	if scopeCond := appendReadScopeCond("i", filter.Scope, &args); scopeCond != "" {
+		conds = append(conds, scopeCond)
+	}
 	if filter.ObjectKind != "" {
 		args = append(args, filter.ObjectKind)
 		conds = append(conds, fmt.Sprintf("i.object_kind = $%d", len(args)))
@@ -576,6 +632,9 @@ func opsPointSQL(alias string) string {
 
 // ListActions returns ops action records matching the filter, newest first.
 func (s *Service) ListActions(ctx context.Context, workspaceID string, filter ActionFilter) ([]ActionRecord, error) {
+	if filter.Scope != nil && filter.Scope.IsEmpty() {
+		return []ActionRecord{}, nil
+	}
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -584,6 +643,9 @@ func (s *Service) ListActions(ctx context.Context, workspaceID string, filter Ac
 	// Ops records cover operations on guarded objects; collaboration chatter is still recorded
 	// for audit but never shows up as an executed ops action.
 	conds := []string{"r.workspace_id = $1", opsPointSQL("r")}
+	if scopeCond := appendReadScopeCond("r", filter.Scope, &args); scopeCond != "" {
+		conds = append(conds, scopeCond)
+	}
 	if filter.AgentID != "" {
 		if _, err := uuid.Parse(filter.AgentID); err != nil {
 			return []ActionRecord{}, nil
@@ -673,50 +735,83 @@ func (s *Service) ListActions(ctx context.Context, workspaceID string, filter Ac
 
 // GetOverview summarizes workspace autonomous ops activity and the live roster of on-duty agents.
 func (s *Service) GetOverview(ctx context.Context, workspaceID string) (Overview, error) {
+	return s.GetOverviewScoped(ctx, workspaceID, nil)
+}
+
+// GetOverviewScoped summarizes autonomous ops activity filtered by the caller's ReadScope.
+func (s *Service) GetOverviewScoped(ctx context.Context, workspaceID string, scope *ReadScope) (Overview, error) {
 	since := s.now().Add(-24 * time.Hour)
 	var ov Overview
 	ov.OnDutyAgents = []OnDutyAgent{}
+	if scope != nil && scope.IsEmpty() {
+		return ov, nil
+	}
 
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM object_agent_assignments WHERE workspace_id = $1`, workspaceID).Scan(&ov.AssignedObjects)
-	_ = s.pool.QueryRow(ctx, `SELECT count(DISTINCT agent_id) FROM object_agent_assignments WHERE workspace_id = $1`, workspaceID).Scan(&ov.ActiveAgents)
+	oaArgs := []any{workspaceID}
+	oaConds := []string{"oa.workspace_id = $1", "a.deleted_at IS NULL", "a.archived_at IS NULL"}
+	if sc := appendReadScopeCond("oa", scope, &oaArgs); sc != "" {
+		oaConds = append(oaConds, sc)
+	}
+	oaWhere := strings.Join(oaConds, " AND ")
 	_ = s.pool.QueryRow(ctx, `
-		SELECT count(*) FROM agent_ops_incidents
-		WHERE workspace_id = $1 AND state IN ('queued', 'investigating', 'acting', 'awaiting_approval')`, workspaceID).Scan(&ov.ActiveIncidents)
+		SELECT count(*), count(DISTINCT oa.agent_id) FILTER (WHERE a.enabled = true)
+		FROM object_agent_assignments oa
+		JOIN agents a ON a.id = oa.agent_id AND a.workspace_id = oa.workspace_id
+		WHERE `+oaWhere, oaArgs...).Scan(&ov.AssignedObjects, &ov.ActiveAgents)
+
+	incArgs := []any{workspaceID, since}
+	incConds := []string{"i.workspace_id = $1"}
+	if sc := appendReadScopeCond("i", scope, &incArgs); sc != "" {
+		incConds = append(incConds, sc)
+	}
+	incWhere := strings.Join(incConds, " AND ")
 	_ = s.pool.QueryRow(ctx, `
-		SELECT count(*) FROM agent_ops_incidents
-		WHERE workspace_id = $1 AND state = 'resolved' AND updated_at >= $2`, workspaceID, since).Scan(&ov.ResolvedIncidents24h)
-	_ = s.pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT count(*) FROM agent_action_records
-		WHERE workspace_id = $1 AND outcome = 'succeeded' AND created_at >= $2
-		  AND %s`, opsPointSQL("agent_action_records")), workspaceID, since).Scan(&ov.AutonomousActions24h)
-	_ = s.pool.QueryRow(ctx, `
-		SELECT count(*) FROM agent_ops_incidents
-		WHERE workspace_id = $1 AND state = 'awaiting_approval'`, workspaceID).Scan(&ov.AwaitingApprovals)
+		SELECT count(*) FILTER (WHERE i.state IN ('queued', 'investigating', 'acting', 'awaiting_approval')),
+		       count(*) FILTER (WHERE i.state = 'resolved' AND i.updated_at >= $2),
+		       count(*) FILTER (WHERE i.state = 'awaiting_approval')
+		FROM agent_ops_incidents i
+		WHERE `+incWhere, incArgs...).Scan(&ov.ActiveIncidents, &ov.ResolvedIncidents24h, &ov.AwaitingApprovals)
+
+	actArgs := []any{workspaceID, since}
+	actConds := []string{"r.workspace_id = $1", "r.outcome = 'succeeded'", "r.created_at >= $2", opsPointSQL("r")}
+	if sc := appendReadScopeCond("r", scope, &actArgs); sc != "" {
+		actConds = append(actConds, sc)
+	}
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM agent_action_records r WHERE `+strings.Join(actConds, " AND "), actArgs...).Scan(&ov.AutonomousActions24h)
+
+	rosterArgs := []any{workspaceID, since}
+	oaScopeCond := appendReadScopeCond("oa", scope, &rosterArgs)
+	incScopeCond := appendReadScopeCond("i", scope, &rosterArgs)
+	actScopeCond := appendReadScopeCond("r", scope, &rosterArgs)
+	oaFilter := "oa.workspace_id = $1 AND a.deleted_at IS NULL AND a.archived_at IS NULL"
+	if oaScopeCond != "" {
+		oaFilter += " AND " + oaScopeCond
+	}
+	incFilter := "i.workspace_id = $1 AND i.agent_id = a.id AND i.state IN ('queued', 'investigating', 'acting', 'awaiting_approval')"
+	if incScopeCond != "" {
+		incFilter += " AND " + incScopeCond
+	}
+	actFilter := "r.workspace_id = $1 AND r.agent_id = a.id AND r.created_at >= $2 AND " + opsPointSQL("r")
+	if actScopeCond != "" {
+		actFilter += " AND " + actScopeCond
+	}
 
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		SELECT a.id::text, a.name, coalesce(a.avatar, ''), a.enabled,
 		       count(DISTINCT oa.id) AS guarded_count,
-		       coalesce((
-		           SELECT count(*) FROM agent_ops_incidents i
-		           WHERE i.workspace_id = $1 AND i.agent_id = a.id
-		             AND i.state IN ('queued', 'investigating', 'acting', 'awaiting_approval')
-		       ), 0) AS active_incidents,
-		       coalesce((
-		           SELECT count(*) FROM agent_action_records r
-		           WHERE r.workspace_id = $1 AND r.agent_id = a.id AND r.created_at >= $2
-		             AND %s
-		       ), 0) AS actions_24h
+		       coalesce((SELECT count(*) FROM agent_ops_incidents i WHERE %s), 0) AS active_incidents,
+		       coalesce((SELECT count(*) FROM agent_action_records r WHERE %s), 0) AS actions_24h
 		FROM object_agent_assignments oa
 		JOIN agents a ON a.id = oa.agent_id AND a.workspace_id = oa.workspace_id
-		WHERE oa.workspace_id = $1
+		WHERE %s
 		GROUP BY a.id, a.name, a.avatar, a.enabled
-		ORDER BY active_incidents DESC, guarded_count DESC, a.name ASC`, opsPointSQL("r")), workspaceID, since)
+		ORDER BY active_incidents DESC, guarded_count DESC, a.name ASC`, incFilter, actFilter, oaFilter), rosterArgs...)
 	if err != nil {
 		return ov, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	defer rows.Close()
 
-	latestByAgent := s.loadLatestIncidentsByAgent(ctx, workspaceID)
+	latestByAgent := s.loadLatestIncidentsByAgentScoped(ctx, workspaceID, scope)
 	for rows.Next() {
 		var item OnDutyAgent
 		if err := rows.Scan(
@@ -744,6 +839,75 @@ func (s *Service) GetOverview(ctx context.Context, workspaceID string) (Overview
 		ov.OnDutyAgents = append(ov.OnDutyAgents, item)
 	}
 	return ov, nil
+}
+
+func appendReadScopeCond(alias string, scope *ReadScope, args *[]any) string {
+	if scope == nil {
+		return ""
+	}
+	if scope.AllowInfra && scope.AllowProject && scope.AllowAllApps {
+		return ""
+	}
+	var branches []string
+	if scope.AllowInfra {
+		branches = append(branches, fmt.Sprintf("%s.object_kind NOT IN ('app', 'project')", alias))
+	}
+	if scope.AllowProject {
+		branches = append(branches, fmt.Sprintf("%s.object_kind = 'project'", alias))
+	}
+	if scope.AllowAllApps {
+		branches = append(branches, fmt.Sprintf("%s.object_kind = 'app'", alias))
+	} else if len(scope.AllowedAppIDs) > 0 {
+		*args = append(*args, scope.AllowedAppIDs)
+		branches = append(branches, fmt.Sprintf("(%s.object_kind = 'app' AND %s.object_id::text = ANY($%d::text[]))", alias, alias, len(*args)))
+	}
+	if len(branches) == 0 {
+		return "false"
+	}
+	return "(" + strings.Join(branches, " OR ") + ")"
+}
+
+func (s *Service) loadLatestIncidentsByAgentScoped(ctx context.Context, workspaceID string, scope *ReadScope) map[string]IncidentSummary {
+	if scope == nil {
+		return s.loadLatestIncidentsByAgent(ctx, workspaceID)
+	}
+	out := map[string]IncidentSummary{}
+	if scope.IsEmpty() {
+		return out
+	}
+	args := []any{workspaceID}
+	conds := []string{"i.workspace_id = $1", "i.state IN ('queued', 'investigating', 'acting', 'awaiting_approval')"}
+	if sc := appendReadScopeCond("i", scope, &args); sc != "" {
+		conds = append(conds, sc)
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ON (i.agent_id)
+		       i.agent_id::text, i.id::text, i.state, i.trigger_kind, i.title,
+		       coalesce(i.topic_id::text, ''), coalesce(i.run_id::text, ''),
+		       i.actions_count, i.started_at, i.updated_at
+		FROM agent_ops_incidents i
+		WHERE `+strings.Join(conds, " AND ")+`
+		ORDER BY i.agent_id, i.created_at DESC`, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var agentID string
+		var sum IncidentSummary
+		if rows.Scan(&agentID, &sum.ID, &sum.State, &sum.TriggerKind, &sum.Title, &sum.TopicID, &sum.RunID, &sum.ActionsCount, &sum.StartedAt, &sum.UpdatedAt) == nil {
+			out[agentID] = sum
+		}
+	}
+	return out
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
 }
 
 func (s *Service) verifyObjectExists(ctx context.Context, workspaceID, kind, objectID string) (string, error) {

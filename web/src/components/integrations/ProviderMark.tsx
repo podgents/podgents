@@ -1,4 +1,4 @@
-import { Hash, MessageCircle, MessageSquare, Plug, Send } from "lucide-react";
+import { Hash, Mail, MessageCircle, MessageSquare, Plug, Send, Webhook } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 
@@ -74,6 +74,18 @@ export function ProviderMark({
       return (
         <span className={cn("grid flex-none place-items-center bg-surface-3 text-ink-2", box, className)} aria-hidden="true">
           <MessageCircle className={icon} />
+        </span>
+      );
+    case "webhook":
+      return (
+        <span className={cn("grid flex-none place-items-center bg-surface-3 text-ink-2", box, className)} aria-hidden="true">
+          <Webhook className={icon} />
+        </span>
+      );
+    case "email":
+      return (
+        <span className={cn("grid flex-none place-items-center bg-surface-3 text-ink-2", box, className)} aria-hidden="true">
+          <Mail className={icon} />
         </span>
       );
     default:

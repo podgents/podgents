@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/logstore"
@@ -292,9 +294,19 @@ func (s *Server) handleQueryWorkspaceLogs(w http.ResponseWriter, r *http.Request
 		return
 	}
 	workspaceID := pathParam(r, "workspace_id")
+	if _, err := uuid.Parse(workspaceID); err != nil {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "workspace_id"}))
+		return
+	}
 	values := r.URL.Query()
 	source := strings.TrimSpace(values.Get("source"))
 	resourceID := strings.TrimSpace(values.Get("resource_id"))
+	if resourceID != "" {
+		if _, err := uuid.Parse(resourceID); err != nil {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "resource_id"}))
+			return
+		}
+	}
 	// Enforce per-app authorization when querying app logs, and restrict unscoped cross-app queries to admins.
 	if resourceID != "" && (source == "" || source == "app") {
 		if err := s.authorize(r, v1.PermAppLogs, resourceID); err != nil {
@@ -340,6 +352,18 @@ func (s *Server) handleQueryAppEnvironmentLogs(w http.ResponseWriter, r *http.Re
 	workspaceID := pathParam(r, "workspace_id")
 	appID := pathParam(r, "app_id")
 	envID := pathParam(r, "environment_id")
+	if _, err := uuid.Parse(workspaceID); err != nil {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "workspace_id"}))
+		return
+	}
+	if _, err := uuid.Parse(appID); err != nil {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "app_id"}))
+		return
+	}
+	if _, err := uuid.Parse(envID); err != nil {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "environment_id"}))
+		return
+	}
 	if err := s.authorize(r, v1.PermAppLogs, appID); err != nil {
 		s.failErr(w, r, err)
 		return
@@ -376,11 +400,33 @@ func (s *Server) handleQueryAppEnvironmentLogs(w http.ResponseWriter, r *http.Re
 
 func parseUnifiedLogQuery(workspaceID, source, resourceID, environmentID string, r *http.Request) (logstore.Query, bool, error) {
 	values := r.URL.Query()
+	if _, err := uuid.Parse(strings.TrimSpace(workspaceID)); err != nil {
+		return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "workspace_id"})
+	}
+	resID := strings.TrimSpace(resourceID)
+	if resID != "" {
+		if _, err := uuid.Parse(resID); err != nil {
+			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "resource_id"})
+		}
+	}
+	envID := strings.TrimSpace(environmentID)
+	if envID != "" {
+		if _, err := uuid.Parse(envID); err != nil {
+			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "environment_id"})
+		}
+	}
+	clusterID := strings.TrimSpace(values.Get("cluster_id"))
+	if clusterID != "" {
+		if _, err := uuid.Parse(clusterID); err != nil {
+			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "cluster_id"})
+		}
+	}
 	q := logstore.Query{
-		WorkspaceID:   workspaceID,
+		WorkspaceID:   strings.TrimSpace(workspaceID),
 		Source:        strings.TrimSpace(source),
-		ResourceID:    strings.TrimSpace(resourceID),
-		EnvironmentID: strings.TrimSpace(environmentID),
+		ResourceID:    resID,
+		EnvironmentID: envID,
+		ClusterID:     clusterID,
 		Instance:      strings.TrimSpace(values.Get("instance")),
 		Container:     strings.TrimSpace(values.Get("container")),
 		Level:         strings.TrimSpace(values.Get("level")),
@@ -431,6 +477,26 @@ func parseUnifiedLogQuery(workspaceID, source, resourceID, environmentID string,
 	return q, follow, nil
 }
 
+const unifiedLogPollInterval = 500 * time.Millisecond
+
+func parseLogStreamCursor(raw string) (time.Time, int64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, 0, false
+	}
+	if tsPart, idPart, ok := strings.Cut(trimmed, "|"); ok {
+		ts, tsErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(tsPart))
+		id, idErr := strconv.ParseInt(strings.TrimSpace(idPart), 10, 64)
+		if tsErr == nil && idErr == nil && id >= 0 {
+			return ts.UTC().Truncate(time.Microsecond), id, true
+		}
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return ts.UTC().Truncate(time.Microsecond), 0, true
+	}
+	return time.Time{}, 0, false
+}
+
 func (s *Server) streamUnifiedLogs(w http.ResponseWriter, r *http.Request, q logstore.Query) {
 	if !supportsStreaming(w) {
 		s.fail(w, r, codeUnsupported, map[string]any{
@@ -447,11 +513,13 @@ func (s *Server) streamUnifiedLogs(w http.ResponseWriter, r *http.Request, q log
 	setCorrelationHeaders(w, r)
 	w.WriteHeader(http.StatusOK)
 
+	// Subscribe before reading the initial cursor so local writes are never missed.
 	ch, unsubscribe := s.LogStore.Subscribe(logstore.StreamFilter{
 		WorkspaceID:   q.WorkspaceID,
 		Source:        q.Source,
 		ResourceID:    q.ResourceID,
 		EnvironmentID: q.EnvironmentID,
+		ClusterID:     q.ClusterID,
 		Instance:      q.Instance,
 		Container:     q.Container,
 		Level:         q.Level,
@@ -459,11 +527,77 @@ func (s *Server) streamUnifiedLogs(w http.ResponseWriter, r *http.Request, q log
 	})
 	defer unsubscribe()
 
+	lastTS, lastID, hasResumeCursor := parseLogStreamCursor(r.Header.Get("Last-Event-ID"))
+	if !hasResumeCursor {
+		seedQ := q
+		seedQ.BeforeTS = nil
+		seedQ.BeforeID = nil
+		seedQ.Limit = 1
+		if page, err := s.LogStore.Query(r.Context(), seedQ); err == nil {
+			if len(page.Items) > 0 {
+				latest := page.Items[len(page.Items)-1]
+				lastTS = latest.TS.UTC().Truncate(time.Microsecond)
+				lastID = latest.ID
+			}
+		} else {
+			lastTS = time.Now().UTC().Truncate(time.Microsecond)
+			lastID = 0
+		}
+	}
+
+	writeEntry := func(entry logstore.Entry) bool {
+		entryTS := entry.TS.UTC().Truncate(time.Microsecond)
+		if entryTS.Before(lastTS) || (entryTS.Equal(lastTS) && entry.ID <= lastID) {
+			return true
+		}
+		payload, err := json.Marshal(entry)
+		if err != nil {
+			return true
+		}
+		eventID := entryTS.Format(time.RFC3339Nano) + "|" + strconv.FormatInt(entry.ID, 10)
+		frame := "event: entry\nid: " + eventID + "\ndata: " + string(payload) + "\n\n"
+		if _, err := w.Write([]byte(frame)); err != nil {
+			return false
+		}
+		if err := controller.Flush(); err != nil {
+			return false
+		}
+		lastTS = entryTS
+		lastID = entry.ID
+		return true
+	}
+
+	pollQuery := q
+	pollQuery.BeforeTS = nil
+	pollQuery.BeforeID = nil
+	pollQuery.Limit = 200
+	catchUp := func() bool {
+		entries, err := s.LogStore.QueryAfter(r.Context(), pollQuery, lastTS, lastID)
+		if err != nil {
+			return true
+		}
+		for _, entry := range entries {
+			if !writeEntry(entry) {
+				return false
+			}
+		}
+		return true
+	}
+
 	heartbeat := time.NewTicker(s.Config.EffectiveEventStreamHeartbeat())
 	defer heartbeat.Stop()
 
+	pollTicker := time.NewTicker(unifiedLogPollInterval)
+	defer pollTicker.Stop()
+
 	_, _ = w.Write([]byte(": connected\n\n"))
 	_ = controller.Flush()
+
+	if hasResumeCursor {
+		if !catchUp() {
+			return
+		}
+	}
 
 	for {
 		select {
@@ -476,19 +610,15 @@ func (s *Server) streamUnifiedLogs(w http.ResponseWriter, r *http.Request, q log
 			if err := controller.Flush(); err != nil {
 				return
 			}
+		case <-pollTicker.C:
+			if !catchUp() {
+				return
+			}
 		case entry, ok := <-ch:
 			if !ok {
 				return
 			}
-			payload, err := json.Marshal(entry)
-			if err != nil {
-				continue
-			}
-			frame := "event: entry\nid: " + entry.TS.Format(time.RFC3339Nano) + "\ndata: " + string(payload) + "\n\n"
-			if _, err := w.Write([]byte(frame)); err != nil {
-				return
-			}
-			if err := controller.Flush(); err != nil {
+			if !writeEntry(entry) {
 				return
 			}
 		}

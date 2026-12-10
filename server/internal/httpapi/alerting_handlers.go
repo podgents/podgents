@@ -2,12 +2,77 @@ package httpapi
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/alerting"
 )
+
+// alertingReadScope resolves whether the caller has workspace-wide infra.read or app-scoped read permissions.
+func (s *Server) alertingReadScope(r *http.Request) (hasInfra bool, allApps bool, allowedAppIDs []string, err error) {
+	if s.can(r, v1.PermInfraRead, "") {
+		return true, true, nil, nil
+	}
+	principal, ok := principalFrom(r.Context())
+	if !ok {
+		return false, false, nil, v1.NewAPIError(v1.ErrUnauthorized, nil)
+	}
+	if principal.Run != nil {
+		if s.Agents == nil {
+			return false, false, nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)})
+		}
+		run := principal.Run
+		seen := map[string]bool{}
+		for _, pt := range []v1.PermissionPoint{v1.PermAppRead, v1.PermAppMetrics} {
+			allowed, all, ids, checkErr := s.Agents.AppScopeForPoint(r.Context(), run.WorkspaceID, run.AgentID, run.OriginUserID, pt)
+			if checkErr != nil || !allowed {
+				continue
+			}
+			if all {
+				return false, true, nil, nil
+			}
+			for _, id := range ids {
+				if !seen[id] {
+					seen[id] = true
+					allowedAppIDs = append(allowedAppIDs, id)
+				}
+			}
+		}
+		if len(allowedAppIDs) > 0 {
+			return false, false, allowedAppIDs, nil
+		}
+		return false, false, nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)})
+	}
+	membership, ok := membershipFrom(r)
+	if !ok {
+		return false, false, nil, v1.NewAPIError(v1.ErrWorkspaceScope, nil)
+	}
+	hasAppPerm := v1.HasPermission(membership.Permissions, v1.PermAppRead) || v1.HasPermission(membership.Permissions, v1.PermAppMetrics)
+	if hasAppPerm {
+		if membership.Role != v1.RoleMember {
+			return false, true, nil, nil
+		}
+		if len(membership.AppIDs) > 0 {
+			return false, false, append([]string(nil), membership.AppIDs...), nil
+		}
+	}
+	return false, false, nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)})
+}
+
+func canAccessAppScope(hasInfra, allApps bool, allowedAppIDs []string, scopeKind, scopeID string) bool {
+	if hasInfra {
+		return true
+	}
+	if scopeKind != alerting.ScopeApp || strings.TrimSpace(scopeID) == "" {
+		return false
+	}
+	if allApps {
+		return true
+	}
+	return slices.Contains(allowedAppIDs, scopeID)
+}
 
 func (s *Server) handleAlertingSummary(w http.ResponseWriter, r *http.Request) {
 	if s.Alerting == nil {
@@ -45,20 +110,40 @@ func (s *Server) handleAlertingRulesList(w http.ResponseWriter, r *http.Request)
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
+	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	q := r.URL.Query()
+	scopeKind := strings.TrimSpace(q.Get("scope_kind"))
+	scopeID := strings.TrimSpace(q.Get("scope_id"))
+	var filterAppIDs []string
+	if !hasInfra {
+		if scopeKind != "" && scopeKind != "all" && scopeKind != alerting.ScopeApp {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)}))
+			return
+		}
+		scopeKind = alerting.ScopeApp
+		if scopeID != "" {
+			if !canAccessAppScope(false, allApps, allowedAppIDs, alerting.ScopeApp, scopeID) {
+				s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermAppRead)}))
+				return
+			}
+		} else if !allApps {
+			filterAppIDs = allowedAppIDs
+		}
+	}
 	principal, _ := principalFrom(r.Context())
 	items, err := s.Alerting.ListRules(r.Context(), pathParam(r, "workspace_id"), alerting.RuleFilter{
-		ScopeKind: q.Get("scope_kind"),
-		ScopeID:   q.Get("scope_id"),
-		Builtin:   q.Get("builtin"),
-		Severity:  q.Get("severity"),
-		Enabled:   q.Get("enabled"),
-		Query:     q.Get("q"),
-		UserID:    principal.UserID,
+		ScopeKind:     scopeKind,
+		ScopeID:       scopeID,
+		Builtin:       q.Get("builtin"),
+		Severity:      q.Get("severity"),
+		Enabled:       q.Get("enabled"),
+		Query:         q.Get("q"),
+		UserID:        principal.UserID,
+		AllowedAppIDs: filterAppIDs,
 	})
 	if err != nil {
 		s.failErr(w, r, err)
@@ -73,13 +158,18 @@ func (s *Server) handleAlertingRuleGet(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
+	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	item, err := s.Alerting.GetRule(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "rule_id"))
 	if err != nil {
 		s.failErr(w, r, err)
+		return
+	}
+	if !canAccessAppScope(hasInfra, allApps, allowedAppIDs, item.ScopeKind, item.ScopeID) {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)}))
 		return
 	}
 	setCorrelationHeaders(w, r)
@@ -226,20 +316,40 @@ func (s *Server) handleAlertingEventsList(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
+	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	q := r.URL.Query()
+	scopeKind := strings.TrimSpace(q.Get("scope_kind"))
+	scopeID := strings.TrimSpace(q.Get("scope_id"))
+	var filterAppIDs []string
+	if !hasInfra {
+		if scopeKind != "" && scopeKind != "all" && scopeKind != alerting.ScopeApp {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)}))
+			return
+		}
+		scopeKind = alerting.ScopeApp
+		if scopeID != "" {
+			if !canAccessAppScope(false, allApps, allowedAppIDs, alerting.ScopeApp, scopeID) {
+				s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermAppRead)}))
+				return
+			}
+		} else if !allApps {
+			filterAppIDs = allowedAppIDs
+		}
+	}
 	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
 	items, err := s.Alerting.ListEvents(r.Context(), pathParam(r, "workspace_id"), alerting.EventFilter{
-		Status:    q.Get("status"),
-		Severity:  q.Get("severity"),
-		ScopeKind: q.Get("scope_kind"),
-		ScopeID:   q.Get("scope_id"),
-		RuleID:    q.Get("rule_id"),
-		Query:     q.Get("q"),
-		Limit:     limit,
+		Status:        q.Get("status"),
+		Severity:      q.Get("severity"),
+		ScopeKind:     scopeKind,
+		ScopeID:       scopeID,
+		RuleID:        q.Get("rule_id"),
+		Query:         q.Get("q"),
+		Limit:         limit,
+		AllowedAppIDs: filterAppIDs,
 	})
 	if err != nil {
 		s.failErr(w, r, err)
@@ -254,13 +364,18 @@ func (s *Server) handleAlertingEventGet(w http.ResponseWriter, r *http.Request) 
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
+	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	out, err := s.Alerting.GetEventDetail(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "event_id"))
 	if err != nil {
 		s.failErr(w, r, err)
+		return
+	}
+	if !canAccessAppScope(hasInfra, allApps, allowedAppIDs, out.Event.ScopeKind, out.Event.ScopeID) {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)}))
 		return
 	}
 	setCorrelationHeaders(w, r)
@@ -272,12 +387,26 @@ func (s *Server) handleAlertingEventMetrics(w http.ResponseWriter, r *http.Reque
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
+	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
+	ws := pathParam(r, "workspace_id")
+	evID := pathParam(r, "event_id")
+	if !hasInfra {
+		detail, dErr := s.Alerting.GetEventDetail(r.Context(), ws, evID)
+		if dErr != nil {
+			s.failErr(w, r, dErr)
+			return
+		}
+		if !canAccessAppScope(false, allApps, allowedAppIDs, detail.Event.ScopeKind, detail.Event.ScopeID) {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermAppMetrics)}))
+			return
+		}
+	}
 	pad, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("pad_minutes")))
-	out, err := s.Alerting.EventDrilldownMetrics(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "event_id"), pad)
+	out, err := s.Alerting.EventDrilldownMetrics(r.Context(), ws, evID, pad)
 	if err != nil {
 		s.failErr(w, r, err)
 		return

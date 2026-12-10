@@ -150,6 +150,7 @@ export function AlertsView({
   const [silencingEvent, setSilencingEvent] = useState<AlertEvent | null>(null);
   const [channelDialogOpen, setChannelDialogOpen] = useState(false);
   const [editingChannel, setEditingChannel] = useState<AlertChannel | null>(null);
+  const [selectedChannelDesc, setSelectedChannelDesc] = useState<AlertChannelDescriptor | null>(null);
   const [deletingChannel, setDeletingChannel] = useState<AlertChannel | null>(null);
   const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
 
@@ -1001,7 +1002,12 @@ export function AlertsView({
             <div className="flex flex-col gap-2">
               {channels.map((ch) => {
                 const isExternal = ch.channel_type !== "in_app";
+                const desc = channelCatalog.find((d) => d.type === ch.channel_type) ?? null;
                 const channelMode = typeof ch.config?.mode === "string" ? ch.config.mode : "webhook";
+                const channelTag =
+                  ch.channel_type === "feishu"
+                    ? t(channelMode === "app" ? "alerting.channels.mode.app" : "alerting.channels.mode.webhook")
+                    : (desc?.name[locale] ?? desc?.name.en ?? ch.channel_type);
                 return (
                   <div
                     key={ch.id}
@@ -1018,11 +1024,7 @@ export function AlertsView({
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <span className="truncate font-medium text-ink">{ch.name}</span>
                         {ch.is_default ? <Pill tone="ok" size="sm">{t("alerting.channels.default")}</Pill> : null}
-                        {isExternal ? (
-                          <Tag>
-                            {t(channelMode === "app" ? "alerting.channels.mode.app" : "alerting.channels.mode.webhook")}
-                          </Tag>
-                        ) : null}
+                        {isExternal ? <Tag>{channelTag}</Tag> : null}
                       </div>
                     </div>
                     <div className="flex flex-none items-center gap-1">
@@ -1044,6 +1046,7 @@ export function AlertsView({
                             aria-label={t("alerting.channels.edit")}
                             title={t("alerting.channels.edit")}
                             onClick={() => {
+                              setSelectedChannelDesc(desc);
                               setEditingChannel(ch);
                               setChannelDialogOpen(true);
                             }}
@@ -1088,6 +1091,7 @@ export function AlertsView({
                       type="button"
                       disabled={!canEdit}
                       onClick={() => {
+                        setSelectedChannelDesc(desc);
                         setEditingChannel(null);
                         setChannelDialogOpen(true);
                       }}
@@ -1099,7 +1103,7 @@ export function AlertsView({
                           {desc.name[locale] ?? desc.name.en}
                         </span>
                       </span>
-                      <span className="inline-flex flex-none items-center gap-0.5 text-tiny font-medium text-brand">
+                      <span className="inline-flex flex-none items-center gap-0.5 text-tiny font-medium text-ink-2">
                         <Plus className="size-3.5" aria-hidden="true" />
                         {t("alerting.channels.add")}
                       </span>
@@ -1164,9 +1168,11 @@ export function AlertsView({
       <AlertChannelDialog
         open={channelDialogOpen}
         editing={editingChannel}
+        channelDescriptor={selectedChannelDesc}
         onClose={() => {
           setChannelDialogOpen(false);
           setEditingChannel(null);
+          setSelectedChannelDesc(null);
         }}
         onSaved={() => void loadAll(true)}
       />

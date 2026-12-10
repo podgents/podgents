@@ -21,10 +21,19 @@ const (
 	defaultSyncInterval        = 15 * time.Second
 	defaultMaintenanceInterval = 6 * time.Hour
 	defaultFlushInterval       = 500 * time.Millisecond
+	defaultExitFlushTimeout    = 5 * time.Second
 	defaultFlushBatchSize      = 200
+	defaultStreamBaseBackoff   = 2 * time.Second
+	defaultStreamMaxBackoff    = 30 * time.Second
+	healthyStreamResetDuration = 30 * time.Second
 	maxScannerLineBytes        = 1 << 20
 	collectorAdvisoryLockKey   = int64(781029384710293)
 )
+
+type streamHandle struct {
+	cancel    context.CancelFunc
+	targetKey string
+}
 
 // Collector streams pod logs from active deployment targets into the unified log store
 // and runs periodic partition pre-creation and expiration cleanup.
@@ -34,9 +43,11 @@ type Collector struct {
 	infra  *infra.Service
 	logger *slog.Logger
 
-	mu         sync.Mutex
-	streams    map[string]context.CancelFunc
-	leaderConn *pgxpool.Conn
+	mu              sync.Mutex
+	wg              sync.WaitGroup
+	streams         map[string]*streamHandle
+	leaderConn      *pgxpool.Conn
+	maintenanceDone bool
 }
 
 // NewCollector creates a background collector bound to the given pool, store, and infra service.
@@ -49,7 +60,7 @@ func NewCollector(pool *pgxpool.Pool, store Store, infraService *infra.Service, 
 		store:   store,
 		infra:   infraService,
 		logger:  logger,
-		streams: map[string]context.CancelFunc{},
+		streams: map[string]*streamHandle{},
 	}
 }
 
@@ -63,6 +74,7 @@ func (c *Collector) ensureLeader(ctx context.Context) bool {
 		}
 		c.leaderConn.Release()
 		c.leaderConn = nil
+		c.maintenanceDone = false
 		c.stopAll()
 	}
 	conn, err := c.pool.Acquire(ctx)
@@ -75,6 +87,7 @@ func (c *Collector) ensureLeader(ctx context.Context) bool {
 		return false
 	}
 	c.leaderConn = conn
+	c.maintenanceDone = false
 	return true
 }
 
@@ -85,6 +98,7 @@ func (c *Collector) releaseLeader(ctx context.Context) {
 	_, _ = c.leaderConn.Exec(ctx, "SELECT pg_advisory_unlock($1)", collectorAdvisoryLockKey)
 	c.leaderConn.Release()
 	c.leaderConn = nil
+	c.maintenanceDone = false
 }
 
 // Run starts partition maintenance and active pod log collection until ctx is canceled.
@@ -94,6 +108,7 @@ func (c *Collector) Run(ctx context.Context) {
 	}
 	defer func() {
 		c.stopAll()
+		c.wg.Wait()
 		c.releaseLeader(context.Background())
 	}()
 
@@ -107,8 +122,11 @@ func (c *Collector) Run(ctx context.Context) {
 	syncTicker := time.NewTicker(defaultSyncInterval)
 	defer syncTicker.Stop()
 
-	if c.infra != nil && c.ensureLeader(ctx) {
-		c.syncTargets(ctx)
+	if c.ensureLeader(ctx) {
+		c.runMaintenance(ctx)
+		if c.infra != nil {
+			c.syncTargets(ctx)
+		}
 	}
 
 	for {
@@ -119,19 +137,29 @@ func (c *Collector) Run(ctx context.Context) {
 			if !c.ensureLeader(ctx) {
 				continue
 			}
-			now := time.Now().UTC()
-			if err := c.store.EnsurePartitions(ctx, now); err != nil && ctx.Err() == nil {
-				c.logger.Warn("logstore_ensure_partitions_failed", "error", err)
-			}
-			if err := c.store.PurgeExpired(ctx, now); err != nil && ctx.Err() == nil {
-				c.logger.Warn("logstore_purge_expired_failed", "error", err)
-			}
+			c.runMaintenance(ctx)
 		case <-syncTicker.C:
-			if c.infra != nil && c.ensureLeader(ctx) {
-				c.syncTargets(ctx)
+			if c.ensureLeader(ctx) {
+				if !c.maintenanceDone {
+					c.runMaintenance(ctx)
+				}
+				if c.infra != nil {
+					c.syncTargets(ctx)
+				}
 			}
 		}
 	}
+}
+
+func (c *Collector) runMaintenance(ctx context.Context) {
+	now := time.Now().UTC()
+	if err := c.store.EnsurePartitions(ctx, now); err != nil && ctx.Err() == nil {
+		c.logger.Warn("logstore_ensure_partitions_failed", "error", err)
+	}
+	if err := c.store.PurgeExpired(ctx, now); err != nil && ctx.Err() == nil {
+		c.logger.Warn("logstore_purge_expired_failed", "error", err)
+	}
+	c.maintenanceDone = true
 }
 
 type targetRecord struct {
@@ -153,13 +181,17 @@ func (c *Collector) syncTargets(ctx context.Context) {
 	}
 
 	activeKeys := map[string]bool{}
+	failedTargets := map[string]bool{}
 	for _, target := range targets {
+		targetKey := target.key()
 		client, err := c.infra.ClusterClientFor(ctx, target.WorkspaceID, target.ClusterID)
 		if err != nil {
+			failedTargets[targetKey] = true
 			continue
 		}
 		pods, err := c.listPods(ctx, client, target.Namespace, target.AppID)
 		if err != nil {
+			failedTargets[targetKey] = true
 			continue
 		}
 		for _, pod := range pods {
@@ -170,35 +202,45 @@ func (c *Collector) syncTargets(ctx context.Context) {
 			for _, container := range containers {
 				key := fmt.Sprintf("%s|%s|%s|%s|%s", target.WorkspaceID, target.ClusterID, target.Namespace, pod.Name, container)
 				activeKeys[key] = true
-				c.ensureStream(ctx, key, target, pod.Name, container)
+				c.ensureStream(ctx, key, targetKey, target, pod.Name, container)
 			}
 		}
 	}
 
 	c.mu.Lock()
-	for key, cancel := range c.streams {
-		if !activeKeys[key] {
-			cancel()
-			delete(c.streams, key)
+	for key, handle := range c.streams {
+		if activeKeys[key] || failedTargets[handle.targetKey] {
+			continue
 		}
+		handle.cancel()
+		delete(c.streams, key)
 	}
 	c.mu.Unlock()
 }
 
-func (c *Collector) ensureStream(parent context.Context, key string, target targetRecord, pod, container string) {
+func (t targetRecord) key() string {
+	return fmt.Sprintf("%s|%s|%s|%s", t.WorkspaceID, t.ClusterID, t.Namespace, t.AppID)
+}
+
+func (c *Collector) ensureStream(parent context.Context, key, targetKey string, target targetRecord, pod, container string) {
 	c.mu.Lock()
 	if _, exists := c.streams[key]; exists {
 		c.mu.Unlock()
 		return
 	}
 	streamCtx, cancel := context.WithCancel(parent)
-	c.streams[key] = cancel
+	handle := &streamHandle{cancel: cancel, targetKey: targetKey}
+	c.streams[key] = handle
 	c.mu.Unlock()
 
+	c.wg.Add(1)
 	go func() {
+		defer c.wg.Done()
 		defer func() {
 			c.mu.Lock()
-			delete(c.streams, key)
+			if c.streams[key] == handle {
+				delete(c.streams, key)
+			}
 			c.mu.Unlock()
 		}()
 		c.followPod(streamCtx, target, pod, container)
@@ -208,8 +250,8 @@ func (c *Collector) ensureStream(parent context.Context, key string, target targ
 func (c *Collector) stopAll() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for key, cancel := range c.streams {
-		cancel()
+	for key, handle := range c.streams {
+		handle.cancel()
 		delete(c.streams, key)
 	}
 }
@@ -219,6 +261,7 @@ func (c *Collector) listActiveTargets(ctx context.Context) ([]targetRecord, erro
 		SELECT dt.workspace_id::text, dt.app_id::text, dt.environment_id::text,
 		       dt.cluster_id::text, coalesce(cl.name, ''), coalesce(ec.namespace, '')
 		FROM deployment_targets dt
+		JOIN apps a ON a.id = dt.app_id AND a.deleted_at IS NULL
 		JOIN environment_clusters ec
 		  ON ec.workspace_id = dt.workspace_id
 		 AND ec.environment_id = dt.environment_id
@@ -290,11 +333,12 @@ func (c *Collector) listPods(ctx context.Context, client *infra.ClusterClient, n
 }
 
 func (c *Collector) followPod(ctx context.Context, target targetRecord, pod, container string) {
-	backoff := 2 * time.Second
+	backoff := defaultStreamBaseBackoff
 	for {
 		if ctx.Err() != nil {
 			return
 		}
+		started := time.Now()
 		err := c.streamOnce(ctx, target, pod, container)
 		if ctx.Err() != nil {
 			return
@@ -302,6 +346,7 @@ func (c *Collector) followPod(ctx context.Context, target targetRecord, pod, con
 		if err != nil {
 			c.logger.Debug("logcollector_stream_ended", "pod", pod, "error", err)
 		}
+		backoff = nextStreamBackoff(backoff, err, time.Since(started))
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -309,10 +354,21 @@ func (c *Collector) followPod(ctx context.Context, target targetRecord, pod, con
 			return
 		case <-timer.C:
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
 	}
+}
+
+func nextStreamBackoff(current time.Duration, err error, elapsed time.Duration) time.Duration {
+	if err == nil || elapsed >= healthyStreamResetDuration {
+		return defaultStreamBaseBackoff
+	}
+	next := current * 2
+	if next < defaultStreamBaseBackoff {
+		next = defaultStreamBaseBackoff
+	}
+	if next > defaultStreamMaxBackoff {
+		next = defaultStreamMaxBackoff
+	}
+	return next
 }
 
 func (c *Collector) streamOnce(ctx context.Context, target targetRecord, pod, container string) error {
@@ -326,9 +382,11 @@ func (c *Collector) streamOnce(ctx context.Context, target targetRecord, pod, co
 	query.Set("container", container)
 	query.Set("timestamps", "true")
 	query.Set("follow", "true")
+	var sinceMicro time.Time
 	if since != nil {
-		// Advance by 1 nanosecond to avoid duplicating the last persisted line on reconnect.
-		query.Set("sinceTime", since.Add(time.Nanosecond).UTC().Format(time.RFC3339Nano))
+		// Floor to whole seconds for Kubernetes metav1.Time compatibility and filter duplicates at microsecond precision.
+		sinceMicro = since.UTC().Truncate(time.Microsecond)
+		query.Set("sinceTime", sinceMicro.Truncate(time.Second).Format(time.RFC3339))
 	} else {
 		query.Set("tailLines", "200")
 	}
@@ -366,40 +424,48 @@ func (c *Collector) streamOnce(ctx context.Context, target targetRecord, pod, co
 
 	batch := make([]Entry, 0, defaultFlushBatchSize)
 	var latestTS time.Time
-	flush := func() {
+	flush := func(flushCtx context.Context) {
 		if len(batch) == 0 {
 			return
 		}
-		if err := c.store.WriteBatch(ctx, batch); err != nil {
+		if err := c.store.WriteBatch(flushCtx, batch); err != nil {
 			c.logger.Warn("logcollector_write_failed", "pod", pod, "error", err)
 		} else if !latestTS.IsZero() {
-			c.saveCursor(ctx, target, pod, container, latestTS)
+			c.saveCursor(flushCtx, target, pod, container, latestTS)
 		}
+		batch = batch[:0]
+	}
+	flushOnExit := func() {
+		c.flushBatchOnExit(ctx, target, pod, container, batch, latestTS)
 		batch = batch[:0]
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			flush()
+			flushOnExit()
 			return ctx.Err()
 		case <-flushTicker.C:
-			flush()
+			flush(ctx)
 		case line, ok := <-linesCh:
 			if !ok {
-				flush()
+				flushOnExit()
 				return <-readErrCh
 			}
 			ts, msg := parseKubeLogLine(line)
 			if ts.IsZero() {
 				ts = time.Now().UTC()
 			}
-			if ts.After(latestTS) {
-				latestTS = ts
+			tsMicro := ts.UTC().Truncate(time.Microsecond)
+			if !sinceMicro.IsZero() && !tsMicro.After(sinceMicro) {
+				continue
+			}
+			if tsMicro.After(latestTS) {
+				latestTS = tsMicro
 			}
 			batch = append(batch, Entry{
 				WorkspaceID:   target.WorkspaceID,
-				TS:            ts,
+				TS:            tsMicro,
 				Source:        "app",
 				ResourceID:    target.AppID,
 				EnvironmentID: target.EnvironmentID,
@@ -414,9 +480,24 @@ func (c *Collector) streamOnce(ctx context.Context, target targetRecord, pod, co
 				Message: msg,
 			})
 			if len(batch) >= defaultFlushBatchSize {
-				flush()
+				flush(ctx)
 			}
 		}
+	}
+}
+
+func (c *Collector) flushBatchOnExit(parentCtx context.Context, target targetRecord, pod, container string, batch []Entry, latestTS time.Time) {
+	if len(batch) == 0 {
+		return
+	}
+	exitCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), defaultExitFlushTimeout)
+	defer cancel()
+	if err := c.store.WriteBatch(exitCtx, batch); err != nil {
+		c.logger.Warn("logcollector_write_failed", "pod", pod, "error", err)
+		return
+	}
+	if !latestTS.IsZero() {
+		c.saveCursor(exitCtx, target, pod, container, latestTS)
 	}
 }
 
@@ -454,7 +535,7 @@ func (c *Collector) saveCursor(ctx context.Context, target targetRecord, pod, co
 		VALUES ($1, $2, $3, $4, $5, $6, now())
 		ON CONFLICT (workspace_id, cluster_id, namespace, pod, container)
 		DO UPDATE SET last_ts = GREATEST(log_collector_cursors.last_ts, EXCLUDED.last_ts), updated_at = now()`,
-		target.WorkspaceID, target.ClusterID, target.Namespace, pod, container, ts.UTC())
+		target.WorkspaceID, target.ClusterID, target.Namespace, pod, container, ts.UTC().Truncate(time.Microsecond))
 	if err != nil && ctx.Err() == nil {
 		c.logger.Debug("logcollector_cursor_write_failed", "error", err)
 	}

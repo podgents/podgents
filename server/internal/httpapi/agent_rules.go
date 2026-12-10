@@ -31,6 +31,8 @@ import (
 // Every call still follows the same chain: run facts -> permission point -> single-use elevation.
 type agentRule struct {
 	point v1.PermissionPoint
+	// altPoints lists alternative permission points that satisfy this route (with finer target-level enforcement in the handler).
+	altPoints []v1.PermissionPoint
 	// human means the actor must be a human: changing who can do what, approving elevation, credential and account lifecycle.
 	human bool
 	// blockExternal rejects runs triggered by untrusted external signals (watcher/webhook) before permission or elevation checks.
@@ -39,6 +41,22 @@ type agentRule struct {
 
 // point declares the permission point this route requires for run credentials (shared with interactive sessions).
 func point(p v1.PermissionPoint) agentRule { return agentRule{point: p} }
+
+// anyPoint declares a primary permission point plus alternative points accepted on the same route.
+func anyPoint(primary v1.PermissionPoint, alts ...v1.PermissionPoint) agentRule {
+	return agentRule{point: primary, altPoints: alts}
+}
+
+// allPoints returns every permission point declared by this route rule.
+func (r agentRule) allPoints() []v1.PermissionPoint {
+	if r.point == "" {
+		return nil
+	}
+	out := make([]v1.PermissionPoint, 0, 1+len(r.altPoints))
+	out = append(out, r.point)
+	out = append(out, r.altPoints...)
+	return out
+}
 
 // noExternal declares the permission point and rejects runs whose provenance is watcher or webhook.
 func noExternal(p v1.PermissionPoint) agentRule { return agentRule{point: p, blockExternal: true} }
@@ -350,6 +368,30 @@ func (s *Server) authorizeAgentRequest(r *http.Request, principal auth.Principal
 		}
 	}
 	var params map[string]any
+	if operationID == "" && len(rule.altPoints) > 0 {
+		if s.agentHasPoint(r.Context(), run, point, appID) {
+			return "", subject.TopicID, subject.Provenance, nil
+		}
+		for _, alt := range rule.altPoints {
+			spec, ok := v1.PermissionSpecFor(alt)
+			if !ok {
+				continue
+			}
+			if spec.AppScoped {
+				if appID != "" {
+					if s.agentHasPoint(r.Context(), run, alt, appID) {
+						return "", subject.TopicID, subject.Provenance, nil
+					}
+					continue
+				}
+				if allowed, _, _, scopeErr := s.Agents.AppScopeForPoint(r.Context(), run.WorkspaceID, run.AgentID, run.OriginUserID, alt); scopeErr == nil && allowed {
+					return "", subject.TopicID, subject.Provenance, nil
+				}
+			} else if s.agentHasPoint(r.Context(), run, alt, "") {
+				return "", subject.TopicID, subject.Provenance, nil
+			}
+		}
+	}
 	if operationID != "" || !s.agentHasPoint(r.Context(), run, point, appID) {
 		params, err = agentRequestParams(r)
 		if err != nil {

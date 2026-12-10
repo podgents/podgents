@@ -638,6 +638,51 @@ func (s *Service) CheckPoint(ctx context.Context, workspaceID, agentID, userID s
 	}, authz.Request{WorkspaceID: workspaceID, Point: spec.Point, AppID: appID}, s.now()).Allowed, nil
 }
 
+// AppScopeForPoint reports whether an enabled Agent can exercise an app-scoped permission point
+// on behalf of userID, returning allApps=true for admin/superadmin initiators or the initiator's
+// authorized app IDs for member initiators.
+func (s *Service) AppScopeForPoint(ctx context.Context, workspaceID, agentID, userID string,
+	point v1.PermissionPoint) (allowed bool, allApps bool, appIDs []string, err error) {
+	spec, ok := v1.PermissionSpecFor(point)
+	if !ok {
+		return false, false, nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+			"field": "permission_point", "reason": "unknown_permission_point",
+		})
+	}
+	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	if err != nil {
+		return false, false, nil, err
+	}
+	if !row.Enabled {
+		return false, false, nil, nil
+	}
+	role, permissions, memberAppIDs, member, err := s.membership(ctx, workspaceID, userID)
+	if err != nil || !member {
+		return false, false, nil, err
+	}
+	points, err := s.grantPoints(ctx, workspaceID, row.ID, userID)
+	if err != nil {
+		return false, false, nil, err
+	}
+	actor := authz.Actor{
+		Kind: authz.ActorAgent, ID: row.ID, WorkspaceID: workspaceID,
+		Role: role, Permissions: permissions, AppIDs: memberAppIDs, Capabilities: toPermissionPoints(points),
+	}
+	if role != v1.RoleMember {
+		if authz.Decide(actor, authz.Request{WorkspaceID: workspaceID, Point: spec.Point}, s.now()).Allowed {
+			return true, true, nil, nil
+		}
+		return false, false, nil, nil
+	}
+	if len(memberAppIDs) == 0 {
+		return false, false, nil, nil
+	}
+	if authz.Decide(actor, authz.Request{WorkspaceID: workspaceID, Point: spec.Point, AppID: memberAppIDs[0]}, s.now()).Allowed {
+		return true, false, append([]string(nil), memberAppIDs...), nil
+	}
+	return false, false, nil, nil
+}
+
 // AuthorizeTool is the tool proxy's real-time authorization entry point.
 //
 // Permission points are evaluated against the latest config version: capabilities revoked in config stop applying to

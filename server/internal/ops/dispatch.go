@@ -54,16 +54,8 @@ func (s *Service) HandleAlertFiring(ctx context.Context, snap AlertSnapshot) {
 			return
 		}
 	}
-	if assign.CooldownSeconds > 0 {
-		cutoff := s.now().Add(-time.Duration(assign.CooldownSeconds) * time.Second)
-		var recent int
-		if err := s.pool.QueryRow(ctx, `
-			SELECT count(*) FROM agent_ops_incidents
-			WHERE workspace_id = $1 AND object_kind = $2 AND object_id = $3
-			  AND trigger_kind = 'alert' AND created_at >= $4`,
-			snap.WorkspaceID, snap.ScopeKind, snap.ScopeID, cutoff).Scan(&recent); err == nil && recent > 0 {
-			return
-		}
+	if s.isAlertInCooldown(ctx, snap.WorkspaceID, snap.ScopeKind, snap.ScopeID, assign.CooldownSeconds, snap) {
+		return
 	}
 
 	if _, err := s.dispatchIncident(ctx, dispatchParams{
@@ -82,6 +74,40 @@ func (s *Service) HandleAlertFiring(ctx context.Context, snap AlertSnapshot) {
 			"agent_id", assign.AgentID,
 			"error", err)
 	}
+}
+
+// isAlertInCooldown checks whether a recent alert incident for the same rule with equal or
+// higher severity already ran within the assignment cooldown window.
+func (s *Service) isAlertInCooldown(ctx context.Context, workspaceID, objectKind, objectID string, cooldownSeconds int, snap AlertSnapshot) bool {
+	if cooldownSeconds <= 0 {
+		return false
+	}
+	cutoff := s.now().Add(-time.Duration(cooldownSeconds) * time.Second)
+	incomingRank := alertSeverityRank(snap.Severity)
+	var recent int
+	var err error
+	if _, parseErr := uuid.Parse(strings.TrimSpace(snap.RuleID)); parseErr == nil {
+		err = s.pool.QueryRow(ctx, `
+			SELECT count(*)
+			FROM agent_ops_incidents i
+			JOIN alert_events ae ON ae.id = i.alert_event_id AND ae.workspace_id = i.workspace_id
+			WHERE i.workspace_id = $1 AND i.object_kind = $2 AND i.object_id = $3
+			  AND i.trigger_kind = 'alert' AND i.created_at >= $4
+			  AND ae.rule_id = $5
+			  AND (CASE lower(ae.severity) WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 WHEN 'info' THEN 1 ELSE 0 END) >= $6`,
+			workspaceID, objectKind, objectID, cutoff, strings.TrimSpace(snap.RuleID), incomingRank).Scan(&recent)
+	} else {
+		err = s.pool.QueryRow(ctx, `
+			SELECT count(*)
+			FROM agent_ops_incidents i
+			JOIN alert_events ae ON ae.id = i.alert_event_id AND ae.workspace_id = i.workspace_id
+			WHERE i.workspace_id = $1 AND i.object_kind = $2 AND i.object_id = $3
+			  AND i.trigger_kind = 'alert' AND i.created_at >= $4
+			  AND ae.rule_name = $5
+			  AND (CASE lower(ae.severity) WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 WHEN 'info' THEN 1 ELSE 0 END) >= $6`,
+			workspaceID, objectKind, objectID, cutoff, snap.RuleName, incomingRank).Scan(&recent)
+	}
+	return err == nil && recent > 0
 }
 
 // HandleAlertResolved records recovery on any open autonomous ops incident linked to the alert.
@@ -148,6 +174,9 @@ func (s *Service) TriggerAlertDispatch(ctx context.Context, workspaceID, actorID
 	if resolved.Assignment == nil {
 		return Incident{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "no_responsible_agent"})
 	}
+	if !resolved.Assignment.AgentEnabled {
+		return Incident{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "agent_disabled"})
+	}
 	return s.dispatchIncident(ctx, dispatchParams{
 		WorkspaceID: workspaceID,
 		Assignment:  *resolved.Assignment,
@@ -179,6 +208,9 @@ func (s *Service) TriggerPatrol(ctx context.Context, workspaceID, actorID, kind,
 	}
 	if resolved.Assignment == nil {
 		return Incident{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "no_responsible_agent"})
+	}
+	if !resolved.Assignment.AgentEnabled {
+		return Incident{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "agent_disabled"})
 	}
 	return s.dispatchIncident(ctx, dispatchParams{
 		WorkspaceID: workspaceID,
@@ -380,30 +412,27 @@ func (s *Service) RecordAgentAction(ctx context.Context, in RecordActionInput) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
 	defer cancel()
 
-	// Only operations on managed objects belong to an incident; a reply in the incident topic
-	// is collaboration and must not inflate the incident's executed action count.
+	// Only operations on managed objects belong to an active incident; a reply in the incident topic
+	// is collaboration and closed incidents must not be mutated by follow-up actions.
 	var incidentID, incidentState string
 	if IsOpsPermissionPoint(in.PermissionPoint) {
 		if in.RunID != "" {
 			_ = s.pool.QueryRow(ctx, `
 				SELECT id::text, state FROM agent_ops_incidents
 				WHERE workspace_id = $1 AND run_id = $2
+				  AND state IN ('queued', 'investigating', 'acting', 'awaiting_approval')
 				ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.RunID).Scan(&incidentID, &incidentState)
 		}
 		if incidentID == "" && in.TopicID != "" {
 			_ = s.pool.QueryRow(ctx, `
 				SELECT id::text, state FROM agent_ops_incidents
 				WHERE workspace_id = $1 AND topic_id = $2
+				  AND state IN ('queued', 'investigating', 'acting', 'awaiting_approval')
 				ORDER BY created_at DESC LIMIT 1`, in.WorkspaceID, in.TopicID).Scan(&incidentID, &incidentState)
 		}
 	}
 
-	objectName := ""
-	if in.ObjectKind != "" && in.ObjectID != "" && IsValidObjectKind(in.ObjectKind) {
-		if name, err := s.verifyObjectExists(ctx, in.WorkspaceID, in.ObjectKind, in.ObjectID); err == nil {
-			objectName = name
-		}
-	}
+	objectName := s.lookupActionObjectName(ctx, in.WorkspaceID, in.ObjectKind, in.ObjectID)
 
 	actionLabel := strings.TrimSpace(in.ActionLabel)
 	if actionLabel == "" {
@@ -497,9 +526,10 @@ func (s *Service) RecordAgentAction(ctx context.Context, in RecordActionInput) {
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE agent_ops_incidents
 			SET actions_count = actions_count + 1,
-			    state = CASE WHEN state IN ('queued', 'investigating', 'acting', 'awaiting_approval') THEN $3 ELSE state END,
+			    state = $3,
 			    updated_at = $4
-			WHERE workspace_id = $1 AND id = $2`,
+			WHERE workspace_id = $1 AND id = $2
+			  AND state IN ('queued', 'investigating', 'acting', 'awaiting_approval')`,
 			in.WorkspaceID, incidentID, nextState, now)
 	}
 
@@ -541,9 +571,9 @@ func (s *Service) shouldNotifyAction(ctx context.Context, in RecordActionInput, 
 	if in.Outcome != OutcomeSucceeded || in.AuthMode != AuthPregranted {
 		return false
 	}
-	// Only notify on real infrastructure and application mutations.
+	// Only notify on real infrastructure and application mutations (including SSH/PodExec).
 	switch in.HTTPMethod {
-	case "POST", "PUT", "PATCH", "DELETE":
+	case "POST", "PUT", "PATCH", "DELETE", "SSH":
 	default:
 		return false
 	}
@@ -661,6 +691,46 @@ func objectNotificationLink(kind, objectID, incidentID string) string {
 	default:
 		return "monitoring/ops"
 	}
+}
+
+func alertSeverityRank(severity string) int {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "critical":
+		return 3
+	case "warning":
+		return 2
+	case "info":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (s *Service) lookupActionObjectName(ctx context.Context, workspaceID, kind, objectID string) string {
+	if kind == "" || objectID == "" {
+		return ""
+	}
+	if _, err := uuid.Parse(objectID); err != nil {
+		return ""
+	}
+	if IsValidObjectKind(kind) {
+		if name, err := s.verifyObjectExists(ctx, workspaceID, kind, objectID); err == nil {
+			return name
+		}
+		return ""
+	}
+	var name string
+	switch kind {
+	case ObjectIngress:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT coalesce(host, '') || coalesce(path, '') FROM ingress_routes
+			WHERE workspace_id = $1 AND id = $2`, workspaceID, objectID).Scan(&name)
+	case ObjectCertificate:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT coalesce(name, '') FROM certificates
+			WHERE workspace_id = $1 AND id = $2`, workspaceID, objectID).Scan(&name)
+	}
+	return name
 }
 
 func formatFloat(v float64) string {

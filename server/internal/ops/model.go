@@ -13,7 +13,47 @@ const (
 	ObjectEnvironment = "environment"
 	ObjectApp         = "app"
 	ObjectProject     = "project"
+	ObjectIngress     = "ingress"
+	ObjectCertificate = "certificate"
 )
+
+// ReadScope restricts ops reads to objects visible to the caller.
+type ReadScope struct {
+	AllowInfra    bool
+	AllowProject  bool
+	AllowAllApps  bool
+	AllowedAppIDs []string
+}
+
+// IsEmpty reports whether the scope grants access to no object kind.
+func (s ReadScope) IsEmpty() bool {
+	return !s.AllowInfra && !s.AllowProject && !s.AllowAllApps && len(s.AllowedAppIDs) == 0
+}
+
+// Allows reports whether the caller may inspect an ops resource for (kind, objectID).
+func (s ReadScope) Allows(kind, objectID string) bool {
+	switch kind {
+	case ObjectMachine, ObjectCluster, ObjectEnvironment, ObjectIngress, ObjectCertificate, "alert", "other", "":
+		return s.AllowInfra
+	case ObjectProject:
+		return s.AllowProject
+	case ObjectApp:
+		if s.AllowAllApps {
+			return true
+		}
+		if objectID == "" {
+			return len(s.AllowedAppIDs) > 0
+		}
+		for _, id := range s.AllowedAppIDs {
+			if id == objectID {
+				return true
+			}
+		}
+		return false
+	default:
+		return s.AllowInfra
+	}
+}
 
 const (
 	AutonomyAuto    = "auto"
@@ -119,6 +159,7 @@ type AssignmentFilter struct {
 	ObjectKind string
 	ObjectID   string
 	AgentID    string
+	Scope      *ReadScope
 }
 
 // IncidentSummary is a compact live-status projection embedded on assignments and cards.
@@ -175,6 +216,7 @@ type IncidentFilter struct {
 	State        string
 	Query        string
 	Limit        int
+	Scope        *ReadScope
 }
 
 // ActionRecord captures a single platform operation executed by an agent for auditing and replay.
@@ -239,6 +281,7 @@ type ActionFilter struct {
 	AuthMode   string
 	Outcome    string
 	Limit      int
+	Scope      *ReadScope
 }
 
 // RecordActionInput describes a single platform request made by an agent run.

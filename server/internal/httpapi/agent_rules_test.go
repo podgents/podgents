@@ -98,8 +98,10 @@ func TestAgentRulesUseKnownPermissionPoints(t *testing.T) {
 		if rule.point == "" {
 			t.Fatalf("%s 既不是人类专属也没有权限点", key)
 		}
-		if !known[rule.point] {
-			t.Fatalf("%s 声明了不存在的权限点 %q", key, rule.point)
+		for _, pt := range rule.allPoints() {
+			if !known[pt] {
+				t.Fatalf("%s 声明了不存在的权限点 %q", key, pt)
+			}
 		}
 	}
 }

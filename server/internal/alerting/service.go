@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,6 +22,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/audit"
+	"github.com/podgents/podgents/server/internal/mail"
 	"github.com/podgents/podgents/server/internal/monitoring"
 	"github.com/podgents/podgents/server/internal/notification"
 	"github.com/podgents/podgents/server/internal/vault"
@@ -40,6 +42,7 @@ type Service struct {
 	logger          *slog.Logger
 	now             func() time.Time
 	bootstrapped    sync.Map
+	inAppEnsured    sync.Map
 	onAlertFiring   AlertHook
 	onAlertResolved AlertHook
 }
@@ -49,12 +52,18 @@ func New(pool *pgxpool.Pool, monStore *monitoring.PGStore, notifier *notificatio
 	if logger == nil {
 		logger = slog.Default()
 	}
+	reg := NewChannelRegistry(notifier)
+	if p, ok := reg.Get(ChannelTypeEmail); ok {
+		if ep, ok := p.(*emailChannelProvider); ok {
+			ep.pool = pool
+		}
+	}
 	return &Service{
 		pool:     pool,
 		store:    monStore,
 		notifier: notifier,
 		vault:    secretVault,
-		channels: NewChannelRegistry(notifier),
+		channels: reg,
 		logger:   logger,
 		now:      func() time.Time { return time.Now().UTC() },
 	}
@@ -67,11 +76,55 @@ func (s *Service) SetClock(fn func() time.Time) {
 	}
 }
 
-// SetPublicURL configures the public control-plane URL used for deep links inside external alert cards.
+// SetPublicURL configures the public control-plane URL used for deep links inside external alert deliveries.
 func (s *Service) SetPublicURL(publicURL string) {
+	trimmed := strings.TrimRight(strings.TrimSpace(publicURL), "/")
 	if p, ok := s.channels.Get(ChannelTypeFeishu); ok {
 		if fp, ok := p.(*feishuChannelProvider); ok {
-			fp.publicURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
+			fp.publicURL = trimmed
+		}
+	}
+	if p, ok := s.channels.Get(ChannelTypeWeCom); ok {
+		if wp, ok := p.(*wecomChannelProvider); ok {
+			wp.publicURL = trimmed
+		}
+	}
+	if p, ok := s.channels.Get(ChannelTypeWebhook); ok {
+		if hp, ok := p.(*webhookChannelProvider); ok {
+			hp.publicURL = trimmed
+		}
+	}
+	if p, ok := s.channels.Get(ChannelTypeEmail); ok {
+		if ep, ok := p.(*emailChannelProvider); ok {
+			ep.publicURL = trimmed
+		}
+	}
+}
+
+// SetMailer injects the control-plane mail transport used by email alert channels.
+func (s *Service) SetMailer(mailer mail.Sender) {
+	if p, ok := s.channels.Get(ChannelTypeEmail); ok {
+		if ep, ok := p.(*emailChannelProvider); ok {
+			ep.mailer = mailer
+		}
+	}
+}
+
+// SetHTTPClient overrides the HTTP client used by external webhook-based alert channels in tests.
+func (s *Service) SetHTTPClient(client *http.Client) {
+	if p, ok := s.channels.Get(ChannelTypeFeishu); ok {
+		if fp, ok := p.(*feishuChannelProvider); ok {
+			fp.httpClient = client
+		}
+	}
+	if p, ok := s.channels.Get(ChannelTypeWeCom); ok {
+		if wp, ok := p.(*wecomChannelProvider); ok {
+			wp.httpClient = client
+		}
+	}
+	if p, ok := s.channels.Get(ChannelTypeWebhook); ok {
+		if hp, ok := p.(*webhookChannelProvider); ok {
+			hp.httpClient = client
 		}
 	}
 }
@@ -197,19 +250,31 @@ func (s *Service) ProvisionTarget(ctx context.Context, workspaceID, scopeKind, s
 	return nil
 }
 
+// ensureDefaultInAppChannel creates the built-in in-app alert channel for a workspace if missing.
+func (s *Service) ensureDefaultInAppChannel(ctx context.Context, workspaceID string) {
+	if s == nil || s.pool == nil || workspaceID == "" {
+		return
+	}
+	if _, ok := s.inAppEnsured.Load(workspaceID); ok {
+		return
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO alert_channels (workspace_id, name, channel_type, enabled, is_default, config)
+		SELECT $1, '站内信', 'in_app', true, true, '{}'::jsonb
+		WHERE NOT EXISTS (
+			SELECT 1 FROM alert_channels WHERE workspace_id = $1 AND channel_type = 'in_app'
+		)`, workspaceID)
+	if err == nil {
+		s.inAppEnsured.Store(workspaceID, struct{}{})
+	}
+}
+
 // EnsureWorkspaceDefaults guarantees the default in-app channel and built-in rules exist for every active workspace object.
 func (s *Service) EnsureWorkspaceDefaults(ctx context.Context, workspaceID string) error {
 	if s == nil || s.pool == nil || workspaceID == "" {
 		return nil
 	}
-	// Ensure default in-app channel exists.
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM alert_channels WHERE workspace_id = $1 AND channel_type = 'in_app')`, workspaceID).Scan(&exists); err == nil && !exists {
-		_, _ = s.pool.Exec(ctx, `
-			INSERT INTO alert_channels (workspace_id, name, channel_type, enabled, is_default, config)
-			VALUES ($1, '站内信', 'in_app', true, true, '{}'::jsonb)`, workspaceID)
-	}
+	s.ensureDefaultInAppChannel(ctx, workspaceID)
 
 	// Provision system-level built-in rules for the workspace.
 	_ = s.ProvisionTarget(ctx, workspaceID, ScopeSystem, "", "", "")
@@ -287,15 +352,24 @@ func (s *Service) EnsureWorkspaceDefaults(ctx context.Context, workspaceID strin
 		}
 	}
 
-	// Clean up orphaned built-in rules whose target objects were deleted, detached, or revoked.
-	_, _ = s.pool.Exec(ctx, `
-		DELETE FROM alert_rules r
-		WHERE r.workspace_id = $1 AND r.is_builtin = true AND r.scope_id IS NOT NULL AND (
-			(r.scope_kind = 'machine' AND NOT EXISTS (SELECT 1 FROM machines m WHERE m.id = r.scope_id AND m.revoked_at IS NULL)) OR
-			(r.scope_kind = 'cluster' AND NOT EXISTS (SELECT 1 FROM clusters c WHERE c.id = r.scope_id AND c.detached_at IS NULL AND c.destroyed_at IS NULL)) OR
-			(r.scope_kind = 'environment' AND NOT EXISTS (SELECT 1 FROM environments e WHERE e.id = r.scope_id)) OR
-			(r.scope_kind = 'app' AND NOT EXISTS (SELECT 1 FROM apps a WHERE a.id = r.scope_id AND a.deleted_at IS NULL))
-		)`, workspaceID)
+	// Resolve active alerts before cleaning up orphaned built-in rules whose target objects were deleted, detached, or revoked.
+	if orphanIDs, err := s.orphanedBuiltinRuleIDs(ctx, workspaceID); err == nil && len(orphanIDs) > 0 {
+		if tx, txErr := s.pool.Begin(ctx); txErr == nil {
+			failed := false
+			for _, rid := range orphanIDs {
+				if s.resolveRuleActiveEventsTx(ctx, tx, workspaceID, rid, "system", "", "target_removed") != nil {
+					failed = true
+					break
+				}
+			}
+			if failed {
+				_ = tx.Rollback(ctx)
+			} else {
+				_, _ = tx.Exec(ctx, `DELETE FROM alert_rules WHERE workspace_id = $1 AND id = ANY($2::uuid[])`, workspaceID, orphanIDs)
+				_ = tx.Commit(ctx)
+			}
+		}
+	}
 
 	// A machine re-imaged with another platform or reclassified away from server kind keeps
 	// rules the user tuned, while untouched defaults are removed and their open alerts resolved.
@@ -318,6 +392,32 @@ func (s *Service) EnsureWorkspaceDefaults(ctx context.Context, workspaceID strin
 	}
 
 	return nil
+}
+
+// orphanedBuiltinRuleIDs lists built-in rules whose target object was deleted, detached, or revoked.
+func (s *Service) orphanedBuiltinRuleIDs(ctx context.Context, workspaceID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT r.id::text
+		FROM alert_rules r
+		WHERE r.workspace_id = $1 AND r.is_builtin = true AND r.scope_id IS NOT NULL AND (
+			(r.scope_kind = 'machine' AND NOT EXISTS (SELECT 1 FROM machines m WHERE m.id = r.scope_id AND m.revoked_at IS NULL)) OR
+			(r.scope_kind = 'cluster' AND NOT EXISTS (SELECT 1 FROM clusters c WHERE c.id = r.scope_id AND c.detached_at IS NULL AND c.destroyed_at IS NULL)) OR
+			(r.scope_kind = 'environment' AND NOT EXISTS (SELECT 1 FROM environments e WHERE e.id = r.scope_id)) OR
+			(r.scope_kind = 'app' AND NOT EXISTS (SELECT 1 FROM apps a WHERE a.id = r.scope_id AND a.deleted_at IS NULL))
+		)`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
 }
 
 // untouchedExcludedMachineRuleIDs lists untouched built-in machine rules on hosts excluded by kind or OS.
@@ -453,6 +553,10 @@ func (s *Service) ListRules(ctx context.Context, workspaceID string, filter Rule
 	if kw := strings.TrimSpace(filter.Query); kw != "" {
 		args = append(args, "%"+kw+"%")
 		conds = append(conds, fmt.Sprintf("(r.name ILIKE $%d OR r.metric_name ILIKE $%d OR r.promql_expr ILIKE $%d)", len(args), len(args), len(args)))
+	}
+	if len(filter.AllowedAppIDs) > 0 {
+		args = append(args, filter.AllowedAppIDs)
+		conds = append(conds, fmt.Sprintf("(r.scope_kind = 'app' AND r.scope_id::text = ANY($%d::text[]))", len(args)))
 	}
 
 	rows, err := s.pool.Query(ctx, `
@@ -838,11 +942,13 @@ func (s *Service) resolveRuleActiveEventsTx(ctx context.Context, tx pgx.Tx, work
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	actorIDClean := strings.TrimSpace(actorID)
+	actorName := s.lookupUserName(ctx, actorIDClean)
 	for _, evID := range resolvedIDs {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO alert_event_activities (workspace_id, event_id, action, actor_kind, actor_id, message, created_at)
-			VALUES ($1, $2, 'resolved', $3, $4, $5, $6)`,
-			workspaceID, evID, actorKind, actorUUID, reason, now); err != nil {
+			INSERT INTO alert_event_activities (workspace_id, event_id, action, actor_kind, actor_id, actor_name, message, created_at)
+			VALUES ($1, $2, 'resolved', $3, $4, $5, $6, $7)`,
+			workspaceID, evID, actorKind, actorIDClean, actorName, reason, now); err != nil {
 			return err
 		}
 	}
@@ -948,7 +1054,8 @@ func (s *Service) PreviewRule(ctx context.Context, workspaceID string, in RuleIn
 
 // ListEvents returns alert events filtered by state, severity, scope, rule, or keyword.
 func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter EventFilter) ([]Event, error) {
-	args := []any{workspaceID}
+	now := s.now()
+	args := []any{workspaceID, now}
 	conds := []string{"e.workspace_id = $1"}
 
 	switch strings.ToLower(strings.TrimSpace(filter.Status)) {
@@ -983,6 +1090,10 @@ func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter Eve
 		args = append(args, rid)
 		conds = append(conds, fmt.Sprintf("e.rule_id = $%d", len(args)))
 	}
+	if len(filter.AllowedAppIDs) > 0 {
+		args = append(args, filter.AllowedAppIDs)
+		conds = append(conds, fmt.Sprintf("(e.scope_kind = 'app' AND e.scope_id::text = ANY($%d::text[]))", len(args)))
+	}
 	for _, token := range strings.Fields(filter.Query) {
 		args = append(args, "%"+token+"%")
 		idx := len(args)
@@ -1005,7 +1116,7 @@ func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter Eve
 		       e.last_notified_at, e.notify_count, coalesce(e.silenced_by_id::text, ''),
 		       (e.silenced_by_id IS NOT NULL AND EXISTS (
 		           SELECT 1 FROM alert_silences sl
-		           WHERE sl.id = e.silenced_by_id AND sl.expired_early_at IS NULL AND sl.starts_at <= now() AND sl.ends_at > now()
+		           WHERE sl.id = e.silenced_by_id AND sl.expired_early_at IS NULL AND sl.starts_at <= $2 AND sl.ends_at > $2
 		       )),
 		       e.created_at, e.updated_at
 		FROM alert_events e
@@ -1038,6 +1149,7 @@ func (s *Service) GetEventDetail(ctx context.Context, workspaceID, eventID strin
 	if _, err := uuid.Parse(eventID); err != nil {
 		return EventDetail{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "event_id"})
 	}
+	now := s.now()
 	row := s.pool.QueryRow(ctx, `
 		SELECT e.id::text, e.workspace_id::text, coalesce(e.rule_id::text, ''), e.fingerprint,
 		       e.rule_name, e.scope_kind, coalesce(e.scope_id::text, ''), e.target_name,
@@ -1049,14 +1161,14 @@ func (s *Service) GetEventDetail(ctx context.Context, workspaceID, eventID strin
 		       e.last_notified_at, e.notify_count, coalesce(e.silenced_by_id::text, ''),
 		       (e.silenced_by_id IS NOT NULL AND EXISTS (
 		           SELECT 1 FROM alert_silences sl
-		           WHERE sl.id = e.silenced_by_id AND sl.expired_early_at IS NULL AND sl.starts_at <= now() AND sl.ends_at > now()
+		           WHERE sl.id = e.silenced_by_id AND sl.expired_early_at IS NULL AND sl.starts_at <= $3 AND sl.ends_at > $3
 		       )),
 		       e.created_at, e.updated_at
 		FROM alert_events e
 		LEFT JOIN users ua ON ua.id = e.acked_by
 		LEFT JOIN users ur ON ur.id = e.resolved_by
 		LEFT JOIN users uc ON uc.id = e.closed_by
-		WHERE e.workspace_id = $1 AND e.id = $2`, workspaceID, eventID)
+		WHERE e.workspace_id = $1 AND e.id = $2`, workspaceID, eventID, now)
 	ev, err := scanEvent(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EventDetail{}, v1.NewAPIError(v1.ErrNotFound, nil)
@@ -1213,10 +1325,7 @@ func (s *Service) TransitionEvent(ctx context.Context, workspaceID, eventID, act
 	if _, err := uuid.Parse(eventID); err != nil {
 		return EventDetail{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "event_id"})
 	}
-	note = strings.TrimSpace(note)
-	if len(note) > 1000 {
-		note = note[:1000]
-	}
+	note = truncateRunes(strings.TrimSpace(note), 1000)
 	var actorUUID any
 	if _, err := uuid.Parse(actorID); err == nil {
 		actorUUID = actorID
@@ -1328,10 +1437,9 @@ func (s *Service) TransitionEvent(ctx context.Context, workspaceID, eventID, act
 func (s *Service) ListSilences(ctx context.Context, workspaceID string, activeOnly bool) ([]Silence, error) {
 	now := s.now()
 	cond := "sl.workspace_id = $1"
-	args := []any{workspaceID}
+	args := []any{workspaceID, now}
 	if activeOnly {
-		args = append(args, now)
-		cond += " AND sl.expired_early_at IS NULL AND sl.ends_at > $2"
+		cond += " AND sl.expired_early_at IS NULL AND sl.starts_at <= $2 AND sl.ends_at > $2"
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT sl.id::text, sl.workspace_id::text, sl.name, sl.comment,
@@ -1342,7 +1450,7 @@ func (s *Service) ListSilences(ctx context.Context, workspaceID string, activeOn
 		LEFT JOIN alert_rules r ON r.id = sl.rule_id
 		LEFT JOIN users u ON u.id = sl.created_by
 		WHERE `+cond+`
-		ORDER BY (sl.expired_early_at IS NULL AND sl.ends_at > now()) DESC, sl.created_at DESC
+		ORDER BY (sl.expired_early_at IS NULL AND sl.starts_at <= $2 AND sl.ends_at > $2) DESC, sl.created_at DESC
 		LIMIT 200`, args...)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
@@ -1437,13 +1545,8 @@ func (s *Service) CreateSilence(ctx context.Context, workspaceID, actorKind, act
 	if name == "" {
 		name = "临时屏蔽"
 	}
-	if len(name) > 120 {
-		name = name[:120]
-	}
-	comment := strings.TrimSpace(in.Comment)
-	if len(comment) > 500 {
-		comment = comment[:500]
-	}
+	name = truncateRunes(name, 120)
+	comment := truncateRunes(strings.TrimSpace(in.Comment), 500)
 	scopeKind := strings.TrimSpace(in.ScopeKind)
 	if scopeKind != "" && !isValidScopeKind(scopeKind) {
 		return Silence{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "scope_kind"})
@@ -1484,7 +1587,7 @@ func (s *Service) CreateSilence(ctx context.Context, workspaceID, actorKind, act
 		}
 		endsAt = startsAt.Add(time.Duration(mins) * time.Minute)
 	}
-	if !endsAt.After(startsAt) {
+	if !endsAt.After(startsAt) || !endsAt.After(now) {
 		return Silence{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "ends_at"})
 	}
 	matchers := sanitizeMatchers(in.Matchers)
@@ -1520,14 +1623,20 @@ func (s *Service) CreateSilence(ctx context.Context, workspaceID, actorKind, act
 	created.CreatedAt = created.CreatedAt.UTC()
 	created.Status = silenceStatus(created, now)
 
-	// Mark matching active alert event(s) with this silence and record timeline activity.
-	if evID := strings.TrimSpace(in.EventID); evID != "" {
+	// Only attach the silence to active events when the silence window is active at creation time.
+	if evID := strings.TrimSpace(in.EventID); evID != "" && created.Status == "active" {
 		actorName := s.lookupUserName(ctx, actorID)
-		_, _ = tx.Exec(ctx, `UPDATE alert_events SET silenced_by_id = $3, updated_at = $4 WHERE workspace_id = $1 AND id = $2`, workspaceID, evID, created.ID, now)
-		_, _ = tx.Exec(ctx, `
-			INSERT INTO alert_event_activities (workspace_id, event_id, action, actor_kind, actor_id, actor_name, message, created_at)
-			VALUES ($1, $2, 'silenced', $3, $4, $5, $6, $7)`,
-			workspaceID, evID, actorKind, actorID, actorName, comment, now)
+		tag, _ := tx.Exec(ctx, `
+			UPDATE alert_events
+			SET silenced_by_id = $3, updated_at = $4
+			WHERE workspace_id = $1 AND id = $2 AND state IN ('firing', 'acknowledged')`,
+			workspaceID, evID, created.ID, now)
+		if tag.RowsAffected() > 0 {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO alert_event_activities (workspace_id, event_id, action, actor_kind, actor_id, actor_name, message, created_at)
+				VALUES ($1, $2, 'silenced', $3, $4, $5, $6, $7)`,
+				workspaceID, evID, actorKind, strings.TrimSpace(actorID), actorName, comment, now)
+		}
 	}
 	_ = audit.Write(ctx, tx, audit.Entry{
 		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
@@ -1552,7 +1661,7 @@ func (s *Service) ExpireSilence(ctx context.Context, workspaceID, silenceID, act
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx, `
-		UPDATE alert_silences SET expired_early_at = $3, updated_at = $3
+		UPDATE alert_silences SET expired_early_at = coalesce(expired_early_at, $3), updated_at = $3
 		WHERE workspace_id = $1 AND id = $2`, workspaceID, silenceID, now)
 	if err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
@@ -1560,7 +1669,6 @@ func (s *Service) ExpireSilence(ctx context.Context, workspaceID, silenceID, act
 	if tag.RowsAffected() == 0 {
 		return v1.NewAPIError(v1.ErrNotFound, nil)
 	}
-	_, _ = tx.Exec(ctx, `UPDATE alert_events SET silenced_by_id = NULL WHERE workspace_id = $1 AND silenced_by_id = $2`, workspaceID, silenceID)
 	_ = audit.Write(ctx, tx, audit.Entry{
 		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
 		Action: "alerting.silence.expire", TargetKind: "alert_silence", TargetID: silenceID,
@@ -1697,7 +1805,16 @@ func (s *Service) BatchSubscriptions(ctx context.Context, workspaceID, userID st
 			}
 			continue
 		}
-		// Unsubscribe matching target
+		// Unsubscribe matching target; persist an explicit enabled=false opt-out when the user is a default recipient.
+		if s.isDefaultRecipientForTarget(ctx, workspaceID, userID, item) {
+			disabled := false
+			optOut := item
+			optOut.Enabled = &disabled
+			if _, err := s.UpsertSubscription(ctx, workspaceID, userID, optOut); err == nil {
+				affected++
+			}
+			continue
+		}
 		switch strings.ToLower(strings.TrimSpace(item.TargetType)) {
 		case SubTargetRule:
 			if _, err := uuid.Parse(item.RuleID); err == nil {
@@ -1728,6 +1845,143 @@ func (s *Service) BatchSubscriptions(ctx context.Context, workspaceID, userID st
 	return affected, nil
 }
 
+// isDefaultRecipientForTarget reports whether userID receives alerts by default for the given subscription target.
+func (s *Service) isDefaultRecipientForTarget(ctx context.Context, workspaceID, userID string, item SubscriptionInput) bool {
+	if _, err := uuid.Parse(userID); err != nil {
+		return false
+	}
+	isAdmin := func() bool {
+		if s.notifier == nil {
+			return false
+		}
+		admins, err := s.notifier.Admins(ctx, workspaceID)
+		if err != nil {
+			return false
+		}
+		for _, a := range admins {
+			if a == userID {
+				return true
+			}
+		}
+		return false
+	}
+	isObjectOwner := func(scopeKind, scopeID string) bool {
+		if scopeKind == ScopeSystem {
+			return isAdmin()
+		}
+		if _, err := uuid.Parse(scopeID); err != nil {
+			return false
+		}
+		switch scopeKind {
+		case ScopeMachine:
+			var ownerID, creatorID string
+			if s.pool.QueryRow(ctx, `
+				SELECT coalesce(m.owner_user_id::text, ''),
+				       coalesce((
+				           SELECT t.created_by::text FROM machine_connect_tokens t
+				           WHERE t.workspace_id = m.workspace_id AND t.machine_id = m.id
+				           ORDER BY t.used_at DESC NULLS LAST, t.created_at DESC LIMIT 1
+				       ), '')
+				FROM machines m WHERE m.workspace_id = $1 AND m.id = $2`, workspaceID, scopeID).Scan(&ownerID, &creatorID) == nil {
+				if ownerID == userID || creatorID == userID {
+					return true
+				}
+				if ownerID == "" && creatorID == "" {
+					return isAdmin()
+				}
+			}
+		case ScopeCluster:
+			var creatorID string
+			if s.pool.QueryRow(ctx, `SELECT coalesce(created_by::text, '') FROM clusters WHERE workspace_id = $1 AND id = $2`, workspaceID, scopeID).Scan(&creatorID) == nil {
+				return creatorID == userID || (creatorID == "" && isAdmin())
+			}
+		case ScopeEnvironment:
+			var creatorID string
+			if s.pool.QueryRow(ctx, `SELECT coalesce(created_by::text, '') FROM environments WHERE workspace_id = $1 AND id = $2`, workspaceID, scopeID).Scan(&creatorID) == nil {
+				return creatorID == userID || (creatorID == "" && isAdmin())
+			}
+		case ScopeApp:
+			var ownerID, creatorID string
+			if s.pool.QueryRow(ctx, `SELECT coalesce(owner_id::text, ''), coalesce(created_by::text, '') FROM apps WHERE workspace_id = $1 AND id = $2`, workspaceID, scopeID).Scan(&ownerID, &creatorID) == nil {
+				if ownerID == userID || creatorID == userID {
+					return true
+				}
+				if ownerID == "" && creatorID == "" {
+					return isAdmin()
+				}
+			}
+		}
+		return false
+	}
+
+	switch strings.ToLower(strings.TrimSpace(item.TargetType)) {
+	case SubTargetRule:
+		if _, err := uuid.Parse(item.RuleID); err != nil {
+			return false
+		}
+		var scopeKind, scopeID, createdBy string
+		var isBuiltin bool
+		if err := s.pool.QueryRow(ctx, `
+			SELECT scope_kind, coalesce(scope_id::text, ''), is_builtin, coalesce(created_by::text, '')
+			FROM alert_rules WHERE workspace_id = $1 AND id = $2`, workspaceID, item.RuleID).Scan(&scopeKind, &scopeID, &isBuiltin, &createdBy); err != nil {
+			return false
+		}
+		if !isBuiltin && createdBy == userID {
+			return true
+		}
+		if scopeID != "" || scopeKind == ScopeSystem {
+			return isObjectOwner(scopeKind, scopeID)
+		}
+		if isAdmin() {
+			return true
+		}
+		return s.ownsAnyObjectInScope(ctx, workspaceID, userID, scopeKind)
+	case SubTargetObject:
+		return isObjectOwner(strings.ToLower(strings.TrimSpace(item.ScopeKind)), strings.TrimSpace(item.ScopeID))
+	case SubTargetScope:
+		return isAdmin()
+	default:
+		return false
+	}
+}
+
+// ownsAnyObjectInScope reports whether userID owns or created any active resource of scopeKind
+// in the workspace so workspace-wide rule opt-outs persist enabled=false overrides.
+func (s *Service) ownsAnyObjectInScope(ctx context.Context, workspaceID, userID, scopeKind string) bool {
+	var exists bool
+	switch scopeKind {
+	case ScopeMachine:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM machines m
+				WHERE m.workspace_id = $1 AND m.revoked_at IS NULL
+				  AND (m.owner_user_id = $2 OR EXISTS (
+				      SELECT 1 FROM machine_connect_tokens t
+				      WHERE t.workspace_id = m.workspace_id AND t.machine_id = m.id AND t.created_by = $2
+				  ))
+			)`, workspaceID, userID).Scan(&exists)
+	case ScopeCluster:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM clusters
+				WHERE workspace_id = $1 AND detached_at IS NULL AND destroyed_at IS NULL AND created_by = $2
+			)`, workspaceID, userID).Scan(&exists)
+	case ScopeEnvironment:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM environments
+				WHERE workspace_id = $1 AND created_by = $2
+			)`, workspaceID, userID).Scan(&exists)
+	case ScopeApp:
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM apps
+				WHERE workspace_id = $1 AND deleted_at IS NULL AND (owner_id = $2 OR created_by = $2)
+			)`, workspaceID, userID).Scan(&exists)
+	}
+	return exists
+}
+
 // DeleteSubscription removes one subscription belonging to the user.
 func (s *Service) DeleteSubscription(ctx context.Context, workspaceID, userID, subID string) error {
 	if _, err := uuid.Parse(subID); err != nil {
@@ -1747,7 +2001,7 @@ func (s *Service) DeleteSubscription(ctx context.Context, workspaceID, userID, s
 
 // ListChannels ensures the built-in in-app channel exists and returns all workspace channels without secrets.
 func (s *Service) ListChannels(ctx context.Context, workspaceID string) ([]Channel, error) {
-	_ = s.EnsureWorkspaceDefaults(ctx, workspaceID)
+	s.ensureDefaultInAppChannel(ctx, workspaceID)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, workspace_id::text, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_at, updated_at
 		FROM alert_channels
@@ -1771,7 +2025,7 @@ func (s *Service) ListChannels(ctx context.Context, workspaceID string) ([]Chann
 
 // listChannelsWithSecrets loads workspace channels with decrypted secret maps for server-side dispatch.
 func (s *Service) listChannelsWithSecrets(ctx context.Context, workspaceID string) ([]Channel, error) {
-	_ = s.EnsureWorkspaceDefaults(ctx, workspaceID)
+	s.ensureDefaultInAppChannel(ctx, workspaceID)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, workspace_id::text, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_at, updated_at
 		FROM alert_channels
@@ -1872,16 +2126,28 @@ func sortedSecretKeys(m map[string]string) []string {
 	return keys
 }
 
-func sanitizeChannelConfig(cfg map[string]any) map[string]any {
+func sanitizeChannelConfig(cfg map[string]any, provider ChannelProvider) map[string]any {
+	secretKeys := map[string]bool{
+		"webhook_url": true,
+		"sign_secret": true,
+		"app_secret":  true,
+		"api_key":     true,
+		"secret":      true,
+	}
+	if provider != nil {
+		for _, f := range provider.Descriptor().Fields {
+			if f.Type == "secret" {
+				secretKeys[strings.ToLower(strings.TrimSpace(f.Key))] = true
+			}
+		}
+	}
 	out := make(map[string]any, len(cfg))
 	for k, v := range cfg {
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "webhook_url", "sign_secret", "app_secret", "api_key", "secret":
+		if secretKeys[strings.ToLower(strings.TrimSpace(k))] {
 			// Secret fields are stored only in encrypted ciphertext, never in plaintext config jsonb.
 			continue
-		default:
-			out[k] = v
 		}
+		out[k] = v
 	}
 	return out
 }
@@ -1904,7 +2170,7 @@ func (s *Service) CreateChannel(ctx context.Context, workspaceID, actorKind, act
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
-	cfg := sanitizeChannelConfig(in.Config)
+	cfg := sanitizeChannelConfig(in.Config, provider)
 	secrets := make(map[string]string, len(in.Secrets))
 	for k, v := range in.Secrets {
 		if tv := strings.TrimSpace(v); tv != "" {
@@ -1913,6 +2179,9 @@ func (s *Service) CreateChannel(ctx context.Context, workspaceID, actorKind, act
 	}
 	if validator, ok := provider.(ChannelSecretValidator); ok {
 		if err := validator.ValidateWithSecrets(cfg, secrets); err != nil {
+			if err.Error() == "email_not_configured" {
+				return Channel{}, v1.NewAPIError(v1.ErrUnsupported, map[string]any{"reason": "email_not_configured"})
+			}
 			return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": err.Error()})
 		}
 	} else if err := provider.ValidateConfig(cfg); err != nil {
@@ -1929,7 +2198,13 @@ func (s *Service) CreateChannel(ctx context.Context, workspaceID, actorKind, act
 		actorUUID = actorID
 	}
 
-	ch, err := s.scanChannel(s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Channel{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	ch, err := s.scanChannel(tx.QueryRow(ctx, `
 		INSERT INTO alert_channels (workspace_id, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_by)
 		VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8)
 		RETURNING id::text, workspace_id::text, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_at, updated_at`,
@@ -1937,12 +2212,17 @@ func (s *Service) CreateChannel(ctx context.Context, workspaceID, actorKind, act
 	if err != nil {
 		return Channel{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	_ = audit.Write(ctx, s.pool, audit.Entry{
+	if err := audit.Write(ctx, tx, audit.Entry{
 		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
-		Action: "alert.channel.create", TargetKind: "alert_channel", TargetID: ch.ID,
+		Action: "alerting.channel.create", TargetKind: "alert_channel", TargetID: ch.ID,
 		RequestID: meta.RequestID, TraceID: meta.TraceID,
-		Details: map[string]any{"channel_type": ch.ChannelType, "name": ch.Name},
-	})
+		Details: map[string]any{"channel_type": ch.ChannelType, "name": ch.Name, "enabled": ch.Enabled, "has_secrets": ch.HasSecrets},
+	}); err != nil {
+		return Channel{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Channel{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
 	return ch, nil
 }
 
@@ -1951,15 +2231,22 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 	if _, err := uuid.Parse(channelID); err != nil {
 		return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_id"})
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Channel{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var existingType string
 	var existingName string
 	var existingEnabled bool
 	var existingRawCfg []byte
 	var existingCipher []byte
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT channel_type, name, enabled, config, secret_ciphertext
 		FROM alert_channels
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, channelID).Scan(
+		WHERE workspace_id = $1 AND id = $2
+		FOR UPDATE`, workspaceID, channelID).Scan(
 		&existingType, &existingName, &existingEnabled, &existingRawCfg, &existingCipher)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Channel{}, v1.NewAPIError(v1.ErrNotFound, nil)
@@ -1967,6 +2254,7 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 	if err != nil {
 		return Channel{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
+	provider, hasProvider := s.channels.Get(existingType)
 	enabled := existingEnabled
 	if in.Enabled != nil {
 		enabled = *in.Enabled
@@ -1980,17 +2268,20 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 	}
 	cfg := unmarshalAnyMap(existingRawCfg)
 	if in.Config != nil {
-		cfg = sanitizeChannelConfig(in.Config)
+		cfg = sanitizeChannelConfig(in.Config, provider)
 	}
 
-	mergedSecrets, err := s.openChannelSecrets(existingCipher)
-	if err != nil {
-		mergedSecrets = map[string]string{}
-	}
-	switch strings.ToLower(strings.TrimSpace(in.SecretOperation)) {
+	secretOp := strings.ToLower(strings.TrimSpace(in.SecretOperation))
+	var mergedSecrets map[string]string
+	switch secretOp {
 	case "clear":
 		mergedSecrets = map[string]string{}
 	default:
+		var openErr error
+		mergedSecrets, openErr = s.openChannelSecrets(existingCipher)
+		if openErr != nil {
+			return Channel{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "secret_decrypt_failed"})
+		}
 		for _, key := range in.ClearSecrets {
 			delete(mergedSecrets, strings.TrimSpace(key))
 		}
@@ -2003,9 +2294,12 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 		}
 	}
 
-	if provider, ok := s.channels.Get(existingType); ok {
+	if hasProvider {
 		if validator, ok := provider.(ChannelSecretValidator); ok {
 			if err := validator.ValidateWithSecrets(cfg, mergedSecrets); err != nil {
+				if err.Error() == "email_not_configured" {
+					return Channel{}, v1.NewAPIError(v1.ErrUnsupported, map[string]any{"reason": "email_not_configured"})
+				}
 				return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": err.Error()})
 			}
 		} else if err := provider.ValidateConfig(cfg); err != nil {
@@ -2018,7 +2312,7 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 		return Channel{}, err
 	}
 	cfgJSON, _ := json.Marshal(cfg)
-	ch, err := s.scanChannel(s.pool.QueryRow(ctx, `
+	ch, err := s.scanChannel(tx.QueryRow(ctx, `
 		UPDATE alert_channels
 		SET name = $3, enabled = $4, config = $5, secret_ciphertext = $6, has_secrets = $7, updated_at = now()
 		WHERE workspace_id = $1 AND id = $2
@@ -2027,12 +2321,24 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 	if err != nil {
 		return Channel{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	_ = audit.Write(ctx, s.pool, audit.Entry{
+	secretsUpdated := secretOp == "clear" || len(in.ClearSecrets) > 0 || len(in.Secrets) > 0
+	if err := audit.Write(ctx, tx, audit.Entry{
 		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
-		Action: "alert.channel.update", TargetKind: "alert_channel", TargetID: ch.ID,
+		Action: "alerting.channel.update", TargetKind: "alert_channel", TargetID: ch.ID,
 		RequestID: meta.RequestID, TraceID: meta.TraceID,
-		Details: map[string]any{"channel_type": ch.ChannelType, "enabled": ch.Enabled},
-	})
+		Details: map[string]any{
+			"channel_type":    ch.ChannelType,
+			"name":            ch.Name,
+			"enabled":         ch.Enabled,
+			"has_secrets":     ch.HasSecrets,
+			"secrets_updated": secretsUpdated,
+		},
+	}); err != nil {
+		return Channel{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Channel{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
 	return ch, nil
 }
 
@@ -2041,10 +2347,16 @@ func (s *Service) DeleteChannel(ctx context.Context, workspaceID, channelID, act
 	if _, err := uuid.Parse(channelID); err != nil {
 		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_id"})
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var channelType string
 	var isDefault bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT channel_type, is_default FROM alert_channels WHERE workspace_id = $1 AND id = $2`,
+	err = tx.QueryRow(ctx, `
+		SELECT channel_type, is_default FROM alert_channels WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
 		workspaceID, channelID).Scan(&channelType, &isDefault)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v1.NewAPIError(v1.ErrNotFound, nil)
@@ -2055,15 +2367,20 @@ func (s *Service) DeleteChannel(ctx context.Context, workspaceID, channelID, act
 	if isDefault || channelType == ChannelTypeInApp {
 		return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "builtin_channel_protected"})
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM alert_channels WHERE workspace_id = $1 AND id = $2`, workspaceID, channelID); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM alert_channels WHERE workspace_id = $1 AND id = $2`, workspaceID, channelID); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	_ = audit.Write(ctx, s.pool, audit.Entry{
+	if err := audit.Write(ctx, tx, audit.Entry{
 		WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
-		Action: "alert.channel.delete", TargetKind: "alert_channel", TargetID: channelID,
+		Action: "alerting.channel.delete", TargetKind: "alert_channel", TargetID: channelID,
 		RequestID: meta.RequestID, TraceID: meta.TraceID,
 		Details: map[string]any{"channel_type": channelType},
-	})
+	}); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
 	return nil
 }
 
@@ -2113,15 +2430,20 @@ func (s *Service) TestChannel(ctx context.Context, workspaceID, channelID, recip
 
 // --- Helpers ---
 
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
+}
+
 func normalizeRuleInput(in RuleInput) (RuleInput, error) {
 	name := strings.TrimSpace(in.Name)
-	if name == "" || len(name) > 120 {
+	if name == "" || utf8.RuneCountInString(name) > 120 {
 		return RuleInput{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "name"})
 	}
-	desc := strings.TrimSpace(in.Description)
-	if len(desc) > 500 {
-		desc = desc[:500]
-	}
+	desc := truncateRunes(strings.TrimSpace(in.Description), 500)
 	scopeKind := strings.ToLower(strings.TrimSpace(in.ScopeKind))
 	if !isValidScopeKind(scopeKind) {
 		return RuleInput{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "scope_kind"})
@@ -2349,6 +2671,9 @@ func scanEvent(row rowScanner) (Event, error) {
 	)
 	if err != nil {
 		return Event{}, err
+	}
+	if !e.Silenced {
+		e.SilencedByID = ""
 	}
 	e.Labels = unmarshalStringMap(rawLabels)
 	e.Annotations = unmarshalStringMap(rawAnns)
