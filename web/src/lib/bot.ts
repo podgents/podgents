@@ -89,6 +89,7 @@ export interface BotConfig {
   heartbeat_prompt: string;
   desktop_preference?: BotDesktopPreference;
   desktop_source?: BotDesktopSource;
+  desktop_machine_id?: string;
   next_heartbeat_at?: string;
   version: number;
   created_at?: string;
@@ -140,6 +141,7 @@ export interface BotUpdateInput {
   heartbeat_prompt?: string;
   desktop_preference?: BotDesktopPreference;
   desktop_source?: BotDesktopSource;
+  desktop_machine_id?: string;
 }
 
 export type BotDesktopPreference = "host_first" | "virtual_first" | "virtual_only";

@@ -491,6 +491,7 @@ type Config struct {
 	HeartbeatPrompt          string     `json:"heartbeat_prompt"`
 	DesktopPreference        string     `json:"desktop_preference"`
 	DesktopSource            string     `json:"desktop_source"`
+	DesktopMachineID         string     `json:"desktop_machine_id,omitempty"`
 	NextHeartbeatAt          *time.Time `json:"next_heartbeat_at,omitempty"`
 	Version                  int        `json:"version"`
 	CreatedAt                *time.Time `json:"created_at,omitempty"`
@@ -546,6 +547,7 @@ type UpdateInput struct {
 	HeartbeatPrompt          *string     `json:"heartbeat_prompt,omitempty"`
 	DesktopPreference        *string     `json:"desktop_preference,omitempty"`
 	DesktopSource            *string     `json:"desktop_source,omitempty"`
+	DesktopMachineID         *string     `json:"desktop_machine_id,omitempty"`
 	IfMatch                  *int        `json:"-"`
 }
 

@@ -485,4 +485,70 @@ describe("BotDesktopTab remote virtual desktop pool", () => {
     expect(screen.queryByText("等待虚拟桌面启动")).toBeNull();
     expect(screen.getByRole("button", { name: "重连" })).toBeTruthy();
   });
+
+  it("displays pinned host status when no instance is leased and warns when active lease host mismatches", () => {
+    const pinnedIdleStatus: BotStatus = {
+      state: "sleeping",
+      today_wake_count: 0,
+      today_token_usage: 0,
+      open_todo_count: 0,
+      pending_followup_count: 0,
+      routine_count: 0,
+      pending_approval_count: 0,
+      memory_bytes: 0,
+      memory_max_bytes: 32768,
+      browser_session: "bot-official",
+      virtual_desktop: {
+        available: true,
+        mode: "remote",
+        source: "pool",
+        pinned_machine_id: "m-pool-2",
+        pinned_machine_name: "gpu-linux-02",
+        pinned_machine_ready: true,
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 2,
+        pool_in_use: 1,
+        instance: null,
+      },
+    };
+
+    const { rerender } = render(
+      wrap(
+        <BotDesktopTab
+          agent={officialAgent}
+          status={pinnedIdleStatus}
+          liveStage={liveStage}
+          remoteStage={remoteStage}
+          stageSurface="virtual"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+        />,
+      ),
+    );
+    expect(screen.getByText("gpu-linux-02")).toBeTruthy();
+    expect(screen.getByText("1/2")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "启动" })).toBeTruthy();
+
+    rerender(
+      wrap(
+        <BotDesktopTab
+          agent={officialAgent}
+          status={{
+            ...pinnedIdleStatus,
+            virtual_desktop: {
+              ...pinnedIdleStatus.virtual_desktop!,
+              instance: makePoolSnapshot().instances[0],
+            },
+          }}
+          liveStage={liveStage}
+          remoteStage={remoteStage}
+          stageSurface="virtual"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+        />,
+      ),
+    );
+    expect(screen.getByLabelText("已切换指定宿主机，释放当前实例后生效")).toBeTruthy();
+  });
 });

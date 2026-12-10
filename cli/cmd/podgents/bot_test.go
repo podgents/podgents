@@ -19,6 +19,8 @@ func TestBotLifecycleAndWakeupCLI(t *testing.T) {
 			return http.StatusOK, nil, `{"agent_id":"a-1","enabled":false,"status":{"state":"disabled"}}`
 		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/enable":
 			return http.StatusOK, nil, `{"agent_id":"a-1","enabled":true,"version":1,"status":{"state":"sleeping"}}`
+		case req.Method == http.MethodPatch && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot":
+			return http.StatusOK, nil, `{"agent_id":"a-1","enabled":true,"desktop_source":"pool","desktop_machine_id":"m-1","version":2,"status":{"state":"sleeping"}}`
 		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/pause":
 			return http.StatusOK, nil, `{"agent_id":"a-1","enabled":true,"autonomy_paused":true,"version":2}`
 		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/ws-1/agents/a-1/bot/resume":
@@ -50,6 +52,7 @@ func TestBotLifecycleAndWakeupCLI(t *testing.T) {
 		"--min-wake-interval", "120",
 		"--quiet-enable", "--quiet-start", "23:00", "--quiet-end", "07:00", "--quiet-tz", "Asia/Shanghai",
 		"--heartbeat-enable", "--heartbeat-interval", "30", "--heartbeat-prompt", "ping",
+		"--desktop-preference", "virtual_only", "--desktop-source", "pool", "--desktop-machine", "m-1",
 	}, base...))
 	if code != 0 {
 		t.Fatalf("bot enable exit=%d stderr=%s", code, stderr)
@@ -61,8 +64,28 @@ func TestBotLifecycleAndWakeupCLI(t *testing.T) {
 	if req.Body["wake_slot_id"] != "cheap-slot" || req.Body["daily_wake_limit"] != float64(24) ||
 		req.Body["daily_token_budget"] != float64(500000) || req.Body["min_wake_interval_seconds"] != float64(120) ||
 		req.Body["heartbeat_enabled"] != true || req.Body["heartbeat_interval_minutes"] != float64(30) ||
-		req.Body["heartbeat_prompt"] != "ping" {
+		req.Body["heartbeat_prompt"] != "ping" ||
+		req.Body["desktop_preference"] != "virtual_only" || req.Body["desktop_source"] != "pool" ||
+		req.Body["desktop_machine_id"] != "m-1" {
 		t.Fatalf("unexpected enable body: %#v", req.Body)
+	}
+
+	// bot update sends PATCH with desktop host settings and allows clearing desktop_machine_id with "".
+	_, stderr, code = runCapture(t, append([]string{
+		"bot", "update", "a-1", "--desktop-source", "auto", "--desktop-machine", "", "--if-version", "1",
+	}, base...))
+	if code != 0 {
+		t.Fatalf("bot update exit=%d stderr=%s", code, stderr)
+	}
+	updReq := lastRequest(t, rec)
+	if updReq.Method != http.MethodPatch || updReq.Path != "/api/v1/workspaces/ws-1/agents/a-1/bot" ||
+		updReq.Header.Get("If-Match") != "1" ||
+		updReq.Body["desktop_source"] != "auto" || updReq.Body["desktop_machine_id"] != "" {
+		t.Fatalf("unexpected update req: method=%s path=%s if-match=%q body=%#v", updReq.Method, updReq.Path, updReq.Header.Get("If-Match"), updReq.Body)
+	}
+	// bot update without any flag fails locally.
+	if _, _, code = runCapture(t, append([]string{"bot", "update", "a-1"}, base...)); code == 0 {
+		t.Fatal("expected bot update without flags to fail")
 	}
 	qh, _ := req.Body["quiet_hours"].(map[string]any)
 	if qh["enabled"] != true || qh["start"] != "23:00" || qh["end"] != "07:00" || qh["timezone"] != "Asia/Shanghai" {

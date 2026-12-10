@@ -1694,6 +1694,7 @@ export function BotWorkbench({
               botView={bot}
               virtualDesktopEnabled={virtualDesktopEnabled}
               workspacePoolEnabled={workspacePoolEnabled}
+              machines={machines}
               draftSession={botConfigDraft}
               onDraftSessionChange={setBotConfigDraft}
               onReloadBot={botState.reload}

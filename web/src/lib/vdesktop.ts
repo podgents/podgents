@@ -102,6 +102,9 @@ export interface BotVirtualDesktopSummary {
   available: boolean;
   mode: "none" | "local" | "remote";
   source: "auto" | "local" | "pool";
+  pinned_machine_id?: string;
+  pinned_machine_name?: string;
+  pinned_machine_ready?: boolean;
   pool_ready: boolean;
   pool_machines: number;
   pool_capacity: number;

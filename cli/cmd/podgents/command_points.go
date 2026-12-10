@@ -71,6 +71,7 @@ var commandPoints = map[string]v1.PermissionPoint{
 	"automation run-get":        v1.PermAutomationManage,
 	"bot get":                   v1.PermTopicMessage,
 	"bot enable":                v1.PermAgentManageAny,
+	"bot update":                v1.PermAgentManageAny,
 	"bot disable":               v1.PermAgentManageAny,
 	"bot pause":                 v1.PermAgentManageAny,
 	"bot resume":                v1.PermAgentManageAny,
