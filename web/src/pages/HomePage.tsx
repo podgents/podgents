@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, BookOpen } from "lucide-react";
+import { ArrowRight, BookOpen, MonitorDown } from "lucide-react";
 
 import { ArchitectureShowcase } from "@/components/site/ArchitectureShowcase";
 import { ContactSection, type ContactTopic, type ContactTopicRequest } from "@/components/site/ContactSection";
@@ -14,6 +14,7 @@ import type { Plane } from "@/hooks/useControlPlane";
 import { useI18n } from "@/lib/i18n";
 import { navigate, replaceHash } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { useDesktopDownloadTrigger } from "@/providers/desktopDownload";
 
 /** Official PodGents product website served at the web application root. */
 export function HomePage({ plane }: { plane: Plane }) {
@@ -23,6 +24,10 @@ export function HomePage({ plane }: { plane: Plane }) {
   const meta = plane.meta.meta;
   const isSignedIn = session.status === "authenticated";
   const downloadUrl = meta?.desktop_download_url || `${GITHUB_REPO_URL}/releases`;
+  const { openDownload, fallbackModal } = useDesktopDownloadTrigger({
+    baseUrl: plane.baseUrl,
+    downloadUrl: meta?.desktop_download_url,
+  });
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
@@ -175,6 +180,15 @@ export function HomePage({ plane }: { plane: Plane }) {
                   variant="default"
                   size="lg"
                   className="h-11 rounded-pill px-5 text-[14px] font-medium transition-transform duration-200 hover:-translate-y-0.5"
+                  onClick={openDownload}
+                >
+                  <MonitorDown className="size-4" aria-hidden="true" />
+                  {t("desktop.download")}
+                </Button>
+                <Button
+                  variant="default"
+                  size="lg"
+                  className="h-11 rounded-pill px-5 text-[14px] font-medium transition-transform duration-200 hover:-translate-y-0.5"
                   onClick={() => navigate("docs/quickstart")}
                 >
                   <BookOpen className="size-4" aria-hidden="true" />
@@ -210,7 +224,7 @@ export function HomePage({ plane }: { plane: Plane }) {
         <RuntimeShowcase />
 
         {/* Deep-Forest Self-Hosting Topology & Quick Start */}
-        <ArchitectureShowcase downloadUrl={downloadUrl} />
+        <ArchitectureShowcase downloadUrl={downloadUrl} onOpenDownload={openDownload} />
 
         {/* Licensing Overview & FAQ */}
         <LicenseSection onRequestLicense={() => jumpToContact("commercial")} />
@@ -225,7 +239,8 @@ export function HomePage({ plane }: { plane: Plane }) {
         onJumpSection={jumpSection}
       />
 
-      <SiteFooter meta={meta} onJumpContact={() => jumpToContact()} />
+      <SiteFooter meta={meta} onJumpContact={() => jumpToContact()} onOpenDownload={openDownload} />
+      {fallbackModal}
     </div>
   );
 }

@@ -23,6 +23,7 @@ import type { LoginProvider, LoginProviders, OAuthProviderInfo } from "@/lib/ide
 import { readPendingInvitation } from "@/lib/pendingInvitation";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { useDesktopDownloadTrigger } from "@/providers/desktopDownload";
 import { detectTimeZone } from "@/providers/preferences";
 
 const OAUTH_STATE_KEY = "podgents.oauthState";
@@ -69,6 +70,7 @@ export function LoginPage({
   const baseUrl = plane.baseUrl;
   const desktop = desktopBridge();
   const downloadUrl = meta?.desktop_download_url;
+  const { openDownload, fallbackModal } = useDesktopDownloadTrigger({ baseUrl, downloadUrl });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -235,9 +237,13 @@ export function LoginPage({
           <span aria-hidden="true" className="text-ink-4">
             ·
           </span>
-          <a href={downloadUrl} target="_blank" rel="noreferrer" className="whitespace-nowrap font-medium text-brand-500 hover:underline">
+          <button
+            type="button"
+            onClick={openDownload}
+            className="whitespace-nowrap font-medium text-brand-500 hover:underline"
+          >
             {t("desktop.download")}
-          </a>
+          </button>
         </>
       ) : null}
     </div>
@@ -434,6 +440,7 @@ export function LoginPage({
       </AuthSplitShell>
 
       <ForgotPasswordDialog open={forgotOpen} onClose={() => setForgotOpen(false)} baseUrl={baseUrl} />
+      {fallbackModal}
     </>
   );
 }
