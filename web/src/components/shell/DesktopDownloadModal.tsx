@@ -171,7 +171,7 @@ export function DesktopDownloadModal({
             </div>
           </div>
           <Button variant="primary" size="default" asChild className="shrink-0">
-            <a href={release.custom_url} download>
+            <a href={release.custom_url} target="_blank" rel="noopener noreferrer">
               <Download className="size-4" aria-hidden="true" />
               {t("desktop.download.action")}
             </a>

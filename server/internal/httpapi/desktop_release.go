@@ -127,11 +127,12 @@ func (r *desktopReleaseResolver) resolve(ctx context.Context, downloadURL, token
 		token = strings.TrimSpace(r.getenv(env))
 	}
 
-	val, err, _ := r.group.Do(repo, func() (any, error) {
+	ch := r.group.DoChan(repo, func() (any, error) {
 		if cached, fresh := r.getCached(repo); fresh {
 			return cached, nil
 		}
-		fetchCtx, cancel := context.WithTimeout(ctx, defaultDesktopReleaseTimeout)
+		// Detach from the initiating request context so one client disconnect does not abort shared cache fill.
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultDesktopReleaseTimeout)
 		defer cancel()
 		result, fetchErr := r.fetchLatestFromGitHub(fetchCtx, repo, token)
 		if fetchErr != nil {
@@ -144,10 +145,15 @@ func (r *desktopReleaseResolver) resolve(ctx context.Context, downloadURL, token
 		r.putCached(repo, result)
 		return result, nil
 	})
-	if err != nil {
-		return desktopReleaseResponse{}, err
+	select {
+	case <-ctx.Done():
+		return desktopReleaseResponse{}, errDesktopReleaseUpstream
+	case result := <-ch:
+		if result.Err != nil {
+			return desktopReleaseResponse{}, result.Err
+		}
+		return result.Val.(desktopReleaseResponse), nil
 	}
-	return val.(desktopReleaseResponse), nil
 }
 
 func (r *desktopReleaseResolver) getCached(repo string) (desktopReleaseResponse, bool) {
