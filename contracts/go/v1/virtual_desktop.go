@@ -323,14 +323,17 @@ type WorkspaceVirtualDesktopPoolOverview struct {
 
 // BotVirtualDesktopSummary describes the effective virtual desktop availability and active remote lease for a Bot.
 type BotVirtualDesktopSummary struct {
-	Available    bool                    `json:"available"`
-	Mode         string                  `json:"mode"`
-	Source       string                  `json:"source"`
-	PoolReady    bool                    `json:"pool_ready"`
-	PoolMachines int                     `json:"pool_machines"`
-	PoolCapacity int                     `json:"pool_capacity"`
-	PoolInUse    int                     `json:"pool_in_use"`
-	Instance     *VirtualDesktopInstance `json:"instance,omitempty"`
+	Available          bool                    `json:"available"`
+	Mode               string                  `json:"mode"`
+	Source             string                  `json:"source"`
+	PinnedMachineID    string                  `json:"pinned_machine_id,omitempty"`
+	PinnedMachineName  string                  `json:"pinned_machine_name,omitempty"`
+	PinnedMachineReady bool                    `json:"pinned_machine_ready,omitempty"`
+	PoolReady          bool                    `json:"pool_ready"`
+	PoolMachines       int                     `json:"pool_machines"`
+	PoolCapacity       int                     `json:"pool_capacity"`
+	PoolInUse          int                     `json:"pool_in_use"`
+	Instance           *VirtualDesktopInstance `json:"instance,omitempty"`
 }
 
 // VirtualDesktopCommandSpec carries the normalized container specification for a pool command.

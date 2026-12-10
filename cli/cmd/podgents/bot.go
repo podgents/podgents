@@ -32,6 +32,9 @@ func botConfigFlags() []cli.FlagDef {
 		{Name: "heartbeat-disable", Kind: cli.FlagBool, Summary: "disable periodic heartbeat checks"},
 		{Name: "heartbeat-interval", Kind: cli.FlagInt, Summary: "heartbeat interval in minutes (minimum 5)"},
 		{Name: "heartbeat-prompt", Kind: cli.FlagString, Summary: "prompt sent on periodic heartbeat wakeups"},
+		{Name: "desktop-preference", Kind: cli.FlagString, Summary: "desktop routing preference: host_first, virtual_first or virtual_only"},
+		{Name: "desktop-source", Kind: cli.FlagString, Summary: "virtual desktop source: auto, local or pool"},
+		{Name: "desktop-machine", Kind: cli.FlagString, Summary: "pinned remote virtual desktop host machine id (empty clears to auto-schedule)"},
 	}
 }
 
@@ -89,6 +92,15 @@ func (inv *invocation) buildBotConfigBody() (map[string]any, error) {
 	if inv.flags.Changed("heartbeat-prompt") {
 		body["heartbeat_prompt"] = strings.TrimSpace(inv.flags.String("heartbeat-prompt"))
 	}
+	if inv.flags.Changed("desktop-preference") {
+		body["desktop_preference"] = strings.TrimSpace(inv.flags.String("desktop-preference"))
+	}
+	if inv.flags.Changed("desktop-source") {
+		body["desktop_source"] = strings.TrimSpace(inv.flags.String("desktop-source"))
+	}
+	if inv.flags.Changed("desktop-machine") {
+		body["desktop_machine_id"] = strings.TrimSpace(inv.flags.String("desktop-machine"))
+	}
 	return body, nil
 }
 
@@ -142,6 +154,33 @@ func runBotEnable(inv *invocation) int {
 		return inv.out.Error(err)
 	}
 	raw, _, err := inv.call(http.MethodPost, botBasePath(ws, agentID)+"/enable", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(raw)
+}
+
+func runBotUpdate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	agentID, err := inv.arg(0, "agent")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body, err := inv.buildBotConfigBody()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if len(body) == 0 {
+		return inv.out.Error(&cli.UsageError{
+			Code:    "cli.usage",
+			Reason:  "missing_flag",
+			Details: map[string]any{"detail": "at least one configuration flag is required"},
+		})
+	}
+	raw, _, err := inv.call(http.MethodPatch, botBasePath(ws, agentID), nil, body)
 	if err != nil {
 		return inv.out.Error(err)
 	}
