@@ -43,7 +43,7 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 	var models []ModelOption
 	switch tool {
 	case Codex:
-		output, err := d.Run(ctx, path, "debug", "models")
+		output, err := d.runWithTimeout(ctx, path, "debug", "models")
 		if err != nil && strings.TrimSpace(output) == "" {
 			return nil
 		}
@@ -51,7 +51,7 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 	case Pi:
 		models = d.discoverPiModels(ctx, path)
 	case Gemini:
-		output, err := d.Run(ctx, path, "--list-models")
+		output, err := d.runWithTimeout(ctx, path, "--list-models")
 		if err == nil || strings.TrimSpace(output) != "" {
 			models = parseGeminiModelList(output)
 		}
@@ -61,7 +61,7 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 			}
 		}
 	case Antigravity:
-		output, err := d.Run(ctx, path, "models")
+		output, err := d.runWithTimeout(ctx, path, "models")
 		if err != nil && strings.TrimSpace(output) == "" {
 			return nil
 		}
@@ -69,7 +69,7 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 	case ClaudeCode, CodeBuddy:
 		models = parseClaudeModelCatalog(help)
 	case Qoder, QoderCN:
-		output, err := d.Run(ctx, path, "--list-models")
+		output, err := d.runWithTimeout(ctx, path, "--list-models")
 		if err == nil || strings.TrimSpace(output) != "" {
 			models = parseQoderModelList(output)
 		}
@@ -77,29 +77,29 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 			models = d.discoverACPModels(ctx, path, []string{"--yolo", "--acp"})
 		}
 	case Cursor:
-		output, err := d.Run(ctx, path, "--list-models")
+		output, err := d.runWithTimeout(ctx, path, "--list-models")
 		if err == nil || strings.TrimSpace(output) != "" {
 			models = parseCursorModelList(output)
 		}
 	case OpenCode, DevEco, CodeArts:
-		output, err := d.Run(ctx, path, "models")
+		output, err := d.runWithTimeout(ctx, path, "models")
 		if err == nil || strings.TrimSpace(output) != "" {
 			models = parseOpenCodeModelList(output)
 		}
 	case Copilot:
 		models = d.discoverACPModels(ctx, path, []string{"--acp"})
 	case OpenClaw:
-		output, err := d.Run(ctx, path, "agents", "list", "--json")
+		output, err := d.runWithTimeout(ctx, path, "agents", "list", "--json")
 		if err == nil || strings.TrimSpace(output) != "" {
 			models = parseOpenClawModelList(output)
 		}
 	case DSH:
-		output, err := d.Run(ctx, path, "--profile", "podgents", "--list-models")
+		output, err := d.runWithTimeout(ctx, path, "--profile", "podgents", "--list-models")
 		if err == nil || strings.TrimSpace(output) != "" {
 			models = parseDSHModelList(output)
 		}
 		if len(models) == 0 {
-			output, err = d.Run(ctx, path, "--profile", "podgents", "--probe")
+			output, err = d.runWithTimeout(ctx, path, "--profile", "podgents", "--probe")
 			if err == nil || strings.TrimSpace(output) != "" {
 				models = parseDSHModelList(output)
 			}
@@ -112,7 +112,7 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 			models = d.discoverACPModels(ctx, path, descriptor.LaunchArgs)
 		}
 		if len(models) == 0 {
-			output, err := d.Run(ctx, path, "--no-auto-update", "--list-models")
+			output, err := d.runWithTimeout(ctx, path, "--no-auto-update", "--list-models")
 			if err == nil || strings.TrimSpace(output) != "" {
 				models = parseCommandCodeModelList(output)
 			}
@@ -273,7 +273,8 @@ func (d *Detector) discoverACPModels(ctx context.Context, path string, launchArg
 	if d.RunRPC == nil || len(launchArgs) == 0 {
 		return nil
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, acpDiscoveryTimeout)
+	timeout := min(d.probeTimeout(), acpDiscoveryTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cwd := os.TempDir()
 	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"podgents-daemon","version":"1"},"clientCapabilities":{}}}`
@@ -451,9 +452,7 @@ func (d *Detector) discoverPiModels(ctx context.Context, path string) []ModelOpt
 	if models, ok := d.piRPCModels(ctx, path); ok {
 		return models
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
-	defer cancel()
-	output, err := d.Run(probeCtx, path, "--list-models")
+	output, err := d.runWithTimeout(ctx, path, "--list-models")
 	if err != nil && strings.TrimSpace(output) == "" {
 		return nil
 	}
@@ -465,7 +464,8 @@ func (d *Detector) piRPCModels(ctx context.Context, path string) ([]ModelOption,
 	if d.RunRPC == nil {
 		return nil, false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, piRPCDiscoveryTime)
+	timeout := min(d.probeTimeout(), piRPCDiscoveryTime)
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	request := `{"id":"` + piRPCModelRequest + `","type":"` + piRPCModelCommand + `"}`
 	output, err := d.RunRPC(probeCtx, path, []string{"--mode", "rpc"}, []string{request}, []string{piRPCModelRequest})
