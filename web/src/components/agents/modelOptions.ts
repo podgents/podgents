@@ -30,11 +30,13 @@ export function bundledThinkingLevelsOf(model?: WorkspaceModel): string[] {
 
 /**
  * Keeps the current thinking level only if the target model supports it;
- * otherwise falls back to that model's default or clears it.
+ * preserves an explicit tool-default ("") choice and otherwise falls back
+ * to the target model's default or clears it.
  */
 export function compatibleThinkingLevel(model: ModelOption | undefined, current: string): string {
+  if (!current) return "";
   if (!model?.thinking_levels?.length) return "";
-  if (current && model.thinking_levels.includes(current)) return current;
+  if (model.thinking_levels.includes(current)) return current;
   return model.default_thinking_level ?? "";
 }
 

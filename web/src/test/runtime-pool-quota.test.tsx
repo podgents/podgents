@@ -471,6 +471,15 @@ describe("RuntimePoolEditor component", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "执行机器" }));
     fireEvent.click(screen.getByRole("option", { name: /linux-runner/ }));
     expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("low");
+
+    // Switching back to m-1 after explicitly choosing tool default ("") preserves "".
+    fireEvent.click(screen.getByRole("combobox", { name: "思考等级" }));
+    fireEvent.click(screen.getByRole("option", { name: "工具默认" }));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("");
+
+    fireEvent.click(screen.getByRole("combobox", { name: "执行机器" }));
+    fireEvent.click(screen.getByRole("option", { name: /mac-studio/ }));
+    expect(screen.getByTestId("slot-1-thinking")).toHaveTextContent("");
   });
 
   it("shows thinking level for bundled reasoning models on backup slots", () => {
