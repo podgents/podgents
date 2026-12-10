@@ -31,7 +31,7 @@ PACKAGE_FILES=("$ROOT/web/package.json" "$ROOT/desktop/package.json")
 LOCK_FILES=("$ROOT/web/package-lock.json" "$ROOT/desktop/package-lock.json")
 DEPLOY_FILES=("$ROOT/deploy/self-hosted/docker-compose.yml" "$ROOT/deploy/self-hosted/env.example")
 DEPLOY_CONFIG="$ROOT/deploy/self-hosted/controlplane.yaml"
-ARTIFACT_KEYS=(version controlplane_version web_version desktop_version)
+ARTIFACT_KEYS=(version controlplane_version web_version desktop_version vdesktop_image_tag)
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -153,10 +153,10 @@ check_dockerfile_arg() {
 # missing artifact version is legal (the artifact is simply not advertised), which means the
 # sample config silently drifts away from the versions this release publishes.
 add_missing_artifact_keys() {
-  local file=$1 version=$2 cp=$3 web=$4 desktop=$5 tmp
+  local file=$1 version=$2 cp=$3 web=$4 desktop=$5 vdesktop_tag=$6 tmp
   tmp=$(mktemp "${TMPDIR:-/tmp}/podgents-version.XXXXXX")
-  awk -v keys="version controlplane_version web_version desktop_version" \
-    -v values="${version} ${cp} ${web} ${desktop}" '
+  awk -v keys="version controlplane_version web_version desktop_version vdesktop_image_tag" \
+    -v values="${version} ${cp} ${web} ${desktop} ${vdesktop_tag}" '
     BEGIN { count = split(keys, KEY, " "); split(values, VALUE, " "); blanks = 0 }
     function emit_missing(   i) {
       for (i = 1; i <= count; i++)
@@ -193,7 +193,7 @@ add_missing_artifact_keys() {
 }
 
 sync_deploy_versions() {
-  local image=$1 daemon=$2 cp=$3 web=$4 desktop=$5 file tmp
+  local image=$1 daemon=$2 cp=$3 web=$4 desktop=$5 vdesktop_tag=$6 file tmp
   for file in "${DEPLOY_FILES[@]}"; do
     [ -f "$file" ] || fail "missing $file"
     tmp=$(mktemp "${TMPDIR:-/tmp}/podgents-version.XXXXXX")
@@ -207,23 +207,25 @@ sync_deploy_versions() {
     -e "s#^([[:space:]]*)controlplane_version: \".*\"#\1controlplane_version: \"${cp}\"#" \
     -e "s#^([[:space:]]*)web_version: \".*\"#\1web_version: \"${web}\"#" \
     -e "s#^([[:space:]]*)desktop_version: \".*\"#\1desktop_version: \"${desktop}\"#" \
+    -e "s#^([[:space:]]*)vdesktop_image_tag: \".*\"#\1vdesktop_image_tag: \"${vdesktop_tag}\"#" \
     "$DEPLOY_CONFIG" >"$tmp"
   cat "$tmp" >"$DEPLOY_CONFIG"
   rm -f "$tmp"
-  add_missing_artifact_keys "$DEPLOY_CONFIG" "$daemon" "$cp" "$web" "$desktop"
+  add_missing_artifact_keys "$DEPLOY_CONFIG" "$daemon" "$cp" "$web" "$desktop" "$vdesktop_tag"
 }
 
 sync_manifests() {
-  local daemon cp web desktop
+  local daemon cp web desktop vdesktop_tag
   daemon=$(component_version daemon)
   cp=$(component_version controlplane)
   web=$(component_version web)
   desktop=$(component_version desktop)
+  vdesktop_tag=$(read_key VDESKTOP_IMAGE_TAG)
   replace_package_version "$ROOT/web/package.json" "$web"
   replace_lock_versions "$ROOT/web/package-lock.json" "$web"
   replace_package_version "$ROOT/desktop/package.json" "$desktop"
   replace_lock_versions "$ROOT/desktop/package-lock.json" "$desktop"
-  sync_deploy_versions "$cp" "$daemon" "$cp" "$web" "$desktop"
+  sync_deploy_versions "$cp" "$daemon" "$cp" "$web" "$desktop" "$vdesktop_tag"
 }
 
 write_versions() {
@@ -279,6 +281,7 @@ check_all() {
     fail "VDESKTOP_IMAGE_TAG must be x.y.z (optionally with .rev or -suffix), got '$current'"
 
   for entry in \
+    "contracts/go/v1/virtual_desktop.go:DefaultVirtualDesktopImageTag:VDESKTOP_IMAGE_TAG" \
     "daemon/internal/tools/builtin_runtime.go:DefaultAgentBrowserVersion:AGENT_BROWSER_VERSION" \
     "daemon/internal/tools/builtin_runtime.go:DefaultAgentDesktopVersion:AGENT_DESKTOP_VERSION" \
     "daemon/internal/vdesktop/config.go:DefaultBoxLiteVersion:BOXLITE_VERSION" \
@@ -316,6 +319,7 @@ check_all() {
       controlplane_version) expected=$(component_version controlplane) ;;
       web_version) expected=$(component_version web) ;;
       desktop_version) expected=$(component_version desktop) ;;
+      vdesktop_image_tag) expected=$(read_key VDESKTOP_IMAGE_TAG) ;;
     esac
     # A release that adds an artifact key must see it appear in the sample, so report a
     # missing key as missing instead of as an empty value that nobody can act on.

@@ -241,7 +241,8 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	server.Agents = services.agents
 	server.Bots = services.bots
 	server.VDesktopPool = vdesktoppool.New(store.Pool(), vdesktoppool.Options{
-		Logger: logger,
+		Logger:       logger,
+		DefaultImage: cfg.EffectiveVirtualDesktopMeta().RecommendedImage,
 		HasActiveViewers: func(workspaceID, agentID, sessionName string) bool {
 			if server.BotStage == nil {
 				return false

@@ -59,6 +59,8 @@ func sanitizeVirtualDesktopStatus(in *v1.VirtualDesktopStatus) *v1.VirtualDeskto
 		IdleSleepMinutes:  idle,
 		MountWorkspace:    in.MountWorkspace,
 		Image:             trimBounded(in.Image, 256),
+		RunningImage:      trimBounded(in.RunningImage, 256),
+		ImageDigest:       trimBounded(in.ImageDigest, 128),
 		Progress:          progress,
 		ProgressPhase:     trimBounded(in.ProgressPhase, 32),
 		CanSetup:          in.CanSetup,

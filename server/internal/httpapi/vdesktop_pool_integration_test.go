@@ -414,6 +414,16 @@ func TestVirtualDesktopPoolDynamicSchedulingRelayAndStageRouting(t *testing.T) {
 	close(releaseCh)
 	expectStatus(t, <-wakeDone, http.StatusOK, "third bot wakeup completes")
 
+	// Upgrading a running pooled desktop dispatches EnsureStarted with force_pull and updates the recorded image.
+	upgradeResp := env.request(http.MethodPost, base+"/virtual-desktops/"+thirdDesktopID+"/upgrade", ownerToken, map[string]any{
+		"image":      "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+		"force_pull": true,
+	})
+	expectStatus(t, upgradeResp, http.StatusOK, "upgrade pooled desktop image")
+	if str(upgradeResp.body, "image") != "ghcr.io/podgents/podgents-vdesktop:0.2.0" {
+		t.Fatalf("upgraded image = %q, want 0.2.0", str(upgradeResp.body, "image"))
+	}
+
 	// Release remaining instances and verify overview returns to 0 active with total capacity 2.
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+thirdBotID+"/bot/virtual-desktop/release", ownerToken, map[string]any{}), http.StatusOK, "release third bot desktop")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+officialBotID+"/bot/virtual-desktop/release", officialRunToken, map[string]any{}), http.StatusOK, "release official bot desktop")

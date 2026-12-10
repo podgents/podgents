@@ -22,6 +22,7 @@ export interface VirtualDesktopPoolInstanceReport {
   state: string;
   resolution?: string;
   image?: string;
+  image_digest?: string;
   viewers?: number;
   error_reason?: string;
   last_activity_at?: string;
@@ -152,6 +153,18 @@ export function resetVirtualDesktop(config: ClientConfig, desktopId: string) {
     config,
     wsPath(config, `/virtual-desktops/${encodeURIComponent(desktopId)}/reset`),
     { method: "POST", body: {} },
+  );
+}
+
+export function upgradeVirtualDesktop(
+  config: ClientConfig,
+  desktopId: string,
+  body: { image?: string; force_pull?: boolean } = {},
+) {
+  return request<VirtualDesktopInstance>(
+    config,
+    wsPath(config, `/virtual-desktops/${encodeURIComponent(desktopId)}/upgrade`),
+    { method: "POST", body },
   );
 }
 

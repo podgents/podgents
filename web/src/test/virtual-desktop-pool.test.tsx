@@ -209,6 +209,111 @@ describe("VirtualDesktopPoolCard", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect((screen.getByLabelText("最大实例数") as HTMLInputElement).value).toBe("8");
   });
+
+  it("shows update prompt for outdated pool config and upgrades to recommended image in one click", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify(
+          makePoolSnapshot({
+            config: {
+              ...makePoolSnapshot().config,
+              image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+              revision: 4,
+            },
+          }),
+        ),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(
+      wrap(
+        <VirtualDesktopPoolCard
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+          machine={sampleMachine}
+          canEdit
+          initialData={makePoolSnapshot()}
+          vdesktopMeta={{
+            repository: "ghcr.io/podgents/podgents-vdesktop",
+            recommended_tag: "0.2.0",
+            recommended_image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+            available_tags: ["0.2.0", "0.1.0"],
+          }}
+        />,
+      ),
+    );
+
+    expect(screen.getByTestId("vdesktop-pool-update-badge")).toHaveTextContent("可更新 0.2.0");
+    fireEvent.click(screen.getByRole("button", { name: "升级至 0.2.0" }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+    const [, init] = fetchSpy.mock.calls[0]!;
+    const sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(sent.image).toBe("ghcr.io/podgents/podgents-vdesktop:0.2.0");
+  });
+
+  it("highlights outdated pool instances and upgrades them via the upgrade endpoint", async () => {
+    const base = makePoolSnapshot({
+      config: {
+        ...makePoolSnapshot().config,
+        image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+        revision: 4,
+      },
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ...base.instances[0]!,
+            image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ...base,
+            instances: [{ ...base.instances[0]!, image: "ghcr.io/podgents/podgents-vdesktop:0.2.0" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(
+      wrap(
+        <VirtualDesktopPoolCard
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+          machine={sampleMachine}
+          canEdit
+          initialData={base}
+          vdesktopMeta={{
+            repository: "ghcr.io/podgents/podgents-vdesktop",
+            recommended_tag: "0.2.0",
+            recommended_image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+            available_tags: ["0.2.0", "0.1.0"],
+          }}
+        />,
+      ),
+    );
+
+    expect(screen.getByText("0.1.0 → 0.2.0")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "更新全部实例" }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+    const [upgradeUrl, upgradeInit] = fetchSpy.mock.calls[0]!;
+    expect(String(upgradeUrl)).toContain("/virtual-desktops/11111111-1111-1111-1111-111111111111/upgrade");
+    expect(upgradeInit?.method).toBe("POST");
+    expect(JSON.parse(String(upgradeInit?.body))).toEqual({
+      image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+      force_pull: true,
+    });
+  });
 });
 
 describe("BotDesktopTab remote virtual desktop pool", () => {

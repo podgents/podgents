@@ -27,6 +27,7 @@ import {
   type LocalRuntimeStatus,
 } from "@/lib/desktop";
 import { ApiFailure } from "@/lib/errors";
+import { useMeta } from "@/hooks/useControlPlane";
 import { useI18n } from "@/lib/i18n";
 import {
   createLocalRuntimeToken,
@@ -53,6 +54,7 @@ export function DesktopPane() {
   const { t } = useI18n();
   const { toast } = useToast();
   const session = useSession();
+  const metaState = useMeta(session.config);
   const desktop = desktopBridge();
   const updates = desktop?.updates;
   const runtime = desktop?.localRuntime;
@@ -510,7 +512,9 @@ export function DesktopPane() {
         </Card>
       ) : null}
 
-      {virtualDesktop ? <VirtualDesktopCard bridge={virtualDesktop} /> : null}
+      {virtualDesktop ? (
+        <VirtualDesktopCard bridge={virtualDesktop} vdesktopMeta={metaState.meta?.virtual_desktop} />
+      ) : null}
 
       {updates ? (
         <Card>

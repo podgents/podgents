@@ -438,13 +438,15 @@ func (b *DockerBackend) EnsurePrepared(ctx context.Context, spec Spec, onProgres
 	if err != nil {
 		return fmt.Errorf("docker_required: %w", err)
 	}
-	inspectCmd := exec.CommandContext(ctx, bin, "image", "inspect", spec.Image)
-	configureHiddenWindow(inspectCmd)
-	if inspectCmd.Run() == nil {
-		if onProgress != nil {
-			onProgress(Progress{Phase: "ready", Percent: 100})
+	if !spec.ForcePull {
+		inspectCmd := exec.CommandContext(ctx, bin, "image", "inspect", spec.Image)
+		configureHiddenWindow(inspectCmd)
+		if inspectCmd.Run() == nil {
+			if onProgress != nil {
+				onProgress(Progress{Phase: "ready", Percent: 100})
+			}
+			return nil
 		}
-		return nil
 	}
 	if onProgress != nil {
 		onProgress(Progress{Phase: "image", Percent: 10, Detail: spec.Image})
@@ -578,14 +580,29 @@ func (b *DockerBackend) Start(ctx context.Context, spec Spec, workspaceMount str
 		_ = cleanupCmd.Run()
 		return Instance{}, err
 	}
+	imageDigest := b.inspectImageDigest(ctx, bin, spec.Image)
 	return Instance{
 		Backend:        b.Name(),
 		StreamPort:     port,
 		StreamToken:    token,
 		Display:        DefaultGuestDisplay,
 		InstanceID:     containerID,
+		ImageDigest:    imageDigest,
 		WorkspaceMount: workspaceMount,
 	}, nil
+}
+
+// inspectImageDigest reads the resolved local image ID for diagnostics and change tracking.
+func (b *DockerBackend) inspectImageDigest(ctx context.Context, bin, image string) string {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, bin, "image", "inspect", "--format", "{{.Id}}", image)
+	configureHiddenWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func (b *DockerBackend) Stop(ctx context.Context, _ State) error {

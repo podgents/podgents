@@ -32,6 +32,8 @@ type State struct {
 	IdleSleepMinutes  int        `json:"idle_sleep_minutes"`
 	MountWorkspace    bool       `json:"mount_workspace"`
 	Image             string     `json:"image,omitempty"`
+	RunningImage      string     `json:"running_image,omitempty"`
+	ImageDigest       string     `json:"image_digest,omitempty"`
 	Progress          int        `json:"progress,omitempty"`
 	ProgressPhase     string     `json:"progress_phase,omitempty"`
 	CanSetup          bool       `json:"can_setup,omitempty"`
@@ -78,6 +80,8 @@ func (s State) PublicStatus() v1.VirtualDesktopStatus {
 		IdleSleepMinutes:  s.IdleSleepMinutes,
 		MountWorkspace:    s.MountWorkspace,
 		Image:             s.Image,
+		RunningImage:      s.RunningImage,
+		ImageDigest:       s.ImageDigest,
 		Progress:          progress,
 		ProgressPhase:     s.ProgressPhase,
 		CanSetup:          s.CanSetup,
