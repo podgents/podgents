@@ -17,12 +17,12 @@ import (
 )
 
 const (
-	defaultEvalTickInterval   = 15 * time.Second
-	defaultBuiltinSyncPeriod  = 2 * time.Minute
-	alertingEngineLockKey     = int64(781029384710399)
-	maxConcurrentAlertHooks   = 8
-	alertHookTimeout          = 15 * time.Second
-	alertChannelSendTimeout   = 15 * time.Second
+	defaultEvalTickInterval  = 15 * time.Second
+	defaultBuiltinSyncPeriod = 2 * time.Minute
+	alertingEngineLockKey    = int64(781029384710399)
+	maxConcurrentAlertHooks  = 8
+	alertHookTimeout         = 15 * time.Second
+	alertChannelSendTimeout  = 15 * time.Second
 )
 
 // Engine runs the background alert rule evaluator under a single-leader PostgreSQL advisory lock.

@@ -669,7 +669,7 @@ func (s *PGStore) PurgeExpired(ctx context.Context, now time.Time) error {
 		return err
 	}
 
-	cutoffDay := now.UTC().Truncate(24 * time.Hour).AddDate(0, 0, -maxDays)
+	cutoffDay := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -maxDays)
 	partRows, err := s.pool.Query(ctx, `
 		SELECT c.relname
 		FROM pg_inherits i

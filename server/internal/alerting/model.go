@@ -115,11 +115,11 @@ type RuleInput struct {
 
 // RuleFilter filters listed alert rules.
 type RuleFilter struct {
-	ScopeKind string
-	ScopeID   string
-	Builtin   string // "", "builtin", "custom"
-	Severity  string
-	Enabled   string // "", "true", "false"
+	ScopeKind     string
+	ScopeID       string
+	Builtin       string // "", "builtin", "custom"
+	Severity      string
+	Enabled       string // "", "true", "false"
 	Query         string
 	UserID        string
 	AllowedAppIDs []string
@@ -207,10 +207,10 @@ type EventDetail struct {
 
 // EventFilter filters alert events.
 type EventFilter struct {
-	Status    string // active, history, all, firing, acknowledged, resolved, closed
-	Severity  string
-	ScopeKind string
-	ScopeID   string
+	Status        string // active, history, all, firing, acknowledged, resolved, closed
+	Severity      string
+	ScopeKind     string
+	ScopeID       string
 	RuleID        string
 	Query         string
 	Limit         int
