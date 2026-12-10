@@ -83,19 +83,19 @@ export function ForegroundRequestCard({
   };
 
   if (state.kind === "notice") {
-    const label =
-      state.tone === "restored"
-        ? state.previousApp
-          ? t("chat.foreground.returnedTo", { app: state.previousApp })
-          : t("chat.foreground.returned")
-        : state.tone === "denied"
-          ? t("chat.foreground.denied", { app: state.appName })
-          : t("chat.foreground.expired", { app: state.appName });
+    const returned = state.outcome === "restored" || state.outcome === "reclaimed";
+    const label = returned
+      ? state.previousApp
+        ? t("chat.foreground.returnedTo", { app: state.previousApp })
+        : t("chat.foreground.returned")
+      : state.outcome === "denied"
+        ? t("chat.foreground.denied", { app: state.appName })
+        : t("chat.foreground.expired", { app: state.appName });
 
     return (
       <div
         data-foreground-card="notice"
-        data-tone={state.tone}
+        data-outcome={state.outcome}
         className={cn(
           "flex items-center gap-2 rounded-xl border border-line-soft bg-surface-2/70 text-mini text-ink-2 animate-rise",
           compact ? "px-2.5 py-1.5" : "px-3.5 py-2",
@@ -105,17 +105,17 @@ export function ForegroundRequestCard({
         <span
           className={cn(
             "grid size-5 flex-none place-items-center rounded-full",
-            state.tone === "restored"
+            returned
               ? "bg-ok-bg text-ok"
-              : state.tone === "denied"
+              : state.outcome === "denied"
                 ? "bg-surface-3 text-ink-3"
                 : "bg-warn-bg text-warn",
           )}
           aria-hidden="true"
         >
-          {state.tone === "restored" ? (
+          {returned ? (
             <Check className="size-3" />
-          ) : state.tone === "denied" ? (
+          ) : state.outcome === "denied" ? (
             <X className="size-3" />
           ) : (
             <Clock3 className="size-3" />
@@ -253,9 +253,9 @@ export function ForegroundRequestCard({
           </div>
 
           <div className="flex flex-none items-center gap-1.5 font-mono text-micro text-ink-3 tabular-nums">
-            {state.queueLength > 0 ? (
+            {state.queuedCount > 0 ? (
               <span className="rounded-pill bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2">
-                +{state.queueLength}
+                +{state.queuedCount}
               </span>
             ) : null}
             <span className="rounded-pill bg-warn-bg px-2 py-0.5 text-[11px] font-semibold text-warn">

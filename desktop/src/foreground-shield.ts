@@ -254,11 +254,10 @@ export class ForegroundShieldController {
     if (isBrowserTarget) {
       const browserSessions = snapshot.sessions.filter(
         (session): session is Extract<StageSnapshot["sessions"][number], { kind: "browser" }> =>
-          session.kind === "browser",
+          session.kind === "browser" && session.active,
       );
       const matched =
-        browserSessions.find((session) => session.active && current.agentId && session.agentId === current.agentId) ??
-        browserSessions.find((session) => session.active) ??
+        browserSessions.find((session) => current.agentId && session.agentId === current.agentId) ??
         browserSessions[0];
       if (!matched) return;
       nextWindowTitle = matched.title?.trim() || undefined;
@@ -266,21 +265,23 @@ export class ForegroundShieldController {
     } else {
       const desktopSessions = snapshot.sessions.filter(
         (session): session is Extract<StageSnapshot["sessions"][number], { kind: "desktop" }> =>
-          session.kind === "desktop",
+          session.kind === "desktop" && session.active,
       );
       const matched =
         desktopSessions.find(
           (session) =>
-            session.active &&
-            ((current.agentId && session.agentId === current.agentId) ||
-              (session.appName && session.appName.trim().toLowerCase() === appLower)),
+            (current.agentId && session.agentId === current.agentId) ||
+            (session.appName && session.appName.trim().toLowerCase() === appLower),
         ) ??
-        desktopSessions.find((session) => session.active) ??
         desktopSessions[0];
       if (!matched) return;
       nextCommand = matched.lastCommand?.trim() || undefined;
       nextWindowTitle = matched.windowTitle?.trim() || undefined;
       nextActionAt = typeof matched.updatedAt === "number" && Number.isFinite(matched.updatedAt) ? matched.updatedAt : undefined;
+    }
+
+    if (nextActionAt !== undefined && current.actionAt !== undefined && nextActionAt < current.actionAt) {
+      return;
     }
 
     const changed =

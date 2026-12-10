@@ -20,11 +20,49 @@ export interface AgentCursorOptions {
   run?: AgentCursorRunner;
 }
 
+/** Optional styling passed to `agent-desktop cursor-overlay enable`. */
+export interface AgentCursorStyle {
+  accent?: string;
+  fill?: string;
+  rim?: string;
+  label?: string;
+  size?: number;
+}
+
 /** A started desktop automation session; closing it seals the session and ends any overlay. */
 export interface AgentCursorSession {
   id: string;
-  setOverlayEnabled?: (enabled: boolean) => void;
+  setOverlayEnabled?: (enabled: boolean, style?: AgentCursorStyle) => void;
   close(): void;
+}
+
+/** Returns the aurora cursor styling shown while an agent holds an active foreground lease. */
+export function foregroundCursorStyleForAgent(agentName?: string): AgentCursorStyle {
+  const label = sanitizeCursorLabel(agentName);
+  return {
+    accent: "#24D1A0",
+    fill: "#0B191C",
+    rim: "#74FBD8",
+    size: 0.9,
+    ...(label ? { label } : {}),
+  };
+}
+
+function sanitizeCursorLabel(raw?: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .trim()
+    .replace(/^-+/, "")
+    .trim()
+    .slice(0, 24);
+  return cleaned || undefined;
+}
+
+function sanitizeHexColor(raw?: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : undefined;
 }
 
 export type AgentCursorRunner = (
@@ -64,11 +102,9 @@ export async function startAgentCursorSession(
   gcEndedSessions(run, options.binary, env, timeoutMs);
   return {
     id: sessionId,
-    setOverlayEnabled: (enabled: boolean) => {
+    setOverlayEnabled: (enabled: boolean, style?: AgentCursorStyle) => {
       if (!supportsAgentCursor(options.platform)) return;
-      const args = enabled
-        ? ["cursor-overlay", "enable", "--session", sessionId, "--size", "0.5"]
-        : ["cursor-overlay", "disable", "--session", sessionId];
+      const args = buildCursorOverlayArgs(sessionId, enabled, style);
       try {
         void run(options.binary, args, env, timeoutMs).catch(() => undefined);
       } catch {
@@ -77,6 +113,26 @@ export async function startAgentCursorSession(
     },
     close: () => endSession(run, options.binary, env, timeoutMs, sessionId),
   };
+}
+
+function buildCursorOverlayArgs(sessionId: string, enabled: boolean, style?: AgentCursorStyle): string[] {
+  if (!enabled) {
+    return ["cursor-overlay", "disable", "--session", sessionId];
+  }
+  const clampedSize =
+    typeof style?.size === "number" && Number.isFinite(style.size)
+      ? Math.max(0.5, Math.min(4.0, Math.round(style.size * 10) / 10))
+      : 0.5;
+  const args = ["cursor-overlay", "enable", "--session", sessionId, "--size", String(clampedSize)];
+  const accent = sanitizeHexColor(style?.accent);
+  const fill = sanitizeHexColor(style?.fill);
+  const rim = sanitizeHexColor(style?.rim);
+  const label = sanitizeCursorLabel(style?.label);
+  if (accent) args.push("--accent", accent);
+  if (fill) args.push("--fill", fill);
+  if (rim) args.push("--rim", rim);
+  if (label) args.push("--label", label);
+  return args;
 }
 
 /** Ensures the private state directory exists with owner-only permissions before starting a session. */

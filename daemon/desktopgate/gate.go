@@ -410,8 +410,11 @@ func batchNeedsForeground(raw string, out *CommandAnalysis) bool {
 		activate := readBoolField(item, argsMap, "activate")
 		noAttach := readBoolField(item, argsMap, "no_attach", "no-attach")
 		guide := readBoolField(item, argsMap, "guide")
-		hasLaunchArgs := hasNonEmptySlice(item, argsMap, "args", "arg")
+		hasLaunchArgs := hasNonEmptySliceOrString(item, argsMap, "args", "arg")
 		app := readStringField(item, argsMap, "app", "app_name", "application")
+		if app == "" && cmd == "open-system-surface" {
+			app = readStringField(item, argsMap, "surface")
+		}
 		windowID := readStringField(item, argsMap, "window_id", "window-id")
 		windowTitle := readStringField(item, argsMap, "title", "window_title")
 		ref := readStringField(item, argsMap, "ref", "ref_id", "target", "from", "to")
@@ -506,14 +509,21 @@ func readStringField(top, nested map[string]any, keys ...string) string {
 	return ""
 }
 
-func hasNonEmptySlice(top, nested map[string]any, keys ...string) bool {
-	for _, key := range keys {
-		if nested != nil {
-			if arr, ok := nested[key].([]any); ok && len(arr) > 0 {
-				return true
-			}
+func hasNonEmptySliceOrString(top, nested map[string]any, keys ...string) bool {
+	hasValue := func(v any) bool {
+		if arr, ok := v.([]any); ok && len(arr) > 0 {
+			return true
 		}
-		if arr, ok := top[key].([]any); ok && len(arr) > 0 {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return true
+		}
+		return false
+	}
+	for _, key := range keys {
+		if nested != nil && hasValue(nested[key]) {
+			return true
+		}
+		if hasValue(top[key]) {
 			return true
 		}
 	}

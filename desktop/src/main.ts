@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { startAgentCursorSession } from "./agent-cursor";
+import { foregroundCursorStyleForAgent, startAgentCursorSession } from "./agent-cursor";
 import { bakedRepoPath, bakedServerUrl } from "./baked";
 import { probeInstance } from "./instance";
 import { loadState, saveState } from "./lib/store";
@@ -204,6 +204,7 @@ function boot(): void {
     return snapshot;
   });
 
+  let lastForegroundCursorKey = "";
   foregroundGate = new ForegroundGate({
     initialRequireApproval: state.foregroundApprovalRequired !== false,
     captureFocusedWindow: () => {
@@ -239,6 +240,16 @@ function boot(): void {
     onStateChange: (fgState) => {
       foregroundShield?.updateForegroundState(fgState);
       stageWindow?.updateForegroundState(fgState);
+      if (fgState?.kind === "active") {
+        const cursorKey = `${fgState.leaseId}:${fgState.agentName ?? ""}`;
+        if (cursorKey !== lastForegroundCursorKey) {
+          lastForegroundCursorKey = cursorKey;
+          localRuntime?.setForegroundCursorOverride(foregroundCursorStyleForAgent(fgState.agentName));
+        }
+      } else if (lastForegroundCursorKey !== "") {
+        lastForegroundCursorKey = "";
+        localRuntime?.setForegroundCursorOverride(null);
+      }
       if (fgState?.kind === "pending" && fgState.id !== lastNotifiedForegroundId) {
         const hostVisibleAndFocused = Boolean(
           mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused(),

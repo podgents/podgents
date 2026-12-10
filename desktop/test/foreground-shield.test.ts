@@ -465,6 +465,52 @@ describe("foreground-shield", () => {
         actionAt: 2500,
       }),
     });
+
+    // Inactive sessions and older timestamps must not overwrite fresher command telemetry.
+    const sentBeforeStale = barRec!.sent.length;
+    controller.updateDesktopActivity({
+      sessions: [
+        {
+          id: "desktop:old",
+          kind: "desktop",
+          sessionId: "old",
+          title: "Finder",
+          appName: "Finder",
+          windowTitle: "Downloads",
+          lastCommand: "snapshot",
+          status: "idle",
+          recentActions: [],
+          updatedAt: 5000,
+          active: false,
+        },
+      ],
+      hasActiveSessions: false,
+      lastActivityAt: 5000,
+    });
+    expect(barRec!.sent.length).toBe(sentBeforeStale);
+
+    controller.updateDesktopActivity({
+      sessions: [
+        {
+          id: "desktop:s1",
+          kind: "desktop",
+          sessionId: "s1",
+          title: "Notes",
+          appName: "Notes",
+          windowTitle: "Old Draft",
+          lastCommand: "hover",
+          status: "running",
+          recentActions: [],
+          agentId: "agent-1",
+          updatedAt: 2000,
+          active: true,
+        },
+      ],
+      hasActiveSessions: true,
+      lastActivityAt: 2000,
+    });
+    expect(barRec!.sent.length).toBe(sentBeforeStale);
+
     controller.dispose();
   });
 });

@@ -311,7 +311,7 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
         topicTitle: "自动化排查",
         requestedAt: Date.now(),
         expiresAt: Date.now() + 90_000,
-        queueLength: 0,
+        queuedCount: 2,
       },
     };
 
@@ -343,15 +343,84 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
 
     const allowBtn = await screen.findByRole("button", { name: "允许切换" });
     expect(document.querySelector('[data-foreground-card="pending"]')).not.toBeNull();
+    expect(screen.getByText("+2")).toBeInTheDocument();
     expect(document.querySelector("[data-foreground-toast]")).toBeNull();
 
     fireEvent.click(allowBtn);
     await waitFor(() => expect(bridge.liveStage.approveForeground).toHaveBeenCalledWith("fg-req-1"));
 
-    // When the matching topic stream is not mounted, the fallback toast renders for actionability.
+    // Verify notice settlement outcomes map cleanly (reclaimed / restored / denied / expired).
+    for (const [outcome, expectedText] of [
+      ["reclaimed", "已切回 Code"],
+      ["restored", "已切回 Code"],
+      ["denied", "已拒绝切到 Notes"],
+      ["expired", "切到 Notes 已超时"],
+    ] as const) {
+      stageStatus = {
+        ...stageStatus,
+        foregroundPending: false,
+        foregroundActive: false,
+        foreground: {
+          kind: "notice",
+          outcome,
+          appName: "Notes",
+          previousApp: "Code",
+          agentId: "agent-1",
+          agentName: "OpsBot",
+          topicId: "topic-fg-1",
+          at: Date.now(),
+        },
+      };
+      rerender(
+        wrap(
+          <DesktopLiveStageProvider key={outcome}>
+            <MessageStream
+              topic={topic}
+              messages={[]}
+              workStates={[]}
+              runs={[]}
+              operations={[]}
+              directory={directory}
+              currentUserId="u-1"
+              decidingId={null}
+              decideFailure={null}
+              onDecide={vi.fn()}
+              onOpenSubtopic={vi.fn()}
+              onDownload={vi.fn()}
+              onPreviewAttachment={vi.fn()}
+              hasEarlier={false}
+              loadingEarlier={false}
+              onLoadEarlier={vi.fn()}
+            />
+          </DesktopLiveStageProvider>,
+        ),
+      );
+      expect(await screen.findByText(expectedText)).toBeInTheDocument();
+    }
+
+    // Restore pending state and unmount MessageStream: fallback toast renders for actionability.
+    stageStatus = {
+      ...stageStatus,
+      foregroundPending: true,
+      foreground: {
+        kind: "pending",
+        id: "fg-req-2",
+        appName: "Notes",
+        previousApp: "Code",
+        reason: "Export summary PDF",
+        command: "click",
+        agentId: "agent-1",
+        agentName: "OpsBot",
+        topicId: "topic-fg-1",
+        topicTitle: "自动化排查",
+        requestedAt: Date.now(),
+        expiresAt: Date.now() + 90_000,
+        queuedCount: 0,
+      },
+    };
     rerender(
       wrap(
-        <DesktopLiveStageProvider>
+        <DesktopLiveStageProvider key="toast-fallback">
           <ForegroundRequestToastHost />
         </DesktopLiveStageProvider>,
       ),
@@ -360,6 +429,6 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
     const toastAllow = await screen.findByRole("button", { name: "允许切换" });
     expect(document.querySelector("[data-foreground-toast]")).not.toBeNull();
     fireEvent.click(toastAllow);
-    await waitFor(() => expect(bridge.liveStage.approveForeground).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(bridge.liveStage.approveForeground).toHaveBeenCalledWith("fg-req-2"));
   });
 });

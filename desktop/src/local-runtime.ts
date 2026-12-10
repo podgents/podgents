@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import type { AgentCursorSession } from "./agent-cursor";
+import type { AgentCursorSession, AgentCursorStyle } from "./agent-cursor";
 import { bundledPiDir, piScript, readPiVersion } from "./lib/pi-versions";
 
 /**
@@ -173,6 +173,7 @@ export class LocalRuntime {
   private watchDebounce: ReturnType<typeof setTimeout> | null = null;
   private agentCursor: AgentCursorSession | null = null;
   private desktopCursorOverlay: boolean;
+  private foregroundCursorStyle: AgentCursorStyle | null = null;
   private error: LocalRuntimeError | null = null;
   private cachedDeviceId: string | undefined = undefined;
   private deviceIdResolved = false;
@@ -543,7 +544,20 @@ export class LocalRuntime {
     if (this.desktopCursorOverlay === next) return;
     this.desktopCursorOverlay = next;
     this.writeCursorOverlayFlag(next);
-    this.agentCursor?.setOverlayEnabled?.(next);
+    if (!this.foregroundCursorStyle) {
+      this.agentCursor?.setOverlayEnabled?.(next);
+    }
+  }
+
+  /** Temporarily displays a themed Agent cursor while a foreground lease is active, then restores the user setting. */
+  setForegroundCursorOverride(style: AgentCursorStyle | null): void {
+    if (style === null && this.foregroundCursorStyle === null) return;
+    this.foregroundCursorStyle = style;
+    if (style) {
+      this.agentCursor?.setOverlayEnabled?.(true, style);
+    } else {
+      this.agentCursor?.setOverlayEnabled?.(this.desktopCursorOverlay);
+    }
   }
 
   /** Stops the runtime; the shell calls this before quitting so no orphan process keeps claiming. */
@@ -559,6 +573,9 @@ export class LocalRuntime {
     try {
       this.agentCursor = await this.opts.agentCursor();
       this.opts.onAgentDesktopSession?.(this.agentCursor?.id ?? null);
+      if (this.foregroundCursorStyle) {
+        this.agentCursor?.setOverlayEnabled?.(true, this.foregroundCursorStyle);
+      }
     } catch {
       this.agentCursor = null;
       this.opts.onAgentDesktopSession?.(null);

@@ -75,7 +75,7 @@ export type DesktopForegroundState =
       previousApp?: string;
       requestedAt: number;
       expiresAt: number;
-      queueLength: number;
+      queuedCount: number;
     }
   | {
       kind: "active";
@@ -90,14 +90,15 @@ export type DesktopForegroundState =
       topicId?: string;
       topicTitle?: string;
       previousApp?: string;
+      previousWindowTitle?: string;
       approvedAt: number;
       actionAt?: number;
       expiresAt: number;
-      queueLength: number;
+      queuedCount: number;
     }
   | {
       kind: "notice";
-      tone: "restored" | "denied" | "expired";
+      outcome: "restored" | "reclaimed" | "denied" | "expired";
       appName: string;
       previousApp?: string;
       agentId?: string;

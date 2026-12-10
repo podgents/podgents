@@ -102,6 +102,20 @@ func TestAnalyzeArgs(t *testing.T) {
 			wantWinID: "w-77",
 		},
 		{
+			name:    "batch launch with single string arg requires foreground",
+			args:    []string{"batch", `[{"command":"launch","args":{"app":"Notes","arg":"--new-window"}}]`},
+			wantFG:  true,
+			wantCmd: "batch",
+			wantApp: "Notes",
+		},
+		{
+			name:    "batch open-system-surface extracts surface name",
+			args:    []string{"batch", `[{"command":"open-system-surface","args":{"surface":"dock"}}]`},
+			wantFG:  true,
+			wantCmd: "batch",
+			wantApp: "dock",
+		},
+		{
 			name:    "open-system-surface requires foreground",
 			args:    []string{"open-system-surface", "dock"},
 			wantFG:  true,
