@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Globe, Network, Pencil, RefreshCw, ShieldCheck, Trash2, Upload, Wifi, Waypoints } from "lucide-react";
+import { AlertTriangle, Check, Globe, Network, Pencil, RefreshCw, ShieldCheck, Trash2, Upload, Wifi, Waypoints } from "lucide-react";
 
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,9 @@ import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
   applyIngress,
+  cancelOperation,
   deleteIngress,
+  isOperationTerminal,
   retryOperation,
   verifyIngress,
   type Certificate,
@@ -40,7 +42,7 @@ export function IngressCard({
   onChanged: () => void;
   onEdit: (route: IngressRoute) => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const format = useFormat();
   const session = useSession();
   const canManage = session.can("infra.ingress.manage");
@@ -49,18 +51,24 @@ export function IngressCard({
   // Minimum time the spinner stays visible.
   const busyVisible = useMinimumHeld(busy, null, MIN_ACTION_MS);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const [failedAction, setFailedAction] = useState<"verify" | "apply" | "op">("apply");
   const [operation, setOperation] = useState<ClusterOperation | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<ApiFailure | null>(null);
-  const tracker = useOperationTracker(session.config, operation, (settled) => {
+
+  const handleSettled = (settled: ClusterOperation) => {
     if (settled.state === "succeeded") {
       toast({ message: t("infra.ingress.applyDone") });
-      onChanged();
+    } else if (settled.state === "cancelled") {
+      toast({ message: t("infra.op.cancelled") });
     } else {
       toast({ message: t("infra.ingress.applyFailed"), tone: "error" });
-      onChanged();
     }
-  });
+    onChanged();
+  };
+
+  const tracker = useOperationTracker(session.config, operation, handleSettled);
 
   useEffect(() => {
     setFailure(null);
@@ -70,6 +78,7 @@ export function IngressCard({
   const verify = async () => {
     setBusy("verify");
     setFailure(null);
+    setFailedAction("verify");
     try {
       await verifyIngress(session.config, session.config.workspaceId ?? "", route.id);
       toast({ message: t("infra.ingress.verifyDone") });
@@ -84,10 +93,14 @@ export function IngressCard({
   const apply = async () => {
     setBusy("apply");
     setFailure(null);
+    setFailedAction("apply");
     try {
       const result = await applyIngress(session.config, session.config.workspaceId ?? "", route.id);
       setOperation(result.operation);
       tracker.replace(result.operation);
+      if (isOperationTerminal(result.operation.state)) {
+        handleSettled(result.operation);
+      }
     } catch (error) {
       setFailure(error instanceof ApiFailure ? error : null);
     } finally {
@@ -98,12 +111,35 @@ export function IngressCard({
   const retry = async () => {
     const current = tracker.operation ?? operation;
     if (!current) return;
+    setFailure(null);
+    setFailedAction("op");
     try {
       const next = await retryOperation(session.config, session.config.workspaceId ?? "", current.id);
       setOperation(next);
       tracker.replace(next);
+      if (isOperationTerminal(next.state)) {
+        handleSettled(next);
+      }
     } catch (error) {
       setFailure(error instanceof ApiFailure ? error : null);
+    }
+  };
+
+  const cancel = async () => {
+    const current = tracker.operation ?? operation;
+    if (!current || cancelling) return;
+    setCancelling(true);
+    setFailure(null);
+    setFailedAction("op");
+    try {
+      const next = await cancelOperation(session.config, session.config.workspaceId ?? "", current.id);
+      setOperation(next);
+      tracker.replace(next);
+      handleSettled(next);
+    } catch (error) {
+      setFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -161,7 +197,7 @@ export function IngressCard({
             ["connectivity", t("infra.ingress.connectivity"), status.connectivity, <Wifi key="connectivity" />],
           ] as const).map(([key, label, layer, icon]) => {
             const tone = layerTone(layer.state);
-            const detail = [layer.detail && locale === "zh-CN" ? layer.detail : null, layer.addresses?.join(", ")]
+            const detail = [layer.detail || null, layer.addresses?.join(", ")]
               .filter(Boolean)
               .join(" · ");
             return (
@@ -197,7 +233,7 @@ export function IngressCard({
                 kind="cluster"
                 id={target.cluster_id}
                 name={target.cluster ?? target.cluster_id?.slice(0, 8) ?? "—"}
-                title={[target.namespace, target.detail && locale === "zh-CN" ? target.detail : null].filter(Boolean).join(" · ") || undefined}
+                title={[target.namespace, target.detail || null].filter(Boolean).join(" · ") || undefined}
                 variant="plain"
                 className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2 py-0.5 text-micro hover:border-brand-400/50 hover:bg-surface-2"
               >
@@ -236,15 +272,39 @@ export function IngressCard({
 
         {certificate ? (
           <div className="flex flex-wrap items-center gap-1.5 text-micro text-ink-3">
-            <Check className="ic h-3 w-3 text-ok" aria-hidden="true" />
+            {certificate.state === "valid" ? (
+              <Check className="ic h-3 w-3 text-ok" aria-hidden="true" />
+            ) : (
+              <AlertTriangle
+                className={cn("ic h-3 w-3", certificate.state === "expiring" ? "text-warn" : "text-err")}
+                aria-hidden="true"
+              />
+            )}
             <span>{certificate.name}</span>
+            {certificate.state !== "valid" ? (
+              <span className={certificate.state === "expiring" ? "text-warn" : "text-err"}>
+                {t(`infra.env.certState.${certificate.state}`)}
+              </span>
+            ) : null}
             <span className="font-mono">{certificate.domains.join(", ")}</span>
             <span>{t("infra.env.certExpires", { time: format.date(certificate.not_after) })}</span>
           </div>
         ) : null}
 
-        {failure ? <InfraError failure={failure} onRetry={() => void apply()} /> : null}
-        {operation ? <OperationProgress operation={tracker.operation ?? operation} onRetry={() => void retry()} /> : null}
+        {failure ? (
+          <InfraError
+            failure={failure}
+            onRetry={failedAction === "verify" ? () => void verify() : failedAction === "apply" ? () => void apply() : undefined}
+          />
+        ) : null}
+        {operation ? (
+          <OperationProgress
+            operation={tracker.operation ?? operation}
+            onRetry={() => void retry()}
+            onCancel={() => void cancel()}
+            cancelDisabled={cancelling}
+          />
+        ) : null}
       </div>
 
       <Modal

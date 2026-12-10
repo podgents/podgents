@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, KeyRound, Plus, ShieldOff, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,7 @@ import { Modal } from "@/components/ui/modal";
 import { FormField } from "@/components/ui/form-field";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { RichTextInput } from "@/components/ui/rich-text-input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Pill, Tag } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";
@@ -13,8 +14,10 @@ import { useOperationTracker } from "@/hooks/useInfra";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
+  cancelOperation,
   destroyCluster,
   detachCluster,
+  isOperationTerminal,
   joinNode,
   retryOperation,
   rotateClusterCredential,
@@ -114,16 +117,37 @@ export function DestroyClusterDialog({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const activeNodes = useMemo(() => nodes.filter((node) => node.state !== "removed"), [nodes]);
+  const wasOpenRef = useRef(false);
+  const prevActiveIdsRef = useRef<Set<string>>(new Set());
 
+  // Reset confirmation fields only when the dialog transitions from closed to open,
+  // so periodic node polling does not wipe user input while the modal is open.
   useEffect(() => {
-    if (!open) return;
-    setConfirmName("");
-    setAck(false);
-    setSelected(activeNodes.map((node) => node.id));
-    setFailure(null);
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const currentIds = activeNodes.map((node) => node.id);
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      prevActiveIdsRef.current = new Set(currentIds);
+      setConfirmName("");
+      setAck(false);
+      setSelected(currentIds);
+      setFailure(null);
+      return;
+    }
+    const activeSet = new Set(currentIds);
+    const prevSet = prevActiveIdsRef.current;
+    prevActiveIdsRef.current = activeSet;
+    setSelected((current) => {
+      const kept = current.filter((id) => activeSet.has(id));
+      const added = currentIds.filter((id) => !prevSet.has(id) && !kept.includes(id));
+      return [...kept, ...added];
+    });
   }, [open, activeNodes]);
 
-  const allSelected = activeNodes.length > 0 && selected.length === activeNodes.length;
+  const allSelected = selected.length === activeNodes.length;
 
   const submit = async () => {
     if (busy || !allSelected) return;
@@ -193,7 +217,10 @@ export function DestroyClusterDialog({
           })}
         </div>
       </div>
-      <Checkbox checked={ack} onCheckedChange={(next) => setAck(next === true)} aria-label={t("infra.cluster.destroyAck")} />
+      <label htmlFor="destroy-ack" className="flex cursor-pointer items-center gap-2 text-mini text-ink-2">
+        <Checkbox id="destroy-ack" checked={ack} onCheckedChange={(next) => setAck(next === true)} />
+        <span>{t("infra.cluster.destroyAck")}</span>
+      </label>
       {failure ? <InfraError failure={failure} checks={checksFrom(failure)} /> : null}
     </Modal>
   );
@@ -215,12 +242,14 @@ export function RotateCredentialDialog({
   const session = useSession();
   const { toast } = useToast();
   const [credential, setCredential] = useState("");
+  const [caCertPem, setCaCertPem] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setCredential("");
+    setCaCertPem("");
     setFailure(null);
   }, [open]);
 
@@ -229,7 +258,13 @@ export function RotateCredentialDialog({
     setBusy(true);
     setFailure(null);
     try {
-      await rotateClusterCredential(session.config, session.config.workspaceId ?? "", cluster.id, credential.trim());
+      await rotateClusterCredential(
+        session.config,
+        session.config.workspaceId ?? "",
+        cluster.id,
+        credential.trim(),
+        caCertPem.trim() || undefined,
+      );
       toast({ message: t("infra.cluster.rotateDone") });
       onDone();
       onClose();
@@ -259,6 +294,17 @@ export function RotateCredentialDialog({
       <FormField label={t("infra.cluster.credential")} htmlFor="rotate-credential">
         <Input id="rotate-credential" type="password" value={credential} onChange={(event) => setCredential(event.target.value)} autoComplete="new-password" spellCheck={false} />
       </FormField>
+      <FormField label={t("infra.cluster.ca")} htmlFor="rotate-ca">
+        <RichTextInput
+          id="rotate-ca"
+          rows={3}
+          plain
+          spellCheck={false}
+          value={caCertPem}
+          onChange={setCaCertPem}
+          placeholder="-----BEGIN CERTIFICATE-----"
+        />
+      </FormField>
       {failure ? <InfraError failure={failure} /> : null}
     </Modal>
   );
@@ -287,6 +333,7 @@ export function JoinNodeDialog({
   const [role, setRole] = useState<"worker" | "control_plane">("worker");
   const [joinToken, setJoinToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [operation, setOperation] = useState<ClusterOperation | null>(null);
   const tracker = useOperationTracker(session.config, operation, (settled) => {
@@ -296,6 +343,8 @@ export function JoinNodeDialog({
       onClose();
     }
   });
+  const currentOp = tracker.operation ?? operation;
+  const opRunning = Boolean(currentOp && !isOperationTerminal(currentOp.state));
 
   const available = machines.filter(
     (machine) =>
@@ -314,7 +363,7 @@ export function JoinNodeDialog({
   }, [open]);
 
   const submit = async () => {
-    if (busy || !machineId) return;
+    if (busy || opRunning || !machineId) return;
     setBusy(true);
     setFailure(null);
     try {
@@ -333,14 +382,29 @@ export function JoinNodeDialog({
   };
 
   const retry = async () => {
-    const current = tracker.operation ?? operation;
-    if (!current) return;
+    if (!currentOp) return;
     try {
-      const next = await retryOperation(session.config, session.config.workspaceId ?? "", current.id);
+      const next = await retryOperation(session.config, session.config.workspaceId ?? "", currentOp.id);
       setOperation(next);
       tracker.replace(next);
     } catch (error) {
       setFailure(error instanceof ApiFailure ? error : null);
+    }
+  };
+
+  const cancel = async () => {
+    if (!currentOp || cancelling) return;
+    setCancelling(true);
+    try {
+      const next = await cancelOperation(session.config, session.config.workspaceId ?? "", currentOp.id);
+      setOperation(next);
+      tracker.replace(next);
+      toast({ message: t("infra.op.cancelled") });
+      onDone();
+    } catch (error) {
+      setFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -355,7 +419,7 @@ export function JoinNodeDialog({
       footer={
         <>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" onClick={() => void submit()} disabled={busy || !machineId}>{t("infra.node.joinSubmit")}</Button>
+          <Button variant="primary" onClick={() => void submit()} disabled={busy || opRunning || !machineId}>{t("infra.node.joinSubmit")}</Button>
         </>
       }
     >
@@ -392,7 +456,14 @@ export function JoinNodeDialog({
         <Input id="join-token" type="password" value={joinToken} onChange={(event) => setJoinToken(event.target.value)} autoComplete="new-password" spellCheck={false} />
       </FormField>
       {failure ? <InfraError failure={failure} onRetry={() => void submit()} /> : null}
-      {operation ? <OperationProgress operation={tracker.operation ?? operation} onRetry={() => void retry()} /> : null}
+      {currentOp ? (
+        <OperationProgress
+          operation={currentOp}
+          onRetry={() => void retry()}
+          onCancel={() => void cancel()}
+          cancelDisabled={cancelling}
+        />
+      ) : null}
       {available.length === 0 ? (
         <div className="flex items-center gap-2 text-tiny text-ink-3">
           <AlertTriangle className="ic h-3.5 w-3.5" aria-hidden="true" />

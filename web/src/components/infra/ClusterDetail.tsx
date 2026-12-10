@@ -43,6 +43,8 @@ import { useVisiblePolling } from "@/hooks/usePolling";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
+  cancelOperation,
+  isOperationRetryable,
   listNodes,
   listOperations,
   nodeCountsCurrent,
@@ -102,7 +104,7 @@ export function ClusterDetailPage({
   onBack: () => void;
   onChanged: () => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const format = useFormat();
   const session = useSession();
   const { toast } = useToast();
@@ -133,6 +135,7 @@ export function ClusterDetailPage({
   const [reconcileOpen, setReconcileOpen] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [activeOperation, setActiveOperation] = useState<ClusterOperation | null>(null);
+  const [cancellingOp, setCancellingOp] = useState(false);
 
   // K8s workbench overlays
   const [applyOpen, setApplyOpen] = useState(false);
@@ -158,6 +161,7 @@ export function ClusterDetailPage({
   const canDetach = session.can("infra.cluster.detach");
   const canDestroy = session.can("infra.cluster.destroy");
   const canReconcile = session.can("infra.cluster.create");
+  const canRotateCredential = canAdopt || (cluster.origin === "created" && canReconcile);
   const canManage = canAdopt || canNodeManage || canDetach || canDestroy || canReconcile;
 
   const reloadPlatform = useCallback(
@@ -264,6 +268,23 @@ export function ClusterDetailPage({
       void reloadPlatform();
     } catch (error) {
       setActionFailure(error instanceof ApiFailure ? error : null);
+    }
+  };
+
+  const cancelOp = async (operation: ClusterOperation) => {
+    if (cancellingOp) return;
+    setCancellingOp(true);
+    try {
+      const next = await cancelOperation(session.config, session.config.workspaceId ?? "", operation.id);
+      setActiveOperation(next);
+      operationTracker.replace(next);
+      toast({ message: t("infra.op.cancelled") });
+      onChanged();
+      void reloadPlatform();
+    } catch (error) {
+      setActionFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setCancellingOp(false);
     }
   };
 
@@ -443,7 +464,7 @@ export function ClusterDetailPage({
                         >
                           {({ close }) => (
                             <>
-                              {canAdopt ? (
+                              {canRotateCredential ? (
                                 <MenuItem
                                   icon={<KeyRound className="ic h-4 w-4" aria-hidden="true" />}
                                   onSelect={() => {
@@ -584,7 +605,7 @@ export function ClusterDetailPage({
               <div className="mt-0.5 font-mono text-tiny text-err">
                 {cluster.last_error.code} {cluster.last_error.stage ? `· ${cluster.last_error.stage}` : ""}
               </div>
-              {cluster.last_error.message && locale === "zh-CN" ? (
+              {cluster.last_error.message ? (
                 <div className="mt-0.5 text-tiny">{cluster.last_error.message}</div>
               ) : null}
             </div>
@@ -701,6 +722,7 @@ export function ClusterDetailPage({
       <ResourceInspectorSheet
         clusterId={cluster.id}
         target={inspector}
+        refreshTick={refreshTick}
         canManage={canNodeManage}
         canReadLogs={canNodeManage}
         canPodExec={canPodExec}
@@ -856,12 +878,17 @@ export function ClusterDetailPage({
         size="wide"
         footer={<Button onClick={() => setActiveOperation(null)}>{t("common.close")}</Button>}
       >
-        {activeOperation ? (
-          <OperationProgress
-            operation={operationTracker.operation ?? activeOperation}
-            onRetry={() => void retry(operationTracker.operation ?? activeOperation)}
-          />
-        ) : null}
+        {activeOperation ? (() => {
+          const displayedOp = operationTracker.operation ?? activeOperation;
+          return (
+            <OperationProgress
+              operation={displayedOp}
+              onRetry={isOperationRetryable(displayedOp.kind) ? () => void retry(displayedOp) : undefined}
+              onCancel={() => void cancelOp(displayedOp)}
+              cancelDisabled={cancellingOp}
+            />
+          );
+        })() : null}
       </Modal>
 
       <DetachClusterDialog

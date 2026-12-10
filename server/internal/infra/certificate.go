@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"net"
 	"strings"
 	"time"
 
@@ -112,9 +113,28 @@ func parseCertificate(certificatePEM, privateKeyPEM string) (parsedCertificate, 
 	if !bytes.Equal(keyPublic, certPublic) {
 		return out, errInvalid("private_key_pem", "certificate_key_mismatch")
 	}
-	domains := append([]string{}, leaf.DNSNames...)
+	domains := make([]string, 0, len(leaf.DNSNames)+len(leaf.IPAddresses)+1)
+	seenDomains := map[string]bool{}
+	addDomain := func(value string) {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if seenDomains[key] {
+			return
+		}
+		seenDomains[key] = true
+		domains = append(domains, trimmed)
+	}
+	for _, dnsName := range leaf.DNSNames {
+		addDomain(dnsName)
+	}
+	for _, ip := range leaf.IPAddresses {
+		addDomain(ip.String())
+	}
 	if len(domains) == 0 && leaf.Subject.CommonName != "" {
-		domains = append(domains, leaf.Subject.CommonName)
+		addDomain(leaf.Subject.CommonName)
 	}
 	if len(domains) == 0 {
 		return out, errInvalid("certificate_pem", "no_domain")
@@ -130,8 +150,11 @@ func parseCertificate(certificatePEM, privateKeyPEM string) (parsedCertificate, 
 	return out, nil
 }
 
-func (s *Service) certificateState(notAfter time.Time) string {
+func (s *Service) certificateState(notBefore, notAfter time.Time) string {
 	now := s.now()
+	if !notBefore.IsZero() && now.Before(notBefore) {
+		return "not_yet_valid"
+	}
 	if !notAfter.After(now) {
 		return "expired"
 	}
@@ -169,7 +192,7 @@ func (s *Service) ListCertificates(ctx context.Context, workspaceID string) ([]C
 		item.NotAfter = item.NotAfter.UTC()
 		item.CreatedAt = item.CreatedAt.UTC()
 		item.UpdatedAt = item.UpdatedAt.UTC()
-		item.State = s.certificateState(item.NotAfter)
+		item.State = s.certificateState(item.NotBefore, item.NotAfter)
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -306,11 +329,18 @@ func (s *Service) DeleteCertificate(ctx context.Context, workspaceID, certificat
 	return tx.Commit(ctx)
 }
 
-// certificateCoversHost reports whether the certificate domains cover the host, supporting single-level wildcards.
+// certificateCoversHost reports whether the certificate DNS or IP SANs cover the host, supporting single-level wildcards.
 func certificateCoversHost(domains []string, host string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
+	hostIP := net.ParseIP(host)
 	for _, domain := range domains {
 		candidate := strings.ToLower(strings.TrimSpace(domain))
+		if hostIP != nil {
+			if candIP := net.ParseIP(candidate); candIP != nil && candIP.Equal(hostIP) {
+				return true
+			}
+			continue
+		}
 		if candidate == host {
 			return true
 		}

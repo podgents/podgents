@@ -323,6 +323,18 @@ func (e *stepExecutor) installControlPlane(ctx context.Context, step *controlpla
 				Message: "写入共享入口配置失败：" + err.Error()}
 		}
 	}
+	cleanupInstallArtifacts := func() {
+		if distribution == distroRKE2 {
+			_ = e.opts.FS.Remove(rke2ConfigPath)
+		}
+		if ingressMode == "shared" {
+			_ = e.opts.FS.Remove(sharedIngressManifestPath(distribution))
+		}
+		// Record a marker when binaries were already laid down so a subsequent cluster destroy can uninstall them.
+		if e.hasExistingComponents() {
+			_ = e.writeMarkerDistro(clusterID, distribution, "server", version)
+		}
+	}
 	progress(step.Name, "执行控制面安装", map[string]any{"distribution": distribution, "version": version})
 	if distribution == distroRKE2 {
 		var disabled []string
@@ -331,6 +343,7 @@ func (e *stepExecutor) installControlPlane(ctx context.Context, step *controlpla
 		}
 		config := buildRKE2Config(sans, podCIDR, serviceCIDR, "", "", disabled...)
 		if err := e.opts.FS.WriteFile(rke2ConfigPath, []byte(config), 0o600); err != nil {
+			cleanupInstallArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "config_write_failed",
 				Message: "写入 RKE2 配置失败：" + err.Error()}
 		}
@@ -342,6 +355,7 @@ func (e *stepExecutor) installControlPlane(ctx context.Context, step *controlpla
 			Name: "sh", Args: []string{script}, Env: env, Timeout: e.opts.CommandTimeout,
 		})
 		if err != nil {
+			cleanupInstallArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "install_failed",
 				Message: "控制面安装失败：" + firstLines(result.Stderr, 400)}
 		}
@@ -349,6 +363,7 @@ func (e *stepExecutor) installControlPlane(ctx context.Context, step *controlpla
 			Name: "systemctl", Args: []string{"enable", "--now", "rke2-server.service"}, Timeout: e.opts.CommandTimeout,
 		})
 		if err != nil {
+			cleanupInstallArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "install_failed",
 				Message: "启动 RKE2 控制面服务失败：" + firstLines(svcResult.Stderr, 400)}
 		}
@@ -384,6 +399,7 @@ func (e *stepExecutor) installControlPlane(ctx context.Context, step *controlpla
 			Name: "sh", Args: []string{script}, Env: env, Timeout: e.opts.CommandTimeout,
 		})
 		if err != nil {
+			cleanupInstallArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "install_failed",
 				Message: "控制面安装失败：" + firstLines(result.Stderr, 400)}
 		}
@@ -558,19 +574,56 @@ func (e *stepExecutor) joinNode(ctx context.Context, step *controlplane.InfraSte
 	if role == "control_plane" {
 		markerRole = "server"
 	}
+	podCIDR := stringParam(step.Params, "pod_cidr")
+	serviceCIDR := stringParam(step.Params, "service_cidr")
+	ingressMode := strings.ToLower(stringParam(step.Params, "ingress_mode"))
+	httpPort, _ := intParam(step.Params, "ingress_http_port")
+	if httpPort == 0 {
+		httpPort = 30080
+	}
+	httpsPort, _ := intParam(step.Params, "ingress_https_port")
+	if httpsPort == 0 {
+		httpsPort = 30443
+	}
+	if role == "control_plane" && ingressMode == "shared" {
+		if err := e.writeSharedIngressManifest(distribution, httpPort, httpsPort); err != nil {
+			return StepOutcome{}, &Failure{Stage: step.Name, Code: "config_write_failed",
+				Message: "写入共享入口配置失败：" + err.Error()}
+		}
+	}
+	cleanupJoinArtifacts := func() {
+		if distribution == distroRKE2 {
+			_ = e.opts.FS.Remove(rke2ConfigPath)
+		}
+		if role == "control_plane" && ingressMode == "shared" {
+			_ = e.opts.FS.Remove(sharedIngressManifestPath(distribution))
+		}
+		if e.hasExistingComponents() {
+			_ = e.writeMarkerDistro(clusterID, distribution, markerRole, version)
+		}
+	}
 	progress(step.Name, "加入集群", map[string]any{"api_server": apiServer, "role": role, "distribution": distribution})
 	if distribution == distroRKE2 {
 		supervisor, supErr := rke2SupervisorURL(apiServer)
 		if supErr != nil {
+			cleanupJoinArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "api_server_invalid",
 				Message: "控制面地址无效：" + supErr.Error()}
 		}
 		var sans []string
+		var disabled []string
+		joinPodCIDR, joinServiceCIDR := "", ""
 		if role == "control_plane" {
 			sans = tlsSANs(facts, "")
+			joinPodCIDR = podCIDR
+			joinServiceCIDR = serviceCIDR
+			if ingressMode == "external" {
+				disabled = append(disabled, "rke2-ingress-nginx")
+			}
 		}
-		config := buildRKE2Config(sans, "", "", supervisor, token)
+		config := buildRKE2Config(sans, joinPodCIDR, joinServiceCIDR, supervisor, token, disabled...)
 		if err := e.opts.FS.WriteFile(rke2ConfigPath, []byte(config), 0o600); err != nil {
+			cleanupJoinArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "config_write_failed",
 				Message: "写入 RKE2 配置失败：" + err.Error()}
 		}
@@ -588,7 +641,7 @@ func (e *stepExecutor) joinNode(ctx context.Context, step *controlplane.InfraSte
 			Name: "sh", Args: []string{script}, Env: env, Timeout: e.opts.CommandTimeout,
 		})
 		if err != nil {
-			_ = e.opts.FS.Remove(rke2ConfigPath)
+			cleanupJoinArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "join_failed",
 				Message: "加入集群失败：" + firstLines(result.Stderr, 400)}
 		}
@@ -596,7 +649,7 @@ func (e *stepExecutor) joinNode(ctx context.Context, step *controlplane.InfraSte
 			Name: "systemctl", Args: []string{"enable", "--now", serviceName}, Timeout: e.opts.CommandTimeout,
 		})
 		if err != nil {
-			_ = e.opts.FS.Remove(rke2ConfigPath)
+			cleanupJoinArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "join_failed",
 				Message: "启动 RKE2 服务失败：" + firstLines(svcResult.Stderr, 400)}
 		}
@@ -610,8 +663,20 @@ func (e *stepExecutor) joinNode(ctx context.Context, step *controlplane.InfraSte
 		}
 		if role == "control_plane" {
 			exec := "server --server " + apiServer
+			switch ingressMode {
+			case "shared":
+				exec += " --disable servicelb"
+			case "external":
+				exec += " --disable traefik"
+			}
 			for _, san := range tlsSANs(facts, "") {
 				exec += " --tls-san " + san
+			}
+			if podCIDR != "" {
+				exec += " --cluster-cidr " + podCIDR
+			}
+			if serviceCIDR != "" {
+				exec += " --service-cidr " + serviceCIDR
 			}
 			env = append(env, "INSTALL_K3S_EXEC="+exec)
 		} else {
@@ -621,6 +686,7 @@ func (e *stepExecutor) joinNode(ctx context.Context, step *controlplane.InfraSte
 			Name: "sh", Args: []string{script}, Env: env, Timeout: e.opts.CommandTimeout,
 		})
 		if err != nil {
+			cleanupJoinArtifacts()
 			return StepOutcome{}, &Failure{Stage: step.Name, Code: "join_failed",
 				Message: "加入集群失败：" + firstLines(result.Stderr, 400)}
 		}
@@ -1010,10 +1076,39 @@ func (e *stepExecutor) applyControlPlaneRBAC(ctx context.Context, step *controlp
 		return StepOutcome{}, &Failure{Stage: step.Name, Code: "rbac_apply_failed",
 			Message: "应用控制端身份清单失败：" + firstLines(result.Stderr, 400)}
 	}
-	return StepOutcome{Result: map[string]any{
+	outcome := StepOutcome{Result: map[string]any{
 		"applied": true, "rbac_version": rbacManifestVersion,
 		"detail": firstLines(result.Stdout, 400),
-	}}, nil
+	}}
+	if boolParam(step.Params, "rotate_token") {
+		progress(step.Name, "续期控制端服务账号凭据", nil)
+		tokenResult, tokenErr := e.kubectlFor(ctx, marker.Distribution, "", "-n", "kube-system", "create", "token",
+			controlPlaneServiceAccount, "--duration=8760h")
+		if tokenErr != nil {
+			return StepOutcome{}, &Failure{Stage: step.Name, Code: "control_plane_token_failed",
+				Message: "续期控制端凭据失败：" + firstLines(tokenResult.Stderr, 400)}
+		}
+		kubeToken := strings.TrimSpace(tokenResult.Stdout)
+		if kubeToken == "" {
+			return StepOutcome{}, &Failure{Stage: step.Name, Code: "control_plane_token_failed",
+				Message: "续期控制端凭据为空"}
+		}
+		now := time.Now().UTC()
+		if e.opts.Now != nil {
+			now = e.opts.Now().UTC()
+		}
+		outcome.Result["kube_token_configured"] = true
+		outcome.Result["kube_token_expires_at"] = now.Add(8760 * time.Hour).Format(time.RFC3339)
+		outcome.Secrets = map[string]string{"kube_token": kubeToken}
+		caPath := k3sServerCA
+		if marker.Distribution == distroRKE2 {
+			caPath = rke2ServerCA
+		}
+		if caPayload, caErr := e.opts.FS.ReadFile(caPath); caErr == nil && strings.TrimSpace(string(caPayload)) != "" {
+			outcome.Result["ca_cert_pem"] = strings.TrimSpace(string(caPayload))
+		}
+	}
+	return outcome, nil
 }
 
 // verifyCluster reads node readiness from the cluster API.
@@ -1080,21 +1175,32 @@ func (e *stepExecutor) destroyCluster(ctx context.Context, step *controlplane.In
 		role, version, distribution = "agent", marker.Version, marker.Distribution
 	}
 	if role == "" {
+		// Partially failed installs may leave nodes that never finished setup and have no Kubernetes binaries on disk.
+		if boolParam(step.Params, "allow_uninstalled") && !e.hasExistingComponents() {
+			_ = e.opts.FS.Remove(rke2ConfigPath)
+			_ = e.opts.FS.Remove(sharedIngressManifestPath(distroRKE2))
+			_ = e.opts.FS.Remove(sharedIngressManifestPath(distroK3s))
+			return StepOutcome{Result: map[string]any{
+				"uninstalled": false, "not_installed": true, "uninstall_script_ran": false,
+				"node_name": stringParam(step.Params, "node_name"),
+			}}, nil
+		}
 		return StepOutcome{}, &Failure{Stage: step.Name, Code: "not_managed_by_platform",
 			Message: "本机没有该集群的安装标记；平台只卸载自己安装的组件"}
+	}
+	if distribution == "" {
+		distribution = normalizeDistribution(stringParam(step.Params, "distribution"))
 	}
 	uninstall := k3sUninstall
 	binPath := k3sBinary
 	kubePath := k3sKubeconfig
 	leftovers := k3sLeftovers
 	if distribution == distroRKE2 {
+		// RKE2 ships a single /usr/local/bin/rke2-uninstall.sh script for both server and agent nodes.
 		uninstall = rke2Uninstall
 		binPath = rke2Binary
 		kubePath = rke2Kubeconfig
 		leftovers = rke2Leftovers
-		if role == "agent" {
-			uninstall = rke2AgentUninstall
-		}
 	} else if role == "agent" {
 		uninstall = k3sAgentUninstall
 	}
@@ -1169,11 +1275,31 @@ func firstLines(output string, limit int) string {
 	return trimmed
 }
 
+// uninstallNode removes platform-installed node components when a single node is removed from a cluster.
+func (e *stepExecutor) uninstallNode(ctx context.Context, step *controlplane.InfraStep,
+	progress progressFunc) (StepOutcome, *Failure) {
+	params := map[string]any{}
+	for key, value := range step.Params {
+		params[key] = value
+	}
+	params["allow_uninstalled"] = true
+	clone := *step
+	clone.Params = params
+	return e.destroyCluster(ctx, &clone, progress)
+}
+
+func sharedIngressManifestPath(distribution string) string {
+	if distribution == distroRKE2 {
+		return "/var/lib/rancher/rke2/server/manifests/podgents-ingress-config.yaml"
+	}
+	return "/var/lib/rancher/k3s/server/manifests/podgents-ingress-config.yaml"
+}
+
 // writeSharedIngressManifest writes a HelmChartConfig manifest so the built-in ingress controller binds NodePorts instead of host ports 80/443.
 func (e *stepExecutor) writeSharedIngressManifest(distribution string, httpPort, httpsPort int) error {
-	var path, content string
+	path := sharedIngressManifestPath(distribution)
+	var content string
 	if distribution == distroRKE2 {
-		path = "/var/lib/rancher/rke2/server/manifests/podgents-ingress-config.yaml"
 		content = fmt.Sprintf(`apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
@@ -1191,7 +1317,6 @@ spec:
           https: %d
 `, httpPort, httpsPort)
 	} else {
-		path = "/var/lib/rancher/k3s/server/manifests/podgents-ingress-config.yaml"
 		content = fmt.Sprintf(`apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:

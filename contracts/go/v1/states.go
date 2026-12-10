@@ -190,8 +190,8 @@ var nodeTransitions = map[NodeState][]NodeState{
 	NodeReady:       {NodeNotReady, NodeDraining, NodeRemoving},
 	NodeNotReady:    {NodeReady, NodeDraining, NodeRemoving},
 	NodeDraining:    {NodeDrained, NodeDrainFailed, NodeNotReady},
-	NodeDrained:     {NodeRemoving, NodeRemoved, NodeReady},
-	NodeDrainFailed: {NodeDraining, NodeNotReady},
+	NodeDrained:     {NodeRemoving, NodeRemoved, NodeReady, NodeNotReady},
+	NodeDrainFailed: {NodeDraining, NodeNotReady, NodeReady, NodeRemoving, NodeRemoved},
 	NodeRemoving:    {NodeRemoved},
 	NodeRemoved:     {},
 }
@@ -213,10 +213,10 @@ const (
 
 var infraOperationTransitions = map[InfraOperationState][]InfraOperationState{
 	InfraOpQueued:    {InfraOpRunning, InfraOpBlocked, InfraOpCancelled, InfraOpFailed},
-	InfraOpRunning:   {InfraOpSucceeded, InfraOpFailed, InfraOpUnknown, InfraOpBlocked},
+	InfraOpRunning:   {InfraOpSucceeded, InfraOpFailed, InfraOpUnknown, InfraOpBlocked, InfraOpCancelled},
 	InfraOpFailed:    {InfraOpQueued, InfraOpCancelled},
 	InfraOpBlocked:   {InfraOpQueued, InfraOpCancelled},
-	InfraOpUnknown:   {InfraOpSucceeded, InfraOpFailed},
+	InfraOpUnknown:   {InfraOpSucceeded, InfraOpFailed, InfraOpQueued, InfraOpCancelled},
 	InfraOpSucceeded: {},
 	InfraOpCancelled: {},
 }

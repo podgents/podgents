@@ -168,6 +168,7 @@ export type OperationKind =
   | "cluster.adopt"
   | "cluster.precheck"
   | "cluster.create"
+  | "cluster.reconcile"
   | "cluster.detach"
   | "cluster.destroy"
   | "node.join"
@@ -251,7 +252,7 @@ export interface Certificate {
   domains: string[];
   not_before: string;
   not_after: string;
-  state: "valid" | "expiring" | "expired";
+  state: "valid" | "expiring" | "expired" | "not_yet_valid";
   fingerprint_sha256?: string;
   private_key_configured: boolean;
   bound_route_count?: number;
@@ -635,10 +636,19 @@ export function reconcileCluster(config: ClientConfig, workspaceId: string, clus
   );
 }
 
-export function rotateClusterCredential(config: ClientConfig, workspaceId: string, clusterId: string, credential: string) {
+export function rotateClusterCredential(
+  config: ClientConfig,
+  workspaceId: string,
+  clusterId: string,
+  credential: string,
+  caCertPem?: string,
+) {
   return request<Cluster>(config, workspacePath(workspaceId, `/clusters/${encodeURIComponent(clusterId)}/credential`), {
     method: "PUT",
-    body: { credential },
+    body: {
+      credential,
+      ...(caCertPem ? { ca_cert_pem: caCertPem } : {}),
+    },
   });
 }
 
@@ -734,6 +744,14 @@ export function retryOperation(config: ClientConfig, workspaceId: string, operat
   );
 }
 
+export function cancelOperation(config: ClientConfig, workspaceId: string, operationId: string) {
+  return request<ClusterOperation>(
+    config,
+    workspacePath(workspaceId, `/infra-operations/${encodeURIComponent(operationId)}/cancel`),
+    { method: "POST" },
+  );
+}
+
 // Environments and scopes
 
 export function listEnvironments(config: ClientConfig, workspaceId: string, signal?: AbortSignal) {
@@ -797,6 +815,19 @@ export function listEnvironmentScopes(config: ClientConfig, workspaceId: string,
     config,
     workspacePath(workspaceId, `/environments/${encodeURIComponent(environmentId)}/scopes`),
     { signal },
+  );
+}
+
+export function deleteAppEnvironmentScope(
+  config: ClientConfig,
+  workspaceId: string,
+  appId: string,
+  environmentId: string,
+) {
+  return request<void>(
+    config,
+    workspacePath(workspaceId, `/apps/${encodeURIComponent(appId)}/environments/${encodeURIComponent(environmentId)}/scope`),
+    { method: "DELETE" },
   );
 }
 
@@ -887,6 +918,7 @@ export const OPERATION_LABEL_KEY: Record<OperationKind, string> = {
   "cluster.adopt": "infra.op.adopt",
   "cluster.precheck": "infra.op.precheck",
   "cluster.create": "infra.op.create",
+  "cluster.reconcile": "infra.op.reconcile",
   "cluster.detach": "infra.op.detach",
   "cluster.destroy": "infra.op.destroy",
   "node.join": "infra.op.nodeJoin",
@@ -897,6 +929,14 @@ export const OPERATION_LABEL_KEY: Record<OperationKind, string> = {
 
 export function isOperationTerminal(state: OperationState): boolean {
   return state === "succeeded" || state === "failed" || state === "blocked" || state === "cancelled" || state === "unknown";
+}
+
+export function isOperationRetryable(kind: OperationKind): boolean {
+  return kind !== "cluster.adopt" && kind !== "cluster.detach";
+}
+
+export function isOperationCancellable(state: OperationState): boolean {
+  return state === "queued" || state === "running" || state === "blocked" || state === "unknown";
 }
 
 export type { Machine, MachineTool };

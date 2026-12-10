@@ -24,6 +24,10 @@ func (s *Server) handleInfraSupportMatrix(w http.ResponseWriter, r *http.Request
 	if !s.infraReady(w, r) {
 		return
 	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, s.Infra.SupportMatrix())
 }
@@ -32,6 +36,10 @@ func (s *Server) handleInfraSupportMatrix(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleListClusters(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	items, err := s.Infra.ListClusters(r.Context(), pathParam(r, "workspace_id"))
@@ -49,6 +57,10 @@ func (s *Server) handleListClusters(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetCluster(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	cluster, err := s.Infra.GetCluster(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "cluster_id"))
@@ -152,8 +164,9 @@ func (s *Server) handleReconnectCluster(w http.ResponseWriter, r *http.Request) 
 		s.failErr(w, r, err)
 		return
 	}
+	principal, _ := principalFrom(r.Context())
 	cluster, err := s.Infra.ReconnectCluster(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"), requestMeta(r))
+		pathParam(r, "cluster_id"), principal.UserID, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -196,9 +209,14 @@ func (s *Server) handleRotateClusterCredential(w http.ResponseWriter, r *http.Re
 	if !s.infraReady(w, r) {
 		return
 	}
+	workspaceID := pathParam(r, "workspace_id")
+	clusterID := pathParam(r, "cluster_id")
 	if err := s.authorize(r, v1.PermClusterAdopt, ""); err != nil {
-		s.failErr(w, r, err)
-		return
+		cluster, getErr := s.Infra.GetCluster(r.Context(), workspaceID, clusterID)
+		if getErr != nil || cluster.Origin != "created" || s.authorize(r, v1.PermClusterCreate, "") != nil {
+			s.failErr(w, r, err)
+			return
+		}
 	}
 	var body clusterCredentialRequest
 	if err := decodeBody(r, &body); err != nil {
@@ -206,8 +224,8 @@ func (s *Server) handleRotateClusterCredential(w http.ResponseWriter, r *http.Re
 		return
 	}
 	principal, _ := principalFrom(r.Context())
-	cluster, err := s.Infra.RotateClusterCredential(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"), principal.UserID,
+	cluster, err := s.Infra.RotateClusterCredential(r.Context(), workspaceID,
+		clusterID, principal.UserID,
 		infra.RotateCredentialInput{Credential: body.Credential, CACertPEM: body.CACertPEM}, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -264,6 +282,10 @@ func (s *Server) handleDestroyCluster(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	items, err := s.Infra.ListNodes(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "cluster_id"))
@@ -352,6 +374,10 @@ func (s *Server) handleListOperations(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
 		return
 	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	clusterID := strings.TrimSpace(r.URL.Query().Get("cluster_id"))
 	if clusterID != "" {
 		// Filter params are input validation too: an invalid UUID must not reach SQL casting and become a 500.
@@ -374,6 +400,10 @@ func (s *Server) handleGetOperation(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
 		return
 	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	operation, err := s.Infra.GetOperation(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "operation_id"))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -394,11 +424,9 @@ func (s *Server) handleRetryOperation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	point := permissionForOperation(operation.Kind)
-	if point != "" {
-		if err := s.authorize(r, point, ""); err != nil {
-			s.failErr(w, r, err)
-			return
-		}
+	if err := s.authorize(r, point, ""); err != nil {
+		s.failErr(w, r, err)
+		return
 	}
 	principal, _ := principalFrom(r.Context())
 	updated, err := s.Infra.RetryOperation(r.Context(), workspaceID, operation.ID, principal.UserID, requestMeta(r))
@@ -410,11 +438,36 @@ func (s *Server) handleRetryOperation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
+func (s *Server) handleCancelOperation(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	workspaceID := pathParam(r, "workspace_id")
+	operation, err := s.Infra.GetOperation(r.Context(), workspaceID, pathParam(r, "operation_id"))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	point := permissionForOperation(operation.Kind)
+	if err := s.authorize(r, point, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	updated, err := s.Infra.CancelOperation(r.Context(), workspaceID, operation.ID, principal.UserID, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, updated)
+}
+
 func permissionForOperation(kind string) v1.PermissionPoint {
 	switch kind {
-	case "cluster.adopt", "cluster.precheck", "cluster.create":
+	case "cluster.adopt":
 		return v1.PermClusterAdopt
-	case "cluster.reconcile":
+	case "cluster.precheck", "cluster.create", "cluster.reconcile":
 		return v1.PermClusterCreate
 	case "cluster.detach":
 		return v1.PermClusterDetach
@@ -422,14 +475,21 @@ func permissionForOperation(kind string) v1.PermissionPoint {
 		return v1.PermClusterDestroy
 	case "node.join", "node.drain", "node.remove":
 		return v1.PermNodeManage
+	case "ingress.apply":
+		return v1.PermIngressManage
+	default:
+		return v1.PermClusterAdopt
 	}
-	return ""
 }
 
 // --- Environments ---
 
 func (s *Server) handleListEnvironments(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	items, err := s.Infra.ListEnvironments(r.Context(), pathParam(r, "workspace_id"))
@@ -447,6 +507,10 @@ func (s *Server) handleListEnvironments(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleGetEnvironment(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	environment, err := s.Infra.GetEnvironment(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "environment_id"))
@@ -571,6 +635,10 @@ func (s *Server) handleListScopes(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
 		return
 	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	environmentID := pathParam(r, "environment_id")
 	rows, err := s.Infra.ListEnvironmentScopes(r.Context(), pathParam(r, "workspace_id"), environmentID)
 	if err != nil {
@@ -587,6 +655,10 @@ func (s *Server) handleListScopes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListDeploymentTargets(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	items, err := s.Infra.ListDeploymentTargets(r.Context(), pathParam(r, "workspace_id"),
@@ -607,8 +679,13 @@ func (s *Server) handleGetScope(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
 		return
 	}
+	appID := pathParam(r, "app_id")
+	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	scope, err := s.Infra.GetScope(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "app_id"), pathParam(r, "environment_id"))
+		appID, pathParam(r, "environment_id"))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -642,10 +719,35 @@ func (s *Server) handleSaveScope(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, scope)
 }
 
+func (s *Server) handleDeleteScope(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	appID := pathParam(r, "app_id")
+	if err := s.authorize(r, v1.PermEnvManage, ""); err != nil {
+		if s.authorize(r, v1.PermAppConfigSave, appID) != nil {
+			s.failErr(w, r, err)
+			return
+		}
+	}
+	principal, _ := principalFrom(r.Context())
+	if err := s.Infra.DeleteScope(r.Context(), pathParam(r, "workspace_id"), appID,
+		pathParam(r, "environment_id"), principal.UserID, requestMeta(r)); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // --- Ingresses and certificates ---
 
 func (s *Server) handleListIngresses(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	items, err := s.Infra.ListIngresses(r.Context(), pathParam(r, "workspace_id"),
@@ -664,6 +766,10 @@ func (s *Server) handleListIngresses(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetIngress(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	route, err := s.Infra.GetIngress(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "ingress_id"))
@@ -782,6 +888,10 @@ func (s *Server) handleListCertificates(w http.ResponseWriter, r *http.Request) 
 	if !s.infraReady(w, r) {
 		return
 	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	items, err := s.Infra.ListCertificates(r.Context(), pathParam(r, "workspace_id"))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -797,6 +907,10 @@ func (s *Server) handleListCertificates(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleGetCertificate(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	item, err := s.Infra.GetCertificate(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "certificate_id"))

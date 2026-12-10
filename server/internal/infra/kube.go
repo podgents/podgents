@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -47,7 +48,7 @@ type NodeObservation struct {
 	KubeletVersion string `json:"kubelet_version,omitempty"`
 	CPUMillicores  int    `json:"cpu_millicores,omitempty"`
 	MemoryBytes    int64  `json:"memory_bytes,omitempty"`
-	PodCount       int    `json:"pods,omitempty"`
+	PodCount       *int   `json:"pods,omitempty"`
 }
 
 // capabilityCheck is a concrete permission attribute (resource + subresource + verb).
@@ -269,10 +270,14 @@ func (p *kubeProber) probe(ctx context.Context, in probeInput, now time.Time) pr
 			readyNodes++
 		}
 	}
-	if readyNodes == 0 {
+	if readyNodes < len(nodes) {
 		result.Degraded = true
 		result.Connectivity.Category = "cluster_fault"
-		result.Connectivity.Detail = "没有就绪节点"
+		if readyNodes == 0 {
+			result.Connectivity.Detail = "没有就绪节点"
+		} else {
+			result.Connectivity.Detail = fmt.Sprintf("部分节点未就绪（%d/%d）", readyNodes, len(nodes))
+		}
 	}
 	return result
 }
@@ -697,7 +702,7 @@ func parseCPU(value string) int {
 	return int(cores * 1000)
 }
 
-// parseMemory converts a Kubernetes memory quantity to bytes. Ki/Mi/Gi/Ti are binary units.
+// parseMemory converts a Kubernetes memory quantity to bytes, supporting binary/decimal suffixes and scientific notation.
 func parseMemory(value string) int64 {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -705,23 +710,40 @@ func parseMemory(value string) int64 {
 	}
 	multipliers := []struct {
 		suffix string
-		factor int64
+		factor float64
 	}{
-		{"Ki", 1024}, {"Mi", 1024 * 1024}, {"Gi", 1024 * 1024 * 1024}, {"Ti", 1024 * 1024 * 1024 * 1024},
-		{"k", 1000}, {"K", 1000}, {"M", 1000 * 1000}, {"G", 1000 * 1000 * 1000}, {"T", 1000 * 1000 * 1000 * 1000},
+		{"Ki", 1024},
+		{"Mi", 1024 * 1024},
+		{"Gi", 1024 * 1024 * 1024},
+		{"Ti", 1024 * 1024 * 1024 * 1024},
+		{"Pi", 1024 * 1024 * 1024 * 1024 * 1024},
+		{"Ei", 1024 * 1024 * 1024 * 1024 * 1024 * 1024},
+		{"k", 1e3}, {"K", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12}, {"P", 1e15}, {"E", 1e18},
 	}
 	for _, item := range multipliers {
 		if strings.HasSuffix(trimmed, item.suffix) {
 			number, err := strconv.ParseFloat(strings.TrimSuffix(trimmed, item.suffix), 64)
-			if err != nil {
+			if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
 				return 0
 			}
-			return int64(number * float64(item.factor))
+			scaled := number * item.factor
+			if scaled >= float64(math.MaxInt64) {
+				return math.MaxInt64
+			}
+			return int64(scaled)
 		}
 	}
-	bytes, err := strconv.ParseInt(trimmed, 10, 64)
-	if err != nil {
-		return 0
+	if bytes, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		if bytes < 0 {
+			return 0
+		}
+		return bytes
 	}
-	return bytes
+	if number, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(number) && !math.IsInf(number, 0) && number >= 0 {
+		if number >= float64(math.MaxInt64) {
+			return math.MaxInt64
+		}
+		return int64(number)
+	}
+	return 0
 }

@@ -22,6 +22,7 @@ export function IngressDialog({
   environment,
   appId,
   appName,
+  apps,
   defaultPort,
   route,
   certificates,
@@ -30,8 +31,9 @@ export function IngressDialog({
 }: {
   open: boolean;
   environment: Environment;
-  appId: string;
+  appId?: string;
   appName?: string;
+  apps?: { id: string; name: string }[];
   defaultPort?: number;
   route: IngressRoute | null;
   certificates: Certificate[];
@@ -41,6 +43,7 @@ export function IngressDialog({
   const { t } = useI18n();
   const session = useSession();
   const { toast } = useToast();
+  const [selectedAppId, setSelectedAppId] = useState(appId ?? "");
   const [host, setHost] = useState("");
   const [path, setPath] = useState("/");
   const [pathType, setPathType] = useState<"prefix" | "exact">("prefix");
@@ -54,12 +57,13 @@ export function IngressDialog({
   const [failure, setFailure] = useState<ApiFailure | null>(null);
 
   const usableCertificates = useMemo(
-    () => certificates.filter((certificate) => certificate.state !== "expired"),
+    () => certificates.filter((certificate) => certificate.state !== "expired" && certificate.state !== "not_yet_valid"),
     [certificates],
   );
 
   useEffect(() => {
     if (!open) return;
+    setSelectedAppId(route?.app_id ?? appId ?? apps?.[0]?.id ?? "");
     setHost(route?.host ?? "");
     setPath(route?.path ?? "/");
     setPathType(route?.path_type ?? "prefix");
@@ -68,20 +72,25 @@ export function IngressDialog({
     setTls(route?.tls ?? false);
     setCertificateId(route?.certificate_id ?? "");
     setFailure(null);
-  }, [open, route, defaultPort]);
+  }, [open, route, appId, apps, defaultPort]);
+
+  const effectiveAppId = route?.app_id ?? appId ?? selectedAppId;
+  const needsAppSelect = !route && !appId && Boolean(apps && apps.length > 0);
+  const resolvedAppName = appName ?? apps?.find((item) => item.id === effectiveAppId)?.name;
 
   const submit = async () => {
-    if (busy || !host.trim()) return;
+    if (busy || !effectiveAppId || !host.trim()) return;
     setBusy(true);
     setFailure(null);
+    const parsedPriority = priority.trim() === "" ? 100 : Number(priority);
     const body = {
-      app_id: route?.app_id ?? appId,
+      app_id: effectiveAppId,
       environment_id: environment.id,
       host: host.trim().toLowerCase(),
       path: path.trim() || "/",
       path_type: pathType,
       service_port: Number(port) || 8080,
-      priority: Number(priority) || 100,
+      priority: Number.isFinite(parsedPriority) ? parsedPriority : 100,
       tls,
       certificate_id: tls ? certificateId || undefined : undefined,
     };
@@ -110,7 +119,7 @@ export function IngressDialog({
       footer={
         <>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" onClick={() => void submit()} disabled={busyVisible || !host.trim() || (tls && !certificateId)}>
+          <Button variant="primary" onClick={() => void submit()} disabled={busyVisible || !effectiveAppId || !host.trim() || (tls && !certificateId)}>
             {busyVisible ? <MosaicSpinner size={14} /> : null}
             {route ? t("common.save") : t("infra.env.addIngress")}
           </Button>
@@ -118,16 +127,34 @@ export function IngressDialog({
       }
     >
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-2 px-3 py-2 text-tiny text-ink-3">
-        {appName ? (
+        {resolvedAppName && !needsAppSelect ? (
           <>
             <span className="text-ink-2">{t("infra.ingress.app")}</span>
-            <span className="font-medium text-ink">{appName}</span>
+            <span className="font-medium text-ink">{resolvedAppName}</span>
             <span className="text-ink-4">·</span>
           </>
         ) : null}
         <span className="text-ink-2">{t("infra.ingress.env")}</span>
         <span className="font-medium text-ink">{environment.name}</span>
       </div>
+      {needsAppSelect ? (
+        <FormField label={t("infra.ingress.app")} htmlFor="ingress-app">
+          <Select value={selectedAppId} onValueChange={setSelectedAppId}>
+            <SelectTrigger id="ingress-app">
+              <SelectValue placeholder={t("infra.ingress.selectApp")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {(apps ?? []).map((app) => (
+                  <SelectItem key={app.id} value={app.id}>
+                    {app.name}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </FormField>
+      ) : null}
       <div className="grid gap-3 desk:grid-cols-2">
         <FormField label={t("infra.ingress.host")} htmlFor="ingress-host" hint={t("infra.ingress.hostHint")}>
           <Input id="ingress-host" value={host} onChange={(event) => setHost(event.target.value)} autoComplete="off" spellCheck={false} placeholder="app.example.com" />

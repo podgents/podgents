@@ -108,6 +108,9 @@ type Service struct {
 	apps             AppValidator
 	alertProvisioner func(ctx context.Context, workspaceID, scopeKind, scopeID, targetName, creatorID string) error
 
+	// probeHTTPClient is an SSRF-hardened client used for ingress connectivity probes when no custom HTTPClient is injected.
+	probeHTTPClient HTTPDoer
+
 	// probeMu guards probeStreaks, the consecutive background probe outcomes used to debounce
 	// visible cluster state.
 	probeMu      sync.Mutex
@@ -157,7 +160,7 @@ func New(pool *pgxpool.Pool, store *vault.Vault, opts Options) *Service {
 		opts.StepLeaseTTL = 2 * time.Minute
 	}
 	if opts.ObservationTTL <= 0 {
-		opts.ObservationTTL = 2 * time.Minute
+		opts.ObservationTTL = 5 * time.Minute
 	}
 	if opts.CertExpiryWarning <= 0 {
 		opts.CertExpiryWarning = 30 * 24 * time.Hour
@@ -171,15 +174,21 @@ func New(pool *pgxpool.Pool, store *vault.Vault, opts Options) *Service {
 	if opts.Resolver == nil {
 		opts.Resolver = net.DefaultResolver
 	}
+	customHTTP := opts.HTTPClient != nil
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: opts.VerifyTimeout}
 	}
+	probeHTTP := opts.HTTPClient
+	if !customHTTP {
+		probeHTTP = newSafeProbeHTTPClient(opts.VerifyTimeout, opts.Resolver)
+	}
 	service := &Service{
-		pool:  pool,
-		vault: store,
-		opts:  opts,
-		now:   func() time.Time { return time.Now().UTC() },
-		newID: func() string { return uuid.NewString() },
+		pool:            pool,
+		vault:           store,
+		opts:            opts,
+		now:             func() time.Time { return time.Now().UTC() },
+		newID:           func() string { return uuid.NewString() },
+		probeHTTPClient: probeHTTP,
 	}
 	service.probe = &kubeProber{client: opts.HTTPClient, timeout: opts.VerifyTimeout}
 	return service

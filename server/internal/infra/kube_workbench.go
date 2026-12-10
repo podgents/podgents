@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -70,6 +71,13 @@ var kubeApplySpecs = map[string]kubeResourceSpec{
 
 var protectedNamespaces = map[string]bool{
 	"default":         true,
+	"kube-system":     true,
+	"kube-public":     true,
+	"kube-node-lease": true,
+}
+
+// systemProtectedNamespaces blocks accidental YAML apply writes into Kubernetes system namespaces.
+var systemProtectedNamespaces = map[string]bool{
 	"kube-system":     true,
 	"kube-public":     true,
 	"kube-node-lease": true,
@@ -210,6 +218,7 @@ type KubeResourceUpdateInput struct {
 type KubeApplyInput struct {
 	YAML             string `json:"yaml"`
 	DefaultNamespace string `json:"default_namespace,omitempty"`
+	DryRun           bool   `json:"dry_run,omitempty"`
 }
 
 // KubeApplyItemResult reports the per-document outcome of applying YAML.
@@ -219,6 +228,7 @@ type KubeApplyItemResult struct {
 	Namespace  string `json:"namespace,omitempty"`
 	Name       string `json:"name"`
 	Action     string `json:"action"` // created | updated | error
+	DryRun     bool   `json:"dry_run,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 
@@ -537,7 +547,7 @@ func (s *Service) ListKubeResources(ctx context.Context, workspaceID, clusterID,
 	if ns == "_all" {
 		ns = ""
 	}
-	if ns != "" && !validateKubeIdentifier(ns) {
+	if ns != "" && validateNamespace(ns) != nil {
 		return KubeResourceList{}, errInvalid("namespace", "invalid")
 	}
 	client, err := s.ClusterClientFor(ctx, workspaceID, clusterID)
@@ -652,7 +662,7 @@ func (s *Service) GetKubeResource(ctx context.Context, workspaceID, clusterID, a
 	if !validateKubeIdentifier(name) {
 		return KubeResourceDetail{}, errInvalid("name", "invalid")
 	}
-	if spec.Namespaced && !validateKubeIdentifier(ns) {
+	if spec.Namespaced && validateNamespace(ns) != nil {
 		return KubeResourceDetail{}, errInvalid("namespace", "invalid")
 	}
 	client, err := s.ClusterClientFor(ctx, workspaceID, clusterID)
@@ -738,7 +748,7 @@ func (s *Service) UpdateKubeResource(ctx context.Context, workspaceID, clusterID
 	if !validateKubeIdentifier(name) {
 		return KubeResourceDetail{}, errInvalid("name", "invalid")
 	}
-	if spec.Namespaced && !validateKubeIdentifier(ns) {
+	if spec.Namespaced && validateNamespace(ns) != nil {
 		return KubeResourceDetail{}, errInvalid("namespace", "invalid")
 	}
 	if strings.TrimSpace(in.YAML) == "" {
@@ -773,13 +783,17 @@ func (s *Service) UpdateKubeResource(ctx context.Context, workspaceID, clusterID
 	if status < 200 || status >= 300 {
 		return KubeResourceDetail{}, kubeHTTPError(status, payload, spec.Key)
 	}
-	s.recordKubeAudit(ctx, workspaceID, actorID, "infra.k8s.resource_update", clusterID, map[string]any{
+	auditAction := "infra.k8s.resource_update"
+	if spec.Key == "secrets" {
+		auditAction = "infra.k8s.secret_update"
+	}
+	s.recordKubeAudit(ctx, workspaceID, actorID, auditAction, clusterID, map[string]any{
 		"kind": spec.Key, "namespace": ns, "name": name,
 	}, meta)
 	return s.getKubeResourceWithClient(callCtx, client, spec, ns, name, true)
 }
 
-// ApplyKubeYAML parses multi-document YAML manifests and creates or updates each resource in the cluster.
+// ApplyKubeYAML parses multi-document YAML manifests and creates, updates, or dry-run previews each resource in the cluster.
 func (s *Service) ApplyKubeYAML(ctx context.Context, workspaceID, clusterID, actorID string, in KubeApplyInput, meta RequestMeta) ([]KubeApplyItemResult, error) {
 	rawYAML := strings.TrimSpace(in.YAML)
 	if rawYAML == "" {
@@ -792,7 +806,7 @@ func (s *Service) ApplyKubeYAML(ctx context.Context, workspaceID, clusterID, act
 	if defaultNS == "" || defaultNS == "_all" {
 		defaultNS = "default"
 	}
-	if !validateKubeIdentifier(defaultNS) {
+	if validateNamespace(defaultNS) != nil {
 		return nil, errInvalid("default_namespace", "invalid")
 	}
 	docs, err := parseMultiYAMLObjects([]byte(rawYAML))
@@ -811,17 +825,19 @@ func (s *Service) ApplyKubeYAML(ctx context.Context, workspaceID, clusterID, act
 	}
 	callCtx, cancel := context.WithTimeout(ctx, client.Timeout()*2)
 	defer cancel()
-	results := s.applyKubeDocsWithClient(callCtx, client, docs, defaultNS)
+	results := s.applyKubeDocsWithClient(callCtx, client, docs, defaultNS, in.DryRun)
 
-	appliedSummary := make([]map[string]any, 0, len(results))
-	for _, r := range results {
-		appliedSummary = append(appliedSummary, map[string]any{
-			"kind": r.Kind, "namespace": r.Namespace, "name": r.Name, "action": r.Action,
-		})
+	if !in.DryRun {
+		appliedSummary := make([]map[string]any, 0, len(results))
+		for _, r := range results {
+			appliedSummary = append(appliedSummary, map[string]any{
+				"kind": r.Kind, "namespace": r.Namespace, "name": r.Name, "action": r.Action,
+			})
+		}
+		s.recordKubeAudit(ctx, workspaceID, actorID, "infra.k8s.apply", clusterID, map[string]any{
+			"count": len(results), "results": appliedSummary,
+		}, meta)
 	}
-	s.recordKubeAudit(ctx, workspaceID, actorID, "infra.k8s.apply", clusterID, map[string]any{
-		"count": len(results), "results": appliedSummary,
-	}, meta)
 	return results, nil
 }
 
@@ -843,14 +859,14 @@ func YAMLContainsSecret(rawYAML string) (bool, error) {
 	return false, nil
 }
 
-func (s *Service) applyKubeDocsWithClient(ctx context.Context, client *ClusterClient, docs []map[string]any, defaultNS string) []KubeApplyItemResult {
+func (s *Service) applyKubeDocsWithClient(ctx context.Context, client *ClusterClient, docs []map[string]any, defaultNS string, dryRun bool) []KubeApplyItemResult {
 	results := make([]KubeApplyItemResult, 0, len(docs))
 	for _, doc := range docs {
 		apiVersion := strings.TrimSpace(stringFrom(doc["apiVersion"]))
 		kind := strings.TrimSpace(stringFrom(doc["kind"]))
 		name := strings.TrimSpace(nestedString(doc, "metadata", "name"))
 		namespace := strings.TrimSpace(nestedString(doc, "metadata", "namespace"))
-		res := KubeApplyItemResult{APIVersion: apiVersion, Kind: kind, Namespace: namespace, Name: name}
+		res := KubeApplyItemResult{APIVersion: apiVersion, Kind: kind, Namespace: namespace, Name: name, DryRun: dryRun}
 		spec, ok := kubeApplySpecs[apiVersion+"/"+kind]
 		if !ok {
 			res.Action = "error"
@@ -871,15 +887,27 @@ func (s *Service) applyKubeDocsWithClient(ctx context.Context, client *ClusterCl
 					metadata["namespace"] = namespace
 				}
 			}
-			if !validateKubeIdentifier(namespace) {
+			if validateNamespace(namespace) != nil {
 				res.Action = "error"
 				res.Error = "invalid metadata.namespace"
 				results = append(results, res)
 				continue
 			}
 			res.Namespace = namespace
+			if systemProtectedNamespaces[namespace] {
+				res.Action = "error"
+				res.Error = fmt.Sprintf("writes to protected system namespace %q are not allowed", namespace)
+				results = append(results, res)
+				continue
+			}
 		} else {
 			res.Namespace = ""
+			if spec.Key == "namespaces" && systemProtectedNamespaces[name] {
+				res.Action = "error"
+				res.Error = fmt.Sprintf("modifying protected system namespace %q is not allowed", name)
+				results = append(results, res)
+				continue
+			}
 		}
 
 		// Probe existence to distinguish created vs updated, then use Server-Side Apply
@@ -910,6 +938,9 @@ func (s *Service) applyKubeDocsWithClient(ctx context.Context, client *ClusterCl
 			continue
 		}
 		ssaPath := spec.itemPath(namespace, name) + "?fieldManager=podgents-workbench&force=true"
+		if dryRun {
+			ssaPath += "&dryRun=All"
+		}
 		patchStatus, patchBody, patchErr := client.DoRaw(ctx, http.MethodPatch, ssaPath, yamlBody, "application/apply-patch+yaml", 2<<20)
 		if patchErr != nil {
 			res.Action = "error"
@@ -942,7 +973,7 @@ func (s *Service) DeleteKubeResource(ctx context.Context, workspaceID, clusterID
 	if !validateKubeIdentifier(name) {
 		return errInvalid("name", "invalid")
 	}
-	if spec.Namespaced && !validateKubeIdentifier(ns) {
+	if spec.Namespaced && validateNamespace(ns) != nil {
 		return errInvalid("namespace", "invalid")
 	}
 	if spec.Key == "namespaces" && protectedNamespaces[name] {
@@ -975,7 +1006,7 @@ func (s *Service) ScaleKubeWorkload(ctx context.Context, workspaceID, clusterID,
 	}
 	ns := strings.TrimSpace(in.Namespace)
 	name := strings.TrimSpace(in.Name)
-	if !validateKubeIdentifier(ns) {
+	if validateNamespace(ns) != nil {
 		return errInvalid("namespace", "invalid")
 	}
 	if !validateKubeIdentifier(name) {
@@ -1013,7 +1044,7 @@ func (s *Service) RestartKubeWorkload(ctx context.Context, workspaceID, clusterI
 	}
 	ns := strings.TrimSpace(in.Namespace)
 	name := strings.TrimSpace(in.Name)
-	if !validateKubeIdentifier(ns) {
+	if validateNamespace(ns) != nil {
 		return errInvalid("namespace", "invalid")
 	}
 	if !validateKubeIdentifier(name) {
@@ -1071,10 +1102,17 @@ func (s *Service) SetKubeNodeSchedulable(ctx context.Context, workspaceID, clust
 	if status < 200 || status >= 300 {
 		return kubeHTTPError(status, payload, "nodes")
 	}
-	// Keep the local node mirror aligned with live schedulability when a DB pool is available.
+	// Keep the local node mirror aligned with live schedulability and reset drained state on uncordon.
 	if s.pool != nil {
 		_, _ = s.pool.Exec(ctx, `
-			UPDATE cluster_nodes SET schedulable = $4, updated_at = $5, version = version + 1
+			UPDATE cluster_nodes
+			SET schedulable = $4,
+			    state = CASE
+			        WHEN $4 AND state = 'drained' THEN CASE WHEN ready THEN 'ready' ELSE 'not_ready' END
+			        ELSE state
+			    END,
+			    drained_at = CASE WHEN $4 AND state = 'drained' THEN NULL ELSE drained_at END,
+			    updated_at = $5, version = version + 1
 			WHERE workspace_id = $1 AND cluster_id = $2 AND name = $3`,
 			workspaceID, clusterID, nodeName, !in.Unschedulable, s.now())
 	}
@@ -1128,7 +1166,7 @@ func (s *Service) CreateKubeNamespace(ctx context.Context, workspaceID, clusterI
 func (s *Service) TriggerKubeCronJob(ctx context.Context, workspaceID, clusterID, actorID string, in KubeCronJobTriggerInput, meta RequestMeta) (map[string]any, error) {
 	ns := strings.TrimSpace(in.Namespace)
 	name := strings.TrimSpace(in.Name)
-	if !validateKubeIdentifier(ns) {
+	if validateNamespace(ns) != nil {
 		return nil, errInvalid("namespace", "invalid")
 	}
 	if !validateKubeIdentifier(name) {
@@ -1159,20 +1197,28 @@ func (s *Service) TriggerKubeCronJob(ctx context.Context, workspaceID, clusterID
 	suffix := fmt.Sprintf("-manual-%d", s.now().Unix())
 	jobName := name
 	if len(jobName)+len(suffix) > 63 {
-		jobName = strings.TrimRight(jobName[:63-len(suffix)], "-")
+		jobName = strings.TrimRight(jobName[:63-len(suffix)], "-.")
+	}
+	if jobName == "" {
+		jobName = "job"
 	}
 	jobName += suffix
+	jobMetadata := map[string]any{
+		"name":      jobName,
+		"namespace": ns,
+	}
+	templateMeta, _ := jobTemplate["metadata"].(map[string]any)
+	if labels := stringMapFrom(templateMeta["labels"]); len(labels) > 0 {
+		jobMetadata["labels"] = labels
+	}
+	annotations := stringMapFrom(templateMeta["annotations"])
+	annotations["cronjob.kubernetes.io/instantiate"] = "manual"
+	jobMetadata["annotations"] = annotations
 	jobPayload, _ := json.Marshal(map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "Job",
-		"metadata": map[string]any{
-			"name":      jobName,
-			"namespace": ns,
-			"annotations": map[string]string{
-				"cronjob.kubernetes.io/instantiate": "manual",
-			},
-		},
-		"spec": jobSpec,
+		"metadata":   jobMetadata,
+		"spec":       jobSpec,
 	})
 	createStatus, createBody, createErr := client.DoRaw(callCtx, http.MethodPost, kubeResourceSpecs["jobs"].listPath(ns), jobPayload, "application/json", 2<<20)
 	if createErr != nil {
@@ -1194,7 +1240,7 @@ func (s *Service) OpenKubePodLogs(ctx context.Context, workspaceID, clusterID, n
 	ns := strings.TrimSpace(namespace)
 	pod = strings.TrimSpace(pod)
 	container = strings.TrimSpace(container)
-	if !validateKubeIdentifier(ns) {
+	if validateNamespace(ns) != nil {
 		return nil, errInvalid("namespace", "invalid")
 	}
 	if !validateKubeIdentifier(pod) {
@@ -1228,12 +1274,12 @@ func (s *Service) OpenKubePodLogs(ctx context.Context, workspaceID, clusterID, n
 		params.Set("follow", "true")
 	}
 	path := "/api/v1/namespaces/" + url.PathEscape(ns) + "/pods/" + url.PathEscape(pod) + "/log?" + params.Encode()
-	body, status, err := client.Stream(ctx, path)
+	body, status, errBody, err := client.StreamWithErrorBody(ctx, path)
 	if err != nil {
 		return nil, kubeTransportError(err)
 	}
 	if status < 200 || status >= 300 || body == nil {
-		return nil, kubeHTTPError(status, nil, "pods/log")
+		return nil, kubeHTTPError(status, errBody, "pods/log")
 	}
 	return body, nil
 }
@@ -1244,15 +1290,21 @@ func (s *Service) recordKubeAudit(ctx context.Context, workspaceID, actorID, act
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		slog.Default().Warn("kube_audit_begin_failed", "action", action, "cluster_id", clusterID, "error", err)
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_ = audit.Write(ctx, tx, audit.Entry{
+	if err := audit.Write(ctx, tx, audit.Entry{
 		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
 		Action: action, TargetKind: "cluster", TargetID: clusterID,
 		RequestID: meta.RequestID, TraceID: meta.TraceID, Details: details,
-	})
-	_ = tx.Commit(ctx)
+	}); err != nil {
+		slog.Default().Warn("kube_audit_write_failed", "action", action, "cluster_id", clusterID, "error", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		slog.Default().Warn("kube_audit_commit_failed", "action", action, "cluster_id", clusterID, "error", err)
+	}
 }
 
 // --- Resource normalization helpers ---
@@ -1426,10 +1478,60 @@ func summarizePod(obj map[string]any, metrics map[string]KubeResourceTotals) map
 	}
 	statuses := sliceFrom(nestedValue(obj, "status", "containerStatuses"))
 	specContainers := sliceFrom(nestedValue(obj, "spec", "containers"))
+	initStatuses := sliceFrom(nestedValue(obj, "status", "initContainerStatuses"))
+	specInitContainers := sliceFrom(nestedValue(obj, "spec", "initContainers"))
 	totalContainers := len(specContainers)
 	readyContainers := 0
 	restarts := 0
 	waitingReason := ""
+	initContainers := make([]map[string]any, 0, len(specInitContainers))
+	initStatusByName := map[string]map[string]any{}
+	completedInits := 0
+	for _, raw := range initStatuses {
+		cs, _ := raw.(map[string]any)
+		cname := stringFrom(cs["name"])
+		initStatusByName[cname] = cs
+		restarts += int(int64From(cs["restartCount"], 0))
+		terminated := nestedValue(cs, "state", "terminated")
+		if terminated != nil && int64From(nestedValue(cs, "state", "terminated", "exitCode"), -1) == 0 {
+			completedInits++
+			continue
+		}
+		if waitingReason == "" {
+			if reason := nestedString(cs, "state", "waiting", "reason"); reason != "" && reason != "PodInitializing" {
+				waitingReason = "Init:" + reason
+			} else if reason := nestedString(cs, "state", "terminated", "reason"); reason != "" {
+				waitingReason = "Init:" + reason
+			} else if nestedValue(cs, "state", "running") != nil {
+				waitingReason = fmt.Sprintf("Init:%d/%d", completedInits, len(specInitContainers))
+			}
+		}
+	}
+	for _, raw := range specInitContainers {
+		c, _ := raw.(map[string]any)
+		cname := stringFrom(c["name"])
+		cs := initStatusByName[cname]
+		state := "waiting"
+		reason := ""
+		if cs != nil {
+			if nestedValue(cs, "state", "running") != nil {
+				state = "running"
+			} else if nestedValue(cs, "state", "terminated") != nil {
+				state = "terminated"
+				reason = nestedString(cs, "state", "terminated", "reason")
+			} else {
+				reason = nestedString(cs, "state", "waiting", "reason")
+			}
+		}
+		initContainers = append(initContainers, map[string]any{
+			"name":     cname,
+			"image":    stringFrom(c["image"]),
+			"ready":    boolFrom(cs["ready"]),
+			"restarts": int(int64From(cs["restartCount"], 0)),
+			"state":    state,
+			"reason":   reason,
+		})
+	}
 	containers := make([]map[string]any, 0, len(specContainers))
 	statusByName := map[string]map[string]any{}
 	for _, raw := range statuses {
@@ -1497,6 +1599,7 @@ func summarizePod(obj map[string]any, metrics map[string]KubeResourceTotals) map
 		"owner_kind":       ownerKind,
 		"owner_name":       ownerName,
 		"containers":       containers,
+		"init_containers":  initContainers,
 		"created_at":       nestedString(obj, "metadata", "creationTimestamp"),
 	}
 	if metrics != nil {
@@ -1785,9 +1888,31 @@ func parseEventItems(payload []byte) []KubeEventItem {
 		})
 	}
 	sort.Slice(events, func(i, j int) bool {
+		ti, oki := parseEventTime(events[i].LastTimestamp)
+		tj, okj := parseEventTime(events[j].LastTimestamp)
+		if oki && okj && !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if oki != okj {
+			return oki
+		}
 		return events[i].LastTimestamp > events[j].LastTimestamp
 	})
 	return events
+}
+
+func parseEventTime(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return parsed, true
+	}
+	if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return parsed, true
+	}
+	return time.Time{}, false
 }
 
 func parseMetricsMap(kind string, payload []byte) map[string]KubeResourceTotals {
