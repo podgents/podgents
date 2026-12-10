@@ -370,10 +370,10 @@ func (s *Service) checkConnectionReferencesTx(ctx context.Context, tx pgx.Tx, wo
 	}
 	if appCount > 0 || configCount > 0 || agentCount > 0 {
 		return v1.NewAPIError(v1.ErrConflict, map[string]any{
-			"reason":           "connection_in_use",
-			"apps":             appCount,
-			"app_env_configs":  configCount,
-			"agents":           agentCount,
+			"reason":          "connection_in_use",
+			"apps":            appCount,
+			"app_env_configs": configCount,
+			"agents":          agentCount,
 		})
 	}
 	return nil

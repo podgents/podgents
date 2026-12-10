@@ -303,8 +303,8 @@ func (s *Service) ResolveDeployConflict(ctx context.Context, workspaceID, appID,
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var (
-		state, trunkBranch, trunkSHA         string
-		mergeBranches                        []string
+		state, trunkBranch, trunkSHA          string
+		mergeBranches                         []string
 		headsRaw, conflictRaw, resolutionsRaw []byte
 	)
 	err = tx.QueryRow(ctx, `

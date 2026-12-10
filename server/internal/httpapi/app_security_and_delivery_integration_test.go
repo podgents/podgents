@@ -322,7 +322,7 @@ func TestCancelledDeployDoesNotAdvanceOnBuildSuccess(t *testing.T) {
 	// Even if a stale build result arrives as succeeded, deploy must remain cancelled and never trigger a release.
 	_ = env.request(http.MethodPost, "/api/v1/machines/app-builds/"+buildID+"/result", machineToken, map[string]any{
 		"state": "succeeded", "stage": "succeeded",
-		"commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"commit_sha":   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"image_digest": t14Digest1, "architecture": "amd64", "os": "linux",
 	})
 
