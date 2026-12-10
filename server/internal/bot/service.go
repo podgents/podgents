@@ -705,6 +705,10 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, agentID string,
 	}
 
 	cfg := existing
+	// Re-align stale delegator when a previously public disabled Bot was converted to private.
+	if agentVisibility == "private" && cfg.DelegatedBy != item.CreatedBy && in.DelegatedBy == nil && actor.UserID == item.CreatedBy {
+		cfg.DelegatedBy = item.CreatedBy
+	}
 	if err := applyConfigPatch(&cfg, item, in); err != nil {
 		return View{}, err
 	}

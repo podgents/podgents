@@ -8,7 +8,6 @@ import { AgentStage, type ActiveTask } from "@/components/agents/AgentStage";
 import { AgentTaskFeed } from "@/components/agents/AgentTaskFeed";
 import { botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { draftFrom, toAgentWrite } from "@/components/agents/draft";
-import { BotWorkbench } from "@/components/bot/BotWorkbench";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { AgentOpsSection } from "@/components/ops/AgentOpsSection";
 import { ConfirmDialog, memberName } from "@/components/settings/shared";
@@ -262,7 +261,11 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
   }
 
   if (isUnifiedBot) {
-    return <BotWorkbench agentId={agent.id} mode="page" />;
+    return (
+      <PagePad wide>
+        <StatePanel kind="loading" title={t("common.loading")} />
+      </PagePad>
+    );
   }
 
   return (

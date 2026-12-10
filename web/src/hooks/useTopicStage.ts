@@ -42,6 +42,10 @@ export interface UseTopicRemoteStageOptions {
   onControlChanged?: () => void;
 }
 
+export interface TopicRemoteStageController extends Omit<RemoteStageController, "acquireControl"> {
+  acquireControl: (takeoverId?: string, sessionName?: string, agentId?: string) => void;
+}
+
 /**
  * Manages an on-demand WebSocket stage stream scoped to one topic agent session,
  * sharing the RemoteStageController contract with BotRemoteStageViewport.
@@ -58,7 +62,7 @@ export function useTopicRemoteStage({
   expanded,
   onControlError,
   onControlChanged,
-}: UseTopicRemoteStageOptions): RemoteStageController {
+}: UseTopicRemoteStageOptions): TopicRemoteStageController {
   const workspaceId = config.workspaceId ?? "";
   const [pageHidden, setPageHidden] = useState(
     () => typeof document !== "undefined" && document.visibilityState === "hidden",
@@ -81,9 +85,18 @@ export function useTopicRemoteStage({
 
   const wsRef = useRef<WebSocket | null>(null);
   const connectedSessionRef = useRef<string | null>(null);
+  const supportedRef = useRef(supported);
+  supportedRef.current = supported;
+  const agentIdRef = useRef(agentId);
+  agentIdRef.current = agentId;
   const takeoverIdRef = useRef<string | undefined>(takeoverId);
   takeoverIdRef.current = takeoverId;
-  const pendingAcquireRef = useRef<{ requested: boolean; takeoverId?: string; sessionName?: string }>({
+  const pendingAcquireRef = useRef<{
+    requested: boolean;
+    takeoverId?: string;
+    sessionName?: string;
+    agentId?: string;
+  }>({
     requested: false,
   });
   const expandedRef = useRef(expanded);
@@ -111,12 +124,25 @@ export function useTopicRemoteStage({
     setFrameHeight(0);
   }, [topicId, agentId, sessionName]);
 
+  // Clear queued takeover control requests on topic changes or when switching away from the target agent.
+  useEffect(() => {
+    pendingAcquireRef.current = { requested: false };
+  }, [topicId]);
+
+  useEffect(() => {
+    const pending = pendingAcquireRef.current;
+    if (pending.requested && pending.agentId && pending.agentId !== agentId) {
+      pendingAcquireRef.current = { requested: false };
+    }
+  }, [agentId]);
+
   const shouldConnect = Boolean(
     active && supported && !pageHidden && workspaceId && config.token && topicId && agentId && sessionName,
   );
 
   useEffect(() => {
     if (!shouldConnect || !topicId || !agentId) {
+      pendingAcquireRef.current = { requested: false };
       if (wsRef.current) {
         try {
           wsRef.current.close();
@@ -170,6 +196,7 @@ export function useTopicRemoteStage({
           setErrorReason(null);
           if (pendingAcquireRef.current.requested) {
             const pending = pendingAcquireRef.current;
+            const agentMatches = !pending.agentId || pending.agentId === agentId;
             const sessionMatches =
               !pending.sessionName ||
               pending.sessionName === connectedSessionRef.current ||
@@ -179,7 +206,7 @@ export function useTopicRemoteStage({
                   isVirtualDesktopStageSession(pending.sessionName) &&
                   isVirtualDesktopStageSession(connectedSessionRef.current),
               );
-            if (sessionMatches) {
+            if (agentMatches && sessionMatches) {
               const targetTakeover = pending.takeoverId ?? takeoverIdRef.current;
               pendingAcquireRef.current = { requested: false };
               setControlBusy(true);
@@ -311,37 +338,46 @@ export function useTopicRemoteStage({
     }
   }, [expanded, youAreController]);
 
-  const acquireControl = useCallback((overrideTakeoverId?: string, overrideSessionName?: string) => {
-    const targetTakeover = overrideTakeoverId ?? takeoverIdRef.current;
-    const ws = wsRef.current;
-    const sessionMatches =
-      !overrideSessionName ||
-      overrideSessionName === connectedSessionRef.current ||
-      Boolean(
-        connectedSessionRef.current &&
-          isVirtualDesktopStageSession(overrideSessionName) &&
-          isVirtualDesktopStageSession(connectedSessionRef.current),
-      );
-    if (ws && ws.readyState === WebSocket.OPEN && sessionMatches) {
-      setControlBusy(true);
-      try {
-        ws.send(
-          JSON.stringify({
-            type: "control_acquire",
-            ...(targetTakeover ? { takeover_id: targetTakeover } : {}),
-          }),
-        );
-      } catch {
-        setControlBusy(false);
+  const acquireControl = useCallback(
+    (overrideTakeoverId?: string, overrideSessionName?: string, overrideAgentId?: string) => {
+      const targetAgentId = overrideAgentId ?? agentIdRef.current ?? undefined;
+      if ((!overrideAgentId || overrideAgentId === agentIdRef.current) && !supportedRef.current) {
+        return;
       }
-      return;
-    }
-    pendingAcquireRef.current = {
-      requested: true,
-      takeoverId: targetTakeover,
-      sessionName: overrideSessionName,
-    };
-  }, []);
+      const targetTakeover = overrideTakeoverId ?? takeoverIdRef.current;
+      const ws = wsRef.current;
+      const agentMatches = !targetAgentId || targetAgentId === agentIdRef.current;
+      const sessionMatches =
+        !overrideSessionName ||
+        overrideSessionName === connectedSessionRef.current ||
+        Boolean(
+          connectedSessionRef.current &&
+            isVirtualDesktopStageSession(overrideSessionName) &&
+            isVirtualDesktopStageSession(connectedSessionRef.current),
+        );
+      if (ws && ws.readyState === WebSocket.OPEN && agentMatches && sessionMatches) {
+        setControlBusy(true);
+        try {
+          ws.send(
+            JSON.stringify({
+              type: "control_acquire",
+              ...(targetTakeover ? { takeover_id: targetTakeover } : {}),
+            }),
+          );
+        } catch {
+          setControlBusy(false);
+        }
+        return;
+      }
+      pendingAcquireRef.current = {
+        requested: true,
+        takeoverId: targetTakeover,
+        sessionName: overrideSessionName,
+        agentId: targetAgentId,
+      };
+    },
+    [],
+  );
 
   const releaseControl = useCallback(() => {
     pendingAcquireRef.current = { requested: false };

@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { TopicStagePanel, type TopicStageAgentOption } from "@/components/topics/TopicStagePanel";
 import { TopicStageWindow } from "@/components/topics/TopicStageWindow";
 import type { RemoteStageController } from "@/hooks/useBot";
+import { useTopicRemoteStage, type UseTopicRemoteStageOptions } from "@/hooks/useTopicStage";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
+import * as topicStageApi from "@/lib/topicStage";
 import {
   botBrowserSessionName,
   readTopicStageDisplayMode,
@@ -212,5 +214,162 @@ describe("TopicStageWindow (window mode)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "展开" }));
     expect(onToggleExpanded).toHaveBeenCalledWith(true);
+  });
+});
+
+class FakeStageWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  static instances: FakeStageWebSocket[] = [];
+
+  readyState = FakeStageWebSocket.CONNECTING;
+  sent: string[] = [];
+  private listeners = new Map<string, Array<(ev: { data?: string }) => void>>();
+
+  constructor(public url: string) {
+    FakeStageWebSocket.instances.push(this);
+  }
+
+  addEventListener(type: string, cb: (ev: { data?: string }) => void) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(cb);
+    this.listeners.set(type, list);
+  }
+
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  close() {
+    this.readyState = FakeStageWebSocket.CLOSED;
+  }
+
+  emitOpen() {
+    this.readyState = FakeStageWebSocket.OPEN;
+    for (const cb of this.listeners.get("open") ?? []) cb({});
+  }
+}
+
+describe("useTopicRemoteStage pending acquireControl lifecycle", () => {
+  const originalWebSocket = globalThis.WebSocket;
+  const baseConfig = { baseUrl: "http://localhost:8080", token: "tok", workspaceId: "ws-1" };
+
+  beforeEach(() => {
+    FakeStageWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeStageWebSocket);
+    vi.spyOn(topicStageApi, "createTopicStageTicket").mockImplementation(async (_cfg, _ws, _topic, body) => ({
+      ticket: "tkt",
+      expires_at: "2026-12-11T00:00:00Z",
+      websocket_path: "/ws/stage",
+      machine_id: "m1",
+      machine_name: "mac-studio",
+      session_name: body.session_name ?? "bot-849c4ce4959c",
+    }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.stubGlobal("WebSocket", originalWebSocket);
+  });
+
+  it("ignores acquireControl while unsupported and clears queued requests when closing or switching topics", async () => {
+    const { result, rerender } = renderHook((props: UseTopicRemoteStageOptions) => useTopicRemoteStage(props), {
+      initialProps: {
+        config: baseConfig,
+        topicId: "t1",
+        agentId: "a1",
+        sessionName: "bot-a1",
+        supported: false,
+        active: true,
+        expanded: false,
+      },
+    });
+
+    // Clicking takeover while offline/unsupported must not queue a future auto-acquire.
+    act(() => {
+      result.current.acquireControl("tk-offline");
+    });
+
+    rerender({
+      config: baseConfig,
+      topicId: "t1",
+      agentId: "a1",
+      sessionName: "bot-a1",
+      supported: true,
+      active: true,
+      expanded: false,
+    });
+    await waitFor(() => expect(FakeStageWebSocket.instances.length).toBe(1));
+    act(() => {
+      FakeStageWebSocket.instances[0]!.emitOpen();
+    });
+    expect(FakeStageWebSocket.instances[0]!.sent).toEqual([]);
+
+    // Queueing takeover while closed and then closing again clears stale pending acquire.
+    rerender({
+      config: baseConfig,
+      topicId: "t1",
+      agentId: "a1",
+      sessionName: "bot-a1",
+      supported: true,
+      active: false,
+      expanded: false,
+    });
+    act(() => {
+      result.current.acquireControl("tk-stale", "bot-a1", "a1");
+    });
+    rerender({
+      config: baseConfig,
+      topicId: "t2",
+      agentId: "a1",
+      sessionName: "bot-a1",
+      supported: true,
+      active: true,
+      expanded: false,
+    });
+    await waitFor(() => expect(FakeStageWebSocket.instances.length).toBe(2));
+    act(() => {
+      FakeStageWebSocket.instances[1]!.emitOpen();
+    });
+    expect(FakeStageWebSocket.instances[1]!.sent).toEqual([]);
+  });
+
+  it("preserves queued takeover acquire across surface and target-agent switch on open", async () => {
+    const { result, rerender } = renderHook((props: UseTopicRemoteStageOptions) => useTopicRemoteStage(props), {
+      initialProps: {
+        config: baseConfig,
+        topicId: "t1",
+        agentId: "a1",
+        sessionName: "topic-t1-a1",
+        supported: false,
+        active: false,
+        expanded: false,
+      } as UseTopicRemoteStageOptions,
+    });
+
+    // Clicking BotTakeoverCard for another online bot queues acquire for that target agent and virtual session.
+    act(() => {
+      result.current.acquireControl("tk-vdesktop", "__virtual_desktop__", "bot-2");
+    });
+    rerender({
+      config: baseConfig,
+      topicId: "t1",
+      agentId: "bot-2",
+      sessionName: "__virtual_desktop__",
+      takeoverId: "tk-vdesktop",
+      supported: true,
+      active: true,
+      expanded: true,
+    });
+
+    await waitFor(() => expect(FakeStageWebSocket.instances.length).toBe(1));
+    act(() => {
+      FakeStageWebSocket.instances[0]!.emitOpen();
+    });
+    expect(FakeStageWebSocket.instances[0]!.sent).toEqual([
+      JSON.stringify({ type: "control_acquire", takeover_id: "tk-vdesktop" }),
+    ]);
   });
 });

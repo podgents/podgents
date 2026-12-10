@@ -1085,7 +1085,10 @@ export function TopicConversationPane({
         return;
       }
       const nextSession = openTakeoverInTopicStage(takeover);
-      remoteStage.acquireControl(takeover.id, nextSession);
+      const targetStageAgent = stageAgents.find((item) => item.id === takeover.agent_id);
+      if (targetStageAgent && targetStageAgent.machineState !== "offline") {
+        remoteStage.acquireControl(takeover.id, nextSession, takeover.agent_id);
+      }
     },
     [
       workspaceId,
@@ -1097,6 +1100,7 @@ export function TopicConversationPane({
       localizeFailure,
       topicTakeoversState,
       openTakeoverInTopicStage,
+      stageAgents,
       remoteStage.acquireControl,
     ],
   );
