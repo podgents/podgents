@@ -210,9 +210,7 @@ export function MessageItem({
               </div>
               {failure.hint ? <p className="m-0 text-tiny text-ink-3">{failure.hint}</p> : null}
             </div>
-          ) : message.body_format === "attachment_only" ? null : message.blocks &&
-            message.blocks.length > 0 &&
-            message.body_format !== "code" ? (
+          ) : message.blocks && message.blocks.length > 0 && message.body_format !== "code" ? (
             <MessageBlocks
               message={message}
               attachments={attachmentContext}
@@ -220,16 +218,36 @@ export function MessageItem({
               config={config}
               isTopicOwner={isTopicOwner}
               compactLayout={compactLayout}
+              hideBody={message.body_format === "attachment_only"}
               onSubmitInteraction={onSubmitInteraction}
               onQuickReply={onQuickReply}
             />
           ) : (
-            <MessageBody
-              body={message.body ?? ""}
-              bodyFormat={message.body_format}
-              attachments={attachmentContext}
-              mentionNames={mentionNames}
-            />
+            <>
+              {message.body_format !== "attachment_only" ? (
+                <MessageBody
+                  body={message.body ?? ""}
+                  bodyFormat={message.body_format}
+                  attachments={attachmentContext}
+                  mentionNames={mentionNames}
+                />
+              ) : null}
+              {message.blocks && message.blocks.length > 0 ? (
+                <div className="mt-2.5">
+                  <MessageBlocks
+                    message={message}
+                    attachments={attachmentContext}
+                    mentionNames={mentionNames}
+                    config={config}
+                    isTopicOwner={isTopicOwner}
+                    compactLayout={compactLayout}
+                    hideBody
+                    onSubmitInteraction={onSubmitInteraction}
+                    onQuickReply={onQuickReply}
+                  />
+                </div>
+              ) : null}
+            </>
           )}
 
           {unreferenced.length > 0 ? (

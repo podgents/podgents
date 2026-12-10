@@ -25,7 +25,7 @@ const TONE_VALUE: Record<SemanticTone, string> = {
   ok: "text-ok",
   warn: "text-warn",
   err: "text-err",
-  run: "text-brand-500",
+  run: "text-brand-soft",
 };
 
 /** Compact KPI grid with tabular values, semantic tone indicators, deltas, and mini sparklines. */

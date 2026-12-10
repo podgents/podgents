@@ -42,7 +42,7 @@ const TONE_TEXT: Record<SemanticTone, string> = {
   ok: "text-ok",
   warn: "text-warn",
   err: "text-err",
-  run: "text-brand-500",
+  run: "text-brand-soft",
 };
 
 const TONE_DOT: Record<SemanticTone, string> = {

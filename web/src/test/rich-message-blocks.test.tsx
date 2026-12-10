@@ -290,4 +290,40 @@ describe("Confirm, Actions, DataViz, and Engineering blocks", () => {
     const ok = pinWidgetToConsole("ws-test", "user-test", { kind: "app", targetId: "app-1", size: "3x2" }, "Custom");
     expect(ok).toBe(true);
   });
+
+  it("blocks out-of-range numeric submissions and handles quick-reply errors cleanly", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const onQuickReply = vi.fn().mockRejectedValue(new Error("network"));
+    const blocks: MessageBlock[] = [
+      {
+        id: "form_num",
+        type: "form",
+        title: "Scale",
+        fields: [{ name: "count", label: "Count", type: "number", min: 1, max: 5, default: 9 }],
+      },
+      {
+        id: "act_err",
+        type: "actions",
+        items: [{ id: "a1", label: "Retry deploy", kind: "reply" }],
+      },
+    ];
+
+    render(
+      <Wrapper>
+        <MessageBlocks
+          message={makeRichMessage(blocks)}
+          isTopicOwner
+          onSubmitInteraction={onSubmit}
+          onQuickReply={onQuickReply}
+        />
+      </Wrapper>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /提交|Submit/ }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry deploy" }));
+    await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThanOrEqual(2));
+  });
 });

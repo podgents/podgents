@@ -28,10 +28,24 @@ export function MermaidDiagram({ source }: { source: string }) {
   const [showSource, setShowSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">(() =>
+    typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
+  );
+
+  // Sync diagram palette live when the user toggles light/dark theme.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const root = document.documentElement;
+    const sync = () => setTheme(root.getAttribute("data-theme") === "dark" ? "dark" : "light");
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let alive = true;
-    const isDark = typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark";
+    const isDark = theme === "dark";
 
     void loadMermaid()
       .then(async (mod) => {
@@ -42,7 +56,7 @@ export function MermaidDiagram({ source }: { source: string }) {
           theme: isDark ? "dark" : "neutral",
           fontFamily: "inherit",
         });
-        const rendered = await mermaid.render(renderId, source);
+        const rendered = await mermaid.render(`${renderId}_${theme}`, source);
         if (!alive) return;
         setSvg(rendered.svg);
         setFailed(false);
@@ -55,7 +69,7 @@ export function MermaidDiagram({ source }: { source: string }) {
     return () => {
       alive = false;
     };
-  }, [renderId, source]);
+  }, [renderId, source, theme]);
 
   if (failed) {
     return <CodeBlock language="mermaid" lines={source.split("\n")} />;

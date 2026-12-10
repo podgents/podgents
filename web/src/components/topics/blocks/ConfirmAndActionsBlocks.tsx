@@ -190,72 +190,85 @@ export function ActionsBlockBar({
   block: ActionsBlock;
   onQuickReply?: (text: string) => Promise<void> | void;
 }) {
+  const { t } = useI18n();
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [sentIds, setSentIds] = useState<Set<string>>(() => new Set());
+  const [error, setError] = useState<string | null>(null);
 
   const triggerReply = async (id: string, text: string) => {
     if (!onQuickReply || sendingId) return;
     setSendingId(id);
+    setError(null);
     try {
       await onQuickReply(text);
       setSentIds((prev) => new Set(prev).add(id));
+    } catch (err) {
+      const failure = err instanceof ApiFailure ? err : null;
+      setError(failure ? t(failure.messageKey) || t("chat.blocks.submitFailed") : t("chat.blocks.submitFailed"));
     } finally {
       setSendingId(null);
     }
   };
 
   return (
-    <div data-rich-block="actions" className="flex flex-wrap items-center gap-1.5 pt-0.5">
-      {block.items.map((item, idx) => {
-        const key = item.id || `act_${idx}`;
-        const styleClass =
-          item.style === "primary"
-            ? "border-brand bg-brand-solid text-on-brand hover:bg-brand-solid-hover"
-            : item.style === "danger"
-              ? "border-err-line bg-err-bg text-err hover:opacity-90"
-              : "border-line bg-surface-2 text-ink hover:border-line-2 hover:bg-surface-3";
+    <div data-rich-block="actions" className="flex flex-col gap-1.5 pt-0.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {block.items.map((item, idx) => {
+          const key = item.id || `act_${idx}`;
+          const styleClass =
+            item.style === "primary"
+              ? "border-brand bg-brand-solid text-on-brand hover:bg-brand-solid-hover"
+              : item.style === "danger"
+                ? "border-err-line bg-err-bg text-err hover:opacity-90"
+                : "border-line bg-surface-2 text-ink hover:border-line-2 hover:bg-surface-3";
 
-        if (item.kind === "link" && isSafeBlockUrl(item.url)) {
-          const external = !item.url!.startsWith("#/");
+          if (item.kind === "link" && isSafeBlockUrl(item.url)) {
+            const external = !item.url!.startsWith("#/");
+            return (
+              <a
+                key={key}
+                href={item.url}
+                target={external ? "_blank" : undefined}
+                rel={external ? "noreferrer noopener" : undefined}
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-pill border px-3 text-tiny font-medium transition-colors",
+                  styleClass,
+                )}
+              >
+                <span>{item.label}</span>
+                {external ? <ExternalLink className="h-3 w-3 opacity-75" aria-hidden="true" /> : null}
+              </a>
+            );
+          }
+
+          const isSending = sendingId === key;
+          const alreadySent = sentIds.has(key);
           return (
-            <a
+            <button
               key={key}
-              href={item.url}
-              target={external ? "_blank" : undefined}
-              rel={external ? "noreferrer noopener" : undefined}
+              type="button"
+              disabled={!onQuickReply || Boolean(sendingId)}
+              onClick={() => void triggerReply(key, item.reply_text || item.label)}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-pill border px-3 text-tiny font-medium transition-colors",
+                "inline-flex h-8 items-center gap-1.5 rounded-pill border px-3 text-tiny font-medium transition-all disabled:opacity-55",
                 styleClass,
               )}
             >
+              {isSending ? (
+                <MosaicSpinner size={12} />
+              ) : alreadySent ? (
+                <Check className="h-3 w-3" aria-hidden="true" />
+              ) : null}
               <span>{item.label}</span>
-              {external ? <ExternalLink className="h-3 w-3 opacity-75" aria-hidden="true" /> : null}
-            </a>
+            </button>
           );
-        }
-
-        const isSending = sendingId === key;
-        const alreadySent = sentIds.has(key);
-        return (
-          <button
-            key={key}
-            type="button"
-            disabled={!onQuickReply || Boolean(sendingId)}
-            onClick={() => void triggerReply(key, item.reply_text || item.label)}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-pill border px-3 text-tiny font-medium transition-all disabled:opacity-55",
-              styleClass,
-            )}
-          >
-            {isSending ? (
-              <MosaicSpinner size={12} />
-            ) : alreadySent ? (
-              <Check className="h-3 w-3" aria-hidden="true" />
-            ) : null}
-            <span>{item.label}</span>
-          </button>
-        );
-      })}
+        })}
+      </div>
+      {error ? (
+        <p className="m-0 text-tiny text-err" role="alert">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

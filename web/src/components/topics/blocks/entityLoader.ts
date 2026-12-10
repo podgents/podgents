@@ -5,7 +5,7 @@ import { listAgents, listMachines, listProjects, listWorkGroups, type Agent, typ
 import { getTopic, type Topic } from "@/lib/conversation";
 import { listApps, type App } from "@/lib/delivery";
 import type { Member } from "@/lib/identity";
-import { listClusters, listEnvironments, type Cluster, type Environment } from "@/lib/infra";
+import { listDeploymentTargets, listEnvironmentScopes, listClusters, listEnvironments, type Cluster, type Environment } from "@/lib/infra";
 import type { EntityCardKind, FormEntityKind } from "@/lib/richBlocks";
 import { listWorkflows, type Workflow } from "@/lib/workflows";
 
@@ -17,6 +17,9 @@ export interface EntityOptionItem {
   subtitle?: string;
 }
 
+/** Per-app deployment states indexed by app ID -> environment ID -> target states. */
+export type AppEnvStateIndex = Map<string, Map<string, string[]>>;
+
 interface CacheEntry<T> {
   value?: T;
   promise?: Promise<T>;
@@ -26,9 +29,72 @@ interface CacheEntry<T> {
 const CACHE_TTL_MS = 30_000;
 const collectionCache = new Map<string, CacheEntry<unknown[]>>();
 const topicCache = new Map<string, CacheEntry<Topic | null>>();
+const appEnvIndexCache = new Map<string, CacheEntry<AppEnvStateIndex | null>>();
 
 function scopeKey(config: ClientConfig, kind: string): string {
   return `${config.baseUrl}|${config.workspaceId ?? ""}|${kind}`;
+}
+
+/** Clears cached collection entries so user mutations refresh embedded cards immediately. */
+export function invalidateEntityCollection(config: ClientConfig | undefined, kind: LoadableEntityKind | "topic", targetId?: string) {
+  if (!config?.workspaceId) return;
+  if (kind === "topic") {
+    if (targetId) topicCache.delete(scopeKey(config, `topic:${targetId}`));
+    return;
+  }
+  collectionCache.delete(scopeKey(config, kind));
+  if (kind === "app" || kind === "environment") {
+    const prefix = `${config.baseUrl}|${config.workspaceId}|app_env_index:`;
+    for (const key of appEnvIndexCache.keys()) {
+      if (key.startsWith(prefix)) appEnvIndexCache.delete(key);
+    }
+  }
+}
+
+/** Loads workspace app deployment states across environments, returning null if unavailable. */
+export async function fetchAppEnvironmentIndex(
+  config: ClientConfig,
+  environments: Environment[],
+): Promise<AppEnvStateIndex | null> {
+  const ws = config.workspaceId ?? "";
+  if (!ws || !config.token) return null;
+  if (environments.length === 0) return new Map();
+
+  const ids = environments.map((env) => env.id).sort();
+  const key = scopeKey(config, `app_env_index:${ids.join(",")}`);
+  const cached = appEnvIndexCache.get(key);
+  const now = Date.now();
+  if (cached && cached.value !== undefined && now - cached.fetchedAt < CACHE_TTL_MS) {
+    return cached.value;
+  }
+  if (cached?.promise) return cached.promise;
+
+  const promise = Promise.all([
+    Promise.all(ids.map((id) => listEnvironmentScopes(config, ws, id))),
+    Promise.all(ids.map((id) => listDeploymentTargets(config, ws, id))),
+  ])
+    .then(([scopes, targets]) => {
+      const byApp: AppEnvStateIndex = new Map();
+      ids.forEach((environmentId, idx) => {
+        for (const scope of scopes[idx] ?? []) {
+          const states = (targets[idx] ?? [])
+            .filter((target) => target.app_id === scope.app_id && target.environment_id === environmentId)
+            .map((target) => target.state);
+          const perApp = byApp.get(scope.app_id) ?? new Map<string, string[]>();
+          perApp.set(environmentId, states);
+          byApp.set(scope.app_id, perApp);
+        }
+      });
+      appEnvIndexCache.set(key, { value: byApp, fetchedAt: Date.now() });
+      return byApp;
+    })
+    .catch(() => {
+      appEnvIndexCache.delete(key);
+      return null;
+    });
+
+  appEnvIndexCache.set(key, { promise, fetchedAt: now });
+  return promise;
 }
 
 async function loadCollection<T>(

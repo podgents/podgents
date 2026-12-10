@@ -580,7 +580,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	}
 	if len(inputMessageIDs) > 0 {
 		rows, err := s.pool.Query(ctx, `
-			SELECT id, body_format, body FROM topic_messages
+			SELECT id, body_format, body, blocks FROM topic_messages
 			WHERE workspace_id = $1 AND topic_id = $2 AND id = ANY($3::uuid[]) AND withdrawn_at IS NULL`,
 			workspaceID, topicID, inputMessageIDs)
 		if err != nil {
@@ -588,11 +588,12 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 		}
 		for rows.Next() {
 			var id, format, body string
-			if err := rows.Scan(&id, &format, &body); err != nil {
+			var blocksRaw []byte
+			if err := rows.Scan(&id, &format, &body, &blocksRaw); err != nil {
 				rows.Close()
 				return promptContext{}, unavailable()
 			}
-			inputBodies = append(inputBodies, fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, body))
+			inputBodies = append(inputBodies, formatPendingInput(id, format, body, blocksRaw))
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -1234,6 +1235,20 @@ func messageLine(message promptSource, names map[string]string) string {
 		line += "\n" + summary
 	}
 	return line
+}
+
+// formatPendingInput formats a newly arrived message for the pending-inputs section, appending any
+// structured rich block summary so card-only or form-only messages remain visible to the agent.
+func formatPendingInput(id, format, body string, blocksRaw []byte) string {
+	content := body
+	if summary := topic.SummarizeBlocksForPrompt(blocksRaw); summary != "" {
+		if strings.TrimSpace(content) == "" {
+			content = summary
+		} else {
+			content = content + "\n" + summary
+		}
+	}
+	return fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, content)
 }
 
 // participantNames indexes member names by kind:id for author labels in message lines.

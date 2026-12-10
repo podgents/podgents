@@ -27,6 +27,7 @@ export interface MessageBlocksProps {
   config?: ClientConfig;
   isTopicOwner?: boolean;
   compactLayout?: boolean;
+  hideBody?: boolean;
   onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
   onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void;
 }
@@ -42,12 +43,13 @@ export function MessageBlocks({
   config,
   isTopicOwner = false,
   compactLayout = false,
+  hideBody = false,
   onSubmitInteraction,
   onQuickReply,
 }: MessageBlocksProps) {
   const segments = useMemo(
-    () => splitBodyWithBlocks(message.body ?? "", message.blocks ?? []),
-    [message.body, message.blocks],
+    () => splitBodyWithBlocks(hideBody ? "" : (message.body ?? ""), message.blocks ?? []),
+    [hideBody, message.body, message.blocks],
   );
 
   const interactionsByBlock = useMemo(() => {

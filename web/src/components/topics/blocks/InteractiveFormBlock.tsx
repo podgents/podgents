@@ -163,24 +163,34 @@ export function InteractiveFormBlock({
         return;
       }
     }
+    const normalizedValues: Record<string, unknown> = {};
+    const resolvedLabels: Record<string, string> = {};
+    for (const field of block.fields) {
+      const v = values[field.name];
+      if (field.type === "number" || field.type === "slider") {
+        if (v === "" || v === undefined || v === null) continue;
+        const parsed = Number(v);
+        if (!Number.isFinite(parsed)) {
+          setError(t("chat.blocks.invalidNumber", { label: field.label }));
+          return;
+        }
+        if ((field.min !== undefined && parsed < field.min) || (field.max !== undefined && parsed > field.max)) {
+          setError(t("chat.blocks.outOfRange", { label: field.label }));
+          return;
+        }
+        normalizedValues[field.name] = parsed;
+      } else {
+        normalizedValues[field.name] = v;
+      }
+      const display = resolveFieldDisplayValue(field, normalizedValues[field.name], entityLabels);
+      if (display !== null && field.type !== "toggle") {
+        resolvedLabels[field.name] = display;
+      }
+    }
+
     setBusy(true);
     setError(null);
     try {
-      const normalizedValues: Record<string, unknown> = {};
-      const resolvedLabels: Record<string, string> = {};
-      for (const field of block.fields) {
-        const v = values[field.name];
-        if (field.type === "number" || field.type === "slider") {
-          if (v === "" || v === undefined || v === null) continue;
-          normalizedValues[field.name] = Number(v);
-        } else {
-          normalizedValues[field.name] = v;
-        }
-        const display = resolveFieldDisplayValue(field, normalizedValues[field.name], entityLabels);
-        if (display !== null && field.type !== "toggle") {
-          resolvedLabels[field.name] = display;
-        }
-      }
       await onSubmit({ values: normalizedValues, labels: resolvedLabels });
     } catch (err) {
       const failure = err instanceof ApiFailure ? err : null;
@@ -206,6 +216,7 @@ export function InteractiveFormBlock({
 
   return (
     <form
+      noValidate
       onSubmit={(e) => void handleSubmit(e)}
       data-rich-block="form"
       data-state="open"

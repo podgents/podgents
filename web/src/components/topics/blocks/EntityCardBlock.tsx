@@ -1,8 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Boxes, Check, HardDrive, Layers, Network, Pin, Target, Unlink } from "lucide-react";
 
 import { AgentAvatarStack, AgentMark } from "@/components/agents/AgentMark";
-import { AppMark } from "@/components/apps/shared";
+import { AppMark, targetToneOf } from "@/components/apps/shared";
 import { WorkflowMark } from "@/components/automations/AutomationMark";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { GroupMark, ProjectMark } from "@/components/avatars/EntityMarks";
@@ -41,7 +41,13 @@ import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { useFormat } from "@/lib/useFormat";
 import type { Workflow } from "@/lib/workflows";
-import { fetchEntityCollection, fetchTopicById } from "./entityLoader";
+import {
+  fetchAppEnvironmentIndex,
+  fetchEntityCollection,
+  fetchTopicById,
+  invalidateEntityCollection,
+  type AppEnvStateIndex,
+} from "./entityLoader";
 
 interface LoadedEntity {
   kind: EntityCardKind;
@@ -50,17 +56,29 @@ interface LoadedEntity {
     apps: App[];
     clusters: Cluster[];
     environments: Environment[];
+    appEnvIndex: AppEnvStateIndex | null;
     machines: Machine[];
     agents: Agent[];
     groups: WorkGroup[];
   };
 }
 
-function useEntityRecord(config: ClientConfig | undefined, kind: EntityCardKind, targetId: string) {
+function useEntityRecord(
+  config: ClientConfig | undefined,
+  kind: EntityCardKind,
+  targetId: string,
+  includeAppEnvIndex: boolean,
+) {
+  const [reloadTick, setReloadTick] = useState(0);
   const [state, setState] = useState<{ loading: boolean; loaded: LoadedEntity | null }>({
     loading: Boolean(config?.workspaceId && config?.token),
     loaded: null,
   });
+
+  const reload = useCallback(() => {
+    invalidateEntityCollection(config, kind, targetId);
+    setReloadTick((n) => n + 1);
+  }, [config, kind, targetId]);
 
   useEffect(() => {
     if (!config?.workspaceId || !config?.token || !targetId) {
@@ -79,7 +97,15 @@ function useEntityRecord(config: ClientConfig | undefined, kind: EntityCardKind,
           loaded: {
             kind,
             record: topic,
-            related: { apps: [], clusters: [], environments: [], machines: [], agents: [], groups: [] },
+            related: {
+              apps: [],
+              clusters: [],
+              environments: [],
+              appEnvIndex: null,
+              machines: [],
+              agents: [],
+              groups: [],
+            },
           },
         });
         return;
@@ -103,6 +129,12 @@ function useEntityRecord(config: ClientConfig | undefined, kind: EntityCardKind,
         kind === "environment" ? fetchEntityCollection(config, "app") : Promise.resolve([]),
       ]);
 
+      const environments = kind === "app" || kind === "cluster" ? (extraA as Environment[]) : [];
+      const appEnvIndex =
+        kind === "app" && includeAppEnvIndex
+          ? await fetchAppEnvironmentIndex(config, environments)
+          : null;
+
       if (!alive) return;
       const found = primary.find((item) => (item as { id?: string }).id === targetId) ?? null;
       setState({
@@ -113,7 +145,8 @@ function useEntityRecord(config: ClientConfig | undefined, kind: EntityCardKind,
           related: {
             apps: kind === "project" ? (extraA as App[]) : kind === "environment" ? (extraB as App[]) : [],
             clusters: kind === "environment" ? (extraA as Cluster[]) : [],
-            environments: kind === "app" || kind === "cluster" ? (extraA as Environment[]) : [],
+            environments,
+            appEnvIndex,
             machines: kind === "agent" ? (extraA as Machine[]) : [],
             agents: kind === "machine" ? (extraA as Agent[]) : [],
             groups: kind === "automation" ? (extraA as WorkGroup[]) : [],
@@ -126,9 +159,9 @@ function useEntityRecord(config: ClientConfig | undefined, kind: EntityCardKind,
     return () => {
       alive = false;
     };
-  }, [config?.baseUrl, config?.workspaceId, config?.token, kind, targetId]);
+  }, [config?.baseUrl, config?.workspaceId, config?.token, kind, targetId, includeAppEnvIndex, reloadTick]);
 
-  return state;
+  return { ...state, reload };
 }
 
 /** Single console entity card embedded inside a topic message. */
@@ -206,7 +239,7 @@ function EmbeddedEntityCard({
   const format = useFormat();
   const { toast } = useToast();
   const [pinned, setPinned] = useState(false);
-  const { loading, loaded } = useEntityRecord(config, kind, targetId);
+  const { loading, loaded, reload } = useEntityRecord(config, kind, targetId, size === "standard");
 
   const handlePin = () => {
     const ws = config?.workspaceId ?? session.config.workspaceId ?? "";
@@ -259,7 +292,7 @@ function EmbeddedEntityCard({
   if (size === "compact") {
     content = renderCompactEntity(kind, record, loaded.related, t, format);
   } else {
-    content = renderStandardEntity(kind, record, loaded.related, session, t, format);
+    content = renderStandardEntity(kind, record, loaded.related, session, t, format, reload);
   }
 
   return (
@@ -513,16 +546,28 @@ function renderStandardEntity(
   session: ReturnType<typeof useSession>,
   t: ReturnType<typeof useI18n>["t"],
   format: ReturnType<typeof useFormat>,
+  onReload: () => void,
 ): ReactNode {
   switch (kind) {
     case "app": {
       const app = record as App;
       const canManage = app.owner_id === session.user?.id || session.can("app.config.save");
+      const envKnown = related.appEnvIndex !== null || related.environments.length === 0;
+      const perEnv = related.appEnvIndex?.get(app.id);
+      const envRows = envKnown
+        ? related.environments
+            .filter((environment) => perEnv?.has(environment.id))
+            .map((environment) => ({
+              environment,
+              tone: targetToneOf(perEnv?.get(environment.id) ?? []),
+            }))
+        : [];
       return (
         <AppCard
           app={app}
-          envKnown
-          envRows={[]}
+          envKnown={envKnown}
+          envFailed={!envKnown}
+          envRows={envRows}
           environments={related.environments}
           canManage={canManage}
           embedded
@@ -575,7 +620,7 @@ function renderStandardEntity(
       const wf = record as Workflow;
       const groupName = wf.work_group_name || related.groups.find((g) => g.id === wf.work_group_id)?.name;
       const canManage = session.can("collab.automation.manage") || wf.created_by === session.user?.id;
-      return <AutomationCard workflow={wf} groupName={groupName} canManage={canManage} embedded onReload={() => {}} />;
+      return <AutomationCard workflow={wf} groupName={groupName} canManage={canManage} embedded onReload={onReload} />;
     }
     case "machine": {
       const machine = record as Machine;
