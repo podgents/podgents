@@ -483,6 +483,31 @@ func (s *Server) handleAlertingChannelsList(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) handleAlertingChannelCreate(w http.ResponseWriter, r *http.Request) {
+	if s.Alerting == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body alerting.ChannelInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	kind, actor := actorIdentity(r)
+	meta := requestMeta(r)
+	created, err := s.Alerting.CreateChannel(r.Context(), pathParam(r, "workspace_id"), kind, actor, body, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, created)
+}
+
 func (s *Server) handleAlertingChannelUpdate(w http.ResponseWriter, r *http.Request) {
 	if s.Alerting == nil {
 		s.failErr(w, r, s.serviceUnavailable())
@@ -506,4 +531,41 @@ func (s *Server) handleAlertingChannelUpdate(w http.ResponseWriter, r *http.Requ
 	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleAlertingChannelDelete(w http.ResponseWriter, r *http.Request) {
+	if s.Alerting == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	kind, actor := actorIdentity(r)
+	meta := requestMeta(r)
+	if err := s.Alerting.DeleteChannel(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "channel_id"), kind, actor, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID}); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAlertingChannelTest(w http.ResponseWriter, r *http.Request) {
+	if s.Alerting == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	if err := s.Alerting.TestChannel(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "channel_id"), principal.UserID); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

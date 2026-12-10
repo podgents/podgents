@@ -6,6 +6,7 @@ import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { BotStateBadge } from "@/components/bot/BotStateBadge";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { useConsoleData } from "@/components/console/ConsoleDataContext";
+import { ProviderMark } from "@/components/integrations/ProviderMark";
 import { ModuleCard } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
 import { EntityLink } from "@/components/ui/entity-link";
@@ -110,6 +111,7 @@ export function AgentCard({
   const { t } = useI18n();
   const archived = Boolean(agent.archived_at);
   const botSummary = !archived && agent.bot?.enabled ? agent.bot : null;
+  const activeIntegrations = !archived ? (agent.integrations ?? []).filter((item) => item.enabled) : [];
   const runtimeState = machineState ?? agent.runtime?.machine_state;
   const runtimeLabel = agentRuntimeLabel(agent, machineName, t);
   const inFlight = (week?.in_flight ?? 0) || runningTopics.length;
@@ -192,6 +194,11 @@ export function AgentCard({
               {t("bot.badge")}
             </Pill>
           ) : null}
+          {activeIntegrations.slice(0, 3).map((item) => (
+            <span key={item.id} title={item.name} className="inline-flex">
+              <ProviderMark provider={item.provider} size="sm" className="size-4 rounded-[4px]" />
+            </span>
+          ))}
           {!agent.public ? (
             <span title={t("agents.private")} aria-label={t("agents.private")} className="inline-flex text-ink-4">
               <Lock className="h-3 w-3" aria-hidden="true" />

@@ -17,6 +17,7 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import { SUPPORTED_LOCALES } from "@/lib/messages";
 import { navigate, replaceHash, useRoute, useWorkspaceSwitchReset, type Route } from "@/lib/router";
 import { peekCliPairingIntent } from "@/lib/cliPairing";
+import { consumePendingIntegrationBind } from "@/pages/IntegrationBindPage";
 import { desktopBridge } from "@/lib/desktop";
 import { SessionProvider, useSession } from "@/lib/session";
 const HomePage = lazy(() => import("@/pages/HomePage").then((module) => ({ default: module.HomePage })));
@@ -33,6 +34,9 @@ const ConsolePage = lazy(() => import("@/pages/ConsolePage").then((module) => ({
 const InfrastructurePage = lazy(() => import("@/pages/InfrastructurePage").then((module) => ({ default: module.InfrastructurePage })));
 const MonitoringPage = lazy(() => import("@/pages/MonitoringPage").then((module) => ({ default: module.MonitoringPage })));
 const InvitationPage = lazy(() => import("@/pages/InvitationPage").then((module) => ({ default: module.InvitationPage })));
+const IntegrationBindPage = lazy(() =>
+  import("@/pages/IntegrationBindPage").then((module) => ({ default: module.IntegrationBindPage })),
+);
 const LoginPage = lazy(() => import("@/pages/LoginPage").then((module) => ({ default: module.LoginPage })));
 const NewWorkspacePage = lazy(() => import("@/pages/NewWorkspacePage").then((module) => ({ default: module.NewWorkspacePage })));
 const OAuthCallbackPage = lazy(() => import("@/pages/OAuthCallbackPage").then((module) => ({ default: module.OAuthCallbackPage })));
@@ -138,7 +142,8 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
       return;
     }
     if (route.name === "login" || route.name === "register" || route.name === "oauth") {
-      navigate("topics");
+      const pendingBind = consumePendingIntegrationBind();
+      navigate(pendingBind ?? "topics");
     }
   }, [session.status, route.name]);
 
@@ -212,6 +217,10 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
 
   if (route.name === "invite") {
     return <PageBoundary>{<InvitationPage token={route.token} />}</PageBoundary>;
+  }
+
+  if (route.name === "integration-bind") {
+    return <PageBoundary>{<IntegrationBindPage provider={route.provider} token={route.token} />}</PageBoundary>;
   }
 
   // CLI pairing is its own route: sign in interactively first when anonymous, then stay here to finish pairing.

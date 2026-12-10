@@ -1,5 +1,49 @@
 {
   "$defs": {
+    "AgentIntegrationUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "created",
+            "updated",
+            "deleted",
+            "status_changed"
+          ],
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "integration_id": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "disconnected",
+            "connecting",
+            "connected",
+            "error"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "integration_id",
+        "provider",
+        "action",
+        "enabled"
+      ],
+      "title": "AgentIntegrationUpdatedPayload",
+      "type": "object"
+    },
     "AppBuildFinishedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1248,6 +1292,12 @@
   "$id": "https://podgents.dev/contracts/schema/v1/event-payloads.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "event_types": {
+    "agent.integration.updated": {
+      "payload": "#/$defs/AgentIntegrationUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
     "app.build.finished": {
       "payload": "#/$defs/AppBuildFinishedPayload",
       "required_subject": [
@@ -1543,6 +1593,9 @@
     }
   },
   "oneOf": [
+    {
+      "$ref": "#/$defs/AgentIntegrationUpdatedPayload"
+    },
     {
       "$ref": "#/$defs/AppBuildFinishedPayload"
     },

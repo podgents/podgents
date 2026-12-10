@@ -11,14 +11,17 @@ import {
   Pencil,
   Plus,
   Search,
+  Send,
   ShieldAlert,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 
+import { AlertChannelDialog } from "@/components/alerting/AlertChannelDialog";
 import { AlertDetailSheet } from "@/components/alerting/AlertDetailSheet";
 import { AlertRuleSheet, type AlertTargetsCatalog } from "@/components/alerting/AlertRuleSheet";
 import { AlertSilenceDialog } from "@/components/alerting/AlertSilenceDialog";
+import { ProviderMark } from "@/components/integrations/ProviderMark";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { formatMetricValue } from "@/components/monitoring/MetricChart";
 import { SectionCard } from "@/components/shell/ModulePage";
@@ -45,6 +48,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/components/ui/toast";
 import {
   batchAlertSubscriptions,
+  deleteAlertChannel,
   deleteAlertRule,
   deleteAlertSubscription,
   expireAlertSilence,
@@ -55,6 +59,7 @@ import {
   listAlertRules,
   listAlertSilences,
   listAlertSubscriptions,
+  testAlertChannel,
   toggleAlertRule,
   transitionAlertEvent,
   updateAlertChannel,
@@ -143,6 +148,10 @@ export function AlertsView({
   const [deletingRule, setDeletingRule] = useState<AlertRule | null>(null);
   const [silenceOpen, setSilenceOpen] = useState(false);
   const [silencingEvent, setSilencingEvent] = useState<AlertEvent | null>(null);
+  const [channelDialogOpen, setChannelDialogOpen] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<AlertChannel | null>(null);
+  const [deletingChannel, setDeletingChannel] = useState<AlertChannel | null>(null);
+  const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialEventId) {
@@ -341,9 +350,40 @@ export function AlertsView({
 
   const handleToggleChannel = async (ch: AlertChannel, enabled: boolean) => {
     try {
-      const updated = await updateAlertChannel(config, ws, ch.id, { name: ch.name, enabled, config: ch.config });
+      const updated = await updateAlertChannel(config, ws, ch.id, {
+        name: ch.name,
+        enabled,
+        config: ch.config,
+        secret_operation: "keep",
+      });
       setChannels((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       toast({ message: t("alerting.channels.saved") });
+    } catch (err) {
+      if (err instanceof ApiFailure) setFailure(err);
+    }
+  };
+
+  const handleTestChannel = async (ch: AlertChannel) => {
+    if (testingChannelId) return;
+    setTestingChannelId(ch.id);
+    try {
+      await testAlertChannel(config, ws, ch.id);
+      toast({ message: t("alerting.channels.testSent") });
+    } catch (err) {
+      const f = err instanceof ApiFailure ? err : null;
+      toast({ message: f ? t(f.messageKey) : t("error.unavailable"), tone: "error" });
+    } finally {
+      setTestingChannelId(null);
+    }
+  };
+
+  const handleDeleteChannel = async () => {
+    if (!deletingChannel) return;
+    try {
+      await deleteAlertChannel(config, ws, deletingChannel.id);
+      setChannels((prev) => prev.filter((c) => c.id !== deletingChannel.id));
+      setDeletingChannel(null);
+      toast({ message: t("alerting.channels.deleted") });
     } catch (err) {
       if (err instanceof ApiFailure) setFailure(err);
     }
@@ -959,48 +999,123 @@ export function AlertsView({
           >
             {/* Active Configured Channels */}
             <div className="flex flex-col gap-2">
-              {channels.map((ch) => (
-                <div
-                  key={ch.id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3.5 py-3"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="grid size-8 flex-none place-items-center rounded-lg bg-brand/10 text-brand">
-                      <Inbox className="size-4" aria-hidden="true" />
-                    </span>
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate font-medium text-ink">{ch.name}</span>
-                      {ch.is_default ? <Pill tone="ok" size="sm">{t("alerting.channels.default")}</Pill> : null}
+              {channels.map((ch) => {
+                const isExternal = ch.channel_type !== "in_app";
+                const channelMode = typeof ch.config?.mode === "string" ? ch.config.mode : "webhook";
+                return (
+                  <div
+                    key={ch.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3.5 py-3"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {ch.channel_type === "in_app" ? (
+                        <span className="grid size-8 flex-none place-items-center rounded-lg bg-brand/10 text-brand">
+                          <Inbox className="size-4" aria-hidden="true" />
+                        </span>
+                      ) : (
+                        <ProviderMark provider={ch.channel_type} size="md" />
+                      )}
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span className="truncate font-medium text-ink">{ch.name}</span>
+                        {ch.is_default ? <Pill tone="ok" size="sm">{t("alerting.channels.default")}</Pill> : null}
+                        {isExternal ? (
+                          <Tag>
+                            {t(channelMode === "app" ? "alerting.channels.mode.app" : "alerting.channels.mode.webhook")}
+                          </Tag>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="flex flex-none items-center gap-1">
+                      {canEdit && isExternal ? (
+                        <>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            disabled={testingChannelId === ch.id}
+                            aria-label={t("alerting.channels.test")}
+                            title={t("alerting.channels.test")}
+                            onClick={() => void handleTestChannel(ch)}
+                          >
+                            <Send className="ic h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={t("alerting.channels.edit")}
+                            title={t("alerting.channels.edit")}
+                            onClick={() => {
+                              setEditingChannel(ch);
+                              setChannelDialogOpen(true);
+                            }}
+                          >
+                            <Pencil className="ic h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={t("common.delete")}
+                            title={t("common.delete")}
+                            onClick={() => setDeletingChannel(ch)}
+                          >
+                            <Trash2 className="ic h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        </>
+                      ) : null}
+                      {canEdit ? (
+                        <Switch
+                          checked={ch.enabled}
+                          aria-label={ch.name}
+                          onCheckedChange={(v) => void handleToggleChannel(ch, v)}
+                          className="ml-1"
+                        />
+                      ) : (
+                        <StatusDot tone={ch.enabled ? "ok" : "off"} />
+                      )}
                     </div>
                   </div>
-                  {canEdit ? (
-                    <Switch
-                      checked={ch.enabled}
-                      aria-label={ch.name}
-                      onCheckedChange={(v) => void handleToggleChannel(ch, v)}
-                    />
-                  ) : (
-                    <StatusDot tone={ch.enabled ? "ok" : "off"} />
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Extensible Channel Catalog */}
             <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2 desk:grid-cols-3">
               {channelCatalog
                 .filter((desc) => !desc.built_in)
-                .map((desc) => (
-                  <div
-                    key={desc.type}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-line bg-surface-2/40 px-3 py-2.5"
-                  >
-                    <span className="truncate text-small font-medium text-ink-2">
-                      {desc.name[locale] ?? desc.name.en}
-                    </span>
-                    <Tag>{t("alerting.channels.comingSoon")}</Tag>
-                  </div>
-                ))}
+                .map((desc) =>
+                  desc.available ? (
+                    <button
+                      key={desc.type}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => {
+                        setEditingChannel(null);
+                        setChannelDialogOpen(true);
+                      }}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-2.5 text-left transition-colors hover:border-line-2 hover:bg-surface-2/60 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <ProviderMark provider={desc.type} size="sm" />
+                        <span className="truncate text-small font-medium text-ink">
+                          {desc.name[locale] ?? desc.name.en}
+                        </span>
+                      </span>
+                      <span className="inline-flex flex-none items-center gap-0.5 text-tiny font-medium text-brand">
+                        <Plus className="size-3.5" aria-hidden="true" />
+                        {t("alerting.channels.add")}
+                      </span>
+                    </button>
+                  ) : (
+                    <div
+                      key={desc.type}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-line bg-surface-2/40 px-3 py-2.5"
+                    >
+                      <span className="truncate text-small font-medium text-ink-2">
+                        {desc.name[locale] ?? desc.name.en}
+                      </span>
+                      <Tag>{t("alerting.channels.comingSoon")}</Tag>
+                    </div>
+                  ),
+                )}
             </div>
           </SectionCard>
         </div>
@@ -1045,6 +1160,33 @@ export function AlertsView({
         }}
         onSaved={() => void loadAll(true)}
       />
+
+      <AlertChannelDialog
+        open={channelDialogOpen}
+        editing={editingChannel}
+        onClose={() => {
+          setChannelDialogOpen(false);
+          setEditingChannel(null);
+        }}
+        onSaved={() => void loadAll(true)}
+      />
+
+      <Modal
+        open={deletingChannel !== null}
+        onClose={() => setDeletingChannel(null)}
+        parent={t("alerting.channels.title")}
+        title={t("alerting.channels.deleteConfirm", { name: deletingChannel?.name ?? "" })}
+        footer={
+          <>
+            <Button onClick={() => setDeletingChannel(null)}>{t("common.cancel")}</Button>
+            <Button variant="danger" onClick={() => void handleDeleteChannel()}>
+              {t("common.delete")}
+            </Button>
+          </>
+        }
+      >
+        <div className="text-small text-ink-3">{deletingChannel?.name}</div>
+      </Modal>
 
       <Modal
         open={deletingRule !== null}

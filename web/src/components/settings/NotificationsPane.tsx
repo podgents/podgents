@@ -3,6 +3,7 @@ import { Bell, BellRing, ChevronRight, ExternalLink } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import { FeishuPushCard } from "@/components/settings/FeishuPushCard";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -346,6 +347,8 @@ export function NotificationsPane() {
             </ol>
           ) : null}
         </div>
+
+        <FeishuPushCard />
 
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-10 text-small text-ink-3">
