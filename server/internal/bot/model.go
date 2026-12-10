@@ -491,6 +491,7 @@ type Config struct {
 	HeartbeatPrompt          string     `json:"heartbeat_prompt"`
 	DesktopPreference        string     `json:"desktop_preference"`
 	DesktopSource            string     `json:"desktop_source"`
+	DesktopMachineID         string     `json:"desktop_machine_id,omitempty"`
 	NextHeartbeatAt          *time.Time `json:"next_heartbeat_at,omitempty"`
 	Version                  int        `json:"version"`
 	CreatedAt                *time.Time `json:"created_at,omitempty"`
@@ -546,6 +547,7 @@ type UpdateInput struct {
 	HeartbeatPrompt          *string     `json:"heartbeat_prompt,omitempty"`
 	DesktopPreference        *string     `json:"desktop_preference,omitempty"`
 	DesktopSource            *string     `json:"desktop_source,omitempty"`
+	DesktopMachineID         *string     `json:"desktop_machine_id,omitempty"`
 	IfMatch                  *int        `json:"-"`
 }
 
@@ -986,9 +988,11 @@ type TakeoverFilter struct {
 	Limit  int
 }
 
-// StageTarget describes an authorized remote browser/desktop relay target for a Bot.
+// StageTarget describes an authorized remote browser/desktop relay target for a Bot or topic agent.
 type StageTarget struct {
 	WorkspaceID string `json:"workspace_id"`
+	TopicID     string `json:"topic_id,omitempty"`
+	TopicTitle  string `json:"topic_title,omitempty"`
 	AgentID     string `json:"agent_id"`
 	AgentName   string `json:"agent_name"`
 	MachineID   string `json:"machine_id"`

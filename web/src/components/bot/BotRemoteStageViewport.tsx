@@ -2,9 +2,27 @@ import { useCallback, useEffect, useRef } from "react";
 import { RefreshCw } from "lucide-react";
 
 import type { RemoteStageController } from "@/hooks/useBot";
-import { compactUrlLabel, isVirtualDesktopStageSession } from "@/lib/bot";
+import { compactUrlLabel, isVirtualDesktopStageSession, type BotStageFrame } from "@/lib/bot";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+
+function base64ToBlob(base64: string, mime: string): Blob {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+function releaseCanvasBackingStore(canvas: HTMLCanvasElement | null): void {
+  if (!canvas) return;
+  if (canvas.width !== 0 || canvas.height !== 0) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
 
 function mapCanvasPoint(
   canvas: HTMLCanvasElement,
@@ -76,34 +94,113 @@ export function BotRemoteStageViewport({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastMoveRef = useRef(0);
   const canSendInput = interactive && stage.youAreController && stage.connectionState === "open";
-  const hasFrame = Boolean(stage.frame?.data);
+  const hasFrame = stage.hasFrame ?? Boolean(stage.frame?.data);
   const isVirtual = isVirtualDesktopStageSession(stage.sessionName);
   const accentColor = canSendInput ? "#24d1a0" : isVirtual ? "#9584ff" : "#24d1a0";
 
+  // Decode and draw frames off the React render path with single-flight latest-frame coalescing.
   useEffect(() => {
     const canvas = canvasRef.current;
-    const frame = stage.frame;
-    if (!canvas || !frame?.data) return;
-    let active = true;
-    const img = new Image();
-    img.onload = () => {
-      if (!active) return;
-      const ctx = canvas.getContext("2d");
+    if (!canvas) return;
+
+    let disposed = false;
+    let decoding = false;
+    let pending: BotStageFrame | null = null;
+    let activeImg: HTMLImageElement | null = null;
+
+    const paintSource = (source: CanvasImageSource, w: number, h: number) => {
+      const ctx = canvas.getContext("2d", { alpha: false });
       if (!ctx) return;
-      const w = img.naturalWidth || frame.width || 1280;
-      const h = img.naturalHeight || frame.height || 720;
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
       }
-      ctx.drawImage(img, 0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
     };
-    const mime = frame.content_type || "image/jpeg";
-    img.src = `data:${mime};base64,${frame.data}`;
+
+    const decodeFrame = async (frame: BotStageFrame) => {
+      const mime = frame.content_type || "image/jpeg";
+      if (typeof createImageBitmap === "function" && typeof Blob !== "undefined" && typeof atob === "function") {
+        const blob = base64ToBlob(frame.data, mime);
+        const bitmap = await createImageBitmap(blob);
+        try {
+          if (disposed) return;
+          const w = bitmap.width || frame.width || 1280;
+          const h = bitmap.height || frame.height || 720;
+          paintSource(bitmap, w, h);
+        } finally {
+          bitmap.close();
+        }
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        activeImg = img;
+        const finish = () => {
+          img.onload = null;
+          img.onerror = null;
+          if (activeImg === img) activeImg = null;
+          resolve();
+        };
+        img.onload = () => {
+          if (!disposed) {
+            const w = img.naturalWidth || frame.width || 1280;
+            const h = img.naturalHeight || frame.height || 720;
+            paintSource(img, w, h);
+          }
+          finish();
+        };
+        img.onerror = finish;
+        img.src = `data:${mime};base64,${frame.data}`;
+      });
+    };
+
+    const drain = () => {
+      if (disposed || decoding) return;
+      const next = pending;
+      if (!next) return;
+      pending = null;
+      decoding = true;
+      void decodeFrame(next)
+        .catch(() => undefined)
+        .finally(() => {
+          decoding = false;
+          if (!disposed && pending) drain();
+        });
+    };
+
+    const enqueue = (frame: BotStageFrame | null) => {
+      if (disposed) return;
+      if (!frame?.data) {
+        pending = null;
+        releaseCanvasBackingStore(canvas);
+        return;
+      }
+      pending = frame;
+      drain();
+    };
+
+    const initial = stage.getLatestFrame?.() ?? stage.frame;
+    if (initial?.data) {
+      enqueue(initial);
+    }
+
+    const unsubscribe = stage.subscribeFrame?.(enqueue);
+
     return () => {
-      active = false;
+      disposed = true;
+      pending = null;
+      unsubscribe?.();
+      if (activeImg) {
+        activeImg.onload = null;
+        activeImg.onerror = null;
+        activeImg.src = "";
+        activeImg = null;
+      }
+      releaseCanvasBackingStore(canvas);
     };
-  }, [stage.frame]);
+  }, [stage.subscribeFrame, stage.getLatestFrame, stage.frame]);
 
   useEffect(() => {
     if (canSendInput && !compact) {
@@ -153,7 +250,9 @@ export function BotRemoteStageViewport({
       : stage.connectionState === "error" || stage.streamState === "error"
         ? stage.errorReason === "machine_offline"
           ? t("bot.desktop.offline")
-          : t("bot.desktop.disconnected")
+          : stage.errorReason === "vdesktop_not_leased"
+            ? t("bot.desktop.virtualWaiting")
+            : t("bot.desktop.disconnected")
         : stage.streamState === "waiting_daemon"
           ? t("bot.desktop.waitingDaemon")
           : isVirtual
@@ -336,7 +435,7 @@ export function BotRemoteStageViewport({
             />
           </div>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0c1613]/85 px-3 py-1 text-[11.5px] font-medium text-[#e4f2ec] backdrop-blur-md">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0c1613]/92 px-3 py-1 text-[11.5px] font-medium text-[#e4f2ec]">
             <span>{statusText}</span>
           </span>
 
@@ -358,7 +457,7 @@ export function BotRemoteStageViewport({
 
       {compact && hasFrame && stage.frameUrl ? (
         <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-[2] flex items-center justify-between gap-2">
-          <span className="max-w-[85%] truncate rounded-full border border-white/10 bg-[#060c0a]/78 px-2.5 py-0.5 font-mono text-[10.5px] text-[#e4f2ec] backdrop-blur-md">
+          <span className="max-w-[85%] truncate rounded-full border border-white/10 bg-[#060c0a]/88 px-2.5 py-0.5 font-mono text-[10.5px] text-[#e4f2ec]">
             {compactUrlLabel(stage.frameUrl)}
           </span>
         </div>

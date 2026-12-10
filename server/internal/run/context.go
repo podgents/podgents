@@ -49,6 +49,8 @@ type attachmentRef struct {
 
 // promptContext is the result of one assembly.
 type promptContext struct {
+	TopicTitle          string
+	TopicKind           string
 	Prefix              string
 	PrefixHash          string
 	TopicStateHash      string
@@ -841,6 +843,8 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	}
 
 	return promptContext{
+		TopicTitle:           topicRow.Title,
+		TopicKind:            topicRow.Kind,
 		Prefix:               prefix,
 		PrefixHash:           prefixHash,
 		TopicStateHash:       topicStateHash,

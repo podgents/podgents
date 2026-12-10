@@ -69,12 +69,16 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	backends := opts.Backends
 	if len(backends) == 0 {
 		backends = map[string]Backend{
 			v1.VirtualDesktopBackendXvfb:    &XvfbBackend{DataDir: opts.DataDir, SelfBinary: opts.SelfBinary, GOOS: goos},
 			v1.VirtualDesktopBackendBoxLite: &BoxLiteBackend{DataDir: opts.DataDir, GOOS: goos, GOARCH: goarch},
-			v1.VirtualDesktopBackendDocker:  &DockerBackend{DataDir: opts.DataDir, GOOS: goos, GOARCH: goarch},
+			v1.VirtualDesktopBackendDocker:  &DockerBackend{DataDir: opts.DataDir, GOOS: goos, GOARCH: goarch, Logger: logger},
 		}
 	}
 	probeHealth := opts.ProbeHealth
@@ -88,10 +92,6 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
-	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.Default()
 	}
 	checkEvery := opts.IdleCheckEvery
 	if checkEvery <= 0 {
@@ -524,6 +524,7 @@ func (m *Manager) StartWithOptions(ctx context.Context, workspaceOverride string
 	m.state.WorkspaceMount = inst.WorkspaceMount
 	m.state.StartedAt = &now
 	m.state.LastActivityAt = &now
+	m.applyActivityAttributionLocked()
 	m.persistLocked()
 	return m.state, nil
 }
@@ -660,14 +661,26 @@ func (m *Manager) CopyOut(ctx context.Context, guestPath, hostPath, workspaceOve
 	return err
 }
 
-// TouchActivity refreshes the idle-sleep deadline in memory and on disk.
+// TouchActivity refreshes the idle-sleep deadline and records active run provenance on disk.
 func (m *Manager) TouchActivity() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.syncPersistedStateLocked()
 	now := m.now().UTC()
 	m.state.LastActivityAt = &now
+	m.applyActivityAttributionLocked()
 	m.persistLocked()
+}
+
+func (m *Manager) applyActivityAttributionLocked() {
+	if topicID := strings.TrimSpace(os.Getenv("PODGENTS_TOPIC_ID")); topicID != "" {
+		m.state.LastTopicID = topicID
+		m.state.LastTopicTitle = strings.TrimSpace(os.Getenv("PODGENTS_TOPIC_TITLE"))
+	}
+	if agentID := strings.TrimSpace(os.Getenv("PODGENTS_AGENT_ID")); agentID != "" {
+		m.state.LastAgentID = agentID
+		m.state.LastAgentName = strings.TrimSpace(os.Getenv("PODGENTS_AGENT_NAME"))
+	}
 }
 
 // CheckIdleOnce stops the virtual desktop if it has exceeded idle_sleep_minutes with zero viewers.

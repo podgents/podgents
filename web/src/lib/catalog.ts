@@ -42,7 +42,8 @@ export type AgentTool =
   | "zeroclaw"
   | "cline"
   | "kilo"
-  | "goose";
+  | "goose"
+  | "command-code";
 export type VariableOperation = "keep" | "set" | "clear";
 
 /** Stable identifier for what changed in a config version; the UI supplies localized labels. */
@@ -1146,6 +1147,7 @@ export const TOOL_META: Record<AgentTool, { name: string }> = {
   "cline": { name: "Cline CLI" },
   "kilo": { name: "Kilo Code CLI" },
   "goose": { name: "Goose" },
+  "command-code": { name: "Command Code" },
 };
 
 export const AGENT_TOOLS: AgentTool[] = [
@@ -1178,4 +1180,5 @@ export const AGENT_TOOLS: AgentTool[] = [
   "cline",
   "kilo",
   "goose",
+  "command-code",
 ];

@@ -138,6 +138,12 @@
         border-color: rgba(242, 184, 75, 0.58);
       }
 
+      body[data-suspended="true"] *,
+      body[data-suspended="true"] *::before,
+      body[data-suspended="true"] *::after {
+        animation-play-state: paused !important;
+      }
+
       body[data-mode="collapsed"] .shell {
         height: 38px;
         border-radius: 999px;
@@ -393,9 +399,74 @@
         text-overflow: ellipsis;
       }
 
+      .provenance {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        max-width: 100%;
+        height: 24px;
+        padding: 0 9px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--ink);
+        font: inherit;
+        font-size: 11.5px;
+        line-height: 1;
+        cursor: default;
+        -webkit-app-region: no-drag;
+        transition: background 140ms ease, border-color 140ms ease;
+      }
+
+      .provenance[hidden] {
+        display: none;
+      }
+
+      .provenance[data-clickable="true"] {
+        cursor: pointer;
+      }
+
+      .provenance[data-clickable="true"]:hover {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.2);
+      }
+
+      .provenance-agent {
+        font-weight: 600;
+        color: var(--ink);
+        flex-shrink: 0;
+        max-width: 112px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .provenance-sep {
+        color: var(--ink-3);
+        flex-shrink: 0;
+      }
+
+      .provenance-topic {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--ink-2);
+      }
+
       body[data-presentation="floating"][data-mode="mini"] .title {
         font-size: 11.5px;
         text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+      }
+
+      body[data-presentation="floating"][data-mode="mini"] .provenance {
+        height: 22px;
+        padding: 0 8px;
+        background: rgba(6, 12, 10, 0.72);
+        border-color: rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
       }
 
       /* Multi-session tabs */
@@ -418,8 +489,8 @@
         display: flex;
       }
 
-      body[data-mode="expanded"] .tabs[data-multi="true"] + .single-title,
-      body[data-presentation="embedded"][data-mode="mini"] .tabs[data-multi="true"] + .single-title {
+      body[data-mode="expanded"] .tabs[data-multi="true"] ~ .single-title,
+      body[data-presentation="embedded"][data-mode="mini"] .tabs[data-multi="true"] ~ .single-title {
         display: none;
       }
 
@@ -1223,6 +1294,11 @@
           <div class="identity" id="identity" data-has-tabs="false">
             <span class="orb" id="pulse" data-state="idle" aria-hidden="true"></span>
             <div class="tabs" id="tabs" role="tablist" data-multi="false"></div>
+            <button class="provenance single-title" id="provenanceBtn" type="button" hidden data-clickable="false">
+              <span class="provenance-agent" id="provenanceAgent"></span>
+              <span class="provenance-sep" id="provenanceSep" aria-hidden="true">·</span>
+              <span class="provenance-topic" id="provenanceTopic"></span>
+            </button>
             <span class="title single-title" id="title">Live Stage</span>
             <div class="mini-dots" id="miniDots" data-multi="false"></div>
           </div>
@@ -1463,6 +1539,10 @@
           pulse: document.getElementById("pulse"),
           tabs: document.getElementById("tabs"),
           miniDots: document.getElementById("miniDots"),
+          provenanceBtn: document.getElementById("provenanceBtn"),
+          provenanceAgent: document.getElementById("provenanceAgent"),
+          provenanceSep: document.getElementById("provenanceSep"),
+          provenanceTopic: document.getElementById("provenanceTopic"),
           title: document.getElementById("title"),
           address: document.getElementById("address"),
           addressText: document.getElementById("addressText"),
@@ -1608,16 +1688,23 @@
         function setModeUi(mode, presentation) {
           document.body.dataset.mode = mode === "hidden" ? "mini" : mode;
           document.body.dataset.presentation = presentation === "floating" ? "floating" : "embedded";
+          const suspended = isStreamSuspended();
+          document.body.dataset.suspended = suspended ? "true" : "false";
           if (!canTakeOverNow()) takeover = false;
           updateTakeoverButton();
-          if (isStreamSuspended()) {
+          if (suspended) {
             disconnectBrowserWs();
             stopDesktopStream();
             return;
           }
           if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-            const targetFps = mode === "expanded" || takeover ? 30 : 15;
-            sendWs({ type: "config", maxFps: targetFps });
+            const expandedOrControl = mode === "expanded" || takeover;
+            sendWs({
+              type: "config",
+              maxFps: expandedOrControl ? 15 : 8,
+              maxWidth: expandedOrControl ? 1280 : 800,
+              quality: expandedOrControl ? 82 : 72,
+            });
           }
         }
 
@@ -1668,7 +1755,12 @@
             dot.style.color = dotColor;
             dot.style.background = dotColor;
             const label = document.createElement("span");
-            label.textContent = session.title;
+            const tabText = session.agentName
+              ? `${session.agentName} · ${session.topicTitle || session.title}`
+              : session.topicTitle || session.title;
+            label.textContent = tabText;
+            const tooltip = [session.agentName, session.topicTitle, session.title].filter(Boolean).join(" · ");
+            if (tooltip) btn.title = tooltip;
             btn.append(dot, label);
             btn.addEventListener("click", () => {
               void api?.selectSession(session.id);
@@ -1678,8 +1770,8 @@
             const miniDot = document.createElement("button");
             miniDot.type = "button";
             miniDot.className = "mini-dot";
-            miniDot.title = session.title;
-            miniDot.setAttribute("aria-label", session.title);
+            miniDot.title = tooltip || session.title;
+            miniDot.setAttribute("aria-label", tooltip || session.title);
             miniDot.setAttribute("aria-selected", selected ? "true" : "false");
             miniDot.addEventListener("click", (event) => {
               event.stopPropagation();
@@ -1689,11 +1781,38 @@
           }
         }
 
+        function renderProvenance(session, fg) {
+          const fgActive = fg && (fg.kind === "pending" || fg.kind === "active") ? fg : null;
+          const agentName = fgActive?.agentName || session?.agentName || "";
+          const topicId = fgActive?.topicId || session?.topicId || "";
+          const topicTitle = fgActive?.topicTitle || session?.topicTitle || "";
+          const hasAny = Boolean(agentName || topicTitle);
+          els.provenanceBtn.hidden = !hasAny;
+          els.provenanceBtn.dataset.topicId = topicId;
+          els.provenanceBtn.dataset.clickable = topicId ? "true" : "false";
+          if (!hasAny) {
+            els.provenanceBtn.title = "";
+            els.title.hidden = false;
+            return false;
+          }
+          els.provenanceAgent.textContent = agentName;
+          els.provenanceAgent.hidden = !agentName;
+          els.provenanceTopic.textContent = topicTitle;
+          els.provenanceTopic.hidden = !topicTitle;
+          els.provenanceSep.hidden = !(agentName && topicTitle);
+          const full = [agentName, topicTitle].filter(Boolean).join(" · ");
+          els.provenanceBtn.title = full;
+          els.provenanceBtn.setAttribute("aria-label", full);
+          els.title.hidden = true;
+          return true;
+        }
+
         function renderHeader() {
           const session = selectedSession();
           const fg = state.foreground;
           renderTabs();
           syncForegroundTimer();
+          const hasProvenance = renderProvenance(session, fg);
 
           const isPendingFg = Boolean(fg && fg.kind === "pending");
           document.body.dataset.attention = isPendingFg ? "true" : "false";
@@ -1704,7 +1823,9 @@
             document.body.dataset.kind = "desktop";
             document.body.dataset.live = "false";
             els.pulse.dataset.state = "attention";
-            els.title.textContent = fg.agentName ? `${fg.agentName} · ${target}` : target;
+            if (!hasProvenance) {
+              els.title.textContent = fg.agentName ? `${fg.agentName} · ${target}` : target;
+            }
             els.addressText.textContent =
               fg.windowTitle && fg.windowTitle !== fg.appName ? `${target} · ${fg.windowTitle}` : target;
             els.address.dataset.clickable = "false";
@@ -1720,7 +1841,7 @@
               document.body.dataset.kind = "desktop";
               document.body.dataset.live = "true";
               els.pulse.dataset.state = "live";
-              els.title.textContent = target;
+              if (!hasProvenance) els.title.textContent = target;
               els.addressText.textContent =
                 fg.windowTitle && fg.windowTitle !== fg.appName ? `${target} · ${fg.windowTitle}` : target;
               els.screen.dataset.hasSession = "true";
@@ -1728,6 +1849,7 @@
               document.body.dataset.kind = "browser";
               document.body.dataset.live = "false";
               els.pulse.dataset.state = "idle";
+              els.title.hidden = false;
               els.title.textContent = copy.stage;
               els.addressText.textContent = "";
               els.screen.dataset.hasSession = "false";
@@ -1740,7 +1862,7 @@
 
           document.body.dataset.kind = session.kind;
           els.screen.dataset.hasSession = "true";
-          els.title.textContent = session.title;
+          if (!hasProvenance) els.title.textContent = session.title;
 
           if (session.kind === "browser") {
             const url = liveUrlOverride || session.url || "";
@@ -2002,6 +2124,24 @@
           }
         }
 
+        let frameDecoding = false;
+        let pendingFrame = null;
+
+        function base64ToBlob(base64) {
+          const binary = atob(base64);
+          const len = binary.length;
+          const bytes = new Uint8Array(len);
+          for (let i = 0; i < len; i += 1) bytes[i] = binary.charCodeAt(i);
+          return new Blob([bytes], { type: "image/jpeg" });
+        }
+
+        function releaseCanvas() {
+          if (els.canvas.width !== 0 || els.canvas.height !== 0) {
+            els.canvas.width = 0;
+            els.canvas.height = 0;
+          }
+        }
+
         function disconnectBrowserWs() {
           if (wsReconnectTimer) {
             clearTimeout(wsReconnectTimer);
@@ -2018,7 +2158,9 @@
           activeWsPort = null;
           wsConnected = false;
           wsHasFrame = false;
+          pendingFrame = null;
           liveUrlOverride = "";
+          releaseCanvas();
         }
 
         function connectBrowserWs(port) {
@@ -2027,10 +2169,15 @@
           }
           disconnectBrowserWs();
           activeWsPort = port;
-          const fps = state.mode === "expanded" || takeover ? 30 : 15;
+          const expandedOrControl = state.mode === "expanded" || takeover;
+          const fps = expandedOrControl ? 15 : 8;
+          const maxWidth = expandedOrControl ? 1280 : 800;
+          const quality = expandedOrControl ? 82 : 72;
           let ws;
           try {
-            ws = new WebSocket(`ws://127.0.0.1:${port}/?pacing=ack&maxFps=${fps}`);
+            ws = new WebSocket(
+              `ws://127.0.0.1:${port}/?pacing=ack&maxFps=${fps}&maxWidth=${maxWidth}&quality=${quality}`,
+            );
           } catch {
             scheduleWsReconnect(port);
             return;
@@ -2090,29 +2237,76 @@
           }, 1500);
         }
 
-        function drawFrame(base64Jpeg, seq) {
-          const img = new Image();
-          img.onload = () => {
-            if (!ctx) return;
-            if (els.canvas.width !== img.naturalWidth || els.canvas.height !== img.naturalHeight) {
-              els.canvas.width = img.naturalWidth;
-              els.canvas.height = img.naturalHeight;
+        function paintFrameSource(source, w, h) {
+          if (!ctx) return;
+          if (els.canvas.width !== w || els.canvas.height !== h) {
+            els.canvas.width = w;
+            els.canvas.height = h;
+          }
+          ctx.drawImage(source, 0, 0, w, h);
+          if (!wsHasFrame) {
+            wsHasFrame = true;
+            els.canvas.dataset.visible = "true";
+            els.fallbackCard.dataset.visible = "false";
+            renderViewport();
+          }
+        }
+
+        async function decodeAndPaintFrame(base64Jpeg, seq) {
+          try {
+            if (typeof createImageBitmap === "function") {
+              const bitmap = await createImageBitmap(base64ToBlob(base64Jpeg));
+              try {
+                if (!isStreamSuspended() && activeWs) {
+                  paintFrameSource(bitmap, bitmap.width, bitmap.height);
+                }
+              } finally {
+                bitmap.close();
+              }
+            } else {
+              await new Promise((resolve) => {
+                const img = new Image();
+                const done = () => {
+                  img.onload = null;
+                  img.onerror = null;
+                  resolve();
+                };
+                img.onload = () => {
+                  if (!isStreamSuspended() && activeWs) {
+                    paintFrameSource(img, img.naturalWidth, img.naturalHeight);
+                  }
+                  done();
+                };
+                img.onerror = done;
+                img.src = `data:image/jpeg;base64,${base64Jpeg}`;
+              });
             }
-            ctx.drawImage(img, 0, 0);
-            if (!wsHasFrame) {
-              wsHasFrame = true;
-              els.canvas.dataset.visible = "true";
-              els.fallbackCard.dataset.visible = "false";
-              renderViewport();
-            }
+          } catch {
+            /* Ignore malformed frames and keep ack pacing alive. */
+          } finally {
             if (typeof seq === "number") {
               sendWs({ type: "ack", seq });
             }
-          };
-          img.onerror = () => {
-            if (typeof seq === "number") sendWs({ type: "ack", seq });
-          };
-          img.src = `data:image/jpeg;base64,${base64Jpeg}`;
+          }
+        }
+
+        function drainPendingFrame() {
+          if (frameDecoding || !pendingFrame) return;
+          const next = pendingFrame;
+          pendingFrame = null;
+          frameDecoding = true;
+          void decodeAndPaintFrame(next.data, next.seq).finally(() => {
+            frameDecoding = false;
+            if (pendingFrame) drainPendingFrame();
+          });
+        }
+
+        function drawFrame(base64Jpeg, seq) {
+          if (pendingFrame && typeof pendingFrame.seq === "number") {
+            sendWs({ type: "ack", seq: pendingFrame.seq });
+          }
+          pendingFrame = { data: base64Jpeg, seq };
+          drainPendingFrame();
         }
 
         async function startDesktopWindowStream(sourceId) {
@@ -2120,13 +2314,16 @@
           if (pendingCaptureSourceId === sourceId) return;
           pendingCaptureSourceId = sourceId;
           try {
+            const expanded = state.mode === "expanded";
             const stream = await navigator.mediaDevices.getUserMedia({
               audio: false,
               video: {
                 mandatory: {
                   chromeMediaSource: "desktop",
                   chromeMediaSourceId: sourceId,
-                  maxFrameRate: state.mode === "expanded" ? 24 : 12,
+                  maxWidth: expanded ? 1920 : 1280,
+                  maxHeight: expanded ? 1200 : 800,
+                  maxFrameRate: expanded ? 20 : 10,
                 },
               },
             });
@@ -2341,6 +2538,14 @@
             !els.fgBackdrop.contains(event.target)
           ) {
             if (selectedSession() || state.foreground?.kind === "active") void api?.setMode("expanded");
+          }
+        });
+
+        els.provenanceBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          const topicId = els.provenanceBtn.dataset.topicId;
+          if (topicId) {
+            void api?.openTopic?.(topicId);
           }
         });
 

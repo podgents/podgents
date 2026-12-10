@@ -19,13 +19,28 @@ export interface PodGentsDesktopBridge {
 export type DesktopLiveStageMode = "hidden" | "collapsed" | "mini" | "expanded";
 export type DesktopLiveStagePresentation = "embedded" | "floating";
 export type DesktopLiveStageSessionKind = "browser" | "desktop" | "virtual";
+export type StageDisplayMode = "embedded" | "window";
 
 export interface DesktopLiveStageSessionSummary {
   id: string;
   kind: DesktopLiveStageSessionKind;
   title: string;
+  sessionName?: string;
+  url?: string;
+  appName?: string;
+  windowTitle?: string;
+  lastCommand?: string;
+  status?: "running" | "idle" | "error";
+  recentActions?: string[];
+  topicId?: string;
+  topicTitle?: string;
+  agentId?: string;
+  agentName?: string;
   active: boolean;
+  updatedAt?: number;
 }
+
+export type DesktopStageSessionSummary = DesktopLiveStageSessionSummary;
 
 export interface DesktopLiveStageEmbeddedBounds {
   x: number;
@@ -33,6 +48,15 @@ export interface DesktopLiveStageEmbeddedBounds {
   width: number;
   height: number;
   visible: boolean;
+}
+
+export interface DesktopFramePreview {
+  data: string;
+  contentType: string;
+  width: number;
+  height: number;
+  title?: string;
+  appName?: string;
 }
 
 export interface DesktopLiveStageStatus {
@@ -43,6 +67,10 @@ export interface DesktopLiveStageStatus {
   sessionCount: number;
   activeSessionTitle?: string;
   activeSessionKind?: DesktopLiveStageSessionKind;
+  activeSessionTopicId?: string;
+  activeSessionTopicTitle?: string;
+  activeSessionAgentId?: string;
+  activeSessionAgentName?: string;
   foregroundPending?: boolean;
   foregroundActive?: boolean;
   sessions?: DesktopLiveStageSessionSummary[];
@@ -62,7 +90,10 @@ export interface DesktopLiveStageBridge {
   setForegroundApprovalRequired?: (required: boolean) => Promise<DesktopLiveStageStatus>;
   open: (mode?: "mini" | "expanded", sessionId?: string) => Promise<DesktopLiveStageStatus>;
   hide: () => Promise<DesktopLiveStageStatus>;
+  captureDesktopFrame?: () => Promise<DesktopFramePreview | null>;
+  focusDesktopApp?: () => Promise<boolean>;
   onStatus?: (listener: (status: DesktopLiveStageStatus) => void) => () => void;
+  onOpenTopic?: (listener: (topicId: string) => void) => () => void;
 }
 
 export type VirtualDesktopState =

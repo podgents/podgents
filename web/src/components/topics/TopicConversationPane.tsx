@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, MessageSquare, PanelRight, Pencil, Search, Square, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, MessageSquare, Monitor, PanelRight, Pencil, Search, Square, X } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -17,6 +17,8 @@ import { ConclusionDialog, SubtopicDialog } from "@/components/topics/SubtopicDi
 import { SubtopicStartBanner } from "@/components/topics/SubtopicStartBanner";
 import { TopicDetail } from "@/components/topics/TopicDetail";
 import { TopicDetailSkeleton } from "@/components/topics/TopicDetailSkeleton";
+import { TopicStagePanel, type TopicStageAgentOption, type TopicStageSurface } from "@/components/topics/TopicStagePanel";
+import { TopicStageWindow } from "@/components/topics/TopicStageWindow";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { buildDirectory } from "@/components/topics/directory";
 import { deriveMessageDeliveries, interruptibleActiveRuns } from "@/components/topics/messageDelivery";
@@ -31,7 +33,11 @@ import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import { useConversation } from "@/hooks/useConversation";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
+import { useLocalDesktopPreview, useStageDisplayMode, useTopicRemoteStage } from "@/hooks/useTopicStage";
 import { agentWho } from "@/lib/agentIdentity";
+import { VIRTUAL_DESKTOP_STAGE_SESSION } from "@/lib/bot";
+import { topicBrowserSessionName } from "@/lib/topicStage";
+import type { StageDisplayMode } from "@/lib/desktop";
 import { entityHref } from "@/lib/entityRoutes";
 import type { ClientConfig } from "@/lib/api";
 import type { Agent, Machine, Project, WorkGroup } from "@/lib/catalog";
@@ -233,6 +239,12 @@ export function TopicConversationPane({
   // A narrow embedded pane cannot show the detail column, so an initial detail request opens the drawer instead.
   const drawerStartsOpen = (compact: boolean) => embedded && defaultDetailOpen && compact;
   const [detailOpen, setDetailOpen] = useState(defaultDetailOpen);
+  const [stageOpen, setStageOpen] = useState(false);
+  const [stageExpanded, setStageExpanded] = useState(false);
+  const [stageDrawerOpen, setStageDrawerOpen] = useState(false);
+  const [selectedStageAgentId, setSelectedStageAgentId] = useState<string | null>(null);
+  const [stageSurface, setStageSurface] = useState<TopicStageSurface>("browser");
+  const dismissedLocalActivityRef = useRef(0);
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(() => drawerStartsOpen(compactDetail));
   const [searching, setSearching] = useState(false);
@@ -246,9 +258,18 @@ export function TopicConversationPane({
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
 
+  const { displayMode: stageDisplayMode, setDisplayMode: setStageDisplayMode, desktopBridge, desktopStatus } =
+    useStageDisplayMode();
+
   useEffect(() => {
     setDetailOpen(defaultDetailOpen);
     setDrawerOpen(embedded && defaultDetailOpen && compactDetailRef.current);
+    setStageOpen(false);
+    setStageExpanded(false);
+    setStageDrawerOpen(false);
+    setSelectedStageAgentId(null);
+    setStageSurface("browser");
+    dismissedLocalActivityRef.current = 0;
     setSearching(false);
     setQuery("");
   }, [embedded, defaultDetailOpen, topicId]);
@@ -564,8 +585,365 @@ export function TopicConversationPane({
   const liveAgentId = headerAgents.find((participant) =>
     LIVE_PRESENCE.has(presence.get(participant.id)?.state ?? "idle"),
   )?.id;
+
+  const topicLocalSessions = useMemo(() => {
+    if (!topic) return [];
+    const all = desktopStatus?.sessions ?? [];
+    return all.filter((item) => {
+      if (item.topicId === topic.id) return true;
+      if (item.kind === "browser" && item.sessionName) {
+        return agentParticipants.some((p) => topicBrowserSessionName(topic.id, p.id) === item.sessionName);
+      }
+      return false;
+    });
+  }, [desktopStatus?.sessions, topic, agentParticipants]);
+
+  const machineById = useMemo(() => {
+    const map = new Map<string, Machine>();
+    for (const m of machines) map.set(m.id, m);
+    return map;
+  }, [machines]);
+
+  const agentById = useMemo(() => {
+    const map = new Map<string, Agent>();
+    for (const a of agents) map.set(a.id, a);
+    return map;
+  }, [agents]);
+
+  const resolveAgentMachine = useCallback(
+    (agentObj: Agent | undefined) => {
+      if (!agentObj) return undefined;
+      const runForAgent =
+        conversation.runs.find((r) => r.agent_id === agentObj.id && isActiveRun(r.state) && r.machine_id) ??
+        conversation.runs.find((r) => r.agent_id === agentObj.id && r.machine_id);
+      if (runForAgent?.machine_id) {
+        const m = machineById.get(runForAgent.machine_id);
+        if (m) return m;
+      }
+      if (agentObj.machine_id) {
+        const m = machineById.get(agentObj.machine_id);
+        if (m) return m;
+      }
+      for (const slot of agentObj.runtime_pool?.slots ?? []) {
+        if (slot.enabled && slot.machine_id && slot.runtime_kind !== "official") {
+          const m = machineById.get(slot.machine_id);
+          if (m) return m;
+        }
+      }
+      return undefined;
+    },
+    [conversation.runs, machineById],
+  );
+
+  const stageAgents = useMemo<TopicStageAgentOption[]>(() => {
+    if (!topic) return [];
+    const list: TopicStageAgentOption[] = [];
+    for (const participant of agentParticipants) {
+      const agentObj = agentById.get(participant.id);
+      const entry = directory.get("agent", participant.id);
+      const machine = resolveAgentMachine(agentObj);
+      const hasOnlyOfficialSlots =
+        Boolean(agentObj?.runtime_pool?.slots?.length) &&
+        !agentObj!.runtime_pool!.slots.some((slot) => slot.enabled && slot.runtime_kind !== "official");
+      const isOfficial = agentObj?.runtime_kind === "official" || (hasOnlyOfficialSlots && !machine);
+      const isOtherUsersDesktop = Boolean(
+        machine?.kind === "desktop" && machine.owner_user_id && machine.owner_user_id !== currentUserId,
+      );
+      if (isOfficial || isOtherUsersDesktop) continue;
+      if (!agentObj && !topicLocalSessions.some((s) => s.agentId === participant.id)) continue;
+      const hasLocalActive = topicLocalSessions.some((s) => s.active && (!s.agentId || s.agentId === participant.id));
+      const hasRunActive = conversation.runs.some((r) => r.agent_id === participant.id && isActiveRun(r.state));
+      list.push({
+        id: participant.id,
+        name: entry.name,
+        avatar: entry.avatar,
+        active: hasLocalActive || hasRunActive,
+        virtualDesktopEnabled: Boolean(machine?.virtual_desktop?.enabled),
+        machineName: machine?.name,
+        machineState: machine?.daemon_state ?? agentObj?.runtime?.machine_state ?? "unknown",
+      });
+    }
+    return list;
+  }, [topic, agentParticipants, agentById, directory, resolveAgentMachine, currentUserId, topicLocalSessions, conversation.runs]);
+
+  const effectiveStageAgent = useMemo(() => {
+    if (selectedStageAgentId) {
+      const explicit = stageAgents.find((item) => item.id === selectedStageAgentId);
+      if (explicit) return explicit;
+    }
+    const localSessionAgentId = topicLocalSessions.find((s) => s.active && s.agentId)?.agentId;
+    if (localSessionAgentId) {
+      const found = stageAgents.find((item) => item.id === localSessionAgentId);
+      if (found) return found;
+    }
+    const activeRunAgentId = activeRuns[0]?.agent_id;
+    if (activeRunAgentId) {
+      const found = stageAgents.find((item) => item.id === activeRunAgentId);
+      if (found) return found;
+    }
+    return stageAgents[0] ?? null;
+  }, [selectedStageAgentId, stageAgents, topicLocalSessions, activeRuns]);
+
+  const selectedAgentRecord = effectiveStageAgent ? agentById.get(effectiveStageAgent.id) : undefined;
+  const selectedAgentMachine = resolveAgentMachine(selectedAgentRecord);
+  const isLocalDesktopHost = Boolean(
+    desktopBridge &&
+      selectedAgentMachine?.kind === "desktop" &&
+      (!selectedAgentMachine.owner_user_id || selectedAgentMachine.owner_user_id === currentUserId),
+  );
+
+  const localDesktopSession = useMemo(() => {
+    const matched = topicLocalSessions.find(
+      (item) => item.kind === "desktop" && (!effectiveStageAgent || !item.agentId || item.agentId === effectiveStageAgent.id),
+    );
+    return matched ?? null;
+  }, [topicLocalSessions, effectiveStageAgent]);
+
+  const availableSurfaces = useMemo<TopicStageSurface[]>(() => {
+    const list: TopicStageSurface[] = ["browser"];
+    if (effectiveStageAgent?.virtualDesktopEnabled || topicLocalSessions.some((s) => s.kind === "virtual")) {
+      list.push("virtual");
+    }
+    if (localDesktopSession) {
+      list.push("desktop");
+    }
+    return list;
+  }, [effectiveStageAgent?.virtualDesktopEnabled, topicLocalSessions, localDesktopSession]);
+
+  const resolvedStageSurface: TopicStageSurface = availableSurfaces.includes(stageSurface)
+    ? stageSurface
+    : availableSurfaces[0] ?? "browser";
+
+  const hasActiveLocalTopicSession = topicLocalSessions.some((s) => s.active);
+  const latestLocalActivityAt = topicLocalSessions.reduce((max, item) => Math.max(max, item.updatedAt ?? 0), 0);
+  const nativeEmbeddedDockActive = Boolean(
+    desktopBridge &&
+      desktopStatus?.visible &&
+      (desktopStatus.presentation ?? "embedded") === "embedded" &&
+      (desktopStatus.mode === "mini" || desktopStatus.mode === "expanded"),
+  );
+  const useNativeDesktopStage = Boolean(isLocalDesktopHost && desktopBridge);
+
+  const prevStageModeRef = useRef<StageDisplayMode>(stageDisplayMode);
+  useEffect(() => {
+    if (prevStageModeRef.current === "window" && stageDisplayMode === "embedded") {
+      dismissedLocalActivityRef.current = 0;
+    }
+    prevStageModeRef.current = stageDisplayMode;
+  }, [stageDisplayMode]);
+
+  // Keep React's topic stage closed whenever Electron's native stage manages this local desktop host
+  // or its embedded WebContentsView dock is actively displayed.
+  useEffect(() => {
+    if (!useNativeDesktopStage && !nativeEmbeddedDockActive) return;
+    setStageOpen(false);
+    setStageDrawerOpen(false);
+    setStageExpanded(false);
+  }, [useNativeDesktopStage, nativeEmbeddedDockActive]);
+
+  // Automatically reveal the embedded stage inside this topic when a fresh local browser/desktop/vdesktop session starts,
+  // unless Electron's native stage host manages this local desktop host or is already docked.
+  useEffect(() => {
+    if (!topic || stageDisplayMode !== "embedded" || useNativeDesktopStage || nativeEmbeddedDockActive) return;
+    if (!hasActiveLocalTopicSession || latestLocalActivityAt <= dismissedLocalActivityRef.current) return;
+    const newest = topicLocalSessions.find((s) => s.active);
+    if (newest?.agentId) setSelectedStageAgentId(newest.agentId);
+    if (newest?.kind === "virtual") setStageSurface("virtual");
+    else if (newest?.kind === "desktop") setStageSurface("desktop");
+    else if (newest?.kind === "browser") setStageSurface("browser");
+    if (compactDetailRef.current) {
+      setStageDrawerOpen(true);
+    } else {
+      setDetailOpen(false);
+      setStageOpen(true);
+    }
+  }, [topic, stageDisplayMode, useNativeDesktopStage, nativeEmbeddedDockActive, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
+
+  const effectiveStageSessionName = useMemo(() => {
+    if (!topic || !effectiveStageAgent) return "";
+    if (resolvedStageSurface === "virtual") return VIRTUAL_DESKTOP_STAGE_SESSION;
+    if (selectedAgentRecord?.bot?.home_topic_id === topic.id) {
+      return `bot-${effectiveStageAgent.id.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12)}`;
+    }
+    return topicBrowserSessionName(topic.id, effectiveStageAgent.id);
+  }, [topic, effectiveStageAgent, resolvedStageSurface, selectedAgentRecord?.bot?.home_topic_id]);
+
+  const showEmbeddedStageColumn =
+    !isCreating &&
+    Boolean(topic) &&
+    stageAgents.length > 0 &&
+    stageDisplayMode === "embedded" &&
+    stageOpen &&
+    !compactDetail &&
+    !useNativeDesktopStage &&
+    !nativeEmbeddedDockActive;
+
+  const showFloatingStageWindow =
+    !isCreating &&
+    Boolean(topic) &&
+    stageAgents.length > 0 &&
+    stageDisplayMode === "window" &&
+    stageOpen &&
+    !useNativeDesktopStage;
+
+  const showExpandedStageDialog =
+    !isCreating && Boolean(topic) && stageAgents.length > 0 && stageExpanded && !useNativeDesktopStage;
+
+  const showEmbeddedStageDrawer =
+    stageDrawerOpen && stageDisplayMode === "embedded" && !useNativeDesktopStage && !nativeEmbeddedDockActive;
+
+  const stageViewportVisible =
+    showEmbeddedStageColumn ||
+    showEmbeddedStageDrawer ||
+    showFloatingStageWindow ||
+    showExpandedStageDialog;
+
+  const remoteStageSupported = Boolean(
+    topic &&
+      effectiveStageAgent &&
+      resolvedStageSurface !== "desktop" &&
+      effectiveStageAgent.machineState !== "offline",
+  );
+  const remoteStageUnsupportedReason =
+    effectiveStageAgent?.machineState === "offline" ? "machine_offline" : !effectiveStageAgent ? "machine_missing" : null;
+
+  const remoteStage = useTopicRemoteStage({
+    config,
+    topicId: topic?.id ?? null,
+    agentId: effectiveStageAgent?.id ?? null,
+    sessionName: effectiveStageSessionName,
+    supported: remoteStageSupported,
+    unsupportedReason: remoteStageUnsupportedReason,
+    active: stageViewportVisible && resolvedStageSurface !== "desktop",
+    expanded: showExpandedStageDialog,
+    onControlError: (reason, controllerName) => {
+      if (reason === "stage_control_occupied") {
+        toast({
+          message: controllerName
+            ? t("bot.takeover.occupiedToast", { name: controllerName })
+            : t("bot.takeover.occupiedGeneric"),
+          tone: "error",
+        });
+        return;
+      }
+      const key =
+        errorReasonKey("conflict", reason) ??
+        errorReasonKey("precondition_failed", reason) ??
+        errorReasonKey("forbidden", reason);
+      toast({ message: t(key ?? "error.conflict"), tone: "error" });
+    },
+  });
+
+  const { preview: localDesktopPreview, focusDesktopApp } = useLocalDesktopPreview(
+    stageViewportVisible && resolvedStageSurface === "desktop" && Boolean(localDesktopSession),
+  );
+
+  const handleStageModeChange = useCallback(
+    (nextMode: StageDisplayMode) => {
+      const targetLocalId =
+        topicLocalSessions.find((s) => s.kind === resolvedStageSurface)?.id ?? topicLocalSessions[0]?.id ?? "";
+      void setStageDisplayMode(nextMode);
+      if (useNativeDesktopStage && desktopBridge) {
+        setStageOpen(false);
+        setStageDrawerOpen(false);
+        setStageExpanded(false);
+        void desktopBridge.open("mini", targetLocalId || undefined);
+        return;
+      }
+      if (nextMode === "window") {
+        setStageDrawerOpen(false);
+        setStageOpen(true);
+        return;
+      }
+      if (nativeEmbeddedDockActive && desktopBridge) {
+        void desktopBridge.hide();
+      }
+      dismissedLocalActivityRef.current = 0;
+      setStageExpanded(false);
+      if (compactDetailRef.current) {
+        setStageDrawerOpen(true);
+      } else {
+        setDetailOpen(false);
+        setStageOpen(true);
+      }
+    },
+    [
+      topicLocalSessions,
+      resolvedStageSurface,
+      setStageDisplayMode,
+      useNativeDesktopStage,
+      nativeEmbeddedDockActive,
+      desktopBridge,
+    ],
+  );
+
+  const handleToggleStageButton = useCallback(() => {
+    if (useNativeDesktopStage && desktopBridge) {
+      if (desktopStatus?.visible && desktopStatus.mode !== "collapsed") {
+        void desktopBridge.hide();
+      } else {
+        const targetLocalId =
+          topicLocalSessions.find((s) => s.kind === resolvedStageSurface)?.id ?? topicLocalSessions[0]?.id ?? "";
+        void desktopBridge.open("mini", targetLocalId || undefined);
+      }
+      return;
+    }
+    if (stageDisplayMode === "window") {
+      setStageOpen((prev) => {
+        if (prev) setStageExpanded(false);
+        return !prev;
+      });
+      return;
+    }
+    if (nativeEmbeddedDockActive && desktopBridge) {
+      void desktopBridge.hide();
+    }
+    if (compactDetail) {
+      setStageDrawerOpen((prev) => !prev);
+      return;
+    }
+    setStageOpen((prev) => {
+      const next = !prev;
+      if (next) setDetailOpen(false);
+      else dismissedLocalActivityRef.current = Math.max(dismissedLocalActivityRef.current, latestLocalActivityAt);
+      return next;
+    });
+  }, [
+    useNativeDesktopStage,
+    nativeEmbeddedDockActive,
+    stageDisplayMode,
+    desktopBridge,
+    desktopStatus?.visible,
+    desktopStatus?.mode,
+    topicLocalSessions,
+    resolvedStageSurface,
+    compactDetail,
+    latestLocalActivityAt,
+  ]);
+
+  const handleCloseStage = useCallback(() => {
+    dismissedLocalActivityRef.current = Math.max(dismissedLocalActivityRef.current, latestLocalActivityAt);
+    setStageOpen(false);
+    setStageDrawerOpen(false);
+    setStageExpanded(false);
+  }, [latestLocalActivityAt]);
+
+  const handleSaveStageScreenshot = useCallback(async () => {
+    try {
+      await remoteStage.saveScreenshot();
+      toast({ message: t("bot.desktop.screenshotSaved") });
+    } catch (error) {
+      toast({ message: localizeFailure(error instanceof ApiFailure ? error : null, "error.unavailable"), tone: "error" });
+    }
+  }, [remoteStage, toast, t, localizeFailure]);
+
+  const stageButtonPressed = useNativeDesktopStage
+    ? Boolean(desktopStatus?.visible && desktopStatus.mode !== "collapsed")
+    : stageViewportVisible;
+  const stageHasLiveDot = hasActiveLocalTopicSession || remoteStage.youAreController || remoteStage.streamState === "live";
+
   const failure = conversation.failure ?? listFailure;
-  const detailVisible = detailOpen && !compactDetail;
+  const detailVisible = detailOpen && !compactDetail && !showEmbeddedStageColumn;
   const resourcesPending = Boolean(topic) && !topicResources.settled;
   const detailPending = detailVisible && Boolean(topicId) && !conversation.failure && (!topic || resourcesPending);
   const showDetailColumn = !isCreating && detailVisible && Boolean(topicId) && (Boolean(topic) || detailPending);
@@ -575,7 +953,11 @@ export function TopicConversationPane({
   return (
     <>
       <div
-        className={cn("chat-layout", embedded && "no-rail", !showDetailColumn && "no-detail")}
+        className={cn(
+          "chat-layout",
+          embedded && "no-rail",
+          showEmbeddedStageColumn ? "has-stage" : !showDetailColumn && "no-detail",
+        )}
         data-stream-status={stream.status}
         data-layout-vt={skipEntrance ? "true" : undefined}
         style={railWidth !== undefined ? ({ "--rail-w": `${railWidth}px` } as React.CSSProperties) : undefined}
@@ -767,6 +1149,24 @@ export function TopicConversationPane({
                       <NotificationBell />
                     </span>
                   ) : null}
+                  {topic && stageAgents.length > 0 ? (
+                    <button
+                      type="button"
+                      className={cn("icon-btn relative", stageButtonPressed && "is-on")}
+                      title={t("chat.stage.title")}
+                      aria-label={t("chat.stage.title")}
+                      aria-pressed={stageButtonPressed}
+                      onClick={handleToggleStageButton}
+                    >
+                      <Monitor className="ic" aria-hidden="true" />
+                      {stageHasLiveDot ? (
+                        <span
+                          className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand-500"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                    </button>
+                  ) : null}
                   {topic ? (
                     <button
                       type="button"
@@ -789,8 +1189,15 @@ export function TopicConversationPane({
                     aria-label={t("chat.detail")}
                     aria-pressed={compactDetail ? drawerOpen : detailVisible}
                     onClick={() => {
-                      if (compactDetail) setDrawerOpen(true);
-                      else setDetailOpen((value) => !value);
+                      if (compactDetail) {
+                        setDrawerOpen(true);
+                      } else {
+                        setDetailOpen((value) => {
+                          const next = !value;
+                          if (next) setStageOpen(false);
+                          return next;
+                        });
+                      }
                     }}
                   >
                     <PanelRight className="ic" aria-hidden="true" />
@@ -936,6 +1343,10 @@ export function TopicConversationPane({
                   onPreviewAttachment={onPreviewAttachment}
                   draftId={topic.id}
                   onRestoreAttachments={attachmentDraft.restore}
+                  onAttachExisting={attachmentDraft.attach}
+                  config={config}
+                  topicId={topic.id}
+                  topicResources={topicResources.items}
                   onSend={send}
                   canInterrupt={canInterruptComposer}
                   restoreDraftRequest={restoreDraftRequest}
@@ -967,7 +1378,25 @@ export function TopicConversationPane({
           )}
         </section>
 
-        {!showNewStage && topic && !resourcesPending ? (
+        {showEmbeddedStageColumn && topic ? (
+          <TopicStagePanel
+            agents={stageAgents}
+            selectedAgentId={effectiveStageAgent?.id ?? null}
+            onSelectAgent={setSelectedStageAgentId}
+            displayMode={stageDisplayMode}
+            onDisplayModeChange={handleStageModeChange}
+            surface={resolvedStageSurface}
+            surfaces={availableSurfaces}
+            onSurfaceChange={setStageSurface}
+            remoteStage={remoteStage}
+            localDesktopSession={localDesktopSession}
+            localDesktopPreview={localDesktopPreview}
+            onFocusDesktopApp={focusDesktopApp}
+            onExpand={() => setStageExpanded(true)}
+            onSaveScreenshot={() => void handleSaveStageScreenshot()}
+            onClose={handleCloseStage}
+          />
+        ) : !showNewStage && topic && !resourcesPending ? (
           <TopicDetail
             className={cn(!detailOpen && "is-collapsed")}
             topic={topic}
@@ -998,6 +1427,59 @@ export function TopicConversationPane({
           <TopicDetailSkeleton />
         ) : null}
       </div>
+
+      {topic && (showFloatingStageWindow || showExpandedStageDialog) ? (
+        <TopicStageWindow
+          presentation={showExpandedStageDialog ? "expanded" : "floating"}
+          topicTitle={topic.title}
+          agent={effectiveStageAgent}
+          agents={stageAgents}
+          onSelectAgent={setSelectedStageAgentId}
+          surface={resolvedStageSurface}
+          surfaces={availableSurfaces}
+          onSurfaceChange={setStageSurface}
+          remoteStage={remoteStage}
+          localDesktopSession={localDesktopSession}
+          localDesktopPreview={localDesktopPreview}
+          onFocusDesktopApp={focusDesktopApp}
+          onDockEmbedded={() => handleStageModeChange("embedded")}
+          onToggleExpanded={(next) => {
+            setStageExpanded(next);
+            if (!next && stageDisplayMode === "embedded") {
+              if (compactDetailRef.current) setStageDrawerOpen(true);
+              else setStageOpen(true);
+            }
+          }}
+          onSaveScreenshot={() => void handleSaveStageScreenshot()}
+          onClose={handleCloseStage}
+        />
+      ) : null}
+
+      <Drawer open={showEmbeddedStageDrawer} onClose={handleCloseStage} title={t("chat.stage.title")}>
+        {topic && stageAgents.length > 0 ? (
+          <TopicStagePanel
+            className="border-l-0"
+            agents={stageAgents}
+            selectedAgentId={effectiveStageAgent?.id ?? null}
+            onSelectAgent={setSelectedStageAgentId}
+            displayMode={stageDisplayMode}
+            onDisplayModeChange={handleStageModeChange}
+            surface={resolvedStageSurface}
+            surfaces={availableSurfaces}
+            onSurfaceChange={setStageSurface}
+            remoteStage={remoteStage}
+            localDesktopSession={localDesktopSession}
+            localDesktopPreview={localDesktopPreview}
+            onFocusDesktopApp={focusDesktopApp}
+            onExpand={() => {
+              setStageDrawerOpen(false);
+              setStageExpanded(true);
+            }}
+            onSaveScreenshot={() => void handleSaveStageScreenshot()}
+            onClose={handleCloseStage}
+          />
+        ) : null}
+      </Drawer>
 
       {topic ? (
         <SubtopicDialog

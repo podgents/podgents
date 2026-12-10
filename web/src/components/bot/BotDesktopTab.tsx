@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Camera, Check, ExternalLink, EyeOff, Hand, Maximize2, Monitor, PanelRight, PictureInPicture2, Play, RotateCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Camera, Check, ExternalLink, EyeOff, Hand, Maximize2, Monitor, PanelRight, PictureInPicture2, Play, RotateCw, Trash2 } from "lucide-react";
 
 import { ToolBadge } from "@/components/agents/AgentMark";
 import { agentRuntimeLabel } from "@/components/agents/runtime";
@@ -17,8 +17,10 @@ import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { desktopVirtualDesktopBridge, type DesktopLiveStagePresentation } from "@/lib/desktop";
 import { formatDuration } from "@/lib/conversationFormat";
+import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
-import { acquireBotVirtualDesktop, releaseBotVirtualDesktop, resetBotVirtualDesktop } from "@/lib/vdesktop";
+import { errorReasonKey } from "@/lib/messages";
+import { acquireBotVirtualDesktop, isBotRemoteVirtualDesktopMode, releaseBotVirtualDesktop, resetBotVirtualDesktop } from "@/lib/vdesktop";
 
 export type BotStageSurface = "browser" | "virtual";
 
@@ -35,6 +37,7 @@ export function BotDesktopTab({
   remoteStage,
   remoteStagePresentation = "embedded",
   remoteStageFloatingOpen = false,
+  remoteStageExpanded = false,
   onRemoteStagePresentationChange,
   stageSurface = "browser",
   onStageSurfaceChange,
@@ -57,6 +60,7 @@ export function BotDesktopTab({
   remoteStage?: RemoteStageController;
   remoteStagePresentation?: DesktopLiveStagePresentation;
   remoteStageFloatingOpen?: boolean;
+  remoteStageExpanded?: boolean;
   onRemoteStagePresentationChange?: (presentation: DesktopLiveStagePresentation) => void;
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
@@ -103,9 +107,12 @@ export function BotDesktopTab({
   const virtualDesktop = machine?.virtual_desktop;
   const botVirtualDesktop = status.virtual_desktop;
   const remotePoolInstance = botVirtualDesktop?.instance ?? null;
-  const isRemotePoolMode = Boolean(
-    botVirtualDesktop?.mode === "remote" || (isOfficial && (botVirtualDesktop?.pool_ready || remotePoolInstance)),
+  const pinnedMachineId = botVirtualDesktop?.pinned_machine_id || "";
+  const pinnedMachineName = botVirtualDesktop?.pinned_machine_name || (pinnedMachineId ? pinnedMachineId.slice(0, 8) : "");
+  const pinnedHostMismatch = Boolean(
+    remotePoolInstance && pinnedMachineId && remotePoolInstance.machine_id !== pinnedMachineId,
   );
+  const isRemotePoolMode = isBotRemoteVirtualDesktopMode(isOfficial, botVirtualDesktop);
   const virtualDesktopEnabled = Boolean(virtualDesktop?.enabled || isRemotePoolMode);
   const showRemoteCard = Boolean(remoteStage && ((!isOfficial && !isLocalDesktopHost) || isRemotePoolMode));
   const showSurfaceSwitch = Boolean(virtualDesktopEnabled && !isOfficial && !isLocalDesktopHost && onStageSurfaceChange);
@@ -119,8 +126,10 @@ export function BotDesktopTab({
       else if (action === "reset") await resetBotVirtualDesktop(config, agent.id);
       else await releaseBotVirtualDesktop(config, agent.id);
       onBotMutated?.();
-    } catch {
-      toast({ message: t("settings.vdesktop.actionFailed"), tone: "error" });
+    } catch (error) {
+      const err = error instanceof ApiFailure ? error : null;
+      const reason = err ? errorReasonKey(err.code, err.details?.reason) : null;
+      toast({ message: t(reason ?? err?.messageKey ?? "settings.vdesktop.actionFailed"), tone: "error" });
     } finally {
       setPoolBusy(false);
     }
@@ -150,6 +159,14 @@ export function BotDesktopTab({
         ? "#9584ff"
         : "#24d1a0";
 
+  const usingRemoteVirtualStage = stageSurface === "virtual" && isRemotePoolMode;
+  const targetMachineOffline = usingRemoteVirtualStage
+    ? Boolean(remotePoolInstance && !remotePoolInstance.machine_online)
+    : runtimeState === "offline";
+  const remoteError = Boolean(
+    remoteStage && (remoteStage.connectionState === "error" || remoteStage.streamState === "error"),
+  );
+
   const remoteBadge = remoteStage?.youAreController
     ? { dot: "#24d1a0", text: t("bot.desktop.inControl"), cls: "border-[#24d1a0]/40 bg-[#24d1a0]/16 text-[#5ff0c6]" }
     : occupiedByOther
@@ -164,16 +181,39 @@ export function BotDesktopTab({
           ? { dot: accentColor, text: t("bot.desktop.live"), cls: "border-white/12 bg-white/[0.06] text-[#eef7f3]" }
           : remoteStage?.connectionState === "connecting"
             ? { dot: "#f2b84b", text: t("bot.desktop.connecting"), cls: "border-white/10 bg-white/[0.05] text-[#cbdcd4]" }
-            : {
-                dot: "#6c8279",
-                text:
-                  runtimeState === "offline"
-                    ? t("bot.desktop.offline")
-                    : stageSurface === "virtual"
-                      ? t("bot.desktop.virtualWaiting")
-                      : t("bot.desktop.waitingSession"),
-                cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
-              };
+            : !remoteStage?.supported
+              ? {
+                  dot: "#6c8279",
+                  text:
+                    remoteStage?.unsupportedReason === "machine_offline" || targetMachineOffline
+                      ? t("bot.desktop.offline")
+                      : stageSurface === "virtual"
+                        ? t("bot.desktop.virtualWaiting")
+                        : t("bot.desktop.offline"),
+                  cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
+                }
+              : remoteError
+                ? remoteStage?.errorReason === "machine_offline" || targetMachineOffline
+                  ? { dot: "#6c8279", text: t("bot.desktop.offline"), cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]" }
+                  : remoteStage?.errorReason === "vdesktop_not_leased"
+                    ? {
+                        dot: "#6c8279",
+                        text: t("bot.desktop.virtualWaiting"),
+                        cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
+                      }
+                    : {
+                        dot: "#f26d66",
+                        text: t("bot.desktop.disconnected"),
+                        cls: "border-[#f26d66]/35 bg-[#f26d66]/12 text-[#ffb4af]",
+                      }
+                : {
+                    dot: "#6c8279",
+                    text:
+                      stageSurface === "virtual"
+                        ? t("bot.desktop.virtualWaiting")
+                        : t("bot.desktop.waitingSession"),
+                    cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
+                  };
 
   const isRemoteFloatingActive = remoteStagePresentation === "floating" && remoteStageFloatingOpen;
 
@@ -334,6 +374,13 @@ export function BotDesktopTab({
                   {t("bot.desktop.dockIn")}
                 </button>
               ) : null}
+            </div>
+          ) : remoteStageExpanded ? (
+            <div className="flex aspect-[16/10] w-full items-center justify-center bg-[#060c0a] px-3.5 text-micro font-medium text-[#cbdcd4]">
+              <span className="inline-flex items-center gap-2">
+                <Maximize2 className="h-3.5 w-3.5 text-[#24d1a0]" aria-hidden="true" />
+                <span>{t("bot.desktop.expand")}</span>
+              </span>
             </div>
           ) : (
             <div className="bg-[#060c0a]">
@@ -646,6 +693,15 @@ export function BotDesktopTab({
                   <span className="flex-none font-mono text-tiny text-ink-4 tabular-nums">
                     {remotePoolInstance.cpus}C·{remotePoolInstance.memory_mib >= 1024 && remotePoolInstance.memory_mib % 1024 === 0 ? `${remotePoolInstance.memory_mib / 1024}G` : `${remotePoolInstance.memory_mib}M`}
                   </span>
+                  {pinnedHostMismatch ? (
+                    <span
+                      title={t("bot.desktop.pinnedHostMismatch")}
+                      aria-label={t("bot.desktop.pinnedHostMismatch")}
+                      className="inline-flex flex-none items-center text-warn"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                    </span>
+                  ) : null}
                   {canManage && config ? (
                     <>
                       {remotePoolInstance.state !== "running" && remotePoolInstance.state !== "starting" ? (
@@ -688,12 +744,33 @@ export function BotDesktopTab({
                 </>
               ) : (
                 <>
-                  <span className="text-micro text-ink-3 tabular-nums">
-                    {t("bot.desktop.poolReady", {
-                      used: botVirtualDesktop?.pool_in_use ?? 0,
-                      total: botVirtualDesktop?.pool_capacity ?? 0,
-                    })}
-                  </span>
+                  {pinnedMachineId ? (
+                    <>
+                      <StatusDot
+                        tone={botVirtualDesktop?.pool_ready ? "ok" : "off"}
+                        className="h-1.5 w-1.5 flex-none"
+                      />
+                      <EntityLink
+                        kind="machine"
+                        id={pinnedMachineId}
+                        name={pinnedMachineName}
+                        variant="inline"
+                        className="truncate text-small font-medium text-ink"
+                      />
+                      <span className="flex-none font-mono text-micro text-ink-3 tabular-nums">
+                        {botVirtualDesktop?.pool_ready
+                          ? `${botVirtualDesktop.pool_in_use}/${botVirtualDesktop.pool_capacity}`
+                          : t("bot.desktop.offline")}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-micro text-ink-3 tabular-nums">
+                      {t("bot.desktop.poolReady", {
+                        used: botVirtualDesktop?.pool_in_use ?? 0,
+                        total: botVirtualDesktop?.pool_capacity ?? 0,
+                      })}
+                    </span>
+                  )}
                   {canManage && config && botVirtualDesktop?.pool_ready ? (
                     <Button
                       size="sm"

@@ -20,7 +20,7 @@ Rules:
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
 | Codex | `codex` | Codex app-server | verified | 0.175.0 | 2026-12-09 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | verified | 1.8.0 | 2026-12-07 | `@earendil-works/pi-coding-agent` |
+| Pi | `pi` | Pi RPC | verified | 1.9.0 | 2026-12-10 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | verified | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | verified | - | - | vendor CLI |
@@ -47,6 +47,7 @@ Rules:
 | Cline CLI | `cline` | ACP v1 | verified | - | - | `cline` |
 | Kilo Code CLI | `kilo` | ACP v1 | verified | - | - | `@kilocode/cli` |
 | Goose | `goose` | ACP v1 | verified | - | - | `aaif-goose/goose` |
+| Command Code | `command-code` | ACP v1 | verified | - | - | `command-code` |
 
 `Verified Version` is the last version confirmed by a real local run. The minimum supported version
 is a separate compatibility floor, pinned in `daemon/configs/daemon.example.yaml` `min_versions`.
@@ -152,19 +153,20 @@ row here.
 ### ACP v1
 
 - Requests: `initialize` (protocolVersion 1), `session/new`, `session/load`, `session/resume`,
-  `session/set_model`, `session/set_config_option`, `session/prompt`, `session/cancel`.
+  `session/set_mode`, `session/set_model`, `session/set_config_option`, `session/prompt`, `session/cancel`.
 - Notifications: `session/update` with `sessionUpdate` set to `agent_message_chunk`,
   `agent_thought_chunk`, `tool_call`, `tool_call_update`, `usage_update`.
 - Non-interactive approval: `session/request_permission` is answered automatically (prefer a
   session-level allow, then `allow_once` / `allow*`, then the first option). Gemini, TRAE, Kiro,
-  Grok and Antigravity also disable approval through launch flags; Cline passes `--acp --auto-approve true`.
+  Grok and Antigravity also disable approval through launch flags; Cline passes `--acp --auto-approve true`;
+  Command Code switches to `bypass` via `session/set_mode` before the first prompt.
 - Steering / append: unsupported in base ACP; Kiro (`_session/steer`), Grok (`_x.ai/interject`) and
   Antigravity (concurrent `session/prompt`) support mid-run append. Continuation tries `session/load`
-  first, then `session/resume` (Kimi, Hermes, Reasonix, ZeroClaw and Antigravity prefer `session/resume`).
+  first, then `session/resume` (Kimi, Hermes, Reasonix, ZeroClaw, Antigravity and Command Code prefer `session/resume`).
 - Model catalog & switching: probes both `models.availableModels` and `configOptions`
   (`category: "model"` / `"thought_level"`). At runtime `session/set_config_option` is preferred when
-  `session/new` advertises a `model` config option (used by Goose, Kimi 2.x, Cline, Kilo and
-  Antigravity), falling back to `session/set_model`. Configuration failures do not stop the session
+  `session/new` advertises a `model` config option (used by Goose, Kimi 2.x, Cline, Kilo,
+  Antigravity and Command Code), falling back to `session/set_model`. Configuration failures do not stop the session
   (QwenPaw, MiniMax and ZeroClaw do not support dynamic model switching, so no catalog is probed).
 - Antigravity: `agy acp --dangerously-skip-permissions` (plus `--add-dir <cwd>`); supports
   `session/resume`, concurrent `session/prompt` mid-run append, HTTP `mcpServers` injection,
@@ -186,12 +188,18 @@ row here.
 - Goose: `acp`; supports `loadSession`, `mcpServers` (HTTP), `PromptResponse.usage`, `configOptions`
   (`model` and `thinking_effort` via `session/set_config_option`), and skills in `.agents/skills` /
   `~/.agents/skills`.
+- Command Code: `command-code acp` (falls back to `cmdc` / `commandcode`; omits `cmd` to avoid
+  colliding with Windows `cmd.exe`); supports `session/resume`, serialized `session/set_mode`
+  (`bypass`) and `session/set_config_option` (`model` and `effort`), HTTP `mcpServers` injection,
+  `PromptResponse.usage` + `usage_update`, user MCP discovery in `~/.commandcode/mcp.json`, and
+  skills in `.commandcode/skills` / `~/.commandcode/skills`. Login state uses `status --json`; model
+  catalog probes ACP `session/new` first and falls back to `--no-auto-update --list-models`.
 
 ### Probing
 
 - Every tool: `--version`.
 - Claude Code: `auth status`; Codex: `login status`; Pi: `auth check --provider <p> --json --no-refresh`;
-  Qoder: `--list-models`; Cursor: `status`.
+  Qoder: `--list-models`; Cursor: `status`; Command Code: `status --json`.
 - Capability detection only reads flags that actually exist in `--help`. When help cannot be read or a
   mechanism cannot be confirmed, mark the capability unsupported.
 
@@ -223,7 +231,7 @@ Four or more "no" answers means do not integrate yet; record it as a candidate w
 
 | Candidate | Upstream | Status | Primary gap / note |
 | --- | --- | --- | --- |
-| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.1`) | Candidate | Ships `vibe-acp` ACP v1 entrypoint; needs protocol-frame and install-path verification |
+| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.2`) | Candidate | Ships `vibe-acp` ACP v1 entrypoint; needs protocol-frame and install-path verification |
 | Continue CLI | `continuedev/continue` (`@continuedev/cli`) | Candidate | Supports `--headless --format json --resume --auto`; JSON event schema unverified |
 | OpenHands | `OpenHands/OpenHands` | Candidate | Headless CLI protocol and local distribution footprint not yet verified |
 | Crush | `charmbracelet/crush` (`v0.105.0`) | Deferred | Non-interactive `run` prints plain text only; no structured JSON/ACP event stream |

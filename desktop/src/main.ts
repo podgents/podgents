@@ -290,11 +290,7 @@ function boot(): void {
     agentDesktopBinary: agentDesktopPath,
     agentDesktopHome,
     getVirtualDesktopStreamAuth: () => virtualDesktop?.streamAuth() ?? null,
-    getScreenRecordingState: async () => {
-      const snapshot = await permissionsService?.snapshot();
-      const item = snapshot?.items.find((entry) => entry.id === "screen_recording");
-      return item?.state ?? "granted";
-    },
+    getScreenRecordingState: async () => permissionsService?.screenRecordingState() ?? "granted",
     requestScreenRecordingPermission: async () => {
       const result = await permissionsService?.request("screen_recording");
       if (result?.snapshot) sendToWindow("podgents:permissions:status", result.snapshot);
@@ -311,6 +307,7 @@ function boot(): void {
       return foregroundGate?.reclaim() ?? Promise.resolve(false);
     },
     onForegroundPromptHover: (hovered) => foregroundGate?.setPromptHovered(hovered),
+    onOpenTopic: (topicId) => openTopicInMainWindow(topicId),
     extraExcludedMediaSourceIds: () => foregroundShield?.mediaSourceIds() ?? [],
     onStatusChange: (next) => sendToWindow("podgents:live-stage:status", next),
   });
@@ -321,6 +318,7 @@ function boot(): void {
     agentDesktopHome,
     agentDesktopSessionId: localRuntime.agentDesktopSessionId(),
     virtualDesktopStatePath: virtualDesktop.stateFilePath(),
+    stageRunsDir: path.join(runtimeDataDir, "stage-runs"),
     resolveDesktopMeta: (sessionId, hint) =>
       probeAgentDesktopTargetMeta({
         binary: agentDesktopPath,
@@ -394,6 +392,14 @@ function boot(): void {
   ipcMain.handle("podgents:live-stage:hide", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return stageWindow?.hide(true) ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:capture-desktop", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    return stageWindow?.captureDesktopFrame() ?? null;
+  });
+  ipcMain.handle("podgents:live-stage:focus-desktop", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    return stageWindow?.focusDesktopApp() ?? false;
   });
   ipcMain.handle("podgents:vdesktop:status", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
@@ -540,11 +546,21 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
+app.on("child-process-gone", (_event, details) => {
+  console.error("desktop: child process gone", {
+    type: details.type,
+    reason: details.reason,
+    exitCode: details.exitCode,
+    serviceName: details.serviceName,
+  });
+});
+
 app.on("before-quit", () => {
   stageWatcher?.stop();
   foregroundShield?.dispose();
   void foregroundGate?.dispose();
   stageWindow?.dispose();
+  virtualDesktop?.cancelPrepare();
   updater?.stop();
   localRuntime?.stop();
 });
@@ -690,6 +706,12 @@ function createMainWindow(base: string): void {
     openSettingsOnLoad = false;
     window.webContents.send("podgents:open-settings");
   });
+  window.webContents.on("render-process-gone", (_event, details) => {
+    console.error("desktop: main renderer process gone", {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    });
+  });
   window.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     // -3 is ERR_ABORTED: a newer navigation or a redirect cancelled this one.
     if (!isMainFrame || errorCode === -3) return;
@@ -784,6 +806,16 @@ function activateNotification(input: NotificationInput): void {
   window.show();
   window.focus();
   window.webContents.send("podgents:notifications:open", input);
+}
+
+/** Brings the main window forward and asks the web client to navigate to a topic. */
+function openTopicInMainWindow(topicId: string): void {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  window.webContents.send("podgents:live-stage:open-topic", topicId);
 }
 
 async function openExternal(url: string): Promise<void> {

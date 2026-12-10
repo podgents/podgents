@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -106,4 +108,68 @@ func TestManagedWorkspaceControlsCategrafOnlyAndPlugins(t *testing.T) {
 	r.managed.slots["allowed"].expires = time.Now().Add(-time.Second)
 	r.managed.mu.Unlock()
 	wait(0, "idle")
+}
+
+func TestRegisterWorkspaceReusesWriterAcrossHeartbeats(t *testing.T) {
+	r := &Runner{
+		opts:   Options{HostID: "fixture"},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	r.RegisterWorkspace("ws-1", "https://cp.example", "tok-1", "m-1")
+	r.managed.mu.Lock()
+	first := r.managed.slots["ws-1"].writer
+	r.managed.mu.Unlock()
+	if first == nil {
+		t.Fatal("expected controlPlaneWriter to be initialized")
+	}
+
+	// Repeated heartbeats with unchanged credentials must reuse the same writer and HTTP transport.
+	for i := 0; i < 10; i++ {
+		r.RegisterWorkspace("ws-1", "https://cp.example", "tok-1", "m-1")
+	}
+	r.managed.mu.Lock()
+	second := r.managed.slots["ws-1"].writer
+	r.managed.mu.Unlock()
+	if second != first {
+		t.Fatal("RegisterWorkspace recreated controlPlaneWriter for identical credentials")
+	}
+
+	// Credential rotation replaces the writer cleanly.
+	r.RegisterWorkspace("ws-1", "https://cp.example", "tok-2", "m-1")
+	r.managed.mu.Lock()
+	third := r.managed.slots["ws-1"].writer
+	r.managed.mu.Unlock()
+	if third == nil || third == first {
+		t.Fatal("RegisterWorkspace did not replace controlPlaneWriter on token rotation")
+	}
+	r.UnregisterWorkspace("ws-1")
+}
+
+func BenchmarkControlPlaneWriterGzip(b *testing.B) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	writer := newControlPlaneWriter(srv.URL, "tok", "m-1")
+	defer writer.close()
+
+	series := []prompb.TimeSeries{
+		{
+			Labels: []prompb.Label{
+				{Name: "__name__", Value: "cpu_usage_idle"},
+				{Name: "podgents_plugin", Value: "cpu"},
+			},
+			Samples: []prompb.Sample{{Value: 92.5, Timestamp: time.Now().UnixMilli()}},
+		},
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := writer.write(context.Background(), series); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

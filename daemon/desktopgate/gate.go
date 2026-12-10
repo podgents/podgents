@@ -24,12 +24,14 @@ import (
 )
 
 const (
-	EnvURL       = "PODGENTS_FOREGROUND_URL"
-	EnvToken     = "PODGENTS_FOREGROUND_TOKEN"
-	EnvOwner     = "PODGENTS_FOREGROUND_OWNER"
-	EnvAgentName = "PODGENTS_FOREGROUND_AGENT"
-	EnvLease     = "PODGENTS_FOREGROUND_LEASE"
-	EnvRealBin   = "PODGENTS_REAL_AGENT_DESKTOP"
+	EnvURL        = "PODGENTS_FOREGROUND_URL"
+	EnvToken      = "PODGENTS_FOREGROUND_TOKEN"
+	EnvOwner      = "PODGENTS_FOREGROUND_OWNER"
+	EnvAgentName  = "PODGENTS_FOREGROUND_AGENT"
+	EnvTopicID    = "PODGENTS_FOREGROUND_TOPIC_ID"
+	EnvTopicTitle = "PODGENTS_FOREGROUND_TOPIC_TITLE"
+	EnvLease      = "PODGENTS_FOREGROUND_LEASE"
+	EnvRealBin    = "PODGENTS_REAL_AGENT_DESKTOP"
 
 	defaultAcquireTimeout = 120 * time.Second
 	defaultLeaseTTL       = 90 * time.Second
@@ -77,6 +79,8 @@ type AcquireRequest struct {
 	Command     string `json:"command,omitempty"`
 	OwnerID     string `json:"owner_id,omitempty"`
 	AgentName   string `json:"agent_name,omitempty"`
+	TopicID     string `json:"topic_id,omitempty"`
+	TopicTitle  string `json:"topic_title,omitempty"`
 	TimeoutMs   int64  `json:"timeout_ms,omitempty"`
 	TTLMs       int64  `json:"ttl_ms,omitempty"`
 }
@@ -442,6 +446,8 @@ func RunShim(args []string) int {
 	ownerID := strings.TrimSpace(os.Getenv(EnvOwner))
 	leaseID := strings.TrimSpace(os.Getenv(EnvLease))
 	agentName := strings.TrimSpace(os.Getenv(EnvAgentName))
+	topicID := strings.TrimSpace(os.Getenv(EnvTopicID))
+	topicTitle := strings.TrimSpace(os.Getenv(EnvTopicTitle))
 
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -471,6 +477,8 @@ func RunShim(args []string) int {
 		Command:     analysis.Command,
 		OwnerID:     ownerID,
 		AgentName:   agentName,
+		TopicID:     topicID,
+		TopicTitle:  topicTitle,
 		TimeoutMs:   defaultAcquireTimeout.Milliseconds(),
 		TTLMs:       defaultLeaseTTL.Milliseconds(),
 	})

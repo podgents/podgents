@@ -447,6 +447,172 @@ describe("BotConfigPane", () => {
     fireEvent.click(screen.getByRole("button", { name: "覆盖保存" }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
   });
+
+  it("lets users pin a remote virtual desktop host, clears it on local switch, and handles lease mismatch release", async () => {
+    const poolMachines: Machine[] = [
+      {
+        ...MACHINE,
+        id: "m-pool-a",
+        name: "linux-gpu-01",
+        daemon_state: "online",
+        virtual_desktop_pool: {
+          enabled: true,
+          revision: 2,
+          max_instances: 4,
+          active_instances: 1,
+          running_instances: 1,
+          docker_available: true,
+          cpus_per_desktop: 2,
+          memory_mib_per_desktop: 2048,
+          idle_sleep_minutes: 30,
+        },
+      },
+      {
+        ...MACHINE,
+        id: "m-pool-b",
+        name: "linux-cpu-02",
+        daemon_state: "offline",
+        virtual_desktop_pool: {
+          enabled: true,
+          revision: 1,
+          max_instances: 2,
+          active_instances: 0,
+          running_instances: 0,
+          docker_available: false,
+          cpus_per_desktop: 2,
+          memory_mib_per_desktop: 2048,
+          idle_sleep_minutes: 30,
+        },
+      },
+      {
+        ...MACHINE,
+        id: "m-disabled",
+        name: "no-pool-host",
+        daemon_state: "online",
+      },
+    ];
+
+    const initialView = sampleBotView({
+      version: 2,
+      desktop_source: "pool",
+      desktop_machine_id: "",
+      status: {
+        ...sampleBotView().status,
+        virtual_desktop: {
+          available: true,
+          mode: "remote",
+          source: "pool",
+          pool_ready: true,
+          pool_machines: 1,
+          pool_capacity: 4,
+          pool_in_use: 1,
+          instance: {
+            id: "desk-1",
+            workspace_id: "ws-1",
+            machine_id: "m-pool-a",
+            machine_name: "linux-gpu-01",
+            machine_online: true,
+            agent_id: BOT_AGENT.id,
+            backend: "docker",
+            state: "running",
+            cpus: 2,
+            memory_mib: 2048,
+            shm_size_mib: 512,
+            pids_limit: 512,
+            resolution: "1280x800",
+            image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+            idle_sleep_minutes: 30,
+            last_activity_at: "2026-12-09T02:00:00Z",
+            created_at: "2026-12-09T01:00:00Z",
+            updated_at: "2026-12-09T02:00:00Z",
+          },
+        },
+      },
+    });
+
+    const savedPinned = sampleBotView({
+      ...initialView,
+      version: 3,
+      desktop_machine_id: "m-pool-b",
+    });
+
+    const fetchSpy = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/bot/virtual-desktop/release")) {
+        return new Response(
+          JSON.stringify({
+            available: false,
+            mode: "none",
+            source: "pool",
+            pinned_machine_id: "m-pool-b",
+            pinned_machine_name: "linux-cpu-02",
+            pinned_machine_ready: false,
+            pool_ready: false,
+            pool_machines: 0,
+            pool_capacity: 0,
+            pool_in_use: 0,
+            instance: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/bot") && init?.method === "PATCH") {
+        return new Response(JSON.stringify(savedPinned), { status: 200 });
+      }
+      return new Response(JSON.stringify(savedPinned), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    wrap(
+      <BotConfigPane
+        agent={BOT_AGENT}
+        members={MEMBERS}
+        canManage
+        botView={initialView}
+        workspacePoolEnabled
+        machines={poolMachines}
+      />,
+    );
+
+    const hostTrigger = screen.getByRole("combobox", { name: "虚拟桌面宿主机" });
+    expect(hostTrigger).toHaveTextContent("自动调度（虚拟桌面池）");
+
+    fireEvent.click(hostTrigger);
+    expect(screen.getByRole("option", { name: /linux-gpu-01.*1\/4/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /linux-cpu-02.*离线.*0\/2/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /no-pool-host/ })).toBeNull();
+
+    // Selecting a different host than the currently leased machine surfaces the mismatch warning and release action.
+    fireEvent.click(screen.getByRole("option", { name: /linux-cpu-02/ }));
+    expect(screen.getByText(/当前实例运行在 linux-gpu-01/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "释放当前实例" }));
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some(([u, init]) => String(u).endsWith("/bot/virtual-desktop/release") && init?.method === "POST"),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/当前实例运行在 linux-gpu-01/)).toBeNull();
+    });
+
+    // Save persists desktop_machine_id.
+    fireEvent.click(screen.getByRole("button", { name: /保存/ }));
+    await waitFor(() => {
+      const patchCall = fetchSpy.mock.calls.find(
+        ([u, init]) => String(u).endsWith("/bot") && init?.method === "PATCH",
+      );
+      expect(patchCall).toBeTruthy();
+      expect(JSON.parse(String(patchCall![1]?.body))).toEqual({
+        desktop_machine_id: "m-pool-b",
+      });
+    });
+
+    // Switching desktop source to local hides the host selector.
+    fireEvent.click(screen.getByRole("combobox", { name: "虚拟桌面来源" }));
+    fireEvent.click(screen.getByRole("option", { name: "本机" }));
+    expect(screen.queryByRole("combobox", { name: "虚拟桌面宿主机" })).toBeNull();
+  });
 });
 
 describe("BotPanel tabs and badge visibility", () => {

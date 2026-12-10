@@ -82,6 +82,14 @@ body.col-resizing * {
   grid-template-columns: minmax(0, 1fr) 0px;
 }
 
+.chat-layout.has-stage {
+  grid-template-columns: min(var(--rail-w, 288px), 42vw) minmax(0, 1fr) 384px;
+}
+
+.chat-layout.no-rail.has-stage {
+  grid-template-columns: minmax(0, 1fr) 384px;
+}
+
 .topic-list {
   border-right: 1px solid var(--line-soft);
   background: var(--surface-2);
@@ -1865,7 +1873,9 @@ button.detail-meta-item:hover .meta-ic {
   .chat-layout,
   .chat-layout.no-detail,
   .chat-layout.no-rail,
-  .chat-layout.no-rail.no-detail {
+  .chat-layout.no-rail.no-detail,
+  .chat-layout.has-stage,
+  .chat-layout.no-rail.has-stage {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1874,9 +1884,10 @@ button.detail-meta-item:hover .meta-ic {
     display: none;
   }
 
-  /* Only the page-level list and detail column are hidden; the drawer copy lives outside .chat-layout. */
+  /* Only the page-level list, detail, and stage columns are hidden; drawer copies live outside .chat-layout. */
   .chat-layout .topic-list,
-  .chat-layout .detail {
+  .chat-layout .detail,
+  .chat-layout > [data-slot="topic-stage-panel"] {
     display: none;
   }
 

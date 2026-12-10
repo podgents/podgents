@@ -238,7 +238,8 @@ export function TopbarLiveStagePill({
   const isLive = Boolean(status.sessionCount > 0 || status.foregroundActive);
   const isAttention = Boolean(status.foregroundPending);
   const accent = accentColorForKind(status.activeSessionKind, isAttention);
-  const label = status.activeSessionTitle || t("bot.desktop.stageTitle");
+  const provenanceLabel = [status.activeSessionAgentName, status.activeSessionTopicTitle].filter(Boolean).join(" · ");
+  const label = provenanceLabel || status.activeSessionTitle || t("bot.desktop.stageTitle");
   const isOpen = status.visible && status.mode !== "collapsed";
 
   return (
@@ -316,16 +317,28 @@ export function EmbeddedLiveStageDock({ hasDesktopHeader = true }: { hasDesktopH
       setOccluded(false);
       return;
     }
-    const check = () => setOccluded(hasBlockingOverlay());
+    let rafId: number | null = null;
+    const check = () => {
+      rafId = null;
+      const next = hasBlockingOverlay();
+      setOccluded((prev) => (prev === next ? prev : next));
+    };
+    const schedule = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(check);
+    };
     check();
-    const observer = new MutationObserver(check);
+    const observer = new MutationObserver(schedule);
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ["style", "class", "data-state", "hidden"],
     });
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [active]);
 
   // Continuously sync exact CSS pixel coordinates of the embedded slot to Electron main process.

@@ -29,9 +29,12 @@ const (
 	shellWebTicketTTL = 60 * time.Second
 )
 
-var shellWebUpgrader = websocket.Upgrader{
-	ReadBufferSize:  32 << 10,
-	WriteBufferSize: 32 << 10,
+func (s *Server) shellWebUpgrader() websocket.Upgrader {
+	return websocket.Upgrader{
+		ReadBufferSize:  32 << 10,
+		WriteBufferSize: 32 << 10,
+		CheckOrigin:     s.checkWebSocketOrigin,
+	}
 }
 
 type shellWebTicket struct {
@@ -153,8 +156,16 @@ func (s *Server) handleShellWeb(writer http.ResponseWriter, request *http.Reques
 		s.fail(writer, request, codeUnauthorized, map[string]any{"reason": "shell_ticket_invalid"})
 		return
 	}
-	connection, err := shellWebUpgrader.Upgrade(writer, request, nil)
+	upgrader := s.shellWebUpgrader()
+	connection, err := upgrader.Upgrade(writer, request, nil)
 	if err != nil {
+		if s.Logger != nil {
+			s.Logger.Warn("shell_web_ws_upgrade_failed",
+				"host", request.Host,
+				"origin", request.Header.Get("Origin"),
+				"error", err.Error(),
+			)
+		}
 		return
 	}
 	s.shellWeb.add(connection)

@@ -46,9 +46,11 @@ type QuotaDetector struct {
 
 	// usageMu guards usageCache and usageFailed, which keep a tool's CLI report from re-running
 	// on every probe, including after a failed run.
-	usageMu     sync.Mutex
-	usageCache  map[string]usageCacheEntry
-	usageFailed map[string]time.Time
+	usageMu       sync.Mutex
+	usageCache    map[string]usageCacheEntry
+	usageFailed   map[string]time.Time
+	localLogMu    sync.Mutex
+	localLogCache map[string]localLogCacheEntry
 
 	ClaudeUsageURL     string
 	CodexUsageURL      string
@@ -1352,6 +1354,17 @@ func (q *QuotaDetector) fetchZaiQuota(ctx context.Context, tool, apiKey string, 
 	}, true
 }
 
+type localLogSample struct {
+	ts     time.Time
+	tokens float64
+}
+
+type localLogCacheEntry struct {
+	modTimeUnixNano int64
+	size            int64
+	samples         []localLogSample
+}
+
 // scanLocalToolUsage summarizes recent 5h and 7d token consumption from local JSONL session logs.
 func (q *QuotaDetector) scanLocalToolUsage(tool, provider string, now time.Time) (v1.ToolQuota, bool) {
 	home := q.home()
@@ -1379,6 +1392,7 @@ func (q *QuotaDetector) scanLocalToolUsage(tool, provider string, now time.Time)
 	type logFile struct {
 		path    string
 		modTime time.Time
+		size    int64
 	}
 	var files []logFile
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -1389,10 +1403,11 @@ func (q *QuotaDetector) scanLocalToolUsage(tool, provider string, now time.Time)
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.ModTime().Before(cutoff7d) {
+		// Skip oversized or stale logs before reading file contents into memory.
+		if err != nil || info.ModTime().Before(cutoff7d) || info.Size() <= 0 || info.Size() > maxLocalLogBytes {
 			return nil
 		}
-		files = append(files, logFile{path: path, modTime: info.ModTime()})
+		files = append(files, logFile{path: path, modTime: info.ModTime(), size: info.Size()})
 		return nil
 	})
 	if len(files) == 0 {
@@ -1404,20 +1419,17 @@ func (q *QuotaDetector) scanLocalToolUsage(tool, provider string, now time.Time)
 	}
 	var tokens5h, tokens7d float64
 	for _, f := range files {
-		raw, err := q.readFile(f.path)
-		if err != nil || len(raw) > maxLocalLogBytes {
+		samples, ok := q.readLocalLogSamples(f.path, f.modTime, f.size, cutoff7d)
+		if !ok {
 			continue
 		}
-		scanner := bufio.NewScanner(bytes.NewReader(raw))
-		scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
-		for scanner.Scan() {
-			ts, total := extractLogLineUsage(scanner.Bytes(), f.modTime)
-			if total <= 0 || ts.Before(cutoff7d) {
+		for _, sample := range samples {
+			if sample.tokens <= 0 || sample.ts.Before(cutoff7d) {
 				continue
 			}
-			tokens7d += total
-			if !ts.Before(cutoff5h) {
-				tokens5h += total
+			tokens7d += sample.tokens
+			if !sample.ts.Before(cutoff5h) {
+				tokens5h += sample.tokens
 			}
 		}
 	}
@@ -1439,6 +1451,46 @@ func (q *QuotaDetector) scanLocalToolUsage(tool, provider string, now time.Time)
 		Source:     "local_logs",
 		DetectedAt: now,
 	}, true
+}
+
+func (q *QuotaDetector) readLocalLogSamples(path string, modTime time.Time, size int64, cutoff7d time.Time) ([]localLogSample, bool) {
+	modNano := modTime.UnixNano()
+	q.localLogMu.Lock()
+	if cached, ok := q.localLogCache[path]; ok && cached.modTimeUnixNano == modNano && cached.size == size {
+		q.localLogMu.Unlock()
+		return cached.samples, true
+	}
+	q.localLogMu.Unlock()
+
+	raw, err := q.readFile(path)
+	if err != nil || len(raw) > maxLocalLogBytes {
+		return nil, false
+	}
+	var samples []localLogSample
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	for scanner.Scan() {
+		ts, total := extractLogLineUsage(scanner.Bytes(), modTime)
+		if total <= 0 || ts.Before(cutoff7d) {
+			continue
+		}
+		samples = append(samples, localLogSample{ts: ts, tokens: total})
+	}
+
+	q.localLogMu.Lock()
+	if q.localLogCache == nil {
+		q.localLogCache = make(map[string]localLogCacheEntry)
+	}
+	if len(q.localLogCache) > maxLocalLogFiles*4 {
+		clear(q.localLogCache)
+	}
+	q.localLogCache[path] = localLogCacheEntry{
+		modTimeUnixNano: modNano,
+		size:            size,
+		samples:         samples,
+	}
+	q.localLogMu.Unlock()
+	return samples, true
 }
 
 func extractLogLineUsage(line []byte, fallbackTime time.Time) (time.Time, float64) {

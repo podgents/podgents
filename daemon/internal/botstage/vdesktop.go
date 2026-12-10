@@ -70,6 +70,7 @@ func fetchVirtualDesktopScreenshot(ctx context.Context, disc DiscoveredSession) 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, false, fmt.Errorf("virtual desktop screenshot HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))

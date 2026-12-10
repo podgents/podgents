@@ -86,6 +86,20 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "forbidden.desktop_machine_owner_only": "error.reason.forbidden.desktop_machine_owner_only",
   "conflict.message_already_read": "error.reason.conflict.message_already_read",
   "forbidden.not_message_author": "error.reason.forbidden.not_message_author",
+  "invalid_argument.desktop_source_local_only": "error.reason.invalid_argument.desktop_source_local_only",
+  "invalid_argument.vdesktop_pool_disabled": "error.reason.invalid_argument.vdesktop_pool_disabled",
+  "invalid_argument.machine_not_found": "error.reason.invalid_argument.machine_not_found",
+  "invalid_argument.machine_revoked": "error.reason.invalid_argument.machine_revoked",
+  "invalid_argument.official_runtime_host": "error.reason.invalid_argument.official_runtime_host",
+  "precondition_failed.vdesktop_pinned_machine_not_found": "error.reason.precondition_failed.vdesktop_pinned_machine_not_found",
+  "precondition_failed.vdesktop_pinned_machine_revoked": "error.reason.precondition_failed.vdesktop_pinned_machine_revoked",
+  "precondition_failed.vdesktop_pinned_pool_disabled": "error.reason.precondition_failed.vdesktop_pinned_pool_disabled",
+  "unavailable.vdesktop_pinned_machine_offline": "error.reason.unavailable.vdesktop_pinned_machine_offline",
+  "unavailable.vdesktop_pinned_docker_unavailable": "error.reason.unavailable.vdesktop_pinned_docker_unavailable",
+  "conflict.vdesktop_pinned_machine_full": "error.reason.conflict.vdesktop_pinned_machine_full",
+  "conflict.vdesktop_pinned_machine_mismatch": "error.reason.conflict.vdesktop_pinned_machine_mismatch",
+  "conflict.vdesktop_pool_capacity_exhausted": "error.reason.conflict.vdesktop_pool_capacity_exhausted",
+  "unavailable.vdesktop_host_offline": "error.reason.unavailable.vdesktop_host_offline",
 };
 
 export function errorReasonKey(code: string, reason: unknown): MessageKey | null {

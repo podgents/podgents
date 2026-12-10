@@ -10,7 +10,7 @@ import type { BotStatus } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
-import type { MachineVirtualDesktopPool } from "@/lib/vdesktop";
+import { isBotRemoteVirtualDesktopMode, type MachineVirtualDesktopPool } from "@/lib/vdesktop";
 import { PreferencesProvider } from "@/providers/preferences";
 
 function wrap(node: ReactNode) {
@@ -508,5 +508,216 @@ describe("BotDesktopTab remote virtual desktop pool", () => {
       ),
     );
     expect(screen.queryByRole("button", { name: "启动" })).toBeNull();
+  });
+
+  it("shows disconnected badge instead of waiting when remote virtual desktop stream errors on a local desktop host", () => {
+    const localMachineAgent = {
+      id: "ag-local-pool-1",
+      name: "Personal Bot",
+      runtime_kind: "machine",
+      machine_id: "m-local-mac",
+      tool: "antigravity",
+      model: "gemini-4-neon-medium",
+      enabled: true,
+      visibility: "private",
+      created_by: "u-1",
+    } as unknown as Agent;
+
+    const localMacMachine: Machine = {
+      ...sampleMachine,
+      id: "m-local-mac",
+      kind: "desktop",
+      owner_user_id: "u-1",
+      name: "MacBook-Air.local",
+      os: "darwin",
+      arch: "arm64",
+      daemon_state: "offline",
+    };
+
+    const status: BotStatus = {
+      state: "sleeping",
+      today_wake_count: 0,
+      today_token_usage: 0,
+      open_todo_count: 0,
+      pending_followup_count: 0,
+      routine_count: 0,
+      pending_approval_count: 0,
+      memory_bytes: 0,
+      memory_max_bytes: 32768,
+      browser_session: "bot-local",
+      virtual_desktop: {
+        available: true,
+        mode: "remote",
+        source: "pool",
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 2,
+        pool_in_use: 1,
+        instance: makePoolSnapshot().instances[0],
+      },
+    };
+
+    const disconnectedStage: RemoteStageController = {
+      ...remoteStage,
+      connectionState: "error",
+      streamState: "stopped",
+      errorReason: null,
+    };
+
+    const localLiveStage: LiveStageController = {
+      ...liveStage,
+      supported: true,
+    };
+
+    render(
+      wrap(
+        <BotDesktopTab
+          agent={localMachineAgent}
+          machine={localMacMachine}
+          status={status}
+          liveStage={localLiveStage}
+          remoteStage={disconnectedStage}
+          stageSurface="virtual"
+          currentUserId="u-1"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+        />,
+      ),
+    );
+
+    const badge = document.querySelector("[data-stage-status-badge='panel']");
+    expect(badge?.textContent).toBe("已断开");
+    expect(screen.queryByText("等待虚拟桌面启动")).toBeNull();
+    expect(screen.getByRole("button", { name: "重连" })).toBeTruthy();
+  });
+
+  it("displays pinned host status when no instance is leased and warns when active lease host mismatches", () => {
+    const pinnedIdleStatus: BotStatus = {
+      state: "sleeping",
+      today_wake_count: 0,
+      today_token_usage: 0,
+      open_todo_count: 0,
+      pending_followup_count: 0,
+      routine_count: 0,
+      pending_approval_count: 0,
+      memory_bytes: 0,
+      memory_max_bytes: 32768,
+      browser_session: "bot-official",
+      virtual_desktop: {
+        available: true,
+        mode: "remote",
+        source: "pool",
+        pinned_machine_id: "m-pool-2",
+        pinned_machine_name: "gpu-linux-02",
+        pinned_machine_ready: true,
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 2,
+        pool_in_use: 1,
+        instance: null,
+      },
+    };
+
+    const { rerender } = render(
+      wrap(
+        <BotDesktopTab
+          agent={officialAgent}
+          status={pinnedIdleStatus}
+          liveStage={liveStage}
+          remoteStage={remoteStage}
+          stageSurface="virtual"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+        />,
+      ),
+    );
+    expect(screen.getByText("gpu-linux-02")).toBeTruthy();
+    expect(screen.getByText("1/2")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "启动" })).toBeTruthy();
+
+    rerender(
+      wrap(
+        <BotDesktopTab
+          agent={officialAgent}
+          status={{
+            ...pinnedIdleStatus,
+            virtual_desktop: {
+              ...pinnedIdleStatus.virtual_desktop!,
+              instance: makePoolSnapshot().instances[0],
+            },
+          }}
+          liveStage={liveStage}
+          remoteStage={remoteStage}
+          stageSurface="virtual"
+          canManage
+          config={{ baseUrl: "", workspaceId: "ws-1", token: "tok" }}
+        />,
+      ),
+    );
+    expect(screen.getByLabelText("已切换指定宿主机，释放当前实例后生效")).toBeTruthy();
+  });
+
+  it("resolves remote pool mode consistently for pinned auto bots and offline official pinned hosts", () => {
+    // Non-official bot with source="auto" and a pinned remote host always targets remote mode (even if offline/unleased).
+    expect(
+      isBotRemoteVirtualDesktopMode(false, {
+        available: false,
+        mode: "none",
+        source: "auto",
+        pinned_machine_id: "m-pool-2",
+        pinned_machine_name: "gpu-linux-02",
+        pinned_machine_ready: false,
+        pool_ready: false,
+        pool_machines: 0,
+        pool_capacity: 0,
+        pool_in_use: 0,
+        instance: null,
+      }),
+    ).toBe(true);
+
+    // Non-official bot with source="auto" and no pinned host stays local when local virtual desktop is active.
+    expect(
+      isBotRemoteVirtualDesktopMode(false, {
+        available: true,
+        mode: "local",
+        source: "auto",
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 2,
+        pool_in_use: 0,
+        instance: null,
+      }),
+    ).toBe(false);
+
+    // Official bot with an offline pinned host and no lease still stays in remote pool mode across parent and child views.
+    expect(
+      isBotRemoteVirtualDesktopMode(true, {
+        available: false,
+        mode: "none",
+        source: "auto",
+        pinned_machine_id: "m-pool-2",
+        pinned_machine_name: "gpu-linux-02",
+        pinned_machine_ready: false,
+        pool_ready: false,
+        pool_machines: 0,
+        pool_capacity: 0,
+        pool_in_use: 0,
+        instance: null,
+      }),
+    ).toBe(true);
+
+    // Local-only source never enters remote pool mode.
+    expect(
+      isBotRemoteVirtualDesktopMode(false, {
+        available: true,
+        mode: "local",
+        source: "local",
+        pool_ready: true,
+        pool_machines: 1,
+        pool_capacity: 2,
+        pool_in_use: 0,
+        instance: null,
+      }),
+    ).toBe(false);
   });
 });

@@ -103,11 +103,28 @@ export interface BotVirtualDesktopSummary {
   available: boolean;
   mode: "none" | "local" | "remote";
   source: "auto" | "local" | "pool";
+  pinned_machine_id?: string;
+  pinned_machine_name?: string;
+  pinned_machine_ready?: boolean;
   pool_ready: boolean;
   pool_machines: number;
   pool_capacity: number;
   pool_in_use: number;
   instance?: VirtualDesktopInstance | null;
+}
+
+/** Reports whether a Bot's virtual desktop targets the remote pool (including a pinned remote host). */
+export function isBotRemoteVirtualDesktopMode(
+  isOfficialRuntime: boolean,
+  summary?: BotVirtualDesktopSummary | null,
+): boolean {
+  if (!summary) return false;
+  const hasPinnedHost = summary.source !== "local" && Boolean(summary.pinned_machine_id);
+  return Boolean(
+    summary.mode === "remote" ||
+      hasPinnedHost ||
+      (isOfficialRuntime && summary.source !== "local" && (summary.pool_ready || summary.instance)),
+  );
 }
 
 function wsPath(config: ClientConfig, suffix: string, workspaceId?: string): string {

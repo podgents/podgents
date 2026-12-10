@@ -556,14 +556,15 @@ func (s *Service) ActiveLeaseForBot(ctx context.Context, workspaceID, agentID st
 
 // BotSummary computes effective local/remote virtual desktop availability for a Bot.
 func (s *Service) BotSummary(ctx context.Context, workspaceID, agentID string) (v1.BotVirtualDesktopSummary, error) {
-	var runtimeKind, machineID, source string
+	var runtimeKind, machineID, source, pinnedMachineID string
 	var botEnabled bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT a.runtime_kind, coalesce(a.machine_id::text, ''), coalesce(b.enabled, false), coalesce(b.desktop_source, 'auto')
+		SELECT a.runtime_kind, coalesce(a.machine_id::text, ''), coalesce(b.enabled, false),
+		       coalesce(b.desktop_source, 'auto'), coalesce(b.desktop_machine_id::text, '')
 		FROM agents a
 		LEFT JOIN agent_bots b ON b.workspace_id = a.workspace_id AND b.agent_id = a.id
 		WHERE a.workspace_id = $1 AND a.id = $2 AND a.deleted_at IS NULL`, workspaceID, agentID).
-		Scan(&runtimeKind, &machineID, &botEnabled, &source)
+		Scan(&runtimeKind, &machineID, &botEnabled, &source, &pinnedMachineID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v1.BotVirtualDesktopSummary{}, v1.NewAPIError(v1.ErrNotFound, map[string]any{"resource": "agent"})
 	}
@@ -574,8 +575,17 @@ func (s *Service) BotSummary(ctx context.Context, workspaceID, agentID string) (
 		source = v1.DesktopSourceAuto
 	}
 	out := v1.BotVirtualDesktopSummary{
-		Mode:   v1.VirtualDesktopModeNone,
-		Source: source,
+		Mode:            v1.VirtualDesktopModeNone,
+		Source:          source,
+		PinnedMachineID: pinnedMachineID,
+	}
+	if pinnedMachineID != "" {
+		var pinnedName string
+		if qErr := s.pool.QueryRow(ctx, `
+			SELECT name FROM machines WHERE workspace_id = $1 AND id = $2`,
+			workspaceID, pinnedMachineID).Scan(&pinnedName); qErr == nil {
+			out.PinnedMachineName = pinnedName
+		}
 	}
 	if !botEnabled {
 		return out, nil
@@ -594,7 +604,7 @@ func (s *Service) BotSummary(ctx context.Context, workspaceID, agentID string) (
 		}
 	}
 
-	overview, err := s.ListWorkspacePool(ctx, workspaceID, "")
+	overview, err := s.ListWorkspacePool(ctx, workspaceID, pinnedMachineID)
 	if err != nil {
 		return out, err
 	}
@@ -602,6 +612,9 @@ func (s *Service) BotSummary(ctx context.Context, workspaceID, agentID string) (
 	out.PoolCapacity = overview.TotalCapacity
 	out.PoolInUse = overview.ActiveInstances
 	out.PoolReady = overview.ReadyMachines > 0 && overview.TotalCapacity > 0
+	if pinnedMachineID != "" {
+		out.PinnedMachineReady = out.PoolReady
+	}
 
 	lease, err := s.ActiveLeaseForBot(ctx, workspaceID, agentID)
 	if err != nil {
@@ -628,7 +641,12 @@ func (s *Service) BotSummary(ctx context.Context, workspaceID, agentID string) (
 			out.Mode = v1.VirtualDesktopModeRemote
 		}
 	default:
-		if localEnabled {
+		if pinnedMachineID != "" {
+			if out.PoolReady || lease != nil {
+				out.Available = true
+				out.Mode = v1.VirtualDesktopModeRemote
+			}
+		} else if localEnabled {
 			out.Available = true
 			out.Mode = v1.VirtualDesktopModeLocal
 		} else if out.PoolReady || lease != nil {
@@ -706,13 +724,13 @@ func (s *Service) allocateOrReuseLease(ctx context.Context, workspaceID, agentID
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var botEnabled bool
-	var source string
+	var source, pinnedMachineID string
 	err = tx.QueryRow(ctx, `
-		SELECT b.enabled, coalesce(b.desktop_source, 'auto')
+		SELECT b.enabled, coalesce(b.desktop_source, 'auto'), coalesce(b.desktop_machine_id::text, '')
 		FROM agent_bots b
 		JOIN agents a ON a.workspace_id = b.workspace_id AND a.id = b.agent_id
 		WHERE b.workspace_id = $1 AND b.agent_id = $2 AND a.deleted_at IS NULL`, workspaceID, agentID).
-		Scan(&botEnabled, &source)
+		Scan(&botEnabled, &source, &pinnedMachineID)
 	if errors.Is(err, pgx.ErrNoRows) || !botEnabled {
 		return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "bot_disabled"})
 	}
@@ -723,60 +741,69 @@ func (s *Service) allocateOrReuseLease(ctx context.Context, workspaceID, agentID
 		return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrPrecondition, map[string]any{"reason": "desktop_source_local_only"})
 	}
 
-	// Reuse existing lease when present.
-	var existingID, existingMachineID, existingState string
+	// Reuse existing lease when present and compatible with any pinned host setting.
+	var existingID, existingMachineID, existingMachineName, existingState string
 	var existingLastSeen, existingRevoked *time.Time
 	var existingStatusRaw []byte
 	err = tx.QueryRow(ctx, `
-		SELECT i.id::text, i.machine_id::text, i.state, m.last_seen_at, m.revoked_at, m.virtual_desktop_pool_status
+		SELECT i.id::text, i.machine_id::text, coalesce(m.name, ''), i.state, m.last_seen_at, m.revoked_at, m.virtual_desktop_pool_status
 		FROM virtual_desktop_instances i
 		JOIN machines m ON m.workspace_id = i.workspace_id AND m.id = i.machine_id
 		WHERE i.workspace_id = $1 AND i.agent_id = $2 AND i.state <> 'removing'
 		FOR UPDATE OF i`, workspaceID, agentID).
-		Scan(&existingID, &existingMachineID, &existingState, &existingLastSeen, &existingRevoked, &existingStatusRaw)
+		Scan(&existingID, &existingMachineID, &existingMachineName, &existingState, &existingLastSeen, &existingRevoked, &existingStatusRaw)
 	if err == nil {
-		st := decodePoolStatus(existingStatusRaw)
-		if s.isOnline(existingLastSeen, existingRevoked) && st != nil && st.DockerAvailable {
-			if ensureRunning {
-				now := s.now().UTC()
-				if existingState == v1.VirtualDesktopStateRunning {
-					if _, uErr := tx.Exec(ctx, `
-						UPDATE virtual_desktop_instances SET last_activity_at = $3, updated_at = $3
-						WHERE id = $1 AND workspace_id = $2`, existingID, workspaceID, now); uErr != nil {
-						return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
-					}
-				} else {
-					if _, uErr := tx.Exec(ctx, `
-						UPDATE virtual_desktop_instances
-						SET state = $3, error_reason = '', error_detail = '', last_activity_at = $4, updated_at = $4
-						WHERE id = $1 AND workspace_id = $2`,
-						existingID, workspaceID, v1.VirtualDesktopStateStarting, now); uErr != nil {
-						return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
-					}
-				}
-			}
-			if err := tx.Commit(ctx); err != nil {
+		if existingRevoked != nil {
+			// Previous host was revoked: remove stale DB lease so the Bot can acquire on a healthy host.
+			if _, dErr := tx.Exec(ctx, `DELETE FROM virtual_desktop_instances WHERE id = $1 AND workspace_id = $2`, existingID, workspaceID); dErr != nil {
 				return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
 			}
-			inst, gErr := s.getInstance(ctx, workspaceID, existingID)
-			return inst, false, gErr
-		}
-		if existingRevoked == nil {
+		} else if pinnedMachineID != "" && existingMachineID != pinnedMachineID {
+			// Do not silently destroy or drift from an existing lease when the pinned host changed.
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrConflict, map[string]any{
+				"reason":            "vdesktop_pinned_machine_mismatch",
+				"machine_id":        existingMachineID,
+				"machine_name":      existingMachineName,
+				"pinned_machine_id": pinnedMachineID,
+				"desktop_id":        existingID,
+			})
+		} else {
+			st := decodePoolStatus(existingStatusRaw)
+			if s.isOnline(existingLastSeen, existingRevoked) && st != nil && st.DockerAvailable {
+				if ensureRunning {
+					now := s.now().UTC()
+					if existingState == v1.VirtualDesktopStateRunning {
+						if _, uErr := tx.Exec(ctx, `
+							UPDATE virtual_desktop_instances SET last_activity_at = $3, updated_at = $3
+							WHERE id = $1 AND workspace_id = $2`, existingID, workspaceID, now); uErr != nil {
+							return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+						}
+					} else {
+						if _, uErr := tx.Exec(ctx, `
+							UPDATE virtual_desktop_instances
+							SET state = $3, error_reason = '', error_detail = '', last_activity_at = $4, updated_at = $4
+							WHERE id = $1 AND workspace_id = $2`,
+							existingID, workspaceID, v1.VirtualDesktopStateStarting, now); uErr != nil {
+							return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+						}
+					}
+				}
+				if err := tx.Commit(ctx); err != nil {
+					return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+				}
+				inst, gErr := s.getInstance(ctx, workspaceID, existingID)
+				return inst, false, gErr
+			}
 			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, map[string]any{
 				"reason":     "vdesktop_host_offline",
 				"machine_id": existingMachineID,
 				"desktop_id": existingID,
 			})
 		}
-		// Previous host was revoked: remove stale DB lease so the Bot can acquire on a healthy host.
-		if _, dErr := tx.Exec(ctx, `DELETE FROM virtual_desktop_instances WHERE id = $1 AND workspace_id = $2`, existingID, workspaceID); dErr != nil {
-			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
-		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 
-	// Lock non-revoked candidate host machines in deterministic ID order to avoid deadlocks.
 	type candidate struct {
 		id       string
 		name     string
@@ -784,82 +811,159 @@ func (s *Service) allocateOrReuseLease(ctx context.Context, workspaceID, agentID
 		active   int
 		lastSeen time.Time
 	}
-	rows, err := tx.Query(ctx, `
-		SELECT m.id::text, m.name, m.virtual_desktop_pool_config, m.virtual_desktop_pool_status, m.last_seen_at, m.revoked_at
-		FROM machines m
-		WHERE m.workspace_id = $1
-		  AND m.revoked_at IS NULL
-		  AND m.kind <> 'official'
-		  AND m.virtual_desktop_pool_config IS NOT NULL
-		ORDER BY m.id ASC
-		FOR UPDATE`, workspaceID)
-	if err != nil {
-		return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	var candidates []candidate
-	enabledHosts := 0
-	for rows.Next() {
-		var id, name string
+
+	var chosen candidate
+	if pinnedMachineID != "" {
+		// Pin mode: allocate strictly on the configured host without falling back to other pool hosts.
+		var id, name, kind string
 		var cfgRaw, statusRaw []byte
 		var lastSeen, revokedAt *time.Time
-		if err := rows.Scan(&id, &name, &cfgRaw, &statusRaw, &lastSeen, &revokedAt); err != nil {
-			rows.Close()
+		err := tx.QueryRow(ctx, `
+			SELECT m.id::text, m.name, m.kind, m.virtual_desktop_pool_config, m.virtual_desktop_pool_status, m.last_seen_at, m.revoked_at
+			FROM machines m
+			WHERE m.workspace_id = $1 AND m.id = $2
+			FOR UPDATE`, workspaceID, pinnedMachineID).
+			Scan(&id, &name, &kind, &cfgRaw, &statusRaw, &lastSeen, &revokedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason":     "vdesktop_pinned_machine_not_found",
+				"machine_id": pinnedMachineID,
+			})
+		}
+		if err != nil {
 			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		if revokedAt != nil {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason":       "vdesktop_pinned_machine_revoked",
+				"machine_id":   id,
+				"machine_name": name,
+			})
+		}
+		if kind == "official" {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason":     "official_runtime_host",
+				"machine_id": id,
+			})
 		}
 		cfg := s.decodePoolConfig(cfgRaw)
 		if !cfg.Enabled {
-			continue
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason":       "vdesktop_pinned_pool_disabled",
+				"machine_id":   id,
+				"machine_name": name,
+			})
 		}
-		enabledHosts++
+		if !s.isOnline(lastSeen, revokedAt) {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, map[string]any{
+				"reason":       "vdesktop_pinned_machine_offline",
+				"machine_id":   id,
+				"machine_name": name,
+			})
+		}
 		st := decodePoolStatus(statusRaw)
-		if !s.isOnline(lastSeen, revokedAt) || st == nil || !st.DockerAvailable {
-			continue
+		if st == nil || !st.DockerAvailable {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, map[string]any{
+				"reason":       "vdesktop_pinned_docker_unavailable",
+				"machine_id":   id,
+				"machine_name": name,
+			})
 		}
-		candidates = append(candidates, candidate{id: id, name: name, cfg: cfg, lastSeen: *lastSeen})
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	if len(candidates) == 0 {
-		reason := "vdesktop_pool_not_configured"
-		if enabledHosts > 0 {
-			reason = "vdesktop_pool_hosts_unavailable"
-		}
-		return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrPrecondition, map[string]any{"reason": reason})
-	}
-
-	var available []candidate
-	for _, c := range candidates {
 		var active int
 		if err := tx.QueryRow(ctx, `
 			SELECT count(*) FROM virtual_desktop_instances
-			WHERE workspace_id = $1 AND machine_id = $2 AND state <> 'removing'`, workspaceID, c.id).Scan(&active); err != nil {
+			WHERE workspace_id = $1 AND machine_id = $2 AND state <> 'removing'`, workspaceID, id).Scan(&active); err != nil {
 			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
 		}
-		c.active = active
-		if active < c.cfg.MaxInstances {
-			available = append(available, c)
+		if active >= cfg.MaxInstances {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrConflict, map[string]any{
+				"reason":        "vdesktop_pinned_machine_full",
+				"machine_id":    id,
+				"machine_name":  name,
+				"active":        active,
+				"max_instances": cfg.MaxInstances,
+			})
 		}
-	}
-	if len(available) == 0 {
-		return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "vdesktop_pool_capacity_exhausted"})
-	}
+		chosen = candidate{id: id, name: name, cfg: cfg, active: active, lastSeen: *lastSeen}
+	} else {
+		// Lock non-revoked candidate host machines in deterministic ID order to avoid deadlocks.
+		rows, err := tx.Query(ctx, `
+			SELECT m.id::text, m.name, m.virtual_desktop_pool_config, m.virtual_desktop_pool_status, m.last_seen_at, m.revoked_at
+			FROM machines m
+			WHERE m.workspace_id = $1
+			  AND m.revoked_at IS NULL
+			  AND m.kind <> 'official'
+			  AND m.virtual_desktop_pool_config IS NOT NULL
+			ORDER BY m.id ASC
+			FOR UPDATE`, workspaceID)
+		if err != nil {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		var candidates []candidate
+		enabledHosts := 0
+		for rows.Next() {
+			var id, name string
+			var cfgRaw, statusRaw []byte
+			var lastSeen, revokedAt *time.Time
+			if err := rows.Scan(&id, &name, &cfgRaw, &statusRaw, &lastSeen, &revokedAt); err != nil {
+				rows.Close()
+				return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+			}
+			cfg := s.decodePoolConfig(cfgRaw)
+			if !cfg.Enabled {
+				continue
+			}
+			enabledHosts++
+			st := decodePoolStatus(statusRaw)
+			if !s.isOnline(lastSeen, revokedAt) || st == nil || !st.DockerAvailable {
+				continue
+			}
+			candidates = append(candidates, candidate{id: id, name: name, cfg: cfg, lastSeen: *lastSeen})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		if len(candidates) == 0 {
+			reason := "vdesktop_pool_not_configured"
+			if enabledHosts > 0 {
+				reason = "vdesktop_pool_hosts_unavailable"
+			}
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrPrecondition, map[string]any{"reason": reason})
+		}
 
-	sort.Slice(available, func(i, j int) bool {
-		// Least-utilized host first (ratio active/max_instances), breaking ties by lower absolute count and freshest heartbeat.
-		li := available[i].active * available[j].cfg.MaxInstances
-		lj := available[j].active * available[i].cfg.MaxInstances
-		if li != lj {
-			return li < lj
+		var available []candidate
+		for _, c := range candidates {
+			var active int
+			if err := tx.QueryRow(ctx, `
+				SELECT count(*) FROM virtual_desktop_instances
+				WHERE workspace_id = $1 AND machine_id = $2 AND state <> 'removing'`, workspaceID, c.id).Scan(&active); err != nil {
+				return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+			}
+			c.active = active
+			if active < c.cfg.MaxInstances {
+				available = append(available, c)
+			}
 		}
-		if available[i].active != available[j].active {
-			return available[i].active < available[j].active
+		if len(available) == 0 {
+			return v1.VirtualDesktopInstance{}, false, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "vdesktop_pool_capacity_exhausted"})
 		}
-		return available[i].lastSeen.After(available[j].lastSeen)
-	})
 
-	chosen := available[0]
+		sort.Slice(available, func(i, j int) bool {
+			// Least-utilized host first (ratio active/max_instances), breaking ties by lower absolute count and freshest heartbeat.
+			li := available[i].active * available[j].cfg.MaxInstances
+			lj := available[j].active * available[i].cfg.MaxInstances
+			if li != lj {
+				return li < lj
+			}
+			if available[i].active != available[j].active {
+				return available[i].active < available[j].active
+			}
+			return available[i].lastSeen.After(available[j].lastSeen)
+		})
+
+		chosen = available[0]
+	}
 	desktopID := uuid.NewString()
 	now := s.now().UTC()
 	if _, err := tx.Exec(ctx, `

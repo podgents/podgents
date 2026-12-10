@@ -2,7 +2,7 @@ import type { MetaVirtualDesktop } from "@contracts/meta";
 
 /** Default official virtual desktop OCI repository and tag fallback before /api/v1/meta loads. */
 export const DEFAULT_VDESKTOP_REPOSITORY = "ghcr.io/podgents/podgents-vdesktop";
-export const DEFAULT_VDESKTOP_TAG = "0.1.0";
+export const DEFAULT_VDESKTOP_TAG = "0.1.0.1";
 export const DEFAULT_VDESKTOP_IMAGE = `${DEFAULT_VDESKTOP_REPOSITORY}:${DEFAULT_VDESKTOP_TAG}`;
 
 export interface ResolvedVDesktopCatalog {

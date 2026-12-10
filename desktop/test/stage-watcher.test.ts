@@ -255,4 +255,96 @@ describe("StageWatcher", () => {
     });
     watcher.stop();
   });
+
+  it("attributes browser, desktop, and virtual desktop sessions to their owning topic and agent", () => {
+    const browserRunDir = makeTempDir("podgents-stage-attr-browser-");
+    const desktopHome = makeTempDir("podgents-stage-attr-desktop-");
+    const stageRunsDir = makeTempDir("podgents-stage-attr-runs-");
+    const vdesktopDir = makeTempDir("podgents-stage-attr-vdesktop-");
+    const vdesktopStatePath = path.join(vdesktopDir, "state.json");
+
+    fs.writeFileSync(path.join(browserRunDir, "topic-394662f9-849c4ce4.stream"), "62400\n");
+    fs.writeFileSync(path.join(browserRunDir, "topic-394662f9-849c4ce4.pid"), "5151\n");
+    fs.writeFileSync(
+      path.join(browserRunDir, "topic-394662f9-849c4ce4.target"),
+      JSON.stringify({ url: "https://podgents.dev/docs" }),
+    );
+
+    const traceDir = path.join(desktopHome, "sessions", "desk-1", "trace");
+    fs.mkdirSync(traceDir, { recursive: true });
+    const now = 1_700_000_200_000;
+    fs.writeFileSync(
+      path.join(traceDir, "1.jsonl"),
+      JSON.stringify({ event: "command.start", command: "click", app: "Notes", ts_ms: now }) + "\n",
+    );
+
+    fs.writeFileSync(
+      path.join(stageRunsDir, "run-1.json"),
+      JSON.stringify({
+        run_id: "run-1",
+        workspace_id: "ws-1",
+        topic_id: "394662f9-ca22-4691-a1b1-084c61d5634e",
+        topic_title: "话题小窗支持内嵌与窗口模式",
+        agent_id: "849c4ce4-959c-4dd1-a814-2514e6e82485",
+        agent_name: "Gemini Neon",
+        browser_session: "topic-394662f9-849c4ce4",
+        desktop_session: "desk-1",
+        active: true,
+        updated_at: new Date(now).toISOString(),
+      }),
+    );
+
+    fs.writeFileSync(
+      vdesktopStatePath,
+      JSON.stringify({
+        enabled: true,
+        state: "running",
+        backend: "boxlite",
+        resolution: "1280x800",
+        stream_port: 62500,
+        pid: 5152,
+        last_topic_id: "topic-vd-1",
+        last_topic_title: "虚拟桌面任务",
+        last_agent_id: "agent-vd-1",
+        last_agent_name: "Claude Ops",
+        last_activity_at: new Date(now).toISOString(),
+      }),
+    );
+
+    const watcher = new StageWatcher({
+      browserRunDir,
+      agentDesktopHome: desktopHome,
+      agentDesktopSessionId: "desk-1",
+      virtualDesktopStatePath: vdesktopStatePath,
+      stageRunsDir,
+      isPidAlive: (pid) => pid === 5151 || pid === 5152,
+      now: () => now,
+      onChange: () => undefined,
+    });
+
+    const snap = watcher.refresh();
+    const browser = snap.sessions.find((s) => s.kind === "browser");
+    const desktop = snap.sessions.find((s) => s.kind === "desktop");
+    const virtual = snap.sessions.find((s) => s.kind === "virtual");
+
+    expect(browser).toMatchObject({
+      topicId: "394662f9-ca22-4691-a1b1-084c61d5634e",
+      topicTitle: "话题小窗支持内嵌与窗口模式",
+      agentId: "849c4ce4-959c-4dd1-a814-2514e6e82485",
+      agentName: "Gemini Neon",
+    });
+    expect(desktop).toMatchObject({
+      topicId: "394662f9-ca22-4691-a1b1-084c61d5634e",
+      topicTitle: "话题小窗支持内嵌与窗口模式",
+      agentId: "849c4ce4-959c-4dd1-a814-2514e6e82485",
+      agentName: "Gemini Neon",
+    });
+    expect(virtual).toMatchObject({
+      topicId: "topic-vd-1",
+      topicTitle: "虚拟桌面任务",
+      agentId: "agent-vd-1",
+      agentName: "Claude Ops",
+    });
+    watcher.stop();
+  });
 });

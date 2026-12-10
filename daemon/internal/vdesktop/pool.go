@@ -116,6 +116,7 @@ func NewPoolManager(opts PoolManagerOptions) *PoolManager {
 				Labels:       labels,
 				GOOS:         pm.goos,
 				GOARCH:       pm.goarch,
+				Logger:       pm.logger,
 			}
 		}
 	}

@@ -64,6 +64,7 @@ const (
 	Cline       Tool = "cline"
 	Kilo        Tool = "kilo"
 	Goose       Tool = "goose"
+	CommandCode Tool = "command-code"
 )
 
 // All returns all supported tools (order comes from the descriptor table).
@@ -136,6 +137,8 @@ type Detection struct {
 	Models []ModelOption `json:"models,omitempty"`
 	// Reason gives an actionable cause when the tool is not installed or probing fails.
 	Reason string `json:"reason,omitempty"`
+	// ProbeDuration is the wall-clock duration of this probe for local diagnostics.
+	ProbeDuration time.Duration `json:"-"`
 }
 
 // Detector probes tools. Dependencies are injectable for unit tests and control-plane contract tests.
@@ -274,8 +277,29 @@ func normalizeRPCID(raw json.RawMessage) string {
 
 var versionPattern = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.\-]+)?`)
 
+// probeTimeout returns the per-command timeout for probing a tool.
+func (d *Detector) probeTimeout() time.Duration {
+	if d.Timeout > 0 {
+		return d.Timeout
+	}
+	return 30 * time.Second
+}
+
+// toolTimeout returns the isolated end-to-end budget for probing a single tool.
+func (d *Detector) toolTimeout() time.Duration {
+	return 2 * d.probeTimeout()
+}
+
+// runWithTimeout runs one probe command under its own bounded timeout derived from ctx.
+func (d *Detector) runWithTimeout(ctx context.Context, binary string, args ...string) (string, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, d.probeTimeout())
+	defer cancel()
+	return d.Run(probeCtx, binary, args...)
+}
+
 // DetectAll probes all tools concurrently (bounded) while preserving descriptor order.
-// A slow or failing tool does not block or starve other tools under the shared probe timeout.
+// Each tool acquires its own timeout budget after entering the concurrency semaphore so slow
+// tools cannot starve or cancel probes queued behind them.
 func (d *Detector) DetectAll(ctx context.Context) []Detection {
 	all := All()
 	if len(d.Only) > 0 {
@@ -288,9 +312,21 @@ func (d *Detector) DetectAll(ctx context.Context) []Detection {
 		wg.Add(1)
 		go func(index int, t Tool) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				out[index] = Detection{
+					Tool:         t,
+					Binary:       DefaultBinary(t),
+					Capabilities: unsupportedCapabilities("工具探测已取消"),
+					Reason:       "probe_canceled",
+				}
+				return
+			}
 			defer func() { <-sem }()
-			out[index] = d.Detect(ctx, t)
+			toolCtx, cancel := context.WithTimeout(ctx, d.toolTimeout())
+			defer cancel()
+			out[index] = d.Detect(toolCtx, t)
 		}(i, tool)
 	}
 	wg.Wait()
@@ -298,19 +334,41 @@ func (d *Detector) DetectAll(ctx context.Context) []Detection {
 }
 
 // Detect probes a single tool.
-func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
-	binary := strings.TrimSpace(d.Paths[tool])
+func (d *Detector) Detect(ctx context.Context, tool Tool) (detection Detection) {
+	started := time.Now()
+	defer func() {
+		detection.ProbeDuration = time.Since(started)
+	}()
+	override := strings.TrimSpace(d.Paths[tool])
+	binary := override
+	candidates := []string{override}
 	if binary == "" {
 		binary = DefaultBinary(tool)
+		candidates = BinaryCandidates(tool)
 	}
-	detection := Detection{
+	detection = Detection{
 		Tool:         tool,
 		Binary:       binary,
 		Capabilities: unsupportedCapabilities("工具未安装"),
 	}
-	path, err := d.LookPath(binary)
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+	var (
+		path      string
+		lookupErr error
+	)
+	for _, candidate := range candidates {
+		resolved, err := d.LookPath(candidate)
+		if err == nil {
+			path = resolved
+			lookupErr = nil
+			break
+		}
+		// Keep a permission/lookup failure over a subsequent ErrNotFound so broken installs stay distinguishable.
+		if lookupErr == nil || (errors.Is(lookupErr, exec.ErrNotFound) || errors.Is(lookupErr, os.ErrNotExist)) {
+			lookupErr = err
+		}
+	}
+	if lookupErr != nil {
+		if errors.Is(lookupErr, exec.ErrNotFound) || errors.Is(lookupErr, os.ErrNotExist) {
 			detection.Reason = "not_installed"
 		} else {
 			// Existing but non-executable files (permissions/ownership) are reported separately from "not installed".
@@ -322,9 +380,7 @@ func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
 	detection.Binary = path
 	detection.Capabilities = unsupportedCapabilities("无法识别工具版本")
 
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
-	defer cancel()
-	output, err := d.Run(probeCtx, path, "--version")
+	output, err := d.runWithTimeout(ctx, path, "--version")
 	if err != nil && strings.TrimSpace(output) == "" {
 		detection.Reason = "version_probe_failed"
 		return detection
@@ -347,9 +403,7 @@ func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
 	var agyModelsOutput string
 	var agyModelsProbed bool
 	if tool == Antigravity {
-		modelsCtx, modelsCancel := context.WithTimeout(ctx, d.Timeout)
-		output, runErr := d.Run(modelsCtx, path, "models")
-		modelsCancel()
+		output, runErr := d.runWithTimeout(ctx, path, "models")
 		agyModelsOutput = output
 		agyModelsProbed = true
 		detection.Authenticated, detection.AuthNote = parseAntigravityAuth(output, runErr)
@@ -374,14 +428,10 @@ func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
 }
 
 func (d *Detector) probeHelp(ctx context.Context, tool Tool, path string) string {
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
-	defer cancel()
-	output, _ := d.Run(probeCtx, path, "--help")
+	output, _ := d.runWithTimeout(ctx, path, "--help")
 	if tool == Codex {
 		// Codex exec subcommand flags (--json, resume, -m) appear only in `codex exec --help`.
-		execCtx, execCancel := context.WithTimeout(ctx, d.Timeout)
-		defer execCancel()
-		execOutput, _ := d.Run(execCtx, path, "exec", "--help")
+		execOutput, _ := d.runWithTimeout(ctx, path, "exec", "--help")
 		output += "\n" + execOutput
 	}
 	return output
@@ -389,7 +439,7 @@ func (d *Detector) probeHelp(ctx context.Context, tool Tool, path string) string
 
 // probeAuth reads the tool's own login state. A nil result means the tool has no verifiable query or the query failed.
 func (d *Detector) probeAuth(ctx context.Context, tool Tool, path string) (*bool, string) {
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
+	probeCtx, cancel := context.WithTimeout(ctx, d.probeTimeout())
 	defer cancel()
 	switch tool {
 	case ClaudeCode:
@@ -453,8 +503,44 @@ func (d *Detector) probeAuth(ctx context.Context, tool Tool, path string) (*bool
 	case Antigravity:
 		output, err := d.Run(probeCtx, path, "models")
 		return parseAntigravityAuth(output, err)
+	case CommandCode:
+		output, err := d.Run(probeCtx, path, "status", "--json")
+		return parseCommandCodeAuth(output, err)
 	default:
 		return nil, "auth_status_unsupported"
+	}
+}
+
+// parseCommandCodeAuth reads login readiness from `command-code status --json`, falling back to text matching.
+func parseCommandCodeAuth(output string, err error) (*bool, string) {
+	trimmed := strings.TrimSpace(output)
+	if err != nil && trimmed == "" {
+		return nil, "auth_status_unavailable"
+	}
+	if idx := strings.Index(trimmed, "{"); idx >= 0 {
+		var status struct {
+			Authenticated *bool  `json:"authenticated"`
+			Error         string `json:"error"`
+		}
+		if jsonErr := json.NewDecoder(strings.NewReader(trimmed[idx:])).Decode(&status); jsonErr == nil && status.Authenticated != nil {
+			if !*status.Authenticated && strings.TrimSpace(status.Error) != "" {
+				return nil, "auth_status_unreadable"
+			}
+			return status.Authenticated, ""
+		}
+	}
+	text := strings.ToLower(output + " " + errorText(err))
+	switch {
+	case strings.Contains(text, "not authenticated"),
+		strings.Contains(text, "unauthenticated"),
+		strings.Contains(text, "not logged in"):
+		loggedIn := false
+		return &loggedIn, ""
+	case strings.Contains(text, "authenticated"), strings.Contains(text, "logged in"):
+		loggedIn := true
+		return &loggedIn, ""
+	default:
+		return nil, "auth_status_unreadable"
 	}
 }
 
@@ -507,7 +593,7 @@ func (d *Detector) probePiAuth(ctx context.Context, path string) (*bool, string)
 			break
 		}
 		checked++
-		checkCtx, cancel := context.WithTimeout(ctx, d.Timeout)
+		checkCtx, cancel := context.WithTimeout(ctx, d.probeTimeout())
 		checkOutput, checkErr := d.Run(checkCtx, path, "auth", "check", "--provider", provider, "--json", "--no-refresh")
 		cancel()
 		if checkErr != nil && strings.TrimSpace(checkOutput) == "" {
@@ -560,9 +646,7 @@ func (d *Detector) probeCodexSkills(ctx context.Context, tool Tool, path string)
 		return codexSkillProbe{installed: true, note: "无法创建临时目录，无法确认技能机制"}
 	}
 	defer func() { _ = os.RemoveAll(outDir) }()
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
-	defer cancel()
-	if _, err := d.Run(probeCtx, path, "app-server", "generate-json-schema", "--out", outDir); err != nil {
+	if _, err := d.runWithTimeout(ctx, path, "app-server", "generate-json-schema", "--out", outDir); err != nil {
 		return codexSkillProbe{installed: true, note: "无法生成 app-server 协议 schema，视为不支持原生技能"}
 	}
 	data, err := os.ReadFile(filepath.Join(outDir, "ClientRequest.json"))
@@ -589,7 +673,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 	// Text-mode tools: only "single run + plain-text output" is wired up; there are no structured events, usage, or append entry points.
 	// These tools still run, but the capability matrix must honestly state what is not wired up and must not infer from strings in --help.
 	if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP {
-		if tool == Antigravity && !strings.Contains(strings.ToLower(help), "acp") {
+		if (tool == Antigravity || tool == CommandCode) && !strings.Contains(strings.ToLower(help), "acp") {
 			return unsupportedCapabilities("当前版本未暴露 acp 子命令")
 		}
 		// ACP provides structured message/tool/usage notifications and session resume; model selection and in-app injection also go through protocol methods.
@@ -603,7 +687,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		}
 		resumeNote := "ACP session/load 续接同一会话"
 		switch tool {
-		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity:
+		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode:
 			resumeNote = "ACP session/resume 续接同一会话"
 		}
 		modelCap := Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_model"}
@@ -614,6 +698,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model）"}
 		case Antigravity:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / thought_level）"}
+		case CommandCode:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / effort）"}
 		}
 		mcpCap := Capability{Name: CapabilityMCP, Status: StatusSupported, Note: "session/new 的 mcpServers（HTTP 传输）"}
 		if tool == ZeroClaw {
@@ -624,7 +710,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		usageCap := Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 usage 通知（工具不报时为缺失）"}
 		if tool == Cline {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusUnsupported, Note: "cline ACP 当前不通过 usage_update 或 PromptResponse 上报 Token 用量"}
-		} else if tool == Antigravity {
+		} else if tool == Antigravity || tool == CommandCode {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/prompt 结果与 usage_update 含用量"}
 		}
 		skills := Capability{Name: CapabilitySkills, Status: StatusUnsupported, Note: "当前协议未确认原生技能机制"}
@@ -639,6 +725,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 kilo skills；项目 .kilo/skills、全局 ~/.kilo/skills"}
 		case Goose:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 goose skills；项目 .agents/skills、全局 ~/.agents/skills"}
+		case CommandCode:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 command-code skills；项目 .commandcode/skills、全局 ~/.commandcode/skills"}
 		}
 		return []Capability{
 			appendCap,

@@ -32,7 +32,7 @@ services:
       - "5432"
 
   migrate:
-    image: ${PODGENTS_IMAGE:-podgents/podgents:0.1.0.4}
+    image: ${PODGENTS_IMAGE:-podgents/podgents:0.1.0.6}
     restart: "no"
     command: ["migrate", "up", "-config", "/app/controlplane.yaml"]
     env_file:
@@ -46,7 +46,7 @@ services:
         condition: service_healthy
 
   controlplane:
-    image: ${PODGENTS_IMAGE:-podgents/podgents:0.1.0.4}
+    image: ${PODGENTS_IMAGE:-podgents/podgents:0.1.0.6}
     restart: unless-stopped
     env_file:
       - ${PODGENTS_ENV_FILE:-.env}

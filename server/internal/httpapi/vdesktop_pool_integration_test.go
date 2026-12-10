@@ -437,3 +437,299 @@ func TestVirtualDesktopPoolDynamicSchedulingRelayAndStageRouting(t *testing.T) {
 		t.Fatalf("unexpected overview: %+v", ov)
 	}
 }
+
+// TestVirtualDesktopPoolPinnedHostScheduling exercises pinning a Bot's remote virtual desktop
+// to a specific pool host, config validation, strict no-drift failure modes, and lease migration.
+func TestVirtualDesktopPoolPinnedHostScheduling(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_vdesktop_pinned_it")
+
+	ownerToken, _ := env.registerUser("vdp-pin-owner@example.dev", "Owner")
+	wsID := str(env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Pin WS"}).body, "id")
+	otherWsID := str(env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Other WS"}).body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	hostA, tokenA := env.enrollDualToolMachine(ownerToken, wsID, 2)
+	hostB, tokenB := env.enrollDualToolMachine(ownerToken, wsID, 2)
+	disabledHost, _ := env.enrollDualToolMachine(ownerToken, wsID, 2)
+	revokedHost, _ := env.enrollDualToolMachine(ownerToken, wsID, 2)
+	officialHost, _ := env.enrollDualToolMachine(ownerToken, wsID, 2)
+	otherWsHost, _ := env.enrollDualToolMachine(ownerToken, otherWsID, 2)
+
+	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET kind = 'official' WHERE id = $1`, officialHost); err != nil {
+		t.Fatal(err)
+	}
+
+	// Enable pools on hostA (cap 2), hostB (cap 1), revokedHost (cap 1), and otherWsHost (cap 1).
+	for _, item := range []struct {
+		ws     string
+		host   string
+		maxIns int
+	}{
+		{wsID, hostA, 2},
+		{wsID, hostB, 1},
+		{wsID, revokedHost, 1},
+		{otherWsID, otherWsHost, 1},
+	} {
+		resp := env.request(http.MethodPut, "/api/v1/workspaces/"+item.ws+"/machines/"+item.host+"/virtual-desktop-pool", ownerToken, map[string]any{
+			"enabled": true, "max_instances": item.maxIns, "cpus_per_desktop": 2, "memory_mib_per_desktop": 2048,
+			"resolution": "1280x800", "idle_sleep_minutes": 15, "revision": 0,
+		})
+		expectStatus(t, resp, http.StatusOK, "save pool")
+	}
+
+	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET revoked_at = now() WHERE id = $1`, revokedHost); err != nil {
+		t.Fatal(err)
+	}
+
+	dualTools := []map[string]any{
+		{
+			"tool": "claude-code", "installed": true, "version": "2.1.0",
+			"authenticated": true, "version_supported": true,
+			"capabilities": []map[string]any{{"name": "model_select", "status": "supported"}},
+		},
+		{
+			"tool": "codex", "installed": true, "version": "1.0.0",
+			"authenticated": true, "version_supported": true,
+			"capabilities": []map[string]any{{"name": "model_select", "status": "supported"}},
+		},
+	}
+
+	heartbeat := func(tok string, dockerOK bool) {
+		resp := env.request(http.MethodPost, "/api/v1/machines/heartbeat", tok, map[string]any{
+			"daemon_version": "0.1.0",
+			"daemon_state":   "online",
+			"capacity":       2,
+			"tools":          dualTools,
+			"virtual_desktop_pool": map[string]any{
+				"revision":         1,
+				"docker_available": dockerOK,
+				"running_count":    0,
+			},
+		})
+		expectStatus(t, resp, http.StatusOK, "heartbeat")
+	}
+	heartbeat(tokenA, true)
+	heartbeat(tokenB, true)
+
+	bot1 := env.createDualSlotAgent(ownerToken, wsID, hostA, "PinnedBot", "public")
+	bot2 := env.createDualSlotAgent(ownerToken, wsID, hostA, "SecondBot", "public")
+
+	// Config validation failures on enable.
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"invalid_uuid", map[string]any{"desktop_source": "pool", "desktop_machine_id": "not-a-uuid"}},
+		{"local_with_machine", map[string]any{"desktop_source": "local", "desktop_machine_id": hostB}},
+		{"pool_disabled_host", map[string]any{"desktop_source": "pool", "desktop_machine_id": disabledHost}},
+		{"revoked_host", map[string]any{"desktop_source": "pool", "desktop_machine_id": revokedHost}},
+		{"official_host", map[string]any{"desktop_source": "pool", "desktop_machine_id": officialHost}},
+		{"other_workspace_host", map[string]any{"desktop_source": "pool", "desktop_machine_id": otherWsHost}},
+	} {
+		resp := env.request(http.MethodPost, base+"/agents/"+bot1+"/bot/enable", ownerToken, tc.body)
+		expectStatus(t, resp, http.StatusBadRequest, tc.name)
+	}
+
+	// Enable bot1 pinned to hostB.
+	en1 := env.request(http.MethodPost, base+"/agents/"+bot1+"/bot/enable", ownerToken, map[string]any{
+		"desktop_preference": "virtual_only",
+		"desktop_source":     "pool",
+		"desktop_machine_id": hostB,
+	})
+	expectStatus(t, en1, http.StatusOK, "enable bot1 pinned to hostB")
+	if str(en1.body, "desktop_machine_id") != hostB {
+		t.Fatalf("desktop_machine_id = %q, want %q", str(en1.body, "desktop_machine_id"), hostB)
+	}
+	statusMap, _ := en1.body["status"].(map[string]any)
+	vdSummary, _ := statusMap["virtual_desktop"].(map[string]any)
+	if str(vdSummary, "pinned_machine_id") != hostB || vdSummary["pinned_machine_ready"] != true || vdSummary["pool_capacity"] != float64(1) {
+		t.Fatalf("unexpected virtual_desktop summary: %#v", vdSummary)
+	}
+
+	// Enable bot2 also pinned to hostB (capacity 1) with desktop_source='auto' even when its own runtime host
+	// (hostA) has a local virtual desktop enabled: pinning must consistently resolve to remote across BotSummary,
+	// stage routing, and RunExecution.VirtualDesktop.
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE machines SET virtual_desktop_status = '{"enabled":true,"state":"running"}'::jsonb WHERE id = $1`, hostA); err != nil {
+		t.Fatal(err)
+	}
+	en2 := env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/enable", ownerToken, map[string]any{
+		"desktop_preference": "virtual_only",
+		"desktop_source":     "auto",
+		"desktop_machine_id": hostB,
+	})
+	expectStatus(t, en2, http.StatusOK, "enable bot2 pinned to hostB")
+	statusMap2, _ := en2.body["status"].(map[string]any)
+	vdSummary2, _ := statusMap2["virtual_desktop"].(map[string]any)
+	if str(vdSummary2, "mode") != "remote" || vdSummary2["available"] != true || str(vdSummary2, "pinned_machine_id") != hostB {
+		t.Fatalf("expected pinned auto bot2 summary mode=remote even with local vdesktop enabled, got %#v", vdSummary2)
+	}
+	// Before leasing, vdesktop stage must report vdesktop_not_leased instead of falling back to local hostA.
+	stageBeforeLease := env.request(http.MethodGet, base+"/agents/"+bot2+"/bot/stage?session_name=vdesktop", ownerToken, nil)
+	expectStatus(t, stageBeforeLease, http.StatusOK, "pinned auto bot2 stage status")
+	if stageBeforeLease.body["supported"] != false || str(stageBeforeLease.body, "reason") != "vdesktop_not_leased" {
+		t.Fatalf("expected supported=false reason=vdesktop_not_leased, got %#v", stageBeforeLease.body)
+	}
+	// Waking bot2 must deliver RunVirtualDesktop.Mode == "remote" so the executor never falls back to local desktop.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/wake", ownerToken, map[string]any{"prompt": "Check pinned desktop"}), http.StatusAccepted, "wake bot2")
+	lease2 := leaseOf(t, env.claim(tokenA), "claim bot2 run")
+	execMap2, _ := lease2["execution"].(map[string]any)
+	vdExec2, _ := execMap2["virtual_desktop"].(map[string]any)
+	if vdExec2 == nil || str(vdExec2, "mode") != "remote" || vdExec2["pool_ready"] != true {
+		t.Fatalf("expected remote RunVirtualDesktop for pinned auto bot2, got %#v", vdExec2)
+	}
+	if _, err := env.pool.Exec(context.Background(), `UPDATE runs SET state = 'succeeded' WHERE id = $1`, str(lease2, "run_id")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start simulated pool daemons on both hosts.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runSimpleDaemon := func(tok string) {
+		for ctx.Err() == nil {
+			claimResp := env.request(http.MethodPost, "/api/v1/machines/vdesktop/commands/claim", tok, map[string]any{"wait_seconds": 1})
+			if claimResp.status != http.StatusOK {
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			cmd, _ := claimResp.body["command"].(map[string]any)
+			if cmd == nil {
+				continue
+			}
+			cmdID := str(cmd, "id")
+			state := "running"
+			if str(cmd, "action") != v1.VirtualDesktopCmdEnsureStarted {
+				state = "sleeping"
+			}
+			_ = env.request(http.MethodPost, "/api/v1/machines/vdesktop/commands/"+cmdID+"/result", tok, map[string]any{
+				"ok": true, "exit_code": 0, "state": state,
+			})
+		}
+	}
+	go runSimpleDaemon(tokenA)
+	go runSimpleDaemon(tokenB)
+
+	// bot1 acquires -> must land on pinned hostB even though hostA has more free capacity (2 vs 1).
+	acq1 := env.request(http.MethodPost, base+"/agents/"+bot1+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acq1, http.StatusOK, "bot1 acquire pinned hostB")
+	inst1, _ := acq1.body["instance"].(map[string]any)
+	if str(inst1, "machine_id") != hostB {
+		t.Fatalf("bot1 landed on %q, want pinned hostB %q", str(inst1, "machine_id"), hostB)
+	}
+	desktop1ID := str(inst1, "id")
+
+	// Re-acquiring bot1 with unchanged pinned host reuses the exact same instance.
+	acq1Again := env.request(http.MethodPost, base+"/agents/"+bot1+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acq1Again, http.StatusOK, "bot1 reuse pinned lease")
+	inst1Again, _ := acq1Again.body["instance"].(map[string]any)
+	if str(inst1Again, "id") != desktop1ID {
+		t.Fatalf("reused desktop id = %q, want %q", str(inst1Again, "id"), desktop1ID)
+	}
+
+	// bot2 is also pinned to hostB (which is now 1/1 full while hostA has 2 free slots).
+	// Acquire must fail with 409 vdesktop_pinned_machine_full instead of drifting to hostA.
+	acq2Full := env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acq2Full, http.StatusConflict, "bot2 blocked by full pinned hostB")
+	if errObj, _ := acq2Full.body["error"].(map[string]any); errObj != nil {
+		details, _ := errObj["details"].(map[string]any)
+		if str(details, "reason") != "vdesktop_pinned_machine_full" {
+			t.Fatalf("expected vdesktop_pinned_machine_full, got %#v", acq2Full.body)
+		}
+	}
+
+	// Changing bot1's pinned host to hostA while an instance is still leased on hostB:
+	// config save succeeds, and acquiring refuses to silently drop hostB's instance until released.
+	expectStatus(t, env.request(http.MethodPatch, base+"/agents/"+bot1+"/bot", ownerToken, map[string]any{
+		"desktop_machine_id": hostA,
+	}), http.StatusOK, "re-pin bot1 to hostA")
+
+	acqMismatch := env.request(http.MethodPost, base+"/agents/"+bot1+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acqMismatch, http.StatusConflict, "acquire blocked until old lease released")
+	if errObj, _ := acqMismatch.body["error"].(map[string]any); errObj != nil {
+		details, _ := errObj["details"].(map[string]any)
+		if str(details, "reason") != "vdesktop_pinned_machine_mismatch" || str(details, "machine_id") != hostB || str(details, "pinned_machine_id") != hostA {
+			t.Fatalf("unexpected mismatch error: %#v", acqMismatch.body)
+		}
+	}
+
+	// Releasing old lease on hostB lets bot1 allocate on the newly pinned hostA.
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+bot1+"/bot/virtual-desktop/release", ownerToken, map[string]any{}), http.StatusOK, "release old hostB lease")
+	acq1Moved := env.request(http.MethodPost, base+"/agents/"+bot1+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acq1Moved, http.StatusOK, "bot1 acquires on newly pinned hostA")
+	inst1Moved, _ := acq1Moved.body["instance"].(map[string]any)
+	if str(inst1Moved, "machine_id") != hostA {
+		t.Fatalf("bot1 moved to %q, want hostA %q", str(inst1Moved, "machine_id"), hostA)
+	}
+
+	// Clearing desktop_machine_id back to auto keeps reusing the existing hostA lease.
+	clearResp := env.request(http.MethodPatch, base+"/agents/"+bot1+"/bot", ownerToken, map[string]any{
+		"desktop_machine_id": "",
+	})
+	expectStatus(t, clearResp, http.StatusOK, "clear pinned host back to auto")
+	if str(clearResp.body, "desktop_machine_id") != "" {
+		t.Fatalf("expected empty desktop_machine_id after clear, got %q", str(clearResp.body, "desktop_machine_id"))
+	}
+	acq1AutoReuse := env.request(http.MethodPost, base+"/agents/"+bot1+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acq1AutoReuse, http.StatusOK, "bot1 reuses lease after clearing pin")
+	inst1AutoReuse, _ := acq1AutoReuse.body["instance"].(map[string]any)
+	if str(inst1AutoReuse, "id") != str(inst1Moved, "id") {
+		t.Fatalf("expected reuse after clearing pin")
+	}
+
+	// Switching desktop_source to local auto-clears desktop_machine_id, and pinning while local is rejected.
+	expectStatus(t, env.request(http.MethodPatch, base+"/agents/"+bot1+"/bot", ownerToken, map[string]any{
+		"desktop_machine_id": hostA,
+	}), http.StatusOK, "re-pin bot1 to hostA before local switch")
+	localSwitch := env.request(http.MethodPatch, base+"/agents/"+bot1+"/bot", ownerToken, map[string]any{
+		"desktop_source": "local",
+	})
+	expectStatus(t, localSwitch, http.StatusOK, "switch bot1 to local")
+	if str(localSwitch.body, "desktop_machine_id") != "" {
+		t.Fatalf("expected desktop_machine_id cleared on local switch, got %q", str(localSwitch.body, "desktop_machine_id"))
+	}
+	expectStatus(t, env.request(http.MethodPatch, base+"/agents/"+bot1+"/bot", ownerToken, map[string]any{
+		"desktop_machine_id": hostA,
+	}), http.StatusBadRequest, "pinning while local rejected")
+
+	// Offline, Docker-unavailable, and pool-disabled failure modes on pinned hostB (for bot2, which has no lease yet).
+	heartbeat(tokenB, false)
+	acq2NoDocker := env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acq2NoDocker, http.StatusServiceUnavailable, "pinned host docker unavailable")
+	if errObj, _ := acq2NoDocker.body["error"].(map[string]any); errObj != nil {
+		details, _ := errObj["details"].(map[string]any)
+		if str(details, "reason") != "vdesktop_pinned_docker_unavailable" {
+			t.Fatalf("expected vdesktop_pinned_docker_unavailable, got %#v", acq2NoDocker.body)
+		}
+	}
+
+	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET last_seen_at = now() - interval '10 minutes' WHERE id = $1`, hostB); err != nil {
+		t.Fatal(err)
+	}
+	// When the pinned host is offline with no lease, BotSummary must NOT silently fall back to local desktop.
+	sumOffline := env.request(http.MethodGet, base+"/agents/"+bot2+"/bot/virtual-desktop", ownerToken, nil)
+	expectStatus(t, sumOffline, http.StatusOK, "bot2 summary while pinned host offline")
+	if str(sumOffline.body, "mode") != "none" || sumOffline.body["available"] != false || str(sumOffline.body, "pinned_machine_id") != hostB {
+		t.Fatalf("expected mode=none available=false when pinned host offline, got %#v", sumOffline.body)
+	}
+	acq2Offline := env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acq2Offline, http.StatusServiceUnavailable, "pinned host offline")
+	if errObj, _ := acq2Offline.body["error"].(map[string]any); errObj != nil {
+		details, _ := errObj["details"].(map[string]any)
+		if str(details, "reason") != "vdesktop_pinned_machine_offline" {
+			t.Fatalf("expected vdesktop_pinned_machine_offline, got %#v", acq2Offline.body)
+		}
+	}
+
+	expectStatus(t, env.request(http.MethodPut, base+"/machines/"+hostB+"/virtual-desktop-pool", ownerToken, map[string]any{
+		"enabled": false, "max_instances": 1, "cpus_per_desktop": 2, "memory_mib_per_desktop": 2048,
+		"resolution": "1280x800", "idle_sleep_minutes": 15, "revision": 1,
+	}), http.StatusOK, "disable pool on hostB")
+	acq2Disabled := env.request(http.MethodPost, base+"/agents/"+bot2+"/bot/virtual-desktop/acquire", ownerToken, map[string]any{})
+	expectStatus(t, acq2Disabled, http.StatusPreconditionFailed, "pinned host pool disabled")
+	if errObj, _ := acq2Disabled.body["error"].(map[string]any); errObj != nil {
+		details, _ := errObj["details"].(map[string]any)
+		if str(details, "reason") != "vdesktop_pinned_pool_disabled" {
+			t.Fatalf("expected vdesktop_pinned_pool_disabled, got %#v", acq2Disabled.body)
+		}
+	}
+}

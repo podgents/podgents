@@ -255,7 +255,7 @@ func (r *Run) Result() string {
 	if r.state == nil {
 		return ""
 	}
-	return r.state.result
+	return r.state.result.String()
 }
 
 // Usage returns the current cumulative usage (as reported by the tool).
@@ -444,11 +444,17 @@ func (r *Registry) Binary(tool tools.Tool) (string, error) {
 		return "", fmt.Errorf("unknown tool %q", tool)
 	}
 	_ = adapter
-	path, err := r.lookPath(r.paths[tool])
-	if err != nil {
-		return "", fmt.Errorf("%w: %s", tools.ErrNotInstalled, r.paths[tool])
+	configured := strings.TrimSpace(r.paths[tool])
+	candidates := []string{configured}
+	if configured == "" || configured == tools.DefaultBinary(tool) {
+		candidates = tools.BinaryCandidates(tool)
 	}
-	return path, nil
+	for _, candidate := range candidates {
+		if path, err := r.lookPath(candidate); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s", tools.ErrNotInstalled, r.paths[tool])
 }
 
 // Start launches a new tool session. A run-level binary override is resolved through the same

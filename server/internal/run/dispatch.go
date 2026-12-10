@@ -525,9 +525,15 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 	execPayload := executionPayload(execution)
 	execPayload.VirtualDesktop = s.resolveRunVirtualDesktop(ctx, m.WorkspaceID, run.AgentID, m.MachineID)
 
+	browserSession := v1.TopicBrowserSessionName(run.TopicID, run.AgentID)
+	if assembled.TopicKind == "bot_home" {
+		browserSession = v1.BotBrowserSessionName(run.AgentID)
+	}
+
 	return &v1.RunLease{
-		RunID: run.ID, AttemptID: attemptID, TopicID: run.TopicID, RoundID: run.RoundID,
-		AgentID: run.AgentID, SlotID: execution.SlotID, MachineID: m.MachineID, CorrelationID: run.CorrelationID,
+		RunID: run.ID, AttemptID: attemptID, TopicID: run.TopicID, TopicTitle: assembled.TopicTitle,
+		RoundID: run.RoundID, AgentID: run.AgentID, AgentName: execution.Name,
+		BrowserSession: browserSession, SlotID: execution.SlotID, MachineID: m.MachineID, CorrelationID: run.CorrelationID,
 		Trigger: run.Trigger, LeaseExpiresAt: leaseExpiresAt, Tool: execution.Tool,
 		ToolVersion: execution.ToolVersion, Model: execution.Model,
 		ThinkingLevel: execution.ThinkingLevel, FastMode: execution.FastMode,

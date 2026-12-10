@@ -17,7 +17,7 @@ const VirtualDesktopInstanceStagePrefix = "vdesktop-"
 // Default image and resource parameters shared across control plane and daemon pool hosts.
 const (
 	DefaultVirtualDesktopImageRepository  = "ghcr.io/podgents/podgents-vdesktop"
-	DefaultVirtualDesktopImageTag         = "0.1.0"
+	DefaultVirtualDesktopImageTag         = "0.1.0.1"
 	DefaultVirtualDesktopImage            = DefaultVirtualDesktopImageRepository + ":" + DefaultVirtualDesktopImageTag
 	DefaultVirtualDesktopResolution       = "1280x800"
 	DefaultVirtualDesktopMaxInstances     = 2
@@ -237,7 +237,7 @@ func ParseVirtualDesktopResolution(raw string) (int, int, error) {
 type VirtualDesktopPoolConfig struct {
 	VirtualDesktopPoolSettings
 	Revision          int64    `json:"revision"`
-	ActiveInstanceIDs []string `json:"active_instance_ids,omitempty"`
+	ActiveInstanceIDs []string `json:"active_instance_ids"`
 }
 
 // VirtualDesktopPoolInstanceReport is a redacted per-instance status snapshot emitted in heartbeats.
@@ -329,14 +329,17 @@ type WorkspaceVirtualDesktopPoolOverview struct {
 
 // BotVirtualDesktopSummary describes the effective virtual desktop availability and active remote lease for a Bot.
 type BotVirtualDesktopSummary struct {
-	Available    bool                    `json:"available"`
-	Mode         string                  `json:"mode"`
-	Source       string                  `json:"source"`
-	PoolReady    bool                    `json:"pool_ready"`
-	PoolMachines int                     `json:"pool_machines"`
-	PoolCapacity int                     `json:"pool_capacity"`
-	PoolInUse    int                     `json:"pool_in_use"`
-	Instance     *VirtualDesktopInstance `json:"instance,omitempty"`
+	Available          bool                    `json:"available"`
+	Mode               string                  `json:"mode"`
+	Source             string                  `json:"source"`
+	PinnedMachineID    string                  `json:"pinned_machine_id,omitempty"`
+	PinnedMachineName  string                  `json:"pinned_machine_name,omitempty"`
+	PinnedMachineReady bool                    `json:"pinned_machine_ready,omitempty"`
+	PoolReady          bool                    `json:"pool_ready"`
+	PoolMachines       int                     `json:"pool_machines"`
+	PoolCapacity       int                     `json:"pool_capacity"`
+	PoolInUse          int                     `json:"pool_in_use"`
+	Instance           *VirtualDesktopInstance `json:"instance,omitempty"`
 }
 
 // VirtualDesktopCommandSpec carries the normalized container specification for a pool command.
@@ -590,8 +593,8 @@ func BuildVirtualDesktopMeta(repo, recommendedTag string, extraTags []string) Me
 		seen[valid] = true
 		tags = append(tags, valid)
 	}
-	// Keep the built-in baseline tag available when an instance upgrades to a newer recommended tag.
-	if !seen[DefaultVirtualDesktopImageTag] {
+	// Keep the built-in baseline tag selectable when using the default repository without an explicit tag list.
+	if len(extraTags) == 0 && r == DefaultVirtualDesktopImageRepository && !seen[DefaultVirtualDesktopImageTag] {
 		tags = append(tags, DefaultVirtualDesktopImageTag)
 	}
 	return MetaVirtualDesktop{
