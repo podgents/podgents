@@ -37,7 +37,18 @@ module.exports = {
     output: buildDir ? path.resolve(__dirname, "..", buildDir) : "release",
     buildResources: "build",
   },
-  files: ["dist/**/*", "setup/**/*", "stage/**/*", "build/icon.png", "package.json"],
+  files: [
+    "dist/**/*",
+    "setup/**/*",
+    "stage/**/*",
+    "build/icon.png",
+    "package.json",
+    "!node_modules/**/*.map",
+    "!node_modules/**/*.d.ts",
+    "!node_modules/js-yaml/dist/**",
+  ],
+  compression: "maximum",
+  electronLanguages: ["en", "zh_CN", "zh_TW"],
   // Daemon, Pi, the bundled tools, the license notices, and the macOS installer live outside the asar.
   extraResources: [
     { from: "runtime", to: "runtime", filter: ["**/*"] },
@@ -58,6 +69,8 @@ module.exports = {
   afterSign: "scripts/after-sign-mac.cjs",
   artifactName: "PodGents-${version}-${os}-${arch}.${ext}",
   mac: {
+    // Keep macOS ZIP on fast Deflate so local self-updates avoid 7za multi-pass stalls; DMG uses UDBZ below.
+    compression: "normal",
     category: "public.app-category.productivity",
     darkModeSupport: true,
     icon: "build/icon-mac.png",
@@ -72,6 +85,9 @@ module.exports = {
       { target: "dmg", arch: ["arm64"] },
       { target: "zip", arch: ["arm64"] },
     ],
+  },
+  dmg: {
+    format: "UDBZ",
   },
   win: {
     icon: "build/icon.png",
