@@ -9,22 +9,29 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>PodGents Foreground Shield Bar</title>
     <style>
+      @property --rim-angle {
+        syntax: "<angle>";
+        inherits: false;
+        initial-value: 0deg;
+      }
+
       :root {
         color-scheme: dark;
-        --surface: rgba(8, 15, 13, 0.9);
-        --surface-border: rgba(36, 209, 160, 0.45);
-        --surface-shadow:
-          0 12px 28px -6px rgba(2, 7, 5, 0.62),
-          0 2px 6px rgba(2, 7, 5, 0.36),
-          inset 0 1px 0 rgba(255, 255, 255, 0.16);
-        --ink: #eef7f3;
-        --divider: rgba(255, 255, 255, 0.12);
+        --glass: rgba(7, 15, 17, 0.88);
+        --glass-deep: rgba(4, 10, 12, 0.94);
+        --ink: #f2fbf8;
+        --ink-sub: rgba(196, 232, 224, 0.84);
         --jade: #24d1a0;
-        --stop-bg: rgba(242, 109, 102, 0.16);
-        --stop-bg-hover: #e55c55;
-        --stop-ink: #ffaba6;
+        --cyan: #38e8ff;
+        --mint: #74fbd8;
+        --iris: #8b7cf6;
+        --bot-accent: #1fa07e;
+        --divider: rgba(160, 230, 215, 0.14);
+        --stop-bg: rgba(244, 92, 102, 0.16);
+        --stop-bg-hover: #ec4b56;
+        --stop-ink: #ffb3b8;
         --stop-ink-hover: #ffffff;
-        --stop-border: rgba(242, 109, 102, 0.34);
+        --stop-border: rgba(244, 92, 102, 0.42);
       }
 
       * {
@@ -50,103 +57,291 @@
         display: flex;
         align-items: flex-start;
         justify-content: center;
-        padding: 6px 18px 14px;
+        padding: 6px 24px 16px;
       }
 
-      .pill {
+      .island {
         position: relative;
         display: inline-flex;
         align-items: center;
-        gap: 10px;
-        height: 36px;
+        gap: 12px;
+        height: 52px;
         max-width: 100%;
-        padding: 0 5px 0 13px;
+        padding: 0 8px 0 8px;
         border-radius: 999px;
         background:
-          radial-gradient(120% 100% at 30% -20%, rgba(36, 209, 160, 0.16), transparent 65%),
-          var(--surface);
-        border: 1px solid var(--surface-border);
-        box-shadow: var(--surface-shadow);
-        backdrop-filter: blur(22px) saturate(1.4);
-        -webkit-backdrop-filter: blur(22px) saturate(1.4);
-        animation: drop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+          radial-gradient(120% 130% at 14% -20%, rgba(56, 232, 255, 0.16), transparent 58%),
+          radial-gradient(90% 120% at 88% 120%, rgba(36, 209, 160, 0.14), transparent 60%),
+          linear-gradient(180deg, var(--glass) 0%, var(--glass-deep) 100%);
+        box-shadow:
+          0 16px 34px -8px rgba(1, 8, 10, 0.72),
+          0 0 24px -4px rgba(36, 209, 160, 0.24),
+          0 2px 8px rgba(1, 8, 10, 0.42),
+          inset 0 1px 0 rgba(215, 255, 246, 0.18);
+        backdrop-filter: blur(26px) saturate(1.55);
+        -webkit-backdrop-filter: blur(26px) saturate(1.55);
+        animation: island-drop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
       }
 
-      .target {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
+      /* Flowing holographic prismatic rim */
+      .island::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: 999px;
+        padding: 1.25px;
+        background: conic-gradient(
+          from var(--rim-angle) at 50% 50%,
+          rgba(36, 209, 160, 0.72) 0deg,
+          rgba(56, 232, 255, 0.92) 70deg,
+          rgba(139, 124, 246, 0.52) 150deg,
+          rgba(255, 255, 255, 0.16) 220deg,
+          rgba(116, 251, 216, 0.86) 300deg,
+          rgba(36, 209, 160, 0.72) 360deg
+        );
+        -webkit-mask:
+          linear-gradient(#000 0 0) content-box,
+          linear-gradient(#000 0 0);
+        -webkit-mask-composite: xor;
+        mask-composite: exclude;
+        pointer-events: none;
+        animation: rim-spin 6.5s linear infinite;
+      }
+
+      /* Subtle periodic light sheen across capsule */
+      .sheen {
+        position: absolute;
+        inset: 1px;
+        border-radius: 999px;
+        overflow: hidden;
+        pointer-events: none;
+      }
+
+      .sheen::after {
+        content: "";
+        position: absolute;
+        top: -20%;
+        left: -40%;
+        width: 36%;
+        height: 140%;
+        background: linear-gradient(105deg, transparent 0%, rgba(180, 255, 242, 0.09) 50%, transparent 100%);
+        transform: skewX(-18deg);
+        animation: sheen-glide 6s ease-in-out infinite;
+      }
+
+      /* Animated holographic Gent Bot orb */
+      .bot-stage {
+        position: relative;
+        width: 40px;
+        height: 40px;
+        flex-shrink: 0;
+        display: grid;
+        place-items: center;
+      }
+
+      .bot-halo {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background: radial-gradient(circle at 50% 50%, rgba(36, 209, 160, 0.3) 0%, rgba(56, 232, 255, 0.12) 56%, transparent 74%);
+        animation: halo-pulse 2.8s ease-in-out infinite;
+      }
+
+      .bot-orbit {
+        position: absolute;
+        inset: 0;
+        width: 40px;
+        height: 40px;
+        animation: orbit-spin 4.6s linear infinite;
+      }
+
+      .island.action-pop .bot-orbit {
+        animation-duration: 1.4s;
+      }
+
+      .bot-svg {
+        position: relative;
+        z-index: 1;
+        width: 30px;
+        height: 30px;
+        overflow: visible;
+        animation: bot-float 2.6s ease-in-out infinite;
+        filter: drop-shadow(0 2px 7px rgba(56, 232, 255, 0.42));
+      }
+
+      .island.action-pop .bot-svg {
+        animation: bot-hop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      .gent-antenna {
+        transform-origin: 60px 14px;
+        animation: antenna-wiggle 3.2s ease-in-out infinite;
+      }
+
+      .gent-beacon {
+        transform-origin: 60px 3px;
+        animation: beacon-glow 1.9s ease-in-out infinite;
+      }
+
+      .gent-eyes {
+        transform-origin: 60px 58px;
+        animation: eyes-scan 4.4s ease-in-out infinite;
+      }
+
+      .gent-eye-lid {
+        transform-origin: 60px 58px;
+        animation: eyes-blink 4.6s ease-in-out infinite;
+      }
+
+      /* Two-line real-time telemetry copy */
+      .meta {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 2.5px;
         min-width: 0;
       }
 
-      .pulse {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: var(--jade);
-        box-shadow: 0 0 10px rgba(36, 209, 160, 0.7);
-        flex-shrink: 0;
-        position: relative;
+      .meta-top {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
       }
 
-      .pulse::after {
-        content: "";
-        position: absolute;
-        inset: -3.5px;
-        border-radius: 50%;
-        border: 1.5px solid var(--jade);
-        opacity: 0.6;
-        animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
-      }
-
-      .app-name {
+      .agent-name {
         color: var(--ink);
         font-size: 12.5px;
-        font-weight: 560;
-        line-height: 1;
+        font-weight: 620;
+        line-height: 1.1;
         letter-spacing: -0.01em;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: 240px;
+        max-width: 132px;
+      }
+
+      .target-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 18px;
+        padding: 0 7px;
+        border-radius: 999px;
+        background: rgba(36, 209, 160, 0.14);
+        border: 1px solid rgba(56, 232, 255, 0.28);
+        color: #8bf9dc;
+        font-size: 11px;
+        font-weight: 580;
+        line-height: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 148px;
+      }
+
+      .target-dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--cyan);
+        box-shadow: 0 0 6px var(--cyan);
+        flex-shrink: 0;
+      }
+
+      /* Neural waveform activity bars */
+      .wave {
+        display: inline-flex;
+        align-items: flex-end;
+        gap: 2px;
+        height: 10px;
+        flex-shrink: 0;
+        margin-left: 1px;
+      }
+
+      .wave i {
+        display: block;
+        width: 2px;
+        height: 10px;
+        border-radius: 999px;
+        background: linear-gradient(180deg, var(--cyan) 0%, var(--jade) 100%);
+        transform-origin: bottom center;
+        animation: wave-dance 1.1s ease-in-out infinite;
+      }
+
+      .wave i:nth-child(2) {
+        animation-delay: 180ms;
+      }
+
+      .wave i:nth-child(3) {
+        animation-delay: 360ms;
+      }
+
+      .meta-sub {
+        position: relative;
+        height: 15px;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+      }
+
+      .live-cue {
+        color: var(--ink-sub);
+        font-size: 11.5px;
+        font-weight: 480;
+        line-height: 1.25;
+        letter-spacing: 0.005em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 268px;
+        transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .live-cue.swap {
+        opacity: 0;
+        transform: translateY(4px);
       }
 
       .sep {
         width: 1px;
-        height: 14px;
-        background: var(--divider);
+        height: 22px;
+        background: linear-gradient(180deg, transparent 0%, var(--divider) 50%, transparent 100%);
         flex-shrink: 0;
       }
 
       .stop-btn {
         appearance: none;
+        position: relative;
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        height: 26px;
-        padding: 0 11px 0 9px;
+        height: 34px;
+        padding: 0 13px 0 11px;
         border-radius: 999px;
         border: 1px solid var(--stop-border);
         background: var(--stop-bg);
         color: var(--stop-ink);
         font: inherit;
-        font-size: 11.5px;
+        font-size: 12px;
         font-weight: 600;
         line-height: 1;
         white-space: nowrap;
         cursor: pointer;
         flex-shrink: 0;
         transition:
-          background-color 120ms ease,
-          color 120ms ease,
-          border-color 120ms ease,
-          transform 80ms ease;
+          background-color 140ms ease,
+          color 140ms ease,
+          border-color 140ms ease,
+          box-shadow 140ms ease,
+          transform 90ms ease;
       }
 
       .stop-btn:hover:not(:disabled) {
         background: var(--stop-bg-hover);
-        border-color: var(--stop-bg-hover);
+        border-color: #ff6b74;
         color: var(--stop-ink-hover);
+        box-shadow: 0 0 16px rgba(236, 75, 86, 0.45);
       }
 
       .stop-btn:active:not(:disabled) {
@@ -154,27 +349,27 @@
       }
 
       .stop-btn:focus-visible {
-        outline: 2px solid var(--jade);
+        outline: 2px solid var(--cyan);
         outline-offset: 2px;
       }
 
       .stop-btn:disabled {
-        opacity: 0.6;
+        opacity: 0.65;
         cursor: default;
       }
 
       .stop-icon {
-        width: 7px;
-        height: 7px;
-        border-radius: 2px;
+        width: 8px;
+        height: 8px;
+        border-radius: 2.5px;
         background: currentColor;
         flex-shrink: 0;
       }
 
-      @keyframes drop-in {
+      @keyframes island-drop {
         from {
           opacity: 0;
-          transform: translateY(-6px) scale(0.96);
+          transform: translateY(-10px) scale(0.94);
         }
         to {
           opacity: 1;
@@ -182,54 +377,337 @@
         }
       }
 
-      @keyframes ping {
-        0% {
-          transform: scale(0.85);
-          opacity: 0.65;
+      @keyframes rim-spin {
+        from {
+          --rim-angle: 0deg;
         }
-        75%,
+        to {
+          --rim-angle: 360deg;
+        }
+      }
+
+      @keyframes sheen-glide {
+        0%,
+        65% {
+          transform: translateX(0) skewX(-18deg);
+          opacity: 0;
+        }
+        72% {
+          opacity: 1;
+        }
         100% {
-          transform: scale(1.9);
+          transform: translateX(480%) skewX(-18deg);
           opacity: 0;
         }
       }
 
-      @media (prefers-reduced-motion: reduce) {
-        .pill,
-        .pulse::after {
-          animation: none;
+      @keyframes orbit-spin {
+        from {
+          transform: rotate(0deg);
         }
-        .pulse::after {
-          opacity: 0.35;
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @keyframes halo-pulse {
+        0%,
+        100% {
+          transform: scale(0.92);
+          opacity: 0.7;
+        }
+        50% {
+          transform: scale(1.06);
+          opacity: 1;
+        }
+      }
+
+      @keyframes bot-float {
+        0%,
+        100% {
+          transform: translateY(0px) rotate(0deg);
+        }
+        50% {
+          transform: translateY(-2.2px) rotate(-1.6deg);
+        }
+      }
+
+      @keyframes bot-hop {
+        0% {
+          transform: translateY(0) scale(1);
+        }
+        40% {
+          transform: translateY(-4px) scale(1.09);
+        }
+        100% {
+          transform: translateY(0) scale(1);
+        }
+      }
+
+      @keyframes antenna-wiggle {
+        0%,
+        100% {
+          transform: rotate(0deg);
+        }
+        25% {
+          transform: rotate(7deg);
+        }
+        75% {
+          transform: rotate(-6deg);
+        }
+      }
+
+      @keyframes beacon-glow {
+        0%,
+        100% {
+          opacity: 0.72;
+          transform: scale(0.92);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1.22);
+        }
+      }
+
+      @keyframes eyes-scan {
+        0%,
+        18%,
+        100% {
+          transform: translateX(0px);
+        }
+        34%,
+        48% {
+          transform: translateX(2.4px);
+        }
+        68%,
+        82% {
+          transform: translateX(-2.4px);
+        }
+      }
+
+      @keyframes eyes-blink {
+        0%,
+        46%,
+        50%,
+        92%,
+        96%,
+        100% {
+          transform: scaleY(1);
+        }
+        48%,
+        94% {
+          transform: scaleY(0.14);
+        }
+      }
+
+      @keyframes wave-dance {
+        0%,
+        100% {
+          transform: scaleY(0.32);
+          opacity: 0.55;
+        }
+        50% {
+          transform: scaleY(1);
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .island,
+        .island::before,
+        .sheen::after,
+        .bot-halo,
+        .bot-orbit,
+        .bot-svg,
+        .gent-antenna,
+        .gent-beacon,
+        .gent-eyes,
+        .gent-eye-lid,
+        .wave i {
+          animation: none !important;
+        }
+        .sheen {
+          display: none;
         }
       }
     </style>
   </head>
   <body>
     <div class="wrap">
-      <div class="pill" id="pill" role="status" aria-live="polite">
-        <span class="target">
-          <span class="pulse" aria-hidden="true"></span>
-          <span class="app-name" id="appName">Desktop</span>
+      <div class="island" id="pill" role="status" aria-live="polite">
+        <span class="sheen" aria-hidden="true"></span>
+
+        <span class="bot-stage" aria-hidden="true">
+          <span class="bot-halo"></span>
+          <svg class="bot-orbit" viewBox="0 0 38 38" fill="none">
+            <defs>
+              <linearGradient id="orbitGradA" x1="0" y1="0" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38e8ff" stop-opacity="0.95" />
+                <stop offset="65%" stop-color="#24d1a0" stop-opacity="0.35" />
+                <stop offset="100%" stop-color="#24d1a0" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="orbitGradB" x1="38" y1="38" x2="0" y2="0" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#8b7cf6" stop-opacity="0.85" />
+                <stop offset="100%" stop-color="#38e8ff" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <circle cx="19" cy="19" r="17.5" stroke="url(#orbitGradA)" stroke-width="1.4" stroke-dasharray="42 68" stroke-linecap="round" />
+            <circle cx="19" cy="19" r="17.5" stroke="url(#orbitGradB)" stroke-width="1.2" stroke-dasharray="22 88" stroke-dashoffset="58" stroke-linecap="round" />
+          </svg>
+
+          <!-- Authentic PodGents Gent 4-stone mascot -->
+          <svg class="bot-svg" viewBox="0 -14 120 134" fill="none">
+            <g class="gent-antenna">
+              <line x1="60" y1="14" x2="60" y2="3" stroke="#74fbd8" stroke-width="4.5" stroke-linecap="round" />
+              <circle class="gent-beacon" cx="60" cy="1" r="6.5" fill="#38e8ff" />
+            </g>
+            <g>
+              <path d="M12 31A19 19 0 0 1 31 12H57V30.65A29.5 29.5 0 0 0 30.65 57H12Z" fill="#1F6351" />
+              <path d="M12 31A19 19 0 0 1 31 12H57V30.65A29.5 29.5 0 0 0 30.65 57H12Z" transform="rotate(90 60 60)" id="accentStone" fill="var(--bot-accent)" />
+              <path d="M12 31A19 19 0 0 1 31 12H57V30.65A29.5 29.5 0 0 0 30.65 57H12Z" transform="rotate(180 60 60)" fill="#1F6351" />
+              <path d="M12 31A19 19 0 0 1 31 12H57V30.65A29.5 29.5 0 0 0 30.65 57H12Z" transform="rotate(270 60 60)" fill="#7EB198" />
+              <circle cx="60" cy="60" r="24.5" fill="#FFFDF8" />
+              <g class="gent-eyes">
+                <g class="gent-eye-lid">
+                  <circle cx="51.5" cy="57.5" r="4.2" fill="#0F2C25" />
+                  <circle cx="68.5" cy="57.5" r="4.2" fill="#0F2C25" />
+                  <circle cx="53" cy="56" r="1.4" fill="#74fbd8" />
+                  <circle cx="70" cy="56" r="1.4" fill="#74fbd8" />
+                </g>
+              </g>
+              <path d="M53.5 67.5Q60 72.5 66.5 67.5" stroke="#0F2C25" stroke-width="3.2" stroke-linecap="round" fill="none" />
+            </g>
+          </svg>
         </span>
+
+        <div class="meta">
+          <div class="meta-top">
+            <span class="agent-name" id="agentName">Gent</span>
+            <span class="target-chip" id="targetChip">
+              <span class="target-dot" aria-hidden="true"></span>
+              <span id="appName">Desktop</span>
+            </span>
+            <span class="wave" aria-hidden="true"><i></i><i></i><i></i></span>
+          </div>
+          <div class="meta-sub">
+            <span class="live-cue" id="liveCue">智能体接管中 · 随时可停止</span>
+          </div>
+        </div>
+
         <span class="sep" aria-hidden="true"></span>
+
         <button type="button" class="stop-btn" id="stopBtn">
           <span class="stop-icon" aria-hidden="true"></span>
-          <span id="stopLabel">停止</span>
+          <span id="stopLabel">停止接管</span>
         </button>
       </div>
     </div>
+
     <script>
       (function () {
+        const ACCENTS = ["#D36B49", "#3A7FC2", "#D9A21E", "#1FA07E", "#8A6BB0"];
         const pill = document.getElementById("pill");
+        const agentNameEl = document.getElementById("agentName");
         const appNameEl = document.getElementById("appName");
+        const targetChip = document.getElementById("targetChip");
+        const liveCueEl = document.getElementById("liveCue");
         const stopBtn = document.getElementById("stopBtn");
         const stopLabelEl = document.getElementById("stopLabel");
         const bridge = window.podgentsShield;
+
         let lastWidth = 0;
+        let lastCueText = "";
+        let lastActionKey = "";
+        let currentState = null;
+        let idlePhraseIndex = 0;
+        let hopTimer = null;
+        let swapTimer = null;
+
+        const CMD_COPY = {
+          zh: {
+            "focus-window": "已锁定目标窗口，准备执行操作",
+            click: "正在精准点击界面元素",
+            "double-click": "正在双击目标控件",
+            "triple-click": "正在三击选中文本",
+            "right-click": "正在展开右键菜单",
+            hover: "正在悬停定位控件",
+            drag: "正在执行拖拽交互",
+            "mouse-move": "正在操控指针定位",
+            "mouse-click": "正在点击屏幕坐标",
+            "mouse-down": "正在按住交互区域",
+            "mouse-up": "正在释放指针操作",
+            "mouse-wheel": "正在滚动浏览内容",
+            scroll: "正在滚动页面视图",
+            "scroll-to": "正在定位目标区域",
+            type: "正在输入文本内容",
+            "set-value": "正在填写表单内容",
+            clear: "正在清空输入内容",
+            press: "正在发送快捷指令",
+            "key-down": "正在执行组合按键",
+            "key-up": "正在释放按键组合",
+            snapshot: "正在感知界面结构",
+            screenshot: "正在采集当前画面",
+            find: "正在检索界面控件",
+            launch: "正在唤起目标应用",
+            open: "正在打开目标页面",
+            goto: "正在跳转到目标页面",
+            navigate: "正在加载目标页面",
+            restore: "正在恢复应用窗口",
+            maximize: "正在调整窗口视图",
+            "open-system-surface": "正在访问系统面板",
+            batch: "正在连续执行协同指令",
+          },
+          en: {
+            "focus-window": "Window locked, ready to act",
+            click: "Clicking interface element",
+            "double-click": "Double-clicking target control",
+            "triple-click": "Selecting target text",
+            "right-click": "Opening context menu",
+            hover: "Hovering over target",
+            drag: "Dragging element",
+            "mouse-move": "Guiding pointer",
+            "mouse-click": "Clicking target position",
+            "mouse-down": "Holding pointer",
+            "mouse-up": "Releasing pointer",
+            "mouse-wheel": "Scrolling view",
+            scroll: "Scrolling content",
+            "scroll-to": "Locating target region",
+            type: "Typing text input",
+            "set-value": "Updating field value",
+            clear: "Clearing input field",
+            press: "Sending keyboard shortcut",
+            "key-down": "Holding key combo",
+            "key-up": "Releasing key combo",
+            snapshot: "Scanning interface tree",
+            screenshot: "Capturing live view",
+            find: "Locating interface controls",
+            launch: "Launching application",
+            open: "Opening target page",
+            goto: "Navigating to page",
+            navigate: "Loading target page",
+            restore: "Restoring window",
+            maximize: "Expanding window view",
+            "open-system-surface": "Opening system surface",
+            batch: "Running action sequence",
+          },
+        };
+
+        const IDLE_COPY = {
+          zh: ["智能体正在协助操作 · 随时可停止", "前台协同运行中 · 完成后自动切回"],
+          en: ["Autopilot active · Stop anytime", "Operating in foreground · Auto-restores on finish"],
+        };
 
         function isChineseLocale(locale) {
           return typeof locale === "string" && locale.toLowerCase().startsWith("zh");
+        }
+
+        function pickAccent(seed) {
+          const text = (seed || "gent").trim();
+          let hash = 0;
+          for (let i = 0; i < text.length; i += 1) {
+            hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+          }
+          return ACCENTS[hash % ACCENTS.length];
         }
 
         function reportWidth() {
@@ -241,33 +719,127 @@
           }
         }
 
+        function setCueText(nextText) {
+          if (nextText === lastCueText) return;
+          if (!lastCueText) {
+            lastCueText = nextText;
+            liveCueEl.textContent = nextText;
+            liveCueEl.title = nextText;
+            return;
+          }
+          lastCueText = nextText;
+          liveCueEl.classList.add("swap");
+          if (swapTimer) clearTimeout(swapTimer);
+          swapTimer = setTimeout(function () {
+            liveCueEl.textContent = nextText;
+            liveCueEl.title = nextText;
+            liveCueEl.classList.remove("swap");
+            lastWidth = 0;
+            requestAnimationFrame(reportWidth);
+          }, 130);
+        }
+
+        function triggerBotHop() {
+          pill.classList.remove("action-pop");
+          void pill.offsetWidth;
+          pill.classList.add("action-pop");
+          if (hopTimer) clearTimeout(hopTimer);
+          hopTimer = setTimeout(function () {
+            pill.classList.remove("action-pop");
+          }, 460);
+        }
+
+        function resolveLiveCue(state, zh) {
+          const lang = zh ? "zh" : "en";
+          const cmd = (state.command || "").trim().toLowerCase();
+          const reason = (state.reason || "").trim();
+          const winTitle = (state.windowTitle || "").trim();
+          const appName = (state.appName || "").trim();
+          const cmdText = cmd ? CMD_COPY[lang][cmd] || "" : "";
+
+          if (cmd && cmd !== "focus-window" && cmdText) {
+            if (reason && reason.toLowerCase() !== cmd) {
+              return cmdText + " · " + reason;
+            }
+            return cmdText;
+          }
+          if (reason) {
+            return zh ? "正在处理 · " + reason : "Working on " + reason;
+          }
+          if (winTitle && winTitle.toLowerCase() !== appName.toLowerCase()) {
+            return cmdText ? cmdText + " · " + winTitle : winTitle;
+          }
+          if (cmdText) {
+            return cmdText;
+          }
+          const phrases = IDLE_COPY[lang];
+          return phrases[idlePhraseIndex % phrases.length];
+        }
+
         function applyState(state) {
           if (!state) return;
+          currentState = state;
           const zh = isChineseLocale(state.locale);
           document.documentElement.lang = zh ? "zh-CN" : "en";
+
+          const accent = pickAccent(state.agentId || state.agentName || state.appName);
+          document.documentElement.style.setProperty("--bot-accent", accent);
+
+          const agent = (state.agentName || "").trim() || (zh ? "智能体" : "Agent");
           const app = (state.appName || "").trim() || (zh ? "桌面" : "Desktop");
+          agentNameEl.textContent = agent;
+          agentNameEl.title = agent;
           appNameEl.textContent = app;
-          appNameEl.title = app;
-          stopLabelEl.textContent = zh ? "停止" : "Stop";
+          targetChip.title = app;
+
+          const cue = resolveLiveCue(state, zh);
+          setCueText(cue);
+
+          const actionKey = [state.command || "", state.actionAt || ""].join("|");
+          if (actionKey && actionKey !== lastActionKey) {
+            if (lastActionKey !== "") {
+              triggerBotHop();
+            }
+            lastActionKey = actionKey;
+          }
+
+          stopLabelEl.textContent = zh ? "停止接管" : "Stop";
           const prev = (state.previousApp || "").trim();
           stopBtn.title = prev
             ? zh
               ? "停止并切回 " + prev
               : "Stop and return to " + prev
             : zh
-              ? "停止"
+              ? "停止接管"
               : "Stop";
           stopBtn.disabled = false;
           lastWidth = 0;
           requestAnimationFrame(reportWidth);
         }
 
+        // Gently rotate fallback autopilot cues when no finer-grained command telemetry is present.
+        setInterval(function () {
+          if (!currentState) return;
+          const hasSpecific = Boolean(
+            (currentState.command && currentState.command !== "focus-window") ||
+              currentState.reason ||
+              (currentState.windowTitle &&
+                currentState.windowTitle.toLowerCase() !== (currentState.appName || "").toLowerCase()),
+          );
+          if (hasSpecific) return;
+          idlePhraseIndex += 1;
+          setCueText(resolveLiveCue(currentState, isChineseLocale(currentState.locale)));
+        }, 4200);
+
         stopBtn.addEventListener("click", function () {
           if (stopBtn.disabled) return;
           stopBtn.disabled = true;
+          const zh = isChineseLocale(currentState ? currentState.locale : document.documentElement.lang);
+          stopLabelEl.textContent = zh ? "正在归还…" : "Stopping…";
           if (bridge && typeof bridge.stop === "function") {
             void bridge.stop().catch(function () {
               stopBtn.disabled = false;
+              stopLabelEl.textContent = zh ? "停止接管" : "Stop";
             });
           }
         });
@@ -275,8 +847,13 @@
         const params = new URLSearchParams(window.location.search);
         applyState({
           appName: params.get("app") || "",
+          windowTitle: params.get("title") || "",
           previousApp: params.get("prev") || "",
-          locale: params.get("locale") || navigator.language || "en",
+          agentId: params.get("agentId") || "",
+          agentName: params.get("agent") || "",
+          command: params.get("cmd") || "",
+          reason: params.get("reason") || "",
+          locale: params.get("locale") || navigator.language || "zh-CN",
         });
 
         if (typeof ResizeObserver === "function") {

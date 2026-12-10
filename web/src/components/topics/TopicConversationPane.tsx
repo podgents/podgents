@@ -722,7 +722,7 @@ export function TopicConversationPane({
       (desktopStatus.presentation ?? "embedded") === "embedded" &&
       (desktopStatus.mode === "mini" || desktopStatus.mode === "expanded"),
   );
-  const useNativeDesktopStage = Boolean(isLocalDesktopHost && desktopBridge);
+  const useNativeFloatingStage = Boolean(isLocalDesktopHost && desktopBridge && stageDisplayMode === "window");
 
   const prevStageModeRef = useRef<StageDisplayMode>(stageDisplayMode);
   useEffect(() => {
@@ -732,32 +732,26 @@ export function TopicConversationPane({
     prevStageModeRef.current = stageDisplayMode;
   }, [stageDisplayMode]);
 
-  // Keep React's topic stage closed whenever Electron's native stage manages this local desktop host
-  // or its embedded WebContentsView dock is actively displayed.
+  // Keep React's topic stage closed when Electron's native floating window or manually opened dock owns the stage.
   useEffect(() => {
-    if (!useNativeDesktopStage && !nativeEmbeddedDockActive) return;
+    if (!useNativeFloatingStage && !nativeEmbeddedDockActive) return;
     setStageOpen(false);
     setStageDrawerOpen(false);
     setStageExpanded(false);
-  }, [useNativeDesktopStage, nativeEmbeddedDockActive]);
+  }, [useNativeFloatingStage, nativeEmbeddedDockActive]);
 
-  // Automatically reveal the embedded stage inside this topic when a fresh local browser/desktop/vdesktop session starts,
-  // unless Electron's native stage host manages this local desktop host or is already docked.
+  // Follow fresh local browser/desktop/vdesktop activity when the embedded topic stage panel is already open,
+  // without popping open a collapsed sidebar or floating overlay automatically.
   useEffect(() => {
-    if (!topic || stageDisplayMode !== "embedded" || useNativeDesktopStage || nativeEmbeddedDockActive) return;
+    if (!topic || stageDisplayMode !== "embedded" || nativeEmbeddedDockActive) return;
     if (!hasActiveLocalTopicSession || latestLocalActivityAt <= dismissedLocalActivityRef.current) return;
     const newest = topicLocalSessions.find((s) => s.active);
-    if (newest?.agentId) setSelectedStageAgentId(newest.agentId);
-    if (newest?.kind === "virtual") setStageSurface("virtual");
-    else if (newest?.kind === "desktop") setStageSurface("desktop");
-    else if (newest?.kind === "browser") setStageSurface("browser");
-    if (compactDetailRef.current) {
-      setStageDrawerOpen(true);
-    } else {
-      setDetailOpen(false);
-      setStageOpen(true);
-    }
-  }, [topic, stageDisplayMode, useNativeDesktopStage, nativeEmbeddedDockActive, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
+    if (!newest) return;
+    if (newest.agentId) setSelectedStageAgentId(newest.agentId);
+    if (newest.kind === "virtual") setStageSurface("virtual");
+    else if (newest.kind === "desktop") setStageSurface("desktop");
+    else if (newest.kind === "browser") setStageSurface("browser");
+  }, [topic, stageDisplayMode, nativeEmbeddedDockActive, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
 
   const effectiveStageSessionName = useMemo(() => {
     if (!topic || !effectiveStageAgent) return "";
@@ -775,7 +769,6 @@ export function TopicConversationPane({
     stageDisplayMode === "embedded" &&
     stageOpen &&
     !compactDetail &&
-    !useNativeDesktopStage &&
     !nativeEmbeddedDockActive;
 
   const showFloatingStageWindow =
@@ -784,13 +777,13 @@ export function TopicConversationPane({
     stageAgents.length > 0 &&
     stageDisplayMode === "window" &&
     stageOpen &&
-    !useNativeDesktopStage;
+    !useNativeFloatingStage;
 
   const showExpandedStageDialog =
-    !isCreating && Boolean(topic) && stageAgents.length > 0 && stageExpanded && !useNativeDesktopStage;
+    !isCreating && Boolean(topic) && stageAgents.length > 0 && stageExpanded && !useNativeFloatingStage;
 
   const showEmbeddedStageDrawer =
-    stageDrawerOpen && stageDisplayMode === "embedded" && !useNativeDesktopStage && !nativeEmbeddedDockActive;
+    stageDrawerOpen && stageDisplayMode === "embedded" && !nativeEmbeddedDockActive;
 
   const stageViewportVisible =
     showEmbeddedStageColumn ||
@@ -842,19 +835,21 @@ export function TopicConversationPane({
     (nextMode: StageDisplayMode) => {
       const targetLocalId =
         topicLocalSessions.find((s) => s.kind === resolvedStageSurface)?.id ?? topicLocalSessions[0]?.id ?? "";
-      void setStageDisplayMode(nextMode);
-      if (useNativeDesktopStage && desktopBridge) {
-        setStageOpen(false);
-        setStageDrawerOpen(false);
-        setStageExpanded(false);
-        void desktopBridge.open("mini", targetLocalId || undefined);
-        return;
-      }
+      const modeUpdate = setStageDisplayMode(nextMode);
       if (nextMode === "window") {
+        if (isLocalDesktopHost && desktopBridge) {
+          setStageOpen(false);
+          setStageDrawerOpen(false);
+          setStageExpanded(false);
+          void modeUpdate.then(() => desktopBridge.open("mini", targetLocalId || undefined));
+          return;
+        }
+        void modeUpdate;
         setStageDrawerOpen(false);
         setStageOpen(true);
         return;
       }
+      void modeUpdate;
       if (nativeEmbeddedDockActive && desktopBridge) {
         void desktopBridge.hide();
       }
@@ -871,14 +866,14 @@ export function TopicConversationPane({
       topicLocalSessions,
       resolvedStageSurface,
       setStageDisplayMode,
-      useNativeDesktopStage,
+      isLocalDesktopHost,
       nativeEmbeddedDockActive,
       desktopBridge,
     ],
   );
 
   const handleToggleStageButton = useCallback(() => {
-    if (useNativeDesktopStage && desktopBridge) {
+    if (useNativeFloatingStage && desktopBridge) {
       if (desktopStatus?.visible && desktopStatus.mode !== "collapsed") {
         void desktopBridge.hide();
       } else {
@@ -909,7 +904,7 @@ export function TopicConversationPane({
       return next;
     });
   }, [
-    useNativeDesktopStage,
+    useNativeFloatingStage,
     nativeEmbeddedDockActive,
     stageDisplayMode,
     desktopBridge,
@@ -937,7 +932,7 @@ export function TopicConversationPane({
     }
   }, [remoteStage, toast, t, localizeFailure]);
 
-  const stageButtonPressed = useNativeDesktopStage
+  const stageButtonPressed = useNativeFloatingStage
     ? Boolean(desktopStatus?.visible && desktopStatus.mode !== "collapsed")
     : stageViewportVisible;
   const stageHasLiveDot = hasActiveLocalTopicSession || remoteStage.youAreController || remoteStage.streamState === "live";

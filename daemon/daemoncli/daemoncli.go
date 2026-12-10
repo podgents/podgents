@@ -628,20 +628,34 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 			logger.Info("repo_shim_ready", "dir", dir, "git", realGit)
 		}
 	}
-	// Desktop foreground gate: intercept foreground-requiring agent-desktop invocations when the
-	// desktop shell exposes its loopback approval bridge.
+	// Desktop foreground gate: intercept foreground-requiring agent-desktop and headed agent-browser
+	// invocations when the desktop shell exposes its loopback approval bridge.
 	realAgentDesktop := ""
+	realAgentBrowser := ""
 	if strings.TrimSpace(os.Getenv(desktopgate.EnvURL)) != "" && strings.TrimSpace(os.Getenv(desktopgate.EnvToken)) != "" {
 		if resolved, err := desktopgate.ResolveRealBinary("", os.Getenv("PATH")); err == nil {
 			realAgentDesktop = resolved
 		}
+		if resolved, err := desktopgate.ResolveRealBrowserBinary("", os.Getenv("PATH")); err == nil {
+			realAgentBrowser = resolved
+		}
 		if execErr != nil {
 			logger.Warn("desktop_shim_unavailable", "error", execErr.Error())
-		} else if dir, err := desktopgate.EnsureShim(filepath.Join(cfg.DataDir, "bin"), executable); err != nil {
-			logger.Warn("desktop_shim_unavailable", "error", err.Error())
 		} else {
-			shimDir = dir
-			logger.Info("desktop_shim_ready", "dir", dir)
+			if dir, err := desktopgate.EnsureShim(filepath.Join(cfg.DataDir, "bin"), executable); err != nil {
+				logger.Warn("desktop_shim_unavailable", "error", err.Error())
+			} else {
+				shimDir = dir
+				logger.Info("desktop_shim_ready", "dir", dir)
+			}
+			if dir, err := desktopgate.EnsureBrowserShim(filepath.Join(cfg.DataDir, "bin"), executable); err != nil {
+				logger.Warn("browser_shim_unavailable", "error", err.Error())
+			} else {
+				if shimDir == "" {
+					shimDir = dir
+				}
+				logger.Info("browser_shim_ready", "dir", dir)
+			}
 		}
 	}
 	vdesktopBinDir := filepath.Join(cfg.DataDir, "bin")
@@ -877,6 +891,7 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 					ShimDir:               shimDir,
 					RealGit:               realGit,
 					RealAgentDesktop:      realAgentDesktop,
+					RealAgentBrowser:      realAgentBrowser,
 					RuntimeHome:           filepath.Join(cfg.DataDir, "runtimes"),
 					BundledTools:          bundledTools(cfg),
 					NoUserSkills:          cfg.Desktop,
@@ -1009,6 +1024,12 @@ func IsDesktopShimInvocation(argv0 string) bool { return desktopgate.IsShimInvoc
 
 // RunDesktopShim enforces user approval and automatic focus restore for foreground desktop actions.
 func RunDesktopShim(args []string) int { return desktopgate.RunShim(args) }
+
+// IsBrowserShimInvocation reports whether this process was started as `agent-browser`.
+func IsBrowserShimInvocation(argv0 string) bool { return desktopgate.IsBrowserShimInvocation(argv0) }
+
+// RunBrowserShim enforces user approval and automatic focus restore for headed browser actions.
+func RunBrowserShim(args []string) int { return desktopgate.RunBrowserShim(args) }
 
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {

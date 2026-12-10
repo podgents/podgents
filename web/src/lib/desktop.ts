@@ -59,6 +59,53 @@ export interface DesktopFramePreview {
   appName?: string;
 }
 
+export type DesktopForegroundState =
+  | {
+      kind: "pending";
+      id: string;
+      appName: string;
+      windowId?: string;
+      windowTitle?: string;
+      reason?: string;
+      command?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
+      previousApp?: string;
+      requestedAt: number;
+      expiresAt: number;
+      queueLength: number;
+    }
+  | {
+      kind: "active";
+      leaseId: string;
+      appName: string;
+      windowId?: string;
+      windowTitle?: string;
+      reason?: string;
+      command?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
+      previousApp?: string;
+      approvedAt: number;
+      actionAt?: number;
+      expiresAt: number;
+      queueLength: number;
+    }
+  | {
+      kind: "notice";
+      tone: "restored" | "denied" | "expired";
+      appName: string;
+      previousApp?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      at: number;
+    };
+
 export interface DesktopLiveStageStatus {
   enabled: boolean;
   visible: boolean;
@@ -73,6 +120,7 @@ export interface DesktopLiveStageStatus {
   activeSessionAgentName?: string;
   foregroundPending?: boolean;
   foregroundActive?: boolean;
+  foreground?: DesktopForegroundState | null;
   sessions?: DesktopLiveStageSessionSummary[];
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
@@ -88,6 +136,9 @@ export interface DesktopLiveStageBridge {
   selectSession?: (sessionId: string) => Promise<DesktopLiveStageStatus>;
   setDesktopCursorOverlay: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setForegroundApprovalRequired?: (required: boolean) => Promise<DesktopLiveStageStatus>;
+  approveForeground?: (id?: string) => Promise<boolean>;
+  denyForeground?: (id?: string) => Promise<boolean>;
+  reclaimForeground?: () => Promise<boolean>;
   open: (mode?: "mini" | "expanded", sessionId?: string) => Promise<DesktopLiveStageStatus>;
   hide: () => Promise<DesktopLiveStageStatus>;
   captureDesktopFrame?: () => Promise<DesktopFramePreview | null>;

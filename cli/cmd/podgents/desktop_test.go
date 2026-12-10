@@ -64,9 +64,13 @@ func TestDesktopForegroundCommands(t *testing.T) {
 	defer srv.Close()
 
 	envMap := map[string]string{
-		desktopgate.EnvURL:   srv.URL,
-		desktopgate.EnvToken: "test-token",
-		desktopgate.EnvOwner: "run-abc",
+		desktopgate.EnvURL:        srv.URL,
+		desktopgate.EnvToken:      "test-token",
+		desktopgate.EnvOwner:      "run-abc",
+		desktopgate.EnvAgentID:    "agent-1",
+		desktopgate.EnvAgentName:  "OpsBot",
+		desktopgate.EnvTopicID:    "topic-1",
+		desktopgate.EnvTopicTitle: "Deploy check",
 	}
 	runWithEnv := func(args []string) (string, string, int) {
 		t.Helper()
@@ -81,7 +85,9 @@ func TestDesktopForegroundCommands(t *testing.T) {
 	if code != cli.ExitOK {
 		t.Fatalf("request exit=%d stdout=%s stderr=%s", code, stdout, stderr)
 	}
-	if lastAcquire.App != "Notes" || lastAcquire.Reason != "Export PDF" || lastAcquire.OwnerID != "run-abc" {
+	if lastAcquire.App != "Notes" || lastAcquire.Reason != "Export PDF" || lastAcquire.OwnerID != "run-abc" ||
+		lastAcquire.AgentID != "agent-1" || lastAcquire.AgentName != "OpsBot" ||
+		lastAcquire.TopicID != "topic-1" || lastAcquire.TopicTitle != "Deploy check" {
 		t.Fatalf("unexpected acquire payload: %+v", lastAcquire)
 	}
 

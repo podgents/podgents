@@ -23,6 +23,7 @@ import { BotDrawer, TopbarBotDock } from "@/components/shell/BotDock"
 import {
   DesktopLiveStageProvider,
   EmbeddedLiveStageDock,
+  ForegroundRequestToastHost,
   TopbarLiveStagePill,
 } from "@/components/shell/DesktopLiveStageHost"
 import { NotificationBell, NotificationDrawer } from "@/components/shell/NotificationCenter"
@@ -164,6 +165,7 @@ export function AppFrame({
 
             <div className="min-h-0 flex-1 overflow-auto">{children}</div>
             <EmbeddedLiveStageDock hasDesktopHeader={desktopHeader} />
+            <ForegroundRequestToastHost />
           </SidebarInset>
 
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />

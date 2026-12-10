@@ -24,40 +24,50 @@ import (
 )
 
 const (
-	EnvURL        = "PODGENTS_FOREGROUND_URL"
-	EnvToken      = "PODGENTS_FOREGROUND_TOKEN"
-	EnvOwner      = "PODGENTS_FOREGROUND_OWNER"
-	EnvAgentName  = "PODGENTS_FOREGROUND_AGENT"
-	EnvTopicID    = "PODGENTS_FOREGROUND_TOPIC_ID"
-	EnvTopicTitle = "PODGENTS_FOREGROUND_TOPIC_TITLE"
-	EnvLease      = "PODGENTS_FOREGROUND_LEASE"
-	EnvRealBin    = "PODGENTS_REAL_AGENT_DESKTOP"
+	EnvURL            = "PODGENTS_FOREGROUND_URL"
+	EnvToken          = "PODGENTS_FOREGROUND_TOKEN"
+	EnvOwner          = "PODGENTS_FOREGROUND_OWNER"
+	EnvAgentID        = "PODGENTS_FOREGROUND_AGENT_ID"
+	EnvAgentName      = "PODGENTS_FOREGROUND_AGENT"
+	EnvTopicID        = "PODGENTS_FOREGROUND_TOPIC_ID"
+	EnvTopicTitle     = "PODGENTS_FOREGROUND_TOPIC_TITLE"
+	EnvLease          = "PODGENTS_FOREGROUND_LEASE"
+	EnvRealBin        = "PODGENTS_REAL_AGENT_DESKTOP"
+	EnvRealBrowserBin = "PODGENTS_REAL_AGENT_BROWSER"
 
 	defaultAcquireTimeout = 120 * time.Second
 	defaultLeaseTTL       = 90 * time.Second
 	heartbeatInterval     = 20 * time.Second
 	releaseTimeout        = 5 * time.Second
 	maxResponseBytes      = 64 * 1024
+	maxRefmapBytes        = 4 * 1024 * 1024
 )
 
 // globalValueFlags consume the next argument token before or after the subcommand.
 var globalValueFlags = map[string]bool{
 	"--session": true, "--agent-id": true, "--trace": true, "--screenshot": true,
 	"--wait-for": true, "-w": true, "--wait-for-gone": true, "--wait-timeout": true,
+	"--timeout": true, "--timeout-ms": true, "--cwd": true, "--env": true,
+	"--direction": true, "--amount": true, "--root": true, "--surface": true,
 }
 
 // physicalCommands always require foreground focus or physical pointer/keyboard delivery.
 var physicalCommands = map[string]bool{
-	"focus-window": true,
-	"double-click": true,
-	"triple-click": true,
-	"hover":        true,
-	"drag":         true,
-	"mouse-move":   true,
-	"mouse-click":  true,
-	"mouse-down":   true,
-	"mouse-up":     true,
-	"mouse-wheel":  true,
+	"focus-window":        true,
+	"double-click":        true,
+	"triple-click":        true,
+	"hover":               true,
+	"drag":                true,
+	"mouse-move":          true,
+	"mouse-click":         true,
+	"mouse-down":          true,
+	"mouse-up":            true,
+	"mouse-wheel":         true,
+	"open-system-surface": true,
+	"key-down":            true,
+	"key-up":              true,
+	"restore":             true,
+	"maximize":            true,
 }
 
 // CommandAnalysis describes whether an agent-desktop invocation needs foreground focus.
@@ -66,6 +76,10 @@ type CommandAnalysis struct {
 	AppName            string
 	WindowID           string
 	WindowTitle        string
+	SessionID          string
+	Ref                string
+	SnapshotID         string
+	Reason             string
 	Headed             bool
 	RequiresForeground bool
 }
@@ -78,11 +92,24 @@ type AcquireRequest struct {
 	Reason      string `json:"reason,omitempty"`
 	Command     string `json:"command,omitempty"`
 	OwnerID     string `json:"owner_id,omitempty"`
+	AgentID     string `json:"agent_id,omitempty"`
 	AgentName   string `json:"agent_name,omitempty"`
 	TopicID     string `json:"topic_id,omitempty"`
 	TopicTitle  string `json:"topic_title,omitempty"`
 	TimeoutMs   int64  `json:"timeout_ms,omitempty"`
 	TTLMs       int64  `json:"ttl_ms,omitempty"`
+}
+
+// CheckRequest verifies whether an existing foreground lease covers a target command/window.
+type CheckRequest struct {
+	LeaseID     string `json:"lease_id,omitempty"`
+	OwnerID     string `json:"owner_id,omitempty"`
+	App         string `json:"app,omitempty"`
+	WindowID    string `json:"window_id,omitempty"`
+	WindowTitle string `json:"window_title,omitempty"`
+	Command     string `json:"command,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Heartbeat   bool   `json:"heartbeat"`
 }
 
 // AcquireResponse mirrors the loopback bridge's approval result.
@@ -215,9 +242,19 @@ func ReleaseOwnerFromEnv(ownerID string) {
 
 // AnalyzeArgs inspects agent-desktop CLI arguments to determine whether foreground focus is needed.
 func AnalyzeArgs(args []string) CommandAnalysis {
+	return AnalyzeArgsWithEnv(args, nil)
+}
+
+// AnalyzeArgsWithEnv inspects agent-desktop CLI arguments and environment overrides to determine
+// whether foreground focus is required.
+func AnalyzeArgsWithEnv(args []string, getenv func(string) string) CommandAnalysis {
 	var out CommandAnalysis
 	var positionals []string
 	activate := false
+	noAttach := false
+	hasLaunchArg := false
+	guide := false
+	headedExplicit := false
 	afterDoubleDash := false
 
 	for i := 0; i < len(args); i++ {
@@ -245,10 +282,35 @@ func AnalyzeArgs(args []string) CommandAnalysis {
 		name, value, inline := strings.Cut(arg, "=")
 		switch name {
 		case "--headed":
-			out.Headed = true
+			headedExplicit = true
+			if inline {
+				out.Headed = parseTruthyFlag(value)
+			} else {
+				out.Headed = true
+			}
 			continue
 		case "--activate":
-			activate = true
+			activate = !inline || parseTruthyFlag(value)
+			continue
+		case "--no-attach":
+			noAttach = !inline || parseTruthyFlag(value)
+			continue
+		case "--guide":
+			guide = !inline || parseTruthyFlag(value)
+			continue
+		case "--arg":
+			hasLaunchArg = true
+			if !inline && i+1 < len(args) {
+				i++
+			}
+			continue
+		case "--session":
+			if inline {
+				out.SessionID = strings.TrimSpace(value)
+			} else if i+1 < len(args) {
+				i++
+				out.SessionID = strings.TrimSpace(args[i])
+			}
 			continue
 		case "--app":
 			if inline {
@@ -280,11 +342,38 @@ func AnalyzeArgs(args []string) CommandAnalysis {
 		}
 	}
 
-	if out.Command == "help" || out.Command == "version" || out.Command == "status" || out.Command == "permissions" || out.Command == "skills" {
+	if getenv != nil {
+		if !headedExplicit && parseTruthyFlag(getenv("AGENT_DESKTOP_HEADED")) {
+			out.Headed = true
+		}
+		if out.SessionID == "" {
+			out.SessionID = strings.TrimSpace(getenv("AGENT_DESKTOP_SESSION"))
+		}
+	}
+
+	for _, pos := range positionals {
+		if snapID := extractSnapshotIDFromRef(pos); snapID != "" {
+			out.Ref = strings.TrimSpace(pos)
+			out.SnapshotID = snapID
+			break
+		}
+	}
+
+	if out.Command == "help" || out.Command == "version" || out.Command == "status" || out.Command == "skills" {
+		return out
+	}
+	if out.Command == "permissions" {
+		if guide {
+			out.RequiresForeground = true
+			out.AppName = "System Settings"
+		}
 		return out
 	}
 
 	if out.Command == "launch" && out.AppName == "" && len(positionals) > 0 {
+		out.AppName = strings.TrimSpace(positionals[0])
+	}
+	if out.Command == "open-system-surface" && out.AppName == "" && len(positionals) > 0 {
 		out.AppName = strings.TrimSpace(positionals[0])
 	}
 
@@ -293,7 +382,9 @@ func AnalyzeArgs(args []string) CommandAnalysis {
 		out.RequiresForeground = true
 	case physicalCommands[out.Command]:
 		out.RequiresForeground = true
-	case out.Command == "launch" && activate:
+	case out.Command == "press" && out.AppName == "" && out.WindowID == "":
+		out.RequiresForeground = true
+	case out.Command == "launch" && (activate || noAttach || hasLaunchArg):
 		out.RequiresForeground = true
 	case out.Command == "batch" && len(positionals) > 0:
 		if batchNeedsForeground(positionals[0], &out) {
@@ -313,23 +404,256 @@ func batchNeedsForeground(raw string, out *CommandAnalysis) bool {
 		return false
 	}
 	for _, item := range items {
-		cmd, _ := item["command"].(string)
-		if cmd == "" {
-			cmd, _ = item["cmd"].(string)
-		}
-		cmd = strings.TrimSpace(cmd)
-		headed, _ := item["headed"].(bool)
-		activate, _ := item["activate"].(bool)
-		if headed || physicalCommands[cmd] || (cmd == "launch" && activate) {
-			if out.AppName == "" {
-				if app, ok := item["app"].(string); ok {
-					out.AppName = strings.TrimSpace(app)
+		cmd := firstNonEmptyString(item["command"], item["cmd"])
+		argsMap, _ := item["args"].(map[string]any)
+		headed := readBoolField(item, argsMap, "headed")
+		activate := readBoolField(item, argsMap, "activate")
+		noAttach := readBoolField(item, argsMap, "no_attach", "no-attach")
+		guide := readBoolField(item, argsMap, "guide")
+		hasLaunchArgs := hasNonEmptySlice(item, argsMap, "args", "arg")
+		app := readStringField(item, argsMap, "app", "app_name", "application")
+		windowID := readStringField(item, argsMap, "window_id", "window-id")
+		windowTitle := readStringField(item, argsMap, "title", "window_title")
+		ref := readStringField(item, argsMap, "ref", "ref_id", "target", "from", "to")
+
+		requires := headed ||
+			physicalCommands[cmd] ||
+			(cmd == "launch" && (activate || noAttach || hasLaunchArgs)) ||
+			(cmd == "press" && app == "" && windowID == "") ||
+			(cmd == "permissions" && guide)
+
+		if requires {
+			if out.AppName == "" && app != "" {
+				out.AppName = app
+			}
+			if out.WindowID == "" && windowID != "" {
+				out.WindowID = windowID
+			}
+			if out.WindowTitle == "" && windowTitle != "" {
+				out.WindowTitle = windowTitle
+			}
+			if out.SnapshotID == "" && ref != "" {
+				if snapID := extractSnapshotIDFromRef(ref); snapID != "" {
+					out.Ref = ref
+					out.SnapshotID = snapID
 				}
 			}
 			return true
 		}
 	}
 	return false
+}
+
+func parseTruthyFlag(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func firstNonEmptyString(values ...any) string {
+	for _, v := range values {
+		if s, ok := v.(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func readBoolField(top, nested map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		if v, ok := top[key]; ok {
+			if b, ok := v.(bool); ok && b {
+				return true
+			}
+			if s, ok := v.(string); ok && parseTruthyFlag(s) {
+				return true
+			}
+		}
+		if nested != nil {
+			if v, ok := nested[key]; ok {
+				if b, ok := v.(bool); ok && b {
+					return true
+				}
+				if s, ok := v.(string); ok && parseTruthyFlag(s) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func readStringField(top, nested map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if nested != nil {
+			if s, ok := nested[key].(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+		if s, ok := top[key].(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func hasNonEmptySlice(top, nested map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		if nested != nil {
+			if arr, ok := nested[key].([]any); ok && len(arr) > 0 {
+				return true
+			}
+		}
+		if arr, ok := top[key].([]any); ok && len(arr) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func extractSnapshotIDFromRef(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "@") {
+		return ""
+	}
+	rest := trimmed[1:]
+	snapID, elemID, ok := strings.Cut(rest, ":")
+	if !ok || !isSafeIdentifier(snapID) || strings.TrimSpace(elemID) == "" {
+		return ""
+	}
+	return snapID
+}
+
+func isSafeIdentifier(raw string) bool {
+	if len(raw) == 0 || len(raw) > 128 {
+		return false
+	}
+	for _, ch := range raw {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// ResolveRefTarget fills missing AppName/WindowTitle from an agent-desktop snapshot refmap on disk.
+func ResolveRefTarget(analysis *CommandAnalysis, getenv func(string) string) {
+	if analysis == nil || analysis.SnapshotID == "" {
+		return
+	}
+	if analysis.AppName != "" && analysis.WindowTitle != "" {
+		return
+	}
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	home := strings.TrimSpace(getenv("AGENT_DESKTOP_HOME"))
+	if home == "" {
+		if userHome, err := os.UserHomeDir(); err == nil {
+			home = filepath.Join(userHome, ".agent-desktop")
+		}
+	}
+	if home == "" {
+		return
+	}
+	sessionsRoot := filepath.Join(home, "sessions")
+	var candidatePaths []string
+	if isSafeIdentifier(analysis.SessionID) {
+		candidatePaths = append(candidatePaths, filepath.Join(sessionsRoot, analysis.SessionID, "snapshots", analysis.SnapshotID, "refmap.json"))
+	} else if entries, err := os.ReadDir(sessionsRoot); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() || !isSafeIdentifier(entry.Name()) {
+				continue
+			}
+			candidatePaths = append(candidatePaths, filepath.Join(sessionsRoot, entry.Name(), "snapshots", analysis.SnapshotID, "refmap.json"))
+		}
+	}
+	for _, refmapPath := range candidatePaths {
+		app, title := readRefmapTarget(refmapPath, analysis.Ref)
+		if app != "" || title != "" {
+			if analysis.AppName == "" && app != "" {
+				analysis.AppName = app
+			}
+			if analysis.WindowTitle == "" && title != "" {
+				analysis.WindowTitle = title
+			}
+			return
+		}
+	}
+}
+
+func readRefmapTarget(refmapPath, ref string) (string, string) {
+	info, err := os.Stat(refmapPath)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxRefmapBytes {
+		return "", ""
+	}
+	raw, err := os.ReadFile(refmapPath)
+	if err != nil {
+		return "", ""
+	}
+	var doc struct {
+		Inner map[string]struct {
+			SourceApp         string `json:"source_app"`
+			SourceWindowTitle string `json:"source_window_title"`
+			SourceSurface     string `json:"source_surface"`
+		} `json:"inner"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Inner) == 0 {
+		return "", ""
+	}
+	clean := func(s string) string {
+		s = strings.TrimSpace(s)
+		if s == "" || strings.EqualFold(s, "[redacted]") {
+			return ""
+		}
+		return s
+	}
+	if ref != "" {
+		if entry, ok := doc.Inner[ref]; ok {
+			if app, title := clean(entry.SourceApp), clean(entry.SourceWindowTitle); app != "" || title != "" {
+				return app, title
+			}
+		}
+		if trimmed := strings.TrimPrefix(ref, "@"); trimmed != ref {
+			if entry, ok := doc.Inner[trimmed]; ok {
+				if app, title := clean(entry.SourceApp), clean(entry.SourceWindowTitle); app != "" || title != "" {
+					return app, title
+				}
+			}
+		}
+	}
+	var app, title, fallbackApp string
+	for _, entry := range doc.Inner {
+		eApp := clean(entry.SourceApp)
+		eTitle := clean(entry.SourceWindowTitle)
+		surface := strings.ToLower(strings.TrimSpace(entry.SourceSurface))
+		if surface != "menu" && surface != "menubar" && surface != "popover" && surface != "notification" && surface != "system" {
+			if eApp != "" && (app == "" || (eTitle != "" && title == "")) {
+				app = eApp
+			}
+			if eTitle != "" && title == "" {
+				title = eTitle
+			}
+			if app != "" && title != "" {
+				return app, title
+			}
+		} else if fallbackApp == "" && eApp != "" {
+			fallbackApp = eApp
+		}
+	}
+	if app == "" {
+		app = fallbackApp
+	}
+	return app, title
 }
 
 // Acquire requests approval from the desktop shell and waits until resolved or ctx cancels.
@@ -350,11 +674,26 @@ func (c *Client) Acquire(ctx context.Context, req AcquireRequest) (AcquireRespon
 
 // Check verifies whether a lease or owner still holds foreground access and optionally extends its TTL.
 func (c *Client) Check(ctx context.Context, leaseID, ownerID, app string, heartbeat bool) (CheckResponse, error) {
-	payload := map[string]any{
-		"lease_id":  strings.TrimSpace(leaseID),
-		"owner_id":  strings.TrimSpace(ownerID),
-		"app":       strings.TrimSpace(app),
-		"heartbeat": heartbeat,
+	return c.CheckTarget(ctx, CheckRequest{
+		LeaseID:   leaseID,
+		OwnerID:   ownerID,
+		App:       app,
+		Heartbeat: heartbeat,
+	})
+}
+
+// CheckTarget verifies whether an active foreground lease covers the specific target app/window
+// and reports live command telemetry to the desktop shell.
+func (c *Client) CheckTarget(ctx context.Context, req CheckRequest) (CheckResponse, error) {
+	payload := CheckRequest{
+		LeaseID:     strings.TrimSpace(req.LeaseID),
+		OwnerID:     strings.TrimSpace(req.OwnerID),
+		App:         strings.TrimSpace(req.App),
+		WindowID:    strings.TrimSpace(req.WindowID),
+		WindowTitle: strings.TrimSpace(req.WindowTitle),
+		Command:     strings.TrimSpace(req.Command),
+		Reason:      strings.TrimSpace(req.Reason),
+		Heartbeat:   req.Heartbeat,
 	}
 	var resp CheckResponse
 	status, err := c.doJSON(ctx, http.MethodPost, "/v1/foreground/check", payload, &resp)
@@ -438,23 +777,34 @@ func RunShim(args []string) int {
 		return execReal(realBin, args)
 	}
 
-	analysis := AnalyzeArgs(args)
+	analysis := AnalyzeArgsWithEnv(args, os.Getenv)
 	if !analysis.RequiresForeground {
 		return execReal(realBin, args)
 	}
+	ResolveRefTarget(&analysis, os.Getenv)
 
 	ownerID := strings.TrimSpace(os.Getenv(EnvOwner))
 	leaseID := strings.TrimSpace(os.Getenv(EnvLease))
-	agentName := strings.TrimSpace(os.Getenv(EnvAgentName))
-	topicID := strings.TrimSpace(os.Getenv(EnvTopicID))
-	topicTitle := strings.TrimSpace(os.Getenv(EnvTopicTitle))
+	agentID := firstEnv(os.Getenv, EnvAgentID, "PODGENTS_AGENT_ID")
+	agentName := firstEnv(os.Getenv, EnvAgentName, "PODGENTS_AGENT_NAME")
+	topicID := firstEnv(os.Getenv, EnvTopicID, "PODGENTS_TOPIC_ID")
+	topicTitle := firstEnv(os.Getenv, EnvTopicTitle, "PODGENTS_TOPIC_TITLE")
 
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
 	if leaseID != "" || ownerID != "" {
 		checkCtx, cancel := context.WithTimeout(sigCtx, 4*time.Second)
-		checked, checkErr := client.Check(checkCtx, leaseID, ownerID, analysis.AppName, true)
+		checked, checkErr := client.CheckTarget(checkCtx, CheckRequest{
+			LeaseID:     leaseID,
+			OwnerID:     ownerID,
+			App:         analysis.AppName,
+			WindowID:    analysis.WindowID,
+			WindowTitle: analysis.WindowTitle,
+			Command:     analysis.Command,
+			Reason:      analysis.Reason,
+			Heartbeat:   true,
+		})
 		cancel()
 		if checkErr == nil {
 			if checked.Revoked {
@@ -474,8 +824,10 @@ func RunShim(args []string) int {
 		App:         analysis.AppName,
 		WindowID:    analysis.WindowID,
 		WindowTitle: analysis.WindowTitle,
+		Reason:      analysis.Reason,
 		Command:     analysis.Command,
 		OwnerID:     ownerID,
+		AgentID:     agentID,
 		AgentName:   agentName,
 		TopicID:     topicID,
 		TopicTitle:  topicTitle,
@@ -511,6 +863,15 @@ func RunShim(args []string) int {
 	}
 
 	return runWithHeartbeat(sigCtx, client, acq.LeaseID, ownerID, realBin, args)
+}
+
+func firstEnv(getenv func(string) string, keys ...string) string {
+	for _, key := range keys {
+		if val := strings.TrimSpace(getenv(key)); val != "" {
+			return val
+		}
+	}
+	return ""
 }
 
 func runWithHeartbeat(ctx context.Context, client *Client, leaseID, ownerID, realBin string, args []string) int {

@@ -86,6 +86,74 @@ func TestAnalyzeArgs(t *testing.T) {
 			wantFG:  false,
 			wantCmd: "batch",
 		},
+		{
+			name:    "batch with nested args headed click requires foreground",
+			args:    []string{"batch", `[{"command":"click","args":{"ref":"@s1:e1","headed":true,"app":"Notes"}}]`},
+			wantFG:  true,
+			wantCmd: "batch",
+			wantApp: "Notes",
+		},
+		{
+			name:      "batch with nested args focus-window extracts target",
+			args:      []string{"batch", `[{"command":"focus-window","args":{"app":"Slack","window_id":"w-77"}}]`},
+			wantFG:    true,
+			wantCmd:   "batch",
+			wantApp:   "Slack",
+			wantWinID: "w-77",
+		},
+		{
+			name:    "open-system-surface requires foreground",
+			args:    []string{"open-system-surface", "dock"},
+			wantFG:  true,
+			wantCmd: "open-system-surface",
+			wantApp: "dock",
+		},
+		{
+			name:    "restore and maximize require foreground",
+			args:    []string{"restore", "--app", "Finder"},
+			wantFG:  true,
+			wantCmd: "restore",
+			wantApp: "Finder",
+		},
+		{
+			name:    "key-down requires foreground",
+			args:    []string{"key-down", "shift"},
+			wantFG:  true,
+			wantCmd: "key-down",
+		},
+		{
+			name:    "press without app or window-id requires foreground",
+			args:    []string{"press", "cmd+c"},
+			wantFG:  true,
+			wantCmd: "press",
+		},
+		{
+			name:    "press with explicit app stays background",
+			args:    []string{"press", "return", "--app", "Notes"},
+			wantFG:  false,
+			wantCmd: "press",
+			wantApp: "Notes",
+		},
+		{
+			name:    "launch with no-attach requires foreground",
+			args:    []string{"launch", "Notes", "--no-attach"},
+			wantFG:  true,
+			wantCmd: "launch",
+			wantApp: "Notes",
+		},
+		{
+			name:    "headed=false stays background",
+			args:    []string{"--headed=false", "click", "@s1:e2"},
+			wantFG:  false,
+			wantCmd: "click",
+		},
+		{
+			name:    "permissions guide requires foreground",
+			args:    []string{"permissions", "--guide"},
+			wantFG:  true,
+			wantCmd: "permissions",
+			wantApp: "System Settings",
+		},
 	}
 
 	for _, tc := range cases {
@@ -217,6 +285,121 @@ func TestResolveRealBinarySkipsSelf(t *testing.T) {
 	resolved, err := ResolveRealBinary("", shimDir+string(os.PathListSeparator)+realDir)
 	if err != nil {
 		t.Fatalf("ResolveRealBinary failed: %v", err)
+	}
+	if resolved != realPath {
+		t.Fatalf("resolved = %q, want %q", resolved, realPath)
+	}
+}
+
+func TestResolveRefTargetReadsSnapshotRefmap(t *testing.T) {
+	home := t.TempDir()
+	refmapDir := filepath.Join(home, "sessions", "sess-1", "snapshots", "s8f3k2p9")
+	if err := os.MkdirAll(refmapDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"inner":{"@s8f3k2p9:e5":{"source_app":"Slack","source_window_title":"General","source_surface":"window"}}}`
+	if err := os.WriteFile(filepath.Join(refmapDir, "refmap.json"), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := func(k string) string {
+		switch k {
+		case "AGENT_DESKTOP_HOME":
+			return home
+		case "AGENT_DESKTOP_SESSION":
+			return "sess-1"
+		default:
+			return ""
+		}
+	}
+	analysis := AnalyzeArgsWithEnv([]string{"--headed", "click", "@s8f3k2p9:e5"}, env)
+	if !analysis.RequiresForeground || analysis.SnapshotID != "s8f3k2p9" {
+		t.Fatalf("unexpected analysis: %+v", analysis)
+	}
+	ResolveRefTarget(&analysis, env)
+	if analysis.AppName != "Slack" || analysis.WindowTitle != "General" {
+		t.Fatalf("ResolveRefTarget = (%q, %q), want (Slack, General)", analysis.AppName, analysis.WindowTitle)
+	}
+}
+
+func TestAnalyzeBrowserArgs(t *testing.T) {
+	cases := []struct {
+		name       string
+		args       []string
+		env        map[string]string
+		wantFG     bool
+		wantApp    string
+		wantReason string
+	}{
+		{
+			name:    "headless open stays background",
+			args:    []string{"open", "https://example.com"},
+			wantFG:  false,
+			wantApp: "Browser",
+		},
+		{
+			name:       "headed open requires foreground and extracts host",
+			args:       []string{"--headed", "open", "https://github.com/podgents/podgents"},
+			wantFG:     true,
+			wantApp:    "Browser",
+			wantReason: "github.com",
+		},
+		{
+			name:       "env headed triggers foreground with firefox engine",
+			args:       []string{"--engine", "firefox", "open", "example.com/login"},
+			env:        map[string]string{"AGENT_BROWSER_HEADED": "1"},
+			wantFG:     true,
+			wantApp:    "Firefox",
+			wantReason: "example.com",
+		},
+		{
+			name:    "explicit headed false overrides env",
+			args:    []string{"--headed", "false", "open", "https://example.com"},
+			env:     map[string]string{"AGENT_BROWSER_HEADED": "true"},
+			wantFG:  false,
+			wantApp: "Browser",
+		},
+		{
+			name:    "help and close bypass gate",
+			args:    []string{"--headed", "close"},
+			wantFG:  false,
+			wantApp: "Browser",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := AnalyzeBrowserArgs(tc.args, func(k string) string { return tc.env[k] })
+			if got.RequiresForeground != tc.wantFG {
+				t.Fatalf("RequiresForeground = %v, want %v (got %+v)", got.RequiresForeground, tc.wantFG, got)
+			}
+			if got.AppName != tc.wantApp {
+				t.Fatalf("AppName = %q, want %q", got.AppName, tc.wantApp)
+			}
+			if tc.wantReason != "" && got.Reason != tc.wantReason {
+				t.Fatalf("Reason = %q, want %q", got.Reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestResolveRealBrowserBinarySkipsSelf(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shimDir := t.TempDir()
+	realDir := t.TempDir()
+	if _, err := EnsureBrowserShim(shimDir, self); err != nil {
+		t.Fatal(err)
+	}
+	realPath := filepath.Join(realDir, "agent-browser")
+	if err := os.WriteFile(realPath, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := ResolveRealBrowserBinary("", shimDir+string(os.PathListSeparator)+realDir)
+	if err != nil {
+		t.Fatalf("ResolveRealBrowserBinary failed: %v", err)
 	}
 	if resolved != realPath {
 		t.Fatalf("resolved = %q, want %q", resolved, realPath)

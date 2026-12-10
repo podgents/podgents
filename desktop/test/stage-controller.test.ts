@@ -137,4 +137,74 @@ describe("StageWindowController attribution and open-topic routing", () => {
     expect(handler?.({ sender: windowMocks.webContents }, "394662f9-ca22-4691-a1b1-084c61d5634e")).toBe(true);
     expect(openedTopics).toEqual(["394662f9-ca22-4691-a1b1-084c61d5634e"]);
   });
+
+  it("never auto-opens floating or docked overlays in embedded mode for sessions or foreground prompts", () => {
+    windowMocks.showInactive.mockClear();
+    windowMocks.show.mockClear();
+
+    const controller = new StageWindowController({
+      platform: "darwin",
+      locale: () => "zh-CN",
+      initialEnabled: true,
+      initialPresentation: "embedded",
+      initialDesktopCursorOverlay: false,
+      agentDesktopBinary: "/bin/true",
+      agentDesktopHome: "/tmp",
+      getScreenRecordingState: async () => "granted",
+      requestScreenRecordingPermission: async () => undefined,
+      onSavePreferences: () => undefined,
+      onDesktopCursorOverlayChange: () => undefined,
+      onStatusChange: () => undefined,
+    });
+
+    controller.updateSnapshot({
+      sessions: [
+        {
+          id: "desktop:s1",
+          kind: "desktop",
+          sessionId: "s1",
+          title: "Notes",
+          appName: "Notes",
+          lastCommand: "snapshot",
+          status: "running",
+          recentActions: [],
+          agentId: "agent-1",
+          agentName: "OpsBot",
+          topicId: "topic-1",
+          updatedAt: Date.now(),
+          active: true,
+        },
+      ],
+      hasActiveSessions: true,
+      lastActivityAt: Date.now(),
+    });
+
+    expect(controller.status().visible).toBe(false);
+    expect(controller.status().mode).toBe("hidden");
+    expect(windowMocks.showInactive).not.toHaveBeenCalled();
+
+    controller.updateForegroundState({
+      kind: "pending",
+      id: "fg-1",
+      appName: "Notes",
+      agentId: "agent-1",
+      agentName: "OpsBot",
+      topicId: "topic-1",
+      requestedAt: 1000,
+      expiresAt: 121_000,
+      queuedCount: 0,
+    });
+
+    const status = controller.status();
+    expect(status.visible).toBe(false);
+    expect(status.mode).toBe("hidden");
+    expect(status.foregroundPending).toBe(true);
+    expect(status.foreground).toMatchObject({ kind: "pending", id: "fg-1", appName: "Notes", topicId: "topic-1" });
+    expect(windowMocks.showInactive).not.toHaveBeenCalled();
+
+    // Floating mode still auto-opens when active sessions arrive.
+    controller.setPresentation("floating", true);
+    expect(controller.status().visible).toBe(true);
+    expect(controller.status().mode).toBe("mini");
+  });
 });

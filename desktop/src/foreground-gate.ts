@@ -21,6 +21,7 @@ export type ForegroundStageState =
       windowTitle?: string;
       reason?: string;
       command?: string;
+      agentId?: string;
       agentName?: string;
       topicId?: string;
       topicTitle?: string;
@@ -36,12 +37,15 @@ export type ForegroundStageState =
       windowId?: string;
       windowTitle?: string;
       reason?: string;
+      command?: string;
+      agentId?: string;
       agentName?: string;
       topicId?: string;
       topicTitle?: string;
       previousApp?: string;
       previousWindowTitle?: string;
       approvedAt: number;
+      actionAt?: number;
       expiresAt: number;
       queuedCount: number;
     }
@@ -50,6 +54,9 @@ export type ForegroundStageState =
       outcome: ForegroundNoticeOutcome;
       appName: string;
       previousApp?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
       at: number;
     };
 
@@ -60,6 +67,7 @@ export interface ForegroundAcquireInput {
   reason?: string;
   command?: string;
   ownerId?: string;
+  agentId?: string;
   agentName?: string;
   topicId?: string;
   topicTitle?: string;
@@ -124,6 +132,7 @@ interface PendingEntry {
   reason?: string;
   command?: string;
   ownerId?: string;
+  agentId?: string;
   agentName?: string;
   topicId?: string;
   topicTitle?: string;
@@ -144,11 +153,13 @@ interface ActiveLease {
   reason?: string;
   command?: string;
   ownerId?: string;
+  agentId?: string;
   agentName?: string;
   topicId?: string;
   topicTitle?: string;
   previousWindow: DesktopWindowTarget | null;
   approvedAt: number;
+  actionAt: number;
   expiresAt: number;
   ttlMs: number;
   timer: ReturnType<typeof setTimeout> | null;
@@ -218,7 +229,7 @@ export class ForegroundGate {
     return { url: this.baseUrl, token: this.token };
   }
 
-  /** Returns the current foreground state projected into the floating live stage window. */
+  /** Returns the current foreground state projected into the live stage, shield, and conversation stream. */
   stageState(): ForegroundStageState | null {
     if (this.currentPending) {
       const p = this.currentPending;
@@ -230,6 +241,7 @@ export class ForegroundGate {
         ...(p.target.windowTitle ? { windowTitle: p.target.windowTitle } : {}),
         ...(p.reason ? { reason: p.reason } : {}),
         ...(p.command ? { command: p.command } : {}),
+        ...(p.agentId ? { agentId: p.agentId } : {}),
         ...(p.agentName ? { agentName: p.agentName } : {}),
         ...(p.topicId ? { topicId: p.topicId } : {}),
         ...(p.topicTitle ? { topicTitle: p.topicTitle } : {}),
@@ -248,12 +260,15 @@ export class ForegroundGate {
         ...(a.target.windowId ? { windowId: a.target.windowId } : {}),
         ...(a.target.windowTitle ? { windowTitle: a.target.windowTitle } : {}),
         ...(a.reason ? { reason: a.reason } : {}),
+        ...(a.command ? { command: a.command } : {}),
+        ...(a.agentId ? { agentId: a.agentId } : {}),
         ...(a.agentName ? { agentName: a.agentName } : {}),
         ...(a.topicId ? { topicId: a.topicId } : {}),
         ...(a.topicTitle ? { topicTitle: a.topicTitle } : {}),
         ...(a.previousWindow?.appName ? { previousApp: a.previousWindow.appName } : {}),
         ...(a.previousWindow?.windowTitle ? { previousWindowTitle: a.previousWindow.windowTitle } : {}),
         approvedAt: a.approvedAt,
+        actionAt: a.actionAt,
         expiresAt: a.expiresAt,
         queuedCount: this.queue.length,
       };
@@ -347,6 +362,16 @@ export class ForegroundGate {
     const ttlMs = clampMs(input.ttlMs, DEFAULT_LEASE_TTL_MS, MIN_LEASE_TTL_MS, MAX_LEASE_TTL_MS);
 
     if (this.active && ownerId && this.active.ownerId === ownerId && isSameTargetApp(this.active.target, target)) {
+      const nextCommand = bounded(input.command, 64);
+      const nextReason = bounded(input.reason, 240);
+      if (nextCommand) {
+        this.active.command = nextCommand;
+        this.active.actionAt = this.now();
+      }
+      if (nextReason) {
+        this.active.reason = nextReason;
+        this.active.actionAt = this.now();
+      }
       this.refreshLeaseTimer(this.active, ttlMs);
       this.emitState();
       return Promise.resolve({
@@ -376,6 +401,7 @@ export class ForegroundGate {
         reason: bounded(input.reason, 240),
         command: bounded(input.command, 64),
         ownerId,
+        agentId: bounded(input.agentId, 64),
         agentName: bounded(input.agentName, 80),
         topicId: bounded(input.topicId, 64),
         topicTitle: bounded(input.topicTitle, 160),
@@ -392,6 +418,7 @@ export class ForegroundGate {
         reason: bounded(input.reason, 240),
         command: bounded(input.command, 64),
         ownerId,
+        agentId: bounded(input.agentId, 64),
         agentName: bounded(input.agentName, 80),
         topicId: bounded(input.topicId, 64),
         topicTitle: bounded(input.topicTitle, 160),
@@ -456,11 +483,13 @@ export class ForegroundGate {
       reason: pending.reason,
       command: pending.command,
       ownerId: pending.ownerId,
+      agentId: pending.agentId,
       agentName: pending.agentName,
       topicId: pending.topicId,
       topicTitle: pending.topicTitle,
       previousWindow,
       approvedAt: now,
+      actionAt: now,
       expiresAt: now + pending.ttlMs,
       ttlMs: pending.ttlMs,
       timer: null,
@@ -499,7 +528,11 @@ export class ForegroundGate {
       code: "FOREGROUND_DENIED",
       message: "User declined switching to the foreground app.",
     });
-    this.showNotice("denied", pending.target.appName, pending.previousWindow?.appName);
+    this.showNotice("denied", pending.target.appName, pending.previousWindow?.appName, {
+      agentId: pending.agentId,
+      agentName: pending.agentName,
+      topicId: pending.topicId,
+    });
     this.pumpQueue();
     return true;
   }
@@ -516,16 +549,33 @@ export class ForegroundGate {
     }
 
     await this.restorePreviousWindow(lease.previousWindow, lease.target);
-    this.showNotice("reclaimed", lease.target.appName, lease.previousWindow?.appName);
+    this.showNotice("reclaimed", lease.target.appName, lease.previousWindow?.appName, {
+      agentId: lease.agentId,
+      agentName: lease.agentName,
+      topicId: lease.topicId,
+    });
     this.pumpQueue();
     return true;
   }
 
   /** Checks whether a lease or owner currently holds foreground authorization and extends its TTL. */
-  check(input: { leaseId?: string; ownerId?: string; app?: string; heartbeat?: boolean }): ForegroundCheckResult {
+  check(input: {
+    leaseId?: string;
+    ownerId?: string;
+    app?: string;
+    windowId?: string;
+    windowTitle?: string;
+    command?: string;
+    reason?: string;
+    heartbeat?: boolean;
+  }): ForegroundCheckResult {
     const leaseId = bounded(input.leaseId, 128);
     const ownerId = bounded(input.ownerId, 128);
     const app = bounded(input.app, 120);
+    const windowId = bounded(input.windowId, 64);
+    const windowTitle = bounded(input.windowTitle, 200);
+    const command = bounded(input.command, 64);
+    const reason = bounded(input.reason, 240);
 
     if (
       (leaseId && this.revokedLeases.includes(leaseId)) ||
@@ -544,14 +594,45 @@ export class ForegroundGate {
     if (!matchesLease && !matchesOwner) {
       return { ok: true, active: false, revoked: false };
     }
-    if (app && !isGenericDesktop(app) && !isGenericDesktop(current.target.appName)) {
-      if (normalizeLabel(app) !== normalizeLabel(current.target.appName)) {
+    if (windowId) {
+      if (current.target.windowId) {
+        const reqNum = extractNumericWindowId(windowId);
+        const curNum = extractNumericWindowId(current.target.windowId);
+        const sameWindow = reqNum && curNum ? reqNum === curNum : normalizeLabel(windowId) === normalizeLabel(current.target.windowId);
+        if (!sameWindow) {
+          return { ok: true, active: false, revoked: false };
+        }
+      } else if (isGenericDesktop(current.target.appName)) {
+        return { ok: true, active: false, revoked: false };
+      }
+    }
+    if (app && !isGenericDesktop(app)) {
+      if (isGenericDesktop(current.target.appName) || normalizeLabel(app) !== normalizeLabel(current.target.appName)) {
+        return { ok: true, active: false, revoked: false };
+      }
+    } else if ((!app || isGenericDesktop(app)) && windowTitle && current.target.windowTitle) {
+      if (normalizeLabel(windowTitle) !== normalizeLabel(current.target.windowTitle)) {
         return { ok: true, active: false, revoked: false };
       }
     }
 
+    let telemetryUpdated = false;
+    if (command && command !== current.command) {
+      current.command = command;
+      current.actionAt = this.now();
+      telemetryUpdated = true;
+    }
+    if (reason && reason !== current.reason) {
+      current.reason = reason;
+      current.actionAt = this.now();
+      telemetryUpdated = true;
+    }
+
     if (input.heartbeat !== false) {
       this.refreshLeaseTimer(current, current.ttlMs);
+    }
+    if (telemetryUpdated) {
+      this.emitState();
     }
     return {
       ok: true,
@@ -606,7 +687,11 @@ export class ForegroundGate {
     const restored = shouldRestore
       ? await this.restorePreviousWindow(lease.previousWindow, lease.target)
       : false;
-    this.showNotice("restored", lease.target.appName, restored ? lease.previousWindow?.appName : undefined);
+    this.showNotice("restored", lease.target.appName, restored ? lease.previousWindow?.appName : undefined, {
+      agentId: lease.agentId,
+      agentName: lease.agentName,
+      topicId: lease.topicId,
+    });
     this.pumpQueue();
 
     return {
@@ -622,6 +707,7 @@ export class ForegroundGate {
     reason?: string;
     command?: string;
     ownerId?: string;
+    agentId?: string;
     agentName?: string;
     topicId?: string;
     topicTitle?: string;
@@ -642,11 +728,13 @@ export class ForegroundGate {
       reason: params.reason,
       command: params.command,
       ownerId: params.ownerId,
+      agentId: params.agentId,
       agentName: params.agentName,
       topicId: params.topicId,
       topicTitle: params.topicTitle,
       previousWindow,
       approvedAt: now,
+      actionAt: now,
       expiresAt: now + params.ttlMs,
       ttlMs: params.ttlMs,
       timer: null,
@@ -683,6 +771,7 @@ export class ForegroundGate {
         reason: next.reason,
         command: next.command,
         ownerId: next.ownerId,
+        agentId: next.agentId,
         agentName: next.agentName,
         topicId: next.topicId,
         topicTitle: next.topicTitle,
@@ -708,7 +797,11 @@ export class ForegroundGate {
         code: "FOREGROUND_TIMEOUT",
         message: "Foreground approval request timed out.",
       });
-      this.showNotice("expired", next.target.appName, next.previousWindow?.appName);
+      this.showNotice("expired", next.target.appName, next.previousWindow?.appName, {
+        agentId: next.agentId,
+        agentName: next.agentName,
+        topicId: next.topicId,
+      });
       this.pumpQueue();
     }, next.timeoutMs);
     next.timer.unref?.();
@@ -768,7 +861,11 @@ export class ForegroundGate {
       this.active = null;
       void this.restorePreviousWindow(lease.previousWindow, lease.target).then((restored) => {
         if (this.disposed) return;
-        this.showNotice("restored", lease.target.appName, restored ? lease.previousWindow?.appName : undefined);
+        this.showNotice("restored", lease.target.appName, restored ? lease.previousWindow?.appName : undefined, {
+          agentId: lease.agentId,
+          agentName: lease.agentName,
+          topicId: lease.topicId,
+        });
         this.pumpQueue();
       });
     }, ttlMs);
@@ -878,13 +975,21 @@ export class ForegroundGate {
     }
   }
 
-  private showNotice(outcome: ForegroundNoticeOutcome, appName: string, previousApp?: string): void {
+  private showNotice(
+    outcome: ForegroundNoticeOutcome,
+    appName: string,
+    previousApp?: string,
+    meta?: { agentId?: string; agentName?: string; topicId?: string },
+  ): void {
     this.clearNotice(false);
     this.notice = {
       kind: "notice",
       outcome,
       appName,
       ...(previousApp ? { previousApp } : {}),
+      ...(meta?.agentId ? { agentId: meta.agentId } : {}),
+      ...(meta?.agentName ? { agentName: meta.agentName } : {}),
+      ...(meta?.topicId ? { topicId: meta.topicId } : {}),
       at: this.now(),
     };
     this.emitState();
@@ -968,6 +1073,7 @@ export class ForegroundGate {
             reason: strField(body, "reason"),
             command: strField(body, "command"),
             ownerId: strField(body, "owner_id"),
+            agentId: strField(body, "agent_id"),
             agentName: strField(body, "agent_name"),
             topicId: strField(body, "topic_id"),
             topicTitle: strField(body, "topic_title"),
@@ -992,6 +1098,10 @@ export class ForegroundGate {
         leaseId: strField(body, "lease_id"),
         ownerId: strField(body, "owner_id"),
         app: strField(body, "app"),
+        windowId: strField(body, "window_id"),
+        windowTitle: strField(body, "window_title"),
+        command: strField(body, "command"),
+        reason: strField(body, "reason"),
         heartbeat: body.heartbeat !== false,
       });
       writeJson(res, result.revoked ? 403 : 200, result);
@@ -1108,7 +1218,16 @@ function isSameTargetApp(a: DesktopWindowTarget, b: DesktopWindowTarget): boolea
   const idA = extractNumericWindowId(a.windowId);
   const idB = extractNumericWindowId(b.windowId);
   if (idA && idB) return idA === idB;
-  if (isGenericDesktop(b.appName)) return true;
+  if (a.windowId && b.windowId && normalizeLabel(a.windowId) !== normalizeLabel(b.windowId)) {
+    return false;
+  }
+  if (isGenericDesktop(b.appName)) {
+    if (b.windowId && !a.windowId) return false;
+    if (b.windowTitle && a.windowTitle && normalizeLabel(b.windowTitle) !== normalizeLabel(a.windowTitle)) {
+      return false;
+    }
+    return true;
+  }
   return normalizeLabel(a.appName) === normalizeLabel(b.appName);
 }
 

@@ -93,6 +93,7 @@ export interface DesktopLiveStageStatus {
   activeSessionAgentName?: string;
   foregroundPending: boolean;
   foregroundActive: boolean;
+  foreground?: ForegroundStageState | null;
   sessions: StageSessionSummary[];
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
@@ -159,7 +160,6 @@ export class StageWindowController {
   private embeddedSlot: EmbeddedStageBounds | null = null;
   private enabled: boolean;
   private presentation: StagePresentation;
-  private temporaryFloatingForPrompt = false;
   private desktopCursorOverlay: boolean;
   private foregroundApprovalRequired: boolean;
   private savedBounds: StageBoundsState;
@@ -354,7 +354,7 @@ export class StageWindowController {
     const activeKind: StageSessionKind | undefined = selected?.kind ?? (fgActive ? "desktop" : undefined);
     const activeTopicId = fgActive?.topicId || selected?.topicId;
     const activeTopicTitle = fgActive?.topicTitle || selected?.topicTitle;
-    const activeAgentId = selected?.agentId;
+    const activeAgentId = fgActive?.agentId || selected?.agentId;
     const activeAgentName = fgActive?.agentName || selected?.agentName;
 
     return {
@@ -371,6 +371,7 @@ export class StageWindowController {
       ...(activeAgentName ? { activeSessionAgentName: activeAgentName } : {}),
       foregroundPending: this.foreground?.kind === "pending",
       foregroundActive: this.foreground?.kind === "active",
+      foreground: this.foreground,
       sessions,
       desktopCursorOverlay: this.desktopCursorOverlay,
       supportsDesktopCursorOverlay: supportsAgentCursor(this.platform),
@@ -440,33 +441,37 @@ export class StageWindowController {
   /** Switches between embedded (inside main window) and floating (independent OS window) presentation. */
   setPresentation(nextPresentation: StagePresentation, userInitiated = false): DesktopLiveStageStatus {
     const normalized: StagePresentation = nextPresentation === "floating" ? "floating" : "embedded";
-    if (this.presentation === normalized && !this.temporaryFloatingForPrompt) {
+    if (this.presentation === normalized) {
       return this.status();
     }
 
-    this.temporaryFloatingForPrompt = false;
     this.presentation = normalized;
     this.opts.onSavePreferences({ liveStagePresentation: normalized });
 
     if (normalized === "floating") {
       this.suspendEmbeddedView();
-      if (this.mode !== "hidden") {
+      if (this.mode !== "hidden" || (userInitiated && this.enabled && this.snapshot.hasActiveSessions)) {
         const targetMode: Exclude<StageMode, "hidden"> = this.mode === "expanded" ? "expanded" : "mini";
         this.applyMode(targetMode, userInitiated);
         return this.status();
       }
     } else {
       this.suspendFloatingWindow();
-      if (this.mode !== "hidden") {
-        const targetMode: Exclude<StageMode, "hidden"> = this.mode === "expanded" ? "expanded" : "mini";
+      if (this.mode === "expanded") {
         const host = this.opts.getHostWindow?.() ?? null;
         if (userInitiated && host && !host.isDestroyed()) {
           if (host.isMinimized()) host.restore();
           host.show();
           host.focus();
         }
-        this.applyMode(targetMode, userInitiated);
+        this.applyMode("expanded", userInitiated);
         return this.status();
+      }
+      if (this.mode !== "hidden") {
+        this.clearAutoHide();
+        this.stopCaptureLoop();
+        this.mode = "hidden";
+        this.suspendEmbeddedView();
       }
     }
 
@@ -529,41 +534,30 @@ export class StageWindowController {
     return next;
   }
 
-  /** Applies the latest foreground approval/lease state and surfaces pending requests without stealing focus. */
+  /** Applies the latest foreground approval/lease state; floating mode opens on demand while embedded mode stays non-intrusive. */
   updateForegroundState(next: ForegroundStageState | null): void {
     this.foreground = next;
     if (next?.kind === "pending") {
       this.clearAutoHide();
-      const needsFloatingFallback = this.presentation === "embedded" && !this.isHostWindowVisible();
-      if (needsFloatingFallback) {
-        this.temporaryFloatingForPrompt = true;
-        this.suspendEmbeddedView();
-      }
-      if (this.mode === "hidden") {
-        this.openedForForeground = !this.enabled;
-        this.applyMode("mini", false);
-      } else if (this.mode === "collapsed") {
-        this.applyMode("mini", false);
-      } else if (needsFloatingFallback) {
-        this.applyMode("mini", false);
-      } else {
+      if (this.presentation === "floating") {
+        if (this.mode === "hidden") {
+          this.openedForForeground = !this.enabled;
+          this.applyMode("mini", false);
+        } else if (this.mode === "collapsed") {
+          this.applyMode("mini", false);
+        } else {
+          void this.refreshCapturePlan().then(() => this.pushRenderState());
+        }
+      } else if (this.mode !== "hidden") {
         void this.refreshCapturePlan().then(() => this.pushRenderState());
       }
       this.opts.onStatusChange(this.status());
       return;
     }
 
-    if (this.temporaryFloatingForPrompt) {
-      this.temporaryFloatingForPrompt = false;
-      this.suspendFloatingWindow();
-      if (this.mode !== "hidden") {
-        this.syncEmbeddedView();
-      }
-    }
-
     if (next?.kind === "active") {
       this.clearAutoHide();
-      if (this.mode === "hidden" && (this.enabled || this.openedForForeground)) {
+      if (this.presentation === "floating" && this.mode === "hidden" && (this.enabled || this.openedForForeground)) {
         this.applyMode("mini", false);
       } else if (this.mode !== "hidden") {
         void this.refreshCapturePlan().then(() => this.pushRenderState());
@@ -607,7 +601,7 @@ export class StageWindowController {
     this.opts.onSavePreferences({ liveStageEnabled: this.enabled });
     if (!this.enabled && this.mode !== "hidden") {
       this.hide(false);
-    } else if (this.enabled && this.snapshot.hasActiveSessions && this.mode === "hidden") {
+    } else if (this.enabled && this.presentation === "floating" && this.snapshot.hasActiveSessions && this.mode === "hidden") {
       this.applyMode("mini", false);
     }
     const next = this.status();
@@ -630,7 +624,6 @@ export class StageWindowController {
   open(targetMode: "mini" | "expanded" = "mini", sessionId?: string): DesktopLiveStageStatus {
     this.dismissedAt = 0;
     this.openedForForeground = false;
-    this.temporaryFloatingForPrompt = false;
     this.clearAutoHide();
     if (sessionId && this.snapshot.sessions.some((item) => item.id === sessionId)) {
       this.selectedSessionId = sessionId;
@@ -654,7 +647,6 @@ export class StageWindowController {
     this.clearSnapTimer();
     this.stopCaptureLoop();
     this.openedForForeground = false;
-    this.temporaryFloatingForPrompt = false;
     this.interacting = false;
     this.opts.onForegroundPromptHover?.(false);
     if (userInitiated) {
@@ -683,7 +675,7 @@ export class StageWindowController {
     if (next.hasActiveSessions) {
       this.clearAutoHide();
       const hasFreshActivity = next.lastActivityAt > this.dismissedAt;
-      if (this.enabled && this.mode === "hidden" && hasFreshActivity) {
+      if (this.enabled && this.presentation === "floating" && this.mode === "hidden" && hasFreshActivity) {
         this.applyMode("mini", false);
       }
     } else if (hadSessions || this.mode !== "hidden") {
@@ -712,15 +704,7 @@ export class StageWindowController {
   }
 
   private effectivePresentation(): StagePresentation {
-    if (this.presentation === "floating" || this.temporaryFloatingForPrompt) {
-      return "floating";
-    }
-    return "embedded";
-  }
-
-  private isHostWindowVisible(): boolean {
-    const host = this.opts.getHostWindow?.() ?? null;
-    return Boolean(host && !host.isDestroyed() && host.isVisible() && !host.isMinimized());
+    return this.presentation === "floating" ? "floating" : "embedded";
   }
 
   private selectedSession(): StageSession | null {

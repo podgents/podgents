@@ -475,6 +475,19 @@ export function BotDesktopTab({
           </div>
 
           <div className="flex flex-col gap-3 px-3.5 py-3">
+            {localPresentation === "embedded" && remoteStage?.active && !stage?.visible ? (
+              <div className="overflow-hidden rounded-[10px] border border-white/10 bg-[#060c0a]">
+                <BotRemoteStageViewport
+                  stage={remoteStage}
+                  interactive
+                  compact
+                  flush
+                  onExpand={() => void liveStage.open("expanded")}
+                  className="aspect-[16/10] w-full"
+                />
+              </div>
+            ) : null}
+
             <div className="flex items-center justify-between text-micro text-ink-3 tabular-nums">
               <span>
                 {stage && stage.sessionCount > 0

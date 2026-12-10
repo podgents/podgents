@@ -115,6 +115,54 @@ interface DesktopFramePreview {
   appName?: string;
 }
 
+type DesktopForegroundState =
+  | {
+      kind: "pending";
+      id: string;
+      appName: string;
+      windowId?: string;
+      windowTitle?: string;
+      reason?: string;
+      command?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
+      previousApp?: string;
+      requestedAt: number;
+      expiresAt: number;
+      queuedCount: number;
+    }
+  | {
+      kind: "active";
+      leaseId: string;
+      appName: string;
+      windowId?: string;
+      windowTitle?: string;
+      reason?: string;
+      command?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
+      previousApp?: string;
+      previousWindowTitle?: string;
+      approvedAt: number;
+      actionAt?: number;
+      expiresAt: number;
+      queuedCount: number;
+    }
+  | {
+      kind: "notice";
+      outcome: "restored" | "reclaimed" | "denied" | "expired";
+      appName: string;
+      previousApp?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      at: number;
+    };
+
 interface DesktopLiveStageStatus {
   enabled: boolean;
   visible: boolean;
@@ -129,6 +177,7 @@ interface DesktopLiveStageStatus {
   activeSessionAgentName?: string;
   foregroundPending: boolean;
   foregroundActive: boolean;
+  foreground?: DesktopForegroundState | null;
   sessions: DesktopLiveStageSessionSummary[];
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
@@ -245,6 +294,11 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
     captureDesktopFrame: () =>
       ipcRenderer.invoke("podgents:live-stage:capture-desktop") as Promise<DesktopFramePreview | null>,
     focusDesktopApp: () => ipcRenderer.invoke("podgents:live-stage:focus-desktop") as Promise<boolean>,
+    approveForeground: (id?: string) =>
+      ipcRenderer.invoke("podgents:live-stage:approve-foreground", id) as Promise<boolean>,
+    denyForeground: (id?: string) =>
+      ipcRenderer.invoke("podgents:live-stage:deny-foreground", id) as Promise<boolean>,
+    reclaimForeground: () => ipcRenderer.invoke("podgents:live-stage:reclaim-foreground") as Promise<boolean>,
     onStatus: (callback: (status: DesktopLiveStageStatus) => void) => subscribe("podgents:live-stage:status", callback),
     onOpenTopic: (callback: (topicId: string) => void) => subscribe("podgents:live-stage:open-topic", callback),
   },
