@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.1.0.6] - 2026-12-10 — controlplane
+
+### Added
+
+- Support for pinning a Bot's remote virtual desktop to a fixed host machine (`0023_bot_desktop_machine`), including contract updates, pool leasing, and unified remote mode resolution across Bot configuration, execution context, and takeover.
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.9.0`.
+
+## [0.1.0.6] - 2026-12-10 — web
+
+### Added
+
+- Support for pinning a Bot's remote virtual desktop to a fixed host in `BotConfigPane` and `BotDesktopTab`, with corresponding status and error messaging.
+- Thinking level selection on backup runtime slots in `RuntimePoolEditor`.
+
+### Changed
+
+- Refined runtime form layout across `RuntimePoolEditor`, `AgentBasicFields`, and `ModelPicker`.
+
+### Fixed
+
+- Preserved explicit default thinking level selection when switching machines in `RuntimePoolEditor`.
+
+## [0.1.0.6] - 2026-12-10 — daemon
+
+### Added
+
+- Enabled codemode by default for bundled Pi runtimes in the executor.
+- CLI support for pinning a Bot's remote virtual desktop to a fixed host (`podgents bot`).
+
+### Fixed
+
+- Debounced tool probe failures, isolated probe timeouts, and logged capability state transitions in the daemon runtime tool cache.
+- Disabled Docker swap and reserved host CPU headroom for Docker-backed virtual desktop containers.
+
+## [0.1.0-6] - 2026-12-10 — desktop
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.9.0`.
+
 ## [0.1.0.5] - 2026-12-10 — controlplane
 
 ### Added
