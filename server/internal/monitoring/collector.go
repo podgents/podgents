@@ -40,6 +40,8 @@ type Collector struct {
 	leaderConn        *pgxpool.Conn
 	containerRestarts map[string]int
 	appRestartEvents  map[string][]restartDeltaEvent
+	restartsHydrated  bool
+	maintenanceDone   bool
 }
 
 // NewCollector builds a control-plane background metrics collector.
@@ -68,6 +70,8 @@ func (c *Collector) ensureLeader(ctx context.Context) bool {
 		}
 		c.leaderConn.Release()
 		c.leaderConn = nil
+		c.restartsHydrated = false
+		c.maintenanceDone = false
 	}
 	conn, err := c.pool.Acquire(ctx)
 	if err != nil {
@@ -79,6 +83,8 @@ func (c *Collector) ensureLeader(ctx context.Context) bool {
 		return false
 	}
 	c.leaderConn = conn
+	c.restartsHydrated = false
+	c.maintenanceDone = false
 	return true
 }
 
@@ -89,6 +95,8 @@ func (c *Collector) releaseLeader(ctx context.Context) {
 	_, _ = c.leaderConn.Exec(ctx, "SELECT pg_advisory_unlock($1)", monitoringLeaderLockKey)
 	c.leaderConn.Release()
 	c.leaderConn = nil
+	c.restartsHydrated = false
+	c.maintenanceDone = false
 }
 
 // Run starts default cluster/container metric collection and partition maintenance until ctx is canceled.
@@ -108,6 +116,10 @@ func (c *Collector) Run(ctx context.Context) {
 	collectTicker := time.NewTicker(defaultCollectInterval)
 	defer collectTicker.Stop()
 
+	if c.ensureLeader(ctx) {
+		c.runMaintenance(ctx)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -116,19 +128,27 @@ func (c *Collector) Run(ctx context.Context) {
 			if !c.ensureLeader(ctx) {
 				continue
 			}
-			now := time.Now().UTC()
-			if err := c.store.EnsurePartitions(ctx, now); err != nil && ctx.Err() == nil {
-				c.logger.Warn("monitoring_ensure_partitions_failed", "error", err)
-			}
-			if err := c.store.PurgeExpired(ctx, now); err != nil && ctx.Err() == nil {
-				c.logger.Warn("monitoring_purge_expired_failed", "error", err)
-			}
+			c.runMaintenance(ctx)
 		case <-collectTicker.C:
 			if c.ensureLeader(ctx) {
+				if !c.maintenanceDone {
+					c.runMaintenance(ctx)
+				}
 				c.collectOnce(ctx)
 			}
 		}
 	}
+}
+
+func (c *Collector) runMaintenance(ctx context.Context) {
+	now := time.Now().UTC()
+	if err := c.store.EnsurePartitions(ctx, now); err != nil && ctx.Err() == nil {
+		c.logger.Warn("monitoring_ensure_partitions_failed", "error", err)
+	}
+	if err := c.store.PurgeExpired(ctx, now); err != nil && ctx.Err() == nil {
+		c.logger.Warn("monitoring_purge_expired_failed", "error", err)
+	}
+	c.maintenanceDone = true
 }
 
 func (c *Collector) collectOnce(ctx context.Context) {
@@ -425,11 +445,14 @@ func (c *Collector) recordClusterProbe(ctx context.Context, workspaceID, cluster
 }
 
 func (c *Collector) collectContainerMetrics(ctx context.Context, now time.Time) {
+	if !c.restartsHydrated {
+		c.hydrateRestartState(ctx, now)
+	}
 	rows, err := c.pool.Query(ctx, `
 		SELECT dt.workspace_id::text, dt.app_id::text, coalesce(a.name, ''),
 		       dt.environment_id::text, dt.cluster_id::text, coalesce(ec.namespace, '')
 		FROM deployment_targets dt
-		JOIN apps a ON a.id = dt.app_id
+		JOIN apps a ON a.id = dt.app_id AND a.deleted_at IS NULL
 		JOIN environment_clusters ec
 		  ON ec.workspace_id = dt.workspace_id
 		 AND ec.environment_id = dt.environment_id
@@ -527,6 +550,23 @@ func (c *Collector) collectContainerMetrics(ctx context.Context, now time.Time) 
 					restarts += cs.RestartCount
 					if pod.Metadata.Name != "" && cs.Name != "" {
 						activeContainers[keyPrefix+pod.Metadata.Name+"/"+cs.Name] = cs.RestartCount
+						samples = append(samples, IngestSample{
+							MetricName: "container_restarts",
+							TargetKind: "app",
+							TargetID:   t.appID,
+							Plugin:     "kubernetes",
+							Labels: map[string]string{
+								"app_id":         t.appID,
+								"app_name":       t.appName,
+								"environment_id": t.environmentID,
+								"cluster_id":     t.clusterID,
+								"namespace":      t.namespace,
+								"pod":            pod.Metadata.Name,
+								"container":      cs.Name,
+							},
+							Timestamp: now,
+							Value:     float64(cs.RestartCount),
+						})
 					}
 				}
 			}
@@ -604,11 +644,12 @@ func (c *Collector) collectEnvironmentMetrics(ctx context.Context, now time.Time
 		SELECT e.workspace_id::text, e.id::text, e.name,
 		       count(DISTINCT ec.cluster_id) FILTER (WHERE ec.state = 'active' AND cl.detached_at IS NULL AND cl.destroyed_at IS NULL)::int AS clusters_total,
 		       count(DISTINCT ec.cluster_id) FILTER (WHERE ec.state = 'active' AND cl.detached_at IS NULL AND cl.destroyed_at IS NULL AND cl.state IN ('degraded', 'unreachable', 'failed'))::int AS clusters_unhealthy,
-		       count(DISTINCT dt.app_id) FILTER (WHERE dt.state <> 'exited')::int AS apps_total
+		       count(DISTINCT a.id) FILTER (WHERE dt.state <> 'exited')::int AS apps_total
 		FROM environments e
 		LEFT JOIN environment_clusters ec ON ec.environment_id = e.id AND ec.workspace_id = e.workspace_id
 		LEFT JOIN clusters cl ON cl.id = ec.cluster_id
 		LEFT JOIN deployment_targets dt ON dt.environment_id = e.id AND dt.workspace_id = e.workspace_id
+		LEFT JOIN apps a ON a.id = dt.app_id AND a.deleted_at IS NULL
 		GROUP BY e.workspace_id, e.id, e.name`)
 	if err != nil {
 		return
@@ -646,7 +687,8 @@ func (c *Collector) collectEnvironmentMetrics(ctx context.Context, now time.Time
 			{MetricName: "env_apps_total", TargetKind: "environment", TargetID: env.envID, Plugin: "podgents", Labels: labels, Timestamp: now, Value: float64(env.appsTotal)},
 		}
 
-		// Roll up active pod readiness and restarts from recent app metric series scoped to this environment.
+		// Roll up active pod readiness and restarts from recent app metric series scoped to this environment,
+		// deduplicating per deployment target and ignoring soft-deleted apps.
 		var podsTotal, podsReady, restarts, restarts15m float64
 		var hasPods bool
 		if err := c.pool.QueryRow(ctx, `
@@ -655,11 +697,27 @@ func (c *Collector) collectEnvironmentMetrics(ctx context.Context, now time.Time
 			       coalesce(sum(last_value) FILTER (WHERE metric_name = 'app_container_restarts'), 0),
 			       coalesce(sum(last_value) FILTER (WHERE metric_name = 'app_container_restarts_15m'), 0),
 			       count(*) FILTER (WHERE metric_name = 'app_pods_total') > 0
-			FROM metric_series
-			WHERE workspace_id = $1
-			  AND target_kind = 'app'
-			  AND labels->>'environment_id' = $2
-			  AND last_seen_at >= $3`,
+			FROM (
+				SELECT DISTINCT ON (
+					ms.metric_name,
+					ms.target_id,
+					coalesce(ms.labels->>'cluster_id', ''),
+					coalesce(ms.labels->>'namespace', '')
+				) ms.metric_name, ms.last_value
+				FROM metric_series ms
+				JOIN apps a ON a.workspace_id = ms.workspace_id AND a.id::text = ms.target_id AND a.deleted_at IS NULL
+				WHERE ms.workspace_id = $1
+				  AND ms.target_kind = 'app'
+				  AND ms.labels->>'environment_id' = $2
+				  AND ms.last_seen_at >= $3
+				  AND ms.metric_name IN ('app_pods_total', 'app_pods_ready', 'app_container_restarts', 'app_container_restarts_15m')
+				ORDER BY
+					ms.metric_name,
+					ms.target_id,
+					coalesce(ms.labels->>'cluster_id', ''),
+					coalesce(ms.labels->>'namespace', ''),
+					ms.last_seen_at DESC
+			) latest`,
 			env.workspaceID, env.envID, recentCutoff).Scan(&podsTotal, &podsReady, &restarts, &restarts15m, &hasPods); err == nil && hasPods {
 			samples = append(samples,
 				IngestSample{MetricName: "env_pods_total", TargetKind: "environment", TargetID: env.envID, Plugin: "podgents", Labels: labels, Timestamp: now, Value: podsTotal},
@@ -839,6 +897,68 @@ func restartStateWorkspace(key string) string {
 		return key[:idx]
 	}
 	return key
+}
+
+// hydrateRestartState rebuilds recent per-container restart baselines and 15-minute delta events
+// from stored container_restarts samples so restarts or leader failovers do not zero out counters.
+func (c *Collector) hydrateRestartState(ctx context.Context, now time.Time) {
+	c.restartsHydrated = true
+	if c.pool == nil {
+		return
+	}
+	cutoff := now.Add(-restartRateWindow)
+	rows, err := c.pool.Query(ctx, `
+		SELECT ms.workspace_id::text,
+		       ms.target_id,
+		       coalesce(ms.labels->>'cluster_id', ''),
+		       coalesce(ms.labels->>'namespace', ''),
+		       coalesce(ms.labels->>'pod', ''),
+		       coalesce(ms.labels->>'container', ''),
+		       s.ts,
+		       s.value
+		FROM metric_series ms
+		JOIN metric_samples s
+		  ON s.workspace_id = ms.workspace_id
+		 AND s.series_id = ms.id
+		WHERE ms.metric_name = 'container_restarts'
+		  AND ms.target_kind = 'app'
+		  AND ms.last_seen_at >= $1
+		  AND s.ts >= $1
+		  AND s.ts <= $2
+		ORDER BY ms.id, s.ts ASC`, cutoff, now)
+	if err != nil {
+		c.logger.Debug("monitoring_hydrate_restarts_failed", "error", err)
+		return
+	}
+	defer rows.Close()
+
+	if c.containerRestarts == nil {
+		c.containerRestarts = make(map[string]int)
+	}
+	if c.appRestartEvents == nil {
+		c.appRestartEvents = make(map[string][]restartDeltaEvent)
+	}
+	for rows.Next() {
+		var wsID, appID, clusterID, ns, pod, container string
+		var ts time.Time
+		var val float64
+		if rows.Scan(&wsID, &appID, &clusterID, &ns, &pod, &container, &ts, &val) != nil {
+			continue
+		}
+		if wsID == "" || appID == "" || clusterID == "" || ns == "" || pod == "" || container == "" {
+			continue
+		}
+		targetKey := wsID + "/" + clusterID + "/" + ns + "/" + appID
+		ckey := targetKey + "/" + pod + "/" + container
+		count := int(math.Round(val))
+		if prev, seen := c.containerRestarts[ckey]; seen && count > prev {
+			c.appRestartEvents[targetKey] = append(c.appRestartEvents[targetKey], restartDeltaEvent{
+				at:    ts.UTC(),
+				delta: count - prev,
+			})
+		}
+		c.containerRestarts[ckey] = count
+	}
 }
 
 // recordAppRestarts15m tracks per-container restart increments over a 15-minute sliding window

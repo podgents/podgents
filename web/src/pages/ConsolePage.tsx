@@ -1051,6 +1051,7 @@ export function ConsolePage() {
         targets={{
           machines: machines.map((m) => ({ id: m.id, name: m.name })),
           clusters: clusters.map((c) => ({ id: c.id, name: c.name })),
+          environments: environments.map((e) => ({ id: e.id, name: e.name })),
           apps: apps.map((a) => ({ id: a.id, name: a.name })),
         }}
         onClose={() => setConfiguringMonitoring(null)}

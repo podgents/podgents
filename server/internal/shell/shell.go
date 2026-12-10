@@ -227,7 +227,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 			}
 			return Session{}, errUnavailable()
 		}
-		if machineKind != "user" {
+		if machineKind != "user" && machineKind != "desktop" {
 			// The official runtime runs on the control-plane host; a terminal there would cross the
 			// workspace boundary the platform is supposed to enforce.
 			return Session{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
@@ -262,6 +262,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 		if err := tx.QueryRow(ctx, `
 			SELECT id FROM clusters
 			WHERE workspace_id = $1 AND id = $2
+			  AND detached_at IS NULL AND destroyed_at IS NULL
 			FOR UPDATE`, in.Target.WorkspaceID, in.Target.ClusterID).Scan(&clusterID); err != nil {
 			if isNoRows(err) {
 				return Session{}, errNotFound("cluster_not_found")
@@ -424,6 +425,7 @@ func (s *Service) Claim(ctx context.Context, machineID, workspaceID string, wait
 				}
 				claim.Credential = &credential
 			}
+			s.publishBoth(session.ID)
 			return claim, nil
 		}
 		if !isNoRows(err) {
@@ -487,7 +489,8 @@ func (s *Service) pollInput(ctx context.Context, session Session, after int64, w
 	}
 	deadline := time.Now().Add(wait)
 	// Subscribe before the first read: input written between the read and the wait must wake us.
-	signal, stop := s.hub.subscribe(session.ID)
+	signalKey := inputSignalKey(session.ID)
+	signal, stop := s.hub.subscribe(signalKey)
 	defer func() { stop() }()
 	for {
 		frames, err := s.readFrames(ctx, session.ID, "in", after, maxFramesPerCall)
@@ -522,16 +525,24 @@ func (s *Service) pollInput(ctx context.Context, session Session, after int64, w
 			return InputResult{State: session.State, CloseReason: session.CloseReason}, nil
 		case <-signal:
 			timer.Stop()
-			signal, stop = s.resubscribe(session.ID, stop)
+			signal, stop = s.resubscribe(signalKey, stop)
 		case <-timer.C:
 		}
 	}
 }
 
 // resubscribe replaces a fired signal channel with a fresh one, keeping the subscription alive.
-func (s *Service) resubscribe(sessionID string, stop func()) (<-chan struct{}, func()) {
+func (s *Service) resubscribe(key string, stop func()) (<-chan struct{}, func()) {
 	stop()
-	return s.hub.subscribe(sessionID)
+	return s.hub.subscribe(key)
+}
+
+func inputSignalKey(sessionID string) string  { return "in:" + sessionID }
+func outputSignalKey(sessionID string) string { return "out:" + sessionID }
+
+func (s *Service) publishBoth(sessionID string) {
+	s.hub.publish(inputSignalKey(sessionID))
+	s.hub.publish(outputSignalKey(sessionID))
 }
 
 // OutputAck reports whether a Daemon output batch was stored; rejected batches must retry after RetryAfter.
@@ -584,7 +595,7 @@ func (s *Service) appendOutputForSession(ctx context.Context, session Session, f
 	if err := s.insertFrames(ctx, session.ID, "out", frames); err != nil {
 		return OutputAck{}, err
 	}
-	s.hub.publish(session.ID)
+	s.hub.publish(outputSignalKey(session.ID))
 	_, _ = s.pool.Exec(ctx, `UPDATE shell_sessions SET last_seen_at = $2 WHERE id = $1`, session.ID, s.now())
 	return OutputAck{Accepted: true, PendingBytes: pending + total, State: session.State}, nil
 }
@@ -624,6 +635,49 @@ func (s *Service) ReadOutput(ctx context.Context, sessionID string, after int64)
 		Frames: frames, State: session.State, CloseReason: session.CloseReason,
 		ExitCode: session.ExitCode, ErrorCode: session.ErrorCode, ErrorDetail: session.ErrorDetail,
 	}, nil
+}
+
+// WaitOutput returns pending output frames or waits up to wait for new output or session close.
+// It uses the in-process signal hub for immediate local wakeups and falls back to a low-frequency
+// database check so cross-replica sessions still deliver frames without tight polling.
+func (s *Service) WaitOutput(ctx context.Context, sessionID string, after int64, wait time.Duration) (OutputBatch, error) {
+	if wait <= 0 {
+		wait = 5 * time.Second
+	}
+	if wait > 15*time.Second {
+		wait = 15 * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	signalKey := outputSignalKey(sessionID)
+	signal, stop := s.hub.subscribe(signalKey)
+	defer func() { stop() }()
+	for {
+		batch, err := s.ReadOutput(ctx, sessionID, after)
+		if err != nil {
+			return OutputBatch{}, err
+		}
+		if len(batch.Frames) > 0 || batch.State == stateClosed {
+			return batch, nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return batch, nil
+		}
+		pause := time.Second
+		if remaining < pause {
+			pause = remaining
+		}
+		timer := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return OutputBatch{}, ctx.Err()
+		case <-signal:
+			timer.Stop()
+			signal, stop = s.resubscribe(signalKey, stop)
+		case <-timer.C:
+		}
+	}
 }
 
 // AckOutput drops output frames the gateway has written to the SSH client.
@@ -687,7 +741,7 @@ func (s *Service) AppendInput(ctx context.Context, sessionID string, frames []In
 	if err := s.insertFrames(ctx, sessionID, "in", frames); err != nil {
 		return OutputAck{}, err
 	}
-	s.hub.publish(sessionID)
+	s.hub.publish(inputSignalKey(sessionID))
 	return OutputAck{Accepted: true, PendingBytes: pending + total, State: session.State}, nil
 }
 
@@ -708,29 +762,34 @@ func (s *Service) exitSession(ctx context.Context, existing Session, exitCode in
 		return errUnavailable()
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `
+	var state string
+	if err := tx.QueryRow(ctx, `
+		SELECT state FROM shell_sessions WHERE id = $1 FOR UPDATE`, existing.ID).Scan(&state); err != nil {
+		if isNoRows(err) {
+			return errNotFound("shell_session_not_found")
+		}
+		return errUnavailable()
+	}
+	if state == stateClosed {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
 		UPDATE shell_sessions
-		SET state = 'closed', close_reason = CASE WHEN state = 'closed' THEN close_reason ELSE 'exited' END,
+		SET state = 'closed', close_reason = 'exited',
 		    exit_code = $3, error_code = NULLIF($4, ''), error_detail = NULLIF($5, ''),
 		    command = '',
 		    closed_at = coalesce(closed_at, $2), last_seen_at = $2, version = version + 1
 		WHERE id = $1`,
-		existing.ID, now, exitCode, truncate(errorCode, 64), truncate(detail, 500))
-	if err != nil {
+		existing.ID, now, exitCode, truncate(errorCode, 64), truncate(detail, 500)); err != nil {
 		return errUnavailable()
 	}
-	if tag.RowsAffected() == 0 {
-		return errNotFound("shell_session_not_found")
-	}
-	if existing.State != stateClosed {
-		if err := s.writeCloseAudit(ctx, tx, existing.ID, "exited", &exitCode, errorCode); err != nil {
-			return errUnavailable()
-		}
+	if err := s.writeCloseAudit(ctx, tx, existing.ID, "exited", &exitCode, errorCode); err != nil {
+		return errUnavailable()
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return errUnavailable()
 	}
-	s.hub.publish(existing.ID)
+	s.publishBoth(existing.ID)
 	return nil
 }
 
@@ -770,7 +829,7 @@ func (s *Service) Close(ctx context.Context, sessionID, reason string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return errUnavailable()
 	}
-	s.hub.publish(sessionID)
+	s.publishBoth(sessionID)
 	return nil
 }
 
@@ -914,19 +973,19 @@ func (s *Service) reap(ctx context.Context) {
 	now := s.now()
 	// Expired sessions are closed first; frames are dropped because nobody will read them.
 	s.closeAbandoned(ctx, "expired",
-		`state IN ('queued', 'claimed') AND expires_at <= $3`, now)
+		`state IN ('queued', 'claimed') AND expires_at <= $3`, now, now)
 	// A claimed session whose Daemon stopped polling is abandoned: no process will report an exit.
 	s.closeAbandoned(ctx, "daemon_lost",
 		`state = 'claimed' AND machine_id IS NOT NULL AND coalesce(last_seen_at, claimed_at, created_at) < $3`,
-		now.Add(-s.opts.DaemonSilence))
+		now, now.Add(-s.opts.DaemonSilence))
 	// A control-plane pod session that stopped updating heartbeats is abandoned (for example after a crash).
 	s.closeAbandoned(ctx, "pod_exec_lost",
 		`state = 'claimed' AND machine_id IS NULL AND coalesce(last_seen_at, claimed_at, created_at) < $3`,
-		now.Add(-s.opts.DaemonSilence))
+		now, now.Add(-s.opts.DaemonSilence))
 	// A claimed session whose gateway stopped reading has nobody to show output to.
 	s.closeAbandoned(ctx, "client_lost",
 		`state = 'claimed' AND coalesce(reader_seen_at, claimed_at, created_at) < $3`,
-		now.Add(-s.opts.ReaderSilence))
+		now, now.Add(-s.opts.ReaderSilence))
 	if _, err := s.pool.Exec(ctx, `
 		DELETE FROM shell_frames
 		WHERE session_id IN (
@@ -938,12 +997,12 @@ func (s *Service) reap(ctx context.Context) {
 
 // closeAbandoned closes sessions matching condition and writes one close audit per session, so an
 // abnormal ending (expiry, lost Daemon, lost gateway) is as traceable as a normal exit.
-func (s *Service) closeAbandoned(ctx context.Context, reason, condition string, cutoff time.Time) {
+func (s *Service) closeAbandoned(ctx context.Context, reason, condition string, now, cutoff time.Time) {
 	rows, err := s.pool.Query(ctx, `
 		UPDATE shell_sessions
 		SET state = 'closed', close_reason = $1, command = '', closed_at = $2, version = version + 1
 		WHERE `+condition+`
-		RETURNING id`, reason, cutoff, cutoff)
+		RETURNING id`, reason, now, cutoff)
 	if err != nil {
 		s.opts.Logger.Warn("shell_reaper_failed", "stage", reason, "error", err.Error())
 		return
@@ -964,6 +1023,7 @@ func (s *Service) closeAbandoned(ctx context.Context, reason, condition string, 
 		return
 	}
 	for _, id := range ids {
+		s.publishBoth(id)
 		if _, err := s.pool.Exec(ctx, `DELETE FROM shell_frames WHERE session_id = $1`, id); err != nil {
 			s.opts.Logger.Warn("shell_reaper_failed", "stage", "frames", "session_id", id, "error", err.Error())
 		}

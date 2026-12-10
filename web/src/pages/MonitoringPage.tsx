@@ -109,6 +109,9 @@ export function MonitoringPage({
   const appsState = useApps(session.config);
 
   const [range, setRange] = useState<RangePreset>("1h");
+  const [pinnedWindow, setPinnedWindow] = useState<{ from?: string; to?: string } | null>(() =>
+    initialFrom || initialTo ? { from: initialFrom, to: initialTo } : null,
+  );
   const [overview, setOverview] = useState<MonitoringOverview | null>(null);
   const [alertSummary, setAlertSummary] = useState<AlertSummary | null>(null);
   const [plugins, setPlugins] = useState<PluginSchema[]>([]);
@@ -140,6 +143,14 @@ export function MonitoringPage({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState<MonitoringConfig | null>(null);
   const [deleting, setDeleting] = useState<MonitoringConfig | null>(null);
+
+  useEffect(() => {
+    if (initialFrom || initialTo) {
+      setPinnedWindow({ from: initialFrom, to: initialTo });
+    } else {
+      setPinnedWindow(null);
+    }
+  }, [initialFrom, initialTo]);
 
   useEffect(() => {
     if (initialMetric) setSelectedMetric(initialMetric);
@@ -210,8 +221,8 @@ export function MonitoringPage({
     const controller = new AbortController();
     setExplorerLoading(true);
     const now = new Date();
-    const from = initialFrom || new Date(now.getTime() - RANGE_MS[range]).toISOString();
-    const to = initialTo || now.toISOString();
+    const from = pinnedWindow?.from || new Date(now.getTime() - RANGE_MS[range]).toISOString();
+    const to = pinnedWindow?.to || now.toISOString();
     void queryMonitoringRange(
       session.config,
       ws,
@@ -235,7 +246,7 @@ export function MonitoringPage({
         if (!controller.signal.aborted) setExplorerLoading(false);
       });
     return () => controller.abort();
-  }, [tab, ws, selectedMetric, range, explorerKind, explorerTargetId, initialFrom, initialTo, agg, session.config]);
+  }, [tab, ws, selectedMetric, range, explorerKind, explorerTargetId, pinnedWindow, agg, session.config]);
 
   const targetCatalog = useMemo(
     () => ({
@@ -251,6 +262,7 @@ export function MonitoringPage({
     const map = new Map<string, string>();
     for (const m of targetCatalog.machines) map.set(`machine:${m.id}`, m.name);
     for (const c of targetCatalog.clusters) map.set(`cluster:${c.id}`, c.name);
+    for (const e of targetCatalog.environments) map.set(`environment:${e.id}`, e.name);
     for (const a of targetCatalog.apps) map.set(`app:${a.id}`, a.name);
     return map;
   }, [targetCatalog]);
@@ -386,7 +398,20 @@ export function MonitoringPage({
               { value: "24h", label: t("monitoring.range.24h") },
               { value: "7d", label: t("monitoring.range.7d") },
             ]}
-            onValueChange={(next) => setRange(next as RangePreset)}
+            onValueChange={(next) => {
+              setRange(next as RangePreset);
+              if (pinnedWindow) {
+                setPinnedWindow(null);
+                if (tab === "explorer") {
+                  const params = new URLSearchParams();
+                  if (selectedMetric) params.set("metric", selectedMetric);
+                  if (explorerKind !== "all") params.set("target_kind", explorerKind);
+                  if (explorerTargetId) params.set("target_id", explorerTargetId);
+                  const qs = params.toString();
+                  replaceHash(qs ? `monitoring/explorer?${qs}` : "monitoring/explorer");
+                }
+              }
+            }}
           />
         ) : null}
         <Button
@@ -673,7 +698,7 @@ export function MonitoringPage({
         </div>
       ) : (
         /* Explorer Tab */
-        <div className="grid grid-cols-1 gap-4 desk:min-h-0 desk:flex-1 desk:grid-rows-1 desk:grid-cols-[280px_minmax(0,1fr)] animate-rise motion-reduce:animate-none">
+        <div className="grid grid-cols-1 gap-4 desk:min-h-0 desk:flex-1 desk:grid-rows-1 desk:grid-cols-[320px_minmax(0,1fr)] animate-rise motion-reduce:animate-none">
           <SectionCard
             title={t("monitoring.tab.explorer")}
             count={filteredMetrics.length}
@@ -691,15 +716,28 @@ export function MonitoringPage({
             </div>
             <Segmented
               size="sm"
+              className="w-full flex-wrap"
               value={explorerKind}
               label={t("monitoring.config.scope")}
               options={[
                 { value: "all", label: t("monitoring.target.all") },
                 { value: "machine", label: t("monitoring.target.machine") },
                 { value: "cluster", label: t("monitoring.target.cluster") },
+                { value: "environment", label: t("monitoring.target.environment") },
                 { value: "app", label: t("monitoring.target.app") },
+                { value: "system", label: t("monitoring.target.system") },
               ]}
-              onValueChange={(v) => setExplorerKind(v as typeof explorerKind)}
+              onValueChange={(v) => {
+                const nextKind = v as typeof explorerKind;
+                setExplorerKind(nextKind);
+                setExplorerTargetId("");
+                if (nextKind !== "all") {
+                  const matching = metrics.filter((m) => m.target_kind === nextKind);
+                  if (matching.length > 0 && !matching.some((m) => m.metric_name === selectedMetric)) {
+                    setSelectedMetric(matching[0]!.metric_name);
+                  }
+                }
+              }}
             />
             <div className="flex max-h-[440px] min-h-0 flex-col gap-1 overflow-y-auto pr-0.5 desk:max-h-none desk:flex-1">
               {filteredMetrics.length === 0 ? (
@@ -881,6 +919,13 @@ function guessUnit(metricName: string) {
   const lower = metricName.toLowerCase();
   if (lower.includes("percent") || lower.includes("usage_active") || lower.includes("usage_idle")) return "percent" as const;
   if (lower.includes("millicores")) return "millicores" as const;
-  if (lower.includes("bytes") || lower.includes("mem_used") || lower.includes("mem_total") || lower.includes("disk_")) return "bytes" as const;
+  if (
+    lower.includes("bytes") ||
+    lower.includes("mem_used") ||
+    lower.includes("mem_total") ||
+    (lower.includes("disk_") && !lower.includes("inode"))
+  ) {
+    return "bytes" as const;
+  }
   return "number" as const;
 }

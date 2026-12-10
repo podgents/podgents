@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,9 +17,12 @@ import (
 )
 
 const (
-	defaultEvalTickInterval  = 15 * time.Second
-	defaultBuiltinSyncPeriod = 2 * time.Minute
-	alertingEngineLockKey    = int64(781029384710399)
+	defaultEvalTickInterval   = 15 * time.Second
+	defaultBuiltinSyncPeriod  = 2 * time.Minute
+	alertingEngineLockKey     = int64(781029384710399)
+	maxConcurrentAlertHooks   = 8
+	alertHookTimeout          = 15 * time.Second
+	alertChannelSendTimeout   = 15 * time.Second
 )
 
 // Engine runs the background alert rule evaluator under a single-leader PostgreSQL advisory lock.
@@ -28,6 +32,8 @@ type Engine struct {
 	logger     *slog.Logger
 	leaderConn *pgxpool.Conn
 	lastSync   time.Time
+	hookSem    chan struct{}
+	hookWG     sync.WaitGroup
 }
 
 // NewEngine constructs the background alert evaluation engine.
@@ -40,10 +46,39 @@ func NewEngine(svc *Service, logger *slog.Logger) *Engine {
 		pool = svc.pool
 	}
 	return &Engine{
-		svc:    svc,
-		pool:   pool,
-		logger: logger,
+		svc:     svc,
+		pool:    pool,
+		logger:  logger,
+		hookSem: make(chan struct{}, maxConcurrentAlertHooks),
 	}
+}
+
+// WaitHooks blocks until all asynchronously dispatched alert hooks have finished.
+func (e *Engine) WaitHooks() {
+	e.hookWG.Wait()
+}
+
+func (e *Engine) dispatchHook(ctx context.Context, hook AlertHook, ev Event, rule Rule) {
+	if hook == nil {
+		return
+	}
+	sem := e.hookSem
+	e.hookWG.Add(1)
+	go func() {
+		defer e.hookWG.Done()
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
+		defer func() {
+			if rec := recover(); rec != nil {
+				e.logger.Error("alert_hook_panic", "event_id", ev.ID, "rule_id", rule.ID, "panic", rec)
+			}
+		}()
+		hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), alertHookTimeout)
+		defer cancel()
+		hook(hookCtx, ev, rule)
+	}()
 }
 
 func (e *Engine) ensureLeader(ctx context.Context) bool {
@@ -82,7 +117,10 @@ func (e *Engine) Run(ctx context.Context) {
 	if e.pool == nil || e.svc == nil {
 		return
 	}
-	defer e.releaseLeader()
+	defer func() {
+		e.WaitHooks()
+		e.releaseLeader()
+	}()
 
 	ticker := time.NewTicker(defaultEvalTickInterval)
 	defer ticker.Stop()
@@ -251,7 +289,7 @@ func (e *Engine) evaluateRuleWithCache(ctx context.Context, rule Rule, now time.
 		targetName := resolveTargetName(rule.ScopeKind, scopeID, mergedLabels, targetNames)
 		silenceID := matchActiveSilence(activeSilences, rule, scopeID, mergedLabels, now)
 
-		ev, isNew, err := e.upsertFiringEvent(ctx, rule, fp, scopeID, targetName, mergedLabels, sample.Value, silenceID, now)
+		ev, isNew, wasSilenced, err := e.upsertFiringEvent(ctx, rule, fp, scopeID, targetName, mergedLabels, sample.Value, silenceID, now)
 		if err != nil {
 			continue
 		}
@@ -259,14 +297,15 @@ func (e *Engine) evaluateRuleWithCache(ctx context.Context, rule Rule, now time.
 			continue
 		}
 
-		// Dispatch notification on first trigger or after repeat interval while still unacknowledged.
-		shouldNotify := isNew || (ev.State == StateFiring && rule.RepeatIntervalSeconds > 0 &&
-			(ev.LastNotifiedAt == nil || now.Sub(*ev.LastNotifiedAt) >= time.Duration(rule.RepeatIntervalSeconds)*time.Second))
+		// Dispatch notification on first trigger, after a silence expires without prior delivery,
+		// or after the repeat interval while still unacknowledged.
+		shouldNotify := isNew || (ev.State == StateFiring && (ev.LastNotifiedAt == nil ||
+			(rule.RepeatIntervalSeconds > 0 && now.Sub(*ev.LastNotifiedAt) >= time.Duration(rule.RepeatIntervalSeconds)*time.Second)))
 		if shouldNotify {
 			e.dispatchEventNotification(ctx, rule, ev, false, now)
 		}
-		if isNew && e.svc.onAlertFiring != nil {
-			e.svc.onAlertFiring(ctx, ev, rule)
+		if (isNew || (wasSilenced && ev.State == StateFiring)) && e.svc.onAlertFiring != nil {
+			e.dispatchHook(ctx, e.svc.onAlertFiring, ev, rule)
 		}
 	}
 
@@ -344,12 +383,12 @@ func (e *Engine) upsertRuleState(ctx context.Context, rule Rule, fp string, labe
 	return pendingSince.UTC(), err
 }
 
-func (e *Engine) upsertFiringEvent(ctx context.Context, rule Rule, fp, scopeID, targetName string, labels map[string]string, val float64, silenceID string, now time.Time) (Event, bool, error) {
-	var existingID string
+func (e *Engine) upsertFiringEvent(ctx context.Context, rule Rule, fp, scopeID, targetName string, labels map[string]string, val float64, silenceID string, now time.Time) (Event, bool, bool, error) {
+	var existingID, prevSilencedByID string
 	err := e.pool.QueryRow(ctx, `
-		SELECT id::text FROM alert_events
+		SELECT id::text, coalesce(silenced_by_id::text, '') FROM alert_events
 		WHERE workspace_id = $1 AND fingerprint = $2 AND state IN ('firing', 'acknowledged')`,
-		rule.WorkspaceID, fp).Scan(&existingID)
+		rule.WorkspaceID, fp).Scan(&existingID, &prevSilencedByID)
 
 	var silenceUUID any
 	if silenceID != "" {
@@ -363,10 +402,11 @@ func (e *Engine) upsertFiringEvent(ctx context.Context, rule Rule, fp, scopeID, 
 			WHERE workspace_id = $1 AND id = $2`,
 			rule.WorkspaceID, existingID, val, now, silenceUUID)
 		detail, dErr := e.svc.GetEventDetail(ctx, rule.WorkspaceID, existingID)
-		return detail.Event, false, dErr
+		wasSilenced := prevSilencedByID != "" && silenceID == ""
+		return detail.Event, false, wasSilenced, dErr
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return Event{}, false, err
+		return Event{}, false, false, err
 	}
 
 	var scopeUUID any
@@ -394,7 +434,7 @@ func (e *Engine) upsertFiringEvent(ctx context.Context, rule Rule, fp, scopeID, 
 		rule.Severity, rule.MetricName, rule.CompiledPromQL, val, rule.Threshold, rule.Operator,
 		labelsJSON, annsJSON, now, silenceUUID).Scan(&newID)
 	if err != nil {
-		return Event{}, false, err
+		return Event{}, false, false, err
 	}
 
 	msg := fmt.Sprintf("%s %s %s", formatVal(val), rule.Operator, formatVal(rule.Threshold))
@@ -409,7 +449,7 @@ func (e *Engine) upsertFiringEvent(ctx context.Context, rule Rule, fp, scopeID, 
 			rule.WorkspaceID, newID, now)
 	}
 	detail, dErr := e.svc.GetEventDetail(ctx, rule.WorkspaceID, newID)
-	return detail.Event, true, dErr
+	return detail.Event, true, false, dErr
 }
 
 func (e *Engine) resolveRecoveredFingerprints(ctx context.Context, rule Rule, matched map[string]bool, silences []Silence, now time.Time) {
@@ -466,7 +506,7 @@ func (e *Engine) resolveRecoveredFingerprints(ctx context.Context, rule Rule, ma
 					e.dispatchEventNotification(ctx, rule, detail.Event, true, now)
 				}
 				if e.svc.onAlertResolved != nil {
-					e.svc.onAlertResolved(ctx, detail.Event, rule)
+					e.dispatchHook(ctx, e.svc.onAlertResolved, detail.Event, rule)
 				}
 			}
 		}
@@ -509,7 +549,8 @@ func (e *Engine) dispatchEventNotification(ctx context.Context, rule Rule, ev Ev
 		if len(chRecipients) == 0 {
 			continue
 		}
-		sendErr := provider.Send(ctx, ch, DispatchPayload{
+		sendCtx, sendCancel := context.WithTimeout(ctx, alertChannelSendTimeout)
+		sendErr := provider.Send(sendCtx, ch, DispatchPayload{
 			WorkspaceID: rule.WorkspaceID,
 			Event:       ev,
 			Resolved:    resolved,
@@ -518,6 +559,7 @@ func (e *Engine) dispatchEventNotification(ctx context.Context, rule Rule, ev Ev
 			ValueText:   valueText,
 			Link:        link,
 		})
+		sendCancel()
 		status := "sent"
 		errText := ""
 		if sendErr != nil {
@@ -553,11 +595,12 @@ func (e *Engine) dispatchEventNotification(ctx context.Context, rule Rule, ev Ev
 	}
 }
 
-// resolveRecipients collects default recipients (object creator / owner) plus all matching user subscribers.
-// Each map entry maps userID -> allowed channel IDs; a nil channel set means all enabled channels are allowed.
+// resolveRecipients collects default recipients (object creator / owner) plus explicit user subscriptions.
+// Explicit subscriptions override defaults by specificity (rule > object > scope), allowing default
+// responsible users to unsubscribe (enabled=false) or restrict severities and channels.
 func (e *Engine) resolveRecipients(ctx context.Context, rule Rule, ev Event) map[string]map[string]bool {
-	routes := map[string]map[string]bool{}
-	add := func(id string, channelIDs []string) {
+	defaultUsers := map[string]bool{}
+	addDefault := func(id string) {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return
@@ -565,24 +608,7 @@ func (e *Engine) resolveRecipients(ctx context.Context, rule Rule, ev Event) map
 		if _, err := uuid.Parse(id); err != nil {
 			return
 		}
-		existing, exists := routes[id]
-		if len(channelIDs) == 0 {
-			routes[id] = nil
-			return
-		}
-		if exists && existing == nil {
-			return
-		}
-		if existing == nil {
-			existing = map[string]bool{}
-			routes[id] = existing
-		}
-		for _, chID := range channelIDs {
-			chID = strings.TrimSpace(chID)
-			if chID != "" {
-				existing[chID] = true
-			}
-		}
+		defaultUsers[id] = true
 	}
 
 	// 1. Default object creator / owner.
@@ -603,51 +629,51 @@ func (e *Engine) resolveRecipients(ctx context.Context, rule Rule, ev Event) map
 				       ), '')
 				FROM machines m WHERE m.workspace_id = $1 AND m.id = $2`,
 				rule.WorkspaceID, scopeID).Scan(&ownerID, &creatorID)
-			add(ownerID, nil)
-			add(creatorID, nil)
+			addDefault(ownerID)
+			addDefault(creatorID)
 		}
 	case ScopeCluster:
 		if scopeID != "" {
 			var creatorID string
 			_ = e.pool.QueryRow(ctx, `SELECT created_by::text FROM clusters WHERE workspace_id = $1 AND id = $2`, rule.WorkspaceID, scopeID).Scan(&creatorID)
-			add(creatorID, nil)
+			addDefault(creatorID)
 		}
 	case ScopeEnvironment:
 		if scopeID != "" {
 			var creatorID string
 			_ = e.pool.QueryRow(ctx, `SELECT created_by::text FROM environments WHERE workspace_id = $1 AND id = $2`, rule.WorkspaceID, scopeID).Scan(&creatorID)
-			add(creatorID, nil)
+			addDefault(creatorID)
 		}
 	case ScopeApp:
 		if scopeID != "" {
 			var ownerID, creatorID string
 			_ = e.pool.QueryRow(ctx, `SELECT owner_id::text, created_by::text FROM apps WHERE workspace_id = $1 AND id = $2`, rule.WorkspaceID, scopeID).Scan(&ownerID, &creatorID)
-			add(ownerID, nil)
-			add(creatorID, nil)
+			addDefault(ownerID)
+			addDefault(creatorID)
 		}
 	case ScopeSystem:
 		if e.svc.notifier != nil {
 			if admins, err := e.svc.notifier.Admins(ctx, rule.WorkspaceID); err == nil {
 				for _, a := range admins {
-					add(a, nil)
+					addDefault(a)
 				}
 			}
 		}
 	}
 	// Custom rule creator also receives alerts for workspace-wide custom rules.
 	if !rule.IsBuiltin && rule.CreatedBy != "" {
-		add(rule.CreatedBy, nil)
+		addDefault(rule.CreatedBy)
 	}
 	// Fall back to workspace admins if no object owner/creator could be determined.
-	if len(routes) == 0 && e.svc.notifier != nil {
+	if len(defaultUsers) == 0 && e.svc.notifier != nil {
 		if admins, err := e.svc.notifier.Admins(ctx, rule.WorkspaceID); err == nil {
 			for _, a := range admins {
-				add(a, nil)
+				addDefault(a)
 			}
 		}
 	}
 
-	// 2. Explicit user subscriptions (rule-level, object-level, or scope-level) honoring channel_ids.
+	// 2. Explicit user subscriptions (including enabled=false opt-out overrides) across rule/object/scope.
 	var scopeUUID any
 	if _, err := uuid.Parse(scopeID); err == nil {
 		scopeUUID = scopeID
@@ -656,24 +682,102 @@ func (e *Engine) resolveRecipients(ctx context.Context, rule Rule, ev Event) map
 	if _, err := uuid.Parse(rule.ID); err == nil {
 		ruleUUID = rule.ID
 	}
+	type subRow struct {
+		targetType string
+		enabled    bool
+		severities []string
+		channelIDs []string
+	}
+	subsByUser := map[string][]subRow{}
 	if rows, err := e.pool.Query(ctx, `
-		SELECT user_id::text, coalesce(channel_ids, '{}'::uuid[])::text[]
+		SELECT user_id::text, target_type, enabled, severities, coalesce(channel_ids, '{}'::uuid[])::text[]
 		FROM alert_subscriptions
 		WHERE workspace_id = $1
-		  AND enabled = true
-		  AND $2 = ANY(severities)
 		  AND (
-		      (target_type = 'rule' AND rule_id = $3) OR
-		      (target_type = 'object' AND scope_kind = $4 AND scope_id = $5) OR
-		      (target_type = 'scope' AND scope_kind = $4)
-		  )`, rule.WorkspaceID, ev.Severity, ruleUUID, ev.ScopeKind, scopeUUID); err == nil {
+		      (target_type = 'rule' AND rule_id = $2) OR
+		      (target_type = 'object' AND scope_kind = $3 AND scope_id = $4) OR
+		      (target_type = 'scope' AND scope_kind = $3)
+		  )`, rule.WorkspaceID, ruleUUID, ev.ScopeKind, scopeUUID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var uid string
-			var chIDs []string
-			if rows.Scan(&uid, &chIDs) == nil {
-				add(uid, chIDs)
+			var row subRow
+			if rows.Scan(&uid, &row.targetType, &row.enabled, &row.severities, &row.channelIDs) == nil {
+				uid = strings.TrimSpace(uid)
+				if _, parseErr := uuid.Parse(uid); parseErr == nil {
+					subsByUser[uid] = append(subsByUser[uid], row)
+				}
 			}
+		}
+	}
+
+	subPriority := func(targetType string) int {
+		switch targetType {
+		case SubTargetRule:
+			return 3
+		case SubTargetObject:
+			return 2
+		case SubTargetScope:
+			return 1
+		default:
+			return 0
+		}
+	}
+	hasSeverity := func(list []string, target string) bool {
+		for _, item := range list {
+			if item == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	routes := map[string]map[string]bool{}
+	for uid := range defaultUsers {
+		if _, hasExplicit := subsByUser[uid]; !hasExplicit {
+			routes[uid] = nil
+		}
+	}
+	for uid, userSubs := range subsByUser {
+		bestPri := 0
+		for _, sub := range userSubs {
+			if p := subPriority(sub.targetType); p > bestPri {
+				bestPri = p
+			}
+		}
+		var enabledMatching []subRow
+		for _, sub := range userSubs {
+			if subPriority(sub.targetType) != bestPri || !sub.enabled {
+				continue
+			}
+			if hasSeverity(sub.severities, ev.Severity) {
+				enabledMatching = append(enabledMatching, sub)
+			}
+		}
+		if len(enabledMatching) == 0 {
+			// Either explicitly disabled at the highest-specificity tier or severity filtered out.
+			continue
+		}
+		var allowed map[string]bool
+		allowAll := false
+		for _, sub := range enabledMatching {
+			if len(sub.channelIDs) == 0 {
+				allowAll = true
+				break
+			}
+			if allowed == nil {
+				allowed = map[string]bool{}
+			}
+			for _, chID := range sub.channelIDs {
+				if trimmed := strings.TrimSpace(chID); trimmed != "" {
+					allowed[trimmed] = true
+				}
+			}
+		}
+		if allowAll {
+			routes[uid] = nil
+		} else if len(allowed) > 0 {
+			routes[uid] = allowed
 		}
 	}
 

@@ -120,8 +120,9 @@ type RuleFilter struct {
 	Builtin   string // "", "builtin", "custom"
 	Severity  string
 	Enabled   string // "", "true", "false"
-	Query     string
-	UserID    string
+	Query         string
+	UserID        string
+	AllowedAppIDs []string
 }
 
 // PreviewSeries represents one evaluated series returned by live rule preview.
@@ -210,9 +211,10 @@ type EventFilter struct {
 	Severity  string
 	ScopeKind string
 	ScopeID   string
-	RuleID    string
-	Query     string
-	Limit     int
+	RuleID        string
+	Query         string
+	Limit         int
+	AllowedAppIDs []string
 }
 
 // Summary provides live KPI counts for the monitoring overview and alerts workbench.

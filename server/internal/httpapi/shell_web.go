@@ -13,9 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/shell"
 )
 
@@ -38,6 +40,7 @@ func (s *Server) shellWebUpgrader() websocket.Upgrader {
 }
 
 type shellWebTicket struct {
+	ID          string       `json:"jti"`
 	Target      shell.Target `json:"target"`
 	UserID      string       `json:"user_id"`
 	WorkspaceID string       `json:"workspace_id"`
@@ -52,14 +55,37 @@ type createShellTicketRequest struct {
 	Rows   int    `json:"rows,omitempty"`
 }
 
-// shellWebHub tracks browser terminal sockets so server shutdown can close them.
+// shellWebHub tracks browser terminal sockets so server shutdown can close them,
+// and records consumed one-time ticket IDs until their expiry.
 type shellWebHub struct {
-	mu    sync.Mutex
-	conns map[*websocket.Conn]struct{}
+	mu       sync.Mutex
+	conns    map[*websocket.Conn]struct{}
+	consumed map[string]int64
 }
 
 func newShellWebHub() *shellWebHub {
-	return &shellWebHub{conns: map[*websocket.Conn]struct{}{}}
+	return &shellWebHub{
+		conns:    map[*websocket.Conn]struct{}{},
+		consumed: map[string]int64{},
+	}
+}
+
+func (h *shellWebHub) consumeTicket(id string, expiresAt, now int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.consumed == nil {
+		h.consumed = map[string]int64{}
+	}
+	for k, exp := range h.consumed {
+		if exp <= now {
+			delete(h.consumed, k)
+		}
+	}
+	if _, exists := h.consumed[id]; exists {
+		return false
+	}
+	h.consumed[id] = expiresAt
+	return true
 }
 
 func (h *shellWebHub) add(conn *websocket.Conn) {
@@ -130,7 +156,7 @@ func (s *Server) handleCreateShellTicket(writer http.ResponseWriter, request *ht
 		rows = 24
 	}
 	ticket, err := s.signShellWebTicket(shellWebTicket{
-		Target: target, UserID: principal.UserID, WorkspaceID: workspaceID,
+		ID: uuid.NewString(), Target: target, UserID: principal.UserID, WorkspaceID: workspaceID,
 		Cols: cols, Rows: rows, ExpiresAt: s.now().Add(shellWebTicketTTL).Unix(),
 	})
 	if err != nil {
@@ -156,6 +182,36 @@ func (s *Server) handleShellWeb(writer http.ResponseWriter, request *http.Reques
 		s.fail(writer, request, codeUnauthorized, map[string]any{"reason": "shell_ticket_invalid"})
 		return
 	}
+	if s.Identity != nil {
+		user, meErr := s.Identity.Me(request.Context(), ticket.UserID)
+		if meErr != nil {
+			s.fail(writer, request, codeUnauthorized, map[string]any{"reason": "user_inactive"})
+			return
+		}
+		memberships, memErr := s.Identity.Memberships(request.Context(), user.ID)
+		if memErr != nil {
+			s.fail(writer, request, codeUnavailable, nil)
+			return
+		}
+		livePrincipal := auth.Principal{
+			UserID:      user.ID,
+			DisplayName: user.DisplayName,
+			Memberships: memberships,
+		}
+		if authErr := s.AuthorizeSSH(request.Context(), livePrincipal, ticket.Target); authErr != nil {
+			s.failErr(writer, request, authErr)
+			return
+		}
+	}
+	target, resolveErr := s.Shell.ResolveTarget(request.Context(), []string{ticket.WorkspaceID}, shellTargetLookupRef(ticket.Target))
+	if resolveErr != nil {
+		s.failErr(writer, request, resolveErr)
+		return
+	}
+	if !s.shellWeb.consumeTicket(ticket.ID, ticket.ExpiresAt, s.now().Unix()) {
+		s.fail(writer, request, codeUnauthorized, map[string]any{"reason": "shell_ticket_reused"})
+		return
+	}
 	upgrader := s.shellWebUpgrader()
 	connection, err := upgrader.Upgrade(writer, request, nil)
 	if err != nil {
@@ -173,7 +229,7 @@ func (s *Server) handleShellWeb(writer http.ResponseWriter, request *http.Reques
 
 	meta := requestMeta(request)
 	session, err := s.Shell.Create(request.Context(), shell.CreateInput{
-		Target: ticket.Target, Term: "xterm-256color", TTY: true, Cols: ticket.Cols, Rows: ticket.Rows,
+		Target: target, Term: "xterm-256color", TTY: true, Cols: ticket.Cols, Rows: ticket.Rows,
 		CreatedBy: ticket.UserID, ActorKind: "user", ActorID: ticket.UserID,
 		ClientAddr: request.RemoteAddr, Meta: meta,
 	})
@@ -188,13 +244,18 @@ func (s *Server) handleShellWeb(writer http.ResponseWriter, request *http.Reques
 }
 
 func (s *Server) bridgeShellWeb(ctx context.Context, connection *websocket.Conn, session shell.Session) {
+	bridgeCtx, cancelBridge := context.WithCancel(ctx)
 	defer func() {
+		cancelBridge()
 		_ = s.Shell.Close(context.Background(), session.ID, "client_closed")
 		_ = connection.Close()
 	}()
 	readDone := make(chan struct{})
 	go func() {
-		defer close(readDone)
+		defer func() {
+			close(readDone)
+			cancelBridge()
+		}()
 		for {
 			messageType, payload, err := connection.ReadMessage()
 			if err != nil {
@@ -208,7 +269,7 @@ func (s *Server) bridgeShellWeb(ctx context.Context, connection *websocket.Conn,
 					if len(payload) < size {
 						size = len(payload)
 					}
-					if !s.appendShellWebInput(ctx, session.ID, shell.InputFrame{Stream: "stdin", Payload: payload[:size]}) {
+					if !s.appendShellWebInput(bridgeCtx, session.ID, shell.InputFrame{Stream: "stdin", Payload: payload[:size]}) {
 						return
 					}
 					payload = payload[size:]
@@ -226,7 +287,7 @@ func (s *Server) bridgeShellWeb(ctx context.Context, connection *websocket.Conn,
 					continue
 				}
 				resize, _ := json.Marshal(map[string]int{"cols": control.Cols, "rows": control.Rows})
-				if !s.appendShellWebInput(ctx, session.ID, shell.InputFrame{Stream: "resize", Payload: resize}) {
+				if !s.appendShellWebInput(bridgeCtx, session.ID, shell.InputFrame{Stream: "resize", Payload: resize}) {
 					return
 				}
 			}
@@ -240,7 +301,7 @@ func (s *Server) bridgeShellWeb(ctx context.Context, connection *websocket.Conn,
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-bridgeCtx.Done():
 				return
 			case <-readDone:
 				return
@@ -254,10 +315,10 @@ func (s *Server) bridgeShellWeb(ctx context.Context, connection *websocket.Conn,
 	var lastTouch time.Time
 	for {
 		if time.Since(lastTouch) >= 10*time.Second {
-			_ = s.Shell.TouchReader(ctx, session.ID)
+			_ = s.Shell.TouchReader(bridgeCtx, session.ID)
 			lastTouch = time.Now()
 		}
-		batch, err := s.Shell.ReadOutput(ctx, session.ID, after)
+		batch, err := s.Shell.WaitOutput(bridgeCtx, session.ID, after, 10*time.Second)
 		if err != nil {
 			return
 		}
@@ -267,10 +328,14 @@ func (s *Server) bridgeShellWeb(ctx context.Context, connection *websocket.Conn,
 			}
 			after = frame.Seq
 		}
-		if after > 0 {
-			_ = s.Shell.AckOutput(ctx, session.ID, after)
+		if len(batch.Frames) > 0 {
+			_ = s.Shell.AckOutput(bridgeCtx, session.ID, after)
 		}
 		if batch.State == "closed" {
+			// Drain all buffered frames before sending the final exit event.
+			if len(batch.Frames) > 0 {
+				continue
+			}
 			if batch.ErrorCode != "" {
 				writeShellWebControl(connection, map[string]any{
 					"type": "error", "code": batch.ErrorCode, "detail": batch.ErrorDetail,
@@ -284,11 +349,11 @@ func (s *Server) bridgeShellWeb(ctx context.Context, connection *websocket.Conn,
 			return
 		}
 		select {
-		case <-ctx.Done():
+		case <-bridgeCtx.Done():
 			return
 		case <-readDone:
 			return
-		case <-time.After(20 * time.Millisecond):
+		default:
 		}
 	}
 }
@@ -316,6 +381,9 @@ func writeShellWebControl(connection *websocket.Conn, payload map[string]any) {
 }
 
 func (s *Server) signShellWebTicket(ticket shellWebTicket) (string, error) {
+	if ticket.ID == "" {
+		ticket.ID = uuid.NewString()
+	}
 	key := s.shellWebTicketKey()
 	if key == nil {
 		return "", errors.New("shell ticket key is not configured")
@@ -354,7 +422,7 @@ func (s *Server) verifyShellWebTicket(token string) (shellWebTicket, error) {
 	if err := json.Unmarshal(payload, &ticket); err != nil {
 		return shellWebTicket{}, errors.New("invalid ticket payload")
 	}
-	if ticket.UserID == "" || ticket.WorkspaceID == "" || ticket.Target.WorkspaceID != ticket.WorkspaceID {
+	if ticket.ID == "" || ticket.UserID == "" || ticket.WorkspaceID == "" || ticket.Target.WorkspaceID != ticket.WorkspaceID {
 		return shellWebTicket{}, errors.New("invalid ticket claims")
 	}
 	if ticket.ExpiresAt <= s.now().Unix() {
@@ -371,6 +439,17 @@ func (s *Server) shellWebTicketKey() []byte {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte("podgents/shell-web-ticket/key/v1"))
 	return mac.Sum(nil)
+}
+
+func shellTargetLookupRef(target shell.Target) string {
+	if target.Kind == shell.KindPod {
+		ref := "pod/" + target.ClusterID + "/" + target.Namespace + "/" + target.Pod
+		if target.Container != "" {
+			ref += ":" + target.Container
+		}
+		return ref
+	}
+	return "machine/" + target.MachineID
 }
 
 func describeShellWebError(err error) string {

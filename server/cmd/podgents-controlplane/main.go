@@ -334,6 +334,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Alerting engine: syncs built-in alert rules, evaluates due rules, and dispatches alert notifications.
 	go services.alertingEngine.Run(ctx)
 
+	// Ops incident reaper: closes abandoned or timed-out autonomous ops incidents.
+	go services.ops.StartReaper(ctx, time.Minute)
+
 	// Interrupted release recovery: verifies or finalizes releases left deploying when the control plane
 	// restarts, then closes the deploys whose release they finalized so no row stays open.
 	go func() {
@@ -623,8 +626,10 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	monitoringStore := monitoring.NewPGStore(store.Pool(), logger)
 	monitoringService := monitoring.New(store.Pool(), monitoringStore, secretVault, logger)
 	monitoringCollector := monitoring.NewCollector(store.Pool(), monitoringService, infraService, logger)
+	mailer := mail.New(cfg.Auth.Mail)
 	alertingService := alerting.New(store.Pool(), monitoringStore, notificationService, secretVault, logger)
 	alertingService.SetPublicURL(cfg.HTTP.PublicURL)
+	alertingService.SetMailer(mailer)
 	alertingEngine := alerting.NewEngine(alertingService, logger)
 	opsService := ops.New(store.Pool(), topicService, agentService, notificationService, logger)
 	publisher.Observers = append(publisher.Observers, opsService)
@@ -685,7 +690,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		skills:              skillService,
 		machines:            machineService,
 		idempotency:         idempotency.New(store.Pool(), 24*time.Hour),
-		mailer:              mail.New(cfg.Auth.Mail),
+		mailer:              mailer,
 		topics:              topicService,
 		runs:                runService,
 		infra:               infraService,

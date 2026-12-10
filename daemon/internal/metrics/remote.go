@@ -196,6 +196,10 @@ func (w *controlPlaneWriter) write(ctx context.Context, series []prompb.TimeSeri
 		if plugin == "" {
 			plugin = strings.TrimPrefix(labels["podgents_collector"], "categraf.")
 		}
+		if targetKind != "machine" && !isHostInputPlugin(plugin) {
+			delete(labels, "podgents_host_id")
+			delete(labels, "agent_hostname")
+		}
 		for _, pt := range ts.Samples {
 			sampleTS := now
 			if pt.Timestamp > 0 {

@@ -12,6 +12,7 @@ import {
   monitoringFiltersEqual,
   normalizeMonitoringFilterState,
   resolvePanelQueryFilter,
+  resolvePanelUnit,
   toApiMonitoringFilter,
 } from "@/lib/monitoringPanels";
 
@@ -143,15 +144,33 @@ describe("monitoring dashboard and panel filters", () => {
   it("round-trips dashboard filters between API and UI shapes", () => {
     const api = toApiMonitoringFilter({
       clusterIds: [" c1 ", "c1"],
+      environmentIds: ["env-1"],
       machineIds: ["m1"],
       labels: { cpu: ["cpu-total", "cpu-total"] },
     });
     const back = fromApiMonitoringFilter(api);
     expect(back).toEqual({
       clusterIds: ["c1"],
+      environmentIds: ["env-1"],
       machineIds: ["m1"],
       labels: { cpu: ["cpu-total"] },
     });
     expect(monitoringFiltersEqual(back, normalizeMonitoringFilterState(api))).toBe(true);
+  });
+
+  it("classifies disk_inodes_* metrics as count instead of bytes and supports environment/system targets", () => {
+    expect(resolvePanelUnit("auto", "disk_inodes_used")).toBe("number");
+    expect(resolvePanelUnit("auto", "disk_inodes_free")).toBe("number");
+    expect(resolvePanelUnit("auto", "disk_used")).toBe("bytes");
+    expect(resolvePanelUnit("auto", "disk_used_percent")).toBe("percent");
+
+    const envResolved = resolvePanelQueryFilter({ targetKind: "environment" }, { environmentIds: ["env-prod"] });
+    expect(envResolved).toMatchObject({ targetKind: "environment", targetIds: ["env-prod"], impossible: false });
+
+    const appEnvNarrow = resolvePanelQueryFilter({ targetKind: "app" }, { environmentIds: ["env-prod"] });
+    expect(appEnvNarrow.labels).toEqual({ environment_id: ["env-prod"] });
+
+    const sysResolved = resolvePanelQueryFilter({ targetKind: "system" }, { clusterIds: ["c1"], machineIds: ["m1"] });
+    expect(sysResolved).toMatchObject({ targetKind: "system", targetIds: undefined, clusterIds: undefined, impossible: false });
   });
 });

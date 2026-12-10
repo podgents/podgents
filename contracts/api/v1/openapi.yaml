@@ -78,6 +78,14 @@ tags:
     description: 应用、构建、配置与发布
   - name: stats
     description: 统计与导出
+  - name: monitoring
+    description: 监控采集、指标查询与自定义表盘
+  - name: alerting
+    description: 告警规则、告警事件、屏蔽、订阅与通知通道
+  - name: ops
+    description: 负责智能体指派、自动处置、巡检与操作审计
+  - name: logs
+    description: 统一日志查询与实时流
 security:
   - bearerAuth: []
 paths:
@@ -7403,7 +7411,7 @@ paths:
       parameters:
         - name: target_kind
           in: query
-          schema: { type: string, enum: [machine, cluster, app, container] }
+          schema: { type: string, enum: [machine, cluster, environment, app, container, system] }
         - name: target_id
           in: query
           schema: { type: string }
@@ -7495,12 +7503,1443 @@ paths:
         - name: agg
           in: query
           schema: { type: string, enum: [avg, max, min, sum, last] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 5000 }
+          description: Maximum number of series returned (default 100, capped at 5000)
       responses:
         "200":
           description: Downsampled series points
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MonitoringQueryResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/monitoring/dashboards:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [monitoring]
+      operationId: listMonitoringDashboards
+      summary: List workspace monitoring dashboards
+      description: Requires infra.read.
+      responses:
+        "200":
+          description: Monitoring dashboards
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/MonitoringDashboard" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [monitoring]
+      operationId: createMonitoringDashboard
+      summary: Create a workspace monitoring dashboard
+      description: Requires infra.machine.collector.configure.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MonitoringDashboardInput" }
+      responses:
+        "201":
+          description: Created dashboard
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MonitoringDashboard" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/monitoring/dashboards/{dashboard_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: dashboard_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [monitoring]
+      operationId: getMonitoringDashboard
+      summary: Get one workspace monitoring dashboard
+      description: Requires infra.read.
+      responses:
+        "200":
+          description: Monitoring dashboard
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MonitoringDashboard" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [monitoring]
+      operationId: updateMonitoringDashboard
+      summary: Update a workspace monitoring dashboard
+      description: Requires infra.machine.collector.configure.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MonitoringDashboardInput" }
+      responses:
+        "200":
+          description: Updated dashboard
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MonitoringDashboard" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [monitoring]
+      operationId: deleteMonitoringDashboard
+      summary: Delete a workspace monitoring dashboard
+      description: Requires infra.machine.collector.configure.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: Deleted
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/logs:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [logs]
+      operationId: queryWorkspaceLogs
+      summary: Query or live-stream unified workspace logs
+      description: Requires app.logs.read. Set follow=true for Server-Sent Events streaming.
+      parameters:
+        - name: source
+          in: query
+          schema: { type: string }
+        - name: resource_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: app_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: environment_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: cluster_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: pod
+          in: query
+          schema: { type: string }
+        - name: container
+          in: query
+          schema: { type: string }
+        - name: level
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 2000 }
+        - name: follow
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Matching log entries or SSE stream
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LogQueryResult" }
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/logs:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/AppID" }
+      - { $ref: "#/components/parameters/EnvironmentID" }
+    get:
+      tags: [logs]
+      operationId: queryAppEnvironmentLogs
+      summary: Query or live-stream persisted logs for an app environment
+      description: Requires app.logs.read. Set follow=true for Server-Sent Events streaming.
+      parameters:
+        - name: cluster_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: pod
+          in: query
+          schema: { type: string }
+        - name: container
+          in: query
+          schema: { type: string }
+        - name: level
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 2000 }
+        - name: follow
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Matching log entries or SSE stream
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LogQueryResult" }
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/summary:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+    get:
+      tags: [infra]
+      operationId: getClusterK8sSummary
+      summary: Get Kubernetes object counts and cluster summary
+      description: Requires infra.read.
+      responses:
+        "200":
+          description: Cluster Kubernetes summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KubeSummary" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/resources/{kind}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+      - name: kind
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [infra]
+      operationId: listClusterK8sResources
+      summary: List Kubernetes resources of a given kind
+      description: Requires infra.read.
+      parameters:
+        - name: namespace
+          in: query
+          schema: { type: string }
+        - name: label_selector
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Kubernetes resource list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/KubeResourceItem" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/resource:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+    get:
+      tags: [infra]
+      operationId: getClusterK8sResource
+      summary: Get one Kubernetes resource manifest and metadata
+      description: Requires infra.read.
+      parameters:
+        - name: kind
+          in: query
+          required: true
+          schema: { type: string }
+        - name: namespace
+          in: query
+          schema: { type: string }
+        - name: name
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Kubernetes resource detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KubeResourceDetail" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [infra]
+      operationId: updateClusterK8sResource
+      summary: Update one Kubernetes resource from YAML
+      description: Requires infra.cluster.node.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, name, yaml]
+              properties:
+                kind: { type: string }
+                namespace: { type: string }
+                name: { type: string }
+                yaml: { type: string }
+      responses:
+        "200":
+          description: Updated resource detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KubeResourceDetail" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [infra]
+      operationId: deleteClusterK8sResource
+      summary: Delete one Kubernetes resource
+      description: Requires infra.cluster.node.manage.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - name: kind
+          in: query
+          required: true
+          schema: { type: string }
+        - name: namespace
+          in: query
+          schema: { type: string }
+        - name: name
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: Deleted
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/apply:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+    post:
+      tags: [infra]
+      operationId: applyClusterK8sYAML
+      summary: Apply raw Kubernetes YAML manifests
+      description: Requires infra.cluster.node.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [yaml]
+              properties:
+                yaml: { type: string }
+                namespace: { type: string }
+      responses:
+        "200":
+          description: Apply results
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/workloads/scale:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+    post:
+      tags: [infra]
+      operationId: scaleClusterK8sWorkload
+      summary: Scale a Kubernetes Deployment or StatefulSet
+      description: Requires infra.cluster.node.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, namespace, name, replicas]
+              properties:
+                kind: { type: string }
+                namespace: { type: string }
+                name: { type: string }
+                replicas: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Workload scaled
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/workloads/restart:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+    post:
+      tags: [infra]
+      operationId: restartClusterK8sWorkload
+      summary: Rollout-restart a Kubernetes workload
+      description: Requires infra.cluster.node.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, namespace, name]
+              properties:
+                kind: { type: string }
+                namespace: { type: string }
+                name: { type: string }
+      responses:
+        "200":
+          description: Workload restart triggered
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/nodes/cordon:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+    post:
+      tags: [infra]
+      operationId: cordonClusterK8sNode
+      summary: Cordon or uncordon a Kubernetes node
+      description: Requires infra.cluster.node.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, unschedulable]
+              properties:
+                name: { type: string }
+                unschedulable: { type: boolean }
+      responses:
+        "200":
+          description: Node scheduling updated
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/namespaces:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+    post:
+      tags: [infra]
+      operationId: createClusterK8sNamespace
+      summary: Create a Kubernetes namespace
+      description: Requires infra.cluster.node.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                labels:
+                  type: object
+                  additionalProperties: { type: string }
+      responses:
+        "201":
+          description: Namespace created
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/cronjobs/trigger:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+    post:
+      tags: [infra]
+      operationId: triggerClusterK8sCronJob
+      summary: Trigger an immediate Job from a Kubernetes CronJob
+      description: Requires infra.cluster.node.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [namespace, name]
+              properties:
+                namespace: { type: string }
+                name: { type: string }
+      responses:
+        "201":
+          description: Job created
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/clusters/{cluster_id}/k8s/pods/{namespace}/{pod}/logs:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ClusterID" }
+      - name: namespace
+        in: path
+        required: true
+        schema: { type: string }
+      - name: pod
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [infra]
+      operationId: getClusterK8sPodLogs
+      summary: Fetch logs for any pod in the cluster
+      description: Requires infra.cluster.node.manage.
+      parameters:
+        - name: container
+          in: query
+          schema: { type: string }
+        - name: tail_lines
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: previous
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Pod logs
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/summary:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [alerting]
+      operationId: getAlertingSummary
+      summary: Get live alert counts and rule summary
+      description: Requires infra.read.
+      responses:
+        "200":
+          description: Alert summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertSummary" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/presets:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [alerting]
+      operationId: listAlertingPresets
+      summary: List built-in alert rule presets
+      description: Requires infra.read.
+      responses:
+        "200":
+          description: Alert presets
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AlertRulePreset" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/rules:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [alerting]
+      operationId: listAlertingRules
+      summary: List alert rules
+      description: Requires infra.read, or app.read / app.metrics.read for app-scoped rules.
+      parameters:
+        - name: scope_kind
+          in: query
+          schema: { type: string, enum: [machine, cluster, environment, app, system] }
+        - name: scope_id
+          in: query
+          schema: { type: string }
+        - name: builtin
+          in: query
+          schema: { type: string, enum: ["true", "false"] }
+        - name: severity
+          in: query
+          schema: { type: string, enum: [critical, warning, info] }
+        - name: enabled
+          in: query
+          schema: { type: string, enum: ["true", "false"] }
+        - name: q
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Alert rules
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AlertRule" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [alerting]
+      operationId: createAlertingRule
+      summary: Create an alert rule
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertRuleInput" }
+      responses:
+        "201":
+          description: Created alert rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertRule" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/rules/preview:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    post:
+      tags: [alerting]
+      operationId: previewAlertingRule
+      summary: Preview a rule expression against live metrics
+      description: Requires infra.read.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertRuleInput" }
+      responses:
+        "200":
+          description: Rule evaluation preview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertRulePreviewResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/rules/{rule_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: rule_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [alerting]
+      operationId: getAlertingRule
+      summary: Get one alert rule
+      description: Requires infra.read, or app.read / app.metrics.read for app-scoped rules.
+      responses:
+        "200":
+          description: Alert rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertRule" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [alerting]
+      operationId: updateAlertingRule
+      summary: Update an alert rule
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertRuleInput" }
+      responses:
+        "200":
+          description: Updated alert rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertRule" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [alerting]
+      operationId: deleteAlertingRule
+      summary: Delete a custom alert rule
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: Deleted
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/rules/{rule_id}/toggle:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: rule_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [alerting]
+      operationId: toggleAlertingRule
+      summary: Enable or disable an alert rule
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: Updated alert rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertRule" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/rules/{rule_id}/reset:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: rule_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [alerting]
+      operationId: resetAlertingRule
+      summary: Reset a built-in alert rule to its defaults
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: Reset alert rule
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertRule" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/events:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [alerting]
+      operationId: listAlertingEvents
+      summary: List alert events
+      description: Requires infra.read, or app.read / app.metrics.read for app-scoped events.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, history, all] }
+        - name: severity
+          in: query
+          schema: { type: string, enum: [critical, warning, info] }
+        - name: scope_kind
+          in: query
+          schema: { type: string, enum: [machine, cluster, environment, app, system] }
+        - name: scope_id
+          in: query
+          schema: { type: string }
+        - name: rule_id
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500 }
+      responses:
+        "200":
+          description: Alert events
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AlertEvent" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/events/{event_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: event_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [alerting]
+      operationId: getAlertingEvent
+      summary: Get alert event detail, timeline activities, and deliveries
+      description: Requires infra.read, or app.read / app.metrics.read for app-scoped events.
+      responses:
+        "200":
+          description: Alert event detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertEventDetail" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/events/{event_id}/metrics:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: event_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [alerting]
+      operationId: getAlertingEventMetrics
+      summary: Get drill-down metric series around an alert event
+      description: Requires infra.read, or app.read / app.metrics.read for app-scoped events.
+      parameters:
+        - name: pad_minutes
+          in: query
+          schema: { type: integer, minimum: 5, maximum: 1440 }
+      responses:
+        "200":
+          description: Alert drill-down metrics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertDrilldownMetrics" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/events/{event_id}/ack:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: event_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [alerting]
+      operationId: ackAlertingEvent
+      summary: Acknowledge a firing alert event
+      description: Requires infra.alert.respond.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "200":
+          description: Updated alert event detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertEventDetail" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/events/{event_id}/unack:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: event_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [alerting]
+      operationId: unackAlertingEvent
+      summary: Clear acknowledgement on an alert event
+      description: Requires infra.alert.respond.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "200":
+          description: Updated alert event detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertEventDetail" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/events/{event_id}/resolve:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: event_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [alerting]
+      operationId: resolveAlertingEvent
+      summary: Resolve an alert event manually
+      description: Requires infra.alert.respond.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "200":
+          description: Updated alert event detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertEventDetail" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/events/{event_id}/close:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: event_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [alerting]
+      operationId: closeAlertingEvent
+      summary: Close a resolved alert event
+      description: Requires infra.alert.respond.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "200":
+          description: Updated alert event detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertEventDetail" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/events/{event_id}/comment:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: event_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [alerting]
+      operationId: commentAlertingEvent
+      summary: Add an investigation comment to an alert event
+      description: Requires infra.alert.respond.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string }
+      responses:
+        "200":
+          description: Updated alert event detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertEventDetail" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/silences:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [alerting]
+      operationId: listAlertingSilences
+      summary: List alert silences
+      description: Requires infra.read.
+      parameters:
+        - name: active
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Alert silences
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AlertSilence" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [alerting]
+      operationId: createAlertingSilence
+      summary: Create an alert silence window
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertSilenceInput" }
+      responses:
+        "201":
+          description: Created silence
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertSilence" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/silences/{silence_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: silence_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [alerting]
+      operationId: deleteAlertingSilence
+      summary: Expire an alert silence immediately
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: Expired
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/subscriptions:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [alerting]
+      operationId: listAlertingSubscriptions
+      summary: List the caller's alert subscriptions
+      description: Requires infra.read.
+      responses:
+        "200":
+          description: Alert subscriptions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AlertSubscription" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [alerting]
+      operationId: upsertAlertingSubscription
+      summary: Create or update an alert subscription for the caller
+      description: Requires infra.read.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertSubscriptionInput" }
+      responses:
+        "200":
+          description: Saved subscription
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertSubscription" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/subscriptions/batch:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    post:
+      tags: [alerting]
+      operationId: batchAlertingSubscriptions
+      summary: Batch subscribe or unsubscribe alert rules and targets
+      description: Requires infra.read.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, items]
+              properties:
+                action: { type: string, enum: [subscribe, unsubscribe] }
+                items:
+                  type: array
+                  items: { $ref: "#/components/schemas/AlertSubscriptionInput" }
+      responses:
+        "200":
+          description: Batch operation result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [affected]
+                properties:
+                  affected: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/subscriptions/{subscription_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: subscription_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [alerting]
+      operationId: deleteAlertingSubscription
+      summary: Delete an alert subscription
+      description: Requires infra.read.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: Deleted
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/channels:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [alerting]
+      operationId: listAlertingChannels
+      summary: List alert notification channels and available provider catalog
+      description: Requires infra.read.
+      responses:
+        "200":
+          description: Alert channels and catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [channels, catalog]
+                properties:
+                  channels:
+                    type: array
+                    items: { $ref: "#/components/schemas/AlertChannel" }
+                  catalog:
+                    type: array
+                    items: { $ref: "#/components/schemas/AlertChannelDescriptor" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [alerting]
+      operationId: createAlertingChannel
+      summary: Create an external alert notification channel
+      description: Requires infra.alert.manage. Supports feishu, wecom, webhook, and email.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertChannelInput" }
+      responses:
+        "201":
+          description: Created channel
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertChannel" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/channels/{channel_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: channel_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [alerting]
+      operationId: updateAlertingChannel
+      summary: Update an alert notification channel
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertChannelInput" }
+      responses:
+        "200":
+          description: Updated channel
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlertChannel" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [alerting]
+      operationId: deleteAlertingChannel
+      summary: Delete an alert notification channel
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: Deleted
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/alerting/channels/{channel_id}/test:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: channel_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [alerting]
+      operationId: testAlertingChannel
+      summary: Send a test alert through a configured notification channel
+      description: Requires infra.alert.manage.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: Test delivery succeeded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/overview:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [ops]
+      operationId: getOpsOverview
+      summary: Get autonomous ops overview scoped to caller permissions
+      description: Requires infra.read, app.read, or project.read.
+      responses:
+        "200":
+          description: Autonomous ops overview
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpsOverview" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/assignments:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [ops]
+      operationId: listOpsAssignments
+      summary: List responsible-agent assignments
+      description: Requires infra.read, app.read, or project.read. Results are scoped to authorized objects.
+      parameters:
+        - name: object_kind
+          in: query
+          schema: { type: string, enum: [machine, cluster, environment, app, project] }
+        - name: object_id
+          in: query
+          schema: { type: string }
+        - name: agent_id
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Assignments
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/OpsAssignment" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [ops]
+      operationId: upsertOpsAssignment
+      summary: Assign or update a responsible agent for an object
+      description: Interactive human session only; requires management permission on the target object.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OpsAssignmentInput" }
+      responses:
+        "200":
+          description: Saved assignment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpsAssignment" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/assignments/{object_kind}/{object_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: object_kind
+        in: path
+        required: true
+        schema: { type: string, enum: [machine, cluster, environment, app, project] }
+      - name: object_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [ops]
+      operationId: deleteOpsAssignment
+      summary: Remove a responsible-agent assignment
+      description: Interactive human session only; requires management permission on the target object.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: Deleted
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/objects/{object_kind}/{object_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: object_kind
+        in: path
+        required: true
+        schema: { type: string, enum: [machine, cluster, environment, app, project] }
+      - name: object_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [ops]
+      operationId: getOpsObjectDetail
+      summary: Get resolved responsible agent, permissions, recent incidents, and actions for an object
+      description: Requires read permission on the target object.
+      responses:
+        "200":
+          description: Object ops detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpsObjectDetail" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/objects/{object_kind}/{object_id}/patrol:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: object_kind
+        in: path
+        required: true
+        schema: { type: string, enum: [machine, cluster, environment, app, project] }
+      - name: object_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [ops]
+      operationId: triggerOpsPatrol
+      summary: Trigger an on-demand patrol by the responsible agent
+      description: Interactive human session only; requires management permission on the target object.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "201":
+          description: Patrol incident created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpsIncident" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/alerts/{event_id}/dispatch:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: event_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [ops]
+      operationId: dispatchOpsAlert
+      summary: Dispatch an alert event to the target's responsible agent
+      description: Interactive human session only; requires infra.alert.respond.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "201":
+          description: Incident dispatched
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpsIncident" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/incidents:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [ops]
+      operationId: listOpsIncidents
+      summary: List autonomous ops incidents
+      description: Requires infra.read, app.read, or project.read. Results are scoped to authorized objects.
+      parameters:
+        - name: object_kind
+          in: query
+          schema: { type: string, enum: [machine, cluster, environment, app, project] }
+        - name: object_id
+          in: query
+          schema: { type: string }
+        - name: agent_id
+          in: query
+          schema: { type: string }
+        - name: alert_event_id
+          in: query
+          schema: { type: string }
+        - name: state
+          in: query
+          schema: { type: string, enum: [queued, investigating, acting, awaiting_approval, resolved, failed, cancelled] }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        "200":
+          description: Incidents
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/OpsIncident" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/incidents/{incident_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - name: incident_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [ops]
+      operationId: getOpsIncident
+      summary: Get one autonomous ops incident with recorded actions
+      description: Requires read permission on the incident's target object.
+      responses:
+        "200":
+          description: Incident detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpsIncident" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/ops/actions:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+    get:
+      tags: [ops]
+      operationId: listOpsActions
+      summary: List recorded autonomous agent actions
+      description: Requires infra.read, app.read, or project.read. Results are scoped to authorized objects.
+      parameters:
+        - name: agent_id
+          in: query
+          schema: { type: string }
+        - name: object_kind
+          in: query
+          schema: { type: string, enum: [machine, cluster, environment, app, project, ingress, certificate] }
+        - name: object_id
+          in: query
+          schema: { type: string }
+        - name: incident_id
+          in: query
+          schema: { type: string }
+        - name: auth_mode
+          in: query
+          schema: { type: string, enum: [pregranted, elevated] }
+        - name: outcome
+          in: query
+          schema: { type: string, enum: [succeeded, failed, denied, awaiting_approval] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500 }
+      responses:
+        "200":
+          description: Recorded agent actions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/OpsActionRecord" }
         default: { $ref: "#/components/responses/Error" }
 
 components:
@@ -12230,3 +13669,439 @@ components:
       type: object
       description: 见 contracts/schema/v1/event-envelope.schema.json（本处仅声明引用，避免两份定义漂移）
       additionalProperties: true
+
+    MonitoringDashboard:
+      type: object
+      required: [id, workspace_id, name, time_range, refresh_seconds, is_default, panels, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        time_range: { type: string, enum: [15m, 1h, 6h, 24h, 7d] }
+        refresh_seconds: { type: integer }
+        is_default: { type: boolean }
+        filters:
+          type: object
+          properties:
+            cluster_ids: { type: array, items: { type: string } }
+            environment_ids: { type: array, items: { type: string } }
+            machine_ids: { type: array, items: { type: string } }
+            app_ids: { type: array, items: { type: string } }
+            labels:
+              type: object
+              additionalProperties: { type: array, items: { type: string } }
+        panels:
+          type: array
+          items: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    MonitoringDashboardInput:
+      type: object
+      required: [name, panels]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        time_range: { type: string, enum: [15m, 1h, 6h, 24h, 7d] }
+        refresh_seconds: { type: integer }
+        is_default: { type: boolean }
+        filters: { type: object, additionalProperties: true }
+        panels:
+          type: array
+          items: { type: object, additionalProperties: true }
+
+    LogEntry:
+      type: object
+      required: [id, ts, source, level, message]
+      properties:
+        id: { type: integer, format: int64 }
+        ts: { type: string, format: date-time }
+        source: { type: string }
+        level: { type: string }
+        message: { type: string }
+        resource_id: { type: string }
+        scope: { type: object, additionalProperties: { type: string } }
+        fields: { type: object, additionalProperties: true }
+
+    LogQueryResult:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/LogEntry" }
+        next_cursor: { type: string }
+        has_more: { type: boolean }
+
+    KubeSummary:
+      type: object
+      additionalProperties: true
+
+    KubeResourceItem:
+      type: object
+      additionalProperties: true
+
+    KubeResourceDetail:
+      type: object
+      additionalProperties: true
+
+    AlertSummary:
+      type: object
+      required: [firing_total, firing_critical, firing_warning, firing_info, acknowledged, resolved_24h, active_silences, total_rules, enabled_rules]
+      properties:
+        firing_total: { type: integer }
+        firing_critical: { type: integer }
+        firing_warning: { type: integer }
+        firing_info: { type: integer }
+        acknowledged: { type: integer }
+        resolved_24h: { type: integer }
+        active_silences: { type: integer }
+        total_rules: { type: integer }
+        enabled_rules: { type: integer }
+        by_scope:
+          type: object
+          additionalProperties: { type: integer }
+
+    AlertRulePreset:
+      type: object
+      additionalProperties: true
+
+    AlertRule:
+      type: object
+      required: [id, workspace_id, name, scope_kind, enabled, severity, query_mode, compiled_promql, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        scope_kind: { type: string, enum: [machine, cluster, environment, app, system] }
+        scope_id: { type: string }
+        target_name: { type: string }
+        is_builtin: { type: boolean }
+        builtin_key: { type: string }
+        preset_id: { type: string }
+        enabled: { type: boolean }
+        severity: { type: string, enum: [critical, warning, info] }
+        query_mode: { type: string, enum: [visual, promql] }
+        metric_name: { type: string }
+        aggregation: { type: string }
+        window_seconds: { type: integer }
+        operator: { type: string }
+        threshold: { type: number }
+        promql_expr: { type: string }
+        compiled_promql: { type: string }
+        eval_interval_seconds: { type: integer }
+        for_seconds: { type: integer }
+        repeat_interval_seconds: { type: integer }
+        notify_on_resolve: { type: boolean }
+        active_alert_count: { type: integer }
+        subscribed: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AlertRuleInput:
+      type: object
+      required: [name, scope_kind, severity, query_mode]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        scope_kind: { type: string, enum: [machine, cluster, environment, app, system] }
+        scope_id: { type: string }
+        enabled: { type: boolean }
+        severity: { type: string, enum: [critical, warning, info] }
+        query_mode: { type: string, enum: [visual, promql] }
+        metric_name: { type: string }
+        aggregation: { type: string }
+        window_seconds: { type: integer }
+        label_matchers:
+          type: array
+          items: { type: object, additionalProperties: true }
+        operator: { type: string }
+        threshold: { type: number }
+        no_data_behavior: { type: string, enum: [ignore, alert] }
+        promql_expr: { type: string }
+        eval_interval_seconds: { type: integer }
+        for_seconds: { type: integer }
+        repeat_interval_seconds: { type: integer }
+        notify_on_resolve: { type: boolean }
+        labels: { type: object, additionalProperties: { type: string } }
+        annotations: { type: object, additionalProperties: { type: string } }
+
+    AlertRulePreviewResult:
+      type: object
+      required: [valid, compiled_promql, series_count, firing_count, series]
+      properties:
+        valid: { type: boolean }
+        compiled_promql: { type: string }
+        error: { type: string }
+        series_count: { type: integer }
+        firing_count: { type: integer }
+        series:
+          type: array
+          items: { type: object, additionalProperties: true }
+
+    AlertEvent:
+      type: object
+      required: [id, workspace_id, rule_name, scope_kind, severity, state, started_at, last_eval_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        rule_id: { type: string }
+        fingerprint: { type: string }
+        rule_name: { type: string }
+        scope_kind: { type: string }
+        scope_id: { type: string }
+        target_name: { type: string }
+        severity: { type: string, enum: [critical, warning, info] }
+        state: { type: string, enum: [firing, acknowledged, resolved, closed] }
+        metric_name: { type: string }
+        trigger_expr: { type: string }
+        trigger_value: { type: number }
+        threshold: { type: number }
+        operator: { type: string }
+        labels: { type: object, additionalProperties: { type: string } }
+        annotations: { type: object, additionalProperties: { type: string } }
+        started_at: { type: string, format: date-time }
+        last_eval_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time }
+        notify_count: { type: integer }
+        silenced: { type: boolean }
+        silenced_by_id: { type: string }
+
+    AlertEventDetail:
+      type: object
+      required: [event, activities, deliveries]
+      properties:
+        event: { $ref: "#/components/schemas/AlertEvent" }
+        activities:
+          type: array
+          items: { type: object, additionalProperties: true }
+        deliveries:
+          type: array
+          items: { type: object, additionalProperties: true }
+
+    AlertDrilldownMetrics:
+      type: object
+      required: [event_id, from, to, companions]
+      properties:
+        event_id: { type: string }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        primary: { $ref: "#/components/schemas/MonitoringQueryResult" }
+        companions:
+          type: array
+          items: { $ref: "#/components/schemas/MonitoringQueryResult" }
+
+    AlertSilence:
+      type: object
+      required: [id, workspace_id, name, starts_at, ends_at, status, created_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        name: { type: string }
+        comment: { type: string }
+        scope_kind: { type: string }
+        scope_id: { type: string }
+        rule_id: { type: string }
+        severity: { type: string }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        status: { type: string, enum: [active, pending, expired] }
+        created_at: { type: string, format: date-time }
+
+    AlertSilenceInput:
+      type: object
+      properties:
+        name: { type: string }
+        comment: { type: string }
+        scope_kind: { type: string }
+        scope_id: { type: string }
+        rule_id: { type: string }
+        event_id: { type: string }
+        severity: { type: string }
+        duration_minutes: { type: integer, minimum: 1 }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+
+    AlertSubscription:
+      type: object
+      required: [id, workspace_id, user_id, target_type, enabled, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        user_id: { type: string }
+        target_type: { type: string, enum: [rule, object, scope] }
+        scope_kind: { type: string }
+        scope_id: { type: string }
+        rule_id: { type: string }
+        severities: { type: array, items: { type: string } }
+        channel_ids: { type: array, items: { type: string } }
+        enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AlertSubscriptionInput:
+      type: object
+      required: [target_type]
+      properties:
+        target_type: { type: string, enum: [rule, object, scope] }
+        scope_kind: { type: string }
+        scope_id: { type: string }
+        rule_id: { type: string }
+        severities: { type: array, items: { type: string } }
+        channel_ids: { type: array, items: { type: string } }
+        enabled: { type: boolean }
+
+    AlertChannel:
+      type: object
+      required: [id, workspace_id, name, channel_type, enabled, is_default, config, has_secrets, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        name: { type: string }
+        channel_type: { type: string }
+        enabled: { type: boolean }
+        is_default: { type: boolean }
+        config: { type: object, additionalProperties: true }
+        has_secrets: { type: boolean }
+        secret_fields: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AlertChannelInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        channel_type: { type: string }
+        enabled: { type: boolean }
+        config: { type: object, additionalProperties: true }
+        secrets: { type: object, additionalProperties: { type: string } }
+        clear_secrets: { type: array, items: { type: string } }
+        secret_operation: { type: string, enum: [keep, set, clear] }
+
+    AlertChannelDescriptor:
+      type: object
+      required: [type, name, available, built_in]
+      properties:
+        type: { type: string }
+        name: { type: object, additionalProperties: { type: string } }
+        available: { type: boolean }
+        built_in: { type: boolean }
+        fields:
+          type: array
+          items: { type: object, additionalProperties: true }
+
+    OpsOverview:
+      type: object
+      required: [assigned_objects, active_agents, active_incidents, resolved_incidents_24h, autonomous_actions_24h, awaiting_approvals, on_duty_agents]
+      properties:
+        assigned_objects: { type: integer }
+        active_agents: { type: integer }
+        active_incidents: { type: integer }
+        resolved_incidents_24h: { type: integer }
+        autonomous_actions_24h: { type: integer }
+        awaiting_approvals: { type: integer }
+        on_duty_agents:
+          type: array
+          items: { type: object, additionalProperties: true }
+
+    OpsAssignment:
+      type: object
+      required: [id, workspace_id, object_kind, object_id, agent_id, autonomy_mode, alert_severities, cooldown_seconds, notify_on_action]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        object_kind: { type: string, enum: [machine, cluster, environment, app, project] }
+        object_id: { type: string }
+        object_name: { type: string }
+        agent_id: { type: string }
+        agent_name: { type: string }
+        agent_enabled: { type: boolean }
+        autonomy_mode: { type: string, enum: [auto, observe] }
+        alert_severities: { type: array, items: { type: string } }
+        cooldown_seconds: { type: integer }
+        notify_on_action: { type: boolean }
+        note: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    OpsAssignmentInput:
+      type: object
+      required: [object_kind, object_id, agent_id]
+      properties:
+        object_kind: { type: string, enum: [machine, cluster, environment, app, project] }
+        object_id: { type: string }
+        agent_id: { type: string }
+        autonomy_mode: { type: string, enum: [auto, observe] }
+        alert_severities: { type: array, items: { type: string } }
+        cooldown_seconds: { type: integer, minimum: 0, maximum: 86400 }
+        notify_on_action: { type: boolean }
+        note: { type: string }
+
+    OpsObjectDetail:
+      type: object
+      required: [resolved, relevant_permissions, recent_incidents, recent_actions]
+      properties:
+        resolved: { type: object, additionalProperties: true }
+        relevant_permissions: { type: array, items: { type: string } }
+        recent_incidents:
+          type: array
+          items: { $ref: "#/components/schemas/OpsIncident" }
+        recent_actions:
+          type: array
+          items: { $ref: "#/components/schemas/OpsActionRecord" }
+
+    OpsIncident:
+      type: object
+      required: [id, workspace_id, object_kind, object_id, agent_id, trigger_kind, state, title, actions_count, started_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        assignment_id: { type: string }
+        object_kind: { type: string }
+        object_id: { type: string }
+        object_name: { type: string }
+        agent_id: { type: string }
+        agent_name: { type: string }
+        trigger_kind: { type: string, enum: [alert, manual_check, alert_resolved] }
+        alert_event_id: { type: string }
+        topic_id: { type: string }
+        run_id: { type: string }
+        state: { type: string, enum: [queued, investigating, acting, awaiting_approval, resolved, failed, cancelled] }
+        title: { type: string }
+        diagnosis: { type: string }
+        resolution: { type: string }
+        actions_count: { type: integer }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        actions:
+          type: array
+          items: { $ref: "#/components/schemas/OpsActionRecord" }
+
+    OpsActionRecord:
+      type: object
+      required: [id, workspace_id, agent_id, permission_point, http_method, target_path, auth_mode, status_code, outcome, created_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        agent_id: { type: string }
+        agent_name: { type: string }
+        run_id: { type: string }
+        topic_id: { type: string }
+        incident_id: { type: string }
+        permission_point: { type: string }
+        http_method: { type: string }
+        target_path: { type: string }
+        object_kind: { type: string }
+        object_id: { type: string }
+        object_name: { type: string }
+        action_label: { type: string }
+        auth_mode: { type: string, enum: [pregranted, elevated] }
+        operation_id: { type: string }
+        status_code: { type: integer }
+        outcome: { type: string, enum: [succeeded, failed, denied, awaiting_approval] }
+        duration_ms: { type: integer }
+        notified: { type: boolean }
+        created_at: { type: string, format: date-time }

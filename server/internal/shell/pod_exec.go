@@ -71,7 +71,7 @@ func (s *Service) claimPodSession(ctx context.Context, sessionID string) (bool, 
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	s.hub.publish(sessionID)
+	s.publishBoth(sessionID)
 	return true, nil
 }
 
@@ -299,10 +299,10 @@ func formatKubeDialError(dialErr error, resp *http.Response) error {
 		}
 		if json.Unmarshal(body, &status) == nil {
 			if msg := strings.TrimSpace(status.Message); msg != "" {
-				return fmt.Errorf("cluster API %d: %s", resp.StatusCode, msg)
+				return fmt.Errorf("cluster API %d: %s", resp.StatusCode, friendlyPodExecError(msg))
 			}
 			if reason := strings.TrimSpace(status.Reason); reason != "" {
-				return fmt.Errorf("cluster API %d: %s", resp.StatusCode, reason)
+				return fmt.Errorf("cluster API %d: %s", resp.StatusCode, friendlyPodExecError(reason))
 			}
 		}
 	}
@@ -511,5 +511,22 @@ func parseKubeExecStatus(payload []byte) (int, string, string) {
 	if detail == "" {
 		detail = strings.TrimSpace(status.Reason)
 	}
-	return 1, "pod_exec_failed", detail
+	return 1, "pod_exec_failed", friendlyPodExecError(detail)
+}
+
+// friendlyPodExecError translates opaque container-runtime missing-shell failures into
+// actionable guidance while preserving the original error detail.
+func friendlyPodExecError(detail string) string {
+	trimmed := strings.TrimSpace(detail)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	missingShell := strings.Contains(lower, "executable file not found") ||
+		((strings.Contains(lower, "no such file or directory") || strings.Contains(lower, "not found")) &&
+			(strings.Contains(lower, `exec: "sh"`) || strings.Contains(lower, "/bin/sh") || strings.Contains(lower, "oci runtime exec failed")))
+	if missingShell {
+		return fmt.Sprintf("container image does not contain a POSIX shell (sh/bash); distroless or minimal containers do not support interactive shell sessions (%s)", trimmed)
+	}
+	return trimmed
 }

@@ -12,6 +12,7 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/contracts/go/v1/authz"
 	"github.com/podgents/podgents/server/internal/auth"
+	"github.com/podgents/podgents/server/internal/ops"
 	"github.com/podgents/podgents/server/internal/runtoken"
 	"github.com/podgents/podgents/server/internal/shell"
 )
@@ -93,6 +94,65 @@ func (s *Server) AuthorizeSSH(ctx context.Context, principal auth.Principal, tar
 		return v1.NewAPIError(decision.Code, details)
 	}
 	return v1.NewAPIError(v1.ErrForbidden, details)
+}
+
+// RecordAgentSSH records an agent-initiated SSH or pod-exec attempt into the ops action log.
+func (s *Server) RecordAgentSSH(ctx context.Context, principal auth.Principal, target shell.Target, sessionID, command, remote, outcome string, statusCode int, actionErr error) {
+	if s == nil || s.Ops == nil || principal.Run == nil {
+		return
+	}
+	run := principal.Run
+	point := v1.PermMachineShell
+	objKind := ops.ObjectMachine
+	objID := target.MachineID
+	if target.Kind == shell.KindPod {
+		point = v1.PermPodExec
+		objKind = ops.ObjectCluster
+		objID = target.ClusterID
+	}
+	topicID := ""
+	if s.Runs != nil {
+		if subject, err := s.Runs.AuthorizeCredential(ctx, run.WorkspaceID, run.RunID, run.AttemptID); err == nil {
+			topicID = subject.TopicID
+		}
+	}
+	reqSummary := map[string]any{
+		"target_kind": target.Kind,
+		"target":      target.Ref(),
+		"remote":      remote,
+		"has_command": strings.TrimSpace(command) != "",
+	}
+	if target.Kind == shell.KindPod {
+		reqSummary["namespace"] = target.Namespace
+		reqSummary["pod"] = target.Pod
+		if target.Container != "" {
+			reqSummary["container"] = target.Container
+		}
+	}
+	respSummary := map[string]any{"status_code": statusCode}
+	if sessionID != "" {
+		respSummary["session_id"] = sessionID
+	}
+	if actionErr != nil {
+		respSummary["error"] = describeShellWebError(actionErr)
+	}
+	s.Ops.RecordAgentAction(context.WithoutCancel(ctx), ops.RecordActionInput{
+		WorkspaceID:     run.WorkspaceID,
+		AgentID:         run.AgentID,
+		RunID:           run.RunID,
+		TopicID:         topicID,
+		DelegatedBy:     run.OriginUserID,
+		PermissionPoint: string(point),
+		HTTPMethod:      "SSH",
+		TargetPath:      target.Ref(),
+		ObjectKind:      objKind,
+		ObjectID:        objID,
+		AuthMode:        ops.AuthPregranted,
+		StatusCode:      statusCode,
+		Outcome:         outcome,
+		RequestSummary:  reqSummary,
+		ResponseSummary: respSummary,
+	})
 }
 
 // shellSSHPath is the WebSocket endpoint carrying the SSH transport on the normal HTTPS listener.

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,10 +21,11 @@ const maxDashboardPanels = 60
 
 // DashboardFilters stores persisted dashboard-level target and label filters.
 type DashboardFilters struct {
-	ClusterIDs []string            `json:"cluster_ids,omitempty"`
-	MachineIDs []string            `json:"machine_ids,omitempty"`
-	AppIDs     []string            `json:"app_ids,omitempty"`
-	Labels     map[string][]string `json:"labels,omitempty"`
+	ClusterIDs     []string            `json:"cluster_ids,omitempty"`
+	EnvironmentIDs []string            `json:"environment_ids,omitempty"`
+	MachineIDs     []string            `json:"machine_ids,omitempty"`
+	AppIDs         []string            `json:"app_ids,omitempty"`
+	Labels         map[string][]string `json:"labels,omitempty"`
 }
 
 // DashboardPanel describes a single visualization panel inside a monitoring dashboard.
@@ -263,13 +265,10 @@ func (s *Service) DeleteDashboard(ctx context.Context, workspaceID, dashboardID,
 
 func normalizeDashboardInput(in DashboardInput) (DashboardInput, error) {
 	name := strings.TrimSpace(in.Name)
-	if name == "" || len(name) > 120 {
+	if name == "" || utf8.RuneCountInString(name) > 120 {
 		return DashboardInput{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "name"})
 	}
-	desc := strings.TrimSpace(in.Description)
-	if len(desc) > 500 {
-		desc = desc[:500]
-	}
+	desc := truncateRunes(strings.TrimSpace(in.Description), 500)
 	timeRange := normalizeDashboardRange(in.TimeRange, false)
 	refresh := in.RefreshSeconds
 	if refresh < 0 || refresh > 3600 {
@@ -292,10 +291,11 @@ func normalizeDashboardInput(in DashboardInput) (DashboardInput, error) {
 
 func normalizeDashboardFilters(in DashboardFilters) DashboardFilters {
 	return DashboardFilters{
-		ClusterIDs: mergeUniqueStrings("", in.ClusterIDs, 100),
-		MachineIDs: mergeUniqueStrings("", in.MachineIDs, 100),
-		AppIDs:     mergeUniqueStrings("", in.AppIDs, 100),
-		Labels:     normalizePanelLabels(in.Labels),
+		ClusterIDs:     mergeUniqueStrings("", in.ClusterIDs, 100),
+		EnvironmentIDs: mergeUniqueStrings("", in.EnvironmentIDs, 100),
+		MachineIDs:     mergeUniqueStrings("", in.MachineIDs, 100),
+		AppIDs:         mergeUniqueStrings("", in.AppIDs, 100),
+		Labels:         normalizePanelLabels(in.Labels),
 	}
 }
 
@@ -316,7 +316,7 @@ func normalizePanelLabels(raw map[string][]string) map[string][]string {
 	sort.Strings(keys)
 	out := make(map[string][]string, len(keys))
 	for _, key := range keys {
-		if len(key) > 128 {
+		if utf8.RuneCountInString(key) > 128 {
 			continue
 		}
 		cleaned := mergeUniqueStrings("", raw[key], 50)
@@ -350,12 +350,12 @@ func normalizeDashboardPanels(panels []DashboardPanel) ([]DashboardPanel, error)
 		if title == "" {
 			title = strings.TrimSpace(p.Metric)
 		}
-		if title == "" || len(title) > 120 {
+		if title == "" || utf8.RuneCountInString(title) > 120 {
 			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": fmt.Sprintf("panels[%d].title", i)})
 		}
 
 		metric := strings.TrimSpace(p.Metric)
-		if metric == "" || len(metric) > 160 {
+		if metric == "" || utf8.RuneCountInString(metric) > 160 {
 			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": fmt.Sprintf("panels[%d].metric", i)})
 		}
 
@@ -443,7 +443,7 @@ func normalizePanelViz(raw string) string {
 
 func normalizePanelTargetKind(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "machine", "cluster", "app", "container":
+	case "machine", "cluster", "environment", "app", "system", "container", "custom":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return "all"

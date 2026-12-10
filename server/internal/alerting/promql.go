@@ -729,9 +729,6 @@ func EvalRuleExpression(
 		return nil, false, err
 	}
 	if res.isScalar {
-		if res.filtered && res.scalar == 0 {
-			return nil, true, nil
-		}
 		return []EvalSample{{
 			TargetKind: scopeKind,
 			TargetID:   scopeID,
@@ -1058,7 +1055,7 @@ func (e *evalContext) evalBinary(n *binaryNode) (evalResult, error) {
 			if CompareFloat(lhs.scalar, n.op, rhs.scalar) {
 				return evalResult{isScalar: true, scalar: lhs.scalar, filtered: true}, nil
 			}
-			return evalResult{isScalar: true, scalar: 0, filtered: true}, nil
+			return evalResult{vector: nil, filtered: true}, nil
 		}
 		v, ok := applyArith(lhs.scalar, n.op, rhs.scalar)
 		if !ok {
@@ -1139,6 +1136,7 @@ func (e *evalContext) fetchInstant(metric string, matchers []LabelMatcher, lookb
 		To:          e.now,
 		StepSeconds: 15,
 		Aggregation: "last",
+		Limit:       2000,
 	})
 	if err != nil {
 		return nil, err
@@ -1172,11 +1170,7 @@ func (e *evalContext) fetchRangeAgg(metric string, matchers []LabelMatcher, wind
 	}
 	eqLabels := exactMatchersMap(matchers)
 	targetKind, targetID := e.queryTargetFilter()
-	step := 15
-	if window > 2*time.Hour {
-		step = 60
-	}
-	res, err := e.store.QueryRange(e.ctx, monitoring.QueryRequest{
+	res, err := e.store.QueryRawRange(e.ctx, monitoring.QueryRequest{
 		WorkspaceID: e.workspaceID,
 		MetricName:  metric,
 		TargetKind:  targetKind,
@@ -1184,8 +1178,7 @@ func (e *evalContext) fetchRangeAgg(metric string, matchers []LabelMatcher, wind
 		Labels:      eqLabels,
 		From:        e.now.Add(-window),
 		To:          e.now,
-		StepSeconds: step,
-		Aggregation: "last",
+		Limit:       2000,
 	})
 	if err != nil {
 		return nil, err
@@ -1259,12 +1252,12 @@ func computeRangeAggregation(agg string, pts []monitoring.QueryPoint) (float64, 
 		return m, true
 	case "delta":
 		if len(pts) < 2 {
-			return 0, true
+			return 0, false
 		}
 		return pts[len(pts)-1].Value - pts[0].Value, true
 	case "increase":
 		if len(pts) < 2 {
-			return 0, true
+			return 0, false
 		}
 		var total float64
 		for i := 1; i < len(pts); i++ {
@@ -1279,22 +1272,25 @@ func computeRangeAggregation(agg string, pts []monitoring.QueryPoint) (float64, 
 		return total, true
 	case "rate":
 		if len(pts) < 2 {
-			return 0, true
+			return 0, false
 		}
 		dt := float64(pts[len(pts)-1].Timestamp-pts[0].Timestamp) / 1000.0
 		if dt <= 0 {
-			return 0, true
+			return 0, false
 		}
-		inc, _ := computeRangeAggregation("increase", pts)
+		inc, ok := computeRangeAggregation("increase", pts)
+		if !ok {
+			return 0, false
+		}
 		return inc / dt, true
 	case "irate":
 		if len(pts) < 2 {
-			return 0, true
+			return 0, false
 		}
 		prev, last := pts[len(pts)-2], pts[len(pts)-1]
 		dt := float64(last.Timestamp-prev.Timestamp) / 1000.0
 		if dt <= 0 {
-			return 0, true
+			return 0, false
 		}
 		diff := last.Value - prev.Value
 		if diff < 0 {

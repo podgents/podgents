@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronRight, Sparkles, Zap } from "lucide-react";
+import { ChevronRight, RotateCw, Sparkles, Zap } from "lucide-react";
 
 import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import {
   getOpsObjectDetail,
   isIncidentActive,
   listOpsIncidents,
+  notifyOpsChanged,
   type OpsIncident,
   type OpsObjectKind,
   type OpsResolvedAssignment,
@@ -72,6 +73,7 @@ export function AlertAgentStrip({ event }: { event: AlertEvent }) {
     try {
       const created = await dispatchAlertToAgent(config, ws, event.id);
       setIncident(created);
+      notifyOpsChanged({ objectKind: event.scope_kind as OpsObjectKind, objectId: event.scope_id });
       toast({ message: t("ops.dispatched") });
     } catch (err) {
       const failure = err instanceof ApiFailure ? err : null;
@@ -86,6 +88,7 @@ export function AlertAgentStrip({ event }: { event: AlertEvent }) {
   const agentId = incident?.agent_id ?? resolved?.assignment?.agent_id ?? "";
   const agentName = incident?.agent_name ?? resolved?.assignment?.agent_name ?? "";
   const active = isIncidentActive(incident?.state);
+  const canRedispatch = Boolean(resolved?.assignment) && (incident?.state === "failed" || incident?.state === "cancelled");
   const progressWidth = !incident
     ? "0%"
     : incident.state === "queued"
@@ -105,7 +108,9 @@ export function AlertAgentStrip({ event }: { event: AlertEvent }) {
             ? "border-terra-200 bg-terra-50/55"
             : incident?.state === "resolved"
               ? "border-ok-line bg-ok-bg/45"
-              : "border-line bg-surface-2/50",
+              : incident?.state === "failed"
+                ? "border-err-line bg-err-bg/35"
+                : "border-line bg-surface-2/50",
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -145,10 +150,18 @@ export function AlertAgentStrip({ event }: { event: AlertEvent }) {
 
           <div className="flex flex-none items-center gap-1.5">
             {incident ? (
-              <Button size="sm" variant="outline" onClick={() => setReplayId(incident.id)}>
-                {t("ops.replay.open")}
-                <ChevronRight className="ic" aria-hidden="true" />
-              </Button>
+              <>
+                {canRedispatch ? (
+                  <Button size="sm" variant="primary" disabled={dispatching} onClick={() => void handleDispatch()}>
+                    <RotateCw className={cn("ic", dispatching && "animate-spin")} aria-hidden="true" />
+                    {t("ops.redispatch")}
+                  </Button>
+                ) : null}
+                <Button size="sm" variant="outline" onClick={() => setReplayId(incident.id)}>
+                  {t("ops.replay.open")}
+                  <ChevronRight className="ic" aria-hidden="true" />
+                </Button>
+              </>
             ) : (
               <Button size="sm" variant="primary" disabled={dispatching} onClick={() => void handleDispatch()}>
                 <Sparkles className="ic" aria-hidden="true" />

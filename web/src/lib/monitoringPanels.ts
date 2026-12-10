@@ -6,10 +6,11 @@ export type MonitoringRangePreset = "15m" | "1h" | "6h" | "24h" | "7d";
 export type MonitoringAggMode = "avg" | "max" | "min" | "sum" | "last";
 export type MonitoringUnit = "auto" | "percent" | "bytes" | "millicores" | "seconds" | "ms" | "rps" | "number";
 export type MonitoringColorScheme = "default" | "emerald" | "sky" | "amber" | "terra" | "plum";
-export type MonitoringTargetKind = "all" | "machine" | "cluster" | "app" | "container";
+export type MonitoringTargetKind = "all" | "machine" | "cluster" | "environment" | "app" | "container" | "system";
 
 export interface MonitoringFilterState {
   clusterIds?: string[];
+  environmentIds?: string[];
   machineIds?: string[];
   appIds?: string[];
   labels?: Record<string, string[]>;
@@ -729,8 +730,10 @@ export function normalizeMonitoringPanel(raw: unknown, fallbackTitle = "CPU Usag
   const targetKind =
     obj.targetKind === "machine" ||
     obj.targetKind === "cluster" ||
+    obj.targetKind === "environment" ||
     obj.targetKind === "app" ||
     obj.targetKind === "container" ||
+    obj.targetKind === "system" ||
     obj.targetKind === "all"
       ? obj.targetKind
       : "all";
@@ -823,7 +826,7 @@ export function resolvePanelUnit(unit: MonitoringUnit, metricName: string): Excl
     lower.includes("bytes") ||
     lower.includes("mem_used") ||
     lower.includes("mem_total") ||
-    lower.includes("disk_")
+    (lower.includes("disk_") && !lower.includes("inode"))
   ) {
     return "bytes";
   }
@@ -1013,11 +1016,13 @@ export function normalizeMonitoringFilterState(raw: unknown): MonitoringFilterSt
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const obj = raw as Record<string, unknown>;
   const clusterIds = normalizeFilterIdList(obj.clusterIds ?? obj.cluster_ids);
+  const environmentIds = normalizeFilterIdList(obj.environmentIds ?? obj.environment_ids);
   const machineIds = normalizeFilterIdList(obj.machineIds ?? obj.machine_ids);
   const appIds = normalizeFilterIdList(obj.appIds ?? obj.app_ids);
   const labels = normalizeFilterLabels(obj.labels);
   return {
     clusterIds: clusterIds.length > 0 ? clusterIds : undefined,
+    environmentIds: environmentIds.length > 0 ? environmentIds : undefined,
     machineIds: machineIds.length > 0 ? machineIds : undefined,
     appIds: appIds.length > 0 ? appIds : undefined,
     labels,
@@ -1032,6 +1037,7 @@ export function toApiMonitoringFilter(state?: MonitoringFilterState | null): Mon
   const norm = normalizeMonitoringFilterState(state);
   return {
     cluster_ids: norm.clusterIds,
+    environment_ids: norm.environmentIds,
     machine_ids: norm.machineIds,
     app_ids: norm.appIds,
     labels: norm.labels,
@@ -1042,6 +1048,7 @@ export function countMonitoringFilters(state?: MonitoringFilterState | null): nu
   if (!state) return 0;
   let count = 0;
   count += state.clusterIds?.length ?? 0;
+  count += state.environmentIds?.length ?? 0;
   count += state.machineIds?.length ?? 0;
   count += state.appIds?.length ?? 0;
   if (state.labels) {
@@ -1061,6 +1068,7 @@ export function monitoringFiltersEqual(a?: MonitoringFilterState | null, b?: Mon
   const normB = normalizeMonitoringFilterState(b);
   const sortList = (items?: string[]) => [...(items ?? [])].sort().join("\0");
   if (sortList(normA.clusterIds) !== sortList(normB.clusterIds)) return false;
+  if (sortList(normA.environmentIds) !== sortList(normB.environmentIds)) return false;
   if (sortList(normA.machineIds) !== sortList(normB.machineIds)) return false;
   if (sortList(normA.appIds) !== sortList(normB.appIds)) return false;
   const keysA = Object.keys(normA.labels ?? {}).sort();
@@ -1098,6 +1106,7 @@ export function resolvePanelQueryFilter(
     ...(panel.targetIds ?? []),
   ]);
   const globalClusterIds = normalizeFilterIdList(globalFilter?.clusterIds);
+  const globalEnvironmentIds = normalizeFilterIdList(globalFilter?.environmentIds);
 
   let globalTargets: string[] = [];
   if (globalFilter) {
@@ -1105,11 +1114,16 @@ export function resolvePanelQueryFilter(
       globalTargets = normalizeFilterIdList(globalFilter.machineIds);
     } else if (panel.targetKind === "cluster") {
       globalTargets = globalClusterIds;
+    } else if (panel.targetKind === "environment") {
+      globalTargets = globalEnvironmentIds;
     } else if (panel.targetKind === "app" || panel.targetKind === "container") {
       globalTargets = normalizeFilterIdList(globalFilter.appIds);
+    } else if (panel.targetKind === "system") {
+      globalTargets = [];
     } else {
       globalTargets = normalizeFilterIdList([
         ...(globalFilter.machineIds ?? []),
+        ...(globalFilter.environmentIds ?? []),
         ...(globalFilter.appIds ?? []),
       ]);
     }
@@ -1153,17 +1167,23 @@ export function resolvePanelQueryFilter(
       if (!addLabelConstraint(k, vals)) return { impossible: true };
     }
   }
-  // App and container telemetry always carries cluster_id labels, so cluster-level dashboard filters narrow them too.
+  // App and container telemetry carries cluster_id and environment_id labels, so cluster and environment filters narrow them too.
   if (
     (panel.targetKind === "app" || panel.targetKind === "container") &&
     globalClusterIds.length > 0
   ) {
     if (!addLabelConstraint("cluster_id", globalClusterIds)) return { impossible: true };
   }
+  if (
+    (panel.targetKind === "app" || panel.targetKind === "container") &&
+    globalEnvironmentIds.length > 0
+  ) {
+    if (!addLabelConstraint("environment_id", globalEnvironmentIds)) return { impossible: true };
+  }
 
   // Forward cluster_ids to backend so machine and mixed ("all") panels narrow via cluster_nodes membership.
   const clusterIds =
-    globalClusterIds.length > 0 && panel.targetKind !== "cluster"
+    globalClusterIds.length > 0 && panel.targetKind !== "cluster" && panel.targetKind !== "system"
       ? globalClusterIds
       : undefined;
 

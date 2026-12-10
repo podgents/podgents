@@ -105,7 +105,7 @@ export function PresetZoneControls({
   onOverviewRangeChange?: (range: OverviewZoneRange) => void;
 }) {
   const { t } = useI18n();
-  const { machines, clusters, apps, monitoringLabelFacets } = useConsoleData();
+  const { machines, clusters, environments, apps, monitoringLabelFacets } = useConsoleData();
 
   if (presetId === "focus") {
     const focus = settings.focus;
@@ -248,6 +248,7 @@ export function PresetZoneControls({
           targets={{
             machines: machines.map((m) => ({ id: m.id, name: m.name })),
             clusters: clusters.map((c) => ({ id: c.id, name: c.name })),
+            environments: environments.map((e) => ({ id: e.id, name: e.name })),
             apps: apps.map((a) => ({ id: a.id, name: a.name })),
           }}
           value={mon.filters ?? {}}
