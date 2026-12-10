@@ -1,6 +1,7 @@
 import { request, requestPage, type ClientConfig } from "./api";
 import type { BotSummary } from "./bot";
 import type { Connection } from "./identity";
+import type { AgentIntegrationSummary } from "./integrations";
 import type { VirtualDesktopPoolSummary } from "./vdesktop";
 
 /**
@@ -417,6 +418,8 @@ export interface Agent {
   model_service?: ModelServiceSummary;
   /** Lightweight Bot summary when Bot mode has been configured for this agent. */
   bot?: BotSummary;
+  /** Lightweight external integrations summary hydrated on agent reads. */
+  integrations?: AgentIntegrationSummary[];
 }
 
 /** Whether the viewer may put an agent into a topic or roster; the server rejects the rest. */

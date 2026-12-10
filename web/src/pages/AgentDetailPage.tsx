@@ -8,6 +8,7 @@ import { AgentSaveBar } from "@/components/agents/AgentSaveBar";
 import { AgentStage, type ActiveTask } from "@/components/agents/AgentStage";
 import { AgentTaskFeed } from "@/components/agents/AgentTaskFeed";
 import { AgentConfigSheet, type ConfigSection } from "@/components/agents/AgentConfigSheet";
+import { AgentIntegrationsPane } from "@/components/agents/AgentIntegrationsPane";
 import { BotConfigPane, botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { ExtensionsPane } from "@/components/agents/ExtensionsPane";
 import { PermissionGrantPane } from "@/components/agents/PermissionGrantPane";
@@ -518,6 +519,7 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
                   if (aspect === "skills") openSection("skills");
                   if (aspect === "extensions") openSection("extensions");
                   if (aspect === "permissions") openSection("permissions");
+                  if (aspect === "integrations") openSection("integrations");
                 }}
               />
             </div>
@@ -533,7 +535,7 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
         onSectionChange={setSection}
         dirtySections={botChanges > 0 ? { bot: true } : undefined}
         footer={
-          changes > 0 && section !== "bot" && section !== "permissions" && section !== "versions" ? (
+          changes > 0 && section !== "bot" && section !== "integrations" && section !== "permissions" && section !== "versions" ? (
             <AgentSaveBar
               changes={changes}
               saving={saving}
@@ -596,6 +598,15 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
             machines={machines ?? []}
             draftSession={botConfigDraft}
             onDraftSessionChange={setBotConfigDraft}
+            onChanged={() => agentState.reload()}
+          />
+        ) : null}
+
+        {section === "integrations" ? (
+          <AgentIntegrationsPane
+            agent={agent}
+            members={members}
+            canManage={canManage}
             onChanged={() => agentState.reload()}
           />
         ) : null}

@@ -2,9 +2,12 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
+	"github.com/podgents/podgents/server/internal/feishu"
 	"github.com/podgents/podgents/server/internal/notification"
 )
 
@@ -53,28 +56,30 @@ type ChannelProvider interface {
 	Send(ctx context.Context, channel Channel, payload DispatchPayload) error
 }
 
+// ChannelSecretValidator is optionally implemented by providers that validate encrypted secret fields.
+type ChannelSecretValidator interface {
+	ValidateWithSecrets(cfg map[string]any, secrets map[string]string) error
+}
+
 // ChannelRegistry holds all registered alert notification providers.
 type ChannelRegistry struct {
 	order     []string
 	providers map[string]ChannelProvider
 }
 
-// NewChannelRegistry builds the default channel registry with in-app notifications enabled
-// and extensible stubs registered for upcoming enterprise channels.
+// NewChannelRegistry builds the default channel registry with in-app and Feishu notifications
+// enabled alongside extensible stubs for upcoming enterprise channels.
 func NewChannelRegistry(notifier *notification.Service) *ChannelRegistry {
+	return NewChannelRegistryWithOptions(notifier, "", nil)
+}
+
+// NewChannelRegistryWithOptions constructs a channel registry with an optional public URL and HTTP client.
+func NewChannelRegistryWithOptions(notifier *notification.Service, publicURL string, httpClient *http.Client) *ChannelRegistry {
 	r := &ChannelRegistry{
 		providers: map[string]ChannelProvider{},
 	}
 	r.Register(&inAppChannelProvider{notifier: notifier})
-	r.Register(plannedChannelProvider{desc: ChannelDescriptor{
-		Type:      ChannelTypeFeishu,
-		Name:      map[string]string{"zh-CN": "飞书", "en": "Feishu / Lark"},
-		Available: false,
-		Fields: []ChannelField{
-			{Key: "webhook_url", Type: "secret", Required: true, Placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/...", Label: map[string]string{"zh-CN": "机器人 Webhook", "en": "Bot Webhook URL"}},
-			{Key: "sign_secret", Type: "secret", Label: map[string]string{"zh-CN": "签名密钥", "en": "Signing Secret"}},
-		},
-	}})
+	r.Register(&feishuChannelProvider{publicURL: strings.TrimRight(strings.TrimSpace(publicURL), "/"), httpClient: httpClient})
 	r.Register(plannedChannelProvider{desc: ChannelDescriptor{
 		Type:      ChannelTypeWeCom,
 		Name:      map[string]string{"zh-CN": "企业微信", "en": "WeCom"},
@@ -186,6 +191,131 @@ func (p *inAppChannelProvider) Send(ctx context.Context, _ Channel, payload Disp
 			"value_text":    strings.TrimSpace(payload.ValueText),
 		},
 	})
+}
+
+type feishuChannelProvider struct {
+	publicURL  string
+	httpClient *http.Client
+	baseURL    string // optional override for tests
+}
+
+func (p *feishuChannelProvider) Descriptor() ChannelDescriptor {
+	return ChannelDescriptor{
+		Type:      ChannelTypeFeishu,
+		Name:      map[string]string{"zh-CN": "飞书", "en": "Feishu / Lark"},
+		Available: true,
+		BuiltIn:   false,
+		Fields: []ChannelField{
+			{Key: "webhook_url", Type: "secret", Required: true, Placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/...", Label: map[string]string{"zh-CN": "机器人 Webhook", "en": "Bot Webhook URL"}},
+			{Key: "sign_secret", Type: "secret", Label: map[string]string{"zh-CN": "签名密钥", "en": "Signing Secret"}},
+		},
+	}
+}
+
+func (p *feishuChannelProvider) ValidateConfig(cfg map[string]any) error {
+	mode := feishuChannelMode(cfg)
+	switch mode {
+	case "webhook":
+		return nil
+	case "app":
+		appID := strings.TrimSpace(stringField(cfg, "app_id"))
+		chatID := strings.TrimSpace(stringField(cfg, "chat_id"))
+		if appID == "" {
+			return errors.New("app_id is required for Feishu app alert channel")
+		}
+		if chatID == "" {
+			return errors.New("chat_id is required for Feishu app alert channel")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported feishu channel mode %q", mode)
+	}
+}
+
+func (p *feishuChannelProvider) ValidateWithSecrets(cfg map[string]any, secrets map[string]string) error {
+	if err := p.ValidateConfig(cfg); err != nil {
+		return err
+	}
+	mode := feishuChannelMode(cfg)
+	switch mode {
+	case "webhook":
+		webhookURL := strings.TrimSpace(secrets["webhook_url"])
+		if webhookURL == "" {
+			return errors.New("webhook_url is required")
+		}
+		if _, err := feishu.ValidateWebhookURL(webhookURL); err != nil {
+			return err
+		}
+		return nil
+	case "app":
+		if strings.TrimSpace(secrets["app_secret"]) == "" {
+			return errors.New("app_secret is required for Feishu app alert channel")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported feishu channel mode %q", mode)
+	}
+}
+
+func (p *feishuChannelProvider) Send(ctx context.Context, channel Channel, payload DispatchPayload) error {
+	linkURL := ""
+	if p.publicURL != "" && strings.TrimSpace(payload.Link) != "" {
+		linkURL = p.publicURL + "/#/" + strings.TrimLeft(strings.TrimSpace(payload.Link), "/")
+	}
+	card := feishu.BuildAlertCard(feishu.AlertCardInput{
+		Severity:   payload.Event.Severity,
+		Resolved:   payload.Resolved,
+		RuleName:   payload.Event.RuleName,
+		TargetName: payload.Event.TargetName,
+		ScopeKind:  payload.Event.ScopeKind,
+		MetricName: payload.Event.MetricName,
+		Summary:    payload.Summary,
+		ValueText:  payload.ValueText,
+		LinkURL:    linkURL,
+	})
+
+	mode := feishuChannelMode(channel.Config)
+	if mode == "app" {
+		appID := strings.TrimSpace(stringField(channel.Config, "app_id"))
+		chatID := strings.TrimSpace(stringField(channel.Config, "chat_id"))
+		region := feishu.NormalizeRegion(stringField(channel.Config, "region"))
+		appSecret := strings.TrimSpace(channel.secretPlaintext["app_secret"])
+		if appID == "" || chatID == "" || appSecret == "" {
+			return errors.New("feishu app alert channel is missing credentials or chat_id")
+		}
+		client := feishu.NewClient(appID, appSecret, feishu.ClientOptions{
+			Region:     region,
+			BaseURL:    p.baseURL,
+			HTTPClient: p.httpClient,
+		})
+		_, err := client.SendMessage(ctx, "chat_id", chatID, "interactive", feishu.CardJSON(card))
+		return err
+	}
+
+	webhookURL := strings.TrimSpace(channel.secretPlaintext["webhook_url"])
+	signSecret := strings.TrimSpace(channel.secretPlaintext["sign_secret"])
+	if webhookURL == "" {
+		return errors.New("feishu webhook_url is not configured")
+	}
+	return feishu.SendWebhookCard(ctx, p.httpClient, webhookURL, signSecret, card)
+}
+
+func feishuChannelMode(cfg map[string]any) string {
+	mode := strings.ToLower(strings.TrimSpace(stringField(cfg, "mode")))
+	if mode == "" {
+		return "webhook"
+	}
+	return mode
+}
+
+func stringField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if v, ok := m[key].(string); ok {
+		return v
+	}
+	return ""
 }
 
 func mapAlertSeverityToNotif(severity string) string {

@@ -3,6 +3,7 @@
 
 import type { EventEnvelope } from "./event-envelope";
 import type {
+  AgentIntegrationUpdatedPayload,
   AppBuildFinishedPayload,
   AppBuildStageChangedPayload,
   AppConfigSavedPayload,
@@ -47,6 +48,7 @@ import type {
 } from "./event-payloads";
 
 export interface EventPayloadByType {
+  "agent.integration.updated": AgentIntegrationUpdatedPayload;
   "app.build.finished": AppBuildFinishedPayload;
   "app.build.stage_changed": AppBuildStageChangedPayload;
   "app.config.saved": AppConfigSavedPayload;

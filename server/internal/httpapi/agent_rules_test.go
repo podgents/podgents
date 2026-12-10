@@ -37,6 +37,9 @@ var publicRoutes = []string{
 	"/api/v1/install/artifacts",
 	"/api/v1/install/progress",
 	"/api/v1/machines",
+	"/api/v1/bot/stage/web",
+	"/api/v1/webhooks/bot",
+	"/api/v1/integrations/feishu/events",
 }
 
 func isPublicRoute(route string) bool {
@@ -113,6 +116,11 @@ func TestAgentRulesKeepSelfEscalationHumanOnly(t *testing.T) {
 		{http.MethodPost, "/api/v1/automation-tokens"},
 		{http.MethodGet, "/api/v1/auth/session"},
 		{http.MethodPatch, "/api/v1/me"},
+		{http.MethodGet, "/api/v1/integrations/bind/preview"},
+		{http.MethodPost, "/api/v1/integrations/bind/complete"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/integrations/feishu/qr/begin"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/integrations/feishu/qr/poll"},
+		{http.MethodPut, "/api/v1/workspaces/ws-1/notification-channels/feishu"},
 	}
 	for _, tc := range cases {
 		rule, ok := server.agentRuleFor(tc.method, tc.path)
@@ -169,7 +177,14 @@ func TestAgentRulesOpenEverydayCommands(t *testing.T) {
 		{http.MethodGet, "/api/v1/workspaces/ws-1/alerting/subscriptions", v1.PermInfraRead},
 		{http.MethodPost, "/api/v1/workspaces/ws-1/alerting/subscriptions", v1.PermInfraRead},
 		{http.MethodGet, "/api/v1/workspaces/ws-1/alerting/channels", v1.PermInfraRead},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/alerting/channels", v1.PermAlertManage},
 		{http.MethodPut, "/api/v1/workspaces/ws-1/alerting/channels/ch-1", v1.PermAlertManage},
+		{http.MethodDelete, "/api/v1/workspaces/ws-1/alerting/channels/ch-1", v1.PermAlertManage},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/alerting/channels/ch-1/test", v1.PermAlertManage},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/integrations/catalog", v1.PermTopicMessage},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/agents/agent-1/integrations", v1.PermTopicMessage},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/integrations", v1.PermAgentManageAny},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/integrations/int-1/send", v1.PermTopicMessage},
 		{http.MethodGet, "/api/v1/workspaces/ws-1/ops/overview", v1.PermInfraRead},
 		{http.MethodGet, "/api/v1/workspaces/ws-1/ops/incidents", v1.PermInfraRead},
 		{http.MethodGet, "/api/v1/workspaces/ws-1/ops/actions", v1.PermInfraRead},

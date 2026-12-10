@@ -98,12 +98,16 @@ var ErrInvalidNotificationID = errors.New("invalid notification id")
 // ErrUnknownNotificationType marks a preference update for a type outside the catalog.
 var ErrUnknownNotificationType = errors.New("unknown notification type")
 
+// PushHook delivers a persisted notification item to external push channels asynchronously.
+type PushHook func(ctx context.Context, workspaceID, userID string, item Item)
+
 // Service owns notification persistence, personal preferences and the per-user live hub.
 type Service struct {
-	pool   *pgxpool.Pool
-	logger *slog.Logger
-	now    func() time.Time
-	hub    *Hub
+	pool     *pgxpool.Pool
+	logger   *slog.Logger
+	now      func() time.Time
+	hub      *Hub
+	pushHook PushHook
 }
 
 // New constructs the notification service.
@@ -122,6 +126,11 @@ func New(pool *pgxpool.Pool, logger *slog.Logger) *Service {
 // SetClock fixes time for tests.
 func (s *Service) SetClock(now func() time.Time) {
 	s.now = now
+}
+
+// SetPushHook registers an external push notification hook (for example Feishu push delivery).
+func (s *Service) SetPushHook(hook PushHook) {
+	s.pushHook = hook
 }
 
 // List returns the newest notifications for one user.
@@ -494,6 +503,17 @@ func (s *Service) Publish(ctx context.Context, in Input) error {
 		item.Link = in.Link
 		item.Metadata = metadata
 		s.hub.Publish(in.WorkspaceID, member.UserID, Event{Kind: EventNotification, Notification: &item})
+		if s.pushHook != nil {
+			hook := s.pushHook
+			wsID := in.WorkspaceID
+			uid := member.UserID
+			delivered := item
+			go func() {
+				pushCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				hook(pushCtx, wsID, uid, delivered)
+			}()
+		}
 	}
 	return firstErr
 }

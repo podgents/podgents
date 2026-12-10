@@ -70,6 +70,9 @@ const (
 	EventBotWatcherUpdated     EventType = "bot.watcher.updated"
 	EventBotWebhookUpdated     EventType = "bot.webhook.updated"
 	EventBotTakeoverUpdated    EventType = "bot.takeover.updated"
+
+	// Agent integrations.
+	EventAgentIntegrationUpdated EventType = "agent.integration.updated"
 )
 
 // MessageCreatedPayload: a user/Agent message was persisted. kind distinguishes human/agent/system.
@@ -413,6 +416,16 @@ type BotTakeoverUpdatedPayload struct {
 	Version          int    `json:"version,omitempty"`
 }
 
+// AgentIntegrationUpdatedPayload: an agent external integration was created, updated, deleted, or changed connection state.
+type AgentIntegrationUpdatedPayload struct {
+	IntegrationID string `json:"integration_id"`
+	Provider      string `json:"provider"`
+	Action        string `json:"action" jsonschema:"enum=created,enum=updated,enum=deleted,enum=status_changed"`
+	Status        string `json:"status,omitempty" jsonschema:"enum=disconnected,enum=connecting,enum=connected,enum=error"`
+	Enabled       bool   `json:"enabled"`
+	Version       int    `json:"version,omitempty"`
+}
+
 // payloadRegistry maps event types to payload prototypes. New events must be registered here,
 // otherwise validation and JSON Schema generation fail, preventing events without a contract.
 var payloadRegistry = map[EventType]func() any{
@@ -455,14 +468,15 @@ var payloadRegistry = map[EventType]func() any{
 	EventReleaseTargetChanged: func() any { return &ReleaseTargetChangedPayload{} },
 	EventReleaseFinished:      func() any { return &ReleaseFinishedPayload{} },
 
-	EventBotUpdated:            func() any { return &BotUpdatedPayload{} },
-	EventBotMemoryUpdated:      func() any { return &BotMemoryUpdatedPayload{} },
-	EventBotMemoryEntryUpdated: func() any { return &BotMemoryEntryUpdatedPayload{} },
-	EventBotTodoUpdated:        func() any { return &BotTodoUpdatedPayload{} },
-	EventBotWakeupUpdated:      func() any { return &BotWakeupUpdatedPayload{} },
-	EventBotWatcherUpdated:     func() any { return &BotWatcherUpdatedPayload{} },
-	EventBotWebhookUpdated:     func() any { return &BotWebhookUpdatedPayload{} },
-	EventBotTakeoverUpdated:    func() any { return &BotTakeoverUpdatedPayload{} },
+	EventBotUpdated:              func() any { return &BotUpdatedPayload{} },
+	EventBotMemoryUpdated:        func() any { return &BotMemoryUpdatedPayload{} },
+	EventBotMemoryEntryUpdated:   func() any { return &BotMemoryEntryUpdatedPayload{} },
+	EventBotTodoUpdated:          func() any { return &BotTodoUpdatedPayload{} },
+	EventBotWakeupUpdated:        func() any { return &BotWakeupUpdatedPayload{} },
+	EventBotWatcherUpdated:       func() any { return &BotWatcherUpdatedPayload{} },
+	EventBotWebhookUpdated:       func() any { return &BotWebhookUpdatedPayload{} },
+	EventBotTakeoverUpdated:      func() any { return &BotTakeoverUpdatedPayload{} },
+	EventAgentIntegrationUpdated: func() any { return &AgentIntegrationUpdatedPayload{} },
 }
 
 // requiredSubject lists the minimum subject identifiers each event requires.
@@ -507,14 +521,15 @@ var requiredSubject = map[EventType][]string{
 	EventReleaseTargetChanged: {"release_id", "target_id"},
 	EventReleaseFinished:      {"release_id"},
 
-	EventBotUpdated:            {"agent_id"},
-	EventBotMemoryUpdated:      {"agent_id"},
-	EventBotMemoryEntryUpdated: {"agent_id"},
-	EventBotTodoUpdated:        {"agent_id"},
-	EventBotWakeupUpdated:      {"agent_id"},
-	EventBotWatcherUpdated:     {"agent_id"},
-	EventBotWebhookUpdated:     {"agent_id"},
-	EventBotTakeoverUpdated:    {"agent_id"},
+	EventBotUpdated:              {"agent_id"},
+	EventBotMemoryUpdated:        {"agent_id"},
+	EventBotMemoryEntryUpdated:   {"agent_id"},
+	EventBotTodoUpdated:          {"agent_id"},
+	EventBotWakeupUpdated:        {"agent_id"},
+	EventBotWatcherUpdated:       {"agent_id"},
+	EventBotWebhookUpdated:       {"agent_id"},
+	EventBotTakeoverUpdated:      {"agent_id"},
+	EventAgentIntegrationUpdated: {"agent_id"},
 }
 
 // EventTypes returns registered event types sorted by name ascending (generated artifacts depend on this order).

@@ -502,6 +502,88 @@ func runAlertChannelList(inv *invocation) int {
 	return inv.record(http.MethodGet, alertingPath(ws, "/channels"), nil, nil)
 }
 
+func runAlertChannelCreate(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	var body map[string]any
+	if inv.flags.Changed("file") {
+		body, err = readJSONObjectFlag(inv, "file", "alert channel JSON")
+		if err != nil {
+			return inv.out.Error(err)
+		}
+	} else {
+		channelType := strings.TrimSpace(inv.flags.String("type"))
+		if channelType == "" {
+			return inv.out.Error(&cli.UsageError{
+				Code:    "cli.usage",
+				Reason:  "missing_flag",
+				Details: map[string]any{"flag": "--type"},
+			})
+		}
+		if inv.flags.Bool("enable") && inv.flags.Bool("disable") {
+			return inv.out.Error(&cli.UsageError{
+				Code:    "cli.usage",
+				Reason:  "flag_conflict",
+				Details: map[string]any{"flags": []string{"--enable", "--disable"}},
+			})
+		}
+		body = map[string]any{
+			"channel_type": channelType,
+			"enabled":      !inv.flags.Bool("disable"),
+		}
+		if inv.flags.Changed("name") {
+			body["name"] = strings.TrimSpace(inv.flags.String("name"))
+		}
+		if inv.flags.Changed("config-file") {
+			cfg, err := readJSONObjectFlag(inv, "config-file", "channel config JSON")
+			if err != nil {
+				return inv.out.Error(err)
+			}
+			body["config"] = cfg
+		}
+		if inv.flags.Changed("secrets-file") {
+			sec, err := readStringMapFlag(inv, "secrets-file", "channel secrets JSON")
+			if err != nil {
+				return inv.out.Error(err)
+			}
+			body["secrets"] = sec
+		}
+	}
+	return inv.record(http.MethodPost, alertingPath(ws, "/channels"), nil, body)
+}
+
+func runAlertChannelDelete(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	channelID, err := inv.arg(0, "channel-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if err := inv.requireYes("alert channel delete"); err != nil {
+		return inv.out.Error(err)
+	}
+	if _, _, err := inv.call(http.MethodDelete, alertingPath(ws, "/channels/"+url.PathEscape(channelID)), nil, nil); err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.outputRecord(nil)
+}
+
+func runAlertChannelTest(inv *invocation) int {
+	ws, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	channelID, err := inv.arg(0, "channel-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost, alertingPath(ws, "/channels/"+url.PathEscape(channelID)+"/test"), nil, nil)
+}
+
 func runAlertChannelUpdate(inv *invocation) int {
 	ws, err := inv.ws()
 	if err != nil {
@@ -564,6 +646,19 @@ func runAlertChannelUpdate(inv *invocation) int {
 				return inv.out.Error(err)
 			}
 			body["config"] = cfg
+		}
+		if inv.flags.Changed("secrets-file") {
+			sec, err := readStringMapFlag(inv, "secrets-file", "channel secrets JSON")
+			if err != nil {
+				return inv.out.Error(err)
+			}
+			body["secrets"] = sec
+			body["secret_operation"] = "set"
+		}
+		if inv.flags.Changed("clear-secrets") {
+			if keys := splitList(inv.flags.String("clear-secrets")); len(keys) > 0 {
+				body["clear_secrets"] = keys
+			}
 		}
 	}
 	return inv.record(http.MethodPut, alertingPath(ws, "/channels/"+url.PathEscape(channelID)), nil, body)

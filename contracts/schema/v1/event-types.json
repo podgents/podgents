@@ -1,6 +1,12 @@
 [
   {
     "required_subject": [
+      "agent_id"
+    ],
+    "type": "agent.integration.updated"
+  },
+  {
+    "required_subject": [
       "app_id",
       "build_id"
     ],
