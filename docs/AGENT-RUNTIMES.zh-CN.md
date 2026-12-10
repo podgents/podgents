@@ -16,7 +16,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
 | Codex | `codex` | Codex app-server | 已验证 | 0.175.0 | 2026-12-09 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | 已验证 | 1.8.0 | 2026-12-07 | `@earendil-works/pi-coding-agent` |
+| Pi | `pi` | Pi RPC | 已验证 | 1.9.0 | 2026-12-10 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | 已验证 | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | 已验证 | — | — | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | 已验证 | — | — | 厂商 CLI |
@@ -214,7 +214,7 @@
 
 | 候选工具 | 上游仓库 / 包 | 当前结论 | 主要缺口 / 备注 |
 | --- | --- | --- | --- |
-| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.1`) | 候选 | 提供 `vibe-acp` ACP v1 入口，待核验实机帧输出与安装路径 |
+| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.2`) | 候选 | 提供 `vibe-acp` ACP v1 入口，待核验实机帧输出与安装路径 |
 | Continue CLI | `continuedev/continue` (`@continuedev/cli`) | 候选 | 具备 `--headless --format json --resume --auto`，待核验 JSON 事件结构 |
 | OpenHands | `OpenHands/OpenHands` | 候选 | 尚未完整核验无头 CLI 协议形态与本地轻量分发方式 |
 | Crush | `charmbracelet/crush` (`v0.105.0`) | 暂不接入 | `run` 非交互模式仅输出纯文本 stdout，无结构化 JSON / ACP 事件流 |
