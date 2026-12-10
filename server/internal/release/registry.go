@@ -341,11 +341,18 @@ func (s *Service) resolveServiceLinkEnv(ctx context.Context, workspaceID, enviro
 		var cfgPort int
 		var cfgKind string
 		var topoRaw []byte
+		// Read the linked app's effective deployed config version in this environment rather than an undeployed draft.
 		err = s.pool.QueryRow(ctx, `
-			SELECT service_port, workload_kind, topology
-			FROM app_env_configs
-			WHERE workspace_id = $1 AND app_id = $2 AND environment_id = $3
-			ORDER BY config_version DESC LIMIT 1`,
+			SELECT c.service_port, c.workload_kind, c.topology
+			FROM deployment_targets dt
+			JOIN app_env_configs c
+			  ON c.workspace_id = dt.workspace_id
+			 AND c.app_id = dt.app_id
+			 AND c.environment_id = dt.environment_id
+			 AND c.config_version = dt.config_version
+			WHERE dt.workspace_id = $1 AND dt.app_id = $2 AND dt.environment_id = $3
+			  AND dt.state <> 'exited' AND dt.config_version IS NOT NULL
+			ORDER BY dt.updated_at DESC LIMIT 1`,
 			workspaceID, link.AppID, environmentID).Scan(&cfgPort, &cfgKind, &topoRaw)
 		var topo storedEnvTopology
 		if err == nil {

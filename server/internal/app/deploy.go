@@ -31,6 +31,7 @@ type Deploy struct {
 	MergeBranches       []string                     `json:"merge_branches,omitempty"`
 	MergeHeads          map[string]string            `json:"merge_heads,omitempty"`
 	ImageRef            string                       `json:"image_ref,omitempty"`
+	Platform            string                       `json:"platform,omitempty"`
 	Conflict            *MergeConflict               `json:"conflict,omitempty"`
 	ConflictResolutions map[string]map[string]string `json:"-"`
 	ResolvedBranches    []string                     `json:"resolved_branches,omitempty"`
@@ -109,6 +110,7 @@ func (s *Service) CreateDeploy(ctx context.Context, workspaceID, appID, actorKin
 		trunkBranch   string
 		mergeBranches []string
 		imageRef      string
+		platform      string
 	)
 
 	switch mode {
@@ -180,7 +182,14 @@ func (s *Service) CreateDeploy(ctx context.Context, workspaceID, appID, actorKin
 			return Deploy{}, err
 		}
 		imageRef = img.Reference
+		platform = img.Platform
 		params = BuildParams{Kind: "image", Image: &img}
+	}
+
+	// Resolve build target before starting the deploy transaction so we never acquire nested pool connections.
+	machineID, _, err := s.resolveBuildMachine(ctx, workspaceID)
+	if err != nil {
+		return Deploy{}, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -189,7 +198,7 @@ func (s *Service) CreateDeploy(ctx context.Context, workspaceID, appID, actorKin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	buildID, err := s.queueBuildTx(ctx, tx, workspaceID, appID, actorID, params, commitSHA)
+	buildID, err := s.queueBuildTx(ctx, tx, workspaceID, appID, actorID, machineID, params, commitSHA)
 	if err != nil {
 		return Deploy{}, err
 	}
@@ -201,15 +210,15 @@ func (s *Service) CreateDeploy(ctx context.Context, workspaceID, appID, actorKin
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO app_deploys (
 			id, workspace_id, app_id, environment_id, mode, state, ref, commit_sha,
-			trunk_branch, merge_branches, image_ref, build_id,
+			trunk_branch, merge_branches, image_ref, platform, build_id,
 			actor_kind, actor_id, agent_run_id, trace_id, created_at, updated_at
 		) VALUES (
 			$1,$2,$3,$4,$5,'building',$6,$7,
-			$8,$9,$10,$11,
-			$12,$13,NULLIF($14,'')::uuid,$15,$16,$16
+			$8,$9,$10,$11,$12,
+			$13,$14,NULLIF($15,'')::uuid,$16,$17,$17
 		)`,
 		deployID, workspaceID, appID, envID, mode, ref, commitSHA,
-		trunkBranch, mergeBranches, imageRef, buildID,
+		trunkBranch, mergeBranches, imageRef, platform, buildID,
 		actorKind, actorID, agentRunID, traceOr(meta.TraceID, meta.RequestID), now); err != nil {
 		return Deploy{}, errUnavailable("")
 	}
@@ -228,12 +237,8 @@ func (s *Service) CreateDeploy(ctx context.Context, workspaceID, appID, actorKin
 	return s.GetDeploy(ctx, workspaceID, appID, deployID)
 }
 
-func (s *Service) queueBuildTx(ctx context.Context, tx pgx.Tx, workspaceID, appID, actorUserID string,
+func (s *Service) queueBuildTx(ctx context.Context, tx pgx.Tx, workspaceID, appID, actorUserID, machineID string,
 	params BuildParams, commitSHA string) (string, error) {
-	machineID, _, err := s.resolveBuildMachine(ctx, workspaceID)
-	if err != nil {
-		return "", err
-	}
 	buildID := s.newID()
 	if params.Kind == "build" && params.Git != nil && params.Git.ImageTag == "" {
 		if params.Integration != nil {
@@ -264,44 +269,20 @@ func (s *Service) queueBuildTx(ctx context.Context, tx pgx.Tx, workspaceID, appI
 	return buildID, nil
 }
 
+const (
+	binaryConflictKeepOurs   = "__podgents_binary__:ours"
+	binaryConflictKeepTheirs = "__podgents_binary__:theirs"
+)
+
 // ResolveDeployConflict stores user-resolved file contents for the conflicting branch and resumes the build.
 func (s *Service) ResolveDeployConflict(ctx context.Context, workspaceID, appID, deployID, actorUserID string,
 	in ResolveConflictInput, meta RequestMeta) (Deploy, error) {
-	deploy, err := s.GetDeploy(ctx, workspaceID, appID, deployID)
-	if err != nil {
-		return Deploy{}, err
-	}
-	if deploy.State != "conflict" || deploy.Conflict == nil {
-		return Deploy{}, errConflict("deploy_not_in_conflict")
-	}
-	branch := strings.TrimSpace(in.Branch)
-	if branch == "" {
-		branch = deploy.Conflict.Branch
-	}
-	if branch != deploy.Conflict.Branch {
-		return Deploy{}, errInvalid("branch", "conflict_branch_mismatch")
+	if _, err := uuid.Parse(deployID); err != nil {
+		return Deploy{}, errNotFound("")
 	}
 	if len(in.Files) == 0 {
 		return Deploy{}, errInvalid("files", "resolutions_required")
 	}
-	for _, cf := range deploy.Conflict.Files {
-		content, ok := in.Files[cf.Path]
-		if !ok {
-			return Deploy{}, errInvalid("files", "missing_resolution_for_"+cf.Path)
-		}
-		if hasConflictMarkers(content) {
-			return Deploy{}, errInvalid("files", "conflict_markers_remaining")
-		}
-	}
-
-	resolutions := cloneNestedStringMap(deploy.ConflictResolutions)
-	if resolutions[branch] == nil {
-		resolutions[branch] = map[string]string{}
-	}
-	for path, content := range in.Files {
-		resolutions[branch][path] = content
-	}
-
 	item, err := s.Get(ctx, workspaceID, appID)
 	if err != nil {
 		return Deploy{}, err
@@ -309,23 +290,10 @@ func (s *Service) ResolveDeployConflict(ctx context.Context, workspaceID, appID,
 	if item.Git == nil {
 		return Deploy{}, errUnavailable("app_source_missing")
 	}
-	git := *item.Git
-	git.Branch = firstNonEmptyStr(deploy.TrunkBranch, item.TrunkBranch, item.Git.Branch, "main")
-	git.Commit = ""
-	git.ImageTag = "int-" + strings.ReplaceAll(deploy.ID, "-", "")[:8]
-
-	trunkSHA := firstNonEmptyStr(deploy.TrunkSHA, deploy.Conflict.TrunkSHA)
-	mergeHeads := mergeStringMaps(deploy.MergeHeads, deploy.Conflict.MergeHeads)
-	params := BuildParams{
-		Kind: "build",
-		Git:  &git,
-		Integration: &IntegrationSpec{
-			TrunkBranch:         git.Branch,
-			TrunkSHA:            trunkSHA,
-			MergeBranches:       deploy.MergeBranches,
-			MergeHeads:          mergeHeads,
-			ConflictResolutions: resolutions,
-		},
+	// Resolve build target before taking the row lock so we never borrow nested pool connections inside the transaction.
+	machineID, _, err := s.resolveBuildMachine(ctx, workspaceID)
+	if err != nil {
+		return Deploy{}, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -334,22 +302,112 @@ func (s *Service) ResolveDeployConflict(ctx context.Context, workspaceID, appID,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	buildID, err := s.queueBuildTx(ctx, tx, workspaceID, appID, actorUserID, params, "")
+	var (
+		state, trunkBranch, trunkSHA         string
+		mergeBranches                        []string
+		headsRaw, conflictRaw, resolutionsRaw []byte
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT state, trunk_branch, trunk_sha, merge_branches, merge_heads, conflict, conflict_resolutions
+		FROM app_deploys
+		WHERE workspace_id = $1 AND app_id = $2 AND id = $3
+		FOR UPDATE`, workspaceID, appID, deployID).Scan(
+		&state, &trunkBranch, &trunkSHA, &mergeBranches, &headsRaw, &conflictRaw, &resolutionsRaw,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Deploy{}, errNotFound("")
+	}
+	if err != nil {
+		return Deploy{}, errUnavailable("")
+	}
+	var conflict *MergeConflict
+	if len(conflictRaw) > 0 {
+		var parsed MergeConflict
+		if json.Unmarshal(conflictRaw, &parsed) == nil {
+			conflict = &parsed
+		}
+	}
+	if state != "conflict" || conflict == nil {
+		return Deploy{}, errConflict("deploy_not_in_conflict")
+	}
+	branch := strings.TrimSpace(in.Branch)
+	if branch == "" {
+		branch = conflict.Branch
+	}
+	if branch != conflict.Branch {
+		return Deploy{}, errInvalid("branch", "conflict_branch_mismatch")
+	}
+	for _, cf := range conflict.Files {
+		content, ok := in.Files[cf.Path]
+		if !ok {
+			return Deploy{}, errInvalid("files", "missing_resolution_for_"+cf.Path)
+		}
+		if cf.Binary {
+			if content != binaryConflictKeepOurs && content != binaryConflictKeepTheirs {
+				return Deploy{}, errInvalid("files", "binary_conflict_requires_side_selection")
+			}
+			continue
+		}
+		if hasConflictMarkers(content) {
+			return Deploy{}, errInvalid("files", "conflict_markers_remaining")
+		}
+	}
+
+	existingResolutions := map[string]map[string]string{}
+	if len(resolutionsRaw) > 0 {
+		_ = json.Unmarshal(resolutionsRaw, &existingResolutions)
+	}
+	resolutions := cloneNestedStringMap(existingResolutions)
+	if resolutions[branch] == nil {
+		resolutions[branch] = map[string]string{}
+	}
+	for path, content := range in.Files {
+		resolutions[branch][path] = content
+	}
+
+	git := *item.Git
+	git.Branch = firstNonEmptyStr(trunkBranch, item.TrunkBranch, item.Git.Branch, "main")
+	git.Commit = ""
+	git.ImageTag = "int-" + strings.ReplaceAll(deployID, "-", "")[:8]
+
+	existingHeads := map[string]string{}
+	if len(headsRaw) > 0 {
+		_ = json.Unmarshal(headsRaw, &existingHeads)
+	}
+	resolvedTrunkSHA := firstNonEmptyStr(trunkSHA, conflict.TrunkSHA)
+	mergeHeads := mergeStringMaps(existingHeads, conflict.MergeHeads)
+	params := BuildParams{
+		Kind: "build",
+		Git:  &git,
+		Integration: &IntegrationSpec{
+			TrunkBranch:         git.Branch,
+			TrunkSHA:            resolvedTrunkSHA,
+			MergeBranches:       mergeBranches,
+			MergeHeads:          mergeHeads,
+			ConflictResolutions: resolutions,
+		},
+	}
+
+	buildID, err := s.queueBuildTx(ctx, tx, workspaceID, appID, actorUserID, machineID, params, "")
 	if err != nil {
 		return Deploy{}, err
 	}
 
 	resRaw, _ := json.Marshal(resolutions)
-	headsRaw, _ := json.Marshal(mergeHeads)
+	newHeadsRaw, _ := json.Marshal(mergeHeads)
 	now := s.now()
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE app_deploys
 		SET state = 'building', build_id = $3, conflict = NULL, error = NULL,
 		    trunk_sha = $4, merge_heads = $5, conflict_resolutions = $6,
 		    finished_at = NULL, updated_at = $7
-		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, deployID, buildID, trunkSHA, headsRaw, resRaw, now); err != nil {
+		WHERE workspace_id = $1 AND id = $2 AND state = 'conflict'`,
+		workspaceID, deployID, buildID, resolvedTrunkSHA, newHeadsRaw, resRaw, now)
+	if err != nil {
 		return Deploy{}, errUnavailable("")
+	}
+	if tag.RowsAffected() == 0 {
+		return Deploy{}, errConflict("deploy_not_in_conflict")
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Deploy{}, errUnavailable("")
@@ -394,20 +452,24 @@ func (s *Service) CancelDeploy(ctx context.Context, workspaceID, appID, deployID
 		return Deploy{}, errConflict("deploy_not_cancellable")
 	}
 	now := s.now()
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE app_deploys
+		SET state = 'cancelled', finished_at = $3, updated_at = $3
+		WHERE workspace_id = $1 AND id = $2 AND state IN ('building', 'conflict')`,
+		workspaceID, deployID, now)
+	if err != nil {
+		return Deploy{}, errUnavailable("")
+	}
+	if tag.RowsAffected() == 0 {
+		return Deploy{}, errConflict("deploy_not_cancellable")
+	}
 	if deploy.BuildID != "" {
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE app_builds
 			SET state = 'cancelled', stage = 'cancelled', lease_expires_at = NULL,
 			    finished_at = coalesce(finished_at, $3), updated_at = $3, version = version + 1
-			WHERE workspace_id = $1 AND id = $2 AND state IN ('queued', 'conflict')`,
+			WHERE workspace_id = $1 AND id = $2 AND state IN ('queued', 'running', 'conflict')`,
 			workspaceID, deploy.BuildID, now)
-	}
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE app_deploys
-		SET state = 'cancelled', finished_at = $3, updated_at = $3
-		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, deployID, now); err != nil {
-		return Deploy{}, errUnavailable("")
 	}
 	_ = audit.Write(ctx, s.pool, audit.Entry{
 		WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorUserID,
@@ -517,6 +579,7 @@ func (s *Service) RetryDeploy(ctx context.Context, workspaceID, appID, deployID,
 	newID := s.newID()
 	var params BuildParams
 	commitSHA := prev.CommitSHA
+	var platform string
 	if prev.Mode == "image" {
 		if item.Image == nil {
 			return Deploy{}, errUnavailable("app_source_missing")
@@ -525,6 +588,10 @@ func (s *Service) RetryDeploy(ctx context.Context, workspaceID, appID, deployID,
 		if prev.ImageRef != "" {
 			img.Reference = prev.ImageRef
 		}
+		if prev.Platform != "" {
+			img.Platform = prev.Platform
+		}
+		platform = img.Platform
 		params = BuildParams{Kind: "image", Image: &img}
 	} else {
 		if item.Git == nil {
@@ -554,13 +621,18 @@ func (s *Service) RetryDeploy(ctx context.Context, workspaceID, appID, deployID,
 		}
 	}
 
+	machineID, _, err := s.resolveBuildMachine(ctx, workspaceID)
+	if err != nil {
+		return Deploy{}, err
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Deploy{}, errUnavailable("")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	buildID, err := s.queueBuildTx(ctx, tx, workspaceID, appID, actorUserID, params, commitSHA)
+	buildID, err := s.queueBuildTx(ctx, tx, workspaceID, appID, actorUserID, machineID, params, commitSHA)
 	if err != nil {
 		return Deploy{}, err
 	}
@@ -574,15 +646,15 @@ func (s *Service) RetryDeploy(ctx context.Context, workspaceID, appID, deployID,
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO app_deploys (
 			id, workspace_id, app_id, environment_id, mode, state, ref, commit_sha,
-			trunk_branch, trunk_sha, merge_branches, merge_heads, image_ref,
+			trunk_branch, trunk_sha, merge_branches, merge_heads, image_ref, platform,
 			conflict_resolutions, build_id, actor_kind, actor_id, trace_id, created_at, updated_at
 		) VALUES (
 			$1,$2,$3,$4,$5,'building',$6,$7,
-			$8,$9,$10,$11,$12,
-			$13,$14,'user',$15,$16,$17,$17
+			$8,$9,$10,$11,$12,$13,
+			$14,$15,'user',$16,$17,$18,$18
 		)`,
 		newID, workspaceID, appID, prev.EnvironmentID, prev.Mode, prev.Ref, commitSHA,
-		prev.TrunkBranch, prev.TrunkSHA, branches, headsRaw, prev.ImageRef,
+		prev.TrunkBranch, prev.TrunkSHA, branches, headsRaw, prev.ImageRef, platform,
 		resRaw, buildID, actorUserID, traceOr(meta.TraceID, meta.RequestID), now); err != nil {
 		return Deploy{}, errUnavailable("")
 	}
@@ -625,7 +697,7 @@ func (s *Service) advanceDeployForBuild(ctx context.Context, workspaceID string,
 			SET state = 'conflict', conflict = $3, error = $4,
 			    trunk_sha = CASE WHEN $5 <> '' THEN $5 ELSE trunk_sha END,
 			    merge_heads = $6, updated_at = $7
-			WHERE workspace_id = $1 AND id = $2`,
+			WHERE workspace_id = $1 AND id = $2 AND state = 'building'`,
 			workspaceID, deployID, conflictRaw, errRaw, trunkSHA, headsRaw, now)
 		return
 
@@ -638,21 +710,24 @@ func (s *Service) advanceDeployForBuild(ctx context.Context, workspaceID string,
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE app_deploys
 			SET state = $3, error = $4, merge_heads = $5, finished_at = $6, updated_at = $6
-			WHERE workspace_id = $1 AND id = $2`,
+			WHERE workspace_id = $1 AND id = $2 AND state = 'building'`,
 			workspaceID, deployID, state, errRaw, headsRaw, now)
 		return
 
 	case "succeeded":
-		_, _ = s.pool.Exec(ctx, `
+		tag, updateErr := s.pool.Exec(ctx, `
 			UPDATE app_deploys
 			SET state = 'deploying', commit_sha = coalesce(NULLIF($3,''), commit_sha),
 			    commit_message = CASE WHEN $4 <> '' THEN $4 ELSE commit_message END,
 			    commit_author = CASE WHEN $5 <> '' THEN $5 ELSE commit_author END,
 			    commit_at = coalesce($6, commit_at),
 			    app_version_id = NULLIF($7,'')::uuid, merge_heads = $8, updated_at = $9
-			WHERE workspace_id = $1 AND id = $2`,
+			WHERE workspace_id = $1 AND id = $2 AND state = 'building'`,
 			workspaceID, deployID, build.CommitSHA, build.CommitMessage, build.CommitAuthor,
 			build.CommitAt, build.AppVersionID, headsRaw, now)
+		if updateErr != nil || tag.RowsAffected() == 0 {
+			return
+		}
 
 		if s.deployRelease == nil {
 			return
@@ -718,7 +793,7 @@ func (s *Service) GetDeploy(ctx context.Context, workspaceID, appID, deployID st
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.id::text, d.app_id::text, d.environment_id::text, d.mode, d.state,
 		       d.ref, d.commit_sha, d.commit_message, d.commit_author, d.commit_at,
-		       d.trunk_branch, d.trunk_sha, d.merge_branches, d.merge_heads, d.image_ref,
+		       d.trunk_branch, d.trunk_sha, d.merge_branches, d.merge_heads, d.image_ref, d.platform,
 		       d.conflict, d.conflict_resolutions,
 		       coalesce(d.build_id::text, ''), coalesce(b.stage, ''),
 		       coalesce(d.app_version_id::text, ''), coalesce(d.release_id::text, (
@@ -751,7 +826,7 @@ func (s *Service) ListDeploys(ctx context.Context, workspaceID, appID, environme
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.id::text, d.app_id::text, d.environment_id::text, d.mode, d.state,
 		       d.ref, d.commit_sha, d.commit_message, d.commit_author, d.commit_at,
-		       d.trunk_branch, d.trunk_sha, d.merge_branches, d.merge_heads, d.image_ref,
+		       d.trunk_branch, d.trunk_sha, d.merge_branches, d.merge_heads, d.image_ref, d.platform,
 		       d.conflict, d.conflict_resolutions,
 		       coalesce(d.build_id::text, ''), coalesce(b.stage, ''),
 		       coalesce(d.app_version_id::text, ''), coalesce(d.release_id::text, (
@@ -787,7 +862,7 @@ func scanDeploy(row rowScanner) (Deploy, error) {
 	if err := row.Scan(
 		&item.ID, &item.AppID, &item.EnvironmentID, &item.Mode, &item.State,
 		&item.Ref, &item.CommitSHA, &item.CommitMessage, &item.CommitAuthor, &item.CommitAt,
-		&item.TrunkBranch, &item.TrunkSHA, &item.MergeBranches, &headsRaw, &item.ImageRef,
+		&item.TrunkBranch, &item.TrunkSHA, &item.MergeBranches, &headsRaw, &item.ImageRef, &item.Platform,
 		&conflictRaw, &resolutionsRaw,
 		&item.BuildID, &item.BuildStage, &item.AppVersionID, &item.ReleaseID,
 		&errRaw, &item.ActorKind, &item.ActorID, &item.AgentRunID,

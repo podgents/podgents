@@ -370,6 +370,9 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 	if cluster, err = validateClusterTopology("cluster", workloadKind, cluster); err != nil {
 		return ConfigView{}, err
 	}
+	if err := validateClusterRuntimeConstraints("cluster", cluster, resources, replicas); err != nil {
+		return ConfigView{}, err
+	}
 	if in.Volumes != nil {
 		volumes = *in.Volumes
 	}
@@ -482,7 +485,7 @@ func (s *Service) SaveConfig(ctx context.Context, workspaceID, appID, environmen
 			clusterIDs = append([]string{}, scope.ClusterIDs...)
 		}
 	} else {
-		scope, err := s.scopes.GetScope(ctx, workspaceID, appID, environmentID)
+		scope, err := s.scopes.GetScopeTx(ctx, tx, workspaceID, appID, environmentID)
 		if err != nil {
 			return ConfigView{}, err
 		}
@@ -809,7 +812,7 @@ func (s *Service) resolveComponentSecrets(ctx context.Context, tx pgx.Tx, worksp
 				return nil, errInvalid("components.secrets.key", "duplicate_key")
 			}
 			seen[ref.Key] = true
-			resolved, err := s.resolveSecretRef(ctx, tx, workspaceID, ref.Key, ref.SecretID)
+			resolved, err := s.resolveSecretRef(ctx, tx, workspaceID, appID, environmentID, ref.Key, ref.SecretID)
 			if err != nil {
 				return nil, err
 			}
@@ -817,6 +820,26 @@ func (s *Service) resolveComponentSecrets(ctx context.Context, tx pgx.Tx, worksp
 				return nil, v1.NewAPIError(v1.ErrSecretRefUnavailable, map[string]any{"key": comp.Name + "." + ref.Key})
 			}
 			refs = append(refs, resolved)
+		}
+		if previous != nil {
+			opKeys := make(map[string]bool, len(comp.SecretOps))
+			for _, op := range comp.SecretOps {
+				opKeys[strings.TrimSpace(op.Key)] = true
+			}
+			// Preserve previous refs targeted by secret_ops so rotation increments version and clear revokes the DB row;
+			// revoke any previously bound secret omitted from both secrets and secret_ops.
+			for _, prevRef := range previous.Secrets {
+				if seen[prevRef.Key] {
+					continue
+				}
+				if opKeys[prevRef.Key] {
+					refs = append(refs, prevRef)
+					continue
+				}
+				if err := s.clearSecret(ctx, tx, workspaceID, appID, environmentID, prevRef.SecretID); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	if len(comp.SecretOps) > 0 {
@@ -857,7 +880,7 @@ func (s *Service) applySecretOperations(ctx context.Context, tx pgx.Tx, workspac
 			if !hasCurrent {
 				return nil, errInvalid("secrets", "keep_requires_existing")
 			}
-			resolved, err := s.resolveSecretRef(ctx, tx, workspaceID, key, current.SecretID)
+			resolved, err := s.resolveSecretRef(ctx, tx, workspaceID, appID, environmentID, key, current.SecretID)
 			if err != nil {
 				return nil, err
 			}
@@ -893,7 +916,7 @@ func (s *Service) applySecretOperations(ctx context.Context, tx pgx.Tx, workspac
 				}
 				byKey[key] = ref
 			case secretRef != "":
-				ref, err := s.resolveSecretRef(ctx, tx, workspaceID, key, secretRef)
+				ref, err := s.resolveSecretRef(ctx, tx, workspaceID, appID, environmentID, key, secretRef)
 				if err != nil {
 					return nil, err
 				}
@@ -908,7 +931,7 @@ func (s *Service) applySecretOperations(ctx context.Context, tx pgx.Tx, workspac
 			if !hasCurrent {
 				continue
 			}
-			if err := s.clearSecret(ctx, tx, workspaceID, current.SecretID); err != nil {
+			if err := s.clearSecret(ctx, tx, workspaceID, appID, environmentID, current.SecretID); err != nil {
 				return nil, err
 			}
 			delete(byKey, key)
@@ -943,15 +966,15 @@ func (s *Service) storeEnvSecret(ctx context.Context, tx pgx.Tx, workspaceID, ap
 	}
 	var id string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO secrets (workspace_id, purpose, key_hint, ciphertext, key_version, secret_version)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id::text`,
-		workspaceID, secretPurposeName, key, sealed, s.vault.Version(), version).Scan(&id); err != nil {
+		INSERT INTO secrets (workspace_id, purpose, app_id, environment_id, key_hint, ciphertext, key_version, secret_version)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id::text`,
+		workspaceID, secretPurposeName, appID, environmentID, key, sealed, s.vault.Version(), version).Scan(&id); err != nil {
 		return "", errUnavailable("")
 	}
 	return id, nil
 }
 
-func (s *Service) resolveSecretRef(ctx context.Context, tx pgx.Tx, workspaceID, key, secretRef string) (SecretRef, error) {
+func (s *Service) resolveSecretRef(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID, key, secretRef string) (SecretRef, error) {
 	if _, err := uuid.Parse(secretRef); err != nil {
 		return SecretRef{}, errInvalid("secrets.secret_ref", "invalid_uuid")
 	}
@@ -959,7 +982,9 @@ func (s *Service) resolveSecretRef(ctx context.Context, tx pgx.Tx, workspaceID, 
 	var cleared *time.Time
 	err := tx.QueryRow(ctx, `
 		SELECT secret_version, cleared_at FROM secrets
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, secretRef).Scan(&version, &cleared)
+		WHERE workspace_id = $1 AND id = $2
+		  AND purpose = $3 AND app_id = $4 AND environment_id = $5`,
+		workspaceID, secretRef, secretPurposeName, appID, environmentID).Scan(&version, &cleared)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SecretRef{}, v1.NewAPIError(v1.ErrSecretRefUnavailable, map[string]any{"key": key})
 	}
@@ -972,13 +997,15 @@ func (s *Service) resolveSecretRef(ctx context.Context, tx pgx.Tx, workspaceID, 
 	return SecretRef{Key: key, SecretID: secretRef, SecretVersion: version}, nil
 }
 
-func (s *Service) clearSecret(ctx context.Context, tx pgx.Tx, workspaceID, secretID string) error {
+func (s *Service) clearSecret(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID, secretID string) error {
 	if secretID == "" {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE secrets SET cleared_at = coalesce(cleared_at, now()), updated_at = now()
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, secretID); err != nil {
+		WHERE workspace_id = $1 AND id = $2
+		  AND purpose = $3 AND app_id = $4 AND environment_id = $5`,
+		workspaceID, secretID, secretPurposeName, appID, environmentID); err != nil {
 		return errUnavailable("")
 	}
 	return nil
@@ -1027,7 +1054,7 @@ func (s *Service) GetConfigVersion(ctx context.Context, workspaceID, appID, envi
 	if err != nil {
 		return ConfigView{}, err
 	}
-	item.UnavailableSecrets = s.AllSecretRefsAvailable(ctx, workspaceID, item.Secrets, item.Components)
+	item.UnavailableSecrets = s.AllSecretRefsAvailable(ctx, workspaceID, appID, environmentID, item.Secrets, item.Components)
 	scope, err := s.scopes.GetScope(ctx, workspaceID, appID, environmentID)
 	if err != nil {
 		return ConfigView{}, err
@@ -1166,8 +1193,8 @@ func (s *Service) effectiveConfigs(ctx context.Context, workspaceID, appID, envi
 	return out, nil
 }
 
-// isPending reports whether a config version is not yet effective on all clusters in the saved scope.
-// The scope snapshot resolved at save time is the basis: a missing target or an older target version both count as pending.
+// isPending reports whether a config version does not exactly match all active targets in the saved scope.
+// Missing targets, mismatched versions, and active targets outside the saved scope all count as pending.
 func isPending(configVersion int, clusterIDs []string, effective []EffectiveConfig) bool {
 	if len(effective) == 0 {
 		return true
@@ -1178,15 +1205,22 @@ func isPending(configVersion int, clusterIDs []string, effective []EffectiveConf
 	}
 	if len(clusterIDs) == 0 {
 		for _, item := range effective {
-			if item.ConfigVersion < configVersion {
+			if item.ConfigVersion != configVersion {
 				return true
 			}
 		}
 		return false
 	}
+	scopeSet := make(map[string]bool, len(clusterIDs))
 	for _, clusterID := range clusterIDs {
+		scopeSet[clusterID] = true
 		item, ok := byCluster[clusterID]
-		if !ok || item.ConfigVersion < configVersion {
+		if !ok || item.ConfigVersion != configVersion {
+			return true
+		}
+	}
+	for _, item := range effective {
+		if !scopeSet[item.ClusterID] {
 			return true
 		}
 	}
@@ -1267,12 +1301,15 @@ func SnapshotDigest(appID, environmentID, appVersionID string, configVersion int
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// SecretValues returns plaintext for a set of historical secret refs, for release/rollback to inject at deploy time.
+// SecretValues returns plaintext for a set of historical secret refs owned by the given app and environment.
 //
-// It accepts only (secret_id, secret_version): if the ref was revoked (clear) or the version no longer matches it returns
-// secret_ref_unavailable and never falls back to the "current value"; plaintext stays in memory for building cluster Secrets only,
-// never entering responses, events, audit or logs.
-func (s *Service) SecretValues(ctx context.Context, workspaceID string, refs []SecretRef) (map[string]string, error) {
+// It verifies purpose, workspace, app, environment, and (secret_id, secret_version): if a ref belongs to another
+// resource, was revoked (clear), or its version no longer matches, it returns secret_ref_unavailable.
+func (s *Service) SecretValues(ctx context.Context, workspaceID, appID, environmentID string, refs []SecretRef) (map[string]string, error) {
+	return s.secretValuesFrom(ctx, s.pool, workspaceID, appID, environmentID, refs)
+}
+
+func (s *Service) secretValuesFrom(ctx context.Context, q rowQuerier, workspaceID, appID, environmentID string, refs []SecretRef) (map[string]string, error) {
 	out := make(map[string]string, len(refs))
 	if len(refs) == 0 {
 		return out, nil
@@ -1284,9 +1321,11 @@ func (s *Service) SecretValues(ctx context.Context, workspaceID string, refs []S
 		var ciphertext []byte
 		var version int
 		var cleared *time.Time
-		err := s.pool.QueryRow(ctx, `
+		err := q.QueryRow(ctx, `
 			SELECT ciphertext, secret_version, cleared_at FROM secrets
-			WHERE workspace_id = $1 AND id = $2`, workspaceID, ref.SecretID).
+			WHERE workspace_id = $1 AND id = $2
+			  AND purpose = $3 AND app_id = $4 AND environment_id = $5`,
+			workspaceID, ref.SecretID, secretPurposeName, appID, environmentID).
 			Scan(&ciphertext, &version, &cleared)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, v1.NewAPIError(v1.ErrSecretRefUnavailable, map[string]any{"key": ref.Key})
@@ -1323,29 +1362,31 @@ func AllSecretRefs(primary []SecretRef, components []ComponentConfig) []SecretRe
 	return out
 }
 
-// AllSecretRefsAvailable checks both primary and component secret references, returning scoped keys for any missing ones.
-func (s *Service) AllSecretRefsAvailable(ctx context.Context, workspaceID string, primary []SecretRef, components []ComponentConfig) []string {
-	return s.secretRefsAvailable(ctx, s.pool, workspaceID, AllSecretRefs(primary, components))
+// AllSecretRefsAvailable checks both primary and component secret references scoped to the app and environment.
+func (s *Service) AllSecretRefsAvailable(ctx context.Context, workspaceID, appID, environmentID string, primary []SecretRef, components []ComponentConfig) []string {
+	return s.secretRefsAvailable(ctx, s.pool, workspaceID, appID, environmentID, AllSecretRefs(primary, components))
 }
 
 // SecretRefsAvailable only checks whether a set of refs is currently readable (pre-validation), returning no plaintext.
-func (s *Service) SecretRefsAvailable(ctx context.Context, workspaceID string, refs []SecretRef) []string {
-	return s.secretRefsAvailable(ctx, s.pool, workspaceID, refs)
+func (s *Service) SecretRefsAvailable(ctx context.Context, workspaceID, appID, environmentID string, refs []SecretRef) []string {
+	return s.secretRefsAvailable(ctx, s.pool, workspaceID, appID, environmentID, refs)
 }
 
 // SecretRefsAvailableTx reads the same check inside the caller's transaction.
-func (s *Service) SecretRefsAvailableTx(ctx context.Context, tx pgx.Tx, workspaceID string, refs []SecretRef) []string {
-	return s.secretRefsAvailable(ctx, tx, workspaceID, refs)
+func (s *Service) SecretRefsAvailableTx(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID string, refs []SecretRef) []string {
+	return s.secretRefsAvailable(ctx, tx, workspaceID, appID, environmentID, refs)
 }
 
-func (s *Service) secretRefsAvailable(ctx context.Context, q rowQuerier, workspaceID string, refs []SecretRef) []string {
+func (s *Service) secretRefsAvailable(ctx context.Context, q rowQuerier, workspaceID, appID, environmentID string, refs []SecretRef) []string {
 	missing := make([]string, 0)
 	for _, ref := range refs {
 		var version int
 		var cleared *time.Time
 		err := q.QueryRow(ctx, `
 			SELECT secret_version, cleared_at FROM secrets
-			WHERE workspace_id = $1 AND id = $2`, workspaceID, ref.SecretID).
+			WHERE workspace_id = $1 AND id = $2
+			  AND purpose = $3 AND app_id = $4 AND environment_id = $5`,
+			workspaceID, ref.SecretID, secretPurposeName, appID, environmentID).
 			Scan(&version, &cleared)
 		if err != nil || cleared != nil || version != ref.SecretVersion {
 			missing = append(missing, ref.Key)

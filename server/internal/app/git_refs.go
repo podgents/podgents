@@ -134,7 +134,7 @@ func (s *Service) ListGitCommits(ctx context.Context, workspaceID, appID, branch
 		limit = 20
 	}
 	result := GitCommitsResult{Branch: branch, Commits: []GitCommitInfo{}}
-	host, repoPath, ok := parseGitRepoURL(item.Git.Repository)
+	scheme, host, repoPath, ok := parseGitRepoURL(item.Git.Repository)
 	if !ok {
 		return result, nil
 	}
@@ -148,14 +148,14 @@ func (s *Service) ListGitCommits(ctx context.Context, workspaceID, appID, branch
 	defer cancel()
 
 	if isGitHubHost(host) {
-		commits, supported := fetchGitHubCommits(callCtx, host, repoPath, branch, limit, token)
+		commits, supported := fetchGitHubCommits(callCtx, scheme, host, repoPath, branch, limit, token)
 		result.APISupported = supported
 		if supported {
 			result.Commits = commits
 		}
 		return result, nil
 	}
-	if commits, supported := fetchGitLabCommits(callCtx, host, repoPath, branch, limit, token); supported {
+	if commits, supported := fetchGitLabCommits(callCtx, scheme, host, repoPath, branch, limit, token); supported {
 		result.APISupported = true
 		result.Commits = commits
 		return result, nil
@@ -181,7 +181,7 @@ func (s *Service) CompareGitBranches(ctx context.Context, workspaceID, appID, ba
 		return GitCompareInfo{}, errInvalid("head", "required")
 	}
 	out := GitCompareInfo{Base: base, Head: head}
-	host, repoPath, ok := parseGitRepoURL(item.Git.Repository)
+	scheme, host, repoPath, ok := parseGitRepoURL(item.Git.Repository)
 	if !ok {
 		return out, nil
 	}
@@ -195,7 +195,7 @@ func (s *Service) CompareGitBranches(ctx context.Context, workspaceID, appID, ba
 	defer cancel()
 
 	if isGitHubHost(host) {
-		ahead, behind, ok := compareGitHub(callCtx, host, repoPath, base, head, token)
+		ahead, behind, ok := compareGitHub(callCtx, scheme, host, repoPath, base, head, token)
 		if ok {
 			out.APISupported = true
 			out.AheadBy = &ahead
@@ -203,7 +203,7 @@ func (s *Service) CompareGitBranches(ctx context.Context, workspaceID, appID, ba
 		}
 		return out, nil
 	}
-	if ahead, ok := compareGitLab(callCtx, host, repoPath, base, head, token); ok {
+	if ahead, ok := compareGitLab(callCtx, scheme, host, repoPath, base, head, token); ok {
 		out.APISupported = true
 		out.AheadBy = &ahead
 	}
@@ -214,12 +214,7 @@ func (s *Service) loadGitAuth(ctx context.Context, workspaceID string, git *GitS
 	if git == nil || git.ConnectionID == "" {
 		return nil, nil
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	gitAuth, _, err := s.resolveBuildCredentials(ctx, tx, workspaceID, &BuildParams{Kind: "build", Git: git})
+	gitAuth, _, err := s.loadConnectionAuth(ctx, s.pool, workspaceID, git.ConnectionID, "git", "git")
 	return gitAuth, err
 }
 
@@ -250,48 +245,55 @@ func buildAskpassEnv(auth *BuildAuth) ([]string, func(), error) {
 	return env, func() { _ = os.RemoveAll(dir) }, nil
 }
 
-// parseGitRepoURL extracts host and owner/repo path from HTTPS or SCP-style SSH Git URLs.
-func parseGitRepoURL(raw string) (string, string, bool) {
+// parseGitRepoURL extracts HTTP scheme, host and owner/repo path from HTTP(S) or SSH Git URLs.
+func parseGitRepoURL(raw string) (string, string, string, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "ssh://") {
 		u, err := url.Parse(raw)
 		if err != nil || u.Host == "" {
-			return "", "", false
+			return "", "", "", false
 		}
 		path := strings.TrimPrefix(strings.TrimSuffix(u.Path, ".git"), "/")
 		if path == "" || !strings.Contains(path, "/") {
-			return "", "", false
+			return "", "", "", false
 		}
-		return strings.ToLower(u.Host), path, true
+		scheme := "https"
+		if strings.EqualFold(u.Scheme, "http") {
+			scheme = "http"
+		}
+		return scheme, strings.ToLower(u.Host), path, true
 	}
 	if strings.Contains(raw, ":") && strings.Contains(raw, "@") {
 		at := strings.IndexByte(raw, '@')
 		rest := raw[at+1:]
 		colon := strings.IndexByte(rest, ':')
 		if colon <= 0 {
-			return "", "", false
+			return "", "", "", false
 		}
 		host := strings.ToLower(rest[:colon])
 		path := strings.TrimPrefix(strings.TrimSuffix(rest[colon+1:], ".git"), "/")
 		if path == "" || !strings.Contains(path, "/") {
-			return "", "", false
+			return "", "", "", false
 		}
-		return host, path, true
+		return "https", host, path, true
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 func isGitHubHost(host string) bool {
 	return host == "github.com" || strings.HasSuffix(host, ".github.com")
 }
 
-func fetchGitHubCommits(ctx context.Context, host, repoPath, branch string, limit int, token string) ([]GitCommitInfo, bool) {
+func fetchGitHubCommits(ctx context.Context, scheme, host, repoPath, branch string, limit int, token string) ([]GitCommitInfo, bool) {
 	apiBase := "https://api.github.com"
 	if host != "github.com" {
-		apiBase = "https://" + host + "/api/v3"
+		if scheme == "" {
+			scheme = "https"
+		}
+		apiBase = scheme + "://" + host + "/api/v3"
 	}
 	endpoint := fmt.Sprintf("%s/repos/%s/commits?sha=%s&per_page=%d",
 		apiBase, repoPath, url.QueryEscape(branch), limit)
@@ -346,9 +348,12 @@ func fetchGitHubCommits(ctx context.Context, host, repoPath, branch string, limi
 	return out, true
 }
 
-func fetchGitLabCommits(ctx context.Context, host, repoPath, branch string, limit int, token string) ([]GitCommitInfo, bool) {
-	endpoint := fmt.Sprintf("https://%s/api/v4/projects/%s/repository/commits?ref_name=%s&per_page=%d",
-		host, url.PathEscape(repoPath), url.QueryEscape(branch), limit)
+func fetchGitLabCommits(ctx context.Context, scheme, host, repoPath, branch string, limit int, token string) ([]GitCommitInfo, bool) {
+	if scheme == "" {
+		scheme = "https"
+	}
+	endpoint := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/commits?ref_name=%s&per_page=%d",
+		scheme, host, url.PathEscape(repoPath), url.QueryEscape(branch), limit)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, false
@@ -395,10 +400,13 @@ func fetchGitLabCommits(ctx context.Context, host, repoPath, branch string, limi
 	return out, true
 }
 
-func compareGitHub(ctx context.Context, host, repoPath, base, head, token string) (int, int, bool) {
+func compareGitHub(ctx context.Context, scheme, host, repoPath, base, head, token string) (int, int, bool) {
 	apiBase := "https://api.github.com"
 	if host != "github.com" {
-		apiBase = "https://" + host + "/api/v3"
+		if scheme == "" {
+			scheme = "https"
+		}
+		apiBase = scheme + "://" + host + "/api/v3"
 	}
 	endpoint := fmt.Sprintf("%s/repos/%s/compare/%s...%s",
 		apiBase, repoPath, url.PathEscape(base), url.PathEscape(head))
@@ -428,9 +436,12 @@ func compareGitHub(ctx context.Context, host, repoPath, base, head, token string
 	return payload.AheadBy, payload.BehindBy, true
 }
 
-func compareGitLab(ctx context.Context, host, repoPath, base, head, token string) (int, bool) {
-	endpoint := fmt.Sprintf("https://%s/api/v4/projects/%s/repository/compare?from=%s&to=%s",
-		host, url.PathEscape(repoPath), url.QueryEscape(base), url.QueryEscape(head))
+func compareGitLab(ctx context.Context, scheme, host, repoPath, base, head, token string) (int, bool) {
+	if scheme == "" {
+		scheme = "https"
+	}
+	endpoint := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/compare?from=%s&to=%s",
+		scheme, host, url.PathEscape(repoPath), url.QueryEscape(base), url.QueryEscape(head))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, false

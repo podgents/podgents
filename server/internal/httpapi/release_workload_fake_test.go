@@ -228,10 +228,16 @@ func (f *fakeKube) settleDeployment(deployment *fakeKubeDeployment) {
 		return
 	}
 	deployment.ReadyReplicas = deployment.Replicas
+	ready := 0
 	if deployment.Replicas > 0 {
-		f.services[deployment.Namespace+"/"+deployment.Name] = deployment.Replicas
-	} else {
-		f.services[deployment.Namespace+"/"+deployment.Name] = 0
+		ready = deployment.Replicas
+	}
+	f.services[deployment.Namespace+"/"+deployment.Name] = ready
+	prefix := deployment.Namespace + "/"
+	for key, labels := range f.serviceLabels {
+		if strings.HasPrefix(key, prefix) && labels["app.kubernetes.io/name"] == deployment.Name {
+			f.services[key] = ready
+		}
 	}
 }
 
@@ -276,7 +282,15 @@ func (f *fakeKube) handleServiceCreate(w http.ResponseWriter, r *http.Request) {
 	key := namespace + "/" + body.Metadata.Name
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.services[key] = 0
+	ready := 0
+	if targetName := body.Metadata.Labels["app.kubernetes.io/name"]; targetName != "" {
+		if dep, ok := f.deployments[namespace+"/"+targetName]; ok && dep.ReadyReplicas > 0 {
+			ready = dep.ReadyReplicas
+		} else if sts, ok := f.statefulsets[namespace+"/"+targetName]; ok && sts.ReadyReplicas > 0 {
+			ready = sts.ReadyReplicas
+		}
+	}
+	f.services[key] = ready
 	f.setServiceLabelsLocked(key, body.Metadata.Labels)
 	writeTestJSON(w, map[string]any{"kind": "Service", "metadata": map[string]any{"name": body.Metadata.Name, "labels": f.serviceLabels[key]}})
 }
@@ -699,6 +713,21 @@ func (f *fakeKube) handleJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	failJob := f.failPreDeployJob
 	f.mu.Unlock()
+	if len(parts) == 2 && parts[1] == "jobs" && r.Method == http.MethodGet {
+		f.mu.Lock()
+		items := make([]map[string]any, 0)
+		prefix := namespace + "/"
+		for key := range f.jobs {
+			if strings.HasPrefix(key, prefix) {
+				items = append(items, map[string]any{
+					"metadata": map[string]any{"name": strings.TrimPrefix(key, prefix)},
+				})
+			}
+		}
+		f.mu.Unlock()
+		writeTestJSON(w, map[string]any{"kind": "JobList", "items": items})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "jobs" && r.Method == http.MethodPost {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)

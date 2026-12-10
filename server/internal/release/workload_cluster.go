@@ -3,6 +3,7 @@ package release
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -503,12 +504,37 @@ func (u workloadUnit) hpaName() string {
 	return workloadHPAName(u.WorkloadName)
 }
 
-func (u workloadUnit) pdbObject() map[string]any {
-	var minAvail any = u.Cluster.MinAvailable
-	if !strings.HasSuffix(u.Cluster.MinAvailable, "%") {
-		if n, err := strconv.Atoi(u.Cluster.MinAvailable); err == nil {
-			minAvail = n
+// effectivePDBMinAvailable computes a safe PDB minAvailable that never equals or exceeds replicas
+// (which would deadlock pod evictions and node drains).
+func effectivePDBMinAvailable(raw string, replicas int) (any, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || replicas <= 1 {
+		return nil, false
+	}
+	if strings.HasSuffix(raw, "%") {
+		pct, err := strconv.Atoi(strings.TrimSuffix(raw, "%"))
+		if err != nil || pct < 1 || pct >= 100 {
+			return nil, false
 		}
+		if int(math.Ceil(float64(pct)*float64(replicas)/100.0)) >= replicas {
+			return replicas - 1, true
+		}
+		return raw, true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return nil, false
+	}
+	if n >= replicas {
+		return replicas - 1, true
+	}
+	return n, true
+}
+
+func (u workloadUnit) pdbObject() map[string]any {
+	minAvail, ok := effectivePDBMinAvailable(u.Cluster.MinAvailable, u.Replicas)
+	if !ok {
+		minAvail = 1
 	}
 	return map[string]any{
 		"apiVersion": "policy/v1",
@@ -555,7 +581,24 @@ func (u workloadUnit) hpaObject() map[string]any {
 	}
 }
 
-func environmentIsolationPolicyObject(namespace, workspaceID, environmentID string) map[string]any {
+var defaultIngressNamespaces = []string{"kube-system", "traefik", "ingress-nginx", "podgents-system"}
+
+func environmentIsolationPolicyObject(namespace, workspaceID, environmentID string, extraIngressNamespaces ...string) map[string]any {
+	seen := make(map[string]bool, len(defaultIngressNamespaces)+len(extraIngressNamespaces))
+	values := make([]any, 0, len(defaultIngressNamespaces)+len(extraIngressNamespaces))
+	for _, ns := range defaultIngressNamespaces {
+		if !seen[ns] {
+			seen[ns] = true
+			values = append(values, ns)
+		}
+	}
+	for _, raw := range extraIngressNamespaces {
+		ns := strings.TrimSpace(raw)
+		if ns != "" && !seen[ns] {
+			seen[ns] = true
+			values = append(values, ns)
+		}
+	}
 	return map[string]any{
 		"apiVersion": "networking.k8s.io/v1",
 		"kind":       "NetworkPolicy",
@@ -585,8 +628,15 @@ func environmentIsolationPolicyObject(namespace, workspaceID, environmentID stri
 									map[string]any{
 										"key":      "kubernetes.io/metadata.name",
 										"operator": "In",
-										"values":   []any{"kube-system", "traefik", "ingress-nginx", "podgents-system"},
+										"values":   values,
 									},
+								},
+							},
+						},
+						map[string]any{
+							"namespaceSelector": map[string]any{
+								"matchLabels": map[string]any{
+									"podgents.io/ingress-controller": "true",
 								},
 							},
 						},
@@ -795,7 +845,16 @@ func claimForPVCName(pvcName, workloadName string, volumes []app.VolumeClaim) (a
 
 // deleteAndWait removes one object and waits for it to disappear so a replacement can be created.
 func deleteAndWait(ctx context.Context, client *infra.ClusterClient, path string) error {
-	status, err := client.Do(ctx, http.MethodDelete, path, nil, nil)
+	return deleteAndWaitWithPolicy(ctx, client, path, "")
+}
+
+// deleteAndWaitWithPolicy deletes an object with an optional Kubernetes propagationPolicy (e.g. Orphan) and waits until gone.
+func deleteAndWaitWithPolicy(ctx context.Context, client *infra.ClusterClient, path, propagationPolicy string) error {
+	deletePath := path
+	if propagationPolicy != "" {
+		deletePath += "?propagationPolicy=" + url.QueryEscape(propagationPolicy)
+	}
+	status, err := client.Do(ctx, http.MethodDelete, deletePath, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -867,8 +926,8 @@ func applySimpleObject(ctx context.Context, client *infra.ClusterClient, listPat
 	return nil
 }
 
-func applyEnvironmentIsolation(ctx context.Context, client *infra.ClusterClient, target workloadTarget) error {
-	desired := environmentIsolationPolicyObject(target.Namespace, target.WorkspaceID, target.EnvironmentID)
+func applyEnvironmentIsolation(ctx context.Context, client *infra.ClusterClient, target workloadTarget, extraIngressNamespaces []string) error {
+	desired := environmentIsolationPolicyObject(target.Namespace, target.WorkspaceID, target.EnvironmentID, extraIngressNamespaces...)
 	return applySimpleObject(ctx, client, networkPoliciesPath(target.Namespace),
 		networkPolicyPath(target.Namespace, envIsolationPolicyName), desired, "NetworkPolicy")
 }
@@ -975,17 +1034,37 @@ func applyUnitWorkload(ctx context.Context, client *infra.ClusterClient, unit wo
 		}
 	}
 	// serviceName, podManagementPolicy and volumeClaimTemplates are immutable: replace instead of updating.
+	// Use propagationPolicy=Orphan when recreating a StatefulSet so live Pods are adopted rather than cascade-deleted.
 	if isStateful && found && statefulSetRequiresRecreate(existing, desired) {
-		if err := deleteAndWait(ctx, client, itemPath); err != nil {
+		if err := deleteAndWaitWithPolicy(ctx, client, itemPath, "Orphan"); err != nil {
 			return nil, found, err
 		}
 		found = false
+	}
+	preserveHPAReplicas := func(live map[string]any) {
+		if isStateful || unit.Cluster.Autoscaling == nil || !unit.Cluster.Autoscaling.Enabled || live == nil {
+			return
+		}
+		current := intFromAny(live, "spec", "replicas")
+		if current <= 0 {
+			return
+		}
+		if unit.Cluster.Autoscaling.MinReplicas > 0 && current < unit.Cluster.Autoscaling.MinReplicas {
+			current = unit.Cluster.Autoscaling.MinReplicas
+		}
+		if unit.Cluster.Autoscaling.MaxReplicas > 0 && current > unit.Cluster.Autoscaling.MaxReplicas {
+			current = unit.Cluster.Autoscaling.MaxReplicas
+		}
+		if spec, ok := desired["spec"].(map[string]any); ok {
+			spec["replicas"] = current
+		}
 	}
 	var out map[string]any
 	status := 0
 	if !found {
 		status, err = client.Do(ctx, http.MethodPost, listPath, desired, &out)
 	} else {
+		preserveHPAReplicas(existing)
 		if rv := metadataString(existing, "resourceVersion"); rv != "" {
 			desired["metadata"].(map[string]any)["resourceVersion"] = rv
 		}
@@ -996,6 +1075,7 @@ func applyUnitWorkload(ctx context.Context, client *infra.ClusterClient, unit wo
 				return nil, false, refetchErr
 			}
 			if ok {
+				preserveHPAReplicas(refetched)
 				desired["metadata"].(map[string]any)["resourceVersion"] = metadataString(refetched, "resourceVersion")
 				status, err = client.Do(ctx, http.MethodPut, itemPath, desired, &out)
 			}
@@ -1007,7 +1087,7 @@ func applyUnitWorkload(ctx context.Context, client *infra.ClusterClient, unit wo
 	if status < 200 || status >= 300 {
 		return nil, found, applyStatusError("应用 "+label, status)
 	}
-	if unit.Cluster.MinAvailable != "" && unit.Replicas > 1 {
+	if _, ok := effectivePDBMinAvailable(unit.Cluster.MinAvailable, unit.Replicas); ok {
 		if err := applySimpleObject(ctx, client, pdbsPath(unit.Namespace), pdbPath(unit.Namespace, unit.pdbName()),
 			unit.pdbObject(), "PodDisruptionBudget"); err != nil {
 			return nil, found, err
@@ -1281,7 +1361,12 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 	names := namesForApp(target.AppID)
 	deleted := make([]string, 0)
 	failures := make([]string, 0)
+	seenPaths := map[string]bool{}
 	remove := func(path, label string) {
+		if seenPaths[path] {
+			return
+		}
+		seenPaths[path] = true
 		status, err := client.Do(ctx, http.MethodDelete, path, nil, nil)
 		if err != nil {
 			failures = append(failures, label+": "+err.Error())
@@ -1296,11 +1381,33 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 		}
 		deleted = append(deleted, label)
 	}
+
+	verifyPaths := make([]struct {
+		path  string
+		label string
+	}, 0, 8)
+	seenVerify := map[string]bool{}
+	addVerify := func(path, label string) {
+		if seenVerify[path] {
+			return
+		}
+		seenVerify[path] = true
+		verifyPaths = append(verifyPaths, struct {
+			path  string
+			label string
+		}{path: path, label: label})
+	}
+
 	remove(deploymentPath(target.Namespace, names.Deployment), "deployment")
+	addVerify(deploymentPath(target.Namespace, names.Deployment), "Deployment")
 	remove(statefulsetPath(target.Namespace, names.Deployment), "statefulset")
+	addVerify(statefulsetPath(target.Namespace, names.Deployment), "StatefulSet")
 	remove(servicePath(target.Namespace, names.Service), "service")
 	if svcName, _ := prevWorkload["service_name"].(string); svcName != "" && svcName != names.Service {
 		remove(servicePath(target.Namespace, svcName), "service/"+svcName)
+	}
+	if target.Spec.ServiceName != "" && target.Spec.ServiceName != names.Service {
+		remove(servicePath(target.Namespace, target.Spec.ServiceName), "service/"+target.Spec.ServiceName)
 	}
 	if hName, _ := prevWorkload["headless_service"].(string); hName != "" {
 		remove(servicePath(target.Namespace, hName), "headless/"+hName)
@@ -1309,6 +1416,30 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 	}
 	remove(pdbPath(target.Namespace, workloadPDBName(names.Deployment)), "pdb")
 	remove(hpaPath(target.Namespace, workloadHPAName(names.Deployment)), "hpa")
+
+	removeComponent := func(wkName, svcName, hName, secName, pullName string) {
+		if wkName != "" {
+			remove(deploymentPath(target.Namespace, wkName), "deployment/"+wkName)
+			addVerify(deploymentPath(target.Namespace, wkName), "Deployment/"+wkName)
+			remove(statefulsetPath(target.Namespace, wkName), "statefulset/"+wkName)
+			addVerify(statefulsetPath(target.Namespace, wkName), "StatefulSet/"+wkName)
+			remove(pdbPath(target.Namespace, workloadPDBName(wkName)), "pdb/"+wkName)
+			remove(hpaPath(target.Namespace, workloadHPAName(wkName)), "hpa/"+wkName)
+		}
+		if svcName != "" {
+			remove(servicePath(target.Namespace, svcName), "service/"+svcName)
+		}
+		if hName != "" {
+			remove(servicePath(target.Namespace, hName), "headless/"+hName)
+		}
+		if secName != "" {
+			remove(secretPath(target.Namespace, secName), "secret/"+secName)
+		}
+		if pullName != "" {
+			remove(secretPath(target.Namespace, pullName), "pull-secret/"+pullName)
+		}
+	}
+
 	if rawComps, ok := prevWorkload["components"].([]any); ok {
 		for _, raw := range rawComps {
 			comp, ok := raw.(map[string]any)
@@ -1316,26 +1447,40 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 				continue
 			}
 			wkName, _ := comp["workload_name"].(string)
-			if wkName != "" {
-				remove(deploymentPath(target.Namespace, wkName), "deployment/"+wkName)
-				remove(statefulsetPath(target.Namespace, wkName), "statefulset/"+wkName)
-				remove(pdbPath(target.Namespace, workloadPDBName(wkName)), "pdb/"+wkName)
-				remove(hpaPath(target.Namespace, workloadHPAName(wkName)), "hpa/"+wkName)
-			}
-			if svcName, _ := comp["service_name"].(string); svcName != "" {
-				remove(servicePath(target.Namespace, svcName), "service/"+svcName)
-			}
-			if hName, _ := comp["headless_service"].(string); hName != "" {
-				remove(servicePath(target.Namespace, hName), "headless/"+hName)
-			}
-			if secName, _ := comp["secret_name"].(string); secName != "" {
-				remove(secretPath(target.Namespace, secName), "secret/"+secName)
-			}
-			if pullName, _ := comp["pull_secret_name"].(string); pullName != "" {
-				remove(secretPath(target.Namespace, pullName), "pull-secret/"+pullName)
+			svcName, _ := comp["service_name"].(string)
+			hName, _ := comp["headless_service"].(string)
+			secName, _ := comp["secret_name"].(string)
+			pullName, _ := comp["pull_secret_name"].(string)
+			removeComponent(wkName, svcName, hName, secName, pullName)
+		}
+	}
+	for _, comp := range target.Spec.Components {
+		wkName := componentWorkloadName(names.Deployment, comp.Name)
+		svcName := componentServiceName(firstNonEmpty(target.Spec.ServiceName, names.Service), comp.Name)
+		hName := headlessServiceName(svcName, wkName)
+		secName := componentSecretName(names.Secret, comp.Name)
+		pullName := pullSecretName(wkName)
+		removeComponent(wkName, svcName, hName, secName, pullName)
+	}
+
+	// Clean up pre-deploy Jobs belonging to this app in the target namespace.
+	jobQuery := url.Values{}
+	jobQuery.Set("labelSelector", managedByLabel+"="+managedByValue+","+appIDLabel+"="+target.AppID+","+componentLabel+"=pre-deploy")
+	var jobList struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if status, err := client.Do(ctx, http.MethodGet, "/apis/batch/v1/namespaces/"+target.Namespace+"/jobs?"+jobQuery.Encode(), nil, &jobList); err == nil && status >= 200 && status < 300 {
+		for _, item := range jobList.Items {
+			if name := strings.TrimSpace(item.Metadata.Name); name != "" {
+				remove("/apis/batch/v1/namespaces/"+target.Namespace+"/jobs/"+name+"?propagationPolicy=Background", "job/"+name)
 			}
 		}
 	}
+
 	remove(secretPath(target.Namespace, names.Secret), "secret")
 	remove(secretPath(target.Namespace, pullSecretName(names.Deployment)), "pull-secret")
 	for _, ingressID := range ingressIDs {
@@ -1343,19 +1488,37 @@ func exitWorkloadWithRecord(ctx context.Context, client *infra.ClusterClient, ta
 		remove("/apis/networking.k8s.io/v1/namespaces/"+target.Namespace+"/ingresses/podgents-ingress-"+suffix, "ingress/"+suffix)
 		remove(secretPath(target.Namespace, "podgents-tls-"+suffix), "tls-secret/"+suffix)
 	}
-	_, depStillThere, depErr := getObject(ctx, client, deploymentPath(target.Namespace, names.Deployment))
-	if depErr != nil {
-		failures = append(failures, "verify: "+depErr.Error())
+
+	// Poll until primary and component workloads actually disappear rather than failing on a single immediate GET.
+	remaining := make([]struct {
+		path  string
+		label string
+	}, len(verifyPaths))
+	copy(remaining, verifyPaths)
+	for attempt := 0; attempt < 30 && len(remaining) > 0; attempt++ {
+		next := remaining[:0]
+		for _, item := range remaining {
+			_, stillThere, getErr := getObject(ctx, client, item.path)
+			if getErr != nil {
+				failures = append(failures, "verify: "+item.label+": "+getErr.Error())
+				continue
+			}
+			if stillThere {
+				next = append(next, item)
+			}
+		}
+		remaining = next
+		if len(remaining) == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			break
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
-	if depStillThere {
-		failures = append(failures, "verify: Deployment 仍然存在")
-	}
-	_, stsStillThere, stsErr := getObject(ctx, client, statefulsetPath(target.Namespace, names.Deployment))
-	if stsErr != nil {
-		failures = append(failures, "verify: "+stsErr.Error())
-	}
-	if stsStillThere {
-		failures = append(failures, "verify: StatefulSet 仍然存在")
+	for _, item := range remaining {
+		failures = append(failures, "verify: "+item.label+" 仍然存在")
 	}
 	return map[string]any{"deleted": deleted, "failures": failures, "verified": len(failures) == 0}
 }

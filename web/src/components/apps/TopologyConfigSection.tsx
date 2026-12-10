@@ -3,9 +3,11 @@ import { Boxes, HardDrive, KeyRound, Link2, Pencil, Plus, Trash2 } from "lucide-
 
 import {
   buildVarRows,
+  findDuplicateVarKeys,
   healthDraftFromConfig,
   healthDraftToConfig,
   HealthCheckFields,
+  joinWords,
   splitWords,
   VarRowsTable,
   type HealthDraft,
@@ -34,7 +36,6 @@ import type {
   ComponentConfig,
   PodAntiAffinityMode,
   PodManagementPolicy,
-  SecretRef,
   SecretWrite,
   ServiceLink,
   ServicePort,
@@ -344,15 +345,16 @@ export function TopologyConfigSection({
               </div>
               {draft.volumes.length > 0 ? (
                 <div className="flex flex-col gap-2">
-                  <div className="hidden gap-2 text-micro text-ink-4 sm:grid sm:grid-cols-[1fr_1.4fr_100px_1fr_auto]">
+                  <div className="hidden gap-2 text-micro text-ink-4 sm:grid sm:grid-cols-[1fr_1.3fr_84px_1fr_152px_auto]">
                     <span>{t("apps.config.volumeName")}</span>
                     <span>{t("apps.config.mountPath")}</span>
                     <span>{t("apps.config.volumeSize")}</span>
                     <span>{t("apps.config.storageClass")}</span>
+                    <span>{t("apps.config.accessMode")}</span>
                     <span className="w-6" />
                   </div>
                   {draft.volumes.map((vol, idx) => (
-                    <div key={`${vol.name}-${idx}`} className="grid items-center gap-2 sm:grid-cols-[1fr_1.4fr_100px_1fr_auto]">
+                    <div key={idx} className="grid items-center gap-2 sm:grid-cols-[1fr_1.3fr_84px_1fr_152px_auto]">
                       <Input
                         value={vol.name}
                         disabled={!canEdit}
@@ -397,6 +399,26 @@ export function TopologyConfigSection({
                           onChange({ ...draft, volumes: next });
                         }}
                       />
+                      <Select
+                        value={vol.access_mode ?? "ReadWriteOnce"}
+                        disabled={!canEdit}
+                        onValueChange={(v) => {
+                          const next = [...draft.volumes];
+                          next[idx] = { ...vol, access_mode: v as VolumeClaim["access_mode"] };
+                          onChange({ ...draft, volumes: next });
+                        }}
+                      >
+                        <SelectTrigger className="h-8 font-mono text-micro">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            <SelectItem value="ReadWriteOnce">ReadWriteOnce</SelectItem>
+                            <SelectItem value="ReadWriteMany">ReadWriteMany</SelectItem>
+                            <SelectItem value="ReadOnlyMany">ReadOnlyMany</SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
                       {canEdit ? (
                         <Button
                           size="icon-xs"
@@ -428,7 +450,7 @@ export function TopologyConfigSection({
             {draft.ports.length > 0 ? (
               <div className="flex flex-col gap-2">
                 {draft.ports.map((p, idx) => (
-                  <div key={`${p.name}-${idx}`} className="grid items-center gap-2 sm:grid-cols-[1fr_110px_100px_auto]">
+                  <div key={idx} className="grid items-center gap-2 sm:grid-cols-[1fr_110px_100px_auto]">
                     <Input
                       value={p.name}
                       disabled={!canEdit}
@@ -597,7 +619,7 @@ export function TopologyConfigSection({
                             ? "tcp"
                             : "");
                     return (
-                      <TableRow key={`${comp.name}-${idx}`}>
+                      <TableRow key={idx}>
                         <TableCell className="pl-5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-mini font-medium text-ink">{comp.name}</span>
@@ -695,7 +717,7 @@ export function TopologyConfigSection({
               </>
             )}
           </div>
-          <DialogFooter>
+          <DialogFooter className="border-t border-line-soft pt-3">
             <Button variant="ghost" onClick={() => setLinkDialogOpen(false)}>
               {t("common.cancel")}
             </Button>
@@ -747,6 +769,10 @@ function ComponentEditorDialog({
   const [health, setHealth] = useState<HealthDraft>(() => healthDraftFromConfig(editor?.value.health_check));
   const [commandText, setCommandText] = useState("");
   const [argsText, setArgsText] = useState("");
+  const [cpuRequest, setCpuRequest] = useState("");
+  const [cpuLimit, setCpuLimit] = useState("");
+  const [memRequestMb, setMemRequestMb] = useState("");
+  const [memLimitMb, setMemLimitMb] = useState("");
 
   useEffect(() => {
     if (!editor) {
@@ -755,23 +781,53 @@ function ComponentEditorDialog({
       setHealth({ type: "", path: "", port: "", command: "" });
       setCommandText("");
       setArgsText("");
+      setCpuRequest("");
+      setCpuLimit("");
+      setMemRequestMb("");
+      setMemLimitMb("");
       return;
     }
-    setDraft({ ...editor.value, volumes: [...(editor.value.volumes ?? [])] });
+    const bytesToMb = (bytes?: number) => (bytes ? String(Math.round(bytes / (1024 * 1024))) : "");
+    setDraft({
+      ...editor.value,
+      ports: [...(editor.value.ports ?? [])],
+      volumes: [...(editor.value.volumes ?? [])],
+      cluster: {
+        pod_anti_affinity: editor.value.cluster?.pod_anti_affinity ?? "none",
+        headless_service: Boolean(editor.value.cluster?.headless_service),
+        pod_management_policy: editor.value.cluster?.pod_management_policy ?? "OrderedReady",
+        min_available: editor.value.cluster?.min_available ?? "",
+        autoscaling: editor.value.cluster?.autoscaling,
+      },
+    });
     setVarRows(buildVarRows(editor.value.env, editor.value.secrets, editor.value.secret_ops));
     setHealth(healthDraftFromConfig(editor.value.health_check));
-    setCommandText((editor.value.command ?? []).join(" "));
-    setArgsText((editor.value.args ?? []).join(" "));
+    setCommandText(joinWords(editor.value.command));
+    setArgsText(joinWords(editor.value.args));
+    setCpuRequest(editor.value.resources?.cpu_request_millicores ? String(editor.value.resources.cpu_request_millicores) : "");
+    setCpuLimit(editor.value.resources?.cpu_limit_millicores ? String(editor.value.resources.cpu_limit_millicores) : "");
+    setMemRequestMb(bytesToMb(editor.value.resources?.memory_request_bytes));
+    setMemLimitMb(bytesToMb(editor.value.resources?.memory_limit_bytes));
   }, [editor]);
 
   const current = editor ? (draft ?? editor.value) : null;
+  const duplicateKeys = useMemo(() => findDuplicateVarKeys(varRows), [varRows]);
   if (!editor || !current) return null;
 
   const isSts = current.workload_kind === "statefulset";
   const vols = current.volumes ?? [];
-  const valid = Boolean(current.name.trim()) && current.service_port >= 1 && current.service_port <= 65535;
+  const ports = current.ports ?? [];
+  const compCluster = current.cluster ?? {};
+  const hpaEnabled = !isSts && Boolean(compCluster.autoscaling?.enabled);
+  const valid =
+    Boolean(current.name.trim()) &&
+    current.service_port >= 1 &&
+    current.service_port <= 65535 &&
+    duplicateKeys.length === 0;
 
   const setComp = (patch: Partial<ComponentConfig>) => setDraft({ ...current, ...patch });
+  const patchCompCluster = (patch: Partial<ClusterTopology>) =>
+    setComp({ cluster: { ...compCluster, ...patch } });
 
   const addVarRow = () => {
     setVarRows((cur) => [
@@ -788,10 +844,9 @@ function ComponentEditorDialog({
   };
 
   const handleConfirm = () => {
+    if (!valid) return;
     const prevSecrets = current.secrets ?? [];
-    const prevSecretMap = new Map(prevSecrets.map((s) => [s.key, s]));
     const envOut: Record<string, string> = {};
-    const keptSecrets: SecretRef[] = [];
     const secretOps: SecretWrite[] = [];
     const seenSecrets = new Set<string>();
 
@@ -803,10 +858,7 @@ function ComponentEditorDialog({
         continue;
       }
       seenSecrets.add(key);
-      if (row.existingSecret && !row.rotating) {
-        const ref = prevSecretMap.get(key);
-        if (ref) keptSecrets.push(ref);
-      } else {
+      if (!row.existingSecret || row.rotating) {
         secretOps.push({ key, operation: "set", value: row.value });
       }
     }
@@ -816,6 +868,15 @@ function ComponentEditorDialog({
       }
     }
 
+    const toOptionalInt = (raw: string) => {
+      const n = Number(raw.trim());
+      return raw.trim() !== "" && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined;
+    };
+    const mbToBytes = (raw: string) => {
+      const n = toOptionalInt(raw);
+      return n !== undefined ? n * 1024 * 1024 : undefined;
+    };
+
     onSave({
       ...current,
       name: current.name.trim().toLowerCase(),
@@ -823,9 +884,18 @@ function ComponentEditorDialog({
       registry_connection_id: current.registry_connection_id?.trim() || undefined,
       command: splitWords(commandText),
       args: splitWords(argsText),
+      resources: {
+        cpu_request_millicores: toOptionalInt(cpuRequest),
+        cpu_limit_millicores: toOptionalInt(cpuLimit),
+        memory_request_bytes: mbToBytes(memRequestMb),
+        memory_limit_bytes: mbToBytes(memLimitMb),
+      },
       health_check: healthDraftToConfig(health, current.health_check),
+      ports,
+      cluster: compCluster,
       env: envOut,
-      secrets: keptSecrets,
+      // Keep persisted secret refs intact so backend rotation increments versions and clear revokes DB rows.
+      secrets: prevSecrets,
       secret_ops: secretOps.length > 0 ? secretOps : undefined,
     });
     setDraft(null);
@@ -841,13 +911,13 @@ function ComponentEditorDialog({
         }
       }}
     >
-      <DialogContent className="flex max-h-[85vh] max-w-[620px] flex-col overflow-hidden">
+      <DialogContent className="flex max-h-[88vh] max-w-[680px] flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>
             {editor.index === null ? t("apps.config.addComponent") : t("apps.config.editComponent")}
           </DialogTitle>
         </DialogHeader>
-        <div className="-mx-1 grid flex-1 gap-3 overflow-y-auto px-1 py-1 sm:grid-cols-2">
+        <div className="-mx-1 grid flex-1 gap-3 overflow-y-auto px-1 py-1 pb-3 sm:grid-cols-2">
           <FormField label={t("apps.config.componentName")} htmlFor="comp-name">
             <Input
               id="comp-name"
@@ -862,12 +932,18 @@ function ComponentEditorDialog({
           <FormField label={t("apps.form.workloadKind")} htmlFor="comp-kind">
             <Select
               value={current.workload_kind}
-              onValueChange={(v) =>
+              onValueChange={(v) => {
+                const nextKind = v as WorkloadKind;
                 setComp({
-                  workload_kind: v as WorkloadKind,
-                  volumes: v === "statefulset" ? vols : [],
-                })
-              }
+                  workload_kind: nextKind,
+                  volumes: nextKind === "statefulset" ? vols : [],
+                  cluster: {
+                    ...compCluster,
+                    headless_service: nextKind === "statefulset" ? true : Boolean(compCluster.headless_service),
+                    autoscaling: nextKind === "statefulset" ? undefined : compCluster.autoscaling,
+                  },
+                });
+              }}
             >
               <SelectTrigger id="comp-kind">
                 <SelectValue />
@@ -934,6 +1010,50 @@ function ComponentEditorDialog({
             />
           </FormField>
 
+          <FormField label="CPU Request (m)" htmlFor="comp-cpu-req">
+            <Input
+              id="comp-cpu-req"
+              type="number"
+              min={0}
+              placeholder="100"
+              value={cpuRequest}
+              onChange={(e) => setCpuRequest(e.target.value)}
+            />
+          </FormField>
+
+          <FormField label="CPU Limit (m)" htmlFor="comp-cpu-lim">
+            <Input
+              id="comp-cpu-lim"
+              type="number"
+              min={0}
+              placeholder="500"
+              value={cpuLimit}
+              onChange={(e) => setCpuLimit(e.target.value)}
+            />
+          </FormField>
+
+          <FormField label="Memory Request (MiB)" htmlFor="comp-mem-req">
+            <Input
+              id="comp-mem-req"
+              type="number"
+              min={0}
+              placeholder="128"
+              value={memRequestMb}
+              onChange={(e) => setMemRequestMb(e.target.value)}
+            />
+          </FormField>
+
+          <FormField label="Memory Limit (MiB)" htmlFor="comp-mem-lim">
+            <Input
+              id="comp-mem-lim"
+              type="number"
+              min={0}
+              placeholder="512"
+              value={memLimitMb}
+              onChange={(e) => setMemLimitMb(e.target.value)}
+            />
+          </FormField>
+
           <FormField label={t("apps.config.command")} htmlFor="comp-cmd">
             <Input
               id="comp-cmd"
@@ -964,6 +1084,215 @@ function ComponentEditorDialog({
             />
           </div>
 
+          <div className="flex flex-col gap-3 border-t border-line pt-3 sm:col-span-2">
+            <span className="text-mini font-medium text-ink">{t("apps.config.clusterTopology")}</span>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <FormField label={t("apps.config.antiAffinity")} htmlFor="comp-anti-affinity">
+                <Select
+                  value={compCluster.pod_anti_affinity ?? "none"}
+                  onValueChange={(v) => patchCompCluster({ pod_anti_affinity: v as PodAntiAffinityMode })}
+                >
+                  <SelectTrigger id="comp-anti-affinity">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="none">{t("apps.config.antiAffinity.none")}</SelectItem>
+                      <SelectItem value="preferred">{t("apps.config.antiAffinity.preferred")}</SelectItem>
+                      <SelectItem value="required">{t("apps.config.antiAffinity.required")}</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </FormField>
+
+              <FormField label={t("apps.config.minAvailable")} htmlFor="comp-pdb">
+                <Input
+                  id="comp-pdb"
+                  placeholder="1"
+                  value={compCluster.min_available ?? ""}
+                  onChange={(e) => patchCompCluster({ min_available: e.target.value })}
+                />
+              </FormField>
+
+              {isSts ? (
+                <FormField label={t("apps.config.podManagementPolicy")} htmlFor="comp-pod-mgmt">
+                  <Select
+                    value={compCluster.pod_management_policy ?? "OrderedReady"}
+                    onValueChange={(v) => patchCompCluster({ pod_management_policy: v as PodManagementPolicy })}
+                  >
+                    <SelectTrigger id="comp-pod-mgmt">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="OrderedReady">{t("apps.config.podManagement.OrderedReady")}</SelectItem>
+                        <SelectItem value="Parallel">{t("apps.config.podManagement.Parallel")}</SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </FormField>
+              ) : null}
+
+              <div className="flex items-center justify-between rounded-md border border-line bg-surface-2/40 px-3 py-2">
+                <span className="text-mini font-medium text-ink-2">{t("apps.config.headlessService")}</span>
+                <Switch
+                  checked={isSts || Boolean(compCluster.headless_service)}
+                  disabled={isSts}
+                  aria-label={t("apps.config.headlessService")}
+                  onCheckedChange={(checked) => patchCompCluster({ headless_service: checked })}
+                />
+              </div>
+
+              {!isSts ? (
+                <div className="flex items-center justify-between rounded-md border border-line bg-surface-2/40 px-3 py-2">
+                  <span className="text-mini font-medium text-ink-2">{t("apps.config.autoscaling")}</span>
+                  <Switch
+                    checked={hpaEnabled}
+                    aria-label={t("apps.config.autoscaling")}
+                    onCheckedChange={(enabled) =>
+                      patchCompCluster({
+                        autoscaling: enabled
+                          ? { enabled: true, min_replicas: 2, max_replicas: 5, target_cpu_utilization: 75 }
+                          : undefined,
+                      })
+                    }
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            {hpaEnabled ? (
+              <div className="grid gap-3 rounded-lg border border-line bg-surface-2/30 p-3 sm:grid-cols-3">
+                <FormField label={t("apps.config.minReplicas")} htmlFor="comp-hpa-min">
+                  <Input
+                    id="comp-hpa-min"
+                    type="number"
+                    min={1}
+                    value={String(compCluster.autoscaling?.min_replicas ?? 2)}
+                    onChange={(e) =>
+                      patchCompCluster({
+                        autoscaling: {
+                          enabled: true,
+                          min_replicas: Math.max(1, Number(e.target.value) || 1),
+                          max_replicas: compCluster.autoscaling?.max_replicas ?? 5,
+                          target_cpu_utilization: compCluster.autoscaling?.target_cpu_utilization ?? 75,
+                        },
+                      })
+                    }
+                  />
+                </FormField>
+                <FormField label={t("apps.config.maxReplicas")} htmlFor="comp-hpa-max">
+                  <Input
+                    id="comp-hpa-max"
+                    type="number"
+                    min={1}
+                    value={String(compCluster.autoscaling?.max_replicas ?? 5)}
+                    onChange={(e) =>
+                      patchCompCluster({
+                        autoscaling: {
+                          enabled: true,
+                          min_replicas: compCluster.autoscaling?.min_replicas ?? 2,
+                          max_replicas: Math.max(1, Number(e.target.value) || 2),
+                          target_cpu_utilization: compCluster.autoscaling?.target_cpu_utilization ?? 75,
+                        },
+                      })
+                    }
+                  />
+                </FormField>
+                <FormField label={t("apps.config.targetCpu")} htmlFor="comp-hpa-cpu">
+                  <Input
+                    id="comp-hpa-cpu"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={String(compCluster.autoscaling?.target_cpu_utilization ?? 75)}
+                    onChange={(e) =>
+                      patchCompCluster({
+                        autoscaling: {
+                          enabled: true,
+                          min_replicas: compCluster.autoscaling?.min_replicas ?? 2,
+                          max_replicas: compCluster.autoscaling?.max_replicas ?? 5,
+                          target_cpu_utilization: Math.min(100, Math.max(1, Number(e.target.value) || 75)),
+                        },
+                      })
+                    }
+                  />
+                </FormField>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="flex flex-col gap-2 border-t border-line pt-3 sm:col-span-2">
+            <div className="flex items-center justify-between">
+              <span className="text-mini font-medium text-ink">{t("apps.config.extraPorts")}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setComp({
+                    ports: [...ports, { name: `port-${ports.length + 1}`, port: 9090, protocol: "TCP" }],
+                  })
+                }
+              >
+                <Plus className="ic h-3.5 w-3.5" aria-hidden="true" />
+                {t("apps.config.addPort")}
+              </Button>
+            </div>
+            {ports.map((p, idx) => (
+              <div key={idx} className="grid items-center gap-2 sm:grid-cols-[1fr_100px_96px_auto]">
+                <Input
+                  value={p.name}
+                  placeholder={t("apps.config.portName")}
+                  className="h-8 font-mono text-mini"
+                  onChange={(e) => {
+                    const next = [...ports];
+                    next[idx] = { ...p, name: e.target.value };
+                    setComp({ ports: next });
+                  }}
+                />
+                <Input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={String(p.port)}
+                  className="h-8 font-mono text-mini"
+                  onChange={(e) => {
+                    const next = [...ports];
+                    next[idx] = { ...p, port: Number(e.target.value) || 8080 };
+                    setComp({ ports: next });
+                  }}
+                />
+                <Select
+                  value={p.protocol ?? "TCP"}
+                  onValueChange={(v) => {
+                    const next = [...ports];
+                    next[idx] = { ...p, protocol: v as "TCP" | "UDP" };
+                    setComp({ ports: next });
+                  }}
+                >
+                  <SelectTrigger className="h-8">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="TCP">TCP</SelectItem>
+                      <SelectItem value="UDP">UDP</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  className="text-ink-4 hover:text-err"
+                  onClick={() => setComp({ ports: ports.filter((_, i) => i !== idx) })}
+                  aria-label={t("common.delete")}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            ))}
+          </div>
+
           <div className="flex flex-col gap-2 border-t border-line pt-3 sm:col-span-2">
             <div className="flex items-center justify-between">
               <span className="text-mini font-medium text-ink">{t("apps.config.componentVars")}</span>
@@ -974,6 +1303,11 @@ function ComponentEditorDialog({
             </div>
             {varRows.length > 0 ? (
               <VarRowsTable rows={varRows} canEdit={true} compact={true} onChange={setVarRows} />
+            ) : null}
+            {duplicateKeys.length > 0 ? (
+              <p className="m-0 text-micro text-err">
+                {t("apps.config.duplicateKeys", { keys: duplicateKeys.join(", ") })}
+              </p>
             ) : null}
           </div>
 
@@ -986,7 +1320,10 @@ function ComponentEditorDialog({
                   variant="outline"
                   onClick={() =>
                     setComp({
-                      volumes: [...vols, { name: `data-${vols.length + 1}`, mount_path: "/data", size: "10Gi" }],
+                      volumes: [
+                        ...vols,
+                        { name: `data-${vols.length + 1}`, mount_path: "/data", size: "10Gi", access_mode: "ReadWriteOnce" },
+                      ],
                     })
                   }
                 >
@@ -995,7 +1332,7 @@ function ComponentEditorDialog({
                 </Button>
               </div>
               {vols.map((vol, idx) => (
-                <div key={`${vol.name}-${idx}`} className="grid items-center gap-2 sm:grid-cols-[1fr_1.4fr_90px_auto]">
+                <div key={idx} className="grid items-center gap-2 sm:grid-cols-[1fr_1.1fr_72px_0.9fr_148px_auto]">
                   <Input
                     value={vol.name}
                     placeholder="data"
@@ -1026,11 +1363,41 @@ function ComponentEditorDialog({
                       setComp({ volumes: next });
                     }}
                   />
+                  <Input
+                    value={vol.storage_class ?? ""}
+                    placeholder={t("apps.config.storageClassDefault")}
+                    className="h-8 font-mono text-mini"
+                    onChange={(e) => {
+                      const next = [...vols];
+                      next[idx] = { ...vol, storage_class: e.target.value };
+                      setComp({ volumes: next });
+                    }}
+                  />
+                  <Select
+                    value={vol.access_mode ?? "ReadWriteOnce"}
+                    onValueChange={(v) => {
+                      const next = [...vols];
+                      next[idx] = { ...vol, access_mode: v as VolumeClaim["access_mode"] };
+                      setComp({ volumes: next });
+                    }}
+                  >
+                    <SelectTrigger className="h-8 font-mono text-micro">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="ReadWriteOnce">ReadWriteOnce</SelectItem>
+                        <SelectItem value="ReadWriteMany">ReadWriteMany</SelectItem>
+                        <SelectItem value="ReadOnlyMany">ReadOnlyMany</SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
                   <Button
                     size="icon-xs"
                     variant="ghost"
                     className="text-ink-4 hover:text-err"
                     onClick={() => setComp({ volumes: vols.filter((_, i) => i !== idx) })}
+                    aria-label={t("common.delete")}
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
@@ -1039,7 +1406,7 @@ function ComponentEditorDialog({
             </div>
           ) : null}
         </div>
-        <DialogFooter>
+        <DialogFooter className="border-t border-line-soft pt-3">
           <Button
             variant="ghost"
             onClick={() => {

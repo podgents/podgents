@@ -80,6 +80,8 @@ type Deploy struct {
 	MaxLogLines int `yaml:"max_log_lines"`
 	// LogFollowHeartbeat is the heartbeat interval of the log-follow stream.
 	LogFollowHeartbeat time.Duration `yaml:"log_follow_heartbeat"`
+	// IngressNamespaces lists additional Kubernetes namespaces allowed to reach app Pods through the environment NetworkPolicy.
+	IngressNamespaces []string `yaml:"ingress_namespaces"`
 }
 
 // Secrets holds the envelope encryption key for secret storage. Values come only from env vars, never the repo.
@@ -642,6 +644,9 @@ func applyEnv(cfg *Config) error {
 	}
 	if value, ok := os.LookupEnv("PODGENTS_LOCALES"); ok {
 		cfg.I18N.Locales = splitList(value)
+	}
+	if value, ok := os.LookupEnv("PODGENTS_DEPLOY_INGRESS_NAMESPACES"); ok {
+		cfg.Deploy.IngressNamespaces = splitList(value)
 	}
 	return nil
 }

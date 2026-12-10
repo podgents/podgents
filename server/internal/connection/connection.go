@@ -232,6 +232,13 @@ func (s *Service) Update(ctx context.Context, workspaceID, actorID, connectionID
 		if _, err := tx.Exec(ctx, `UPDATE connections SET secret_id = $2 WHERE id = $1`, connectionID, id); err != nil {
 			return Connection{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
+		if currentSecretID != nil {
+			if _, err := tx.Exec(ctx,
+				`UPDATE secrets SET cleared_at = coalesce(cleared_at, now()), updated_at = now()
+				 WHERE workspace_id = $1 AND id = $2`, workspaceID, *currentSecretID); err != nil {
+				return Connection{}, v1.NewAPIError(v1.ErrInternal, nil)
+			}
+		}
 	case "clear":
 		if _, err := tx.Exec(ctx, `UPDATE connections SET secret_id = NULL WHERE id = $1`, connectionID); err != nil {
 			return Connection{}, v1.NewAPIError(v1.ErrInternal, nil)
@@ -267,28 +274,39 @@ func (s *Service) Update(ctx context.Context, workspaceID, actorID, connectionID
 	return s.get(ctx, workspaceID, connectionID)
 }
 
-// Delete removes a connection and clears its secret versions.
+// Delete removes a connection and clears its secret versions after verifying no active resources reference it.
 func (s *Service) Delete(ctx context.Context, workspaceID, actorID, connectionID string, meta RequestMeta) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
 	var secretID *string
 	err = tx.QueryRow(ctx, `
-		UPDATE connections SET deleted_at = now(), version = version + 1, updated_at = now()
+		SELECT secret_id::text FROM connections
 		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
-		RETURNING secret_id::text`, workspaceID, connectionID).Scan(&secretID)
+		FOR UPDATE`, workspaceID, connectionID).Scan(&secretID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return v1.NewAPIError(v1.ErrNotFound, nil)
 		}
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
+
+	if err := s.checkConnectionReferencesTx(ctx, tx, workspaceID, connectionID); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE connections SET deleted_at = now(), version = version + 1, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`, workspaceID, connectionID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
 	if secretID != nil {
 		if _, err := tx.Exec(ctx,
-			`UPDATE secrets SET cleared_at = now(), updated_at = now() WHERE id = $1 AND cleared_at IS NULL`,
-			*secretID); err != nil {
+			`UPDATE secrets SET cleared_at = coalesce(cleared_at, now()), updated_at = now()
+			 WHERE workspace_id = $1 AND id = $2`, workspaceID, *secretID); err != nil {
 			return v1.NewAPIError(v1.ErrInternal, nil)
 		}
 	}
@@ -301,6 +319,62 @@ func (s *Service) Delete(ctx context.Context, workspaceID, actorID, connectionID
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return nil
+}
+
+// checkConnectionReferencesTx rejects deletion while any active app, latest app environment config, or agent references the connection.
+func (s *Service) checkConnectionReferencesTx(ctx context.Context, tx pgx.Tx, workspaceID, connectionID string) error {
+	var appCount, configCount, agentCount int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM apps
+		WHERE workspace_id = $1 AND deleted_at IS NULL
+		  AND (
+			source_connection_id = $2
+			OR source_config->>'connection_id' = $2::text
+			OR source_config->>'registry_connection_id' = $2::text
+		  )`, workspaceID, connectionID).Scan(&appCount); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT count(DISTINCT a.id)
+		FROM apps a
+		JOIN (
+			SELECT DISTINCT ON (app_id, environment_id) app_id, environment_id, topology
+			FROM app_env_configs
+			WHERE workspace_id = $1
+			ORDER BY app_id, environment_id, config_version DESC
+		) latest ON latest.app_id = a.id
+		CROSS JOIN LATERAL jsonb_array_elements(
+			CASE WHEN jsonb_typeof(latest.topology->'components') = 'array'
+			     THEN latest.topology->'components' ELSE '[]'::jsonb END
+		) comp
+		WHERE a.workspace_id = $1 AND a.deleted_at IS NULL
+		  AND comp->>'registry_connection_id' = $2::text`,
+		workspaceID, connectionID).Scan(&configCount); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT count(DISTINCT a.id)
+		FROM agents a
+		JOIN agent_config_versions c
+		  ON c.workspace_id = a.workspace_id AND c.agent_id = a.id AND c.version = a.config_version
+		CROSS JOIN LATERAL jsonb_array_elements(
+			CASE WHEN jsonb_typeof(c.mcp_servers) = 'array'
+			     THEN c.mcp_servers ELSE '[]'::jsonb END
+		) mcp
+		WHERE a.workspace_id = $1 AND a.deleted_at IS NULL
+		  AND mcp->>'connection_id' = $2::text`,
+		workspaceID, connectionID).Scan(&agentCount); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if appCount > 0 || configCount > 0 || agentCount > 0 {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{
+			"reason":           "connection_in_use",
+			"apps":             appCount,
+			"app_env_configs":  configCount,
+			"agents":           agentCount,
+		})
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -229,7 +230,10 @@ func (s *Server) handleSaveAndRestartAppConfig(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	var body app.ConfigInput
+	var body struct {
+		app.ConfigInput
+		AcknowledgeScopeChange bool `json:"acknowledge_scope_change"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		s.failErr(w, r, err)
 		return
@@ -238,7 +242,22 @@ func (s *Server) handleSaveAndRestartAppConfig(w http.ResponseWriter, r *http.Re
 	envID := pathParam(r, "environment_id")
 	principal, _ := principalFrom(r.Context())
 
-	saved, err := s.App.SaveConfig(r.Context(), workspaceID, appID, envID, principal.UserID, body, requestMeta(r))
+	// Reject unacknowledged scope shrinks before mutating config so save-and-restart never leaves
+	// a half-applied config version when scope reduction confirmation is missing.
+	if !body.AcknowledgeScopeChange && body.ClusterIDs != nil {
+		if shrinks, exiting, sErr := s.Release.WouldShrinkEffectiveScope(r.Context(), workspaceID, appID, envID, *body.ClusterIDs); sErr != nil {
+			s.failErr(w, r, sErr)
+			return
+		} else if shrinks {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+				"reason":         "scope_change_acknowledgement_required",
+				"exited_targets": exiting,
+			}))
+			return
+		}
+	}
+
+	saved, err := s.App.SaveConfig(r.Context(), workspaceID, appID, envID, principal.UserID, body.ConfigInput, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -263,14 +282,24 @@ func (s *Server) handleSaveAndRestartAppConfig(w http.ResponseWriter, r *http.Re
 	}
 
 	rel, err := s.Release.Create(r.Context(), workspaceID, appID, release.CreateInput{
-		EnvironmentID:      envID,
-		AppVersionID:       versionID,
-		AppConfigVersion:   saved.ConfigVersion,
-		Intent:             "deploy",
-		ReplicaChoice:      "config",
-		OverrideAppVersion: true,
+		EnvironmentID:          envID,
+		AppVersionID:           versionID,
+		AppConfigVersion:       saved.ConfigVersion,
+		Intent:                 "deploy",
+		ReplicaChoice:          "config",
+		AcknowledgeScopeChange: body.AcknowledgeScopeChange,
+		OverrideAppVersion:     true,
 	}, actorFromRequest(r), requestMeta(r))
 	if err != nil {
+		var apiErr v1.APIError
+		if errors.As(err, &apiErr) {
+			details := make(map[string]any, len(apiErr.Details)+1)
+			for k, v := range apiErr.Details {
+				details[k] = v
+			}
+			details["config_version"] = saved.ConfigVersion
+			err = v1.NewAPIError(apiErr.Code, details)
+		}
 		s.failErr(w, r, err)
 		return
 	}
