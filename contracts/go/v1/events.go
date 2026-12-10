@@ -16,11 +16,12 @@ type EventType string
 // with display state derived by clients via contracts such as DerivePresence/DeriveRoundSilence.
 const (
 	// Message lifecycle.
-	EventMessageCreated   EventType = "message.created"
-	EventMessageDelivered EventType = "message.delivered"
-	EventMessageProcessed EventType = "message.processed"
-	EventMessageFailed    EventType = "message.failed"
-	EventMessageWithdrawn EventType = "message.withdrawn"
+	EventMessageCreated    EventType = "message.created"
+	EventMessageDelivered  EventType = "message.delivered"
+	EventMessageProcessed  EventType = "message.processed"
+	EventMessageFailed     EventType = "message.failed"
+	EventMessageWithdrawn  EventType = "message.withdrawn"
+	EventMessageInteracted EventType = "message.interacted"
 
 	// Discussion rounds.
 	EventRoundOpened EventType = "round.opened"
@@ -108,6 +109,14 @@ type MessageFailedPayload struct {
 // MessageWithdrawnPayload: the author withdrew an unread message before any agent read it.
 type MessageWithdrawnPayload struct {
 	WithdrawnBy string `json:"withdrawn_by"`
+}
+
+// MessageInteractedPayload: a user submitted an interactive block (form, confirm, or checklist) on a message.
+type MessageInteractedPayload struct {
+	BlockID        string `json:"block_id"`
+	Kind           string `json:"kind" jsonschema:"enum=form,enum=confirm,enum=checklist"`
+	ActorID        string `json:"actor_id"`
+	ReplyMessageID string `json:"reply_message_id,omitempty"`
 }
 
 // RoundOpenedPayload: a new discussion round opened. trigger identifies who started it.
@@ -429,11 +438,12 @@ type AgentIntegrationUpdatedPayload struct {
 // payloadRegistry maps event types to payload prototypes. New events must be registered here,
 // otherwise validation and JSON Schema generation fail, preventing events without a contract.
 var payloadRegistry = map[EventType]func() any{
-	EventMessageCreated:   func() any { return &MessageCreatedPayload{} },
-	EventMessageDelivered: func() any { return &MessageDeliveredPayload{} },
-	EventMessageProcessed: func() any { return &MessageProcessedPayload{} },
-	EventMessageFailed:    func() any { return &MessageFailedPayload{} },
-	EventMessageWithdrawn: func() any { return &MessageWithdrawnPayload{} },
+	EventMessageCreated:    func() any { return &MessageCreatedPayload{} },
+	EventMessageDelivered:  func() any { return &MessageDeliveredPayload{} },
+	EventMessageProcessed:  func() any { return &MessageProcessedPayload{} },
+	EventMessageFailed:     func() any { return &MessageFailedPayload{} },
+	EventMessageWithdrawn:  func() any { return &MessageWithdrawnPayload{} },
+	EventMessageInteracted: func() any { return &MessageInteractedPayload{} },
 
 	EventRoundOpened: func() any { return &RoundOpenedPayload{} },
 	EventRoundEnded:  func() any { return &RoundEndedPayload{} },
@@ -481,11 +491,12 @@ var payloadRegistry = map[EventType]func() any{
 
 // requiredSubject lists the minimum subject identifiers each event requires.
 var requiredSubject = map[EventType][]string{
-	EventMessageCreated:   {"topic_id", "message_id"},
-	EventMessageDelivered: {"topic_id", "message_id", "agent_id"},
-	EventMessageProcessed: {"topic_id", "message_id", "agent_id"},
-	EventMessageFailed:    {"topic_id", "message_id"},
-	EventMessageWithdrawn: {"topic_id", "message_id"},
+	EventMessageCreated:    {"topic_id", "message_id"},
+	EventMessageDelivered:  {"topic_id", "message_id", "agent_id"},
+	EventMessageProcessed:  {"topic_id", "message_id", "agent_id"},
+	EventMessageFailed:     {"topic_id", "message_id"},
+	EventMessageWithdrawn:  {"topic_id", "message_id"},
+	EventMessageInteracted: {"topic_id", "message_id"},
 
 	EventRoundOpened: {"topic_id", "round_id"},
 	EventRoundEnded:  {"topic_id", "round_id"},

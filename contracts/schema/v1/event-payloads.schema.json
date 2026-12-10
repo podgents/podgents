@@ -582,6 +582,36 @@
       "title": "MessageFailedPayload",
       "type": "object"
     },
+    "MessageInteractedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "actor_id": {
+          "type": "string"
+        },
+        "block_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "form",
+            "confirm",
+            "checklist"
+          ],
+          "type": "string"
+        },
+        "reply_message_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "block_id",
+        "kind",
+        "actor_id"
+      ],
+      "title": "MessageInteractedPayload",
+      "type": "object"
+    },
     "MessageProcessedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1395,6 +1425,13 @@
         "message_id"
       ]
     },
+    "message.interacted": {
+      "payload": "#/$defs/MessageInteractedPayload",
+      "required_subject": [
+        "topic_id",
+        "message_id"
+      ]
+    },
     "message.processed": {
       "payload": "#/$defs/MessageProcessedPayload",
       "required_subject": [
@@ -1640,6 +1677,9 @@
     },
     {
       "$ref": "#/$defs/MessageFailedPayload"
+    },
+    {
+      "$ref": "#/$defs/MessageInteractedPayload"
     },
     {
       "$ref": "#/$defs/MessageProcessedPayload"

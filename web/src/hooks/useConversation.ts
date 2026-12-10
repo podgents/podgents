@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClientConfig } from "@/lib/api";
 import {
   decideOperation,
+  getMessage,
   getTopic,
   listMessages,
   listOperations,
@@ -10,11 +11,13 @@ import {
   listTopicWorkItems,
   listTopics,
   postMessage,
+  submitMessageInteraction,
   withdrawMessage,
   type Message,
   type MessageDeliveryMode,
   type Operation,
   type Run,
+  type SubmitMessageInteractionResult,
   type Topic,
   type WorkItem,
 } from "@/lib/conversation";
@@ -199,6 +202,11 @@ interface ConversationActions {
     },
   ) => Promise<Message | null>;
   withdraw: (messageId: string) => Promise<Message | null>;
+  submitInteraction: (
+    messageId: string,
+    blockId: string,
+    payload: Record<string, unknown>,
+  ) => Promise<SubmitMessageInteractionResult | null>;
   decide: (operation: Operation, decision: "approved" | "rejected", note?: string) => Promise<Operation | null>;
   sync: (mode?: "full" | "delta") => Promise<void>;
   /** Re-read decide eligibility for escalation requests (after role/app authorization changes or a rejection). */
@@ -473,11 +481,15 @@ export function useConversation(
     seenCursorRef.current = stream.cursor;
     let relevant = false;
     const withdrawnIds = new Set<string>();
+    const interactedIds = new Set<string>();
     for (const event of fresh) {
       const subject = event.subject ?? {};
       if (subject.run_id && event.type.startsWith("operation.")) operationRunsRef.current.add(subject.run_id);
       if (event.type === "message.withdrawn" && subject.topic_id === topicId && subject.message_id) {
         withdrawnIds.add(subject.message_id);
+      }
+      if (event.type === "message.interacted" && subject.topic_id === topicId && subject.message_id) {
+        interactedIds.add(subject.message_id);
       }
       if (subject.topic_id === topicId) relevant = true;
       else if (event.type.startsWith("operation.")) relevant = true;
@@ -486,6 +498,19 @@ export function useConversation(
       const filtered = messagesRef.current.filter((item) => !withdrawnIds.has(item.id));
       messagesRef.current = filtered;
       setMessages(filtered);
+    }
+    if (interactedIds.size > 0 && isReady(config) && topicId) {
+      const generation = generationRef.current;
+      void Promise.all(
+        [...interactedIds].map((id) => getMessage(config, topicId, id).catch(() => null)),
+      ).then((updated) => {
+        if (generation !== generationRef.current) return;
+        const valid = updated.filter((item): item is Message => Boolean(item));
+        if (valid.length === 0) return;
+        const merged = mergeMessages(messagesRef.current, valid);
+        messagesRef.current = merged;
+        setMessages(merged);
+      });
     }
     if (!relevant) return;
     const timer = window.setTimeout(() => void sync("delta"), 300);
@@ -525,6 +550,20 @@ export function useConversation(
       setMessages(next);
       void syncRef.current?.("delta");
       return withdrawn;
+    },
+    [config.baseUrl, config.workspaceId, config.token, topicId],
+  );
+
+  const submitInteraction = useCallback<ConversationActions["submitInteraction"]>(
+    async (messageId, blockId, payload) => {
+      if (!isReady(config) || !topicId) return null;
+      const result = await submitMessageInteraction(config, topicId, messageId, blockId, payload);
+      const incoming = result.reply_message ? [result.message, result.reply_message] : [result.message];
+      const merged = mergeMessages(messagesRef.current, incoming);
+      messagesRef.current = merged;
+      setMessages(merged);
+      void syncRef.current?.("delta");
+      return result;
     },
     [config.baseUrl, config.workspaceId, config.token, topicId],
   );
@@ -580,7 +619,7 @@ export function useConversation(
     failure,
     hasEarlier,
     loadingEarlier: loadingEarlierVisible,
-    actions: { send, withdraw, decide, sync, refreshOperations, loadEarlier },
+    actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier },
   };
 }
 

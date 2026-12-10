@@ -14,8 +14,10 @@ import type { Link, Parent, Root, RootContent, Text } from "mdast";
 
 import { attachmentIdOf } from "@/lib/attachmentRef";
 import { cn } from "@/lib/cn";
+import { useI18nOptional } from "@/lib/i18n";
 import { CodeBlock } from "./CodeBlock";
 import { InlineAttachment, type MarkdownAttachmentContext } from "./InlineAttachment";
+import { MermaidDiagram } from "./blocks/MermaidDiagram";
 
 /**
  * Renders message bodies and Markdown attachments.
@@ -148,7 +150,7 @@ function textOf(node: ReactNode): string {
   return "";
 }
 
-/** Fenced code blocks keep PodGents's `.code`: language header bar and diff line highlighting. */
+/** Fenced code blocks keep PodGents's `.code`; ```mermaid fences render interactive diagrams. */
 function PreBlock({ children }: { children?: ReactNode }) {
   const child = Children.toArray(children).find((item) => isValidElement(item)) as
     | ReactElement<{ className?: string; children?: ReactNode }>
@@ -156,7 +158,61 @@ function PreBlock({ children }: { children?: ReactNode }) {
   const className = typeof child?.props?.className === "string" ? child.props.className : "";
   const language = /language-([\w+-]+)/.exec(className)?.[1] ?? "";
   const text = textOf(child?.props?.children).replace(/\n$/, "");
+  if (language.toLowerCase() === "mermaid" && text.trim()) {
+    return <MermaidDiagram source={text} />;
+  }
   return <CodeBlock language={language} lines={text.split("\n")} />;
+}
+
+const GITHUB_ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i;
+
+const GITHUB_ALERT_STYLES: Record<string, { border: string; label: string; fallback: string; key: "chat.blocks.alert.note" | "chat.blocks.alert.tip" | "chat.blocks.alert.important" | "chat.blocks.alert.warning" | "chat.blocks.alert.caution" }> = {
+  NOTE: { border: "border-info-line bg-info-bg", label: "text-info", fallback: "Note", key: "chat.blocks.alert.note" },
+  TIP: { border: "border-ok-line bg-ok-bg", label: "text-ok", fallback: "Tip", key: "chat.blocks.alert.tip" },
+  IMPORTANT: { border: "border-sage-200 bg-sage-50", label: "text-brand-soft", fallback: "Important", key: "chat.blocks.alert.important" },
+  WARNING: { border: "border-warn-line bg-warn-bg", label: "text-warn", fallback: "Warning", key: "chat.blocks.alert.warning" },
+  CAUTION: { border: "border-err-line bg-err-bg", label: "text-err", fallback: "Caution", key: "chat.blocks.alert.caution" },
+};
+
+function stripAlertTag(node: ReactNode): { tag: string | null; rest: ReactNode } {
+  const items = Children.toArray(node);
+  const firstIdx = items.findIndex((item) => isValidElement(item));
+  if (firstIdx === -1) return { tag: null, rest: node };
+  const first = items[firstIdx] as ReactElement<{ children?: ReactNode }>;
+  const firstChildren = Children.toArray(first.props?.children);
+  const firstText = typeof firstChildren[0] === "string" ? firstChildren[0] : "";
+  const match = GITHUB_ALERT_RE.exec(firstText);
+  if (!match) return { tag: null, rest: node };
+  const tag = match[1]!.toUpperCase();
+  const remainder = firstText.slice(match[0].length);
+  const nextFirstChildren = remainder ? [remainder, ...firstChildren.slice(1)] : firstChildren.slice(1);
+  // Drop leading <br /> inserted by remarkLineBreaks after [!TAG]\n.
+  const cleanedFirstChildren =
+    nextFirstChildren.length > 0 && isValidElement(nextFirstChildren[0]) && nextFirstChildren[0].type === "br"
+      ? nextFirstChildren.slice(1)
+      : nextFirstChildren;
+  const nextItems = [...items];
+  if (cleanedFirstChildren.length > 0) {
+    nextItems[firstIdx] = <p key="alert-p">{cleanedFirstChildren}</p>;
+  } else {
+    nextItems.splice(firstIdx, 1);
+  }
+  return { tag, rest: nextItems };
+}
+
+function MarkdownBlockquote({ children }: { children?: ReactNode }) {
+  const i18n = useI18nOptional();
+  const { tag, rest } = stripAlertTag(children);
+  if (!tag || !GITHUB_ALERT_STYLES[tag]) {
+    return <blockquote>{children}</blockquote>;
+  }
+  const style = GITHUB_ALERT_STYLES[tag]!;
+  return (
+    <div data-md-alert={tag.toLowerCase()} className={cn("my-2 rounded-2xl border px-3.5 py-2.5 text-small", style.border)}>
+      <div className={cn("mb-1 text-tiny font-semibold", style.label)}>{i18n ? i18n.t(style.key) : style.fallback}</div>
+      <div className="text-ink-2 [&>p:first-child]:mt-0 [&>p:last-child]:mb-0">{rest}</div>
+    </div>
+  );
 }
 
 export interface MarkdownProps {
@@ -215,6 +271,7 @@ const BODY_COMPONENTS: Components = {
   a: MarkdownLink,
   img: MarkdownImage,
   table: MarkdownTable,
+  blockquote: MarkdownBlockquote,
 };
 
 export const Markdown = memo(function Markdown({

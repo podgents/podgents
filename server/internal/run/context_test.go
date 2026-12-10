@@ -238,7 +238,8 @@ func TestRespondingGuidelinesFollowTheMode(t *testing.T) {
 		"每回合只发一条消息",
 		"只输出 " + v1.NoReplyToken,
 		"@名字 就是请对方接着回应",
-		"不要发起结构化提问",
+		"不要调用运行器内置的本地阻塞提问工具",
+		"--form-file",
 		"使用话题正在使用的语言",
 	} {
 		if !strings.Contains(free, want) {

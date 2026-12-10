@@ -19,6 +19,7 @@ import type {
   MessageCreatedPayload,
   MessageDeliveredPayload,
   MessageFailedPayload,
+  MessageInteractedPayload,
   MessageProcessedPayload,
   MessageWithdrawnPayload,
   OperationDecidedPayload,
@@ -64,6 +65,7 @@ export interface EventPayloadByType {
   "message.created": MessageCreatedPayload;
   "message.delivered": MessageDeliveredPayload;
   "message.failed": MessageFailedPayload;
+  "message.interacted": MessageInteractedPayload;
   "message.processed": MessageProcessedPayload;
   "message.withdrawn": MessageWithdrawnPayload;
   "operation.decided": OperationDecidedPayload;

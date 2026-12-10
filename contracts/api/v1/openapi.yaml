@@ -3270,6 +3270,55 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Message" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/TopicID" }
+      - name: message_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [topic]
+      operationId: getMessage
+      summary: 获取单条消息详情
+      responses:
+        "200":
+          description: 消息详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/interactions/{block_id}/submit:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/TopicID" }
+      - name: message_id
+        in: path
+        required: true
+        schema: { type: string }
+      - name: block_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [topic]
+      operationId: submitMessageInteraction
+      summary: 提交消息交互块
+      description: 提交表单、风险确认卡或交互式清单，记录提交结果并自动发送用户回执唤醒提问智能体。
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MessageInteractionSubmit" }
+      responses:
+        "200":
+          description: 已提交
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MessageInteractionSubmitResult" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/withdraw:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -8893,6 +8942,7 @@ components:
             被引用的文件按 `attachment_ids` 同样挂到这条消息上（文件不可用时只丢该引用），
             界面在原位置渲染，不再单独罗列。`attachment_ids` 用于没有正文位置的附件。
         mentions: { type: array, items: { type: string }, description: 被 @ 的用户或 Agent；Agent 必须已是参与者 }
+        blocks: { type: array, items: { type: object }, description: 结构化富消息块列表 }
         attachment_ids: { type: array, items: { type: string }, description: 已上传文件的标识，不接受执行机路径 }
         client_message_id: { type: string, maxLength: 128, description: 客户端消息标识；换幂等键重试时仍只产生一条消息 }
         delivery_mode: { type: string, enum: [queue, interrupt], description: 目标 Agent 执行中时的投递策略：queue 为排队/追加，interrupt 为打断当前执行后立刻处理 }
@@ -8942,10 +8992,39 @@ components:
         body: { type: string }
         mentions: { type: array, items: { type: string } }
         meta: { type: object, description: 交接/结论等结构化来源 }
+        blocks: { type: array, items: { type: object }, description: 结构化富消息块列表 }
+        interactions: { type: array, items: { $ref: "#/components/schemas/MessageInteraction" }, description: 消息交互块提交记录 }
         attachments: { type: array, items: { $ref: "#/components/schemas/MessageAttachment" } }
         withdrawn_at: { type: string, format: date-time }
         withdrawn_by: { type: string }
         created_at: { type: string, format: date-time }
+    MessageInteraction:
+      type: object
+      required: [id, message_id, block_id, kind, actor_id, payload, created_at, updated_at]
+      properties:
+        id: { type: string }
+        message_id: { type: string }
+        block_id: { type: string }
+        kind: { type: string, enum: [form, confirm, checklist] }
+        actor_id: { type: string }
+        actor_name: { type: string }
+        payload: { type: object }
+        reply_message_id: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    MessageInteractionSubmit:
+      type: object
+      required: [payload]
+      properties:
+        payload: { type: object }
+        client_message_id: { type: string, maxLength: 128 }
+    MessageInteractionSubmitResult:
+      type: object
+      required: [interaction, message]
+      properties:
+        interaction: { $ref: "#/components/schemas/MessageInteraction" }
+        message: { $ref: "#/components/schemas/Message" }
+        reply_message: { $ref: "#/components/schemas/Message" }
     MessageList:
       type: object
       required: [items, after_sequence, has_more]

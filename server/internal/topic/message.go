@@ -38,7 +38,7 @@ const (
 	messageColumns = `
 		m.id::text, m.topic_id::text, coalesce(m.round_id::text, ''), m.sequence,
 		m.author_kind, m.author_id, coalesce(m.caused_by::text, ''), m.body_format, m.body,
-		coalesce(m.mentions::text[], '{}'::text[]), m.state, m.meta, m.created_at`
+		coalesce(m.mentions::text[], '{}'::text[]), m.state, m.meta, m.blocks, m.created_at`
 
 	workColumns = `
 		id::text, workspace_id::text, topic_id::text, round_id::text, agent_id::text,
@@ -54,6 +54,7 @@ type messageDraft struct {
 	CausedBy      string
 	BodyFormat    string
 	Body          string
+	Blocks        []MessageBlock
 	Mentions      []string
 	AttachmentIDs []string
 	// BodyRefs are files referenced in the body; missing files are skipped.
@@ -202,9 +203,10 @@ func scanMessage(row pgx.Row) (Message, error) {
 	var item Message
 	var rawMentions []string
 	var rawMeta []byte
+	var rawBlocks []byte
 	err := row.Scan(&item.ID, &item.TopicID, &item.RoundID, &item.Sequence, &item.AuthorKind,
 		&item.AuthorID, &item.CausedBy, &item.BodyFormat, &item.Body, &rawMentions, &item.State,
-		&rawMeta, &item.CreatedAt)
+		&rawMeta, &rawBlocks, &item.CreatedAt)
 	if err != nil {
 		return Message{}, err
 	}
@@ -216,6 +218,15 @@ func scanMessage(row pgx.Row) (Message, error) {
 	if len(rawMeta) > 0 {
 		if err := json.Unmarshal(rawMeta, &item.Meta); err != nil {
 			return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+	}
+	if len(rawBlocks) > 0 {
+		var blocks []MessageBlock
+		if err := json.Unmarshal(rawBlocks, &blocks); err != nil {
+			return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if len(blocks) > 0 {
+			item.Blocks = blocks
 		}
 	}
 	item.Attachments = []Attachment{}
@@ -245,6 +256,13 @@ func (s *Service) findMessageByDedupe(ctx context.Context, q messageQuerier, top
 	item.Attachments = attachments[item.ID]
 	if item.Attachments == nil {
 		item.Attachments = []Attachment{}
+	}
+	interactionsMap, err := s.interactions(ctx, q, topic.WorkspaceID, []string{item.ID})
+	if err != nil {
+		return Message{}, false, err
+	}
+	if list := interactionsMap[item.ID]; len(list) > 0 {
+		item.Interactions = list
 	}
 	return item, true, nil
 }
@@ -287,6 +305,13 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, topicID, messageI
 	item.Attachments = attachments[item.ID]
 	if item.Attachments == nil {
 		item.Attachments = []Attachment{}
+	}
+	interactionsMap, err := s.interactions(ctx, s.pool, topic.WorkspaceID, []string{item.ID})
+	if err != nil {
+		return Message{}, err
+	}
+	if list := interactionsMap[item.ID]; len(list) > 0 {
+		item.Interactions = list
 	}
 	return item, nil
 }
@@ -445,6 +470,13 @@ func (s *Service) startMessageTx(ctx context.Context, tx pgx.Tx, topic *topicRow
 	if err != nil {
 		return messageResult{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "meta"})
 	}
+	blocksJSON := []byte("[]")
+	if len(draft.Blocks) > 0 {
+		blocksJSON, err = json.Marshal(draft.Blocks)
+		if err != nil {
+			return messageResult{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "blocks"})
+		}
+	}
 	mentions := draft.Mentions
 	if mentions == nil {
 		mentions = []string{}
@@ -454,18 +486,18 @@ func (s *Service) startMessageTx(ctx context.Context, tx pgx.Tx, topic *topicRow
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO topic_messages (
 			id, workspace_id, topic_id, sequence, author_kind, author_id, caused_by,
-			body_format, body, mentions, state, meta, dedupe_key, created_at
+			body_format, body, mentions, state, meta, blocks, dedupe_key, created_at
 		) VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,$9,$10::text[]::uuid[],
-			'pending',$11,NULLIF($12,''),$13)`,
+			'pending',$11,$12,NULLIF($13,''),$14)`,
 		messageID, topic.WorkspaceID, topic.ID, sequence, draft.AuthorKind, draft.AuthorID,
-		draft.CausedBy, draft.BodyFormat, draft.Body, mentions, metaJSON, draft.DedupeKey,
+		draft.CausedBy, draft.BodyFormat, draft.Body, mentions, metaJSON, blocksJSON, draft.DedupeKey,
 		createdAt); err != nil {
 		return messageResult{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	msg := Message{
 		ID: messageID, TopicID: topic.ID, Sequence: sequence, CausedBy: draft.CausedBy,
 		AuthorKind: draft.AuthorKind, AuthorID: draft.AuthorID, BodyFormat: draft.BodyFormat,
-		Body: draft.Body, Mentions: mentions, State: "pending", Meta: meta,
+		Body: draft.Body, Blocks: draft.Blocks, Mentions: mentions, State: "pending", Meta: meta,
 		Attachments: []Attachment{}, CreatedAt: createdAt,
 	}
 	if err := s.attachFilesTx(ctx, tx, *topic, &msg, draft.AttachmentIDs, draft.BodyRefs); err != nil {
@@ -908,7 +940,7 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 	draft := topic.ParentTopicID != "" && topic.StartedAt == nil
 	result, err := s.startMessageTx(ctx, tx, &topic, messageDraft{
 		AuthorKind: authorKind(actor), AuthorID: authorID(actor), CausedBy: actorUserID,
-		BodyFormat: in.BodyFormat, Body: in.Body,
+		BodyFormat: in.BodyFormat, Body: in.Body, Blocks: in.Blocks,
 		Mentions: in.Mentions, AttachmentIDs: in.AttachmentIDs, BodyRefs: in.BodyRefs,
 		Meta: in.Meta, ClientMessageID: in.ClientMessageID, Trigger: !draft, Draft: draft, RunID: actor.RunID,
 	})
@@ -1043,9 +1075,16 @@ func (s *Service) ListMessagesFiltered(ctx context.Context, workspaceID, topicID
 	if err != nil {
 		return MessageList{}, err
 	}
+	interactionsMap, err := s.interactions(ctx, s.pool, workspaceID, ids)
+	if err != nil {
+		return MessageList{}, err
+	}
 	for index := range result.Items {
 		if list := attachments[result.Items[index].ID]; list != nil {
 			result.Items[index].Attachments = list
+		}
+		if list := interactionsMap[result.Items[index].ID]; len(list) > 0 {
+			result.Items[index].Interactions = list
 		}
 	}
 	if len(result.Items) > 0 {
@@ -1117,6 +1156,7 @@ func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, mes
 	var msg Message
 	var rawMentions []string
 	var rawMeta []byte
+	var rawBlocks []byte
 	err = tx.QueryRow(ctx, `
 		SELECT `+messageColumns+`, m.withdrawn_at, coalesce(m.withdrawn_by::text, '')
 		FROM topic_messages m
@@ -1124,7 +1164,7 @@ func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, mes
 		FOR UPDATE`, workspaceID, topicID, messageID).Scan(
 		&msg.ID, &msg.TopicID, &msg.RoundID, &msg.Sequence, &msg.AuthorKind,
 		&msg.AuthorID, &msg.CausedBy, &msg.BodyFormat, &msg.Body, &rawMentions, &msg.State,
-		&rawMeta, &msg.CreatedAt, &withdrawnAt, &withdrawnBy,
+		&rawMeta, &rawBlocks, &msg.CreatedAt, &withdrawnAt, &withdrawnBy,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, v1.NewAPIError(v1.ErrNotFound, nil)
@@ -1139,6 +1179,12 @@ func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, mes
 	}
 	if len(rawMeta) > 0 {
 		_ = json.Unmarshal(rawMeta, &msg.Meta)
+	}
+	if len(rawBlocks) > 0 {
+		var blocks []MessageBlock
+		if json.Unmarshal(rawBlocks, &blocks) == nil && len(blocks) > 0 {
+			msg.Blocks = blocks
+		}
 	}
 	msg.Attachments = []Attachment{}
 	if msg.AuthorKind != "user" || msg.AuthorID != actorUserID {
@@ -1269,6 +1315,7 @@ func (s *Service) lastMessages(ctx context.Context, workspaceID string, topicIDs
 		       m.topic_id::text, m.author_kind, m.author_id,
 		       coalesce(u.display_name, a.name, ''), m.body_format,
 		       left(regexp_replace(m.body, '[[:space:]]+', ' ', 'g'), 200),
+		       m.blocks,
 		       (SELECT count(*) FROM topic_message_attachments f
 		         WHERE f.workspace_id = m.workspace_id AND f.message_id = m.id AND f.status = 'attached'),
 		       m.sequence, m.created_at
@@ -1284,9 +1331,16 @@ func (s *Service) lastMessages(ctx context.Context, workspaceID string, topicIDs
 	for rows.Next() {
 		var topicID string
 		var item LastMessage
+		var rawBlocks []byte
 		if err := rows.Scan(&topicID, &item.Kind, &item.AuthorID, &item.AuthorName, &item.BodyFormat,
-			&item.Excerpt, &item.Attachments, &item.Sequence, &item.CreatedAt); err != nil {
+			&item.Excerpt, &rawBlocks, &item.Attachments, &item.Sequence, &item.CreatedAt); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if strings.TrimSpace(item.Excerpt) == "" && len(rawBlocks) > 0 {
+			var blocks []MessageBlock
+			if json.Unmarshal(rawBlocks, &blocks) == nil && len(blocks) > 0 {
+				item.Excerpt = SummarizeBlocksExcerpt(blocks)
+			}
 		}
 		item.CreatedAt = item.CreatedAt.UTC()
 		out[topicID] = item
@@ -1326,13 +1380,13 @@ func (s *Service) RunReply(ctx context.Context, workspaceID, topicID, runID stri
 // and produces no new free replies.
 func (s *Service) AppendAgentMessage(ctx context.Context, workspaceID string, in AgentMessageInput, meta RequestMeta) (Message, error) {
 	message := MessageInput{
-		BodyFormat: in.BodyFormat, Body: in.Body,
+		BodyFormat: in.BodyFormat, Body: in.Body, Blocks: in.Blocks,
 		Mentions: in.Mentions, AttachmentIDs: in.AttachmentIDs,
 	}
 	if err := normalizeMessageInput(&message); err != nil {
 		return Message{}, err
 	}
-	in.BodyFormat, in.Body = message.BodyFormat, message.Body
+	in.BodyFormat, in.Body, in.Blocks = message.BodyFormat, message.Body, message.Blocks
 	in.Mentions, in.AttachmentIDs = message.Mentions, message.AttachmentIDs
 	bodyRefs := message.BodyRefs
 	if in.DedupeKey == "" || len(in.DedupeKey) > 160 || hasControlChars(in.DedupeKey) {
@@ -1388,7 +1442,7 @@ func (s *Service) AppendAgentMessage(ctx context.Context, workspaceID string, in
 	}
 	result, err := s.startMessageTx(ctx, tx, &topic, messageDraft{
 		AuthorKind: "agent", AuthorID: in.AgentID, CausedBy: work.OriginUserID,
-		BodyFormat: in.BodyFormat, Body: in.Body, Mentions: in.Mentions,
+		BodyFormat: in.BodyFormat, Body: in.Body, Blocks: in.Blocks, Mentions: in.Mentions,
 		AttachmentIDs: in.AttachmentIDs, BodyRefs: bodyRefs, DedupeKey: scopedDedupeKey, RoundID: work.RoundID,
 		RunID: in.RunID, Trigger: true,
 	})

@@ -1,0 +1,180 @@
+import { useMemo } from "react";
+
+import type { ClientConfig } from "@/lib/api";
+import type { Message } from "@/lib/conversation";
+import { splitBodyWithBlocks, type MessageBlock, type MessageInteraction } from "@/lib/richBlocks";
+import type { MarkdownAttachmentContext } from "./InlineAttachment";
+import { Markdown } from "./Markdown";
+import { ActionsBlockBar, ConfirmBlockCard } from "./blocks/ConfirmAndActionsBlocks";
+import { MonitoringBlockCard, StatsBlockCard } from "./blocks/ConsoleAnalyticsBlocks";
+import { ChartBlockCard, MetricsBlockCard } from "./blocks/DataVizBlocks";
+import {
+  CalloutBlockCard,
+  ChecklistBlockCard,
+  CollapsibleBlockCard,
+  DiffBlockCard,
+  KeyValueBlockCard,
+  TabsBlockCard,
+  TimelineBlockCard,
+} from "./blocks/EngineeringBlocks";
+import { CardGridBlockView, EntityCardBlockView } from "./blocks/EntityCardBlock";
+import { InteractiveFormBlock } from "./blocks/InteractiveFormBlock";
+
+export interface MessageBlocksProps {
+  message: Message;
+  attachments?: MarkdownAttachmentContext;
+  mentionNames?: string[];
+  config?: ClientConfig;
+  isTopicOwner?: boolean;
+  compactLayout?: boolean;
+  onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
+  onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void;
+}
+
+/**
+ * Renders a message body seamlessly interleaved with structured rich blocks.
+ * Blocks referenced via `:::block <id>` appear inline; remaining blocks render below the prose.
+ */
+export function MessageBlocks({
+  message,
+  attachments,
+  mentionNames,
+  config,
+  isTopicOwner = false,
+  compactLayout = false,
+  onSubmitInteraction,
+  onQuickReply,
+}: MessageBlocksProps) {
+  const segments = useMemo(
+    () => splitBodyWithBlocks(message.body ?? "", message.blocks ?? []),
+    [message.body, message.blocks],
+  );
+
+  const interactionsByBlock = useMemo(() => {
+    const map = new Map<string, MessageInteraction>();
+    for (const item of message.interactions ?? []) {
+      map.set(item.block_id, item);
+    }
+    return map;
+  }, [message.interactions]);
+
+  if (segments.length === 0) return null;
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2.5">
+      {segments.map((seg, idx) => {
+        if (seg.kind === "markdown") {
+          return (
+            <Markdown
+              key={`md:${idx}`}
+              source={seg.text}
+              attachments={attachments}
+              mentionNames={mentionNames}
+            />
+          );
+        }
+        return (
+          <RichBlockRenderer
+            key={seg.block.id || `blk:${idx}`}
+            block={seg.block}
+            interaction={interactionsByBlock.get(seg.block.id)}
+            message={message}
+            config={config}
+            isTopicOwner={isTopicOwner}
+            compactLayout={compactLayout}
+            onSubmitInteraction={onSubmitInteraction}
+            onQuickReply={onQuickReply}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function RichBlockRenderer({
+  block,
+  interaction,
+  message,
+  config,
+  isTopicOwner,
+  compactLayout,
+  onSubmitInteraction,
+  onQuickReply,
+}: {
+  block: MessageBlock;
+  interaction?: MessageInteraction;
+  message: Message;
+  config?: ClientConfig;
+  isTopicOwner: boolean;
+  compactLayout: boolean;
+  onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
+  onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void;
+}) {
+  const submit = onSubmitInteraction
+    ? (payload: Record<string, unknown>) => onSubmitInteraction(message.id, block.id, payload)
+    : undefined;
+
+  switch (block.type) {
+    case "entity_card":
+      return <EntityCardBlockView block={block} config={config} compactLayout={compactLayout} />;
+    case "card_grid":
+      return <CardGridBlockView block={block} config={config} compactLayout={compactLayout} />;
+    case "monitoring":
+      return <MonitoringBlockCard block={block} compactLayout={compactLayout} />;
+    case "stats":
+      return <StatsBlockCard block={block} config={config} compactLayout={compactLayout} />;
+    case "form":
+      return (
+        <InteractiveFormBlock
+          block={block}
+          interaction={interaction}
+          config={config}
+          isOwner={isTopicOwner}
+          onSubmit={submit}
+        />
+      );
+    case "confirm":
+      return (
+        <ConfirmBlockCard
+          block={block}
+          interaction={interaction}
+          isOwner={isTopicOwner}
+          onSubmit={submit}
+        />
+      );
+    case "actions":
+      return (
+        <ActionsBlockBar
+          block={block}
+          onQuickReply={onQuickReply ? (text) => onQuickReply(text, message) : undefined}
+        />
+      );
+    case "metrics":
+      return <MetricsBlockCard block={block} compactLayout={compactLayout} />;
+    case "chart":
+      return <ChartBlockCard block={block} />;
+    case "callout":
+      return <CalloutBlockCard block={block} />;
+    case "key_value":
+      return <KeyValueBlockCard block={block} compactLayout={compactLayout} />;
+    case "checklist":
+      return (
+        <ChecklistBlockCard
+          block={block}
+          interaction={interaction}
+          isOwner={isTopicOwner}
+          onSubmit={submit}
+        />
+      );
+    case "timeline":
+      return <TimelineBlockCard block={block} />;
+    case "diff":
+      return <DiffBlockCard block={block} />;
+    case "collapsible":
+      return <CollapsibleBlockCard block={block} />;
+    case "tabs":
+      return <TabsBlockCard block={block} />;
+    default:
+      return null;
+  }
+}
