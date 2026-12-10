@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { toast as sonnerToast } from "sonner";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BotDesktopTab } from "@/components/bot/BotDesktopTab";
 import { VirtualDesktopCard } from "@/components/settings/VirtualDesktopCard";
@@ -136,6 +137,10 @@ const dummyRemoteStage: RemoteStageController = {
 };
 
 describe("VirtualDesktopCard", () => {
+  beforeEach(() => {
+    sonnerToast.dismiss();
+  });
+
   it("stays collapsed while disabled and auto-starts when toggled on", async () => {
     const bridge = makeBridge({
       enabled: false,
@@ -395,6 +400,52 @@ describe("VirtualDesktopCard", () => {
       });
       expect(bridge.prepare).toHaveBeenCalledWith({ pull: true });
     });
+  });
+
+  it("rolls back image config and shows error toast when pull fails during upgrade", async () => {
+    const bridge = makeBridge({
+      enabled: true,
+      state: "running",
+      backend: "docker",
+      preferred_backend: "docker",
+      supported_backends: ["docker"],
+      resolution: "1280x800",
+      profile: "standard",
+      idle_sleep_minutes: 30,
+      mount_workspace: true,
+      image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+      running_image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+    });
+    vi.mocked(bridge.restart).mockRejectedValueOnce(new Error("manifest unknown"));
+
+    render(
+      wrap(
+        <VirtualDesktopCard
+          bridge={bridge}
+          vdesktopMeta={{
+            repository: "ghcr.io/podgents/podgents-vdesktop",
+            recommended_tag: "0.2.0",
+            recommended_image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+            available_tags: ["0.2.0", "0.1.0"],
+          }}
+        />,
+      ),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "升级至 0.2.0" }));
+
+    await waitFor(() => {
+      expect(bridge.updateConfig).toHaveBeenNthCalledWith(1, {
+        image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+      });
+      expect(bridge.restart).toHaveBeenCalledWith({ pull: true });
+      expect(bridge.updateConfig).toHaveBeenNthCalledWith(2, {
+        image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+      });
+    });
+    expect(await screen.findByText("操作失败，请重试")).toBeInTheDocument();
+    expect(screen.queryByText("镜像已更新")).not.toBeInTheDocument();
+    expect(screen.getByTestId("vdesktop-update-badge")).toHaveTextContent("可更新 0.2.0");
   });
 });
 

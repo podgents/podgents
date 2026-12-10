@@ -325,6 +325,8 @@ type Options struct {
 	OfflineAfter time.Duration
 	// CredentialTTL is the optional machine credential lifetime; 0 means no automatic expiry.
 	CredentialTTL time.Duration
+	// DefaultVDesktopImage is the instance-configured recommended virtual desktop OCI image for pool summaries.
+	DefaultVDesktopImage string
 	// Repositories receives workspace repository cache summaries reported by Daemons.
 	Repositories *repository.Service
 }
@@ -1531,7 +1533,7 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Machine, erro
 			}
 		}
 		counts := poolCounts[item.ID]
-		item.VirtualDesktopPool = vdesktoppool.BuildPoolSummary(poolCfgJSON, poolStatusJSON, counts[0], counts[1])
+		item.VirtualDesktopPool = vdesktoppool.BuildPoolSummary(poolCfgJSON, poolStatusJSON, counts[0], counts[1], s.opts.DefaultVDesktopImage)
 		item.Tools = []Tool{}
 		if len(toolsJSON) > 0 {
 			if err := json.Unmarshal(toolsJSON, &item.Tools); err != nil {

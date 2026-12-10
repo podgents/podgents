@@ -170,12 +170,13 @@ export function VirtualDesktopCard({
       return;
     }
     const wasRunning = running;
+    const previousImage = status.image ?? "";
+    let configUpdated = false;
     setBusy(true);
     try {
       const updated = await bridge.updateConfig({ image: targetImage });
+      configUpdated = true;
       if (updated) setStatus(updated);
-      setCustomOpen(false);
-      setCustomDraft("");
       if (wasRunning) {
         const restarted = await bridge.restart({ pull: forcePull });
         if (restarted) setStatus(restarted);
@@ -183,8 +184,14 @@ export function VirtualDesktopCard({
         const prepared = await bridge.prepare({ pull: forcePull });
         if (prepared) setStatus(prepared);
       }
+      setCustomOpen(false);
+      setCustomDraft("");
       toast({ message: t("settings.vdesktop.imageUpdated") });
     } catch {
+      if (configUpdated && previousImage !== targetImage) {
+        const rolledBack = await bridge.updateConfig({ image: previousImage }).catch(() => null);
+        if (rolledBack) setStatus(rolledBack);
+      }
       toast({ message: t("settings.vdesktop.actionFailed"), tone: "error" });
     } finally {
       setBusy(false);

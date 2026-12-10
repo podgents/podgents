@@ -320,26 +320,32 @@ export class VirtualDesktopController {
 
       child.on("close", (code, signal) => {
         if (this.activeChild === child) this.activeChild = null;
-        if (finalStatus) {
-          resolve(finalStatus);
-          return;
-        }
         if (this.canceledChildren.has(child) || signal === "SIGTERM" || signal === "SIGINT") {
           void this.status().then(resolve, () => resolve(this.lastStatus));
           return;
         }
+        if (action === "setup" && finalStatus) {
+          resolve(finalStatus);
+          return;
+        }
         if (code === 0) {
+          if (finalStatus) {
+            resolve(finalStatus);
+            return;
+          }
           void this.status().then(resolve, () => resolve(this.lastStatus));
           return;
         }
-        const failed: VirtualDesktopStatus = {
-          ...this.lastStatus,
-          state: "error",
-          progress: 0,
-          progress_phase: undefined,
-          error_reason: action === "setup" ? "setup_failed" : "start_failed",
-        };
-        this.publish(failed);
+        if (!finalStatus) {
+          const failed: VirtualDesktopStatus = {
+            ...this.lastStatus,
+            state: "error",
+            progress: 0,
+            progress_phase: undefined,
+            error_reason: action === "setup" ? "setup_failed" : "start_failed",
+          };
+          this.publish(failed);
+        }
         reject(new Error(errBuf.trim() || `virtual desktop ${action} failed (exit ${code ?? -1})`));
       });
     });

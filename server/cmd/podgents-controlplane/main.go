@@ -539,15 +539,16 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	}
 	repositoryService := repository.New(store.Pool())
 	machineService := machine.New(store.Pool(), machine.Options{
-		Installer:         installService,
-		UpdateArtifacts:   updateArtifacts,
-		TargetVersion:     cfg.Artifacts.Version,
-		MinDaemonVersion:  cfg.Support.MinDaemonVersion,
-		ConnectTokenTTL:   cfg.Machine.ConnectTokenTTL,
-		HeartbeatInterval: cfg.Machine.HeartbeatInterval,
-		OfflineAfter:      cfg.Machine.OfflineAfter,
-		CredentialTTL:     cfg.Machine.CredentialTTL,
-		Repositories:      repositoryService,
+		Installer:            installService,
+		UpdateArtifacts:      updateArtifacts,
+		TargetVersion:        cfg.Artifacts.Version,
+		MinDaemonVersion:     cfg.Support.MinDaemonVersion,
+		ConnectTokenTTL:      cfg.Machine.ConnectTokenTTL,
+		HeartbeatInterval:    cfg.Machine.HeartbeatInterval,
+		OfflineAfter:         cfg.Machine.OfflineAfter,
+		CredentialTTL:        cfg.Machine.CredentialTTL,
+		DefaultVDesktopImage: cfg.EffectiveVirtualDesktopMeta().RecommendedImage,
+		Repositories:         repositoryService,
 	})
 	machineService.SetNotifier(notificationService)
 

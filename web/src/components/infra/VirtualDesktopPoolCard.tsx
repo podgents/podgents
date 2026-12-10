@@ -284,7 +284,8 @@ export function VirtualDesktopPoolCard({
       if (action === "stop") await stopVirtualDesktop(config, inst.id);
       else if (action === "reset") await resetVirtualDesktop(config, inst.id);
       else if (action === "upgrade") {
-        const forcePull = data.connected;
+        const forcePull =
+          inst.image !== targetPoolImage ? inst.state === "running" && data.connected : data.connected;
         await upgradeVirtualDesktop(config, inst.id, { image: targetPoolImage, force_pull: forcePull });
         toast({ message: t("infra.vdesktopPool.instanceUpgraded") });
       } else await releaseVirtualDesktop(config, inst.id);

@@ -199,11 +199,15 @@ func trimBounded(raw string, limit int) string {
 }
 
 // BuildPoolSummary derives a compact machine summary from stored pool columns and instance counts.
-func BuildPoolSummary(cfgRaw, statusRaw []byte, activeCount, runningCount int) *v1.VirtualDesktopPoolSummary {
+func BuildPoolSummary(cfgRaw, statusRaw []byte, activeCount, runningCount int, defaultImage ...string) *v1.VirtualDesktopPoolSummary {
 	if len(cfgRaw) == 0 && len(statusRaw) == 0 && activeCount == 0 {
 		return nil
 	}
-	cfg := decodePoolConfig(cfgRaw)
+	fallback := v1.DefaultVirtualDesktopImage
+	if len(defaultImage) > 0 && strings.TrimSpace(defaultImage[0]) != "" {
+		fallback = defaultImage[0]
+	}
+	cfg := decodePoolConfigWithDefault(cfgRaw, fallback)
 	st := decodePoolStatus(statusRaw)
 	summary := &v1.VirtualDesktopPoolSummary{
 		Enabled:             cfg.Enabled,
