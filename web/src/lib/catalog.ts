@@ -654,6 +654,8 @@ export interface Machine {
     idle_sleep_minutes?: number;
     mount_workspace?: boolean;
     image?: string;
+    running_image?: string;
+    image_digest?: string;
     progress?: number;
     error_reason?: string;
   };

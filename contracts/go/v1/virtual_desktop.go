@@ -16,7 +16,9 @@ const VirtualDesktopInstanceStagePrefix = "vdesktop-"
 
 // Default image and resource parameters shared across control plane and daemon pool hosts.
 const (
-	DefaultVirtualDesktopImage            = "ghcr.io/podgents/podgents-vdesktop:0.1.0"
+	DefaultVirtualDesktopImageRepository  = "ghcr.io/podgents/podgents-vdesktop"
+	DefaultVirtualDesktopImageTag         = "0.1.0.1"
+	DefaultVirtualDesktopImage            = DefaultVirtualDesktopImageRepository + ":" + DefaultVirtualDesktopImageTag
 	DefaultVirtualDesktopResolution       = "1280x800"
 	DefaultVirtualDesktopMaxInstances     = 2
 	DefaultVirtualDesktopCPUs             = 2
@@ -121,6 +123,8 @@ type VirtualDesktopStatus struct {
 	IdleSleepMinutes  int      `json:"idle_sleep_minutes,omitempty"`
 	MountWorkspace    bool     `json:"mount_workspace,omitempty"`
 	Image             string   `json:"image,omitempty"`
+	RunningImage      string   `json:"running_image,omitempty"`
+	ImageDigest       string   `json:"image_digest,omitempty"`
 	Progress          int      `json:"progress,omitempty"`
 	ProgressPhase     string   `json:"progress_phase,omitempty"`
 	CanSetup          bool     `json:"can_setup,omitempty"`
@@ -202,10 +206,11 @@ func (s VirtualDesktopPoolSettings) Normalize() (VirtualDesktopPoolSettings, err
 	if img == "" {
 		img = DefaultVirtualDesktopImage
 	}
-	if len(img) > 256 || strings.ContainsAny(img, " \t\r\n") || strings.HasPrefix(img, "-") {
-		return out, fmt.Errorf("invalid image %q", s.Image)
+	validImg, err := ValidateVirtualDesktopImage(img)
+	if err != nil {
+		return out, err
 	}
-	out.Image = img
+	out.Image = validImg
 
 	if out.IdleSleepMinutes < 0 || out.IdleSleepMinutes > MaxVirtualDesktopIdleMinutes {
 		return out, fmt.Errorf("idle_sleep_minutes must be between 0 and %d", MaxVirtualDesktopIdleMinutes)
@@ -241,6 +246,7 @@ type VirtualDesktopPoolInstanceReport struct {
 	State          string `json:"state"`
 	Resolution     string `json:"resolution,omitempty"`
 	Image          string `json:"image,omitempty"`
+	ImageDigest    string `json:"image_digest,omitempty"`
 	Viewers        int    `json:"viewers,omitempty"`
 	ErrorReason    string `json:"error_reason,omitempty"`
 	LastActivityAt string `json:"last_activity_at,omitempty"`
@@ -344,6 +350,7 @@ type VirtualDesktopCommandSpec struct {
 	PidsLimit  int    `json:"pids_limit"`
 	Resolution string `json:"resolution"`
 	Image      string `json:"image"`
+	ForcePull  bool   `json:"force_pull,omitempty"`
 }
 
 // VirtualDesktopCommand is one short-lived control-plane command claimed by a pool host Daemon.
@@ -432,5 +439,168 @@ func IsValidDesktopSource(value string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// ValidateVirtualDesktopImage validates an OCI image reference for virtual desktop containers.
+func ValidateVirtualDesktopImage(raw string) (string, error) {
+	img := strings.TrimSpace(raw)
+	if img == "" || len(img) > 256 || strings.ContainsAny(img, " \t\r\n") || strings.HasPrefix(img, "-") {
+		return "", fmt.Errorf("invalid image %q", raw)
+	}
+	return img, nil
+}
+
+// ValidateVirtualDesktopImageTag validates an OCI tag string without repository prefix or whitespace.
+func ValidateVirtualDesktopImageTag(raw string) (string, error) {
+	tag := strings.TrimSpace(raw)
+	if tag == "" || len(tag) > 128 || strings.HasPrefix(tag, "-") || strings.HasPrefix(tag, ".") {
+		return "", fmt.Errorf("invalid image tag %q", raw)
+	}
+	for _, r := range tag {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+		default:
+			return "", fmt.Errorf("invalid image tag %q", raw)
+		}
+	}
+	return tag, nil
+}
+
+// VirtualDesktopImageRef holds the parsed repository, tag, and digest parts of an OCI image reference.
+type VirtualDesktopImageRef struct {
+	Raw        string
+	Repository string
+	Tag        string
+	Digest     string
+}
+
+// ParseVirtualDesktopImage splits an OCI image reference into repository, tag, and digest components.
+func ParseVirtualDesktopImage(raw string) VirtualDesktopImageRef {
+	trimmed := strings.TrimSpace(raw)
+	out := VirtualDesktopImageRef{Raw: trimmed}
+	if trimmed == "" {
+		return out
+	}
+	withoutDigest := trimmed
+	if idx := strings.Index(trimmed, "@"); idx >= 0 {
+		out.Digest = strings.TrimSpace(trimmed[idx+1:])
+		withoutDigest = trimmed[:idx]
+	}
+	lastSlash := strings.LastIndex(withoutDigest, "/")
+	lastColon := strings.LastIndex(withoutDigest, ":")
+	if lastColon > lastSlash {
+		out.Repository = withoutDigest[:lastColon]
+		out.Tag = withoutDigest[lastColon+1:]
+	} else {
+		out.Repository = withoutDigest
+	}
+	return out
+}
+
+type parsedNumericTag struct {
+	nums []int
+	pre  string
+}
+
+func parseNumericTag(raw string) (parsedNumericTag, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if s == "" {
+		return parsedNumericTag{}, false
+	}
+	core, pre, hasPre := strings.Cut(s, "-")
+	if hasPre && pre == "" {
+		return parsedNumericTag{}, false
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) < 2 || len(parts) > 4 {
+		return parsedNumericTag{}, false
+	}
+	nums := make([]int, len(parts))
+	for i, part := range parts {
+		if part == "" || len(part) > 9 {
+			return parsedNumericTag{}, false
+		}
+		v, err := strconv.Atoi(part)
+		if err != nil || v < 0 {
+			return parsedNumericTag{}, false
+		}
+		nums[i] = v
+	}
+	return parsedNumericTag{nums: nums, pre: pre}, true
+}
+
+// CompareVirtualDesktopTags compares two version-formatted image tags (e.g. "0.1.0" vs "0.2.0").
+// Returns ok=false when either tag is not a comparable version string (such as "latest").
+func CompareVirtualDesktopTags(left, right string) (int, bool) {
+	a, okA := parseNumericTag(left)
+	b, okB := parseNumericTag(right)
+	if !okA || !okB {
+		return 0, false
+	}
+	n := len(a.nums)
+	if len(b.nums) > n {
+		n = len(b.nums)
+	}
+	for i := 0; i < n; i++ {
+		av, bv := 0, 0
+		if i < len(a.nums) {
+			av = a.nums[i]
+		}
+		if i < len(b.nums) {
+			bv = b.nums[i]
+		}
+		if av != bv {
+			if av < bv {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	if a.pre == b.pre {
+		return 0, true
+	}
+	if a.pre == "" {
+		return 1, true
+	}
+	if b.pre == "" {
+		return -1, true
+	}
+	if a.pre < b.pre {
+		return -1, true
+	}
+	return 1, true
+}
+
+// BuildVirtualDesktopMeta resolves the effective repository, recommended tag, full image, and
+// deduplicated selectable tag list for /api/v1/meta and pool defaults.
+func BuildVirtualDesktopMeta(repo, recommendedTag string, extraTags []string) MetaVirtualDesktop {
+	r := strings.TrimRight(strings.TrimSpace(repo), "/")
+	if r == "" || strings.ContainsAny(r, " \t\r\n") || strings.HasPrefix(r, "-") {
+		r = DefaultVirtualDesktopImageRepository
+	}
+	tag, err := ValidateVirtualDesktopImageTag(recommendedTag)
+	if err != nil {
+		tag = DefaultVirtualDesktopImageTag
+	}
+	seen := map[string]bool{tag: true}
+	tags := []string{tag}
+	for _, cand := range extraTags {
+		valid, cErr := ValidateVirtualDesktopImageTag(cand)
+		if cErr != nil || seen[valid] {
+			continue
+		}
+		seen[valid] = true
+		tags = append(tags, valid)
+	}
+	// Keep the built-in baseline tag selectable when using the default repository without an explicit tag list.
+	if len(extraTags) == 0 && r == DefaultVirtualDesktopImageRepository && !seen[DefaultVirtualDesktopImageTag] {
+		tags = append(tags, DefaultVirtualDesktopImageTag)
+	}
+	return MetaVirtualDesktop{
+		Repository:       r,
+		RecommendedTag:   tag,
+		RecommendedImage: r + ":" + tag,
+		AvailableTags:    tags,
 	}
 }

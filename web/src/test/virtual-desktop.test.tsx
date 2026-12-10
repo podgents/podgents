@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { toast as sonnerToast } from "sonner";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BotDesktopTab } from "@/components/bot/BotDesktopTab";
 import { VirtualDesktopCard } from "@/components/settings/VirtualDesktopCard";
@@ -38,6 +39,7 @@ function makeBridge(initial: VirtualDesktopStatus) {
         ...(patch.profile !== undefined ? { profile: patch.profile } : {}),
         ...(patch.idle_sleep_minutes !== undefined ? { idle_sleep_minutes: patch.idle_sleep_minutes } : {}),
         ...(patch.mount_workspace !== undefined ? { mount_workspace: patch.mount_workspace } : {}),
+        ...(patch.image !== undefined ? { image: patch.image } : {}),
       };
       return current;
     }),
@@ -46,16 +48,20 @@ function makeBridge(initial: VirtualDesktopStatus) {
       return current;
     }),
     openDockerDownload: vi.fn(async () => true),
+    prepare: vi.fn(async () => {
+      current = { ...current, progress: 100 };
+      return current;
+    }),
     start: vi.fn(async () => {
-      current = { ...current, enabled: true, state: "running", progress: 100 };
+      current = { ...current, enabled: true, state: "running", running_image: current.image, progress: 100 };
       return current;
     }),
     stop: vi.fn(async () => {
-      current = { ...current, state: "sleeping" };
+      current = { ...current, state: "sleeping", running_image: undefined };
       return current;
     }),
     restart: vi.fn(async () => {
-      current = { ...current, state: "running" };
+      current = { ...current, state: "running", running_image: current.image };
       return current;
     }),
     reset: vi.fn(async () => {
@@ -131,6 +137,10 @@ const dummyRemoteStage: RemoteStageController = {
 };
 
 describe("VirtualDesktopCard", () => {
+  beforeEach(() => {
+    sonnerToast.dismiss();
+  });
+
   it("stays collapsed while disabled and auto-starts when toggled on", async () => {
     const bridge = makeBridge({
       enabled: false,
@@ -174,6 +184,7 @@ describe("VirtualDesktopCard", () => {
     render(wrap(<VirtualDesktopCard bridge={bridge} />));
     expect(await screen.findByText("分辨率")).toBeInTheDocument();
     expect(screen.queryByText("资源档位")).not.toBeInTheDocument();
+    expect(screen.queryByText("镜像版本")).not.toBeInTheDocument();
   });
 
   it("shows progress bar and cancel button during first-time preparation", async () => {
@@ -306,6 +317,135 @@ describe("VirtualDesktopCard", () => {
       expect(screen.queryByText("异常")).not.toBeInTheDocument();
       expect(screen.getByRole("switch", { name: "虚拟桌面" })).not.toBeDisabled();
     });
+  });
+
+  it("shows image update badge and upgrades running desktop with force pull while preserving data", async () => {
+    const bridge = makeBridge({
+      enabled: true,
+      state: "running",
+      backend: "docker",
+      preferred_backend: "docker",
+      supported_backends: ["docker"],
+      resolution: "1280x800",
+      profile: "standard",
+      idle_sleep_minutes: 30,
+      mount_workspace: true,
+      image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+      running_image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+    });
+
+    render(
+      wrap(
+        <VirtualDesktopCard
+          bridge={bridge}
+          vdesktopMeta={{
+            repository: "ghcr.io/podgents/podgents-vdesktop",
+            recommended_tag: "0.2.0",
+            recommended_image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+            available_tags: ["0.2.0", "0.1.0"],
+          }}
+        />,
+      ),
+    );
+
+    expect(await screen.findByTestId("vdesktop-update-badge")).toHaveTextContent("可更新 0.2.0");
+    fireEvent.click(screen.getByRole("button", { name: "升级至 0.2.0" }));
+
+    await waitFor(() => {
+      expect(bridge.updateConfig).toHaveBeenCalledWith({
+        image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+      });
+      expect(bridge.restart).toHaveBeenCalledWith({ pull: true });
+    });
+    expect(bridge.reset).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("vdesktop-update-badge")).not.toBeInTheDocument();
+  });
+
+  it("supports custom image input and resolves bare version tags to the official repository", async () => {
+    const bridge = makeBridge({
+      enabled: true,
+      state: "sleeping",
+      backend: "docker",
+      preferred_backend: "docker",
+      supported_backends: ["docker"],
+      resolution: "1280x800",
+      profile: "standard",
+      idle_sleep_minutes: 30,
+      mount_workspace: true,
+      image: "registry.internal/team/vdesktop:dev",
+    });
+
+    render(
+      wrap(
+        <VirtualDesktopCard
+          bridge={bridge}
+          vdesktopMeta={{
+            repository: "ghcr.io/podgents/podgents-vdesktop",
+            recommended_tag: "0.2.0",
+            recommended_image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+            available_tags: ["0.2.0", "0.1.0"],
+          }}
+        />,
+      ),
+    );
+
+    const input = (await screen.findByLabelText("版本号或镜像地址")) as HTMLInputElement;
+    expect(input.value).toBe("registry.internal/team/vdesktop:dev");
+    fireEvent.change(input, { target: { value: "0.1.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "应用" }));
+
+    await waitFor(() => {
+      expect(bridge.updateConfig).toHaveBeenCalledWith({
+        image: "ghcr.io/podgents/podgents-vdesktop:0.1.5",
+      });
+      expect(bridge.prepare).toHaveBeenCalledWith({ pull: true });
+    });
+  });
+
+  it("rolls back image config and shows error toast when pull fails during upgrade", async () => {
+    const bridge = makeBridge({
+      enabled: true,
+      state: "running",
+      backend: "docker",
+      preferred_backend: "docker",
+      supported_backends: ["docker"],
+      resolution: "1280x800",
+      profile: "standard",
+      idle_sleep_minutes: 30,
+      mount_workspace: true,
+      image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+      running_image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+    });
+    vi.mocked(bridge.restart).mockRejectedValueOnce(new Error("manifest unknown"));
+
+    render(
+      wrap(
+        <VirtualDesktopCard
+          bridge={bridge}
+          vdesktopMeta={{
+            repository: "ghcr.io/podgents/podgents-vdesktop",
+            recommended_tag: "0.2.0",
+            recommended_image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+            available_tags: ["0.2.0", "0.1.0"],
+          }}
+        />,
+      ),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "升级至 0.2.0" }));
+
+    await waitFor(() => {
+      expect(bridge.updateConfig).toHaveBeenNthCalledWith(1, {
+        image: "ghcr.io/podgents/podgents-vdesktop:0.2.0",
+      });
+      expect(bridge.restart).toHaveBeenCalledWith({ pull: true });
+      expect(bridge.updateConfig).toHaveBeenNthCalledWith(2, {
+        image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+      });
+    });
+    expect(await screen.findByText("操作失败，请重试")).toBeInTheDocument();
+    expect(screen.queryByText("镜像已更新")).not.toBeInTheDocument();
+    expect(screen.getByTestId("vdesktop-update-badge")).toHaveTextContent("可更新 0.2.0");
   });
 });
 

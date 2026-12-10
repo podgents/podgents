@@ -71,3 +71,28 @@ func TestMetaAdvertisesICP(t *testing.T) {
 		t.Fatalf("empty icp must stay empty, got (%q, %q)", empty.ICPNumber, empty.ICPURL)
 	}
 }
+
+// /api/v1/meta advertises the recommended virtual desktop OCI image and selectable tags so clients
+// can detect updates without hardcoding repository versions.
+func TestMetaReportsVirtualDesktopImage(t *testing.T) {
+	def := instanceMeta(config.Default(), "0.1.0")
+	if def.VirtualDesktop == nil || def.VirtualDesktop.RecommendedTag == "" || def.VirtualDesktop.RecommendedImage == "" {
+		t.Fatalf("expected default virtual_desktop meta, got %+v", def.VirtualDesktop)
+	}
+
+	cfg := config.Default()
+	cfg.Artifacts.VDesktopImageRepository = "registry.example.com/podgents-vdesktop"
+	cfg.Artifacts.VDesktopImageTag = "0.2.0"
+	cfg.Artifacts.VDesktopImageTags = []string{"0.2.0", "0.1.5", "0.1.0"}
+	meta := instanceMeta(cfg, "0.1.0")
+	if meta.VirtualDesktop == nil {
+		t.Fatal("expected virtual_desktop meta")
+	}
+	if meta.VirtualDesktop.RecommendedTag != "0.2.0" ||
+		meta.VirtualDesktop.RecommendedImage != "registry.example.com/podgents-vdesktop:0.2.0" {
+		t.Fatalf("unexpected virtual_desktop meta: %+v", meta.VirtualDesktop)
+	}
+	if len(meta.VirtualDesktop.AvailableTags) != 3 || meta.VirtualDesktop.AvailableTags[1] != "0.1.5" {
+		t.Fatalf("unexpected available_tags: %+v", meta.VirtualDesktop.AvailableTags)
+	}
+}

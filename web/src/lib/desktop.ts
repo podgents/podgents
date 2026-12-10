@@ -119,6 +119,8 @@ export interface VirtualDesktopStatus {
   idle_sleep_minutes?: number;
   mount_workspace?: boolean;
   image?: string;
+  running_image?: string;
+  image_digest?: string;
   progress?: number;
   progress_phase?: string;
   can_setup?: boolean;
@@ -135,6 +137,10 @@ export interface VirtualDesktopConfigPatch {
   image?: string;
 }
 
+export interface VirtualDesktopActionOptions {
+  pull?: boolean;
+}
+
 /** Optional isolated Linux virtual desktop lifecycle and settings exposed by the desktop shell. */
 export interface DesktopVirtualDesktopBridge {
   status: () => Promise<VirtualDesktopStatus>;
@@ -143,9 +149,11 @@ export interface DesktopVirtualDesktopBridge {
   setup?: () => Promise<VirtualDesktopStatus>;
   /** Opens the official Docker Desktop download page in the system browser. */
   openDockerDownload?: () => Promise<boolean>;
-  start: () => Promise<VirtualDesktopStatus>;
+  /** Pulls or refreshes the configured virtual desktop image without starting an idle desktop. */
+  prepare?: (options?: VirtualDesktopActionOptions) => Promise<VirtualDesktopStatus>;
+  start: (options?: VirtualDesktopActionOptions) => Promise<VirtualDesktopStatus>;
   stop: () => Promise<VirtualDesktopStatus>;
-  restart: () => Promise<VirtualDesktopStatus>;
+  restart: (options?: VirtualDesktopActionOptions) => Promise<VirtualDesktopStatus>;
   reset: () => Promise<VirtualDesktopStatus>;
   cancelPrepare: () => Promise<boolean>;
   openInStage: (mode?: "mini" | "expanded") => Promise<DesktopLiveStageStatus>;

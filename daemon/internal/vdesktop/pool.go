@@ -366,11 +366,16 @@ func (m *PoolManager) Report(ctx context.Context, workspaceID string) *v1.Virtua
 		if st.LastActivityAt != nil {
 			lastAct = st.LastActivityAt.UTC().Format(time.RFC3339)
 		}
+		img := st.RunningImage
+		if img == "" {
+			img = st.Image
+		}
 		out.Instances = append(out.Instances, v1.VirtualDesktopPoolInstanceReport{
 			ID:             id,
 			State:          liveState,
 			Resolution:     st.Resolution,
-			Image:          st.Image,
+			Image:          img,
+			ImageDigest:    st.ImageDigest,
 			Viewers:        viewers,
 			ErrorReason:    st.ErrorReason,
 			LastActivityAt: lastAct,
@@ -411,6 +416,7 @@ func normalizeCommandSpec(in v1.VirtualDesktopCommandSpec) (Spec, error) {
 		PidsLimit:        norm.PidsLimit,
 		MountWorkspace:   false,
 		Image:            norm.Image,
+		ForcePull:        in.ForcePull,
 	}, nil
 }
 
@@ -449,7 +455,9 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 		return State{}, err
 	}
 	stateFile := filepath.Join(dir, "state.json")
-	if existing, ok := ReadStateFile(stateFile); ok && existing.StreamPort > 0 && backend.IsRunning(ctx, existing) && stateMatchesSpec(existing, spec) {
+	existing, hasExisting := ReadStateFile(stateFile)
+	wasRunning := hasExisting && existing.StreamPort > 0 && backend.IsRunning(ctx, existing)
+	if wasRunning && !spec.ForcePull && stateMatchesSpec(existing, spec) {
 		now := m.now().UTC()
 		existing.Enabled = true
 		existing.State = v1.VirtualDesktopStateRunning
@@ -473,8 +481,10 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 		Image:            spec.Image,
 		UpdatedAt:        now,
 	}
-	if err := WriteStateFile(stateFile, starting); err != nil {
-		return starting, err
+	if !wasRunning {
+		if err := WriteStateFile(stateFile, starting); err != nil {
+			return starting, err
+		}
 	}
 
 	// Deduplicate concurrent image pulls across pool instances using the same image reference.
@@ -483,12 +493,18 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 	prepErr := backend.EnsurePrepared(ctx, spec, nil)
 	imgMu.Unlock()
 	if prepErr != nil {
+		if wasRunning {
+			return existing, prepErr
+		}
 		starting.State = v1.VirtualDesktopStateError
 		starting.ErrorReason = "prepare_failed"
 		starting.ErrorDetail = prepErr.Error()
 		starting.UpdatedAt = m.now().UTC()
 		_ = WriteStateFile(stateFile, starting)
 		return starting, prepErr
+	}
+	if wasRunning {
+		_ = WriteStateFile(stateFile, starting)
 	}
 
 	inst, startErr := backend.Start(ctx, spec, "")
@@ -513,6 +529,8 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 		ShmSizeMiB:       spec.ShmSizeMiB,
 		PidsLimit:        spec.PidsLimit,
 		Image:            spec.Image,
+		RunningImage:     spec.Image,
+		ImageDigest:      inst.ImageDigest,
 		Progress:         100,
 		StreamPort:       inst.StreamPort,
 		StreamToken:      inst.StreamToken,
@@ -735,6 +753,8 @@ func (m *PoolManager) Stop(ctx context.Context, workspaceID, desktopID string) (
 	st.StreamPort = 0
 	st.StreamToken = ""
 	st.InstanceID = ""
+	st.RunningImage = ""
+	st.ImageDigest = ""
 	st.StartedAt = nil
 	st.ErrorReason = ""
 	st.ErrorDetail = ""
@@ -760,6 +780,8 @@ func (m *PoolManager) Reset(ctx context.Context, workspaceID, desktopID string) 
 	st.StreamPort = 0
 	st.StreamToken = ""
 	st.InstanceID = ""
+	st.RunningImage = ""
+	st.ImageDigest = ""
 	st.StartedAt = nil
 	st.ErrorReason = ""
 	st.ErrorDetail = ""

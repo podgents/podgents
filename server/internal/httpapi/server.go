@@ -528,6 +528,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/virtual-desktops", point(v1.PermInfraRead), s.handleListVirtualDesktops)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/stop", point(v1.PermMachineVirtualDesktop), s.handleStopVirtualDesktop)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/reset", point(v1.PermMachineVirtualDesktop), s.handleResetVirtualDesktop)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/upgrade", point(v1.PermMachineVirtualDesktop), s.handleUpgradeVirtualDesktop)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}", point(v1.PermMachineVirtualDesktop), s.handleReleaseVirtualDesktop)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/runtime-skills", point(v1.PermInfraRead), s.handleListRuntimeSkills)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/runtime-mcp-servers", point(v1.PermInfraRead), s.handleListRuntimeMCPServers)

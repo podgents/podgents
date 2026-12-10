@@ -419,17 +419,24 @@ function boot(): void {
     await openExternal(DOCKER_DESKTOP_DOWNLOAD_URL);
     return true;
   });
-  ipcMain.handle("podgents:vdesktop:start", (event) => {
+  ipcMain.handle("podgents:vdesktop:prepare", (event, opts: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
-    return virtualDesktop?.start() ?? null;
+    const pull = Boolean(opts && typeof opts === "object" && (opts as { pull?: unknown }).pull === true);
+    return virtualDesktop?.prepare(pull ? { pull: true } : undefined) ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:start", (event, opts: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    const pull = Boolean(opts && typeof opts === "object" && (opts as { pull?: unknown }).pull === true);
+    return virtualDesktop?.start(pull ? { pull: true } : undefined) ?? null;
   });
   ipcMain.handle("podgents:vdesktop:stop", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
     return virtualDesktop?.stop() ?? null;
   });
-  ipcMain.handle("podgents:vdesktop:restart", (event) => {
+  ipcMain.handle("podgents:vdesktop:restart", (event, opts: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
-    return virtualDesktop?.restart() ?? null;
+    const pull = Boolean(opts && typeof opts === "object" && (opts as { pull?: unknown }).pull === true);
+    return virtualDesktop?.restart(pull ? { pull: true } : undefined) ?? null;
   });
   ipcMain.handle("podgents:vdesktop:reset", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");

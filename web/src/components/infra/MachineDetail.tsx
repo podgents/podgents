@@ -14,12 +14,14 @@ import { Menu, MenuItem } from "@/components/ui/menu";
 import { Modal } from "@/components/ui/modal";
 import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";
+import { useMeta } from "@/hooks/useControlPlane";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { renameMachine, restoreMachine, revokeMachine, type Cluster, type ClusterNode } from "@/lib/infra";
 import { TOOL_META, type Agent, type Machine, type MachineTool } from "@/lib/catalog";
 import { useFormat } from "@/lib/useFormat";
 import { useSession } from "@/lib/session";
+import { inspectVDesktopImage, resolveVDesktopCatalog } from "@/lib/vdesktopImage";
 import { installedTools } from "@/components/agents/runtime";
 import { cn } from "@/lib/cn";
 import { TerminalSheet } from "@/components/terminal/TerminalSheet";
@@ -55,6 +57,18 @@ export function MachineDetailPage({
   const { t } = useI18n();
   const format = useFormat();
   const session = useSession();
+  const metaState = useMeta(session.config);
+  const vdesktopCatalog = resolveVDesktopCatalog(metaState.meta?.virtual_desktop);
+  const localVDesktopImageInfo =
+    machine.virtual_desktop?.enabled && machine.virtual_desktop.backend !== "xvfb"
+      ? inspectVDesktopImage(
+          machine.virtual_desktop.running_image || machine.virtual_desktop.image,
+          vdesktopCatalog,
+        )
+      : null;
+  const poolVDesktopImageInfo = machine.virtual_desktop_pool?.enabled
+    ? inspectVDesktopImage(machine.virtual_desktop_pool.image, vdesktopCatalog)
+    : null;
   const { toast } = useToast();
   const [renaming, setRenaming] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -175,6 +189,11 @@ export function MachineDetailPage({
                       aria-hidden="true"
                     />
                     {t("settings.vdesktop.title")} · {t(`settings.vdesktop.state.${machine.virtual_desktop.state === "preparing" ? "starting" : machine.virtual_desktop.state}`)}
+                    {localVDesktopImageInfo?.updateAvailable ? (
+                      <span className="font-mono text-info">
+                        · {t("settings.vdesktop.updateAvailable", { version: vdesktopCatalog.recommendedTag })}
+                      </span>
+                    ) : null}
                   </span>
                 ) : null}
                 {machine.virtual_desktop_pool?.enabled ? (
@@ -191,6 +210,11 @@ export function MachineDetailPage({
                       aria-hidden="true"
                     />
                     {t("infra.vdesktopPool.title")} · {machine.virtual_desktop_pool.active_instances}/{machine.virtual_desktop_pool.max_instances}
+                    {poolVDesktopImageInfo?.updateAvailable ? (
+                      <span className="font-mono text-info">
+                        · {t("settings.vdesktop.updateAvailable", { version: vdesktopCatalog.recommendedTag })}
+                      </span>
+                    ) : null}
                   </span>
                 ) : null}
               </>
@@ -427,6 +451,7 @@ export function MachineDetailPage({
           config={session.config}
           machine={machine}
           canEdit={session.can("infra.machine.vdesktop.configure")}
+          vdesktopMeta={metaState.meta?.virtual_desktop}
           onChanged={onChanged}
           className="mt-4"
         />

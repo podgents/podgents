@@ -165,12 +165,23 @@ func (m *Manager) PublicStatus(ctx context.Context) v1.VirtualDesktopStatus {
 	return m.Status(ctx).PublicStatus()
 }
 
+// PrepareOptions controls optional runtime or image preparation behavior.
+type PrepareOptions struct {
+	ForcePull bool
+}
+
 // Prepare downloads any missing runtime/image for the active backend with cancelable progress.
 func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State, error) {
+	return m.PrepareWithOptions(ctx, PrepareOptions{}, onProgress)
+}
+
+// PrepareWithOptions downloads the runtime/image for the active backend, optionally bypassing local image cache.
+func (m *Manager) PrepareWithOptions(ctx context.Context, opts PrepareOptions, onProgress func(Progress)) (State, error) {
 	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
 	spec := m.spec
+	spec.ForcePull = opts.ForcePull
 	selected, supported, errReason := SelectBackend(m.goos, m.goarch, spec.PreferredBackend, probes)
 	m.state.SupportedBackends = supported
 	if selected == "" {
@@ -182,6 +193,8 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 		return st, fmt.Errorf("virtual desktop unavailable: %s", errReason)
 	}
 	backend := m.backends[selected]
+	prevState := m.state.State
+	prevSnapshot := m.state
 	if m.prepareCancel != nil {
 		m.prepareCancel()
 	}
@@ -216,18 +229,38 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 		}
 	})
 
+	stillRunning := false
+	if prevState == v1.VirtualDesktopStateRunning && prevSnapshot.StreamPort > 0 {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		stillRunning = backend.IsRunning(probeCtx, prevSnapshot)
+		probeCancel()
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.state.PreparingPID = 0
 	if err != nil {
 		if errors.Is(err, context.Canceled) || prepCtx.Err() != nil {
-			m.state.State = idleStateFor(m.spec.Enabled)
+			if stillRunning {
+				m.state.State = v1.VirtualDesktopStateRunning
+			} else {
+				m.state.State = idleStateFor(m.spec.Enabled)
+			}
 			m.state.Progress = 0
 			m.state.ProgressPhase = ""
 			m.state.ErrorReason = ""
 			m.state.ErrorDetail = ""
 			m.persistLocked()
 			return m.state, context.Canceled
+		}
+		if stillRunning {
+			m.state.State = v1.VirtualDesktopStateRunning
+			m.state.Progress = 0
+			m.state.ProgressPhase = ""
+			m.state.ErrorReason = ""
+			m.state.ErrorDetail = ""
+			m.persistLocked()
+			return m.state, err
 		}
 		m.state.State = v1.VirtualDesktopStateError
 		m.state.ErrorReason = "prepare_failed"
@@ -238,7 +271,11 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 	m.state.Progress = 100
 	m.state.ProgressPhase = "ready"
 	if m.state.State == v1.VirtualDesktopStatePreparing {
-		m.state.State = idleStateFor(m.spec.Enabled)
+		if stillRunning {
+			m.state.State = v1.VirtualDesktopStateRunning
+		} else {
+			m.state.State = idleStateFor(m.spec.Enabled)
+		}
 	}
 	m.persistLocked()
 	return m.state, nil
@@ -399,6 +436,11 @@ func primaryCanSetup(goos, goarch, preferred string, probes map[string]ProbeResu
 
 // Start prepares (if needed) and launches the isolated Linux desktop.
 func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgress func(Progress)) (State, error) {
+	return m.StartWithOptions(ctx, workspaceOverride, PrepareOptions{}, onProgress)
+}
+
+// StartWithOptions prepares (optionally forcing an image pull) and launches the isolated Linux desktop.
+func (m *Manager) StartWithOptions(ctx context.Context, workspaceOverride string, opts PrepareOptions, onProgress func(Progress)) (State, error) {
 	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
@@ -421,8 +463,9 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 		return st, fmt.Errorf("virtual desktop unavailable: %s", errReason)
 	}
 	backend := m.backends[selected]
-	// Reuse already running instance if it belongs to the same backend and passes health check.
-	if m.state.Backend == selected && m.state.State == v1.VirtualDesktopStateRunning && backend.IsRunning(ctx, m.state) {
+	// Reuse already running instance when backend and image match and no force-pull was requested.
+	imageMatches := m.state.RunningImage == "" || m.state.RunningImage == m.spec.Image
+	if !opts.ForcePull && imageMatches && m.state.Backend == selected && m.state.State == v1.VirtualDesktopStateRunning && backend.IsRunning(ctx, m.state) {
 		now := m.now().UTC()
 		m.state.LastActivityAt = &now
 		m.persistLocked()
@@ -434,7 +477,7 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 	mount := m.resolveMount(spec, workspaceOverride)
 	m.mu.Unlock()
 
-	if _, err := m.Prepare(ctx, onProgress); err != nil {
+	if _, err := m.PrepareWithOptions(ctx, opts, onProgress); err != nil {
 		return m.Status(ctx), err
 	}
 
@@ -462,6 +505,8 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 	now := m.now().UTC()
 	m.state.State = v1.VirtualDesktopStateRunning
 	m.state.Backend = inst.Backend
+	m.state.RunningImage = spec.Image
+	m.state.ImageDigest = inst.ImageDigest
 	m.state.Progress = 100
 	m.state.ProgressPhase = ""
 	m.state.ErrorReason = ""
@@ -513,10 +558,28 @@ func (m *Manager) Stop(ctx context.Context) (State, error) {
 
 // Restart stops and cleanly starts the virtual desktop with the current configuration.
 func (m *Manager) Restart(ctx context.Context, workspaceOverride string, onProgress func(Progress)) (State, error) {
+	return m.RestartWithOptions(ctx, workspaceOverride, PrepareOptions{}, onProgress)
+}
+
+// RestartWithOptions pulls the target image first when force-pulling or switching images so a failed
+// pull does not disrupt a running desktop, then recreates the container while preserving user data.
+func (m *Manager) RestartWithOptions(ctx context.Context, workspaceOverride string, opts PrepareOptions, onProgress func(Progress)) (State, error) {
+	m.refreshConfig()
+	m.mu.Lock()
+	m.syncPersistedStateLocked()
+	enabled := m.spec.Enabled
+	imageChanged := m.state.RunningImage != "" && m.state.RunningImage != m.spec.Image
+	m.mu.Unlock()
+
+	if enabled && (opts.ForcePull || imageChanged) {
+		if _, err := m.PrepareWithOptions(ctx, opts, onProgress); err != nil {
+			return m.Status(ctx), err
+		}
+	}
 	if _, err := m.Stop(ctx); err != nil {
 		m.logger.Warn("vdesktop_stop_before_restart_failed", "error", err.Error())
 	}
-	return m.Start(ctx, workspaceOverride, onProgress)
+	return m.StartWithOptions(ctx, workspaceOverride, PrepareOptions{}, onProgress)
 }
 
 // Reset stops the virtual desktop and wipes its persistent home volume/directory.
@@ -779,6 +842,8 @@ func (m *Manager) clearRuntimeFieldsLocked() {
 	m.state.DBusAddress = ""
 	m.state.ATSPIAddress = ""
 	m.state.InstanceID = ""
+	m.state.RunningImage = ""
+	m.state.ImageDigest = ""
 	m.state.StartedAt = nil
 }
 

@@ -69,6 +69,7 @@ type Spec struct {
 	IdleSleepMinutes int    `json:"idle_sleep_minutes"`
 	MountWorkspace   bool   `json:"mount_workspace"`
 	Image            string `json:"image"`
+	ForcePull        bool   `json:"force_pull,omitempty"`
 	BoxLiteVersion   string `json:"boxlite_version"`
 }
 
@@ -138,7 +139,7 @@ func (c Config) Normalize() (Spec, error) {
 	if image == "" {
 		image = DefaultImage
 	}
-	if strings.ContainsAny(image, " \t\r\n") || strings.HasPrefix(image, "-") {
+	if _, err := v1.ValidateVirtualDesktopImage(image); err != nil {
 		return Spec{}, fmt.Errorf("invalid virtual_desktop.image %q", c.Image)
 	}
 

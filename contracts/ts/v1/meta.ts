@@ -27,6 +27,7 @@ export interface InstanceMeta {
   schema_version: "v1";
   support: MetaSupport;
   version: string;
+  virtual_desktop?: MetaVirtualDesktop;
 }
 export interface MetaLimits {
   event_replay_max: number;
@@ -43,4 +44,10 @@ export interface MetaSupport {
   min_daemon_version: string;
   min_kubernetes_version: string;
   min_web_version: string;
+}
+export interface MetaVirtualDesktop {
+  available_tags?: string[];
+  recommended_image: string;
+  recommended_tag: string;
+  repository: string;
 }
