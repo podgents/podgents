@@ -94,9 +94,13 @@ artifacts:
   version: ""               # pinned release version, e.g. "0.1.0"; latest is rejected
   min_daemon_version: ""    # optional minimum daemon version declared by the manifest
   targets: [darwin/arm64, linux/amd64, linux/arm64]   # install allowlist and single source of truth
-  # Choose one: a local directory (offline/self-hosted) or the project's public GitHub releases.
+  # Precedence: local_dir > base_url > github_repo.
   local_dir: ""             # data/artifacts: manifest.json + podgents-agent-<ver>-<os>-<arch>.tar.gz
-  cache_dir: ""             # local cache for remote GitHub artifacts; empty defaults next to files_dir
+  # Optional static HTTP(S) mirror base URL (override with PODGENTS_ARTIFACTS_BASE_URL).
+  # Serves {base_url}/v{version}/manifest.json (or {base_url}/manifest.json) and sibling tarballs,
+  # e.g. "https://dl.podgents.com/releases". Empty falls back to github_repo.
+  base_url: ""
+  cache_dir: ""             # local cache for remote artifacts; empty defaults next to files_dir
   github_repo: "podgents/podgents"   # default release repository; empty disables the GitHub source
   github_token_env: ""      # optional read-only token env var, e.g. PODGENTS_ARTIFACT_GITHUB_TOKEN
 

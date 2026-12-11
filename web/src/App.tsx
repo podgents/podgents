@@ -53,6 +53,7 @@ const WorkGroupsPage = lazy(() => import("@/pages/WorkGroupsPage").then((module)
 const ConversationPage = lazy(() => import("@/pages/ConversationPage").then((module) => ({ default: module.ConversationPage })));
 const TopicPlazaPage = lazy(() => import("@/pages/TopicPlazaPage").then((module) => ({ default: module.TopicPlazaPage })));
 import { PreferencesProvider, usePreferences } from "@/providers/preferences";
+import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "@/components/site/SiteChrome";
 import { DesktopDownloadProvider } from "@/providers/desktopDownload";
 import { OnboardingProvider } from "@/providers/onboarding";
 import { PageGuideOverlay } from "@/components/onboarding/PageGuideOverlay";
@@ -78,7 +79,9 @@ export function App() {
         <ToastProvider>
           <DesktopDownloadProvider
             baseUrl={plane.baseUrl}
-            downloadUrl={plane.meta.meta?.desktop_download_url}
+            downloadUrl={
+              plane.meta.meta === null ? DEFAULT_DESKTOP_DOWNLOAD_URL : plane.meta.meta.desktop_download_url
+            }
           >
             <SessionProvider baseUrl={plane.baseUrl}>
               <CommandRegistryProvider>

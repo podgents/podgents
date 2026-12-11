@@ -7,7 +7,13 @@ import { FeatureShowcases } from "@/components/site/FeatureShowcases";
 import { HeroShowcase } from "@/components/site/HeroShowcase";
 import { LicenseSection } from "@/components/site/LicenseSection";
 import { RuntimeMarqueeStrip, RuntimeShowcase } from "@/components/site/RuntimeShowcase";
-import { GITHUB_REPO_URL, GitHubIcon, SiteFooter, SiteHeader } from "@/components/site/SiteChrome";
+import {
+  DEFAULT_DESKTOP_DOWNLOAD_URL,
+  GITHUB_REPO_URL,
+  GitHubIcon,
+  SiteFooter,
+  SiteHeader,
+} from "@/components/site/SiteChrome";
 import { SitePlaygroundPalette } from "@/components/site/SiteEasterEggs";
 import { Button } from "@/components/ui/button";
 import type { Plane } from "@/hooks/useControlPlane";
@@ -23,10 +29,10 @@ export function HomePage({ plane }: { plane: Plane }) {
   const zh = locale === "zh-CN";
   const meta = plane.meta.meta;
   const isSignedIn = session.status === "authenticated";
-  const downloadUrl = meta?.desktop_download_url || `${GITHUB_REPO_URL}/releases`;
+  const downloadUrl = meta?.desktop_download_url || DEFAULT_DESKTOP_DOWNLOAD_URL;
   const { openDownload, fallbackModal } = useDesktopDownloadTrigger({
     baseUrl: plane.baseUrl,
-    downloadUrl: meta?.desktop_download_url,
+    downloadUrl: meta ? meta.desktop_download_url : DEFAULT_DESKTOP_DOWNLOAD_URL,
   });
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);

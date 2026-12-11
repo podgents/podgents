@@ -158,7 +158,10 @@ type Artifacts struct {
 	Targets []string `yaml:"targets"`
 	// LocalDir is the local artifact directory (manifest.json + podgents-agent-*.tar.gz).
 	LocalDir string `yaml:"local_dir"`
-	// CacheDir is the local cache directory for artifacts downloaded from GitHub releases.
+	// BaseURL is an optional static HTTP(S) mirror URL hosting release artifacts
+	// ({base_url}/v{version}/manifest.json or {base_url}/manifest.json alongside tarballs).
+	BaseURL string `yaml:"base_url"`
+	// CacheDir is the local cache directory for artifacts downloaded from remote sources.
 	// Empty derives a sibling "artifacts-cache" directory next to storage.files_dir.
 	CacheDir string `yaml:"cache_dir"`
 	// GitHubRepo is the repository hosting releases (owner/name); server-side only.
@@ -577,6 +580,7 @@ func applyEnv(cfg *Config) error {
 		cfg.Artifacts.VDesktopImageTags = splitList(value)
 	}
 	setString("PODGENTS_ARTIFACTS_LOCAL_DIR", &cfg.Artifacts.LocalDir)
+	setString("PODGENTS_ARTIFACTS_BASE_URL", &cfg.Artifacts.BaseURL)
 	setString("PODGENTS_ARTIFACTS_CACHE_DIR", &cfg.Artifacts.CacheDir)
 	setString("PODGENTS_ARTIFACTS_GITHUB_REPO", &cfg.Artifacts.GitHubRepo)
 	setString("PODGENTS_OFFICIAL_RUNTIME_BINARY", &cfg.OfficialRuntime.DaemonBinary)
@@ -836,6 +840,12 @@ func (c Config) Validate() error {
 			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 				problems = append(problems, "official_runtime.control_plane_url must be an absolute http(s) URL")
 			}
+		}
+	}
+	if raw := strings.TrimSpace(c.Artifacts.BaseURL); raw != "" {
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.RawQuery != "" || parsed.Fragment != "" {
+			problems = append(problems, "artifacts.base_url must be an absolute http(s) URL without query or fragment")
 		}
 	}
 	if raw := strings.TrimSpace(c.Artifacts.VDesktopImageRepository); raw != "" {

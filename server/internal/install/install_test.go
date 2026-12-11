@@ -696,6 +696,370 @@ func TestGithubSourceWithoutReleaseIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestSourcePrecedenceAndBaseURLValidation(t *testing.T) {
+	// local_dir wins over base_url and github_repo.
+	localSvc := New(nil, Options{
+		Version: "0.1.3", LocalDir: t.TempDir(), BaseURL: "https://dl.podgents.com/releases", GitHubRepo: "podgents/podgents",
+	})
+	if _, ok := localSvc.source.(*dirSource); !ok {
+		t.Fatalf("expected dirSource when local_dir is set, got %T", localSvc.source)
+	}
+
+	// base_url wins over default github_repo.
+	mirrorSvc := New(nil, Options{
+		Version: "0.1.3", BaseURL: "https://dl.podgents.com/releases/", GitHubRepo: "podgents/podgents", CacheDir: t.TempDir(),
+	})
+	defer mirrorSvc.Close()
+	mirror, ok := mirrorSvc.source.(*httpMirrorSource)
+	if !ok {
+		t.Fatalf("expected httpMirrorSource when base_url is set, got %T", mirrorSvc.source)
+	}
+	if mirror.baseURL != "https://dl.podgents.com/releases" {
+		t.Fatalf("trimmed baseURL = %q", mirror.baseURL)
+	}
+	if mirror.client.Timeout <= 0 {
+		t.Fatalf("metadata client timeout = %v, want > 0", mirror.client.Timeout)
+	}
+	if mirror.downloadClient.Timeout != 0 {
+		t.Fatalf("download client timeout = %v, want 0", mirror.downloadClient.Timeout)
+	}
+
+	// Invalid base_url fails closed instead of falling back to GitHub.
+	badSvc := New(nil, Options{
+		Version: "0.1.3", BaseURL: "ftp://invalid.example.com/releases", GitHubRepo: "podgents/podgents",
+	})
+	if badSvc.Configured() {
+		t.Fatal("invalid base_url must fail closed")
+	}
+}
+
+func TestHTTPMirrorSourceVersionedLayoutVerifyAndCache(t *testing.T) {
+	artifactBody := []byte("mirror-versioned-artifact-payload")
+	artifactSum := sha256Hex(artifactBody)
+	manifest := testManifest()
+	manifest.Targets[1] = ManifestTarget{OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum}
+	manifestBody := mustJSON(t, manifest)
+
+	var manifestHits, artifactHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("mirror source must not send Authorization header")
+		}
+		switch r.URL.Path {
+		case "/releases/v0.1.3/manifest.json":
+			manifestHits.Add(1)
+			_, _ = w.Write(manifestBody)
+		case "/releases/v0.1.3/podgents-agent-0.1.3-linux-amd64.tar.gz":
+			artifactHits.Add(1)
+			_, _ = w.Write(artifactBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cacheDir := t.TempDir()
+	svc := New(nil, Options{
+		Version:    "0.1.3",
+		BaseURL:    srv.URL + "/releases/",
+		CacheDir:   cacheDir,
+		HTTPClient: srv.Client(),
+	})
+	defer svc.Close()
+
+	gotManifest, err := svc.source.Manifest(context.Background())
+	if err != nil {
+		t.Fatalf("mirror manifest: %v", err)
+	}
+	if gotManifest.Version != "0.1.3" {
+		t.Fatalf("manifest version = %q", gotManifest.Version)
+	}
+	// Cached manifest avoids duplicate upstream hit.
+	if _, err := svc.source.Manifest(context.Background()); err != nil {
+		t.Fatalf("cached mirror manifest: %v", err)
+	}
+	if hits := manifestHits.Load(); hits != 1 {
+		t.Fatalf("manifest hits = %d, want 1", hits)
+	}
+
+	target, _ := gotManifest.Target("linux", "amd64")
+	reader, err := svc.source.Open(context.Background(), target)
+	if err != nil {
+		t.Fatalf("mirror open: %v", err)
+	}
+	if _, seekable := reader.(io.ReadSeeker); !seekable {
+		t.Fatal("cached mirror artifact reader must support seeking")
+	}
+	gotBytes, _ := io.ReadAll(reader)
+	_ = reader.Close()
+	if string(gotBytes) != string(artifactBody) {
+		t.Fatalf("artifact bytes = %q, want %q", gotBytes, artifactBody)
+	}
+
+	// Second Open serves from local disk cache without re-downloading.
+	reader2, err := svc.source.Open(context.Background(), target)
+	if err != nil {
+		t.Fatalf("cached mirror open: %v", err)
+	}
+	gotBytes2, _ := io.ReadAll(reader2)
+	_ = reader2.Close()
+	if string(gotBytes2) != string(artifactBody) {
+		t.Fatalf("cached artifact bytes = %q", gotBytes2)
+	}
+	if hits := artifactHits.Load(); hits != 1 {
+		t.Fatalf("artifact hits = %d, want 1", hits)
+	}
+}
+
+func TestHTTPMirrorSourceFlatLayoutAndPinnedBaseURL(t *testing.T) {
+	artifactBody := []byte("mirror-flat-artifact-payload")
+	artifactSum := sha256Hex(artifactBody)
+	manifest := testManifest()
+	manifest.Targets[1] = ManifestTarget{OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum}
+	manifestBody := mustJSON(t, manifest)
+
+	var versionedProbes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/flat/manifest.json", "/pinned/v0.1.3/manifest.json":
+			_, _ = w.Write(manifestBody)
+		case "/flat/podgents-agent-0.1.3-linux-amd64.tar.gz", "/pinned/v0.1.3/podgents-agent-0.1.3-linux-amd64.tar.gz":
+			_, _ = w.Write(artifactBody)
+		case "/pinned/v0.1.3/v0.1.3/manifest.json":
+			versionedProbes.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Flat directory fallback ({base_url}/v{version}/manifest.json 404 -> {base_url}/manifest.json).
+	flatSrc := &httpMirrorSource{
+		baseURL: srv.URL + "/flat", version: "0.1.3",
+		client: srv.Client(), ttl: time.Minute, cacheDir: t.TempDir(),
+	}
+	defer flatSrc.Close()
+	gotManifest, err := flatSrc.Manifest(context.Background())
+	if err != nil {
+		t.Fatalf("flat manifest: %v", err)
+	}
+	target, _ := gotManifest.Target("linux", "amd64")
+	reader, err := flatSrc.Open(context.Background(), target)
+	if err != nil {
+		t.Fatalf("flat artifact: %v", err)
+	}
+	data, _ := io.ReadAll(reader)
+	_ = reader.Close()
+	if string(data) != string(artifactBody) {
+		t.Fatalf("flat artifact bytes = %q", data)
+	}
+
+	// Base URL already pinned to /v{version} skips nested /v{version}/v{version}.
+	pinnedSrc := &httpMirrorSource{
+		baseURL: srv.URL + "/pinned/v0.1.3", version: "0.1.3",
+		client: srv.Client(), ttl: time.Minute, cacheDir: t.TempDir(),
+	}
+	defer pinnedSrc.Close()
+	if _, err := pinnedSrc.Manifest(context.Background()); err != nil {
+		t.Fatalf("pinned manifest: %v", err)
+	}
+	if versionedProbes.Load() != 0 {
+		t.Fatalf("expected 0 nested /v{version}/v{version} probes, got %d", versionedProbes.Load())
+	}
+}
+
+func TestHTTPMirrorSourceRejectsCorruptTruncatedOversizedAndStalled(t *testing.T) {
+	goodBody := []byte("expected-mirror-artifact-payload")
+	goodSum := sha256Hex(goodBody)
+	var mode atomic.Int32 // 0=bad sha, 1=truncated, 2=oversized, 3=stalled
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/releases/v0.1.3/podgents-agent-0.1.3-linux-amd64.tar.gz" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch mode.Load() {
+		case 0:
+			_, _ = w.Write([]byte("corrupted-mirror-artifact-payloa"))
+		case 1:
+			_, _ = w.Write(goodBody[:10])
+		case 2:
+			_, _ = w.Write(append(append([]byte(nil), goodBody...), []byte("-extra")...))
+		case 3:
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+
+	cacheDir := t.TempDir()
+	source := &httpMirrorSource{
+		baseURL: srv.URL + "/releases", version: "0.1.3",
+		client: srv.Client(), ttl: time.Minute, cacheDir: cacheDir,
+		idleTimeout: 100 * time.Millisecond,
+	}
+	defer source.Close()
+	target := ManifestTarget{OS: "linux", Arch: "amd64", Size: int64(len(goodBody)), SHA256: goodSum}
+
+	// Bad checksum fails closed with not_found(artifact_unavailable).
+	mode.Store(0)
+	if _, err := source.Open(context.Background(), target); err == nil {
+		t.Fatal("checksum mismatch must fail")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrNotFound {
+			t.Fatalf("checksum mismatch err = %v, want not_found", err)
+		}
+	}
+
+	// Truncated response fails with unavailable(artifact_upstream_failed).
+	mode.Store(1)
+	if _, err := source.Open(context.Background(), target); err == nil {
+		t.Fatal("truncated download must fail")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrUnavailable {
+			t.Fatalf("truncated err = %v, want unavailable", err)
+		}
+	}
+
+	// Oversized response fails closed with not_found(artifact_unavailable).
+	mode.Store(2)
+	if _, err := source.Open(context.Background(), target); err == nil {
+		t.Fatal("oversized download must fail")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrNotFound {
+			t.Fatalf("oversized err = %v, want not_found", err)
+		}
+	}
+
+	// Stalled connection triggers idle timeout and fails with unavailable.
+	mode.Store(3)
+	if _, err := source.Open(context.Background(), target); err == nil {
+		t.Fatal("stalled download must time out")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrUnavailable {
+			t.Fatalf("stalled err = %v, want unavailable", err)
+		}
+	}
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("readdir cache: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("failed downloads must leave cache dir empty, found %d entries", len(entries))
+	}
+}
+
+func TestHTTPMirrorSourceSingleflightAndUpstreamErrors(t *testing.T) {
+	artifactBody := []byte("mirror-concurrent-payload-0123456789")
+	artifactSum := sha256Hex(artifactBody)
+	manifest := testManifest()
+	manifest.Targets[1] = ManifestTarget{OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum}
+	manifestBody := mustJSON(t, manifest)
+
+	var manifestStatus atomic.Int32
+	manifestStatus.Store(http.StatusBadGateway)
+	var artifactHits atomic.Int32
+	started := make(chan struct{}, 1)
+	releaseDownload := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/v0.1.3/manifest.json":
+			code := int(manifestStatus.Load())
+			if code != http.StatusOK {
+				w.WriteHeader(code)
+				return
+			}
+			_, _ = w.Write(manifestBody)
+		case "/releases/v0.1.3/podgents-agent-0.1.3-linux-amd64.tar.gz":
+			artifactHits.Add(1)
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-releaseDownload
+			_, _ = w.Write(artifactBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cacheDir := t.TempDir()
+	source := &httpMirrorSource{
+		baseURL: srv.URL + "/releases", version: "0.1.3",
+		client: srv.Client(), ttl: time.Minute, cacheDir: cacheDir,
+	}
+	defer source.Close()
+
+	// Transient 502 returns unavailable and is not cached, so recovery succeeds immediately.
+	if _, err := source.Manifest(context.Background()); err == nil {
+		t.Fatal("502 manifest must fail")
+	} else {
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrUnavailable {
+			t.Fatalf("502 manifest err = %v, want unavailable", err)
+		}
+	}
+	manifestStatus.Store(http.StatusOK)
+	if _, err := source.Manifest(context.Background()); err != nil {
+		t.Fatalf("recovered manifest: %v", err)
+	}
+
+	target := manifest.Targets[1]
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	errCh1 := make(chan error, 1)
+	go func() {
+		_, err := source.Open(ctx1, target)
+		errCh1 <- err
+	}()
+	<-started
+	cancel1()
+	if err := <-errCh1; err == nil {
+		t.Fatal("canceled caller must fail promptly")
+	}
+
+	const callers = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reader, err := source.Open(context.Background(), target)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer func() { _ = reader.Close() }()
+			data, err := io.ReadAll(reader)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if string(data) != string(artifactBody) {
+				errs <- errors.New("payload mismatch")
+			}
+		}()
+	}
+	close(releaseDownload)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent mirror caller failed: %v", err)
+	}
+	if hits := artifactHits.Load(); hits != 1 {
+		t.Fatalf("mirror artifact hits = %d, want 1", hits)
+	}
+}
+
 func TestUnsetComponentVersionsReportsManifestOnlyVersions(t *testing.T) {
 	dir := t.TempDir()
 	manifest := testManifest()

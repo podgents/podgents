@@ -201,13 +201,6 @@ func (s *githubSource) nowFn() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *githubSource) log() *slog.Logger {
-	if s.logger != nil {
-		return s.logger
-	}
-	return slog.Default()
-}
-
 func (s *githubSource) apiHTTPClient() *http.Client {
 	if s.client != nil {
 		return s.client
@@ -220,41 +213,6 @@ func (s *githubSource) downloadHTTPClient() *http.Client {
 		return s.downloadClient
 	}
 	return newDownloadHTTPClient(s.client)
-}
-
-func (s *githubSource) effectiveCacheDir() string {
-	if dir := strings.TrimSpace(s.cacheDir); dir != "" {
-		return dir
-	}
-	return filepath.Join(os.TempDir(), "podgents-artifacts-cache")
-}
-
-func (s *githubSource) effectiveIdleTimeout() time.Duration {
-	if s.idleTimeout > 0 {
-		return s.idleTimeout
-	}
-	return defaultDownloadIdleTimeout
-}
-
-func (s *githubSource) effectiveDownloadTimeout() time.Duration {
-	if s.downloadTimeout > 0 {
-		return s.downloadTimeout
-	}
-	return defaultDownloadMaxDuration
-}
-
-func (s *githubSource) effectiveMaxCacheVersions() int {
-	if s.maxCacheVersions > 0 {
-		return s.maxCacheVersions
-	}
-	return defaultCacheMaxVersions
-}
-
-func (s *githubSource) effectiveStaleTempAge() time.Duration {
-	if s.staleTempAge > 0 {
-		return s.staleTempAge
-	}
-	return defaultStaleTempAge
 }
 
 func (s *githubSource) release(ctx context.Context) (*githubRelease, error) {
@@ -416,153 +374,32 @@ func cloneManifest(manifest Manifest) Manifest {
 	return manifest
 }
 
+func (s *githubSource) cacheSpec() artifactCacheSpec {
+	return artifactCacheSpec{
+		version:          s.version,
+		cacheDir:         s.cacheDir,
+		logger:           s.logger,
+		now:              s.now,
+		idleTimeout:      s.idleTimeout,
+		downloadTimeout:  s.downloadTimeout,
+		maxCacheVersions: s.maxCacheVersions,
+		staleTempAge:     s.staleTempAge,
+	}
+}
+
 func (s *githubSource) Open(ctx context.Context, target ManifestTarget) (io.ReadCloser, error) {
-	cacheName, sha, err := cacheArtifactKey(s.version, target)
-	if err != nil {
-		return nil, err
-	}
-	if target.Size > maxArtifactBytes {
-		return nil, errArtifactUnavailable()
-	}
-	cacheDir := s.effectiveCacheDir()
-	cachePath := filepath.Join(cacheDir, cacheName)
-	if file, ok := s.openCached(cachePath, target.Size); ok {
-		return file, nil
-	}
-
-	// Singleflight coalesces concurrent requests for the same artifact and detaches the
-	// upstream fetch from individual caller contexts so client disconnects do not abort cache fill.
-	ch := s.downloads.DoChan(cacheName, func() (any, error) {
-		return nil, s.ensureCached(target, sha, cacheDir, cacheName, cachePath)
+	spec := s.cacheSpec()
+	return spec.openOrDownload(ctx, s.lifecycleContext(), &s.downloads, target, func(reqCtx context.Context) (io.ReadCloser, error) {
+		asset, err := s.asset(reqCtx, ArtifactName(s.version, target.OS, target.Arch))
+		if err != nil {
+			return nil, err
+		}
+		if asset.Size > 0 && target.Size > 0 && asset.Size != target.Size {
+			// Manifest and Release asset sizes differ: fail closed on integrity and do not hand suspicious bytes to the installer.
+			return nil, errArtifactUnavailable()
+		}
+		return s.openWithClient(reqCtx, s.downloadHTTPClient(), asset)
 	})
-	select {
-	case <-ctx.Done():
-		return nil, errUpstream
-	case result := <-ch:
-		if result.Err != nil {
-			return nil, result.Err
-		}
-	}
-	file, ok := s.openCached(cachePath, target.Size)
-	if !ok {
-		return nil, errUpstream
-	}
-	return file, nil
-}
-
-func (s *githubSource) ensureCached(target ManifestTarget, sha, cacheDir, cacheName, cachePath string) error {
-	if file, ok := s.openCached(cachePath, target.Size); ok {
-		_ = file.Close()
-		return nil
-	}
-
-	dlCtx, dlCancel := context.WithTimeout(s.lifecycleContext(), s.effectiveDownloadTimeout())
-	defer dlCancel()
-
-	asset, err := s.asset(dlCtx, ArtifactName(s.version, target.OS, target.Arch))
-	if err != nil {
-		return err
-	}
-	if asset.Size > 0 && target.Size > 0 && asset.Size != target.Size {
-		// Manifest and Release asset sizes differ: fail closed on integrity and do not hand suspicious bytes to the installer.
-		return errArtifactUnavailable()
-	}
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		s.log().Warn("install_artifact_cache_dir_failed", "error", err.Error())
-		return errUpstream
-	}
-
-	tmpFile, err := os.CreateTemp(cacheDir, ".tmp-"+cacheName+".*")
-	if err != nil {
-		s.log().Warn("install_artifact_cache_temp_failed", "error", err.Error())
-		return errUpstream
-	}
-	tmpPath := tmpFile.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	reqCtx, reqCancel := context.WithCancel(dlCtx)
-	defer reqCancel()
-
-	body, err := s.openWithClient(reqCtx, s.downloadHTTPClient(), asset)
-	if err != nil {
-		return err
-	}
-	guardedBody := newIdleTimeoutReader(body, s.effectiveIdleTimeout(), reqCancel)
-	defer func() { _ = guardedBody.Close() }()
-
-	hasher := sha256.New()
-	limit := int64(maxArtifactBytes) + 1
-	if target.Size > 0 {
-		limit = target.Size + 1
-	}
-	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(guardedBody, limit))
-	if err != nil {
-		s.log().Warn("install_artifact_upstream_copy_failed",
-			"version", s.version, "os", target.OS, "arch", target.Arch, "written", written, "error", err.Error())
-		return errUpstream
-	}
-	if target.Size > 0 && written != target.Size {
-		s.log().Warn("install_artifact_size_mismatch",
-			"version", s.version, "os", target.OS, "arch", target.Arch, "written", written, "expected", target.Size)
-		if written > target.Size {
-			return errArtifactUnavailable()
-		}
-		return errUpstream
-	}
-	if target.Size <= 0 && written > maxArtifactBytes {
-		return errArtifactUnavailable()
-	}
-
-	actualSHA := hex.EncodeToString(hasher.Sum(nil))
-	if !strings.EqualFold(actualSHA, sha) {
-		s.log().Warn("install_artifact_checksum_mismatch",
-			"version", s.version, "os", target.OS, "arch", target.Arch)
-		return errArtifactUnavailable()
-	}
-
-	if err := tmpFile.Sync(); err != nil {
-		s.log().Warn("install_artifact_cache_sync_failed", "error", err.Error())
-		return errUpstream
-	}
-	if err := tmpFile.Close(); err != nil {
-		s.log().Warn("install_artifact_cache_close_failed", "error", err.Error())
-		return errUpstream
-	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		s.log().Warn("install_artifact_cache_chmod_failed", "error", err.Error())
-		return errUpstream
-	}
-	if err := os.Rename(tmpPath, cachePath); err != nil {
-		s.log().Warn("install_artifact_cache_rename_failed", "error", err.Error())
-		return errUpstream
-	}
-	committed = true
-	s.pruneCache(cacheDir, target, cacheName)
-	return nil
-}
-
-func (s *githubSource) openCached(cachePath string, expectedSize int64) (*os.File, bool) {
-	file, err := os.Open(cachePath)
-	if err != nil {
-		return nil, false
-	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		_ = file.Close()
-		return nil, false
-	}
-	if expectedSize > 0 && info.Size() != expectedSize {
-		_ = file.Close()
-		_ = os.Remove(cachePath)
-		return nil, false
-	}
-	return file, true
 }
 
 func (s *githubSource) openWithClient(ctx context.Context, client *http.Client, asset githubReleaseAsset) (io.ReadCloser, error) {
@@ -594,13 +431,464 @@ func (s *githubSource) openWithClient(ctx context.Context, client *http.Client, 
 	return response.Body, nil
 }
 
-func (s *githubSource) pruneCache(cacheDir string, keepTarget ManifestTarget, keepFileName string) {
+// httpMirrorSource reads release manifests and tarballs from a static HTTP(S) directory
+// ({base_url}/v{version}/ or flat {base_url}/) and caches verified binaries locally.
+type httpMirrorSource struct {
+	baseURL        string
+	version        string
+	client         *http.Client
+	downloadClient *http.Client
+	ttl            time.Duration
+	cacheDir       string
+	logger         *slog.Logger
+	now            func() time.Time
+
+	idleTimeout      time.Duration
+	downloadTimeout  time.Duration
+	maxCacheVersions int
+	staleTempAge     time.Duration
+
+	mu             sync.Mutex
+	manifestAt     time.Time
+	cachedManifest *Manifest
+	manifestError  error
+	resolvedDir    string
+
+	baseOnce   sync.Once
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+
+	metaGroup singleflight.Group
+	downloads singleflight.Group
+}
+
+func (s *httpMirrorSource) lifecycleContext() context.Context {
+	s.baseOnce.Do(func() {
+		s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
+	})
+	return s.baseCtx
+}
+
+// Close cancels any in-flight background downloads started by this source.
+func (s *httpMirrorSource) Close() {
+	s.baseOnce.Do(func() {
+		s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
+	})
+	s.baseCancel()
+}
+
+func (s *httpMirrorSource) nowFn() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now().UTC()
+}
+
+func (s *httpMirrorSource) apiHTTPClient() *http.Client {
+	if s.client != nil {
+		return s.client
+	}
+	return newMetadataHTTPClient()
+}
+
+func (s *httpMirrorSource) downloadHTTPClient() *http.Client {
+	if s.downloadClient != nil {
+		return s.downloadClient
+	}
+	return newDownloadHTTPClient(s.client)
+}
+
+func (s *httpMirrorSource) cacheSpec() artifactCacheSpec {
+	return artifactCacheSpec{
+		version:          s.version,
+		cacheDir:         s.cacheDir,
+		logger:           s.logger,
+		now:              s.now,
+		idleTimeout:      s.idleTimeout,
+		downloadTimeout:  s.downloadTimeout,
+		maxCacheVersions: s.maxCacheVersions,
+		staleTempAge:     s.staleTempAge,
+	}
+}
+
+func (s *httpMirrorSource) candidateDirs() []string {
+	base := strings.TrimRight(strings.TrimSpace(s.baseURL), "/")
+	if base == "" {
+		return nil
+	}
+	versionSuffix := "/v" + url.PathEscape(s.version)
+	if strings.HasSuffix(base, versionSuffix) {
+		return []string{base}
+	}
+	return []string{base + versionSuffix, base}
+}
+
+func (s *httpMirrorSource) cachedManifestEntry() (Manifest, error, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ttl <= 0 || s.manifestAt.IsZero() || s.nowFn().Sub(s.manifestAt) >= s.ttl {
+		return Manifest{}, nil, false
+	}
+	if s.manifestError != nil {
+		return Manifest{}, s.manifestError, true
+	}
+	if s.cachedManifest != nil {
+		return cloneManifest(*s.cachedManifest), nil, true
+	}
+	return Manifest{}, nil, false
+}
+
+func (s *httpMirrorSource) Manifest(ctx context.Context) (Manifest, error) {
+	if manifest, err, ok := s.cachedManifestEntry(); ok {
+		return manifest, err
+	}
+	ch := s.metaGroup.DoChan("manifest", func() (any, error) {
+		if manifest, err, ok := s.cachedManifestEntry(); ok {
+			return manifest, err
+		}
+		metaCtx, cancel := context.WithTimeout(s.lifecycleContext(), defaultMetadataTimeout)
+		defer cancel()
+		manifest, dir, err := s.fetchManifest(metaCtx)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err == nil {
+			s.resolvedDir = dir
+			if s.ttl > 0 {
+				copyManifest := cloneManifest(manifest)
+				s.cachedManifest = &copyManifest
+				s.manifestError = nil
+				s.manifestAt = s.nowFn()
+			}
+			return manifest, nil
+		}
+		if s.ttl > 0 && isNotFoundAPIError(err) {
+			s.cachedManifest = nil
+			s.manifestError = err
+			s.manifestAt = s.nowFn()
+		}
+		return Manifest{}, err
+	})
+	select {
+	case <-ctx.Done():
+		return Manifest{}, errUpstream
+	case result := <-ch:
+		if result.Err != nil {
+			return Manifest{}, result.Err
+		}
+		return cloneManifest(result.Val.(Manifest)), nil
+	}
+}
+
+func (s *httpMirrorSource) fetchManifest(ctx context.Context) (Manifest, string, error) {
+	dirs := s.candidateDirs()
+	if len(dirs) == 0 {
+		return Manifest{}, "", errSourceUnconfigured
+	}
+	client := s.apiHTTPClient()
+	for _, dir := range dirs {
+		endpoint := dir + "/manifest.json"
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return Manifest{}, "", errUpstream
+		}
+		request.Header.Set("Accept", "application/json")
+		request.Header.Set("User-Agent", "podgents-controlplane")
+		response, err := client.Do(request)
+		if err != nil {
+			return Manifest{}, "", errUpstream
+		}
+		if response.StatusCode == http.StatusNotFound {
+			_ = response.Body.Close()
+			continue
+		}
+		if response.StatusCode != http.StatusOK {
+			_ = response.Body.Close()
+			return Manifest{}, "", errUpstream
+		}
+		data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		_ = response.Body.Close()
+		if err != nil {
+			return Manifest{}, "", errUpstream
+		}
+		manifest, err := ParseManifest(data)
+		if err != nil {
+			return Manifest{}, "", errArtifactUnavailable()
+		}
+		return manifest, dir, nil
+	}
+	return Manifest{}, "", errArtifactUnavailable()
+}
+
+func (s *httpMirrorSource) artifactDirs() []string {
+	s.mu.Lock()
+	resolved := s.resolvedDir
+	s.mu.Unlock()
+	if resolved != "" {
+		return []string{resolved}
+	}
+	return s.candidateDirs()
+}
+
+func (s *httpMirrorSource) Open(ctx context.Context, target ManifestTarget) (io.ReadCloser, error) {
+	spec := s.cacheSpec()
+	return spec.openOrDownload(ctx, s.lifecycleContext(), &s.downloads, target, func(reqCtx context.Context) (io.ReadCloser, error) {
+		dirs := s.artifactDirs()
+		if len(dirs) == 0 {
+			return nil, errSourceUnconfigured
+		}
+		artifactName := url.PathEscape(ArtifactName(s.version, target.OS, target.Arch))
+		client := s.downloadHTTPClient()
+		for _, dir := range dirs {
+			endpoint := dir + "/" + artifactName
+			request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				return nil, errUpstream
+			}
+			request.Header.Set("Accept", "application/octet-stream")
+			request.Header.Set("User-Agent", "podgents-controlplane")
+			response, err := client.Do(request)
+			if err != nil {
+				return nil, errUpstream
+			}
+			if response.StatusCode == http.StatusNotFound {
+				_ = response.Body.Close()
+				continue
+			}
+			if response.StatusCode != http.StatusOK {
+				_ = response.Body.Close()
+				return nil, errUpstream
+			}
+			if response.ContentLength > 0 && ((target.Size > 0 && response.ContentLength > target.Size) || response.ContentLength > maxArtifactBytes) {
+				_ = response.Body.Close()
+				return nil, errArtifactUnavailable()
+			}
+			return response.Body, nil
+		}
+		return nil, errArtifactUnavailable()
+	})
+}
+
+// artifactCacheSpec encapsulates verified on-disk artifact caching, singleflight download
+// coalescing, idle timeouts, and version pruning shared by remote artifact sources.
+type artifactCacheSpec struct {
+	version          string
+	cacheDir         string
+	logger           *slog.Logger
+	now              func() time.Time
+	idleTimeout      time.Duration
+	downloadTimeout  time.Duration
+	maxCacheVersions int
+	staleTempAge     time.Duration
+}
+
+func (c artifactCacheSpec) nowFn() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now().UTC()
+}
+
+func (c artifactCacheSpec) log() *slog.Logger {
+	if c.logger != nil {
+		return c.logger
+	}
+	return slog.Default()
+}
+
+func (c artifactCacheSpec) effectiveCacheDir() string {
+	if dir := strings.TrimSpace(c.cacheDir); dir != "" {
+		return dir
+	}
+	return filepath.Join(os.TempDir(), "podgents-artifacts-cache")
+}
+
+func (c artifactCacheSpec) effectiveIdleTimeout() time.Duration {
+	if c.idleTimeout > 0 {
+		return c.idleTimeout
+	}
+	return defaultDownloadIdleTimeout
+}
+
+func (c artifactCacheSpec) effectiveDownloadTimeout() time.Duration {
+	if c.downloadTimeout > 0 {
+		return c.downloadTimeout
+	}
+	return defaultDownloadMaxDuration
+}
+
+func (c artifactCacheSpec) effectiveMaxCacheVersions() int {
+	if c.maxCacheVersions > 0 {
+		return c.maxCacheVersions
+	}
+	return defaultCacheMaxVersions
+}
+
+func (c artifactCacheSpec) effectiveStaleTempAge() time.Duration {
+	if c.staleTempAge > 0 {
+		return c.staleTempAge
+	}
+	return defaultStaleTempAge
+}
+
+func (c artifactCacheSpec) openOrDownload(
+	ctx context.Context,
+	lifecycleCtx context.Context,
+	downloads *singleflight.Group,
+	target ManifestTarget,
+	openStream func(ctx context.Context) (io.ReadCloser, error),
+) (io.ReadCloser, error) {
+	cacheName, sha, err := cacheArtifactKey(c.version, target)
+	if err != nil {
+		return nil, err
+	}
+	if target.Size > maxArtifactBytes {
+		return nil, errArtifactUnavailable()
+	}
+	cacheDir := c.effectiveCacheDir()
+	cachePath := filepath.Join(cacheDir, cacheName)
+	if file, ok := c.openCached(cachePath, target.Size); ok {
+		return file, nil
+	}
+
+	// Singleflight coalesces concurrent requests for the same artifact and detaches the
+	// upstream fetch from individual caller contexts so client disconnects do not abort cache fill.
+	ch := downloads.DoChan(cacheName, func() (any, error) {
+		return nil, c.ensureCached(lifecycleCtx, target, sha, cacheDir, cacheName, cachePath, openStream)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, errUpstream
+	case result := <-ch:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+	}
+	file, ok := c.openCached(cachePath, target.Size)
+	if !ok {
+		return nil, errUpstream
+	}
+	return file, nil
+}
+
+func (c artifactCacheSpec) ensureCached(
+	lifecycleCtx context.Context,
+	target ManifestTarget,
+	sha, cacheDir, cacheName, cachePath string,
+	openStream func(ctx context.Context) (io.ReadCloser, error),
+) error {
+	if file, ok := c.openCached(cachePath, target.Size); ok {
+		_ = file.Close()
+		return nil
+	}
+
+	dlCtx, dlCancel := context.WithTimeout(lifecycleCtx, c.effectiveDownloadTimeout())
+	defer dlCancel()
+
+	reqCtx, reqCancel := context.WithCancel(dlCtx)
+	defer reqCancel()
+
+	body, err := openStream(reqCtx)
+	if err != nil {
+		return err
+	}
+	guardedBody := newIdleTimeoutReader(body, c.effectiveIdleTimeout(), reqCancel)
+	defer func() { _ = guardedBody.Close() }()
+
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		c.log().Warn("install_artifact_cache_dir_failed", "error", err.Error())
+		return errUpstream
+	}
+
+	tmpFile, err := os.CreateTemp(cacheDir, ".tmp-"+cacheName+".*")
+	if err != nil {
+		c.log().Warn("install_artifact_cache_temp_failed", "error", err.Error())
+		return errUpstream
+	}
+	tmpPath := tmpFile.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	limit := int64(maxArtifactBytes) + 1
+	if target.Size > 0 {
+		limit = target.Size + 1
+	}
+	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(guardedBody, limit))
+	if err != nil {
+		c.log().Warn("install_artifact_upstream_copy_failed",
+			"version", c.version, "os", target.OS, "arch", target.Arch, "written", written, "error", err.Error())
+		return errUpstream
+	}
+	if target.Size > 0 && written != target.Size {
+		c.log().Warn("install_artifact_size_mismatch",
+			"version", c.version, "os", target.OS, "arch", target.Arch, "written", written, "expected", target.Size)
+		if written > target.Size {
+			return errArtifactUnavailable()
+		}
+		return errUpstream
+	}
+	if target.Size <= 0 && written > maxArtifactBytes {
+		return errArtifactUnavailable()
+	}
+
+	actualSHA := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(actualSHA, sha) {
+		c.log().Warn("install_artifact_checksum_mismatch",
+			"version", c.version, "os", target.OS, "arch", target.Arch)
+		return errArtifactUnavailable()
+	}
+
+	if err := tmpFile.Sync(); err != nil {
+		c.log().Warn("install_artifact_cache_sync_failed", "error", err.Error())
+		return errUpstream
+	}
+	if err := tmpFile.Close(); err != nil {
+		c.log().Warn("install_artifact_cache_close_failed", "error", err.Error())
+		return errUpstream
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		c.log().Warn("install_artifact_cache_chmod_failed", "error", err.Error())
+		return errUpstream
+	}
+	if err := os.Rename(tmpPath, cachePath); err != nil {
+		c.log().Warn("install_artifact_cache_rename_failed", "error", err.Error())
+		return errUpstream
+	}
+	committed = true
+	c.pruneCache(cacheDir, target, cacheName)
+	return nil
+}
+
+func (c artifactCacheSpec) openCached(cachePath string, expectedSize int64) (*os.File, bool) {
+	file, err := os.Open(cachePath)
+	if err != nil {
+		return nil, false
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, false
+	}
+	if expectedSize > 0 && info.Size() != expectedSize {
+		_ = file.Close()
+		_ = os.Remove(cachePath)
+		return nil, false
+	}
+	return file, true
+}
+
+func (c artifactCacheSpec) pruneCache(cacheDir string, keepTarget ManifestTarget, keepFileName string) {
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
 		return
 	}
-	now := s.nowFn()
-	staleTempAge := s.effectiveStaleTempAge()
+	now := c.nowFn()
+	staleTempAge := c.effectiveStaleTempAge()
 
 	type versionBucket struct {
 		version string
@@ -629,7 +917,7 @@ func (s *githubSource) pruneCache(cacheDir string, keepTarget ManifestTarget, ke
 		if !ok {
 			continue
 		}
-		if version == s.version {
+		if version == c.version {
 			if osName == keepTarget.OS && arch == keepTarget.Arch && name != keepFileName {
 				_ = os.Remove(fullPath)
 			}
@@ -660,7 +948,7 @@ func (s *githubSource) pruneCache(cacheDir string, keepTarget ManifestTarget, ke
 		return buckets[i].newest.After(buckets[j].newest)
 	})
 
-	keepOld := s.effectiveMaxCacheVersions() - 1
+	keepOld := c.effectiveMaxCacheVersions() - 1
 	if keepOld < 0 {
 		keepOld = 0
 	}
