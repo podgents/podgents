@@ -98,23 +98,6 @@ interface DesktopLiveStageSessionSummary {
   updatedAt?: number;
 }
 
-interface DesktopLiveStageEmbeddedBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  visible: boolean;
-}
-
-interface DesktopFramePreview {
-  data: string;
-  contentType: string;
-  width: number;
-  height: number;
-  title?: string;
-  appName?: string;
-}
-
 type DesktopForegroundState =
   | {
       kind: "pending";
@@ -280,8 +263,6 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
       ipcRenderer.invoke("podgents:live-stage:set-enabled", enabled) as Promise<DesktopLiveStageStatus>,
     setPresentation: (presentation: "embedded" | "floating") =>
       ipcRenderer.invoke("podgents:live-stage:set-presentation", presentation) as Promise<DesktopLiveStageStatus>,
-    setEmbeddedBounds: (bounds: DesktopLiveStageEmbeddedBounds | null) =>
-      ipcRenderer.invoke("podgents:live-stage:set-embedded-bounds", bounds) as Promise<boolean>,
     selectSession: (sessionId: string) =>
       ipcRenderer.invoke("podgents:live-stage:select-session", sessionId) as Promise<DesktopLiveStageStatus>,
     setDesktopCursorOverlay: (enabled: boolean) =>
@@ -291,9 +272,6 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
     open: (mode?: "mini" | "expanded", sessionId?: string) =>
       ipcRenderer.invoke("podgents:live-stage:open", mode, sessionId) as Promise<DesktopLiveStageStatus>,
     hide: () => ipcRenderer.invoke("podgents:live-stage:hide") as Promise<DesktopLiveStageStatus>,
-    captureDesktopFrame: () =>
-      ipcRenderer.invoke("podgents:live-stage:capture-desktop") as Promise<DesktopFramePreview | null>,
-    focusDesktopApp: () => ipcRenderer.invoke("podgents:live-stage:focus-desktop") as Promise<boolean>,
     approveForeground: (id?: string) =>
       ipcRenderer.invoke("podgents:live-stage:approve-foreground", id) as Promise<boolean>,
     denyForeground: (id?: string) =>

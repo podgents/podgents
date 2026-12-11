@@ -133,17 +133,6 @@ describe("TopicStagePanel (embedded mode)", () => {
           surfaces={["browser", "virtual", "desktop"]}
           onSurfaceChange={onSurfaceChange}
           remoteStage={remoteStage}
-          localDesktopSession={{
-            id: "desktop:s1",
-            kind: "desktop",
-            title: "Finder",
-            appName: "Finder",
-            lastCommand: "click",
-            recentActions: ["snapshot", "click"],
-            active: true,
-            updatedAt: Date.now(),
-          }}
-          localDesktopPreview={null}
           onExpand={onExpand}
           onSaveScreenshot={onSaveScreenshot}
           onClose={onClose}
@@ -176,6 +165,37 @@ describe("TopicStagePanel (embedded mode)", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭视窗" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("renders unified remote viewport, screenshot, and takeover controls on the host desktop surface", () => {
+    const onSaveScreenshot = vi.fn();
+    const remoteStage = makeRemoteStage({ sessionName: "desktop", streamState: "waiting_session", frame: null });
+
+    render(
+      wrap(
+        <TopicStagePanel
+          agents={AGENTS}
+          selectedAgentId={AGENTS[0]!.id}
+          onSelectAgent={vi.fn()}
+          displayMode="embedded"
+          onDisplayModeChange={vi.fn()}
+          surface="desktop"
+          surfaces={["browser", "virtual", "desktop"]}
+          onSurfaceChange={vi.fn()}
+          remoteStage={remoteStage}
+          onExpand={vi.fn()}
+          onSaveScreenshot={onSaveScreenshot}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+
+    expect(screen.getByRole("tab", { name: "本机桌面" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByText("等待本机桌面画面").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "接管" }));
+    expect(remoteStage.acquireControl).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "保存截图" }));
+    expect(onSaveScreenshot).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("TopicStageWindow (window mode)", () => {
@@ -196,8 +216,6 @@ describe("TopicStageWindow (window mode)", () => {
           surfaces={["browser", "virtual"]}
           onSurfaceChange={vi.fn()}
           remoteStage={makeRemoteStage()}
-          localDesktopSession={null}
-          localDesktopPreview={null}
           onDockEmbedded={onDockEmbedded}
           onToggleExpanded={onToggleExpanded}
           onSaveScreenshot={vi.fn()}

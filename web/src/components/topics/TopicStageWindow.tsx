@@ -12,10 +12,9 @@ import {
 
 import { BotRemoteStageViewport } from "@/components/bot/BotRemoteStageViewport";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
-import {
-  LocalDesktopViewport,
-  type TopicStageAgentOption,
-  type TopicStageSurface,
+import type {
+  TopicStageAgentOption,
+  TopicStageSurface,
 } from "@/components/topics/TopicStagePanel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -24,7 +23,6 @@ import type { RemoteStageController } from "@/hooks/useBot";
 import { agentWho } from "@/lib/agentIdentity";
 import { compactUrlLabel, isSafeHttpUrl } from "@/lib/bot";
 import { cn } from "@/lib/cn";
-import type { DesktopFramePreview, DesktopStageSessionSummary } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 
 export interface TopicStageWindowProps {
@@ -38,9 +36,6 @@ export interface TopicStageWindowProps {
   surfaces: TopicStageSurface[];
   onSurfaceChange: (surface: TopicStageSurface) => void;
   remoteStage: RemoteStageController;
-  localDesktopSession: DesktopStageSessionSummary | null;
-  localDesktopPreview: DesktopFramePreview | null;
-  onFocusDesktopApp?: () => void;
   onDockEmbedded: () => void;
   onToggleExpanded: (expanded: boolean) => void;
   onSaveScreenshot: () => void;
@@ -62,30 +57,40 @@ export function TopicStageWindow({
   surfaces,
   onSurfaceChange,
   remoteStage,
-  localDesktopSession,
-  localDesktopPreview,
-  onFocusDesktopApp,
   onDockEmbedded,
   onToggleExpanded,
   onSaveScreenshot,
   onClose,
 }: TopicStageWindowProps) {
   const { t } = useI18n();
-  const isLocalDesktop = surface === "desktop";
   const occupiedByOther = Boolean(remoteStage.controller && !remoteStage.youAreController);
   const controllerLabel = remoteStage.controller?.user_name || remoteStage.controller?.user_id?.slice(0, 8) || "";
+  const stageError = remoteStage.connectionState === "error" || remoteStage.streamState === "error";
 
-  const badge = isLocalDesktop
-    ? localDesktopSession?.active
-      ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
-      : { tone: "idle" as const, text: t("chat.stage.waitingDesktop"), cls: "bg-surface-3 text-ink-3" }
-    : remoteStage.youAreController
-      ? { tone: "ok" as const, text: t("bot.desktop.inControl"), cls: "bg-ok-bg text-ok" }
-      : occupiedByOther
-        ? { tone: "warn" as const, text: t("bot.desktop.inControlBy", { name: controllerLabel }), cls: "bg-warn-bg text-warn" }
-        : remoteStage.streamState === "live"
-          ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
-          : { tone: "idle" as const, text: t("bot.desktop.waitingSession"), cls: "bg-surface-3 text-ink-3" };
+  const badge = remoteStage.youAreController
+    ? { tone: "ok" as const, text: t("bot.desktop.inControl"), cls: "bg-ok-bg text-ok" }
+    : occupiedByOther
+      ? { tone: "warn" as const, text: t("bot.desktop.inControlBy", { name: controllerLabel }), cls: "bg-warn-bg text-warn" }
+      : remoteStage.streamState === "live"
+        ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
+        : remoteStage.connectionState === "connecting"
+          ? { tone: "warn" as const, text: t("bot.desktop.connecting"), cls: "bg-surface-3 text-ink-2" }
+          : stageError
+            ? remoteStage.errorReason === "screen_recording_required"
+              ? { tone: "warn" as const, text: t("bot.desktop.screenRecordingRequired"), cls: "bg-warn-bg text-warn" }
+              : remoteStage.errorReason === "desktop_unavailable"
+                ? { tone: "idle" as const, text: t("bot.desktop.desktopUnavailable"), cls: "bg-surface-3 text-ink-3" }
+                : { tone: "err" as const, text: t("bot.desktop.disconnected"), cls: "bg-err-bg text-err" }
+            : {
+                tone: "idle" as const,
+                text:
+                  surface === "virtual"
+                    ? t("bot.desktop.virtualWaiting")
+                    : surface === "desktop"
+                      ? t("bot.desktop.desktopWaiting")
+                      : t("bot.desktop.waitingSession"),
+                cls: "bg-surface-3 text-ink-3",
+              };
 
   const displayUrl = remoteStage.frameUrl || "";
   const safeDisplayUrl = isSafeHttpUrl(displayUrl) ? displayUrl : undefined;
@@ -190,7 +195,7 @@ export function TopicStageWindow({
             </div>
 
             <div className="hidden min-w-0 flex-1 justify-center px-2 sm:flex">
-              {!isLocalDesktop && safeDisplayUrl ? (
+              {safeDisplayUrl ? (
                 <a
                   href={safeDisplayUrl}
                   target="_blank"
@@ -201,7 +206,7 @@ export function TopicStageWindow({
                   <span className="truncate">{compactUrlLabel(safeDisplayUrl)}</span>
                   <ExternalLink className="h-3 w-3 flex-none text-ink-4" aria-hidden="true" />
                 </a>
-              ) : !isLocalDesktop && displayUrl ? (
+              ) : displayUrl ? (
                 <span className="inline-flex h-7 max-w-[420px] items-center rounded-pill bg-surface-2 px-3 font-mono text-[11.5px] text-ink-3">
                   <span className="truncate">{compactUrlLabel(displayUrl)}</span>
                 </span>
@@ -209,18 +214,7 @@ export function TopicStageWindow({
             </div>
 
             <div className="ml-auto flex flex-none items-center gap-1.5 sm:ml-0">
-              {isLocalDesktop ? (
-                <Button
-                  size="sm"
-                  variant="default"
-                  disabled={!localDesktopSession}
-                  onClick={onFocusDesktopApp}
-                  className="h-8 gap-1.5 px-2.5"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  {t("chat.stage.openApp")}
-                </Button>
-              ) : remoteStage.youAreController ? (
+              {remoteStage.youAreController ? (
                 <Button
                   size="sm"
                   variant="default"
@@ -249,33 +243,29 @@ export function TopicStageWindow({
                 </Button>
               )}
 
-              {!isLocalDesktop ? (
-                <>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    disabled={!remoteStage.supported || remoteStage.connectionState !== "open"}
-                    aria-label={t("bot.desktop.refreshFrame")}
-                    title={t("bot.desktop.refreshFrame")}
-                    onClick={remoteStage.requestScreenshot}
-                    className="size-8 text-ink-2 hover:text-ink"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={!remoteStage.supported || remoteStage.connectionState !== "open"}
+                aria-label={t("bot.desktop.refreshFrame")}
+                title={t("bot.desktop.refreshFrame")}
+                onClick={remoteStage.requestScreenshot}
+                className="size-8 text-ink-2 hover:text-ink"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
 
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    disabled={!remoteStage.supported || remoteStage.screenshotBusy}
-                    aria-label={t("bot.desktop.saveScreenshot")}
-                    title={t("bot.desktop.saveScreenshot")}
-                    onClick={onSaveScreenshot}
-                    className="size-8 text-ink-2 hover:text-ink"
-                  >
-                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                </>
-              ) : null}
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={!remoteStage.supported || remoteStage.screenshotBusy}
+                aria-label={t("bot.desktop.saveScreenshot")}
+                title={t("bot.desktop.saveScreenshot")}
+                onClick={onSaveScreenshot}
+                className="size-8 text-ink-2 hover:text-ink"
+              >
+                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
 
               <Button
                 size="sm"
@@ -314,16 +304,7 @@ export function TopicStageWindow({
           </header>
 
           <div className="flex min-h-0 flex-1 bg-surface-2 p-2.5">
-            {isLocalDesktop ? (
-              <LocalDesktopViewport
-                session={localDesktopSession}
-                preview={localDesktopPreview}
-                emptyLabel={t("chat.stage.waitingDesktop")}
-                className="aspect-auto h-full w-full flex-1"
-              />
-            ) : (
-              <BotRemoteStageViewport stage={remoteStage} interactive compact={false} className="h-full w-full flex-1" />
-            )}
+            <BotRemoteStageViewport stage={remoteStage} interactive compact={false} className="h-full w-full flex-1" />
           </div>
         </DialogContent>
       </Dialog>
@@ -447,37 +428,17 @@ export function TopicStageWindow({
       ) : null}
 
       <div className="p-2">
-        {isLocalDesktop ? (
-          <LocalDesktopViewport
-            session={localDesktopSession}
-            preview={localDesktopPreview}
-            emptyLabel={t("chat.stage.waitingDesktop")}
-            onExpand={() => onToggleExpanded(true)}
-          />
-        ) : (
-          <BotRemoteStageViewport
-            stage={remoteStage}
-            interactive
-            compact
-            onExpand={() => onToggleExpanded(true)}
-            className="aspect-[16/10] w-full"
-          />
-        )}
+        <BotRemoteStageViewport
+          stage={remoteStage}
+          interactive
+          compact
+          onExpand={() => onToggleExpanded(true)}
+          className="aspect-[16/10] w-full"
+        />
       </div>
 
       <footer className="flex items-center gap-1.5 border-t border-line-soft px-2.5 py-1.5">
-        {isLocalDesktop ? (
-          <Button
-            size="sm"
-            variant="default"
-            disabled={!localDesktopSession}
-            onClick={onFocusDesktopApp}
-            className="h-6 flex-1 gap-1 text-[11px]"
-          >
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            {t("chat.stage.openApp")}
-          </Button>
-        ) : remoteStage.youAreController ? (
+        {remoteStage.youAreController ? (
           <Button
             size="sm"
             variant="default"
@@ -506,19 +467,17 @@ export function TopicStageWindow({
           </Button>
         )}
 
-        {!isLocalDesktop ? (
-          <Button
-            size="icon"
-            variant="ghost"
-            disabled={!remoteStage.supported || remoteStage.screenshotBusy}
-            aria-label={t("bot.desktop.saveScreenshot")}
-            title={t("bot.desktop.saveScreenshot")}
-            onClick={onSaveScreenshot}
-            className="size-6 text-ink-2 hover:text-ink"
-          >
-            <Camera className="h-3 w-3" aria-hidden="true" />
-          </Button>
-        ) : null}
+        <Button
+          size="icon"
+          variant="ghost"
+          disabled={!remoteStage.supported || remoteStage.screenshotBusy}
+          aria-label={t("bot.desktop.saveScreenshot")}
+          title={t("bot.desktop.saveScreenshot")}
+          onClick={onSaveScreenshot}
+          className="size-6 text-ink-2 hover:text-ink"
+        >
+          <Camera className="h-3 w-3" aria-hidden="true" />
+        </Button>
       </footer>
     </section>
   );

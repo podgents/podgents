@@ -31,26 +31,11 @@ const windowMocks = {
   },
 };
 
-const embeddedViewMocks = {
-  setBounds: vi.fn(),
-  setBorderRadius: vi.fn(),
-  webContents: {
-    id: 2,
-    on: vi.fn(),
-    send: vi.fn(),
-    loadFile: vi.fn(async () => undefined),
-    isDestroyed: vi.fn(() => false),
-    close: vi.fn(),
-    session: {},
-  },
-};
-
 vi.mock("electron", () => ({
   app: {
     getAppPath: () => "/tmp",
   },
   BrowserWindow: vi.fn(() => windowMocks),
-  WebContentsView: vi.fn(() => embeddedViewMocks),
   desktopCapturer: {
     getSources: vi.fn(async () => []),
   },
@@ -202,9 +187,23 @@ describe("StageWindowController attribution and open-topic routing", () => {
     expect(status.foreground).toMatchObject({ kind: "pending", id: "fg-1", appName: "Notes", topicId: "topic-1" });
     expect(windowMocks.showInactive).not.toHaveBeenCalled();
 
-    // Floating mode still auto-opens when active sessions arrive.
+    // Explicit open() and toggle() in embedded mode stay hidden rather than popping a floating window.
+    expect(controller.open("mini").visible).toBe(false);
+    expect(controller.open("expanded").visible).toBe(false);
+    expect(controller.toggle().visible).toBe(false);
+    expect(windowMocks.show).not.toHaveBeenCalled();
+    expect(windowMocks.showInactive).not.toHaveBeenCalled();
+
+    // Floating mode still auto-opens when active sessions arrive and hides cleanly when returning to embedded.
     controller.setPresentation("floating", true);
     expect(controller.status().visible).toBe(true);
     expect(controller.status().mode).toBe("mini");
+
+    controller.open("expanded");
+    expect(controller.status().mode).toBe("expanded");
+
+    controller.setPresentation("embedded", true);
+    expect(controller.status().visible).toBe(false);
+    expect(controller.status().mode).toBe("hidden");
   });
 });

@@ -361,6 +361,7 @@ export function DesktopPane() {
   const rebuilding = updateState?.phase === "applying";
   const applicablePermissions = permissionsSnapshot?.items.filter((item) => item.state !== "unsupported") ?? [];
   const readyPermissions = applicablePermissions.filter((item) => item.state === "granted").length;
+  const isFloatingStage = (liveStageStatus?.presentation ?? "embedded") === "floating";
 
   return (
     <div className="flex flex-col gap-4">
@@ -399,20 +400,22 @@ export function DesktopPane() {
         <Card>
           <CardHeader>
             <CardTitle>{t("settings.desktop.liveStage")}</CardTitle>
-            <div className="ml-auto">
-              <Button
-                size="sm"
-                onClick={() =>
-                  void (liveStageStatus.visible ? liveStage.hide() : liveStage.open("mini"))
-                    .then((next) => {
-                      if (next) setLiveStageStatus(next);
-                    })
-                    .catch(() => undefined)
-                }
-              >
-                {liveStageStatus.visible ? t("settings.desktop.liveStageHide") : t("settings.desktop.liveStageOpen")}
-              </Button>
-            </div>
+            {isFloatingStage ? (
+              <div className="ml-auto">
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void (liveStageStatus.visible ? liveStage.hide() : liveStage.open("mini"))
+                      .then((next) => {
+                        if (next) setLiveStageStatus(next);
+                      })
+                      .catch(() => undefined)
+                  }
+                >
+                  {liveStageStatus.visible ? t("settings.desktop.liveStageHide") : t("settings.desktop.liveStageOpen")}
+                </Button>
+              </div>
+            ) : null}
           </CardHeader>
           <CardContent className="flex flex-col gap-5">
             {typeof liveStage.setPresentation === "function" ? (
@@ -452,22 +455,24 @@ export function DesktopPane() {
               </div>
             ) : null}
 
-            <div className="flex items-center gap-4">
-              <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.liveStageAuto")}</b>
-              <Switch
-                checked={liveStageStatus.enabled}
-                onCheckedChange={(next) => {
-                  setLiveStageStatus((current) => (current ? { ...current, enabled: next } : current));
-                  void liveStage
-                    .setEnabled(next)
-                    .then((updated) => {
-                      if (updated) setLiveStageStatus(updated);
-                    })
-                    .catch(() => undefined);
-                }}
-                aria-label={t("settings.desktop.liveStageAuto")}
-              />
-            </div>
+            {isFloatingStage ? (
+              <div className="flex items-center gap-4">
+                <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.liveStageAuto")}</b>
+                <Switch
+                  checked={liveStageStatus.enabled}
+                  onCheckedChange={(next) => {
+                    setLiveStageStatus((current) => (current ? { ...current, enabled: next } : current));
+                    void liveStage
+                      .setEnabled(next)
+                      .then((updated) => {
+                        if (updated) setLiveStageStatus(updated);
+                      })
+                      .catch(() => undefined);
+                  }}
+                  aria-label={t("settings.desktop.liveStageAuto")}
+                />
+              </div>
+            ) : null}
 
             {typeof liveStage.setForegroundApprovalRequired === "function" ? (
               <div className="flex items-center gap-4">
@@ -513,7 +518,11 @@ export function DesktopPane() {
       ) : null}
 
       {virtualDesktop ? (
-        <VirtualDesktopCard bridge={virtualDesktop} vdesktopMeta={metaState.meta?.virtual_desktop} />
+        <VirtualDesktopCard
+          bridge={virtualDesktop}
+          vdesktopMeta={metaState.meta?.virtual_desktop}
+          canOpenInStage={isFloatingStage}
+        />
       ) : null}
 
       {updates ? (

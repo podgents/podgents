@@ -377,11 +377,19 @@ describe("BotWorkbenchPage interactions", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "恢复自主" })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "实时桌面" }));
-    // In embedded mode, clicking the desktop button opens the right sidebar desktop tab instead of popping a mini-window.
+    // In embedded mode, clicking the desktop button opens the right sidebar desktop tab with unified stage surfaces instead of popping a mini-window.
     expect(openStage).not.toHaveBeenCalled();
-    const openMiniBtn = await screen.findByRole("button", { name: "打开视窗" });
-    fireEvent.click(openMiniBtn);
-    await waitFor(() => expect(openStage).toHaveBeenCalledWith("mini"));
+    expect(await screen.findByRole("tab", { name: "浏览器" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "本机桌面" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "打开视窗" })).toBeNull();
+
+    // Collapsing the sidebar keeps it collapsed in embedded mode without opening any global dock or floating window.
+    const collapseBtn =
+      screen.queryByRole("button", { name: "侧栏" }) ??
+      screen.getByRole("button", { name: /关闭|Close/ });
+    fireEvent.click(collapseBtn);
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "本机桌面" })).toBeNull());
+    expect(openStage).not.toHaveBeenCalled();
   });
 });
 

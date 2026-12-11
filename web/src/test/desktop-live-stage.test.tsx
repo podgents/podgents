@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import { DesktopPane } from "@/components/settings/DesktopPane";
 import {
   DesktopLiveStageProvider,
-  EmbeddedLiveStageDock,
   ForegroundRequestToastHost,
   TopbarLiveStagePill,
 } from "@/components/shell/DesktopLiveStageHost";
@@ -34,7 +33,6 @@ const bridge = {
       stageStatus = { ...stageStatus, presentation };
       return stageStatus;
     }),
-    setEmbeddedBounds: vi.fn(async () => true),
     setDesktopCursorOverlay: vi.fn(async (desktopCursorOverlay: boolean) => {
       stageStatus = { ...stageStatus, desktopCursorOverlay };
       return stageStatus;
@@ -86,7 +84,6 @@ beforeEach(() => {
     bridge.liveStage.status,
     bridge.liveStage.setEnabled,
     bridge.liveStage.setPresentation,
-    bridge.liveStage.setEmbeddedBounds,
     bridge.liveStage.setDesktopCursorOverlay,
     bridge.liveStage.setForegroundApprovalRequired,
     bridge.liveStage.approveForeground,
@@ -113,11 +110,13 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
     const floatingTab = screen.getByRole("tab", { name: "小窗" });
     expect(embeddedTab).toHaveAttribute("aria-selected", "true");
     expect(floatingTab).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByRole("button", { name: "打开视窗" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "自动显示" })).not.toBeInTheDocument();
 
     fireEvent.click(floatingTab);
     await waitFor(() => expect(bridge.liveStage.setPresentation).toHaveBeenCalledWith("floating"));
 
-    const openBtn = screen.getByRole("button", { name: "打开视窗" });
+    const openBtn = await screen.findByRole("button", { name: "打开视窗" });
     fireEvent.click(openBtn);
     await waitFor(() => expect(bridge.liveStage.open).toHaveBeenCalledWith("mini"));
     expect(await screen.findByRole("button", { name: "隐藏视窗" })).toBeInTheDocument();
@@ -147,12 +146,43 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
     expect(screen.queryByRole("switch", { name: "主桌面光标" })).not.toBeInTheDocument();
   });
 
-  it("内嵌模式活跃时在顶栏渲染动态胶囊并挂载内嵌视窗槽位", async () => {
+  it("内嵌模式活跃时顶栏胶囊跳转到对应话题，不触发全局小窗开关", async () => {
+    window.location.hash = "#/agents";
+    stageStatus = {
+      ...stageStatus,
+      visible: false,
+      mode: "hidden",
+      presentation: "embedded",
+      sessionCount: 1,
+      activeSessionTitle: "Notes",
+      activeSessionKind: "desktop",
+      activeSessionAgentId: "agent-1",
+      activeSessionAgentName: "OpsBot",
+      activeSessionTopicId: "topic-9",
+      activeSessionTopicTitle: "自动化排查",
+    };
+
+    render(
+      wrap(
+        <DesktopLiveStageProvider>
+          <TopbarLiveStagePill />
+        </DesktopLiveStageProvider>,
+      ),
+    );
+
+    const pill = await screen.findByRole("button", { name: "OpsBot · 自动化排查" });
+    fireEvent.click(pill);
+    expect(window.location.hash).toBe("#/topics/topic-9");
+    expect(bridge.liveStage.open).not.toHaveBeenCalled();
+    expect(bridge.liveStage.hide).not.toHaveBeenCalled();
+  });
+
+  it("小窗模式活跃时在顶栏渲染动态胶囊并控制独立小窗显隐", async () => {
     stageStatus = {
       ...stageStatus,
       visible: true,
       mode: "mini",
-      presentation: "embedded",
+      presentation: "floating",
       sessionCount: 1,
       activeSessionTitle: "github.com",
       activeSessionKind: "browser",
@@ -162,114 +192,15 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
       wrap(
         <DesktopLiveStageProvider>
           <TopbarLiveStagePill />
-          <EmbeddedLiveStageDock />
         </DesktopLiveStageProvider>,
       ),
     );
 
     const pill = await screen.findByRole("button", { name: "github.com" });
     expect(pill).toHaveAttribute("aria-pressed", "true");
-    expect(document.querySelector('[data-live-stage-slot="embedded"]')).not.toBeNull();
 
     fireEvent.click(pill);
     await waitFor(() => expect(bridge.liveStage.hide).toHaveBeenCalledTimes(1));
-  });
-
-  it("忽略 Tooltip 不误遮挡内嵌视窗，且在顶栏显隐变化时重新上报坐标", async () => {
-    stageStatus = {
-      ...stageStatus,
-      visible: true,
-      mode: "mini",
-      presentation: "embedded",
-      sessionCount: 1,
-      activeSessionTitle: "github.com",
-      activeSessionKind: "browser",
-    };
-
-    let mockTop = 68;
-    const origRect = HTMLElement.prototype.getBoundingClientRect;
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      if (this.dataset?.liveStageSlot === "embedded") {
-        return {
-          x: 900,
-          y: mockTop,
-          left: 900,
-          top: mockTop,
-          right: 1348,
-          bottom: mockTop + 320,
-          width: 448,
-          height: 320,
-          toJSON: () => ({}),
-        } as DOMRect;
-      }
-      if (this.hasAttribute?.("data-radix-popper-content-wrapper")) {
-        return {
-          x: 100,
-          y: 100,
-          left: 100,
-          top: 100,
-          right: 200,
-          bottom: 130,
-          width: 100,
-          height: 30,
-          toJSON: () => ({}),
-        } as DOMRect;
-      }
-      return origRect.call(this);
-    });
-
-    const { rerender } = render(
-      wrap(
-        <DesktopLiveStageProvider>
-          <EmbeddedLiveStageDock hasDesktopHeader={true} />
-        </DesktopLiveStageProvider>,
-      ),
-    );
-
-    await waitFor(() =>
-      expect(bridge.liveStage.setEmbeddedBounds).toHaveBeenCalledWith({
-        x: 900,
-        y: 68,
-        width: 448,
-        height: 320,
-        visible: true,
-      }),
-    );
-
-    // Mount a Radix Tooltip popper wrapper; it must NOT occlude the embedded stage.
-    const tooltipWrapper = document.createElement("div");
-    tooltipWrapper.setAttribute("data-radix-popper-content-wrapper", "");
-    const tooltipNode = document.createElement("div");
-    tooltipNode.setAttribute("data-slot", "tooltip-content");
-    tooltipNode.setAttribute("role", "tooltip");
-    tooltipWrapper.appendChild(tooltipNode);
-    document.body.appendChild(tooltipWrapper);
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(bridge.liveStage.setEmbeddedBounds).not.toHaveBeenCalledWith(
-      expect.objectContaining({ visible: false }),
-    );
-    tooltipWrapper.remove();
-
-    // Switching desktop header visibility (e.g. navigating to/from Console) re-syncs y coordinate.
-    mockTop = 14;
-    rerender(
-      wrap(
-        <DesktopLiveStageProvider>
-          <EmbeddedLiveStageDock hasDesktopHeader={false} />
-        </DesktopLiveStageProvider>,
-      ),
-    );
-
-    await waitFor(() =>
-      expect(bridge.liveStage.setEmbeddedBounds).toHaveBeenCalledWith({
-        x: 900,
-        y: 14,
-        width: 448,
-        height: 320,
-        visible: true,
-      }),
-    );
   });
 
   it("在消息流内渲染前台操作审批卡片并抑制重复全局浮条，离开对应话题时展示兜底浮条", async () => {

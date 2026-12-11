@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, Camera, Check, ExternalLink, EyeOff, Hand, Maximize2, Monitor, PanelRight, PictureInPicture2, Play, RotateCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Camera, Check, ExternalLink, Hand, Maximize2, Monitor, PanelRight, PictureInPicture2, Play, RotateCw, Trash2 } from "lucide-react";
 
 import { ToolBadge } from "@/components/agents/AgentMark";
 import { agentRuntimeLabel } from "@/components/agents/runtime";
@@ -7,12 +7,11 @@ import { BotRemoteStageViewport } from "@/components/bot/BotRemoteStageViewport"
 import { Button } from "@/components/ui/button";
 import { EntityLink } from "@/components/ui/entity-link";
 import { StatusDot } from "@/components/ui/pill";
-import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import type { LiveStageController, RemoteStageController } from "@/hooks/useBot";
 import { useNow } from "@/hooks/useNow";
 import type { ClientConfig } from "@/lib/api";
-import type { BotStatus, BotTakeover } from "@/lib/bot";
+import { supportsHostDesktopSurface, type BotStatus, type BotTakeover } from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { desktopVirtualDesktopBridge, type DesktopLiveStagePresentation } from "@/lib/desktop";
@@ -22,12 +21,12 @@ import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 import { acquireBotVirtualDesktop, isBotRemoteVirtualDesktopMode, releaseBotVirtualDesktop, resetBotVirtualDesktop } from "@/lib/vdesktop";
 
-export type BotStageSurface = "browser" | "virtual";
+export type BotStageSurface = "browser" | "virtual" | "desktop";
 
 /**
  * Right-panel Desktop tab.
- * Supports embedded (default) and floating mini-window modes for both local desktop hosts
- * and remote user machines, with unified obsidian-glass preview and exclusive takeover controls.
+ * Renders a unified obsidian-glass embedded preview across browser, virtual desktop,
+ * and host desktop surfaces with exclusive takeover controls and optional floating PiP mode.
  */
 export function BotDesktopTab({
   agent,
@@ -39,6 +38,7 @@ export function BotDesktopTab({
   remoteStageFloatingOpen = false,
   remoteStageExpanded = false,
   onRemoteStagePresentationChange,
+  stageSurfaces,
   stageSurface = "browser",
   onStageSurfaceChange,
   activeTakeover = null,
@@ -62,6 +62,7 @@ export function BotDesktopTab({
   remoteStageFloatingOpen?: boolean;
   remoteStageExpanded?: boolean;
   onRemoteStagePresentationChange?: (presentation: DesktopLiveStagePresentation) => void;
+  stageSurfaces?: BotStageSurface[];
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover?: BotTakeover | null;
@@ -79,6 +80,7 @@ export function BotDesktopTab({
   const { t } = useI18n();
   const { toast } = useToast();
   const [poolBusy, setPoolBusy] = useState(false);
+  const [localVdesktopBusy, setLocalVdesktopBusy] = useState(false);
   const runtimeState = machine?.daemon_state ?? agent.runtime?.machine_state ?? "unknown";
   const runtimeLabel = agentRuntimeLabel(agent, machine?.name, t);
   const runtimeTone = runtimeState === "online" ? "ok" : runtimeState === "offline" ? "off" : "warn";
@@ -96,9 +98,10 @@ export function BotDesktopTab({
       ? formatDuration(Math.max(0, now - Date.parse(status.active_run_started_at)))
       : null;
 
-  const stage = liveStage.status;
-  const localPresentation: DesktopLiveStagePresentation = stage?.presentation ?? "embedded";
   const isOfficial = agent.runtime_kind === "official";
+  const isOtherUsersDesktop = Boolean(
+    machine?.kind === "desktop" && machine.owner_user_id && machine.owner_user_id !== currentUserId,
+  );
   const isLocalDesktopHost = Boolean(
     liveStage.supported &&
       machine?.kind !== "user" &&
@@ -114,8 +117,23 @@ export function BotDesktopTab({
   );
   const isRemotePoolMode = isBotRemoteVirtualDesktopMode(isOfficial, botVirtualDesktop);
   const virtualDesktopEnabled = Boolean(virtualDesktop?.enabled || isRemotePoolMode);
-  const showRemoteCard = Boolean(remoteStage && ((!isOfficial && !isLocalDesktopHost) || isRemotePoolMode));
-  const showSurfaceSwitch = Boolean(virtualDesktopEnabled && !isOfficial && !isLocalDesktopHost && onStageSurfaceChange);
+  const hostDesktopSupported = supportsHostDesktopSurface(machine, {
+    isOfficial,
+    isOtherUsersDesktop,
+  });
+  const availableSurfaces: BotStageSurface[] =
+    stageSurfaces ??
+    (isOfficial || (isOtherUsersDesktop && isRemotePoolMode)
+      ? isRemotePoolMode
+        ? ["virtual"]
+        : []
+      : [
+          "browser",
+          ...(virtualDesktopEnabled ? (["virtual"] as const) : []),
+          ...(hostDesktopSupported ? (["desktop"] as const) : []),
+        ]);
+  const showRemoteCard = Boolean(remoteStage && (!isOfficial || isRemotePoolMode));
+  const showSurfaceSwitch = Boolean(availableSurfaces.length > 1 && onStageSurfaceChange);
   const localVirtualBridge = isLocalDesktopHost && !isRemotePoolMode ? desktopVirtualDesktopBridge() : null;
 
   const runPoolAction = async (action: "acquire" | "reset" | "release") => {
@@ -157,7 +175,9 @@ export function BotDesktopTab({
       ? "#f2b84b"
       : stageSurface === "virtual"
         ? "#9584ff"
-        : "#24d1a0";
+        : stageSurface === "desktop"
+          ? "#55b5ff"
+          : "#24d1a0";
 
   const usingRemoteVirtualStage = stageSurface === "virtual" && isRemotePoolMode;
   const targetMachineOffline = usingRemoteVirtualStage
@@ -189,7 +209,9 @@ export function BotDesktopTab({
                       ? t("bot.desktop.offline")
                       : stageSurface === "virtual"
                         ? t("bot.desktop.virtualWaiting")
-                        : t("bot.desktop.offline"),
+                        : stageSurface === "desktop"
+                          ? t("bot.desktop.desktopWaiting")
+                          : t("bot.desktop.offline"),
                   cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
                 }
               : remoteError
@@ -201,17 +223,31 @@ export function BotDesktopTab({
                         text: t("bot.desktop.virtualWaiting"),
                         cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
                       }
-                    : {
-                        dot: "#f26d66",
-                        text: t("bot.desktop.disconnected"),
-                        cls: "border-[#f26d66]/35 bg-[#f26d66]/12 text-[#ffb4af]",
-                      }
+                    : remoteStage?.errorReason === "screen_recording_required"
+                      ? {
+                          dot: "#f2b84b",
+                          text: t("bot.desktop.screenRecordingRequired"),
+                          cls: "border-[#f2b84b]/40 bg-[#f2b84b]/16 text-[#f9d98c]",
+                        }
+                      : remoteStage?.errorReason === "desktop_unavailable"
+                        ? {
+                            dot: "#6c8279",
+                            text: t("bot.desktop.desktopUnavailable"),
+                            cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
+                          }
+                        : {
+                            dot: "#f26d66",
+                            text: t("bot.desktop.disconnected"),
+                            cls: "border-[#f26d66]/35 bg-[#f26d66]/12 text-[#ffb4af]",
+                          }
                 : {
                     dot: "#6c8279",
                     text:
                       stageSurface === "virtual"
                         ? t("bot.desktop.virtualWaiting")
-                        : t("bot.desktop.waitingSession"),
+                        : stageSurface === "desktop"
+                          ? t("bot.desktop.desktopWaiting")
+                          : t("bot.desktop.waitingSession"),
                     cls: "border-white/10 bg-white/[0.04] text-[#9eb4aa]",
                   };
 
@@ -241,14 +277,14 @@ export function BotDesktopTab({
             }}
           />
 
-          <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[#0b1512]/90 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-1.5 border-b border-white/[0.07] bg-[#0b1512]/90 px-2.5 py-2">
             {showSurfaceSwitch ? (
               <div
                 role="tablist"
                 aria-label={t("bot.desktop.remoteTitle")}
                 className="inline-flex min-w-0 items-center rounded-full bg-white/[0.06] p-0.5"
               >
-                {(["browser", "virtual"] as const).map((surface) => {
+                {availableSurfaces.map((surface) => {
                   const selected = stageSurface === surface;
                   return (
                     <button
@@ -259,14 +295,18 @@ export function BotDesktopTab({
                       data-stage-surface={surface}
                       onClick={() => onStageSurfaceChange?.(surface)}
                       className={cn(
-                        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[11px] font-medium transition-colors",
                         selected ? "bg-white/14 text-white" : "text-[#a9bfb5] hover:text-white",
                       )}
                     >
                       <span
                         className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          surface === "browser" ? "bg-[#24d1a0]" : "bg-[#9584ff]",
+                          "h-1.5 w-1.5 flex-none rounded-full",
+                          surface === "browser"
+                            ? "bg-[#24d1a0]"
+                            : surface === "virtual"
+                              ? "bg-[#9584ff]"
+                              : "bg-[#55b5ff]",
                         )}
                         aria-hidden="true"
                       />
@@ -298,7 +338,7 @@ export function BotDesktopTab({
                   data-stage-status-badge="panel"
                   title={remoteBadge.text}
                   className={cn(
-                    "mr-1 inline-flex size-5 items-center justify-center rounded-full border",
+                    "mr-0.5 inline-flex size-5 items-center justify-center rounded-full border",
                     remoteBadge.cls,
                   )}
                 >
@@ -320,7 +360,7 @@ export function BotDesktopTab({
                   onClick={() =>
                     onRemoteStagePresentationChange(isRemoteFloatingActive ? "embedded" : "floating")
                   }
-                  className="grid size-7 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
+                  className="grid size-6 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
                 >
                   {isRemoteFloatingActive ? (
                     <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -337,7 +377,7 @@ export function BotDesktopTab({
                   aria-label={t("bot.desktop.saveScreenshot")}
                   title={t("bot.desktop.saveScreenshot")}
                   onClick={onSaveScreenshot}
-                  className="grid size-7 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
+                  className="grid size-6 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
                 >
                   <Camera className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -350,7 +390,7 @@ export function BotDesktopTab({
                   aria-label={t("bot.desktop.expand")}
                   title={t("bot.desktop.expand")}
                   onClick={onExpandRemoteStage}
-                  className="grid size-7 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
+                  className="grid size-6 place-items-center rounded-full text-[#a9bfb5] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
                 >
                   <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -454,198 +494,6 @@ export function BotDesktopTab({
               >
                 {t("bot.takeover.skip")}
               </button>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
-
-      {!showRemoteCard && !isOfficial && liveStage.supported ? (
-        <section className="overflow-hidden rounded-[14px] border border-line-soft bg-surface">
-          <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3.5 py-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <Monitor className="h-4 w-4 flex-none text-brand-500" aria-hidden="true" />
-              <b className="truncate text-small font-semibold text-ink">{t("bot.desktop.stageTitle")}</b>
-            </div>
-            {stage ? (
-              <span className="inline-flex flex-none items-center gap-1.5 rounded-pill bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-ink-2">
-                <StatusDot tone={stage.visible ? "run" : stage.sessionCount > 0 ? "ok" : "idle"} className="h-1.5 w-1.5" />
-                {t(`bot.desktop.mode.${stage.mode}`)}
-              </span>
-            ) : null}
-          </div>
-
-          <div className="flex flex-col gap-3 px-3.5 py-3">
-            {localPresentation === "embedded" && remoteStage?.active && !stage?.visible ? (
-              <div className="overflow-hidden rounded-[10px] border border-white/10 bg-[#060c0a]">
-                <BotRemoteStageViewport
-                  stage={remoteStage}
-                  interactive
-                  compact
-                  flush
-                  onExpand={() => void liveStage.open("expanded")}
-                  className="aspect-[16/10] w-full"
-                />
-              </div>
-            ) : null}
-
-            <div className="flex items-center justify-between text-micro text-ink-3 tabular-nums">
-              <span>
-                {stage && stage.sessionCount > 0
-                  ? t("bot.desktop.sessions", { count: stage.sessionCount })
-                  : t("bot.desktop.noSessions")}
-              </span>
-            </div>
-
-            {stage && liveStage.setPresentation ? (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-micro font-medium text-ink-2">{t("bot.desktop.presentation")}</span>
-                <div
-                  role="tablist"
-                  aria-label={t("bot.desktop.presentation")}
-                  className="inline-flex items-center rounded-full bg-surface-2 p-0.5"
-                >
-                  {(["embedded", "floating"] as const).map((mode) => {
-                    const selected = localPresentation === mode;
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        disabled={liveStage.busy}
-                        onClick={() => void liveStage.setPresentation?.(mode)}
-                        className={cn(
-                          "rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                          selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2",
-                        )}
-                      >
-                        {t(`bot.desktop.presentation.${mode}`)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {stage?.visible ? (
-                <>
-                  {stage.mode !== "expanded" ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={liveStage.busy}
-                      onClick={() => void liveStage.open("expanded")}
-                      className="flex-1 gap-1.5"
-                    >
-                      <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      {t("bot.desktop.expand")}
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    variant="default"
-                    disabled={liveStage.busy}
-                    onClick={() => void liveStage.hide()}
-                    className="flex-1 gap-1.5"
-                  >
-                    <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                    {t("bot.desktop.hide")}
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={liveStage.busy}
-                    onClick={() => void liveStage.open("mini")}
-                    className="flex-1 gap-1.5"
-                  >
-                    <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                    {t("bot.desktop.openMini")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="default"
-                    disabled={liveStage.busy}
-                    aria-label={t("bot.desktop.expand")}
-                    title={t("bot.desktop.expand")}
-                    onClick={() => void liveStage.open("expanded")}
-                  >
-                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                </>
-              )}
-            </div>
-
-            {stage ? (
-              <div className="flex flex-col gap-2.5 border-t border-line-soft pt-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-micro font-medium text-ink-2">{t("bot.desktop.autoShow")}</span>
-                  <Switch
-                    checked={stage.enabled}
-                    disabled={liveStage.busy}
-                    aria-label={t("bot.desktop.autoShow")}
-                    onCheckedChange={(checked) => void liveStage.setEnabled(checked)}
-                    className="scale-90"
-                  />
-                </div>
-                {liveStage.setForegroundApprovalRequired ? (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-micro font-medium text-ink-2">{t("bot.desktop.foregroundApproval")}</span>
-                    <Switch
-                      checked={stage.foregroundApprovalRequired !== false}
-                      disabled={liveStage.busy}
-                      aria-label={t("bot.desktop.foregroundApproval")}
-                      onCheckedChange={(checked) => void liveStage.setForegroundApprovalRequired?.(checked)}
-                      className="scale-90"
-                    />
-                  </div>
-                ) : null}
-                {stage.supportsDesktopCursorOverlay ? (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-micro font-medium text-ink-2">{t("bot.desktop.cursorOverlay")}</span>
-                    <Switch
-                      checked={stage.desktopCursorOverlay}
-                      disabled={liveStage.busy}
-                      aria-label={t("bot.desktop.cursorOverlay")}
-                      onCheckedChange={(checked) => void liveStage.setCursorOverlay(checked)}
-                      className="scale-90"
-                    />
-                  </div>
-                ) : null}
-                {virtualDesktopEnabled && localVirtualBridge ? (
-                  <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2.5">
-                    <span className="inline-flex min-w-0 items-center gap-1.5 text-micro font-medium text-ink-2">
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 flex-none rounded-full",
-                          virtualDesktop?.state === "running" ? "bg-ok" : "bg-[#9584ff]",
-                        )}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{t("settings.vdesktop.title")}</span>
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-micro text-ink-2 hover:text-ink"
-                      onClick={() => {
-                        if (virtualDesktop?.state === "running") {
-                          void localVirtualBridge.openInStage("expanded");
-                        } else {
-                          void localVirtualBridge.start().then(() => localVirtualBridge.openInStage("expanded"));
-                        }
-                      }}
-                    >
-                      {virtualDesktop?.state === "running"
-                        ? t("settings.vdesktop.action.open")
-                        : t("settings.vdesktop.action.start")}
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
             ) : null}
           </div>
         </section>
@@ -800,6 +648,54 @@ export function BotDesktopTab({
               )}
             </div>
           </div>
+        ) : virtualDesktop?.enabled ? (
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+            <span className="text-micro text-ink-3">{t("bot.desktop.virtualHost")}</span>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <StatusDot
+                tone={
+                  virtualDesktop.state === "running"
+                    ? "ok"
+                    : virtualDesktop.state === "starting" || virtualDesktop.state === "preparing"
+                      ? "run"
+                      : virtualDesktop.state === "error"
+                        ? "err"
+                        : "idle"
+                }
+                className="h-1.5 w-1.5 flex-none"
+              />
+              <span className="text-micro text-ink-2">
+                {virtualDesktop.state === "running"
+                  ? t("settings.vdesktop.state.running")
+                  : t(`settings.vdesktop.state.${virtualDesktop.state}`)}
+              </span>
+              {localVirtualBridge && virtualDesktop.state !== "running" && virtualDesktop.state !== "starting" ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={localVdesktopBusy}
+                  onClick={() => {
+                    if (localVdesktopBusy) return;
+                    setLocalVdesktopBusy(true);
+                    void localVirtualBridge
+                      .start()
+                      .then(() => {
+                        onStageSurfaceChange?.("virtual");
+                        onBotMutated?.();
+                      })
+                      .catch(() => {
+                        toast({ message: t("settings.vdesktop.actionFailed"), tone: "error" });
+                      })
+                      .finally(() => setLocalVdesktopBusy(false));
+                  }}
+                  className="h-6 gap-1 px-2 text-micro text-ink-2 hover:text-ink"
+                >
+                  <Play className="h-3 w-3" aria-hidden="true" />
+                  {t("settings.vdesktop.action.start")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
         ) : null}
 
         {status.browser_session ? (
@@ -835,15 +731,10 @@ export function BotDesktopTab({
         ) : null}
       </section>
 
-      {!liveStage.supported && isOfficial && !isRemotePoolMode ? (
+      {isOfficial && !isRemotePoolMode ? (
         <div className="flex items-center gap-2 rounded-[10px] border border-dashed border-line px-3 py-2 text-micro text-ink-4">
           <Monitor className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
           <span>{t("bot.desktop.officialUnsupported")}</span>
-        </div>
-      ) : !liveStage.supported && !remoteStage ? (
-        <div className="flex items-center gap-2 rounded-[10px] border border-dashed border-line px-3 py-2 text-micro text-ink-4">
-          <Monitor className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
-          <span>{t("bot.desktop.desktopOnly")}</span>
         </div>
       ) : null}
     </div>
