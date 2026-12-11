@@ -843,46 +843,72 @@
         position: absolute;
         left: 50%;
         top: 50%;
-        width: 24px;
-        height: 24px;
-        transform: translate(-3px, -3px);
+        width: 28px;
+        height: 28px;
+        transform: translate(-4px, -3px);
         opacity: 0;
         transition:
-          left 240ms var(--ease),
-          top 240ms var(--ease),
-          opacity 180ms ease;
-        filter: drop-shadow(0 2px 8px rgba(36, 209, 160, 0.45));
+          left 200ms var(--ease),
+          top 200ms var(--ease),
+          opacity 160ms ease;
       }
 
       .virtual-cursor[data-visible="true"] {
         opacity: 1;
       }
 
-      .cursor-ripple {
-        position: absolute;
-        left: 2px;
-        top: 2px;
+      .cursor-pointer {
+        display: block;
         width: 28px;
         height: 28px;
-        margin-left: -14px;
-        margin-top: -14px;
+        transform-origin: 4px 3px;
+        filter: drop-shadow(0 1.2px 2.2px rgba(4, 21, 15, 0.36));
+      }
+
+      .cursor-pointer[data-tap="true"] {
+        animation: cursor-tap 240ms var(--ease);
+      }
+
+      @keyframes cursor-tap {
+        0% {
+          transform: scale(1);
+        }
+        38% {
+          transform: scale(0.88);
+        }
+        72% {
+          transform: scale(1.04);
+        }
+        100% {
+          transform: scale(1);
+        }
+      }
+
+      .cursor-ripple {
+        position: absolute;
+        left: 4px;
+        top: 3px;
+        width: 24px;
+        height: 24px;
+        margin-left: -12px;
+        margin-top: -12px;
         border-radius: 50%;
-        border: 1.5px solid var(--jade-bright);
-        box-shadow: 0 0 12px rgba(36, 209, 160, 0.45);
+        border: 1.4px solid var(--jade-bright);
+        box-shadow: 0 0 10px rgba(36, 209, 160, 0.42);
         opacity: 0;
       }
 
       .cursor-ripple[data-pulse="true"] {
-        animation: ripple 580ms var(--ease) forwards;
+        animation: ripple 480ms var(--ease) forwards;
       }
 
       @keyframes ripple {
         0% {
-          transform: scale(0.3);
-          opacity: 0.95;
+          transform: scale(0.28);
+          opacity: 0.92;
         }
         100% {
-          transform: scale(1.9);
+          transform: scale(1.75);
           opacity: 0;
         }
       }
@@ -1274,6 +1300,7 @@
         .orb::after,
         .orb[data-state="connecting"],
         .orbital::after,
+        .cursor-pointer[data-tap="true"],
         .cursor-ripple[data-pulse="true"] {
           animation: none !important;
         }
@@ -1384,13 +1411,33 @@
             <div class="stage-overlay" aria-hidden="true">
               <div class="virtual-cursor" id="virtualCursor" data-visible="false">
                 <div class="cursor-ripple" id="cursorRipple"></div>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                <svg class="cursor-pointer" id="cursorPointer" width="28" height="28" viewBox="0 0 28 28" fill="none">
+                  <defs>
+                    <linearGradient id="stageCursorBody" x1="4" y1="3" x2="15" y2="20" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#3AEAB8"></stop>
+                      <stop offset="52%" stop-color="#20CA9A"></stop>
+                      <stop offset="100%" stop-color="#11A37A"></stop>
+                    </linearGradient>
+                    <linearGradient id="stageCursorEdge" x1="4.5" y1="3.5" x2="11" y2="14" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42"></stop>
+                      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"></stop>
+                    </linearGradient>
+                  </defs>
                   <path
-                    d="M4.5 3.5L19.5 11.2L12.7 13.4L10.3 20.2L4.5 3.5Z"
-                    fill="#24d1a0"
-                    stroke="#04120d"
-                    stroke-width="1.8"
+                    d="M4.1 3.15C4.05 2.84 4.41 2.66 4.66 2.86L16.82 12.18C17.34 12.58 17.12 13.41 16.47 13.5L11.42 14.18C10.88 14.25 10.4 14.56 10.1 15.02L7.52 19.04C7.17 19.59 6.32 19.42 6.22 18.78L4.1 3.15Z"
+                    fill="#FFFFFF"
+                    stroke="#FFFFFF"
+                    stroke-width="2.2"
                     stroke-linejoin="round"
+                    stroke-linecap="round"
+                  />
+                  <path
+                    d="M4.1 3.15C4.05 2.84 4.41 2.66 4.66 2.86L16.82 12.18C17.34 12.58 17.12 13.41 16.47 13.5L11.42 14.18C10.88 14.25 10.4 14.56 10.1 15.02L7.52 19.04C7.17 19.59 6.32 19.42 6.22 18.78L4.1 3.15Z"
+                    fill="url(#stageCursorBody)"
+                  />
+                  <path
+                    d="M4.85 4.2L15.1 12.1L10.85 12.68C10.15 12.78 9.52 13.17 9.13 13.77L6.95 17.18L4.85 4.2Z"
+                    fill="url(#stageCursorEdge)"
                   />
                 </svg>
               </div>
@@ -1559,6 +1606,7 @@
           canvas: document.getElementById("browserCanvas"),
           video: document.getElementById("desktopVideo"),
           cursor: document.getElementById("virtualCursor"),
+          cursorPointer: document.getElementById("cursorPointer"),
           ripple: document.getElementById("cursorRipple"),
           fallbackCard: document.getElementById("fallbackCard"),
           fallbackTitle: document.getElementById("fallbackTitle"),
@@ -1906,8 +1954,10 @@
           if (ts > lastCursorTs) {
             lastCursorTs = ts;
             els.ripple.dataset.pulse = "false";
+            els.cursorPointer.dataset.tap = "false";
             void els.ripple.offsetWidth;
             els.ripple.dataset.pulse = "true";
+            els.cursorPointer.dataset.tap = "true";
           }
         }
 

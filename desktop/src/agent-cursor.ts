@@ -1,8 +1,32 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+
+/** Absolute paths to the custom arrow and hover-pointer PNG cursor assets. */
+export interface AgentCursorAssets {
+  arrowPath: string;
+  pointerPath: string;
+}
+
+/** Shared presentation and motion parameters for the native desktop cursor overlay. */
+export const AGENT_CURSOR_STYLE = {
+  /** Custom PNGs are authored at 28x28 pt (56x56 @2x) so 1.0 matches the OS cursor footprint. */
+  imageSize: 1,
+  /** Fallback multiplier when only the built-in vector dart is available. */
+  fallbackSize: 0.6,
+  accent: "#24D1A0",
+  fill: "#24D1A0",
+  rim: "#FFFFFF",
+  arrowHotspot: "4,3",
+  pointerHotspot: "6,6",
+  travelMs: "85,260",
+  bow: "1.15",
+  overshoot: "0.045",
+  tremor: "0.35",
+} as const;
 
 /**
  * The bundled agent-desktop CLI scopes snapshots, traces and optional cursor overlays to a session.
@@ -15,6 +39,10 @@ export interface AgentCursorOptions {
   /** State root the CLI keeps its sessions in, shared with the rest of the bundled runtime. */
   home: string;
   platform: NodeJS.Platform;
+  /** Packaged resources directory containing bundled cursor PNGs outside the asar archive. */
+  resourcesPath?: string;
+  /** Explicit cursor PNG paths; pass null to force the built-in styled arrow fallback. */
+  cursorAssets?: AgentCursorAssets | null;
   /** Upper bound for one CLI round trip, so a stuck helper cannot hold up the runtime. */
   timeoutMs?: number;
   run?: AgentCursorRunner;
@@ -36,16 +64,33 @@ export interface AgentCursorSession {
   close(): void;
 }
 
-/** Returns the aurora cursor styling shown while an agent holds an active foreground lease. */
-export function foregroundCursorStyleForAgent(agentName?: string): AgentCursorStyle {
-  const label = sanitizeCursorLabel(agentName);
+/** Returns the cursor styling shown while an agent holds an active foreground lease. */
+export function foregroundCursorStyleForAgent(): AgentCursorStyle {
   return {
-    accent: "#24D1A0",
-    fill: "#0B191C",
-    rim: "#74FBD8",
-    size: 0.9,
-    ...(label ? { label } : {}),
+    accent: AGENT_CURSOR_STYLE.accent,
+    fill: AGENT_CURSOR_STYLE.fill,
+    rim: AGENT_CURSOR_STYLE.rim,
   };
+}
+
+/** Locates bundled regular PNG cursor assets on disk, checking packaged resources then the source tree. */
+export function resolveAgentCursorAssets(
+  resourcesPath?: string,
+  exists: (candidate: string) => boolean = isRegularFile,
+): AgentCursorAssets | null {
+  const roots = [
+    resourcesPath ? path.join(resourcesPath, "cursor") : null,
+    path.resolve(__dirname, "..", "assets", "cursor"),
+  ].filter((entry): entry is string => Boolean(entry));
+
+  for (const dir of roots) {
+    const arrowPath = path.join(dir, "arrow.png");
+    const pointerPath = path.join(dir, "pointer.png");
+    if (exists(arrowPath) && exists(pointerPath)) {
+      return { arrowPath, pointerPath };
+    }
+  }
+  return null;
 }
 
 function sanitizeCursorLabel(raw?: string): string | undefined {
@@ -91,6 +136,10 @@ export async function startAgentCursorSession(
   const env = { ...process.env, AGENT_DESKTOP_HOME: options.home };
   const run = options.run ?? runAgentDesktop;
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const cursorAssets =
+    options.cursorAssets !== undefined
+      ? options.cursorAssets
+      : resolveAgentCursorAssets(options.resourcesPath);
   let id: string | null = null;
   try {
     id = sessionIdOf(await run(options.binary, ["session", "start"], env, timeoutMs));
@@ -104,7 +153,7 @@ export async function startAgentCursorSession(
     id: sessionId,
     setOverlayEnabled: (enabled: boolean, style?: AgentCursorStyle) => {
       if (!supportsAgentCursor(options.platform)) return;
-      const args = buildCursorOverlayArgs(sessionId, enabled, style);
+      const args = buildCursorOverlayArgs(sessionId, enabled, style, cursorAssets);
       try {
         void run(options.binary, args, env, timeoutMs).catch(() => undefined);
       } catch {
@@ -115,24 +164,68 @@ export async function startAgentCursorSession(
   };
 }
 
-function buildCursorOverlayArgs(sessionId: string, enabled: boolean, style?: AgentCursorStyle): string[] {
+/** Builds the `cursor-overlay` CLI argument list with PodGents styling, assets, and motion tuning. */
+export function buildCursorOverlayArgs(
+  sessionId: string,
+  enabled: boolean,
+  style?: AgentCursorStyle,
+  assets: AgentCursorAssets | null = null,
+): string[] {
   if (!enabled) {
     return ["cursor-overlay", "disable", "--session", sessionId];
   }
+  const defaultSize = assets ? AGENT_CURSOR_STYLE.imageSize : AGENT_CURSOR_STYLE.fallbackSize;
   const clampedSize =
     typeof style?.size === "number" && Number.isFinite(style.size)
       ? Math.max(0.5, Math.min(4.0, Math.round(style.size * 10) / 10))
-      : 0.5;
-  const args = ["cursor-overlay", "enable", "--session", sessionId, "--size", String(clampedSize)];
-  const accent = sanitizeHexColor(style?.accent);
-  const fill = sanitizeHexColor(style?.fill);
-  const rim = sanitizeHexColor(style?.rim);
+      : defaultSize;
+  const accent = sanitizeHexColor(style?.accent) ?? AGENT_CURSOR_STYLE.accent;
+  const fill = sanitizeHexColor(style?.fill) ?? AGENT_CURSOR_STYLE.fill;
+  const rim = sanitizeHexColor(style?.rim) ?? AGENT_CURSOR_STYLE.rim;
   const label = sanitizeCursorLabel(style?.label);
-  if (accent) args.push("--accent", accent);
-  if (fill) args.push("--fill", fill);
-  if (rim) args.push("--rim", rim);
+  const args = [
+    "cursor-overlay",
+    "enable",
+    "--session",
+    sessionId,
+    "--size",
+    String(clampedSize),
+    "--accent",
+    accent,
+    "--travel-ms",
+    AGENT_CURSOR_STYLE.travelMs,
+    "--bow",
+    AGENT_CURSOR_STYLE.bow,
+    "--overshoot",
+    AGENT_CURSOR_STYLE.overshoot,
+    "--tremor",
+    AGENT_CURSOR_STYLE.tremor,
+  ];
+  if (assets) {
+    // agent-desktop rejects --fill/--rim when --image supplies the cursor artwork.
+    args.push(
+      "--image",
+      assets.arrowPath,
+      "--hotspot",
+      AGENT_CURSOR_STYLE.arrowHotspot,
+      "--pointer-image",
+      assets.pointerPath,
+      "--pointer-hotspot",
+      AGENT_CURSOR_STYLE.pointerHotspot,
+    );
+  } else {
+    args.push("--fill", fill, "--rim", rim);
+  }
   if (label) args.push("--label", label);
   return args;
+}
+
+function isRegularFile(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** Ensures the private state directory exists with owner-only permissions before starting a session. */

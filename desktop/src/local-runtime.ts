@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import type { AgentCursorSession, AgentCursorStyle } from "./agent-cursor";
+import { resolveAgentCursorAssets, type AgentCursorSession, type AgentCursorStyle } from "./agent-cursor";
 import { bundledPiDir, piScript, readPiVersion } from "./lib/pi-versions";
 
 /**
@@ -975,6 +975,14 @@ export class LocalRuntime {
     // variable stays off so a shell-level value cannot make runs report to another session.
     if (this.agentCursor) env.AGENT_DESKTOP_SESSION = this.agentCursor.id;
     else delete env.AGENT_DESKTOP_SESSION;
+    const cursorAssets = resolveAgentCursorAssets(this.opts.resourcesPath);
+    if (cursorAssets) {
+      env.PODGENTS_DESKTOP_CURSOR_IMAGE = cursorAssets.arrowPath;
+      env.PODGENTS_DESKTOP_CURSOR_POINTER_IMAGE = cursorAssets.pointerPath;
+    } else {
+      delete env.PODGENTS_DESKTOP_CURSOR_IMAGE;
+      delete env.PODGENTS_DESKTOP_CURSOR_POINTER_IMAGE;
+    }
     const bridge = this.opts.foregroundBridge?.() ?? null;
     if (bridge?.url && bridge.token) {
       env.PODGENTS_FOREGROUND_URL = bridge.url;

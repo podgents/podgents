@@ -241,10 +241,10 @@ function boot(): void {
       foregroundShield?.updateForegroundState(fgState);
       stageWindow?.updateForegroundState(fgState);
       if (fgState?.kind === "active") {
-        const cursorKey = `${fgState.leaseId}:${fgState.agentName ?? ""}`;
+        const cursorKey = fgState.leaseId;
         if (cursorKey !== lastForegroundCursorKey) {
           lastForegroundCursorKey = cursorKey;
-          localRuntime?.setForegroundCursorOverride(foregroundCursorStyleForAgent(fgState.agentName));
+          localRuntime?.setForegroundCursorOverride(foregroundCursorStyleForAgent());
         }
       } else if (lastForegroundCursorKey !== "") {
         lastForegroundCursorKey = "";
@@ -293,6 +293,7 @@ function boot(): void {
         binary: agentDesktopPath,
         home: agentDesktopHome,
         platform: process.platform,
+        resourcesPath: process.resourcesPath,
       }),
     onAgentDesktopSession: (sessionId) => stageWatcher?.setAgentDesktopSessionId(sessionId),
     onStatus: (next) => sendToWindow("podgents:local-runtime:status", next),
