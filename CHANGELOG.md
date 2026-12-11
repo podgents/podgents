@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.1.0.9] - 2026-12-11 — controlplane
+
+### Changed
+
+- Improved Bot memory recall, mental-model prompting, and distillation quality, preserving tail-ranked pinned memories, isolated distillation windows, and async episodic cooldowns.
+
+### Fixed
+
+- Hardened Feishu WebSocket lifecycle, token refresh, card rendering, and message parsing.
+- Removed the reply card action button and cleared pending `THINKING` reactions on Feishu messages (`0031_feishu_pending_reactions`).
+- Stabilized Feishu QR provisioning polling and deduplicated app creation.
+
+## [0.1.0.9] - 2026-12-11 — web
+
+### Added
+
+- Pagination for workspace audit logs in `AuditLogsPane`.
+
+### Changed
+
+- Refined participant chip styling in the topic detail panel (`TopicDetail`).
+
+### Fixed
+
+- Displayed a restricted-access state instead of an error for inaccessible Bots in `BotWorkbench`, and delegated settings drawer reload handling to `BotConfigPane`.
+- Restored scroll overflow on the workspace settings page (`SettingsPage`).
+- Stabilized Feishu QR provisioning polling, deduplicated app creation, and improved Feishu integration test feedback in `AgentIntegrationsPane`, `FeishuIntegrationModal`, and `FeishuPushCard`.
+
 ## [0.1.0.8] - 2026-12-11 — controlplane
 
 ### Added
