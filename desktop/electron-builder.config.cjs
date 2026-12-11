@@ -52,6 +52,7 @@ module.exports = {
   // Daemon, Pi, the bundled tools, the license notices, and the macOS installer live outside the asar.
   extraResources: [
     { from: "runtime", to: "runtime", filter: ["**/*"] },
+    { from: "assets/cursor", to: "cursor", filter: ["*.png"] },
     { from: "../LICENSE", to: "LICENSE" },
     { from: "../NOTICE", to: "NOTICE" },
     { from: "../THIRD_PARTY_NOTICES.md", to: "THIRD_PARTY_NOTICES.md" },

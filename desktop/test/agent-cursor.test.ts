@@ -1,7 +1,11 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  AGENT_CURSOR_STYLE,
+  buildCursorOverlayArgs,
   foregroundCursorStyleForAgent,
+  resolveAgentCursorAssets,
   startAgentCursorSession,
   supportsAgentCursor,
   supportsAgentDesktopSession,
@@ -101,18 +105,47 @@ describe("桌面端 Agent 会话与光标", () => {
   });
 
   it("支持动态开关系统级桌面光标叠层，Linux 上保持静默", async () => {
+    const assets = { arrowPath: "/app/cursor/arrow.png", pointerPath: "/app/cursor/pointer.png" };
     const macRun = fakeRunner(envelope({ session_id: "run-mac" }), envelope({}), envelope({}), envelope({}));
     const macSession = await startAgentCursorSession({
       binary: "agent-desktop",
       home: "/tmp/home-mac",
       platform: "darwin",
+      cursorAssets: assets,
       run: macRun,
     });
     macSession?.setOverlayEnabled?.(true);
     macSession?.setOverlayEnabled?.(false);
 
     await vi.waitFor(() => expect(macRun.calls).toHaveLength(4));
-    expect(macRun.calls[2]?.args).toEqual(["cursor-overlay", "enable", "--session", "run-mac", "--size", "0.5"]);
+    expect(macRun.calls[2]?.args).toEqual([
+      "cursor-overlay",
+      "enable",
+      "--session",
+      "run-mac",
+      "--size",
+      String(AGENT_CURSOR_STYLE.imageSize),
+      "--accent",
+      AGENT_CURSOR_STYLE.accent,
+      "--travel-ms",
+      AGENT_CURSOR_STYLE.travelMs,
+      "--bow",
+      AGENT_CURSOR_STYLE.bow,
+      "--overshoot",
+      AGENT_CURSOR_STYLE.overshoot,
+      "--tremor",
+      AGENT_CURSOR_STYLE.tremor,
+      "--image",
+      assets.arrowPath,
+      "--hotspot",
+      AGENT_CURSOR_STYLE.arrowHotspot,
+      "--pointer-image",
+      assets.pointerPath,
+      "--pointer-hotspot",
+      AGENT_CURSOR_STYLE.pointerHotspot,
+    ]);
+    expect(macRun.calls[2]?.args).not.toContain("--fill");
+    expect(macRun.calls[2]?.args).not.toContain("--rim");
     expect(macRun.calls[3]?.args).toEqual(["cursor-overlay", "disable", "--session", "run-mac"]);
 
     const linuxRun = fakeRunner(envelope({ session_id: "run-lin" }), envelope({}));
@@ -126,6 +159,57 @@ describe("桌面端 Agent 会话与光标", () => {
     await vi.waitFor(() => expect(linuxRun.calls).toHaveLength(2));
   });
 
+  it("缺少自定义图片资源时回退到系统光标尺寸的内置样式", async () => {
+    const run = fakeRunner(envelope({ session_id: "run-fallback" }), envelope({}), envelope({}));
+    const session = await startAgentCursorSession({
+      binary: "agent-desktop",
+      home: "/tmp/home",
+      platform: "darwin",
+      cursorAssets: null,
+      run,
+    });
+    session?.setOverlayEnabled?.(true);
+
+    await vi.waitFor(() => expect(run.calls).toHaveLength(3));
+    expect(run.calls[2]?.args).toEqual([
+      "cursor-overlay",
+      "enable",
+      "--session",
+      "run-fallback",
+      "--size",
+      String(AGENT_CURSOR_STYLE.fallbackSize),
+      "--accent",
+      AGENT_CURSOR_STYLE.accent,
+      "--travel-ms",
+      AGENT_CURSOR_STYLE.travelMs,
+      "--bow",
+      AGENT_CURSOR_STYLE.bow,
+      "--overshoot",
+      AGENT_CURSOR_STYLE.overshoot,
+      "--tremor",
+      AGENT_CURSOR_STYLE.tremor,
+      "--fill",
+      AGENT_CURSOR_STYLE.fill,
+      "--rim",
+      AGENT_CURSOR_STYLE.rim,
+    ]);
+  });
+
+  it("优先解析打包资源目录中的光标 PNG，并回退到源码资产目录", () => {
+    const packaged = resolveAgentCursorAssets(
+      "/Applications/PodGents.app/Contents/Resources",
+      (candidate) => candidate.startsWith("/Applications/PodGents.app/Contents/Resources/cursor"),
+    );
+    expect(packaged).toEqual({
+      arrowPath: path.join("/Applications/PodGents.app/Contents/Resources", "cursor", "arrow.png"),
+      pointerPath: path.join("/Applications/PodGents.app/Contents/Resources", "cursor", "pointer.png"),
+    });
+
+    const bundled = resolveAgentCursorAssets();
+    expect(bundled?.arrowPath.endsWith(path.join("assets", "cursor", "arrow.png"))).toBe(true);
+    expect(bundled?.pointerPath.endsWith(path.join("assets", "cursor", "pointer.png"))).toBe(true);
+  });
+
   it("非桌面平台不启动进程", async () => {
     const run = fakeRunner();
     await expect(
@@ -134,34 +218,25 @@ describe("桌面端 Agent 会话与光标", () => {
     expect(run.calls).toHaveLength(0);
   });
 
-  it("前台接管光标支持极光配色与 Agent 名称标签并过滤危险前缀", async () => {
+  it("前台接管光标保持简洁的系统尺寸样式，并支持显式标签过滤危险前缀", async () => {
+    const assets = { arrowPath: "/app/cursor/arrow.png", pointerPath: "/app/cursor/pointer.png" };
     const run = fakeRunner(envelope({ session_id: "run-fg" }), envelope({}), envelope({}), envelope({}));
     const session = await startAgentCursorSession({
       binary: "agent-desktop",
       home: "/tmp/home",
       platform: "darwin",
+      cursorAssets: assets,
       run,
     });
-    session?.setOverlayEnabled?.(true, foregroundCursorStyleForAgent("  --Gemini NeonX\nExtra  "));
+    session?.setOverlayEnabled?.(true, foregroundCursorStyleForAgent());
     session?.setOverlayEnabled?.(false);
 
     await vi.waitFor(() => expect(run.calls).toHaveLength(4));
-    expect(run.calls[2]?.args).toEqual([
-      "cursor-overlay",
-      "enable",
-      "--session",
-      "run-fg",
-      "--size",
-      "0.9",
-      "--accent",
-      "#24D1A0",
-      "--fill",
-      "#0B191C",
-      "--rim",
-      "#74FBD8",
-      "--label",
-      "Gemini NeonX Extra",
-    ]);
+    expect(run.calls[2]?.args).toEqual(buildCursorOverlayArgs("run-fg", true, foregroundCursorStyleForAgent(), assets));
+    expect(run.calls[2]?.args).not.toContain("--label");
     expect(run.calls[3]?.args).toEqual(["cursor-overlay", "disable", "--session", "run-fg"]);
+
+    const labeled = buildCursorOverlayArgs("run-fg", true, { label: "  --Gemini Neon\nExtra  " }, assets);
+    expect(labeled.slice(-2)).toEqual(["--label", "Gemini Neon Extra"]);
   });
 });
