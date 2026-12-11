@@ -1,5 +1,78 @@
 # Changelog
 
+## [0.1.0.8] - 2026-12-11 — controlplane
+
+### Added
+
+- Rich message blocks (`0025_message_rich_blocks`) supporting structured console cards, interactive forms, confirmations, quick actions, metrics, charts, timelines, diffs, and block summaries in pending inputs.
+- Unified Bot identity, core hub, and topic capabilities (`0026_bot_private_only`).
+- Host desktop relay support for streaming and interacting with local desktop stages directly inside the sidebar.
+- Desktop release resolver endpoint and `artifacts.base_url` configuration with default desktop download mirror switched to `dl.podgents.com`.
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.9.1` and refreshed runtime baseline documentation.
+
+### Fixed
+
+- Hardened global authorization, project governance, and audit log queries (`0030_ops_observe_and_audit_index`).
+- Hardened infrastructure authorization, cluster and environment lifecycles, ingress gateway targets, and Kube Workbench (`0027_infra_lifecycle_and_gateway_targets`).
+- Hardened monitoring, logs, alerting, auto-ops, shell, email partial delivery, and OpenAPI schemas (`0028_observability_alert_email_and_ops_kinds`).
+- Hardened app secret scoping, build/release pipelines, and deploy platform tracking (`0029_app_secrets_scope_and_deploy_platform`).
+- Cleaned up pending topic stage takeover state and detached singleflight fetch context in desktop release resolution.
+
+### Security
+
+- Upgraded Go toolchain to `1.26.12` and `golang.org/x/net` to `v0.64.0`.
+
+## [0.1.0.8] - 2026-12-11 — web
+
+### Added
+
+- Rich message blocks rendering in topic streams, including console cards, interactive forms, confirmations, quick actions, KPI metrics, charts, timelines, and code diffs.
+- OS-aware direct desktop download dialog and release resolver using `dl.podgents.com` as the default mirror.
+- Unified local desktop stage in the embedded sidebar with host desktop relay and text input handling.
+- Unified Bot identity, core hub, and topic capabilities in the web console.
+
+### Changed
+
+- Redesigned automation configuration and visual flowchart presentation, with simplified step node card surfaces and padding.
+
+### Fixed
+
+- Hardened project governance, audit log views, infrastructure cluster/environment/ingress modals, and Kube Workbench permission handling.
+- Hardened monitoring, logs, alerting, auto-ops, and shell views, including restart hydration resets and ops alert scope enforcement.
+- Hardened app delivery, secret scoping, build/release, and logs UI, including hook ordering in `ConfigModule` and `livePods` initialization.
+- Cleaned up pending topic stage takeover state and redirect mounts, and hardened rich block rendering.
+
+## [0.1.0.8] - 2026-12-11 — daemon
+
+### Added
+
+- Host desktop relay for streaming local desktop stages to the embedded sidebar, including `keyDown` text input handling and pool-only desktop ownership checks.
+- CLI support for rich message blocks (`--blocks-file`, `--form-file`, `--card`), unified Bot capabilities, and updated infrastructure, observability, and app delivery workflows.
+
+### Changed
+
+- Refined agent cursor artwork, sizing, and motion telemetry during desktop automation.
+
+### Fixed
+
+- Hardened infrastructure, observability, shell, and app build/release execution paths in the daemon and CLI.
+
+### Security
+
+- Upgraded Go toolchain to `1.26.12` and `golang.org/x/net` to `v0.64.0`.
+
+## [0.1.0-8] - 2026-12-11 — desktop
+
+### Changed
+
+- Unified local desktop stage into the embedded sidebar with host desktop relay.
+- Shrunk desktop installer bundle size through compression, locale pruning, and runtime trimming.
+- Refined agent cursor artwork, sizing, and motion in the desktop overlay.
+- Updated bundled Pi runtime version to `1.9.1`.
+
 ## [0.1.0.7] - 2026-12-10 — controlplane
 
 ### Added

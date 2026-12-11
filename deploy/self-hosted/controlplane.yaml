@@ -89,13 +89,13 @@ artifacts:
   # Pinned versions and artifact sources for one-command machine onboarding. Without them,
   # generating a connect command fails closed. Every entry can be overridden by the matching
   # PODGENTS_ARTIFACTS_<KEY> variable (for example PODGENTS_ARTIFACTS_DESKTOP_VERSION); the variable wins.
-  version: "0.1.0.7"
+  version: "0.1.0.8"
   # Daemon, control plane, web and desktop versions are independent and must match manifest.json.
   # Empty means the instance does not advertise that artifact: the contract omits empty fields,
   # so dependent features degrade silently (desktop cannot learn its target version). Fill these in when publishing.
-  controlplane_version: "0.1.0.7"
-  web_version: "0.1.0.7"
-  desktop_version: "0.1.0-7"
+  controlplane_version: "0.1.0.8"
+  web_version: "0.1.0.8"
+  desktop_version: "0.1.0-8"
   # Recommended virtual desktop OCI image tag advertised by /api/v1/meta; optional
   # vdesktop_image_repository and vdesktop_image_tags customize the repository and selectable versions.
   vdesktop_image_tag: "0.1.0.1"
