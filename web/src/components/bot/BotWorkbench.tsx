@@ -1160,8 +1160,6 @@ export function BotWorkbench({
             section={configSection}
             onOpenChange={setConfigOpen}
             onSectionChange={setConfigSection}
-            botView={bot}
-            onReloadBot={botState.reload}
             botConfigDraft={botConfigDraft}
             onBotConfigDraftChange={setBotConfigDraft}
             showOpenWorkbench={false}
