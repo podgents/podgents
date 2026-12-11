@@ -212,4 +212,64 @@ describe("DesktopDownloadModal", () => {
       );
     });
   });
+
+  it("renders direct mirror package links when a custom mirror provides packages", async () => {
+    const mirrorRelease: DesktopRelease = {
+      version: "0.1.0-7",
+      source: "custom",
+      custom_url: "https://dl.podgents.com/desktop",
+      packages: [
+        {
+          platform: "windows",
+          arch: "x64",
+          format: "exe",
+          filename: "PodGents-0.1.0-7-win-x64.exe",
+          size: 145725193,
+          download_url: "https://dl.podgents.com/desktop/PodGents-0.1.0-7-win-x64.exe",
+        },
+        {
+          platform: "linux",
+          arch: "x64",
+          format: "AppImage",
+          filename: "PodGents-0.1.0-7-linux-x86_64.AppImage",
+          size: 159851048,
+          download_url: "https://dl.podgents.com/desktop/PodGents-0.1.0-7-linux-x86_64.AppImage",
+        },
+      ],
+      macos_command: RELEASE_NO_MAC.macos_command,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(mirrorRelease)),
+    );
+
+    renderModal({
+      open: true,
+      onClose: vi.fn(),
+      downloadUrl: "https://dl.podgents.com/desktop",
+      detectedSystem: { os: "windows", arch: "x64" },
+    });
+
+    const recommended = await screen.findByTestId("desktop-download-recommended");
+    expect(recommended.getAttribute("href")).toBe("https://dl.podgents.com/desktop/PodGents-0.1.0-7-win-x64.exe");
+    expect(screen.getByRole("link", { name: /Linux/ }).getAttribute("href")).toBe(
+      "https://dl.podgents.com/desktop/PodGents-0.1.0-7-linux-x86_64.AppImage",
+    );
+  });
+
+  it("falls back to the custom mirror URL when /api/v1/desktop/release is unavailable", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ error: { code: "unavailable" } }, 404));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderModal({
+      open: true,
+      onClose: vi.fn(),
+      downloadUrl: "https://dl.podgents.com/desktop",
+      detectedSystem: { os: "linux", arch: "x64" },
+    });
+
+    const link = await screen.findByRole("link", { name: /下载/ });
+    expect(link.getAttribute("href")).toBe("https://dl.podgents.com/desktop");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

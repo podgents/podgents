@@ -550,6 +550,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		MinDaemonVersion:    cfg.Artifacts.MinDaemonVersion,
 		Targets:             cfg.Artifacts.Targets,
 		LocalDir:            cfg.Artifacts.LocalDir,
+		BaseURL:             cfg.Artifacts.BaseURL,
 		CacheDir:            cfg.EffectiveArtifactsCacheDir(),
 		GitHubRepo:          cfg.Artifacts.GitHubRepo,
 		GitHubTokenEnv:      cfg.Artifacts.GitHubTokenEnv,

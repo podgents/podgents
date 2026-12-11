@@ -106,7 +106,8 @@ export function DesktopDownloadModal({
     () => pickRecommendedPackage(packages, system),
     [packages, system],
   );
-  const recommendMacCommand = system.os === "macos" && !hasMacPackage && release?.source !== "custom";
+  const isCustomLinkOnly = release?.source === "custom" && Boolean(release.custom_url) && packages.length === 0;
+  const recommendMacCommand = system.os === "macos" && !hasMacPackage && !isCustomLinkOnly;
 
   const otherPackages = useMemo(() => {
     if (!recommendedPkg) return packages;
@@ -115,7 +116,7 @@ export function DesktopDownloadModal({
     );
   }, [packages, recommendedPkg]);
 
-  const showMacRowInList = !hasMacPackage && !recommendMacCommand && release?.source !== "custom";
+  const showMacRowInList = !hasMacPackage && !recommendMacCommand && !isCustomLinkOnly;
   const hasRecommendation = Boolean(recommendedPkg || recommendMacCommand);
 
   const handleDownloadStart = useCallback(
@@ -159,7 +160,7 @@ export function DesktopDownloadModal({
             </Button>
           </div>
         </div>
-      ) : release?.source === "custom" && release.custom_url ? (
+      ) : isCustomLinkOnly && release?.custom_url ? (
         <div className="flex items-center justify-between gap-3 rounded-[12px] border border-brand-400/50 bg-surface-2 p-4">
           <div className="flex min-w-0 items-center gap-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-[10px] border border-line bg-surface text-ink">

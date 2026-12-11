@@ -312,3 +312,49 @@ func TestSiteICPConfig(t *testing.T) {
 		t.Fatalf("relative site.icp_url must be rejected, got %v", err)
 	}
 }
+
+func TestArtifactsBaseURLConfig(t *testing.T) {
+	cfg := config.Default()
+	if cfg.Artifacts.BaseURL != "" {
+		t.Fatalf("default artifacts.base_url = %q, want empty", cfg.Artifacts.BaseURL)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "controlplane.yaml")
+	yaml := `
+artifacts:
+  base_url: "https://dl.podgents.com/releases"
+`
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fromYAML, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load yaml artifacts.base_url: %v", err)
+	}
+	if fromYAML.Artifacts.BaseURL != "https://dl.podgents.com/releases" {
+		t.Fatalf("yaml artifacts.base_url = %q", fromYAML.Artifacts.BaseURL)
+	}
+
+	t.Setenv("PODGENTS_ARTIFACTS_BASE_URL", "https://mirror.example.com/podgents/releases")
+	fromEnv, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load env artifacts.base_url: %v", err)
+	}
+	if fromEnv.Artifacts.BaseURL != "https://mirror.example.com/podgents/releases" {
+		t.Fatalf("env artifacts.base_url = %q", fromEnv.Artifacts.BaseURL)
+	}
+
+	for _, bad := range []string{
+		"/relative/releases",
+		"ftp://dl.podgents.com/releases",
+		"https://dl.podgents.com/releases?foo=bar",
+		"https://dl.podgents.com/releases#frag",
+	} {
+		invalid := config.Default()
+		invalid.Artifacts.BaseURL = bad
+		if err := invalid.Validate(); err == nil || !strings.Contains(err.Error(), "artifacts.base_url") {
+			t.Fatalf("invalid artifacts.base_url %q must be rejected, got %v", bad, err)
+		}
+	}
+}

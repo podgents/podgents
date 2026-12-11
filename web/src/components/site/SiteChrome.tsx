@@ -18,6 +18,7 @@ export const SITE_DOMAIN = "podgents.com";
 export const SITE_URL = "https://podgents.com";
 export const SITE_EMAIL = "info@podgents.com";
 export const GITHUB_REPO_URL = "https://github.com/podgents/podgents";
+export const DEFAULT_DESKTOP_DOWNLOAD_URL = "https://dl.podgents.com/desktop";
 export const DEFAULT_ICP_URL = "https://beian.miit.gov.cn/";
 
 export function GitHubIcon({ className }: { className?: string }) {
@@ -439,7 +440,7 @@ export function SiteFooter({
   const icpNumber = meta?.icp_number?.trim() || "";
   const icpUrl = meta?.icp_url?.trim() || DEFAULT_ICP_URL;
   const { openDownload, fallbackModal } = useDesktopDownloadTrigger({
-    downloadUrl: meta?.desktop_download_url,
+    downloadUrl: meta ? meta.desktop_download_url : DEFAULT_DESKTOP_DOWNLOAD_URL,
   });
   const handleDesktopDownload = onOpenDownload ?? openDownload;
 

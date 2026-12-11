@@ -5,16 +5,96 @@
  * - Everything else is served from the built `web/dist` bundle. Unknown paths fall back to
  *   `index.html` because the app uses the History API for plain paths like `/docs/self-hosting`.
  */
-const GITHUB_REPO = "podgents/podgents";
+const DESKTOP_MIRROR_URL = "https://dl.podgents.com/desktop";
+const DESKTOP_FEED_FILES = ["latest-mac.yml", "latest.yml", "latest-linux.yml", "latest-linux-arm64.yml"];
 const MACOS_SOURCE_COMMAND =
   "git clone https://github.com/podgents/podgents.git\ncd podgents\n./scripts/update-desktop.sh --no-pull";
 const DESKTOP_VERSION_RE = /^podgents-(\d+\.\d+\.\d+(?:-\d+)?)-/i;
 const IGNORED_SUFFIXES = [".blockmap", ".yml", ".yaml", ".json", ".txt", ".sig", ".asc", ".sha256", ".tar.gz", ".sh"];
 
+function unquoteYamlScalar(raw) {
+  const value = raw.trim();
+  if (
+    (value.startsWith("'") && value.endsWith("'") && value.length >= 2) ||
+    (value.startsWith('"') && value.endsWith('"') && value.length >= 2)
+  ) {
+    return value.slice(1, -1).trim();
+  }
+  return value;
+}
+
+/** Parses electron-updater latest*.yml metadata into installer asset entries. */
+function parseUpdaterFeedYaml(text) {
+  let version = "";
+  let publishedAt = "";
+  let topPath = "";
+  const assets = [];
+  let inFiles = false;
+  let current = null;
+
+  const flush = () => {
+    if (current && current.name) {
+      assets.push(current);
+    }
+    current = null;
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (indent === 0) {
+      flush();
+      inFiles = false;
+      const sep = trimmed.indexOf(":");
+      if (sep <= 0) continue;
+      const key = trimmed.slice(0, sep).trim();
+      const val = unquoteYamlScalar(trimmed.slice(sep + 1));
+      if (key === "version" && val) version = val;
+      else if (key === "releaseDate" && val) publishedAt = val;
+      else if (key === "path" && val) topPath = val;
+      else if (key === "files") inFiles = true;
+      continue;
+    }
+
+    if (!inFiles) continue;
+    if (trimmed.startsWith("- ")) {
+      flush();
+      current = { name: "", size: 0 };
+      const item = trimmed.slice(2).trim();
+      const sep = item.indexOf(":");
+      if (sep > 0) {
+        const key = item.slice(0, sep).trim();
+        const val = unquoteYamlScalar(item.slice(sep + 1));
+        if (key === "url") current.name = val;
+        else if (key === "size") current.size = Number.parseInt(val, 10) || 0;
+      }
+      continue;
+    }
+    if (current) {
+      const sep = trimmed.indexOf(":");
+      if (sep > 0) {
+        const key = trimmed.slice(0, sep).trim();
+        const val = unquoteYamlScalar(trimmed.slice(sep + 1));
+        if (key === "url") current.name = val;
+        else if (key === "size") current.size = Number.parseInt(val, 10) || 0;
+      }
+    }
+  }
+  flush();
+
+  if (topPath && !assets.some((item) => item.name === topPath)) {
+    assets.push({ name: topPath, size: 0 });
+  }
+  return { version, publishedAt, assets };
+}
+
 function classifyDesktopAsset(asset) {
   const name = typeof asset?.name === "string" ? asset.name.trim() : "";
   const downloadUrl = typeof asset?.browser_download_url === "string" ? asset.browser_download_url.trim() : "";
   if (!name || !downloadUrl.startsWith("https://")) return null;
+  if (name.includes("/") || name.includes("\\") || name.includes("..")) return null;
 
   const lower = name.toLowerCase();
   if (IGNORED_SUFFIXES.some((suffix) => lower.endsWith(suffix))) return null;
@@ -72,45 +152,53 @@ function classifyDesktopAsset(asset) {
   };
 }
 
+/** Resolves desktop installer packages from the Cloudflare R2 mirror metadata feeds. */
 async function handleDesktopRelease() {
   try {
-    const upstream = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "podgents-site",
-      },
-      cf: { cacheTtl: 300, cacheEverything: true },
-    });
-    if (!upstream.ok) {
-      return Response.json(
-        {
-          error: {
-            code: "unavailable",
-            message_key: "error.unavailable",
-            retryable: true,
-            schema_version: "v1",
-            details: { reason: "desktop_release_unavailable" },
-          },
-        },
-        { status: 503, headers: { "cache-control": "no-store" } },
-      );
-    }
-    const release = await upstream.json();
+    const feeds = await Promise.all(
+      DESKTOP_FEED_FILES.map(async (file) => {
+        try {
+          const upstream = await fetch(`${DESKTOP_MIRROR_URL}/${file}`, {
+            headers: { "User-Agent": "podgents-site" },
+            cf: { cacheTtl: 300, cacheEverything: true },
+          });
+          if (!upstream.ok) return null;
+          return parseUpdaterFeedYaml(await upstream.text());
+        } catch {
+          return null;
+        }
+      }),
+    );
+
     const best = new Map();
     let detectedVersion = "";
-    for (const asset of Array.isArray(release.assets) ? release.assets : []) {
-      const classified = classifyDesktopAsset(asset);
-      if (!classified) continue;
-      if (!detectedVersion) {
-        const match = DESKTOP_VERSION_RE.exec(classified.pkg.filename);
-        if (match) detectedVersion = match[1];
-      }
-      const key = `${classified.pkg.platform}/${classified.pkg.arch}`;
-      const prev = best.get(key);
-      if (!prev || classified.priority > prev.priority) {
-        best.set(key, classified);
+    let publishedAt = "";
+
+    for (const feed of feeds) {
+      if (!feed) continue;
+      if (!detectedVersion && feed.version) detectedVersion = feed.version;
+      if (feed.publishedAt && feed.publishedAt > publishedAt) publishedAt = feed.publishedAt;
+      for (const asset of feed.assets) {
+        const name = asset.name.trim();
+        if (!name || name.includes("/") || name.includes("\\") || name.includes("..")) continue;
+        const classified = classifyDesktopAsset({
+          name,
+          size: asset.size,
+          browser_download_url: `${DESKTOP_MIRROR_URL}/${encodeURIComponent(name)}`,
+        });
+        if (!classified) continue;
+        if (!detectedVersion) {
+          const match = DESKTOP_VERSION_RE.exec(classified.pkg.filename);
+          if (match) detectedVersion = match[1];
+        }
+        const key = `${classified.pkg.platform}/${classified.pkg.arch}`;
+        const prev = best.get(key);
+        if (!prev || classified.priority > prev.priority) {
+          best.set(key, classified);
+        }
       }
     }
+
     const platformOrder = { macos: 0, windows: 1, linux: 2 };
     const packages = [...best.values()]
       .map((entry) => entry.pkg)
@@ -120,15 +208,25 @@ async function handleDesktopRelease() {
         if (a.arch !== b.arch) return a.platform === "macos" ? (a.arch === "arm64" ? -1 : 1) : (a.arch === "x64" ? -1 : 1);
         return a.filename.localeCompare(b.filename);
       });
+
+    if (packages.length === 0) {
+      return Response.json(
+        {
+          source: "custom",
+          custom_url: DESKTOP_MIRROR_URL,
+          packages: [],
+        },
+        { status: 200, headers: { "cache-control": "public, max-age=60" } },
+      );
+    }
+
     const hasMacOS = packages.some((pkg) => pkg.platform === "macos");
-    const tag = typeof release.tag_name === "string" ? release.tag_name.trim() : "";
     return Response.json(
       {
-        version: detectedVersion || tag.replace(/^v/i, ""),
-        tag,
-        published_at: typeof release.published_at === "string" ? release.published_at : "",
-        source: "github",
-        repo: GITHUB_REPO,
+        version: detectedVersion,
+        published_at: publishedAt,
+        source: "custom",
+        custom_url: DESKTOP_MIRROR_URL,
         packages,
         ...(hasMacOS ? {} : { macos_command: MACOS_SOURCE_COMMAND }),
       },
@@ -137,15 +235,11 @@ async function handleDesktopRelease() {
   } catch {
     return Response.json(
       {
-        error: {
-          code: "unavailable",
-          message_key: "error.unavailable",
-          retryable: true,
-          schema_version: "v1",
-          details: { reason: "desktop_release_unavailable" },
-        },
+        source: "custom",
+        custom_url: DESKTOP_MIRROR_URL,
+        packages: [],
       },
-      { status: 503, headers: { "cache-control": "no-store" } },
+      { status: 200, headers: { "cache-control": "public, max-age=60" } },
     );
   }
 }
