@@ -792,7 +792,7 @@ func (s *Service) TestConnection(ctx context.Context, workspaceID, agentID, inte
 		if text == "" {
 			text = "PodGents 连接测试成功，智能体 **" + row.AgentName + "** 已就绪。"
 		}
-		card := feishu.BuildAgentReplyCard(row.AgentName, text, s.agentURL(agentID), "")
+		card := feishu.BuildAgentReplyCard(row.AgentName, text, "")
 		msgID, sendErr := client.SendMessage(ctx, receiveType, receiveID, "interactive", feishu.CardJSON(card))
 		if sendErr != nil {
 			res.OK = false
@@ -891,7 +891,12 @@ func (s *Service) SendMessage(ctx context.Context, workspaceID, agentID, integra
 			title = row.AgentName
 		}
 		linkURL := s.resolveDeepLink(in.Link)
-		card := feishu.BuildAgentReplyCard(title, text, linkURL, "")
+		var card map[string]any
+		if linkURL != "" {
+			card = feishu.BuildNotificationCard("info", title, text, linkURL, "")
+		} else {
+			card = feishu.BuildAgentReplyCard(title, text, "")
+		}
 		msgID, err = client.SendMessage(ctx, receiveType, receiveID, "interactive", feishu.CardJSON(card))
 	}
 	if err != nil {
@@ -961,6 +966,9 @@ func (s *Service) UnbindThread(ctx context.Context, workspaceID, agentID, integr
 	}
 	if tag.RowsAffected() == 0 {
 		return v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+	if row, secrets, loadErr := s.loadIntegrationByID(ctx, integrationID); loadErr == nil && row.Provider == ProviderFeishu {
+		s.clearThreadPendingReactions(ctx, threadID, s.clientForRow(row, secrets))
 	}
 	return nil
 }
@@ -1199,13 +1207,6 @@ func (s *Service) topicURL(topicID string) string {
 		return ""
 	}
 	return s.publicURL + "/#/topics/" + strings.TrimSpace(topicID)
-}
-
-func (s *Service) agentURL(agentID string) string {
-	if s.publicURL == "" || strings.TrimSpace(agentID) == "" {
-		return ""
-	}
-	return s.publicURL + "/#/agents/" + strings.TrimSpace(agentID)
 }
 
 func (s *Service) resolveDeepLink(link string) string {

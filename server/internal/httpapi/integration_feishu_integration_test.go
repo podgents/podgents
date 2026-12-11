@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/alerting"
 	"github.com/podgents/podgents/server/internal/auth"
@@ -54,9 +56,10 @@ type fakeFeishuServer struct {
 	server *httptest.Server
 	client *http.Client
 
-	mu        sync.Mutex
-	records   []fakeFeishuRecord
-	qrPollHit int
+	mu          sync.Mutex
+	records     []fakeFeishuRecord
+	qrPollHit   int
+	reactionSeq int
 }
 
 type fakeFeishuRoundTripper struct {
@@ -114,7 +117,13 @@ func newFakeFeishuServer(t *testing.T) *fakeFeishuServer {
 		case strings.HasSuffix(r.URL.Path, "/bot/v3/info"):
 			_, _ = w.Write([]byte(`{"code":0,"bot":{"app_name":"PodGents Ops Bot","open_id":"ou_bot_1","avatar_url":"https://example.com/bot.png"}}`))
 		case strings.Contains(r.URL.Path, "/im/v1/messages/") && strings.HasSuffix(r.URL.Path, "/reactions"):
-			_, _ = w.Write([]byte(`{"code":0,"data":{"reaction_id":"rx_1"}}`))
+			f.mu.Lock()
+			f.reactionSeq++
+			rxID := fmt.Sprintf("rx_%d", f.reactionSeq)
+			f.mu.Unlock()
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"reaction_id":%q}}`, rxID)
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/im/v1/messages/") && strings.Contains(r.URL.Path, "/reactions/"):
+			_, _ = w.Write([]byte(`{"code":0,"msg":"ok"}`))
 		case strings.Contains(r.URL.Path, "/im/v1/messages/") && strings.HasSuffix(r.URL.Path, "/reply"):
 			_, _ = w.Write([]byte(`{"code":0,"data":{"message_id":"om_reply_1"}}`))
 		case strings.HasSuffix(r.URL.Path, "/im/v1/messages"):
@@ -164,6 +173,25 @@ func (f *fakeFeishuServer) waitForPath(t *testing.T, substr string, timeout time
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for Feishu request containing %q", substr)
+	return fakeFeishuRecord{}
+}
+
+func (f *fakeFeishuServer) waitForMethodPath(t *testing.T, method, substr string, timeout time.Duration) fakeFeishuRecord {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		f.mu.Lock()
+		for i := len(f.records) - 1; i >= 0; i-- {
+			if f.records[i].Method == method && strings.Contains(f.records[i].Path, substr) {
+				rec := f.records[i]
+				f.mu.Unlock()
+				return rec
+			}
+		}
+		f.mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for Feishu %s request containing %q", method, substr)
 	return fakeFeishuRecord{}
 }
 
@@ -298,7 +326,7 @@ func newIntegrationTestEnv(t *testing.T, schema string) (*t05Env, *integration.S
 }
 
 func TestFeishuAgentIntegrationHubBidirectionalPushAndAlerts(t *testing.T) {
-	env, _, notifSvc, fakeFeishu := newIntegrationTestEnv(t, "intg_feishu_e2e")
+	env, intgSvc, notifSvc, fakeFeishu := newIntegrationTestEnv(t, "intg_feishu_e2e")
 
 	// Bootstrap owner, workspace, and agent.
 	reg := env.request(http.MethodPost, "/api/v1/auth/register", "", authBody("feishu-owner@example.test", "correct horse battery", "Feishu Owner"))
@@ -521,7 +549,8 @@ func TestFeishuAgentIntegrationHubBidirectionalPushAndAlerts(t *testing.T) {
 		t.Fatalf("expected exactly 1 deduplicated user message, got %d: %s", len(topicMsgs), msgsResp.raw)
 	}
 
-	// 6. Agent replies in the topic -> outbound observer automatically delivers a Feishu card reply!
+	// 6. Agent replies in the topic -> outbound observer delivers a clean Feishu card reply (no view button)
+	// and removes the THINKING reaction from the inbound user message.
 	replyCountBefore := fakeFeishu.countPath("/reply") + fakeFeishu.countPath("/im/v1/messages")
 	_, err := env.topics.PostMessage(context.Background(), ws, topicID, topic.AgentActor(agentID, ownerID), topic.MessageInput{
 		Body: "API p99 latency is 42ms — all healthy.",
@@ -529,10 +558,14 @@ func TestFeishuAgentIntegrationHubBidirectionalPushAndAlerts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("post agent message: %v", err)
 	}
-	fakeFeishu.waitForPath(t, "/reply", 3*time.Second)
+	replyRec := fakeFeishu.waitForPath(t, "/reply", 3*time.Second)
 	if fakeFeishu.countPath("/reply")+fakeFeishu.countPath("/im/v1/messages") <= replyCountBefore {
 		t.Fatal("expected outbound reply sent to Feishu")
 	}
+	if replyContent, _ := replyRec.Body["content"].(string); strings.Contains(replyContent, "在 PodGents 中查看") || strings.Contains(replyContent, `"tag":"action"`) {
+		t.Fatalf("agent reply card should not contain an action button: %s", replyContent)
+	}
+	fakeFeishu.waitForMethodPath(t, http.MethodDelete, "/im/v1/messages/om_inbound_1/reactions/rx_1", 3*time.Second)
 
 	// 7. Slash command /help and /bind generate Feishu card responses without polluting the topic.
 	bindCmd := map[string]any{
@@ -907,6 +940,83 @@ func TestFeishuAgentIntegrationHubBidirectionalPushAndAlerts(t *testing.T) {
 	if items, _ := privThreads.body["items"].([]any); len(items) != 1 {
 		t.Fatalf("expected unauthorized /new to leave private agent thread intact, got %d threads: %s", len(items), privThreads.raw)
 	}
+
+	// 16. Multiple rapid inbound messages clear all pending THINKING reactions on reply,
+	// and terminal runs without a reply (e.g. run.no_reply) also clear pending THINKING reactions.
+	for _, m := range []struct {
+		evID  string
+		msgID string
+		text  string
+	}{
+		{"evt_multi_1", "om_multi_1", "First follow-up"},
+		{"evt_multi_2", "om_multi_2", "Second follow-up"},
+	} {
+		ev := map[string]any{
+			"schema": "2.0",
+			"header": map[string]any{"event_id": m.evID, "event_type": "im.message.receive_v1", "token": "test-token"},
+			"event": map[string]any{
+				"sender":  map[string]any{"sender_type": "user", "sender_id": map[string]any{"open_id": "ou_qr_owner_1"}},
+				"message": map[string]any{"message_id": m.msgID, "chat_id": "oc_dm_chat_1", "chat_type": "p2p", "message_type": "text", "content": fmt.Sprintf(`{"text":%q}`, m.text)},
+			},
+		}
+		expectStatus(t, env.request(http.MethodPost, callbackPath, "", ev), http.StatusOK, "rapid inbound "+m.msgID)
+		fakeFeishu.waitForMethodPath(t, http.MethodPost, "/im/v1/messages/"+m.msgID+"/reactions", 3*time.Second)
+	}
+	// Wait until both pending reactions are recorded on the thread before posting the reply.
+	rxRecordDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(rxRecordDeadline) {
+		var pendingCount int
+		_ = env.pool.QueryRow(context.Background(), `
+			SELECT jsonb_array_length(pending_reactions)
+			FROM agent_integration_threads
+			WHERE integration_id = $1 AND external_chat_id = 'oc_dm_chat_1' AND active = true`, integrationID).Scan(&pendingCount)
+		if pendingCount == 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := env.topics.PostMessage(context.Background(), ws, topicID, topic.AgentActor(agentID, ownerID), topic.MessageInput{
+		Body: "Handled both follow-ups.",
+	}, topic.RequestMeta{}); err != nil {
+		t.Fatalf("post follow-up agent reply: %v", err)
+	}
+	fakeFeishu.waitForMethodPath(t, http.MethodDelete, "/im/v1/messages/om_multi_1/reactions/", 3*time.Second)
+	fakeFeishu.waitForMethodPath(t, http.MethodDelete, "/im/v1/messages/om_multi_2/reactions/", 3*time.Second)
+
+	// Inbound message followed by a silent terminal run (no reply) must still remove THINKING.
+	noReplyEv := map[string]any{
+		"schema": "2.0",
+		"header": map[string]any{"event_id": "evt_noreply_1", "event_type": "im.message.receive_v1", "token": "test-token"},
+		"event": map[string]any{
+			"sender":  map[string]any{"sender_type": "user", "sender_id": map[string]any{"open_id": "ou_qr_owner_1"}},
+			"message": map[string]any{"message_id": "om_noreply_1", "chat_id": "oc_dm_chat_1", "chat_type": "p2p", "message_type": "text", "content": `{"text":"Ack only"}`},
+		},
+	}
+	expectStatus(t, env.request(http.MethodPost, callbackPath, "", noReplyEv), http.StatusOK, "inbound before no_reply")
+	fakeFeishu.waitForMethodPath(t, http.MethodPost, "/im/v1/messages/om_noreply_1/reactions", 3*time.Second)
+	noReplyRecordDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(noReplyRecordDeadline) {
+		var pendingCount int
+		_ = env.pool.QueryRow(context.Background(), `
+			SELECT jsonb_array_length(pending_reactions)
+			FROM agent_integration_threads
+			WHERE integration_id = $1 AND external_chat_id = 'oc_dm_chat_1' AND active = true`, integrationID).Scan(&pendingCount)
+		if pendingCount == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Mark any queued runs in this topic as terminal so hasActiveAgentRun reflects an idle topic.
+	_, _ = env.pool.Exec(context.Background(), `
+		UPDATE runs SET state = 'succeeded', finished_at = now()
+		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND state IN ('queued','leased','running','waiting')`,
+		ws, topicID, agentID)
+	intgSvc.HandleEvent(context.Background(), v1.EventEnvelope{
+		WorkspaceID: ws,
+		Type:        v1.EventRunNoReply,
+		Subject:     v1.Subject{TopicID: topicID, AgentID: agentID},
+	})
+	fakeFeishu.waitForMethodPath(t, http.MethodDelete, "/im/v1/messages/om_noreply_1/reactions/", 3*time.Second)
 }
 
 func TestFeishuQRPollConcurrentDeduplication(t *testing.T) {

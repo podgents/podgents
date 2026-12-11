@@ -154,7 +154,7 @@ func BuildAlertCard(in AlertCardInput) map[string]any {
 }
 
 // BuildAgentReplyCard renders an Agent reply as a clean Feishu Markdown interactive card.
-func BuildAgentReplyCard(agentName, markdownBody, topicURL, footer string) map[string]any {
+func BuildAgentReplyCard(agentName, markdownBody, footer string) map[string]any {
 	elements := []map[string]any{
 		{
 			"tag":     "markdown",
@@ -166,19 +166,6 @@ func BuildAgentReplyCard(agentName, markdownBody, topicURL, footer string) map[s
 			"tag": "note",
 			"elements": []map[string]any{
 				{"tag": "plain_text", "content": truncateRunes(strings.TrimSpace(footer), 180)},
-			},
-		})
-	}
-	if strings.TrimSpace(topicURL) != "" {
-		elements = append(elements, map[string]any{
-			"tag": "action",
-			"actions": []map[string]any{
-				{
-					"tag":  "button",
-					"type": "default",
-					"text": map[string]any{"tag": "plain_text", "content": "在 PodGents 中查看"},
-					"url":  strings.TrimSpace(topicURL),
-				},
 			},
 		})
 	}
