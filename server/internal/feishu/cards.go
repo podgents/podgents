@@ -153,7 +153,8 @@ func BuildAlertCard(in AlertCardInput) map[string]any {
 	}
 }
 
-// BuildAgentReplyCard renders an Agent reply as a clean Feishu Markdown interactive card.
+// BuildAgentReplyCard renders an Agent reply as a Feishu Card JSON 2.0 Markdown card
+// so headings, fenced code blocks, tables, and lists render natively.
 func BuildAgentReplyCard(agentName, markdownBody, footer string) map[string]any {
 	elements := []map[string]any{
 		{
@@ -163,15 +164,20 @@ func BuildAgentReplyCard(agentName, markdownBody, footer string) map[string]any 
 	}
 	if strings.TrimSpace(footer) != "" {
 		elements = append(elements, map[string]any{
-			"tag": "note",
-			"elements": []map[string]any{
-				{"tag": "plain_text", "content": truncateRunes(strings.TrimSpace(footer), 180)},
-			},
+			"tag":       "markdown",
+			"content":   truncateRunes(strings.TrimSpace(footer), 180),
+			"text_size": "notation",
 		})
 	}
 	card := map[string]any{
-		"config":   map[string]any{"wide_screen_mode": true},
-		"elements": elements,
+		"schema": "2.0",
+		"config": map[string]any{
+			"width_mode":   "fill",
+			"update_multi": true,
+		},
+		"body": map[string]any{
+			"elements": elements,
+		},
 	}
 	if strings.TrimSpace(agentName) != "" {
 		card["header"] = map[string]any{

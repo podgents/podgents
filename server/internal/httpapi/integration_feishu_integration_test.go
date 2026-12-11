@@ -690,6 +690,11 @@ func TestFeishuAgentIntegrationHubBidirectionalPushAndAlerts(t *testing.T) {
 	if fakeFeishu.countPath("/open-apis/bot/v2/hook/personal-hook-1") <= beforeNotifCount {
 		t.Fatal("expected notification.Service.Publish to trigger async Feishu personal push")
 	}
+	pushRec := fakeFeishu.waitForPath(t, "/open-apis/bot/v2/hook/personal-hook-1", 2*time.Second)
+	pushRaw, _ := json.Marshal(pushRec.Body)
+	if strings.Contains(string(pushRaw), "/#/#/") || !strings.Contains(string(pushRaw), "https://podgents.test/#/topics/"+topicID) {
+		t.Fatalf("expected normalized single-hash deep link in personal push card, got: %s", string(pushRaw))
+	}
 
 	// 10. Alerting Feishu Channel CRUD + Test endpoint.
 	alertChResp := env.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/alerting/channels", token, map[string]any{

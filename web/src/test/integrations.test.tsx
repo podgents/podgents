@@ -488,4 +488,72 @@ describe("FeishuPushCard and IntegrationBindPage", () => {
       expect.objectContaining({ method: "POST" }),
     );
   });
+
+  it("reports an error toast when connection test returns ok=false and refreshes connecting status", async () => {
+    let listCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/auth/session")) {
+        return jsonResponse({
+          user: { id: "u-1", email: "owner@test.dev", display_name: "Owner", locale: "zh-CN", timezone: "Asia/Shanghai" },
+          workspaces: [{ id: WORKSPACE_ID, name: "Lab", role: "superadmin", permissions: ["workspace.agent.manage_any"] }],
+        });
+      }
+      if (url.endsWith(`/agents/${AGENT_ID}/integrations`)) {
+        listCalls += 1;
+        return jsonResponse({
+          items: [
+            {
+              id: "intg-conn-1",
+              workspace_id: WORKSPACE_ID,
+              agent_id: AGENT_ID,
+              provider: "feishu",
+              name: "飞书测试机器人",
+              enabled: true,
+              connection_mode: "websocket",
+              config: { region: "feishu", app_id: "cli_123" },
+              secret_configured: true,
+              secret_version: 1,
+              secret_fields: ["app_secret"],
+              status: listCalls === 1 ? "connecting" : "connected",
+              inbound_count: 0,
+              outbound_count: 0,
+              thread_count: 0,
+              version: 1,
+              created_at: "2026-12-10T00:00:00Z",
+              updated_at: "2026-12-10T00:00:00Z",
+            },
+          ],
+          providers: [],
+        });
+      }
+      if (url.endsWith(`/agents/${AGENT_ID}/integrations/intg-conn-1/test`) && init?.method === "POST") {
+        return jsonResponse({ ok: false, detail: "feishu api error 99991663: invalid token" });
+      }
+      return jsonResponse({});
+    });
+
+    wrapWithProviders(
+      <AgentIntegrationsPane agent={makeAgent()} members={[]} canManage onChanged={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("连接中")).toBeInTheDocument();
+    });
+
+    // Clicking test when backend returns ok=false must surface the failure detail, never "连接正常".
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => {
+      expect(screen.getByText("feishu api error 99991663: invalid token")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("连接正常")).not.toBeInTheDocument();
+
+    // Connecting status auto-polls and transitions to "已连接" without manual reload.
+    await waitFor(
+      () => {
+        expect(screen.getByText("已连接")).toBeInTheDocument();
+      },
+      { timeout: 3500 },
+    );
+  });
 });

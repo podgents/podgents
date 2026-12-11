@@ -127,12 +127,12 @@ func (s *Service) StartFeishuManager(ctx context.Context) {
 			}
 			secrets, err := s.openSecretMap(ctx, s.pool, r.WorkspaceID, r.SecretID, "agent_integration")
 			if err != nil || strings.TrimSpace(secrets["app_secret"]) == "" {
-				s.updateConnectionStatus(ctx, r.WorkspaceID, r.AgentID, r.ID, StatusError, "missing app_secret")
+				s.updateConnectionStatus(ctx, r.WorkspaceID, r.AgentID, r.ID, r.Version, StatusError, "missing app_secret")
 				continue
 			}
 			appID := strings.TrimSpace(stringVal(r.Config, "app_id"))
 			if appID == "" {
-				s.updateConnectionStatus(ctx, r.WorkspaceID, r.AgentID, r.ID, StatusError, "missing app_id")
+				s.updateConnectionStatus(ctx, r.WorkspaceID, r.AgentID, r.ID, r.Version, StatusError, "missing app_id")
 				continue
 			}
 			connCtx, cancel := context.WithCancel(ctx)
@@ -140,6 +140,7 @@ func (s *Service) StartFeishuManager(ctx context.Context) {
 				fingerprint: wsFingerprint(r),
 				cancel:      cancel,
 			}
+			expectedVersion := r.Version
 			wsClient := feishu.NewWSClient(
 				appID,
 				secrets["app_secret"],
@@ -152,9 +153,15 @@ func (s *Service) StartFeishuManager(ctx context.Context) {
 					HTTPClient: s.httpClient,
 					Logger:     s.logger,
 					OnStatus: func(status, message string) {
+						// Ignore disconnect notifications emitted after the supervisor intentionally cancelled
+						// this connection (e.g. reconnect, mode switch, disable, delete, or shutdown) so a
+						// retiring goroutine never overwrites the newer integration status.
+						if connCtx.Err() != nil {
+							return
+						}
 						bgCtx, cancelStatus := context.WithTimeout(context.Background(), 5*time.Second)
 						defer cancelStatus()
-						s.updateConnectionStatus(bgCtx, r.WorkspaceID, r.AgentID, r.ID, status, message)
+						s.updateConnectionStatus(bgCtx, r.WorkspaceID, r.AgentID, r.ID, expectedVersion, status, message)
 					},
 				},
 			)
@@ -181,41 +188,60 @@ func wsFingerprint(r integrationRow) string {
 	return fmt.Sprintf("%s|%s|%d|%d", stringVal(r.Config, "region"), stringVal(r.Config, "app_id"), r.SecretVersion, r.Version)
 }
 
-func (s *Service) updateConnectionStatus(ctx context.Context, workspaceID, agentID, integrationID, status, message string) {
+func (s *Service) updateConnectionStatus(ctx context.Context, workspaceID, agentID, integrationID string, expectedVersion int, status, message string) {
 	if s.pool == nil {
 		return
 	}
 	msg := truncateRunes(strings.TrimSpace(message), 400)
-	var prevStatus, prevMsg string
+	var prevStatus, prevMsg, connMode string
 	var enabled bool
 	var version int
 	err := s.pool.QueryRow(ctx, `
-		SELECT status, status_message, enabled, version
+		SELECT status, status_message, connection_mode, enabled, version
 		FROM agent_integrations WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, integrationID).Scan(&prevStatus, &prevMsg, &enabled, &version)
+		workspaceID, integrationID).Scan(&prevStatus, &prevMsg, &connMode, &enabled, &version)
 	if err != nil {
+		return
+	}
+	if !enabled || connMode != ConnModeWebSocket || (expectedVersion > 0 && version != expectedVersion) {
 		return
 	}
 	if prevStatus == status && prevMsg == msg {
 		return
 	}
 	now := s.now().UTC()
+	var tagRows int64
 	switch status {
 	case StatusConnected:
-		_, _ = s.pool.Exec(ctx, `
+		tag, err := s.pool.Exec(ctx, `
 			UPDATE agent_integrations
 			SET status = $3, status_message = '', last_connected_at = $4, updated_at = $4
-			WHERE workspace_id = $1 AND id = $2`, workspaceID, integrationID, status, now)
+			WHERE workspace_id = $1 AND id = $2 AND enabled = true AND connection_mode = 'websocket' AND version = $5`,
+			workspaceID, integrationID, status, now, version)
+		if err == nil {
+			tagRows = tag.RowsAffected()
+		}
 	case StatusError:
-		_, _ = s.pool.Exec(ctx, `
+		tag, err := s.pool.Exec(ctx, `
 			UPDATE agent_integrations
 			SET status = $3, status_message = $4, last_error_at = $5, updated_at = $5
-			WHERE workspace_id = $1 AND id = $2`, workspaceID, integrationID, status, msg, now)
+			WHERE workspace_id = $1 AND id = $2 AND enabled = true AND connection_mode = 'websocket' AND version = $6`,
+			workspaceID, integrationID, status, msg, now, version)
+		if err == nil {
+			tagRows = tag.RowsAffected()
+		}
 	default:
-		_, _ = s.pool.Exec(ctx, `
+		tag, err := s.pool.Exec(ctx, `
 			UPDATE agent_integrations
 			SET status = $3, status_message = $4, updated_at = $5
-			WHERE workspace_id = $1 AND id = $2`, workspaceID, integrationID, status, msg, now)
+			WHERE workspace_id = $1 AND id = $2 AND enabled = true AND connection_mode = 'websocket' AND version = $6`,
+			workspaceID, integrationID, status, msg, now, version)
+		if err == nil {
+			tagRows = tag.RowsAffected()
+		}
+	}
+	if tagRows == 0 {
+		return
 	}
 	s.emitUpdated(ctx, workspaceID, v1.EventSource{Kind: v1.SourceKindSystem, ID: "feishu-manager"}, Integration{
 		ID: integrationID, WorkspaceID: workspaceID, AgentID: agentID,

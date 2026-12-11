@@ -4,12 +4,32 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/feishu"
 )
+
+var (
+	feishuInlineImageAttachmentRe = regexp.MustCompile(`!\[[^\]]*\]\(attachment:[0-9a-fA-F-]+\)`)
+	feishuFileAttachmentRe        = regexp.MustCompile(`\[([^\]]+)\]\(attachment:[0-9a-fA-F-]+\)`)
+	feishuInternalMentionRe       = regexp.MustCompile(`\[([^\]]+)\]\(mention:[^)]+\)`)
+	feishuBlockDirectiveRe        = regexp.MustCompile(`(?m)^[ \t]*:::block[ \t]+\S+[ \t]*$`)
+	feishuExcessBlankLinesRe      = regexp.MustCompile(`\n{3,}`)
+)
+
+// sanitizeFeishuOutboundMarkdown strips PodGents-internal attachment/mention/block directives
+// before rendering an agent message in Feishu (referenced images/files are sent natively).
+func sanitizeFeishuOutboundMarkdown(raw string) string {
+	cleaned := feishuInlineImageAttachmentRe.ReplaceAllString(raw, "")
+	cleaned = feishuFileAttachmentRe.ReplaceAllString(cleaned, "`$1`")
+	cleaned = feishuInternalMentionRe.ReplaceAllString(cleaned, "$1")
+	cleaned = feishuBlockDirectiveRe.ReplaceAllString(cleaned, "")
+	cleaned = feishuExcessBlankLinesRe.ReplaceAllString(cleaned, "\n\n")
+	return strings.TrimSpace(cleaned)
+}
 
 // HandleEvent implements events.Observer so agent replies, elevation requests, and terminal run outcomes
 // on Feishu-bound topics are automatically delivered back to the linked Feishu chat/thread.
@@ -29,7 +49,7 @@ func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 		return
 	}
 	go func() {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		bgCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		switch envelope.Type {
 		case v1.EventMessageCreated:
@@ -193,7 +213,8 @@ func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEn
 		rows.Close()
 	}
 
-	if strings.TrimSpace(body) == "" && len(attachments) == 0 {
+	cleanBody := sanitizeFeishuOutboundMarkdown(body)
+	if cleanBody == "" && len(attachments) == 0 {
 		return
 	}
 
@@ -221,8 +242,8 @@ func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEn
 			return err
 		}
 
-		if strings.TrimSpace(body) != "" {
-			chunks := feishu.SplitMarkdownChunks(body, 26000)
+		if cleanBody != "" {
+			chunks := feishu.SplitMarkdownChunks(cleanBody, 26000)
 			for _, chunk := range chunks {
 				var err error
 				if replyFormat == ReplyFormatText {
@@ -244,6 +265,7 @@ func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEn
 			for _, af := range attachments {
 				_, fh, err := s.files.Open(ctx, envelope.WorkspaceID, af.ID)
 				if err != nil {
+					s.logger.Warn("feishu_outbound_attachment_open_failed", "integration_id", row.ID, "file_id", af.ID, "error", err)
 					continue
 				}
 				data, readErr := io.ReadAll(io.LimitReader(fh, 20<<20))
@@ -252,12 +274,26 @@ func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEn
 					continue
 				}
 				if strings.HasPrefix(strings.ToLower(af.ContentType), "image/") {
-					if imgKey, err := client.UploadImage(ctx, af.Name, data); err == nil && imgKey != "" {
-						_ = sendOne("image", feishu.ImageContentJSON(imgKey))
+					imgKey, upErr := client.UploadImage(ctx, af.Name, data)
+					if upErr != nil || imgKey == "" {
+						s.logger.Warn("feishu_outbound_image_upload_failed", "integration_id", row.ID, "file_id", af.ID, "error", upErr)
+						continue
+					}
+					if sendErr := sendOne("image", feishu.ImageContentJSON(imgKey)); sendErr != nil {
+						s.logger.Warn("feishu_outbound_image_send_failed", "integration_id", row.ID, "file_id", af.ID, "error", sendErr)
+					} else {
+						_, _ = s.pool.Exec(ctx, `UPDATE agent_integrations SET outbound_count = outbound_count + 1, updated_at = now() WHERE id = $1`, row.ID)
 					}
 				} else {
-					if fileKey, err := client.UploadFile(ctx, af.Name, data); err == nil && fileKey != "" {
-						_ = sendOne("file", feishu.FileContentJSON(fileKey))
+					fileKey, upErr := client.UploadFile(ctx, af.Name, data)
+					if upErr != nil || fileKey == "" {
+						s.logger.Warn("feishu_outbound_file_upload_failed", "integration_id", row.ID, "file_id", af.ID, "error", upErr)
+						continue
+					}
+					if sendErr := sendOne("file", feishu.FileContentJSON(fileKey)); sendErr != nil {
+						s.logger.Warn("feishu_outbound_file_send_failed", "integration_id", row.ID, "file_id", af.ID, "error", sendErr)
+					} else {
+						_, _ = s.pool.Exec(ctx, `UPDATE agent_integrations SET outbound_count = outbound_count + 1, updated_at = now() WHERE id = $1`, row.ID)
 					}
 				}
 			}

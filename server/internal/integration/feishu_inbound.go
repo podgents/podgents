@@ -701,6 +701,9 @@ func (s *Service) importFeishuResources(ctx context.Context, workspaceID, userID
 		}
 		data, contentType, err := client.DownloadMessageResource(ctx, messageID, res.Key, res.Type, 10<<20)
 		if err != nil || len(data) == 0 {
+			if err != nil {
+				s.logger.Warn("feishu_inbound_resource_download_failed", "message_id", messageID, "resource_type", res.Type, "error", err)
+			}
 			continue
 		}
 		if contentType == "" {
@@ -712,6 +715,7 @@ func (s *Service) importFeishuResources(ctx context.Context, workspaceID, userID
 		}
 		uploaded, err := s.files.Upload(ctx, workspaceID, userID, res.FileName, contentType, bytes.NewReader(data))
 		if err != nil {
+			s.logger.Warn("feishu_inbound_resource_upload_failed", "message_id", messageID, "filename", res.FileName, "error", err)
 			continue
 		}
 		ids = append(ids, uploaded.ID)

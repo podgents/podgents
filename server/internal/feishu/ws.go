@@ -461,7 +461,16 @@ func (c *WSClient) connectAndServe(ctx context.Context) (bool, error) {
 		}
 	}()
 
+	readTimeout := func() time.Duration {
+		timeout := c.getPingInterval()*2 + 30*time.Second
+		if timeout < 60*time.Second {
+			timeout = 60 * time.Second
+		}
+		return timeout
+	}
+
 	for {
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout()))
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
 			return true, err
