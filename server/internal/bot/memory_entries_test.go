@@ -192,7 +192,7 @@ func TestMergePinnedPromptMemories(t *testing.T) {
 	if len(merged) != 4 {
 		t.Fatalf("merged len = %d, want 4", len(merged))
 	}
-	wantIDs := []string{"pin-a", "m1", "m2", "pin-b"}
+	wantIDs := []string{"pin-a", "pin-b", "m1", "m2"}
 	for i, want := range wantIDs {
 		if merged[i].Entry.ID != want {
 			t.Fatalf("merged[%d] = %s, want %s (all=%+v)", i, merged[i].Entry.ID, want, merged)
@@ -270,5 +270,24 @@ func TestParseDistilledDraftsActions(t *testing.T) {
 	}
 	if drafts[2].Action != "" || drafts[2].Kind != "procedural" {
 		t.Fatalf("drafts[2] = %+v", drafts[2])
+	}
+}
+
+func TestClipTailRunesByLine(t *testing.T) {
+	transcript := strings.Join([]string{
+		"#1 [user] Alice: 最初的探索讨论与试错记录",
+		"#2 [agent] Bot: 尝试方案 A，发现不满足要求",
+		"#3 [user] Alice: 最终定论：以后所有发布都走周四窗口并附截图",
+		"#4 [agent] Bot: 明白，已按最终定论执行。",
+	}, "\n")
+	clipped := clipTailRunesByLine(transcript, 65)
+	if strings.Contains(clipped, "最初的探索") {
+		t.Fatalf("tail clip should drop earliest exploratory line:\n%s", clipped)
+	}
+	if !strings.Contains(clipped, "最终定论") || !strings.Contains(clipped, "已按最终定论执行") {
+		t.Fatalf("tail clip must preserve trailing settled conclusions:\n%s", clipped)
+	}
+	if strings.Index(clipped, "#3") > strings.Index(clipped, "#4") {
+		t.Fatalf("tail clip must stay in chronological order:\n%s", clipped)
 	}
 }

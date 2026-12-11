@@ -38,20 +38,22 @@ type Options struct {
 
 // Service owns Bot configuration, status projection, memory, todos, follow-ups, watchers, webhooks, takeovers, and scheduling.
 type Service struct {
-	pool            *pgxpool.Pool
-	agents          *agent.Service
-	topics          *topic.Service
-	pub             *events.Publisher
-	notifier        *notification.Service
-	vault           *vault.Vault
-	llm             *llm.Client
-	publicURL       string
-	httpClient      *http.Client
-	offlineAfter    time.Duration
-	logger          *slog.Logger
-	now             func() time.Time
-	memoryMaintMu   sync.Mutex
-	lastMemoryMaint time.Time
+	pool                    *pgxpool.Pool
+	agents                  *agent.Service
+	topics                  *topic.Service
+	pub                     *events.Publisher
+	notifier                *notification.Service
+	vault                   *vault.Vault
+	llm                     *llm.Client
+	publicURL               string
+	httpClient              *http.Client
+	offlineAfter            time.Duration
+	logger                  *slog.Logger
+	now                     func() time.Time
+	memoryMaintMu           sync.Mutex
+	lastMemoryMaint         time.Time
+	episodicDistillBusy     bool
+	episodicDistillCooldown map[string]time.Time
 }
 
 // New constructs a Bot service.

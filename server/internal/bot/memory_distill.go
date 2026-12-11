@@ -129,23 +129,51 @@ func (s *Service) distillRunTurn(ctx context.Context, workspaceID, agentID, runI
 		return
 	}
 
-	// Load a compact multi-turn window ending at replySeq so corrections and follow-up clarifications
-	// retain their conversational referent.
+	// Load a compact multi-turn window ending at replySeq, excluding external-provenance messages
+	// and messages from users who lack shared-memory write access so untrusted text cannot leak in.
 	mRows, err := s.pool.Query(ctx, `
-		SELECT sequence, author_kind, author_id, body
-		FROM topic_messages
-		WHERE workspace_id = $1 AND topic_id = $2 AND withdrawn_at IS NULL AND sequence <= $3
-		ORDER BY sequence DESC
+		SELECT m.sequence, m.author_kind, m.author_id, m.body,
+		       EXISTS (
+		           SELECT 1
+		           FROM runs r
+		           WHERE r.workspace_id = m.workspace_id
+		             AND r.topic_id = m.topic_id
+		             AND (r.result_message_id = m.id OR m.meta->>'run_id' = r.id::text)
+		             AND r.provenance IN ('watcher', 'webhook')
+		       ) AS is_external
+		FROM topic_messages m
+		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.withdrawn_at IS NULL AND m.sequence <= $3
+		ORDER BY m.sequence DESC
 		LIMIT $4`, workspaceID, topicID, replySeq, postRunWindowMessages)
 	if err != nil {
 		return
 	}
+	userWriteAccess := map[string]bool{originUserID: true}
 	windowMsgs := make([]distillWindowMessage, 0, postRunWindowMessages)
 	for mRows.Next() {
 		var m distillWindowMessage
-		if scanErr := mRows.Scan(&m.Sequence, &m.AuthorKind, &m.AuthorID, &m.Body); scanErr == nil {
-			windowMsgs = append(windowMsgs, m)
+		var isExternal bool
+		if scanErr := mRows.Scan(&m.Sequence, &m.AuthorKind, &m.AuthorID, &m.Body, &isExternal); scanErr != nil {
+			continue
 		}
+		if isExternal {
+			continue
+		}
+		if m.AuthorKind == "user" {
+			uid := strings.TrimSpace(m.AuthorID)
+			if uid == "" {
+				continue
+			}
+			canWrite, checked := userWriteAccess[uid]
+			if !checked {
+				_, canWrite = s.checkDistillWriteAccess(ctx, workspaceID, uid, visibility, createdBy, delegatedBy)
+				userWriteAccess[uid] = canWrite
+			}
+			if !canWrite {
+				continue
+			}
+		}
+		windowMsgs = append(windowMsgs, m)
 	}
 	mRows.Close()
 	if len(windowMsgs) == 0 {
@@ -180,7 +208,7 @@ func (s *Service) distillRunTurn(ctx context.Context, workspaceID, agentID, runI
 		RunID:      runID,
 		ManagesAny: managesAny,
 	}
-	s.applyDistilledDrafts(ctx, workspaceID, agentID, topicID, actor, drafts, postRunMaxEntries, RequestMeta{TraceID: traceID})
+	s.applyDistilledDrafts(ctx, workspaceID, agentID, topicID, actor, drafts, existingEntries, postRunMaxEntries, RequestMeta{TraceID: traceID})
 }
 
 // DistillArchiveTranscript synthesizes durable long-term memories from a retiring bot_home
@@ -260,7 +288,8 @@ func (s *Service) DistillArchiveTranscript(ctx context.Context, workspaceID, age
 		}
 	}
 
-	clipped := clipRunes(trimmedTranscript, archiveDistillMaxRunes)
+	// Keep the tail of chronological transcripts so final settled decisions and corrections survive.
+	clipped := clipTailRunesByLine(trimmedTranscript, archiveDistillMaxRunes)
 	coreMem, existingEntries := s.loadDistillExistingContext(ctx, workspaceID, agentID, clipped)
 	userPrompt := buildDistillUserPrompt(coreMem, existingEntries, "ARCHIVED SESSION SEGMENT", clipped)
 
@@ -279,7 +308,7 @@ func (s *Service) DistillArchiveTranscript(ctx context.Context, workspaceID, age
 		UserID:     originUserID,
 		ManagesAny: managesAny,
 	}
-	s.applyDistilledDrafts(ctx, workspaceID, agentID, topicID, actor, drafts, archiveDistillMaxEntries, RequestMeta{})
+	s.applyDistilledDrafts(ctx, workspaceID, agentID, topicID, actor, drafts, existingEntries, archiveDistillMaxEntries, RequestMeta{})
 }
 
 func (s *Service) checkDistillWriteAccess(ctx context.Context, workspaceID, originUserID, visibility, createdBy, delegatedBy string) (bool, bool) {
@@ -361,8 +390,8 @@ func (s *Service) loadDistillExistingContext(ctx context.Context, workspaceID, a
 	return coreMem, entries
 }
 
-func (s *Service) applyDistilledDrafts(ctx context.Context, workspaceID, agentID, topicID string, actor Actor, drafts []distilledMemoryDraft, maxEntries int, meta RequestMeta) {
-	// Load existing active memories directly to validate supersede targets and prevent near-duplicates.
+func (s *Service) applyDistilledDrafts(ctx context.Context, workspaceID, agentID, topicID string, actor Actor, drafts []distilledMemoryDraft, shownExisting []MemoryEntry, maxEntries int, meta RequestMeta) {
+	// Load existing active memories directly to prevent near-duplicates.
 	eRows, err := s.pool.Query(ctx, `
 		SELECT id::text, summary, content
 		FROM agent_bot_memory_entries
@@ -377,11 +406,16 @@ func (s *Service) applyDistilledDrafts(ctx context.Context, workspaceID, agentID
 		tokens map[string]struct{}
 	}
 	existing := make([]existingItem, 0, 64)
-	activeIDs := make(map[string]bool, 64)
+	knownActiveIDs := make(map[string]bool, 64)
+	for _, entry := range shownExisting {
+		if entry.ID != "" {
+			knownActiveIDs[entry.ID] = true
+		}
+	}
 	for eRows.Next() {
 		var id, sum, cnt string
 		if scanErr := eRows.Scan(&id, &sum, &cnt); scanErr == nil {
-			activeIDs[id] = true
+			knownActiveIDs[id] = true
 			existing = append(existing, existingItem{
 				id:     id,
 				tokens: tokenSet(TokenizeMemoryText(sum + " " + cnt)),
@@ -416,9 +450,18 @@ func (s *Service) applyDistilledDrafts(ctx context.Context, workspaceID, agentID
 		supersedesID := strings.TrimSpace(d.SupersedesID)
 		if action == "create" {
 			supersedesID = ""
-		}
-		if supersedesID != "" && (!activeIDs[supersedesID] || consumedSupersede[supersedesID]) {
-			supersedesID = ""
+		} else if action == "supersede" {
+			// Do not degrade an invalid or already-consumed supersede target into a duplicate create.
+			if supersedesID == "" || consumedSupersede[supersedesID] || !knownActiveIDs[supersedesID] {
+				continue
+			}
+		} else if supersedesID != "" {
+			if consumedSupersede[supersedesID] {
+				continue
+			}
+			if !knownActiveIDs[supersedesID] {
+				supersedesID = ""
+			}
 		}
 
 		candSet := tokenSet(TokenizeMemoryText(summary + " " + content))
@@ -448,9 +491,9 @@ func (s *Service) applyDistilledDrafts(ctx context.Context, workspaceID, agentID
 		if err == nil {
 			if supersedesID != "" {
 				consumedSupersede[supersedesID] = true
-				delete(activeIDs, supersedesID)
+				delete(knownActiveIDs, supersedesID)
 			}
-			activeIDs[created.ID] = true
+			knownActiveIDs[created.ID] = true
 			existing = append(existing, existingItem{id: created.ID, tokens: candSet})
 			saved++
 		}
@@ -540,4 +583,37 @@ func clipRunes(s string, max int) string {
 		return s
 	}
 	return string([]rune(s)[:max])
+}
+
+// clipTailRunesByLine retains the trailing portion of a chronological multi-line transcript
+// within max runes, keeping whole lines in chronological order where possible.
+func clipTailRunesByLine(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	kept := make([]string, 0, len(lines))
+	used := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		rlen := utf8.RuneCountInString(line)
+		sep := 0
+		if len(kept) > 0 {
+			sep = 1
+		}
+		if len(kept) > 0 && used+rlen+sep > max {
+			break
+		}
+		if len(kept) == 0 && rlen > max {
+			runes := []rune(line)
+			line = string(runes[len(runes)-max:])
+			rlen = max
+		}
+		used += rlen + sep
+		kept = append(kept, line)
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	return strings.Join(kept, "\n")
 }

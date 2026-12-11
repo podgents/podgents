@@ -21,13 +21,13 @@ import (
 )
 
 const (
-	episodicBaseHalfLifeDays   = 14.0
-	semanticBaseHalfLifeDays   = 60.0
-	proceduralBaseHalfLifeDays = 90.0
-	memoryReinforceCooldown    = 5 * time.Minute
-	memoryDecayArchiveCutoff   = 0.15
-	memoryDuplicateThreshold   = 0.90
-	memoryMMRLambda            = 0.65
+	episodicBaseHalfLifeDays      = 14.0
+	semanticBaseHalfLifeDays      = 60.0
+	proceduralBaseHalfLifeDays    = 90.0
+	memoryReinforceCooldown       = 5 * time.Minute
+	memoryDecayArchiveCutoff      = 0.15
+	memoryDuplicateThreshold      = 0.90
+	memoryMMRLambda               = 0.65
 	memoryMaintenanceInterval     = time.Hour
 	maxMemoryCandidateScan        = 2000
 	memoryEmbedTimeout            = 4 * time.Second
@@ -35,8 +35,10 @@ const (
 	autoDistillEpisodicMinCount   = 8
 	autoDistillEpisodicBurstCount = 12
 	autoDistillEpisodicMinAge     = 7 * 24 * time.Hour
+	autoDistillNoopCooldown       = 24 * time.Hour
 	autoMaintMaxDedupBots         = 20
 	autoMaintMaxDistillBots       = 2
+	autoMaintCandidateScan        = 16
 )
 
 const memoryEntryColumns = `
@@ -1071,9 +1073,19 @@ func mergePinnedPromptMemories(recalled []MemoryRecallItem, pinned []MemoryEntry
 			keepRecalled = 0
 		}
 	}
+	// Place pinned anchors ahead of non-pinned matches so prompt token truncation never drops them.
 	out := make([]MemoryRecallItem, 0, keepRecalled+len(extras))
-	out = append(out, recalled[:keepRecalled]...)
+	for _, item := range recalled[:keepRecalled] {
+		if item.Entry.Pinned {
+			out = append(out, item)
+		}
+	}
 	out = append(out, extras...)
+	for _, item := range recalled[:keepRecalled] {
+		if !item.Entry.Pinned {
+			out = append(out, item)
+		}
+	}
 	return out
 }
 
@@ -1568,45 +1580,112 @@ func (s *Service) maintainDecayedMemories(ctx context.Context) error {
 
 	sysActor := Actor{Kind: "system", ID: "bot-scheduler", ManagesAny: true}
 
-	// Optional LLM-assisted episodic-to-semantic/procedural distillation when episodic notes build up.
+	// Optional LLM-assisted episodic-to-semantic/procedural distillation runs asynchronously so
+	// scheduler ticks never block on LLM latency, with per-bot cooldown on no-op passes.
 	if s.llm != nil && s.llm.Enabled() {
-		ageCutoff := now.Add(-autoDistillEpisodicMinAge)
-		if epBots, eErr := s.pool.Query(ctx, `
-			SELECT e.workspace_id::text, e.agent_id::text, a.created_by::text
-			FROM agent_bot_memory_entries e
-			JOIN agent_bots b ON b.workspace_id = e.workspace_id AND b.agent_id = e.agent_id AND b.enabled = true
-			JOIN agents a ON a.workspace_id = e.workspace_id AND a.id = e.agent_id AND a.deleted_at IS NULL
-			WHERE e.status = 'active' AND e.kind = 'episodic' AND NOT e.pinned AND e.provenance = ''
-			GROUP BY e.workspace_id, e.agent_id, a.created_by
-			HAVING (count(*) >= $1 AND min(e.created_at) <= $2) OR count(*) >= $3
-			ORDER BY count(*) DESC, min(e.created_at) ASC
-			LIMIT $4`,
-			autoDistillEpisodicMinCount, ageCutoff, autoDistillEpisodicBurstCount, autoMaintMaxDistillBots); eErr == nil {
-			type distillTarget struct{ ws, agent, createdBy string }
-			var distillBots []distillTarget
-			for epBots.Next() {
-				var t distillTarget
-				if epBots.Scan(&t.ws, &t.agent, &t.createdBy) == nil {
-					distillBots = append(distillBots, t)
-				}
-			}
-			epBots.Close()
-			for _, target := range distillBots {
-				distillActor := Actor{Kind: "system", ID: "bot-scheduler", UserID: target.createdBy, ManagesAny: true}
-				distillCtx, cancel := context.WithTimeout(ctx, postRunDistillTimeout)
-				ids, archived := s.distillOldEpisodes(distillCtx, target.ws, target.agent, distillActor, RequestMeta{})
-				cancel()
-				if len(ids) > 0 || archived > 0 {
-					touchedBots[target.ws+":"+target.agent] = [2]string{target.ws, target.agent}
-				}
-			}
-		}
+		s.maybeScheduleEpisodicDistill(ctx, now)
 	}
 
 	for _, botPair := range touchedBots {
 		s.emitMemoryEntryUpdated(ctx, botPair[0], sysActor, botPair[1], "", "consolidated", "", "", 0, RequestMeta{})
 	}
 	return nil
+}
+
+type episodicDistillTarget struct {
+	ws        string
+	agent     string
+	createdBy string
+}
+
+func (s *Service) maybeScheduleEpisodicDistill(ctx context.Context, now time.Time) {
+	ageCutoff := now.Add(-autoDistillEpisodicMinAge)
+	epBots, err := s.pool.Query(ctx, `
+		SELECT e.workspace_id::text, e.agent_id::text, a.created_by::text
+		FROM agent_bot_memory_entries e
+		JOIN agent_bots b ON b.workspace_id = e.workspace_id AND b.agent_id = e.agent_id AND b.enabled = true
+		JOIN agents a ON a.workspace_id = e.workspace_id AND a.id = e.agent_id AND a.deleted_at IS NULL
+		WHERE e.status = 'active' AND e.kind = 'episodic' AND NOT e.pinned AND e.provenance = ''
+		GROUP BY e.workspace_id, e.agent_id, a.created_by
+		HAVING (count(*) >= $1 AND min(e.created_at) <= $2) OR count(*) >= $3
+		ORDER BY count(*) DESC, min(e.created_at) ASC
+		LIMIT $4`,
+		autoDistillEpisodicMinCount, ageCutoff, autoDistillEpisodicBurstCount, autoMaintCandidateScan)
+	if err != nil {
+		return
+	}
+	candidates := make([]episodicDistillTarget, 0, autoMaintCandidateScan)
+	for epBots.Next() {
+		var t episodicDistillTarget
+		if epBots.Scan(&t.ws, &t.agent, &t.createdBy) == nil {
+			candidates = append(candidates, t)
+		}
+	}
+	epBots.Close()
+	if len(candidates) == 0 {
+		return
+	}
+
+	s.memoryMaintMu.Lock()
+	if s.episodicDistillBusy {
+		s.memoryMaintMu.Unlock()
+		return
+	}
+	for k, until := range s.episodicDistillCooldown {
+		if !now.Before(until) {
+			delete(s.episodicDistillCooldown, k)
+		}
+	}
+	selected := make([]episodicDistillTarget, 0, autoMaintMaxDistillBots)
+	for _, c := range candidates {
+		if len(selected) >= autoMaintMaxDistillBots {
+			break
+		}
+		key := c.ws + ":" + c.agent
+		if until, ok := s.episodicDistillCooldown[key]; ok && now.Before(until) {
+			continue
+		}
+		selected = append(selected, c)
+	}
+	if len(selected) == 0 {
+		s.memoryMaintMu.Unlock()
+		return
+	}
+	s.episodicDistillBusy = true
+	s.memoryMaintMu.Unlock()
+
+	go s.runBackgroundEpisodicDistill(selected)
+}
+
+func (s *Service) runBackgroundEpisodicDistill(targets []episodicDistillTarget) {
+	defer func() {
+		s.memoryMaintMu.Lock()
+		s.episodicDistillBusy = false
+		s.memoryMaintMu.Unlock()
+	}()
+
+	for _, target := range targets {
+		now := s.now().UTC()
+		distillActor := Actor{Kind: "system", ID: "bot-scheduler", UserID: target.createdBy, ManagesAny: true}
+		distillCtx, cancel := context.WithTimeout(context.Background(), postRunDistillTimeout)
+		ids, archived := s.distillOldEpisodes(distillCtx, target.ws, target.agent, distillActor, RequestMeta{})
+		cancel()
+
+		if len(ids) > 0 || archived > 0 {
+			emitCtx, emitCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			s.emitMemoryEntryUpdated(emitCtx, target.ws, distillActor, target.agent, "", "consolidated", "", "", 0, RequestMeta{})
+			emitCancel()
+			continue
+		}
+
+		// Record a cooldown when nothing durable emerged so the same bot does not spin or starve others.
+		s.memoryMaintMu.Lock()
+		if s.episodicDistillCooldown == nil {
+			s.episodicDistillCooldown = make(map[string]time.Time)
+		}
+		s.episodicDistillCooldown[target.ws+":"+target.agent] = now.Add(autoDistillNoopCooldown)
+		s.memoryMaintMu.Unlock()
+	}
 }
 
 func (s *Service) dedupeBotMemoriesBackground(ctx context.Context, workspaceID, agentID string, now time.Time) int {
