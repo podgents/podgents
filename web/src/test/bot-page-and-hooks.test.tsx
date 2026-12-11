@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { useBot } from "@/hooks/useBot";
 import { ToastProvider } from "@/components/ui/toast";
 import type { Agent, Machine } from "@/lib/catalog";
+import { ApiFailure } from "@/lib/errors";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
 
@@ -77,7 +78,47 @@ const AGENTS: Agent[] = [
     updated_at: "2026-12-06T00:00:00Z",
     runtime: { machine_state: "online", capabilities: [], blockers: [] },
   },
+  {
+    id: "a3",
+    name: "林深的个人助理",
+    description: "私有日常助理",
+    visibility: "private",
+    public: false,
+    enabled: true,
+    can_use: false,
+    config_version: 1,
+    runtime_kind: "machine",
+    machine_id: "m1",
+    tool: "claude-code",
+    model: "claude-sonnet-4",
+    thinking_level: "",
+    fast_mode: false,
+    launch_args: [],
+    role_prompt: "",
+    work_dir: "",
+    my_permission_points: [],
+    grantable_permission_points: [],
+    skills: [],
+    runtime_skills: [],
+    mcp_servers: [],
+    variables: [],
+    avatar: "",
+    created_by: "u2",
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-07T00:00:00Z",
+    runtime: { machine_state: "online", capabilities: [], blockers: [] },
+    bot: {
+      enabled: true,
+      autonomy_paused: false,
+      state: "sleeping",
+      home_topic_id: "t-private-home",
+    },
+  },
 ];
+
+let agentFailureById: Record<string, ApiFailure> = {};
+let conversationFailureOverride: ApiFailure | null = null;
+const conversationTopicIds: Array<string | null> = [];
 
 const MACHINES: Machine[] = [
   {
@@ -99,14 +140,14 @@ vi.mock("@/hooks/useCatalog", async (importOriginal) => {
   return {
     ...actual,
     useAgent: (_config: unknown, id: string) => ({
-      data: AGENTS.find((item) => item.id === id) ?? null,
+      data: agentFailureById[id] ? null : (AGENTS.find((item) => item.id === id) ?? null),
       loading: false,
-      failure: null,
+      failure: agentFailureById[id] ?? null,
       reload: vi.fn(),
     }),
-    useAgents: () => ({ data: AGENTS, loading: false, failure: null, reload: vi.fn() }),
+    useAgents: () => ({ data: AGENTS.slice(0, 2), loading: false, failure: null, reload: vi.fn() }),
     useAgentsPaged: () => ({
-      items: AGENTS,
+      items: AGENTS.slice(0, 2),
       loading: false,
       loadingMore: false,
       failure: null,
@@ -124,7 +165,15 @@ vi.mock("@/hooks/useAgentActivity", () => ({
 }));
 
 vi.mock("@/hooks/useMembers", () => ({
-  useMembers: () => ({ members: [], loading: false, failure: null, reload: vi.fn() }),
+  useMembers: () => ({
+    members: [
+      { user_id: "u1", display_name: "陈鹏", username: "chenpeman", role: "superadmin", app_ids: [] },
+      { user_id: "u2", display_name: "林深", username: "linshen", role: "member", app_ids: [] },
+    ],
+    loading: false,
+    failure: null,
+    reload: vi.fn(),
+  }),
 }));
 
 const sendMock = vi.fn(async () => undefined);
@@ -150,44 +199,48 @@ vi.mock("@/hooks/useControlPlane", async (importOriginal) => {
 });
 
 vi.mock("@/hooks/useConversation", () => ({
-  useConversation: (_config: unknown, topicId: string | null) => ({
-    topic: topicId
-      ? {
-          id: topicId,
-          workspace_id: "ws-1",
-          title: "值班 Bot",
-          visibility: "public",
-          status: "in_progress",
-          mode: "directed",
-          owner: { kind: "agent", id: "a1", name: "值班 Bot" },
-          participants: [
-            { kind: "user", id: "u1", name: "陈鹏", role: "member" },
-            { kind: "agent", id: "a1", name: "值班 Bot", role: "owner" },
-          ],
-          watermark: 0,
-          pending_work: 0,
-          version: 1,
-          created_at: "2026-12-01T00:00:00Z",
-          updated_at: "2026-12-07T00:00:00Z",
-        }
-      : null,
-    messages: [],
-    workItems: [],
-    runs: [],
-    operations: [],
-    presence: new Map(),
-    loading: false,
-    failure: null,
-    hasEarlier: false,
-    loadingEarlier: false,
-    actions: {
-      send: sendMock,
-      sync: syncMock,
-      loadEarlier: vi.fn(),
-      decide: vi.fn(),
-      refreshOperations: vi.fn(),
-    },
-  }),
+  useConversation: (_config: unknown, topicId: string | null) => {
+    conversationTopicIds.push(topicId);
+    return {
+      topic:
+        topicId && !conversationFailureOverride
+          ? {
+              id: topicId,
+              workspace_id: "ws-1",
+              title: "值班 Bot",
+              visibility: "public",
+              status: "in_progress",
+              mode: "directed",
+              owner: { kind: "agent", id: "a1", name: "值班 Bot" },
+              participants: [
+                { kind: "user", id: "u1", name: "陈鹏", role: "member" },
+                { kind: "agent", id: "a1", name: "值班 Bot", role: "owner" },
+              ],
+              watermark: 0,
+              pending_work: 0,
+              version: 1,
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-07T00:00:00Z",
+            }
+          : null,
+      messages: [],
+      workItems: [],
+      runs: [],
+      operations: [],
+      presence: new Map(),
+      loading: false,
+      failure: topicId ? conversationFailureOverride : null,
+      hasEarlier: false,
+      loadingEarlier: false,
+      actions: {
+        send: sendMock,
+        sync: syncMock,
+        loadEarlier: vi.fn(),
+        decide: vi.fn(),
+        refreshOperations: vi.fn(),
+      },
+    };
+  },
 }));
 
 vi.mock("@/providers/unread", () => ({
@@ -249,6 +302,9 @@ function makeEvent(sequence: number, type: string, agentId: string): EventEnvelo
 
 afterEach(() => {
   delete (window as Window & { podgentsDesktop?: unknown }).podgentsDesktop;
+  agentFailureById = {};
+  conversationFailureOverride = null;
+  conversationTopicIds.length = 0;
   sendMock.mockClear();
   syncMock.mockClear();
   vi.unstubAllGlobals();
@@ -390,6 +446,106 @@ describe("BotWorkbenchPage interactions", () => {
     fireEvent.click(collapseBtn);
     await waitFor(() => expect(screen.queryByRole("tab", { name: "本机桌面" })).toBeNull());
     expect(openStage).not.toHaveBeenCalled();
+  });
+
+  it("renders a calm private-Bot state without fetching bot or home topic when can_use is false", () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    wrap(<BotWorkbenchPage agentId="a3" />);
+
+    expect(screen.getByRole("heading", { level: 1, name: "林深的个人助理" })).toBeInTheDocument();
+    expect(screen.getByText("私有 Bot · 仅 林深 可进入")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "配置" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "返回智能体列表" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(conversationTopicIds.every((id) => id === null)).toBe(true);
+  });
+
+  it("renders calm unavailable and permission states when agent access is denied or hidden", () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    agentFailureById = {
+      "hidden-bot": new ApiFailure({
+        code: "not_found",
+        message_key: "error.not_found",
+        retryable: false,
+        schema_version: "v1",
+        details: {},
+      }),
+      "forbidden-bot": new ApiFailure({
+        code: "forbidden",
+        message_key: "error.forbidden",
+        retryable: false,
+        schema_version: "v1",
+        details: {},
+      }),
+    };
+
+    const { unmount } = wrap(<BotWorkbenchPage agentId="hidden-bot" />);
+    expect(screen.getByText("无法进入此 Bot")).toBeInTheDocument();
+    expect(screen.getByText("它可能是他人的私有 Bot，或已被删除。")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    unmount();
+
+    wrap(<BotWorkbenchPage agentId="forbidden-bot" />);
+    expect(screen.getByText("暂不可进入此 Bot")).toBeInTheDocument();
+    expect(screen.getByText("该 Bot 仅对创建者或有权限的成员开放。")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders a permission panel instead of a raw error when the home topic becomes inaccessible", async () => {
+    const botPayload = {
+      agent_id: "a1",
+      workspace_id: "ws-1",
+      configured: true,
+      enabled: true,
+      autonomy_paused: false,
+      delegated_by: "u1",
+      home_topic_id: "t-home",
+      wake_slot_id: "",
+      quiet_hours: { enabled: false, start: "22:00", end: "08:00", timezone: "UTC" },
+      daily_wake_limit: 48,
+      daily_token_budget: 0,
+      min_wake_interval_seconds: 60,
+      heartbeat_enabled: false,
+      heartbeat_interval_minutes: 60,
+      heartbeat_prompt: "",
+      version: 2,
+      status: {
+        state: "sleeping",
+        today_wake_count: 0,
+        today_token_usage: 0,
+        open_todo_count: 0,
+        pending_followup_count: 0,
+        routine_count: 0,
+        pending_approval_count: 0,
+        memory_bytes: 0,
+        memory_max_bytes: 32768,
+        browser_session: "bot-a1",
+      },
+    };
+    const fetchSpy = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).endsWith("/bot")) return new Response(JSON.stringify(botPayload), { status: 200 });
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    conversationFailureOverride = new ApiFailure({
+      code: "not_found",
+      message_key: "error.not_found",
+      retryable: false,
+      schema_version: "v1",
+      details: {},
+    });
+
+    wrap(<BotWorkbenchPage agentId="a1" />);
+
+    expect(await screen.findByText("暂不可进入此 Bot")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

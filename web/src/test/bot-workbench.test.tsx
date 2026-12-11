@@ -462,6 +462,33 @@ describe("BotConfigPane", () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
   });
 
+  it("hides the workbench entry and blocks enabling for another member's private Bot", () => {
+    const privateOtherBot: Agent = {
+      ...BOT_AGENT,
+      visibility: "private",
+      public: false,
+      can_use: false,
+      created_by: "u2",
+    };
+
+    const { unmount } = wrap(
+      <BotConfigPane agent={privateOtherBot} members={MEMBERS} canManage botView={sampleBotView({ enabled: true })} />,
+    );
+    expect(screen.queryByRole("button", { name: "工作台" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "启用 7×24 Bot 模式" })).not.toBeDisabled();
+    unmount();
+
+    wrap(
+      <BotConfigPane
+        agent={privateOtherBot}
+        members={MEMBERS}
+        canManage
+        botView={sampleBotView({ enabled: false, status: { ...sampleBotView().status, state: "disabled" } })}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "启用 7×24 Bot 模式" })).toBeDisabled();
+  });
+
   it("lets users pin a remote virtual desktop host, clears it on local switch, and handles lease mismatch release", async () => {
     const poolMachines: Machine[] = [
       {

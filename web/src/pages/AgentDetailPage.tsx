@@ -229,6 +229,22 @@ export function AgentDetailPage({ agentId }: { agentId: string }) {
   }
 
   if (agentState.failure && !agent) {
+    if (agentState.failure.code === "forbidden") {
+      return (
+        <PagePad wide>
+          <StatePanel
+            kind="permission"
+            title={t("agent.noAccess.title")}
+            body={t("agent.noAccess.body")}
+            action={
+              <Button size="sm" variant="default" onClick={back}>
+                {t("agent.back")}
+              </Button>
+            }
+          />
+        </PagePad>
+      );
+    }
     if (agentState.failure.code === "not_found") {
       return (
         <PagePad wide>

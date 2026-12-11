@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   Clock3,
+  Lock,
   Maximize2,
   Menu as MenuIcon,
   Monitor,
@@ -33,6 +34,7 @@ import { BotStageDialog } from "@/components/bot/BotStageDialog";
 import { BotStateBadge } from "@/components/bot/BotStateBadge";
 import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import { GentFigure } from "@/components/gent/GentFigure";
+import { memberName } from "@/components/settings/shared";
 import { PagePad, usePageCrumb } from "@/components/shell/AppShell";
 import { AttachmentPreviewDialog } from "@/components/topics/AttachmentPreviewDialog";
 import { Composer } from "@/components/topics/Composer";
@@ -171,16 +173,28 @@ export function BotWorkbench({
   const agentsState = useAgents(session.config);
   const machinesState = useMachines(session.config);
   const { members } = useMembers(session.config);
-  const botState = useBot(session.config, agentId, { stream });
   const liveStage = useLiveStage();
 
   const agent =
     agentState.data?.id === agentId
       ? agentState.data
-      : bots?.find((item) => item.id === agentId) ?? null;
+      : agentState.failure
+        ? null
+        : (bots?.find((item) => item.id === agentId) ?? null);
+  const canUseBot = agent ? agent.can_use : true;
+  const botState = useBot(session.config, agentId, {
+    enabled: !agentState.failure && canUseBot,
+    stream,
+  });
   const bot = botState.data?.agent_id === agentId ? botState.data : null;
-  const botEnabled = Boolean(bot?.enabled && bot.home_topic_id);
+  const botEnabled = Boolean(agent?.can_use && bot?.enabled && bot.home_topic_id);
   const homeTopicId = botEnabled ? (bot?.home_topic_id ?? null) : null;
+
+  const creatorDisplayName = useMemo(() => {
+    if (!agent?.created_by) return null;
+    const member = members.find((item) => item.user_id === agent.created_by);
+    return member ? memberName(member) : null;
+  }, [agent?.created_by, members]);
 
   usePageCrumb(!isDrawer && agent ? [agent.name] : null);
 
@@ -1006,30 +1020,193 @@ export function BotWorkbench({
     );
   };
 
-  if ((agentState.loading && !agent) || (botState.loading && !bot)) {
-    return renderFallbackShell(<StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[360px]" />);
-  }
+  const renderCenteredCardShell = (title: string, card: React.ReactNode) => (
+    <div className="flex h-full min-h-0 flex-col bg-bg">
+      {isDrawer ? (
+        <div className="flex min-h-[calc(52px+var(--safe-top))] flex-none items-center justify-between gap-2 border-b border-line-soft bg-surface px-3.5 pt-[var(--safe-top)] desk:h-[52px]">
+          <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{title}</span>
+          {onClose ? (
+            <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={onClose}>
+              <X className="ic" aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex h-12 flex-none items-center gap-2 border-b border-line-soft bg-surface px-3 desk:hidden">
+          <SidebarTrigger aria-label={t("nav.workspace")}>
+            <MenuIcon className="ic" aria-hidden="true" />
+          </SidebarTrigger>
+          <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{title}</span>
+        </div>
+      )}
+      <div className="grid flex-1 place-items-center p-6">{card}</div>
+    </div>
+  );
 
-  if (agentState.failure && !agent) {
-    if (agentState.failure.code === "not_found") {
+  // Render access denials and missing private bots as calm state panels instead of raw error alerts.
+  const renderAccessFailure = (failure: ApiFailure, onRetry: () => void) => {
+    if (failure.code === "forbidden") {
       return renderFallbackShell(
         <StatePanel
-          kind="notFound"
-          title={t("agent.notFound.title")}
-          body={t("agent.notFound.body")}
+          kind="permission"
+          title={t("bot.workbench.noAccessTitle")}
+          body={t("bot.workbench.noAccessBody")}
           action={
-            <Button size="sm" variant="primary" onClick={() => navigateOut("agents")}>
+            <Button size="sm" variant="default" onClick={() => navigateOut("agents")}>
               {t("agent.back")}
             </Button>
           }
         />,
       );
     }
-    return renderFallbackShell(<ErrorNotice failure={agentState.failure} onRetry={agentState.reload} />);
+    if (failure.code === "not_found") {
+      return renderFallbackShell(
+        <StatePanel
+          kind="notFound"
+          title={t("bot.workbench.unavailableTitle")}
+          body={t("bot.workbench.unavailableBody")}
+          action={
+            <Button size="sm" variant="default" onClick={() => navigateOut("agents")}>
+              {t("agent.back")}
+            </Button>
+          }
+        />,
+      );
+    }
+    return renderFallbackShell(<ErrorNotice failure={failure} onRetry={onRetry} />);
+  };
+
+  if (agentState.loading && !agent) {
+    return renderFallbackShell(<StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[360px]" />);
+  }
+
+  if (agentState.failure && !agent) {
+    return renderAccessFailure(agentState.failure, agentState.reload);
+  }
+
+  if (agent && !agent.can_use) {
+    const isUnifiedBot = Boolean(agent.bot?.enabled && !agent.archived_at);
+    const restrictionLabel = !agent.public
+      ? creatorDisplayName
+        ? t("bot.workbench.privateByCreator", { name: creatorDisplayName })
+        : t("bot.workbench.privateOnly")
+      : t("bot.workbench.noAccessTitle");
+    return (
+      <>
+        {renderCenteredCardShell(
+          agent.name,
+          <div className="flex w-full max-w-[360px] flex-col items-center gap-4 rounded-xl border border-line bg-surface p-7 text-center shadow-xs">
+            <div className="relative">
+              {agent.avatar ? (
+                <EntityAvatar
+                  value={agent.avatar}
+                  name={agent.name}
+                  size={68}
+                  fallback={<AgentMark agentId={agent.id} name={agent.name} size={68} />}
+                />
+              ) : (
+                <GentFigure who={agentWho(agent.id)} expression="calm" width={72} />
+              )}
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-1 -right-1 grid size-6 place-items-center rounded-full border border-line bg-surface text-ink-3 shadow-xs"
+              >
+                <Lock className="h-3.5 w-3.5" />
+              </span>
+            </div>
+            <div className="flex flex-col items-center gap-1.5">
+              <h1 className="m-0 text-heading-sm font-semibold text-ink">{agent.name}</h1>
+              <span className="text-small text-ink-3">{restrictionLabel}</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {isUnifiedBot ? (
+                <>
+                  {canManage ? (
+                    <Button variant="default" onClick={() => setConfigOpen(true)}>
+                      <SlidersHorizontal className="ic" aria-hidden="true" />
+                      {t("agent.studio.configure")}
+                    </Button>
+                  ) : null}
+                  {!isDrawer ? (
+                    <Button variant={canManage ? "ghost" : "default"} onClick={() => navigateOut("agents")}>
+                      <ArrowLeft className="ic" aria-hidden="true" />
+                      {t("agent.back")}
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Button variant="default" onClick={() => navigateOut(`agents/${agent.id}`)}>
+                    <ArrowLeft className="ic" aria-hidden="true" />
+                    {t("bot.openAgentDetail")}
+                  </Button>
+                  {!isDrawer ? (
+                    <Button variant="ghost" onClick={() => navigateOut("agents")}>
+                      {t("agent.back")}
+                    </Button>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </div>,
+        )}
+        {canManage && configOpen ? (
+          <AgentSettingsDrawer
+            agent={agent}
+            members={members}
+            machines={machines}
+            canManage={canManage}
+            open={configOpen}
+            section={configSection}
+            onOpenChange={setConfigOpen}
+            onSectionChange={setConfigSection}
+            botView={bot}
+            onReloadBot={botState.reload}
+            botConfigDraft={botConfigDraft}
+            onBotConfigDraftChange={setBotConfigDraft}
+            showOpenWorkbench={false}
+            showLifecycleActions
+            onAgentDraftChangesChange={setAgentDraftChanges}
+            onAgentMutated={(updated) => {
+              if (updated?.archived_at) {
+                setConfigOpen(false);
+                if (isDrawer) {
+                  onClose?.();
+                  navigate(`agents/${agent.id}`);
+                } else {
+                  replaceHash(`agents/${agent.id}`);
+                }
+                return;
+              }
+              agentState.reload();
+              invalidateAgentCaches();
+            }}
+            onBotChanged={(next) => {
+              agentState.reload();
+              invalidateAgentCaches();
+              if (!next.enabled) {
+                setConfigOpen(false);
+                if (isDrawer) {
+                  onClose?.();
+                  navigate(`agents/${agent.id}`);
+                } else {
+                  replaceHash(`agents/${agent.id}`);
+                }
+              }
+            }}
+            onDuplicated={(copy) => navigateOut(`agents/${copy.id}`)}
+          />
+        ) : null}
+      </>
+    );
+  }
+
+  if (botState.loading && !bot) {
+    return renderFallbackShell(<StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[360px]" />);
   }
 
   if (botState.failure && !bot) {
-    return renderFallbackShell(<ErrorNotice failure={botState.failure} onRetry={botState.reload} />);
+    return renderAccessFailure(botState.failure, botState.reload);
   }
 
   if (!agent || !bot) {
@@ -1039,68 +1216,48 @@ export function BotWorkbench({
   if (!bot.enabled) {
     const unavailable = !agent.enabled || Boolean(agent.archived_at);
     const privateRequired = agent.public;
-    return (
-      <div className="flex h-full min-h-0 flex-col bg-bg">
-        {isDrawer ? (
-          <div className="flex min-h-[calc(52px+var(--safe-top))] flex-none items-center justify-between gap-2 border-b border-line-soft bg-surface px-3.5 pt-[var(--safe-top)] desk:h-[52px]">
-            <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{agent.name}</span>
-            {onClose ? (
-              <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={onClose}>
-                <X className="ic" aria-hidden="true" />
-              </Button>
-            ) : null}
-          </div>
+    return renderCenteredCardShell(
+      agent.name,
+      <div className="flex w-full max-w-[360px] flex-col items-center gap-4 rounded-xl border border-line bg-surface p-7 text-center shadow-xs">
+        {agent.avatar ? (
+          <EntityAvatar
+            value={agent.avatar}
+            name={agent.name}
+            size={68}
+            fallback={<AgentMark agentId={agent.id} name={agent.name} size={68} />}
+          />
         ) : (
-          <div className="flex h-12 flex-none items-center gap-2 border-b border-line-soft bg-surface px-3 desk:hidden">
-            <SidebarTrigger aria-label={t("nav.workspace")}>
-              <MenuIcon className="ic" aria-hidden="true" />
-            </SidebarTrigger>
-            <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{agent.name}</span>
-          </div>
+          <GentFigure who={agentWho(agent.id)} expression="sleepy" width={72} />
         )}
-        <div className="grid flex-1 place-items-center p-6">
-          <div className="flex w-full max-w-[360px] flex-col items-center gap-4 rounded-xl border border-line bg-surface p-7 text-center shadow-xs">
-            {agent.avatar ? (
-              <EntityAvatar
-                value={agent.avatar}
-                name={agent.name}
-                size={68}
-                fallback={<AgentMark agentId={agent.id} name={agent.name} size={68} />}
-              />
-            ) : (
-              <GentFigure who={agentWho(agent.id)} expression="sleepy" width={72} />
-            )}
-            <div className="flex flex-col items-center gap-1.5">
-              <h1 className="m-0 text-heading-sm font-semibold text-ink">{agent.name}</h1>
-              <span className="text-small text-ink-3">{t("bot.workbench.notEnabled")}</span>
-              {unavailable ? (
-                <span className="text-micro text-warn">{t("bot.config.agentUnavailable")}</span>
-              ) : privateRequired ? (
-                <span className="text-micro text-warn">{t("bot.config.privateOnly")}</span>
-              ) : null}
-              {!canManage && !unavailable && !privateRequired ? (
-                <span className="text-micro text-ink-4">{t("bot.workbench.readOnlyEnable")}</span>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              {canManage ? (
-                <Button
-                  variant="primary"
-                  disabled={enabling || unavailable || privateRequired}
-                  onClick={() => void handleEnable()}
-                >
-                  <Bot className="ic" aria-hidden="true" />
-                  {t("bot.action.enable")}
-                </Button>
-              ) : null}
-              <Button variant="default" onClick={() => navigateOut(`agents/${agent.id}`)}>
-                <ArrowLeft className="ic" aria-hidden="true" />
-                {t("bot.openAgentDetail")}
-              </Button>
-            </div>
-          </div>
+        <div className="flex flex-col items-center gap-1.5">
+          <h1 className="m-0 text-heading-sm font-semibold text-ink">{agent.name}</h1>
+          <span className="text-small text-ink-3">{t("bot.workbench.notEnabled")}</span>
+          {unavailable ? (
+            <span className="text-micro text-warn">{t("bot.config.agentUnavailable")}</span>
+          ) : privateRequired ? (
+            <span className="text-micro text-warn">{t("bot.config.privateOnly")}</span>
+          ) : null}
+          {!canManage && !unavailable && !privateRequired ? (
+            <span className="text-micro text-ink-4">{t("bot.workbench.readOnlyEnable")}</span>
+          ) : null}
         </div>
-      </div>
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          {canManage ? (
+            <Button
+              variant="primary"
+              disabled={enabling || unavailable || privateRequired}
+              onClick={() => void handleEnable()}
+            >
+              <Bot className="ic" aria-hidden="true" />
+              {t("bot.action.enable")}
+            </Button>
+          ) : null}
+          <Button variant="default" onClick={() => navigateOut(`agents/${agent.id}`)}>
+            <ArrowLeft className="ic" aria-hidden="true" />
+            {t("bot.openAgentDetail")}
+          </Button>
+        </div>
+      </div>,
     );
   }
 
@@ -1606,7 +1763,21 @@ export function BotWorkbench({
             </div>
           ) : conversation.failure ? (
             <div className="grid flex-1 place-items-center px-6">
-              <ErrorNotice failure={conversation.failure} onRetry={() => void conversation.actions.sync("full")} />
+              {conversation.failure.code === "not_found" || conversation.failure.code === "forbidden" ? (
+                <StatePanel
+                  kind="permission"
+                  title={t("bot.workbench.noAccessTitle")}
+                  body={t("bot.workbench.noAccessBody")}
+                  action={
+                    <Button size="sm" variant="default" onClick={() => navigateOut("agents")}>
+                      <ArrowLeft className="ic" aria-hidden="true" />
+                      {t("agent.back")}
+                    </Button>
+                  }
+                />
+              ) : (
+                <ErrorNotice failure={conversation.failure} onRetry={() => void conversation.actions.sync("full")} />
+              )}
             </div>
           ) : (
             <div className="grid flex-1 place-items-center px-6">

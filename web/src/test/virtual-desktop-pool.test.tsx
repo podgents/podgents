@@ -139,7 +139,7 @@ describe("VirtualDesktopPoolCard", () => {
     );
 
     expect(screen.getByText("1 / 4")).toBeTruthy();
-    expect(screen.getByText("Ops Bot")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Ops Bot" })).toHaveAttribute("href", "#/agents/ag-bot-1/bot");
     expect(screen.getByText("2C · 2G · 1280x800")).toBeTruthy();
 
     const maxInput = screen.getByLabelText("最大实例数") as HTMLInputElement;
