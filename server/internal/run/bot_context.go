@@ -38,6 +38,12 @@ type BotMemoryRecaller interface {
 	RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]BotRecalledMemory, error)
 }
 
+// BotMemoryDistiller optionally distills durable long-term memories from a retired session archive.
+type BotMemoryDistiller interface {
+	DistillEnabled() bool
+	DistillArchiveTranscript(ctx context.Context, workspaceID, agentID, topicID string, startSeq, endSeq int64, transcript string)
+}
+
 type botPromptTodo struct {
 	ID            string
 	Title         string

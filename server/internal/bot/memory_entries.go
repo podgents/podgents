@@ -21,16 +21,24 @@ import (
 )
 
 const (
-	episodicBaseHalfLifeDays   = 14.0
-	semanticBaseHalfLifeDays   = 60.0
-	proceduralBaseHalfLifeDays = 90.0
-	memoryReinforceCooldown    = 5 * time.Minute
-	memoryDecayArchiveCutoff   = 0.15
-	memoryDuplicateThreshold   = 0.90
-	memoryMMRLambda            = 0.65
-	memoryMaintenanceInterval  = time.Hour
-	maxMemoryCandidateScan     = 2000
-	memoryEmbedTimeout         = 4 * time.Second
+	episodicBaseHalfLifeDays      = 14.0
+	semanticBaseHalfLifeDays      = 60.0
+	proceduralBaseHalfLifeDays    = 90.0
+	memoryReinforceCooldown       = 5 * time.Minute
+	memoryDecayArchiveCutoff      = 0.15
+	memoryDuplicateThreshold      = 0.90
+	memoryMMRLambda               = 0.65
+	memoryMaintenanceInterval     = time.Hour
+	maxMemoryCandidateScan        = 2000
+	memoryEmbedTimeout            = 4 * time.Second
+	maxPromptPinnedMemories       = 2
+	autoDistillEpisodicMinCount   = 8
+	autoDistillEpisodicBurstCount = 12
+	autoDistillEpisodicMinAge     = 7 * 24 * time.Hour
+	autoDistillNoopCooldown       = 24 * time.Hour
+	autoMaintMaxDedupBots         = 20
+	autoMaintMaxDistillBots       = 2
+	autoMaintCandidateScan        = 16
 )
 
 const memoryEntryColumns = `
@@ -963,18 +971,131 @@ func (s *Service) RecallMemory(ctx context.Context, workspaceID, agentID string,
 }
 
 // RecallForPrompt retrieves top-K associative memories for automatic prompt injection.
+// A bounded quota of pinned active entries is preserved even when the current cue has low lexical
+// overlap, while explicit search via RecallMemory continues to enforce relevance thresholds.
 func (s *Service) RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]MemoryRecallItem, error) {
 	if limit <= 0 {
 		limit = DefaultPromptRecallLimit
 	}
+	trimmedCue := strings.TrimSpace(cue)
 	res, err := s.recallMemoryCore(ctx, workspaceID, agentID, MemoryRecallInput{
-		Query: strings.TrimSpace(cue),
+		Query: trimmedCue,
 		Limit: limit,
 	}, true)
 	if err != nil {
 		return nil, err
 	}
-	return res.Items, nil
+	if trimmedCue == "" {
+		return res.Items, nil
+	}
+	pinnedRows, pErr := s.pool.Query(ctx, `
+		SELECT `+memoryEntryColumns+`
+		FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND status = 'active' AND pinned = true
+		ORDER BY importance DESC, updated_at DESC, id DESC
+		LIMIT $3`, workspaceID, agentID, maxPromptPinnedMemories)
+	if pErr != nil {
+		return res.Items, nil
+	}
+	defer pinnedRows.Close()
+
+	now := s.now().UTC()
+	pinned := make([]MemoryEntry, 0, maxPromptPinnedMemories)
+	for pinnedRows.Next() {
+		entry, scanErr := scanMemoryEntry(pinnedRows, now)
+		if scanErr == nil {
+			pinned = append(pinned, entry)
+		}
+	}
+	if len(pinned) == 0 {
+		return res.Items, nil
+	}
+	return mergePinnedPromptMemories(res.Items, pinned, limit, maxPromptPinnedMemories), nil
+}
+
+// mergePinnedPromptMemories ensures up to maxPinned pinned active memories appear in prompt
+// context without duplicating already-recalled items or crowding out the strongest query matches.
+func mergePinnedPromptMemories(recalled []MemoryRecallItem, pinned []MemoryEntry, limit, maxPinned int) []MemoryRecallItem {
+	if limit <= 0 || len(pinned) == 0 || maxPinned <= 0 {
+		return recalled
+	}
+	seen := make(map[string]struct{}, len(recalled))
+	pinnedPresent := 0
+	for _, item := range recalled {
+		seen[item.Entry.ID] = struct{}{}
+		if item.Entry.Pinned {
+			pinnedPresent++
+		}
+	}
+	if pinnedPresent >= maxPinned {
+		return recalled
+	}
+
+	maxExtra := maxPinned - pinnedPresent
+	if limit > 1 {
+		half := limit / 2
+		if half < 1 {
+			half = 1
+		}
+		if maxExtra > half {
+			maxExtra = half
+		}
+	} else if len(recalled) > 0 {
+		return recalled
+	}
+
+	extras := make([]MemoryRecallItem, 0, maxExtra)
+	for _, entry := range pinned {
+		if len(extras) >= maxExtra {
+			break
+		}
+		if _, dup := seen[entry.ID]; dup {
+			continue
+		}
+		seen[entry.ID] = struct{}{}
+		salience := clamp(float64(entry.Importance)/float64(MaxMemoryImportance), 0.2, 1.0)
+		extras = append(extras, MemoryRecallItem{
+			Entry:     entry,
+			Score:     roundScore(0.55 + 0.45*salience),
+			Relevance: 0,
+			Retention: 1.0,
+			Salience:  roundScore(salience),
+		})
+	}
+	if len(extras) == 0 {
+		return recalled
+	}
+
+	// Partition recalled items before capping so a matched pinned entry near the end is never dropped.
+	recalledPinned := make([]MemoryRecallItem, 0, pinnedPresent)
+	recalledRegular := make([]MemoryRecallItem, 0, len(recalled))
+	for _, item := range recalled {
+		if item.Entry.Pinned {
+			recalledPinned = append(recalledPinned, item)
+		} else {
+			recalledRegular = append(recalledRegular, item)
+		}
+	}
+	out := make([]MemoryRecallItem, 0, min(limit, len(recalled)+len(extras)))
+	for _, item := range recalledPinned {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, item)
+	}
+	for _, item := range extras {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, item)
+	}
+	for _, item := range recalledRegular {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (s *Service) recallMemoryCore(ctx context.Context, workspaceID, agentID string, in MemoryRecallInput, reinforce bool) (MemoryRecallResult, error) {
@@ -1279,28 +1400,7 @@ func (s *Service) ConsolidateMemory(ctx context.Context, workspaceID, agentID st
 	}
 
 	var result MemoryConsolidateResult
-	tokenSets := make([]map[string]struct{}, len(active))
-	for i, item := range active {
-		tokenSets[i] = tokenSet(TokenizeMemoryText(item.entry.Summary + " " + item.entry.Content))
-	}
-
-	superseded := make(map[string]string)
-	for i := 0; i < len(active); i++ {
-		if _, gone := superseded[active[i].entry.ID]; gone {
-			continue
-		}
-		for j := i + 1; j < len(active); j++ {
-			if _, gone := superseded[active[j].entry.ID]; gone {
-				continue
-			}
-			if active[i].entry.Kind != active[j].entry.Kind || active[j].entry.Pinned {
-				continue
-			}
-			if jaccardSimilarity(tokenSets[i], tokenSets[j]) >= memoryDuplicateThreshold {
-				superseded[active[j].entry.ID] = active[i].entry.ID
-			}
-		}
-	}
+	superseded := findDuplicateMemorySuperseded(active)
 
 	for dupID, winnerID := range superseded {
 		if _, err := tx.Exec(ctx, `
@@ -1385,7 +1485,35 @@ func shouldArchiveByDecay(e MemoryEntry, now time.Time) bool {
 	return false
 }
 
-// maintainDecayedMemories periodically archives naturally faded trivial memories across enabled bots.
+// findDuplicateMemorySuperseded identifies near-duplicate active entries of the same kind,
+// keeping the earlier higher-priority entry as winner and mapping duplicate IDs to winner IDs.
+func findDuplicateMemorySuperseded(active []memoryEntryRow) map[string]string {
+	tokenSets := make([]map[string]struct{}, len(active))
+	for i, item := range active {
+		tokenSets[i] = tokenSet(TokenizeMemoryText(item.entry.Summary + " " + item.entry.Content))
+	}
+	superseded := make(map[string]string)
+	for i := 0; i < len(active); i++ {
+		if _, gone := superseded[active[i].entry.ID]; gone {
+			continue
+		}
+		for j := i + 1; j < len(active); j++ {
+			if _, gone := superseded[active[j].entry.ID]; gone {
+				continue
+			}
+			if active[i].entry.Kind != active[j].entry.Kind || active[j].entry.Pinned {
+				continue
+			}
+			if jaccardSimilarity(tokenSets[i], tokenSets[j]) >= memoryDuplicateThreshold {
+				superseded[active[j].entry.ID] = active[i].entry.ID
+			}
+		}
+	}
+	return superseded
+}
+
+// maintainDecayedMemories periodically archives naturally faded trivial memories, suppresses
+// near-duplicate active entries, and distills accumulated episodic memories into lasting insights.
 func (s *Service) maintainDecayedMemories(ctx context.Context) error {
 	now := s.now().UTC()
 	s.memoryMaintMu.Lock()
@@ -1434,19 +1562,197 @@ func (s *Service) maintainDecayedMemories(ctx context.Context) error {
 			touchedBots[p.ws+":"+p.agent] = [2]string{p.ws, p.agent}
 		}
 	}
-	sysActor := Actor{Kind: "system", ID: "bot-scheduler"}
+
+	// Deterministic near-duplicate cleanup across bots with multiple active entries.
+	if dupBots, dErr := s.pool.Query(ctx, `
+		SELECT workspace_id::text, agent_id::text
+		FROM agent_bot_memory_entries
+		WHERE status = 'active'
+		GROUP BY workspace_id, agent_id
+		HAVING count(*) >= 2
+		ORDER BY max(updated_at) DESC
+		LIMIT $1`, autoMaintMaxDedupBots); dErr == nil {
+		var botPairs [][2]string
+		for dupBots.Next() {
+			var ws, ag string
+			if dupBots.Scan(&ws, &ag) == nil {
+				botPairs = append(botPairs, [2]string{ws, ag})
+			}
+		}
+		dupBots.Close()
+		for _, bp := range botPairs {
+			if n := s.dedupeBotMemoriesBackground(ctx, bp[0], bp[1], now); n > 0 {
+				touchedBots[bp[0]+":"+bp[1]] = bp
+			}
+		}
+	}
+
+	sysActor := Actor{Kind: "system", ID: "bot-scheduler", ManagesAny: true}
+
+	// Optional LLM-assisted episodic-to-semantic/procedural distillation runs asynchronously so
+	// scheduler ticks never block on LLM latency, with per-bot cooldown on no-op passes.
+	if s.llm != nil && s.llm.Enabled() {
+		s.maybeScheduleEpisodicDistill(ctx, now)
+	}
+
 	for _, botPair := range touchedBots {
 		s.emitMemoryEntryUpdated(ctx, botPair[0], sysActor, botPair[1], "", "consolidated", "", "", 0, RequestMeta{})
 	}
 	return nil
 }
 
+type episodicDistillTarget struct {
+	ws        string
+	agent     string
+	createdBy string
+}
+
+func (s *Service) maybeScheduleEpisodicDistill(ctx context.Context, now time.Time) {
+	ageCutoff := now.Add(-autoDistillEpisodicMinAge)
+	epBots, err := s.pool.Query(ctx, `
+		SELECT e.workspace_id::text, e.agent_id::text, a.created_by::text
+		FROM agent_bot_memory_entries e
+		JOIN agent_bots b ON b.workspace_id = e.workspace_id AND b.agent_id = e.agent_id AND b.enabled = true
+		JOIN agents a ON a.workspace_id = e.workspace_id AND a.id = e.agent_id AND a.deleted_at IS NULL
+		WHERE e.status = 'active' AND e.kind = 'episodic' AND NOT e.pinned AND e.provenance = ''
+		GROUP BY e.workspace_id, e.agent_id, a.created_by
+		HAVING (count(*) >= $1 AND min(e.created_at) <= $2) OR count(*) >= $3
+		ORDER BY count(*) DESC, min(e.created_at) ASC
+		LIMIT $4`,
+		autoDistillEpisodicMinCount, ageCutoff, autoDistillEpisodicBurstCount, autoMaintCandidateScan)
+	if err != nil {
+		return
+	}
+	candidates := make([]episodicDistillTarget, 0, autoMaintCandidateScan)
+	for epBots.Next() {
+		var t episodicDistillTarget
+		if epBots.Scan(&t.ws, &t.agent, &t.createdBy) == nil {
+			candidates = append(candidates, t)
+		}
+	}
+	epBots.Close()
+	if len(candidates) == 0 {
+		return
+	}
+
+	s.memoryMaintMu.Lock()
+	if s.episodicDistillBusy {
+		s.memoryMaintMu.Unlock()
+		return
+	}
+	for k, until := range s.episodicDistillCooldown {
+		if !now.Before(until) {
+			delete(s.episodicDistillCooldown, k)
+		}
+	}
+	selected := make([]episodicDistillTarget, 0, autoMaintMaxDistillBots)
+	for _, c := range candidates {
+		if len(selected) >= autoMaintMaxDistillBots {
+			break
+		}
+		key := c.ws + ":" + c.agent
+		if until, ok := s.episodicDistillCooldown[key]; ok && now.Before(until) {
+			continue
+		}
+		selected = append(selected, c)
+	}
+	if len(selected) == 0 {
+		s.memoryMaintMu.Unlock()
+		return
+	}
+	s.episodicDistillBusy = true
+	s.memoryMaintMu.Unlock()
+
+	go s.runBackgroundEpisodicDistill(selected)
+}
+
+func (s *Service) runBackgroundEpisodicDistill(targets []episodicDistillTarget) {
+	defer func() {
+		s.memoryMaintMu.Lock()
+		s.episodicDistillBusy = false
+		s.memoryMaintMu.Unlock()
+	}()
+
+	for _, target := range targets {
+		now := s.now().UTC()
+		distillActor := Actor{Kind: "system", ID: "bot-scheduler", UserID: target.createdBy, ManagesAny: true}
+		distillCtx, cancel := context.WithTimeout(context.Background(), postRunDistillTimeout)
+		ids, archived := s.distillOldEpisodes(distillCtx, target.ws, target.agent, distillActor, RequestMeta{})
+		cancel()
+
+		if len(ids) > 0 || archived > 0 {
+			emitCtx, emitCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			s.emitMemoryEntryUpdated(emitCtx, target.ws, distillActor, target.agent, "", "consolidated", "", "", 0, RequestMeta{})
+			emitCancel()
+			continue
+		}
+
+		// Record a cooldown when nothing durable emerged so the same bot does not spin or starve others.
+		s.memoryMaintMu.Lock()
+		if s.episodicDistillCooldown == nil {
+			s.episodicDistillCooldown = make(map[string]time.Time)
+		}
+		s.episodicDistillCooldown[target.ws+":"+target.agent] = now.Add(autoDistillNoopCooldown)
+		s.memoryMaintMu.Unlock()
+	}
+}
+
+func (s *Service) dedupeBotMemoriesBackground(ctx context.Context, workspaceID, agentID string, now time.Time) int {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		SELECT `+memoryEntryWithVecColumns+`
+		FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND status = 'active'
+		ORDER BY pinned DESC, importance DESC, recall_count DESC, updated_at DESC
+		LIMIT 200
+		FOR UPDATE`, workspaceID, agentID)
+	if err != nil {
+		return 0
+	}
+	active := make([]memoryEntryRow, 0, 32)
+	for rows.Next() {
+		item, scanErr := scanMemoryEntryWithVec(rows, now)
+		if scanErr == nil {
+			active = append(active, item)
+		}
+	}
+	rows.Close()
+	if len(active) < 2 {
+		return 0
+	}
+	superseded := findDuplicateMemorySuperseded(active)
+	if len(superseded) == 0 {
+		return 0
+	}
+	count := 0
+	for dupID, winnerID := range superseded {
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_bot_memory_entries
+			SET status = 'superseded', superseded_by = $4::uuid, archived_at = $5, updated_at = $5, version = version + 1
+			WHERE workspace_id = $1 AND agent_id = $2 AND id = $3 AND status = 'active'`,
+			workspaceID, agentID, dupID, winnerID, now); err == nil {
+			count++
+		}
+	}
+	if count == 0 || tx.Commit(ctx) != nil {
+		return 0
+	}
+	return count
+}
+
 type distilledMemoryDraft struct {
-	Kind       string   `json:"kind"`
-	Summary    string   `json:"summary"`
-	Content    string   `json:"content"`
-	Tags       []string `json:"tags"`
-	Importance int      `json:"importance"`
+	Action       string   `json:"action,omitempty"`
+	SupersedesID string   `json:"supersedes_id,omitempty"`
+	Kind         string   `json:"kind"`
+	Summary      string   `json:"summary"`
+	Content      string   `json:"content"`
+	Tags         []string `json:"tags"`
+	Importance   int      `json:"importance"`
 }
 
 func (s *Service) distillOldEpisodes(ctx context.Context, workspaceID, agentID string, actor Actor, meta RequestMeta) ([]string, int) {
@@ -1486,7 +1792,25 @@ func (s *Service) distillOldEpisodes(ctx context.Context, workspaceID, agentID s
 		b.WriteString("\n")
 	}
 
+	// Include existing semantic/procedural memories so distillation avoids recreating known facts.
+	existingSets := make([]map[string]struct{}, 0, 64)
+	if exRows, exErr := s.pool.Query(ctx, `
+		SELECT summary, content
+		FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND status = 'active' AND kind IN ('semantic', 'procedural')
+		ORDER BY updated_at DESC
+		LIMIT 100`, workspaceID, agentID); exErr == nil {
+		for exRows.Next() {
+			var sum, cnt string
+			if exRows.Scan(&sum, &cnt) == nil {
+				existingSets = append(existingSets, tokenSet(TokenizeMemoryText(sum+" "+cnt)))
+			}
+		}
+		exRows.Close()
+	}
+
 	sysPrompt := `You consolidate episodic bot memories into durable semantic facts or procedural lessons.
+Keep only takeaways that would still prevent repeated mistakes or save re-asking next month; drop routine activity logs.
 Return ONLY a JSON array (0 to 3 items). Each item must have:
 {"kind":"semantic"|"procedural","summary":"concise title <=120 chars","content":"durable takeaway <=500 chars","tags":["tag"],"importance":3}
 If nothing durable stands out, return [].`
@@ -1507,17 +1831,31 @@ If nothing durable stands out, return [].`
 		if d.Kind != MemoryKindSemantic && d.Kind != MemoryKindProcedural {
 			d.Kind = MemoryKindSemantic
 		}
-		if strings.TrimSpace(d.Summary) == "" || strings.TrimSpace(d.Content) == "" {
+		summary := strings.TrimSpace(d.Summary)
+		content := strings.TrimSpace(d.Content)
+		if summary == "" || content == "" {
+			continue
+		}
+		candSet := tokenSet(TokenizeMemoryText(summary + " " + content))
+		duplicate := false
+		for _, prev := range existingSets {
+			if jaccardSimilarity(candSet, prev) >= 0.78 {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
 			continue
 		}
 		created, err := s.CreateMemoryEntry(ctx, workspaceID, agentID, actor, MemoryEntryCreateInput{
 			Kind:       d.Kind,
-			Summary:    d.Summary,
-			Content:    d.Content,
+			Summary:    clipRunes(summary, MaxMemorySummaryRunes),
+			Content:    clipRunes(content, MaxMemoryContentRunes),
 			Tags:       d.Tags,
 			Importance: d.Importance,
 		}, meta)
 		if err == nil {
+			existingSets = append(existingSets, candSet)
 			createdIDs = append(createdIDs, created.ID)
 		}
 	}

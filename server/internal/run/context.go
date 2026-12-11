@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
@@ -160,6 +161,13 @@ func buildPrefixFor(execution *agent.Execution, budget int, isBot bool) string {
 	builder.WriteString("- 富消息形态：发言可附 `--blocks-file ./blocks.json`、`--form-file ./form.json` 或 `--card <kind>:<id>[:compact|standard]`（正文可用 `:::block <id>` 原地嵌入），" +
 		"支持控制台卡片（`entity_card`/`card_grid`/`monitoring`/`stats`）、交互式提问表单（`form`，支持单选/选项卡/多选/下拉/文本/数字/滑块/开关/日期/空间实体选择）、" +
 		"风险确认（`confirm`）、快捷按钮（`actions`）、KPI 指标（`metrics`）、图表（`chart`）、提示（`callout`）、键值（`key_value`）、清单（`checklist`）、时间线（`timeline`）、代码变更（`diff`）、折叠块（`collapsible`）、多标签（`tabs`），以及 Markdown 内原生 ```mermaid 图表。\n")
+	if isBot {
+		builder.WriteString("\n## 长期记忆\n")
+		builder.WriteString("把记忆当成写给「下周失忆后的自己」看的便签，而不是工作流水账。\n")
+		builder.WriteString("- 何时顺手记：出现让你「噢，原来如此 / 下次不能再这样 / 原来对方习惯这样」的瞬间——尤其是对方纠正了你、明确了偏好或红线、交代了持久背景，或你刚踩坑验证出一条可复用套路——不等对方说「记住」，顺手落一条。\n")
+		builder.WriteString("- 失忆测试（防流水账）：下周开新会话忘了它，会多问一遍或再踩同一个坑吗？会才记；单次任务进度、临时报错、客套寒暄，或看一眼代码/待办/归档就能查到的现状，一律不记。\n")
+		builder.WriteString("- 放哪与怎么改：每次对话都用得上的长期偏好与核心约定，精炼写进 `MEMORY.md`（像桌面便利贴）；具体事实、分工、排障经验用 `bot memory remember` 存成独立条目（像档案柜，按需联想）。旧说法变了就用 `--supersedes` 或直接更新，不要新旧堆叠。\n")
+	}
 	return builder.String()
 }
 
@@ -578,6 +586,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 
 	inputMessageIDs := make([]string, 0, len(inputs))
 	inputBodies := make([]string, 0, len(inputs))
+	rawInputTexts := make([]string, 0, len(inputs))
 	inputWatermarks := map[string]bool{}
 	for _, input := range inputs {
 		if input.MessageID != "" {
@@ -601,6 +610,9 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 				return promptContext{}, unavailable()
 			}
 			inputBodies = append(inputBodies, formatPendingInput(id, format, body, blocksRaw))
+			if raw := strings.TrimSpace(pendingInputContent(body, blocksRaw)); raw != "" {
+				rawInputTexts = append(rawInputTexts, raw)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -628,16 +640,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	intro := promptIntro(topicID, topicRow, run, firstRun, len(inputBodies), canPost)
 	// Bot memory, associative recall, open todos, and wakeup provenance are injected strictly into
 	// Dynamic so the stable Prefix and PrefixHash remain cacheable across memory/todo edits.
-	recallCueParts := make([]string, 0, 3)
-	if len(inputBodies) > 0 {
-		recallCueParts = append(recallCueParts, strings.Join(inputBodies, "\n"))
-	} else if len(history) > 0 {
-		recallCueParts = append(recallCueParts, history[0].Body)
-	}
-	if strings.TrimSpace(topicRow.Title) != "" {
-		recallCueParts = append(recallCueParts, topicRow.Title)
-	}
-	recallCue := strings.Join(recallCueParts, "\n")
+	recallCue := buildMemoryRecallCue(topicRow.Kind, topicRow.Title, rawInputTexts, history, inputWatermarks)
 	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID, recallCue)
 	if botErr != nil {
 		return promptContext{}, botErr
@@ -1259,9 +1262,7 @@ func messageLine(message promptSource, names map[string]string) string {
 	return line
 }
 
-// formatPendingInput formats a newly arrived message for the pending-inputs section, appending any
-// structured rich block summary so card-only or form-only messages remain visible to the agent.
-func formatPendingInput(id, format, body string, blocksRaw []byte) string {
+func pendingInputContent(body string, blocksRaw []byte) string {
 	content := body
 	if summary := topic.SummarizeBlocksForPrompt(blocksRaw); summary != "" {
 		if strings.TrimSpace(content) == "" {
@@ -1270,7 +1271,72 @@ func formatPendingInput(id, format, body string, blocksRaw []byte) string {
 			content = content + "\n" + summary
 		}
 	}
-	return fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, content)
+	return content
+}
+
+// formatPendingInput formats a newly arrived message for the pending-inputs section, appending any
+// structured rich block summary so card-only or form-only messages remain visible to the agent.
+func formatPendingInput(id, format, body string, blocksRaw []byte) string {
+	return fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, pendingInputContent(body, blocksRaw))
+}
+
+const (
+	shortRecallCueRuneThreshold = 60
+	maxRecallCueHistoryContext  = 2
+	maxRecallCueHistoryRunes    = 240
+)
+
+// buildMemoryRecallCue constructs a clean associative recall cue from pending inputs, recent
+// user context (when the active message is short), and topic title (omitted for bot_home when
+// message text exists so the bot's own name does not dilute lexical matching).
+func buildMemoryRecallCue(topicKind, topicTitle string, inputTexts []string, history []promptSource, inputWatermarks map[string]bool) string {
+	parts := make([]string, 0, 4)
+	primary := ""
+	usedHistoryIdx := -1
+	if len(inputTexts) > 0 {
+		primary = strings.TrimSpace(strings.Join(inputTexts, "\n"))
+	} else {
+		for idx, msg := range history {
+			text := strings.TrimSpace(pendingInputContent(msg.Body, msg.BlocksRaw))
+			if text == "" || text == v1.NoReplyToken {
+				continue
+			}
+			primary = text
+			usedHistoryIdx = idx
+			break
+		}
+	}
+	if primary != "" {
+		parts = append(parts, primary)
+	}
+
+	// Short follow-up messages often rely on the preceding 1-2 user turns for topical keywords.
+	if primary != "" && utf8.RuneCountInString(primary) < shortRecallCueRuneThreshold {
+		added := 0
+		for idx, msg := range history {
+			if idx == usedHistoryIdx || inputWatermarks[msg.MessageID] {
+				continue
+			}
+			if msg.AuthorKind != "user" {
+				continue
+			}
+			text := strings.TrimSpace(pendingInputContent(msg.Body, msg.BlocksRaw))
+			if text == "" || text == v1.NoReplyToken {
+				continue
+			}
+			parts = append(parts, truncateRunes(text, maxRecallCueHistoryRunes))
+			added++
+			if added >= maxRecallCueHistoryContext {
+				break
+			}
+		}
+	}
+
+	title := strings.TrimSpace(topicTitle)
+	if title != "" && (topicKind != "bot_home" || len(parts) == 0) {
+		parts = append(parts, title)
+	}
+	return strings.Join(parts, "\n")
 }
 
 // participantNames indexes member names by kind:id for author labels in message lines.

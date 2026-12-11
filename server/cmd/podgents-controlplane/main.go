@@ -817,3 +817,14 @@ func (a botMemoryRecallerAdapter) RecallForPrompt(ctx context.Context, workspace
 	}
 	return out, nil
 }
+
+func (a botMemoryRecallerAdapter) DistillEnabled() bool {
+	return a.bots != nil && a.bots.DistillEnabled()
+}
+
+func (a botMemoryRecallerAdapter) DistillArchiveTranscript(ctx context.Context, workspaceID, agentID, topicID string, startSeq, endSeq int64, transcript string) {
+	if a.bots == nil {
+		return
+	}
+	a.bots.DistillArchiveTranscript(ctx, workspaceID, agentID, topicID, startSeq, endSeq, transcript)
+}

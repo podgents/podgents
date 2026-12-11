@@ -170,6 +170,19 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 	if !strings.Contains(dynamicPrompt, "相关回忆（自动联想") || !strings.Contains(dynamicPrompt, "Redis 延迟升高排查步骤") {
 		t.Fatalf("prompt dynamic missing associative recall for Redis lesson:\n%s", dynamicPrompt)
 	}
+	// Pinned entries also survive prompt injection even when unrelated to the current message.
+	if !strings.Contains(dynamicPrompt, "生产发布窗口改到周四晚上") {
+		t.Fatalf("prompt dynamic missing pinned memory anchor:\n%s", dynamicPrompt)
+	}
+	// Explicit recall search still enforces relevance and excludes unrelated pinned entries.
+	unrelatedRecall := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/recall", ownerToken, map[string]any{
+		"query":     "咖啡拿铁偏好",
+		"reinforce": false,
+	})
+	expectStatus(t, unrelatedRecall, http.StatusOK, "explicit recall excludes unrelated pinned")
+	if items, _ := unrelatedRecall.body["items"].([]any); len(items) != 0 {
+		t.Fatalf("explicit recall should not return unrelated pinned entries, got %s", unrelatedRecall.raw)
+	}
 	_ = env.startRun(machineToken, str(lease, "run_id"), str(lease, "attempt_id"), map[string]any{
 		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
 	})
@@ -249,15 +262,49 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 		t.Fatalf("expected stale embedding to be cleared on text edit, got %s", clearedEmb.raw)
 	}
 
-	// Post-run distillation runs automatically in standard topics too, recording source_topic_id.
+	// Post-run distillation runs automatically in standard topics too, includes existing memories,
+	// and supports superseding an outdated entry in place.
 	var chatCalls atomic.Int32
+	var sawExistingMemories atomic.Bool
 	distillMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chatCalls.Add(1)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) == nil {
+			for _, m := range req.Messages {
+				if m.Role == "user" && strings.Contains(m.Content, "EXISTING MEMORIES") && strings.Contains(m.Content, eCanaryID) {
+					sawExistingMemories.Store(true)
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
+		respJSON, _ := json.Marshal([]map[string]any{
+			{
+				"action":     "create",
+				"kind":       "semantic",
+				"summary":    "标准话题里提炼的长期偏好",
+				"content":    "用户要求每次发布前先跑集成回归并附截图。",
+				"tags":       []string{"distill"},
+				"importance": 4,
+			},
+			{
+				"action":        "supersede",
+				"supersedes_id": eCanaryID,
+				"kind":          "procedural",
+				"summary":       "灰度检查增加错误率与截图核对",
+				"content":       "灰度放量前先在 5% 流量核对错误率并附页面截图。",
+				"tags":          []string{"rollout"},
+				"importance":    4,
+			},
+		})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{
 				"message": map[string]any{
-					"content": `[{"kind":"semantic","summary":"标准话题里提炼的长期偏好","content":"用户要求每次发布前先跑集成回归并附截图。","tags":["distill"],"importance":4}]`,
+					"content": string(respJSON),
 				},
 			}},
 		})
@@ -284,16 +331,24 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 	for time.Now().Before(deadline) {
 		if chatCalls.Load() > 0 {
 			var srcTopic string
-			err := env.pool.QueryRow(context.Background(), `
+			var oldStatus string
+			err1 := env.pool.QueryRow(context.Background(), `
 				SELECT coalesce(source_topic_id::text, '')
 				FROM agent_bot_memory_entries
 				WHERE workspace_id = $1 AND agent_id = $2 AND summary = '标准话题里提炼的长期偏好'
 				LIMIT 1`, wsID, agentID).Scan(&srcTopic)
-			if err == nil && srcTopic == stdTopicID {
+			err2 := env.pool.QueryRow(context.Background(), `
+				SELECT status FROM agent_bot_memory_entries
+				WHERE workspace_id = $1 AND agent_id = $2 AND id = $3`,
+				wsID, agentID, eCanaryID).Scan(&oldStatus)
+			if err1 == nil && srcTopic == stdTopicID && err2 == nil && oldStatus == "superseded" {
 				break
 			}
 		}
 		time.Sleep(30 * time.Millisecond)
+	}
+	if !sawExistingMemories.Load() {
+		t.Fatalf("expected distillation request to include existing memory context with ID %s", eCanaryID)
 	}
 	var distilledSourceTopic string
 	if err := env.pool.QueryRow(context.Background(), `
@@ -303,6 +358,13 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 		LIMIT 1`, wsID, agentID).Scan(&distilledSourceTopic); err != nil || distilledSourceTopic != stdTopicID {
 		t.Fatalf("expected auto-distilled memory from standard topic %s, got (%q, err=%v, calls=%d)",
 			stdTopicID, distilledSourceTopic, err, chatCalls.Load())
+	}
+	var canaryStatus string
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT status FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND id = $3`,
+		wsID, agentID, eCanaryID).Scan(&canaryStatus); err != nil || canaryStatus != "superseded" {
+		t.Fatalf("expected distillation to supersede %s, got status=%q err=%v", eCanaryID, canaryStatus, err)
 	}
 	env.bots.SetLLM(nil)
 
