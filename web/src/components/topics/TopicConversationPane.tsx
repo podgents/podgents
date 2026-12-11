@@ -681,15 +681,16 @@ export function TopicConversationPane({
       if (!agentObj && !topicLocalSessions.some((s) => s.agentId === participant.id)) continue;
       const hasLocalActive = topicLocalSessions.some((s) => s.active && (!s.agentId || s.agentId === participant.id));
       const hasRunActive = conversation.runs.some((r) => r.agent_id === participant.id && isActiveRun(r.state));
+      const poolOnly = (isOfficial || isOtherUsersDesktop) && canRemoteVDesktop;
       list.push({
         id: participant.id,
         name: entry.name,
         avatar: entry.avatar,
         active: hasLocalActive || hasRunActive,
         virtualDesktopEnabled: Boolean(machine?.virtual_desktop?.enabled || canRemoteVDesktop),
-        officialBotPoolOnly: isOfficial && canRemoteVDesktop,
+        officialBotPoolOnly: poolOnly,
         machineName: machine?.name,
-        machineState: isOfficial && canRemoteVDesktop ? "online" : (machine?.daemon_state ?? agentObj?.runtime?.machine_state ?? "unknown"),
+        machineState: poolOnly ? "online" : (machine?.daemon_state ?? agentObj?.runtime?.machine_state ?? "unknown"),
       });
     }
     return list;
@@ -753,8 +754,13 @@ export function TopicConversationPane({
     return matched ?? null;
   }, [topicLocalSessions, effectiveStageAgent]);
 
+  const isOtherUsersDesktop = Boolean(
+    selectedAgentMachine?.kind === "desktop" &&
+      selectedAgentMachine.owner_user_id &&
+      selectedAgentMachine.owner_user_id !== currentUserId,
+  );
   const availableSurfaces = useMemo<TopicStageSurface[]>(() => {
-    if (effectiveStageAgent?.officialBotPoolOnly) return ["virtual"];
+    if (effectiveStageAgent?.officialBotPoolOnly || isOtherUsersDesktop) return ["virtual"];
     const list: TopicStageSurface[] = ["browser"];
     if (effectiveStageAgent?.virtualDesktopEnabled || topicLocalSessions.some((s) => s.kind === "virtual")) {
       list.push("virtual");
@@ -762,6 +768,7 @@ export function TopicConversationPane({
     if (
       supportsHostDesktopSurface(selectedAgentMachine, {
         isOfficial: effectiveStageAgent?.officialBotPoolOnly,
+        isOtherUsersDesktop,
         hasLocalDesktopSession: Boolean(localDesktopSession),
       })
     ) {
@@ -771,6 +778,7 @@ export function TopicConversationPane({
   }, [
     effectiveStageAgent?.officialBotPoolOnly,
     effectiveStageAgent?.virtualDesktopEnabled,
+    isOtherUsersDesktop,
     topicLocalSessions,
     selectedAgentMachine,
     localDesktopSession,

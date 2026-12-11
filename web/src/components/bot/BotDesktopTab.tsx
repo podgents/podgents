@@ -123,7 +123,7 @@ export function BotDesktopTab({
   });
   const availableSurfaces: BotStageSurface[] =
     stageSurfaces ??
-    (isOfficial
+    (isOfficial || (isOtherUsersDesktop && isRemotePoolMode)
       ? isRemotePoolMode
         ? ["virtual"]
         : []

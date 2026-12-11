@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/daemon/desktopgate"
@@ -390,12 +391,8 @@ func runHostDesktopInputCLI(ctx context.Context, binary, dataDir string, origin 
 		}
 
 	case "input_keyboard":
-		switch input.EventType {
-		case "char":
-			if input.Text == "" {
-				return nil
-			}
-			if err := run(input.Text, "clipboard-set", "--stdin"); err != nil {
+		pasteText := func(text string) error {
+			if err := run(text, "clipboard-set", "--stdin"); err != nil {
 				return err
 			}
 			pasteCombo := "ctrl+v"
@@ -403,7 +400,17 @@ func runHostDesktopInputCLI(ctx context.Context, binary, dataDir string, origin 
 				pasteCombo = "cmd+v"
 			}
 			return run("", "--headed", "press", pasteCombo)
+		}
+		switch input.EventType {
+		case "char":
+			if input.Text == "" {
+				return nil
+			}
+			return pasteText(input.Text)
 		case "keyDown":
+			if input.Text != "" && input.Modifiers&^8 == 0 {
+				return pasteText(input.Text)
+			}
 			combo := formatHostDesktopKeyCombo(input.Key, input.Modifiers)
 			if combo == "" {
 				return nil
@@ -496,7 +503,7 @@ func formatHostDesktopKeyCombo(key string, modifiers int) string {
 		mapped = "pagedown"
 	default:
 		lower := strings.ToLower(trimmed)
-		if len(trimmed) == 1 {
+		if utf8.RuneCountInString(trimmed) == 1 {
 			mapped = lower
 		} else if strings.HasPrefix(lower, "f") && len(lower) <= 3 {
 			mapped = lower
@@ -520,8 +527,8 @@ func formatHostDesktopKeyCombo(key string, modifiers int) string {
 		}
 	}
 	if modifiers&8 != 0 {
-		// Preserve Shift on chords and uppercase single letters.
-		if len(trimmed) > 1 || (trimmed >= "A" && trimmed <= "Z") || modifiers&^8 != 0 {
+		// Preserve Shift on chords, named keys, and uppercase single letters.
+		if utf8.RuneCountInString(trimmed) > 1 || (trimmed >= "A" && trimmed <= "Z") || modifiers&^8 != 0 {
 			parts = append(parts, "shift")
 		}
 	}

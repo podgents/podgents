@@ -359,14 +359,14 @@ export function BotWorkbench({
     isOtherUsersDesktop,
   });
   const availableStageSurfaces = useMemo<BotStageSurface[]>(() => {
-    if (isOfficialRuntime) {
+    if (isOfficialRuntime || (isOtherUsersDesktop && isRemotePoolMode)) {
       return isRemotePoolMode ? ["virtual"] : [];
     }
     const list: BotStageSurface[] = ["browser"];
     if (virtualDesktopEnabled) list.push("virtual");
     if (hostDesktopSupported) list.push("desktop");
     return list;
-  }, [isOfficialRuntime, isRemotePoolMode, virtualDesktopEnabled, hostDesktopSupported]);
+  }, [isOfficialRuntime, isOtherUsersDesktop, isRemotePoolMode, virtualDesktopEnabled, hostDesktopSupported]);
   const surfaceForSession = (sessionName?: string | null): BotStageSurface | null => {
     if (!sessionName) return null;
     if (isVirtualDesktopStageSession(sessionName)) {

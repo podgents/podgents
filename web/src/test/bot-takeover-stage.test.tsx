@@ -473,6 +473,38 @@ describe("BotDesktopTab and BotStageDialog", () => {
     expect(screen.getByRole("button", { name: "重连" })).toBeInTheDocument();
   });
 
+  it("exposes only virtual surface when viewing another user's desktop host with remote pool enabled", () => {
+    wrap(
+      <BotDesktopTab
+        agent={{ ...AGENT, machine_id: "m-desktop" }}
+        machine={DESKTOP_MACHINE}
+        status={{
+          ...BOT_STATUS,
+          virtual_desktop: {
+            available: true,
+            mode: "remote",
+            source: "pool",
+            pool_ready: true,
+            pool_machines: 1,
+            pool_capacity: 4,
+            pool_in_use: 1,
+            instance: null,
+          },
+        }}
+        liveStage={makeLiveStage(false)}
+        remoteStage={makeRemoteStage({ sessionName: "vdesktop", streamState: "waiting_session", frame: null })}
+        stageSurface="virtual"
+        onStageSurfaceChange={vi.fn()}
+        currentUserId="u-other"
+      />,
+    );
+
+    expect(screen.queryByRole("tab", { name: "浏览器" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "本机桌面" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "虚拟桌面" })).toBeNull();
+    expect(screen.getAllByText("等待虚拟桌面启动").length).toBeGreaterThan(0);
+  });
+
   it("supports floating PiP mini-window collapse, restore, and docking back to embedded", () => {
     const onDock = vi.fn();
     const onExpand = vi.fn();

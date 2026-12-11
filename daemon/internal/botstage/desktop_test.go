@@ -40,6 +40,8 @@ func TestFormatHostDesktopKeyCombo(t *testing.T) {
 		{"c", 2, "ctrl+c"},
 		{"A", 8, "shift+a"},
 		{"Tab", 8, "shift+tab"},
+		{"!", 8, "!"},
+		{"中", 8, "中"},
 		{"Shift", 8, ""},
 		{"Control", 2, ""},
 	}
@@ -107,7 +109,8 @@ case "$1" in
     echo '{"ok":true}'
     ;;
   clipboard-set)
-    cat > /dev/null
+    body=$(cat)
+    echo "clipboard:$body" >> "` + logPath + `"
     echo '{"ok":true}'
     ;;
   *)
@@ -176,14 +179,27 @@ esac
 	client.queueInput(controlplane.BotStageInput{
 		Seq: 2, Type: "input_keyboard", EventType: "keyDown", Key: "Enter",
 	})
+	client.queueInput(controlplane.BotStageInput{
+		Seq: 3, Type: "input_keyboard", EventType: "keyDown", Key: "@", Text: "@", Modifiers: 8,
+	})
+	client.queueInput(controlplane.BotStageInput{
+		Seq: 4, Type: "input_keyboard", EventType: "keyDown", Key: "中", Text: "中",
+	})
 
+	pasteCombo := "ctrl+v"
+	if runtime.GOOS == "darwin" {
+		pasteCombo = "cmd+v"
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	var logged string
 	for time.Now().Before(deadline) {
 		if data, err := os.ReadFile(logPath); err == nil {
 			logged = string(data)
 			if strings.Contains(logged, "--headed mouse-click --xy=350,230 --button left --count 1") &&
-				strings.Contains(logged, "--headed press return") {
+				strings.Contains(logged, "--headed press return") &&
+				strings.Contains(logged, "clipboard:@") &&
+				strings.Contains(logged, "clipboard:中") &&
+				strings.Contains(logged, "--headed press "+pasteCombo) {
 				break
 			}
 		}
@@ -194,6 +210,12 @@ esac
 	}
 	if !strings.Contains(logged, "--headed press return") {
 		t.Fatalf("expected keyboard press invocation, log:\n%s", logged)
+	}
+	if !strings.Contains(logged, "clipboard:@") || !strings.Contains(logged, "clipboard:中") {
+		t.Fatalf("expected shifted symbol and Unicode keyDown text to use clipboard paste, log:\n%s", logged)
+	}
+	if strings.Contains(logged, "--headed press shift+@") || strings.Contains(logged, "--headed press shift+中") {
+		t.Fatalf("shifted symbol or Unicode text must not invoke press combo, log:\n%s", logged)
 	}
 
 	client.markClosed()
