@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -53,6 +54,19 @@ func (s *Service) PollFeishuQR(ctx context.Context, workspaceID, agentID string,
 		return QRPollResponse{Status: "approved"}, nil
 	}
 
+	// Return the existing integration idempotently when the same QR approval is polled more than once.
+	if existing, found, findErr := s.findByProviderAppID(ctx, workspaceID, agentID, ProviderFeishu, polled.ClientID, true); findErr != nil {
+		return QRPollResponse{}, findErr
+	} else if found {
+		if polled.UserOpenID != "" && actor.UserID != "" {
+			_ = s.upsertExternalIdentity(ctx, workspaceID, actor.UserID, ProviderFeishu, polled.UserOpenID, "", "", "", "")
+		}
+		return QRPollResponse{
+			Status:      "approved",
+			Integration: &existing,
+		}, nil
+	}
+
 	cfg := map[string]any{
 		"region": region,
 		"app_id": polled.ClientID,
@@ -82,6 +96,19 @@ func (s *Service) PollFeishuQR(ctx context.Context, workspaceID, agentID string,
 		DelegatedBy:    actor.UserID,
 	}, meta)
 	if err != nil {
+		// Handle concurrent QR polls that raced past the initial lookup before the transaction lock.
+		var apiErr *v1.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == v1.ErrConflict && apiErr.Details["reason"] == "integration_app_already_exists" {
+			if existing, found, findErr := s.findByProviderAppID(ctx, workspaceID, agentID, ProviderFeishu, polled.ClientID, true); findErr == nil && found {
+				if polled.UserOpenID != "" && actor.UserID != "" {
+					_ = s.upsertExternalIdentity(ctx, workspaceID, actor.UserID, ProviderFeishu, polled.UserOpenID, "", "", "", "")
+				}
+				return QRPollResponse{
+					Status:      "approved",
+					Integration: &existing,
+				}, nil
+			}
+		}
 		return QRPollResponse{}, err
 	}
 

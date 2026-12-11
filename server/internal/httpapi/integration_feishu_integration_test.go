@@ -374,6 +374,42 @@ func TestFeishuAgentIntegrationHubBidirectionalPushAndAlerts(t *testing.T) {
 	if str(qrPoll2.body, "status") != "approved" {
 		t.Fatalf("second poll status = %q, want approved", str(qrPoll2.body, "status"))
 	}
+	qrIntg, _ := qrPoll2.body["integration"].(map[string]any)
+	qrIntgID := str(qrIntg, "id")
+	if qrIntgID == "" {
+		t.Fatalf("expected created integration id in approved poll response: %s", qrPoll2.raw)
+	}
+
+	// Re-polling an already approved QR session must be idempotent and return the existing integration.
+	qrPoll3 := env.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/integrations/feishu/qr/poll", token, map[string]any{
+		"region":      "feishu",
+		"device_code": deviceCode,
+		"name":        "QR Feishu Bot",
+	})
+	expectStatus(t, qrPoll3, http.StatusOK, "qr poll replay")
+	if str(qrPoll3.body, "status") != "approved" {
+		t.Fatalf("replay poll status = %q, want approved", str(qrPoll3.body, "status"))
+	}
+	qrIntgReplay, _ := qrPoll3.body["integration"].(map[string]any)
+	if str(qrIntgReplay, "id") != qrIntgID {
+		t.Fatalf("replay poll returned different integration id %q, want %q", str(qrIntgReplay, "id"), qrIntgID)
+	}
+	listAfterQR := env.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/integrations", token, nil)
+	expectStatus(t, listAfterQR, http.StatusOK, "list integrations after qr replay")
+	if items, _ := listAfterQR.body["items"].([]any); len(items) != 1 {
+		t.Fatalf("expected 1 integration after qr replay, got %d: %s", len(items), listAfterQR.raw)
+	}
+
+	// Manually creating another integration with the same app_id on the same agent must fail with conflict.
+	dupManual := env.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/integrations", token, map[string]any{
+		"provider":        "feishu",
+		"name":            "Duplicate QR App",
+		"connection_mode": "websocket",
+		"config":          map[string]any{"region": "feishu", "app_id": "cli_qr_app_1"},
+		"secrets":         map[string]string{"app_secret": "sec_qr_app_1"},
+	})
+	expectStatus(t, dupManual, http.StatusConflict, "duplicate app_id manual create")
+
 	// Verify auto-bound Feishu external identity exists.
 	identResp := env.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/external-identities", token, nil)
 	expectStatus(t, identResp, http.StatusOK, "list external identities")
@@ -870,6 +906,97 @@ func TestFeishuAgentIntegrationHubBidirectionalPushAndAlerts(t *testing.T) {
 	expectStatus(t, privThreads, http.StatusOK, "list private agent threads after unauthorized /new")
 	if items, _ := privThreads.body["items"].([]any); len(items) != 1 {
 		t.Fatalf("expected unauthorized /new to leave private agent thread intact, got %d threads: %s", len(items), privThreads.raw)
+	}
+}
+
+func TestFeishuQRPollConcurrentDeduplication(t *testing.T) {
+	env, _, _, fakeFeishu := newIntegrationTestEnv(t, "intg_feishu_qr_dedupe")
+
+	reg := env.request(http.MethodPost, "/api/v1/auth/register", "", authBody("qr-dedupe@example.test", "correct horse battery", "QR Owner"))
+	expectStatus(t, reg, http.StatusCreated, "register owner")
+	token := str(reg.body, "token")
+
+	wsResp := env.request(http.MethodPost, "/api/v1/workspaces", token, map[string]any{"name": "QR Dedupe Lab"})
+	expectStatus(t, wsResp, http.StatusCreated, "create workspace")
+	ws := str(wsResp.body, "id")
+
+	connect := env.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/machines/connect-tokens", token, nil)
+	expectStatus(t, connect, http.StatusCreated, "connect token")
+	enrolled := env.request(http.MethodPost, "/api/v1/machines/enroll", "", map[string]any{
+		"token": str(connect.body, "token"), "name": "qr-host", "os": "darwin", "arch": "arm64",
+		"daemon_version": "0.1.0", "capacity": 4,
+	})
+	expectStatus(t, enrolled, http.StatusCreated, "enroll machine")
+	machineID, machineToken := str(enrolled.body, "machine_id"), str(enrolled.body, "machine_token")
+	hb := env.request(http.MethodPost, "/api/v1/machines/heartbeat", machineToken, map[string]any{
+		"daemon_version": "0.1.0", "daemon_state": "online", "capacity": 4,
+		"tools": []map[string]any{
+			{"tool": "claude-code", "installed": true, "version": "2.1.0", "authenticated": true, "version_supported": true},
+		},
+	})
+	expectStatus(t, hb, http.StatusOK, "machine heartbeat")
+
+	agentResp := env.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/agents", token, map[string]any{
+		"name":        "QR Dedupe Bot",
+		"visibility":  "public",
+		"machine_id":  machineID,
+		"tool":        "claude-code",
+		"role_prompt": "Assistant",
+	})
+	expectStatus(t, agentResp, http.StatusCreated, "create agent")
+	agentID := str(agentResp.body, "id")
+
+	qrBegin := env.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/integrations/feishu/qr/begin", token, map[string]any{"region": "feishu"})
+	expectStatus(t, qrBegin, http.StatusOK, "qr begin")
+	deviceCode := str(qrBegin.body, "device_code")
+
+	// Advance mock past the initial pending hit so all concurrent polls receive approval.
+	fakeFeishu.mu.Lock()
+	fakeFeishu.qrPollHit = 1
+	fakeFeishu.mu.Unlock()
+
+	const workers = 4
+	results := make([]response, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			<-start
+			results[idx] = env.request(http.MethodPost, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/integrations/feishu/qr/poll", token, map[string]any{
+				"region":      "feishu",
+				"device_code": deviceCode,
+				"name":        "QR Feishu Bot",
+			})
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var sharedID string
+	for i, res := range results {
+		expectStatus(t, res, http.StatusOK, "concurrent qr poll")
+		if str(res.body, "status") != "approved" {
+			t.Fatalf("worker %d status = %q, want approved", i, str(res.body, "status"))
+		}
+		intg, _ := res.body["integration"].(map[string]any)
+		id := str(intg, "id")
+		if id == "" {
+			t.Fatalf("worker %d missing integration id: %s", i, res.raw)
+		}
+		if sharedID == "" {
+			sharedID = id
+		} else if id != sharedID {
+			t.Fatalf("worker %d created duplicate integration %q, want %q", i, id, sharedID)
+		}
+	}
+
+	listResp := env.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/integrations", token, nil)
+	expectStatus(t, listResp, http.StatusOK, "list integrations after concurrent polls")
+	if items, _ := listResp.body["items"].([]any); len(items) != 1 {
+		t.Fatalf("expected exactly 1 integration after %d concurrent polls, got %d: %s", workers, len(items), listResp.raw)
 	}
 }
 

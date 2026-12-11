@@ -108,6 +108,46 @@ export function FeishuIntegrationModal({
   const [qrRemaining, setQrRemaining] = useState(0);
   const [qrFailure, setQrFailure] = useState<ApiFailure | null>(null);
   const qrTimerRef = useRef<number | null>(null);
+  const qrExpiresAtRef = useRef(0);
+  const qrBeginSeqRef = useRef(0);
+  const qrBeginAbortRef = useRef<AbortController | null>(null);
+
+  // Keep latest client config, form fields, and callbacks in a ref so parent re-renders
+  // never restart the active QR session or cancel an in-flight poll request.
+  const qrLiveRef = useRef({
+    config,
+    ws,
+    agentId,
+    region,
+    name,
+    agentName,
+    sessionMode,
+    groupPolicy,
+    replyFormat,
+    replyInThread,
+    identityMode,
+    onSaved,
+    onClose,
+    toast,
+    t,
+  });
+  qrLiveRef.current = {
+    config,
+    ws,
+    agentId,
+    region,
+    name,
+    agentName,
+    sessionMode,
+    groupPolicy,
+    replyFormat,
+    replyInThread,
+    identityMode,
+    onSaved,
+    onClose,
+    toast,
+    t,
+  };
 
   // Bound threads state (edit mode).
   const [threads, setThreads] = useState<IntegrationThreadBinding[]>([]);
@@ -154,16 +194,25 @@ export function FeishuIntegrationModal({
 
   // Start Feishu QR provisioning session when create modal opens on QR tab.
   const startQR = useCallback(async (targetRegion: "feishu" | "lark") => {
-    if (!ws || !agentId) return;
+    const { config: liveConfig, ws: liveWs, agentId: liveAgentId } = qrLiveRef.current;
+    if (!liveWs || !liveAgentId) return;
+    qrBeginAbortRef.current?.abort();
+    const controller = new AbortController();
+    qrBeginAbortRef.current = controller;
+    const seq = ++qrBeginSeqRef.current;
+
     setQrStatus("loading");
     setQrFailure(null);
     setQrState(null);
     try {
-      const res = await beginFeishuQR(config, ws, agentId, targetRegion);
+      const res = await beginFeishuQR(liveConfig, liveWs, liveAgentId, targetRegion, controller.signal);
+      if (seq !== qrBeginSeqRef.current || controller.signal.aborted) return;
+      qrExpiresAtRef.current = Date.now() + res.expires_in * 1000;
       setQrState(res);
       setQrRemaining(res.expires_in);
       setQrStatus("pending");
     } catch (err) {
+      if (seq !== qrBeginSeqRef.current || controller.signal.aborted) return;
       setQrStatus("idle");
       setQrFailure(
         err instanceof ApiFailure
@@ -177,57 +226,89 @@ export function FeishuIntegrationModal({
             }),
       );
     }
-  }, [config, ws, agentId]);
+  }, []);
 
   useEffect(() => {
-    if (!open || isEdit || createTab !== "qr") return;
+    if (!open || isEdit || createTab !== "qr") {
+      qrBeginSeqRef.current += 1;
+      qrBeginAbortRef.current?.abort();
+      qrBeginAbortRef.current = null;
+      if (!open) {
+        setQrState(null);
+        setQrStatus("idle");
+        setQrRemaining(0);
+        setQrFailure(null);
+      }
+      return;
+    }
     void startQR(region);
-  }, [open, isEdit, createTab, region, startQR]);
+    return () => {
+      qrBeginSeqRef.current += 1;
+      qrBeginAbortRef.current?.abort();
+      qrBeginAbortRef.current = null;
+    };
+  }, [open, isEdit, createTab, region, ws, agentId, startQR]);
 
-  // Countdown + polling for active QR session.
+  // Countdown + polling for active QR session; depends only on QR session lifecycle
+  // so unrelated parent re-renders cannot starve polling or discard an approval response.
   useEffect(() => {
     if (!open || isEdit || createTab !== "qr" || qrStatus !== "pending" || !qrState) return;
     let cancelled = false;
+    let settled = false;
+    const controller = new AbortController();
+    const deviceCode = qrState.device_code;
+    const sessionRegion = qrState.region === "lark" ? "lark" : "feishu";
+    const expiresAt = qrExpiresAtRef.current || Date.now() + qrState.expires_in * 1000;
+
     const countdown = window.setInterval(() => {
-      setQrRemaining((prev) => {
-        if (prev <= 1) {
-          setQrStatus("expired");
-          return 0;
-        }
-        return prev - 1;
-      });
+      const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      setQrRemaining(left);
+      if (left <= 0 && !settled) {
+        settled = true;
+        setQrStatus("expired");
+      }
     }, 1000);
 
     const pollIntervalMs = Math.max(2, qrState.interval || 3) * 1000;
     const runPoll = async () => {
-      if (cancelled) return;
+      if (cancelled || settled) return;
+      const live = qrLiveRef.current;
       try {
-        const res = await pollFeishuQR(config, ws, agentId, {
-          region,
-          device_code: qrState.device_code,
-          name: name.trim() || `${agentName} · Feishu`,
-          session_mode: sessionMode,
-          group_policy: groupPolicy,
-          reply_format: replyFormat,
-          reply_in_thread: replyInThread,
-          identity_mode: identityMode,
-        });
-        if (cancelled) return;
+        const res = await pollFeishuQR(
+          live.config,
+          live.ws,
+          live.agentId,
+          {
+            region: sessionRegion,
+            device_code: deviceCode,
+            name: live.name.trim() || `${live.agentName} · Feishu`,
+            session_mode: live.sessionMode,
+            group_policy: live.groupPolicy,
+            reply_format: live.replyFormat,
+            reply_in_thread: live.replyInThread,
+            identity_mode: live.identityMode,
+          },
+          controller.signal,
+        );
+        if (cancelled || settled) return;
         if (res.status === "approved") {
+          settled = true;
+          const after = qrLiveRef.current;
           setQrStatus("approved");
-          toast({ message: t("integrations.toast.created") });
-          onSaved();
-          onClose();
+          after.toast({ message: after.t("integrations.toast.created") });
+          after.onSaved();
+          after.onClose();
           return;
         }
         if (res.status === "expired" || res.status === "denied") {
+          settled = true;
           setQrStatus(res.status);
           return;
         }
       } catch {
         // Keep polling transiently until user refreshes or code expires.
       }
-      if (!cancelled) {
+      if (!cancelled && !settled) {
         qrTimerRef.current = window.setTimeout(() => void runPoll(), pollIntervalMs);
       }
     };
@@ -235,13 +316,14 @@ export function FeishuIntegrationModal({
 
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearInterval(countdown);
       if (qrTimerRef.current !== null) {
         window.clearTimeout(qrTimerRef.current);
         qrTimerRef.current = null;
       }
     };
-  }, [open, isEdit, createTab, qrStatus, qrState, config, ws, agentId, region, name, agentName, sessionMode, groupPolicy, replyFormat, replyInThread, identityMode, onSaved, onClose, toast, t]);
+  }, [open, isEdit, createTab, qrStatus, qrState]);
 
   // Load bound threads when switching to Threads tab in edit mode.
   const loadThreads = useCallback(async () => {
