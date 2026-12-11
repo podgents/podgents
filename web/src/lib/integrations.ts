@@ -299,10 +299,12 @@ export function beginFeishuQR(
   workspaceId: string,
   agentId: string,
   region: "feishu" | "lark",
+  signal?: AbortSignal,
 ) {
   return request<FeishuQRBeginResult>(config, agentIntegrationsPath(workspaceId, agentId, "/feishu/qr/begin"), {
     method: "POST",
     body: { region },
+    signal,
   });
 }
 
@@ -320,10 +322,12 @@ export function pollFeishuQR(
     reply_in_thread?: boolean;
     identity_mode?: string;
   },
+  signal?: AbortSignal,
 ) {
   return request<FeishuQRPollResult>(config, agentIntegrationsPath(workspaceId, agentId, "/feishu/qr/poll"), {
     method: "POST",
     body,
+    signal,
   });
 }
 

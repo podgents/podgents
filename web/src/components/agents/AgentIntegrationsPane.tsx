@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MessageSquare, Pencil, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
@@ -73,6 +73,9 @@ export function AgentIntegrationsPane({
   const [deleting, setDeleting] = useState<AgentIntegration | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+
   const load = useCallback(async (silent = false) => {
     if (!ws || !agent.id) return;
     if (!silent) setLoading(true);
@@ -100,6 +103,16 @@ export function AgentIntegrationsPane({
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  const handleModalClose = useCallback(() => {
+    setModalOpen(false);
+    setEditing(null);
+  }, []);
+
+  const handleModalSaved = useCallback(() => {
+    void load(true);
+    onChangedRef.current();
   }, [load]);
 
   const handleToggle = async (item: AgentIntegration, nextEnabled: boolean) => {
@@ -380,14 +393,8 @@ export function AgentIntegrationsPane({
         editing={editing}
         initialTab={initialTab}
         members={members}
-        onClose={() => {
-          setModalOpen(false);
-          setEditing(null);
-        }}
-        onSaved={() => {
-          void load(true);
-          onChanged();
-        }}
+        onClose={handleModalClose}
+        onSaved={handleModalSaved}
       />
 
       <ConfirmDialog

@@ -158,6 +158,7 @@ export const errorsMessages = {
     "error.reason.conflict.interaction_already_submitted": "该交互卡片已提交。",
     "error.reason.forbidden.owner_only": "仅话题负责人可提交此项。",
     "error.reason.invalid_argument.confirm_text_mismatch": "输入的确认文本不匹配。",
+    "error.reason.conflict.integration_app_already_exists": "该应用已接入当前智能体。",
   },
   en: {
     "error.agent_usage_denied": "Only the creator can trigger a private agent",
@@ -315,5 +316,6 @@ export const errorsMessages = {
     "error.reason.conflict.interaction_already_submitted": "This interactive card has already been submitted.",
     "error.reason.forbidden.owner_only": "Only the topic owner can submit this card.",
     "error.reason.invalid_argument.confirm_text_mismatch": "Confirmation text does not match.",
+    "error.reason.conflict.integration_app_already_exists": "This app is already connected to this agent.",
   },
 };
