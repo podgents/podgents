@@ -145,6 +145,12 @@ func TestClientTokenCacheBotInfoAndMessaging(t *testing.T) {
 				"code": 0,
 				"data": map[string]any{"reaction_id": "rx_1"},
 			})
+		case "/open-apis/im/v1/messages/om_parent/reactions/rx_1":
+			if r.Method != http.MethodDelete {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "ok"})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -166,7 +172,7 @@ func TestClientTokenCacheBotInfoAndMessaging(t *testing.T) {
 	if lastMsg["receive_id"] != "oc_chat_1" {
 		t.Fatalf("unexpected receive_id: %v", lastMsg["receive_id"])
 	}
-	replyID, err := client.ReplyMessage(context.Background(), "om_parent", "interactive", CardJSON(BuildAgentReplyCard("Dev", "Done", "", "")), true)
+	replyID, err := client.ReplyMessage(context.Background(), "om_parent", "interactive", CardJSON(BuildAgentReplyCard("Dev", "Done", "")), true)
 	if err != nil || replyID != "om_reply_1" {
 		t.Fatalf("ReplyMessage failed: id=%q err=%v", replyID, err)
 	}
@@ -174,8 +180,27 @@ func TestClientTokenCacheBotInfoAndMessaging(t *testing.T) {
 	if err != nil || rxID != "rx_1" {
 		t.Fatalf("AddReaction failed: id=%q err=%v", rxID, err)
 	}
+	if err := client.DeleteReaction(context.Background(), "om_parent", rxID); err != nil {
+		t.Fatalf("DeleteReaction failed: %v", err)
+	}
 	if tokenCalls.Load() != 1 {
 		t.Fatalf("expected tenant_access_token to be cached (1 call), got %d", tokenCalls.Load())
+	}
+}
+
+func TestBuildAgentReplyCardOmitsActionButtons(t *testing.T) {
+	card := BuildAgentReplyCard("Ops Bot", "All checks passed.", "footer note")
+	elements, ok := card["elements"].([]map[string]any)
+	if !ok || len(elements) != 2 {
+		t.Fatalf("expected markdown and note elements only, got %#v", card["elements"])
+	}
+	for _, el := range elements {
+		if el["tag"] == "action" {
+			t.Fatalf("unexpected action button element in agent reply card: %#v", el)
+		}
+	}
+	if strings.Contains(CardJSON(card), "在 PodGents 中查看") {
+		t.Fatalf("agent reply card must not include view-in-podgents button: %s", CardJSON(card))
 	}
 }
 

@@ -11,14 +11,20 @@ import (
 	"github.com/podgents/podgents/server/internal/feishu"
 )
 
-// HandleEvent implements events.Observer so agent replies, elevation requests, and terminal run failures
+// HandleEvent implements events.Observer so agent replies, elevation requests, and terminal run outcomes
 // on Feishu-bound topics are automatically delivered back to the linked Feishu chat/thread.
 func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 	if s == nil || s.pool == nil {
 		return
 	}
 	switch envelope.Type {
-	case v1.EventMessageCreated, v1.EventOperationRequested, v1.EventRunFailed:
+	case v1.EventMessageCreated,
+		v1.EventOperationRequested,
+		v1.EventRunFailed,
+		v1.EventRunSucceeded,
+		v1.EventRunCancelled,
+		v1.EventRunNoReply,
+		v1.EventRunResultUnknown:
 	default:
 		return
 	}
@@ -32,20 +38,43 @@ func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 			s.onOperationRequested(bgCtx, envelope)
 		case v1.EventRunFailed:
 			s.onRunFailed(bgCtx, envelope)
+		case v1.EventRunSucceeded, v1.EventRunCancelled, v1.EventRunNoReply, v1.EventRunResultUnknown:
+			s.onRunTerminalClearReactions(bgCtx, envelope)
 		}
 	}()
 }
 
 type boundThreadTarget struct {
+	ThreadID              string
 	IntegrationID         string
 	ExternalChatID        string
 	ChatType              string
 	LastExternalMessageID string
+	HasPendingReactions   bool
+}
+
+type pendingReaction struct {
+	MessageID  string `json:"message_id"`
+	ReactionID string `json:"reaction_id"`
+}
+
+func encodePendingReactionArray(msgID, reactionID string) []byte {
+	msgID = strings.TrimSpace(msgID)
+	reactionID = strings.TrimSpace(reactionID)
+	if msgID == "" || reactionID == "" {
+		return []byte("[]")
+	}
+	raw, err := json.Marshal([]pendingReaction{{MessageID: msgID, ReactionID: reactionID}})
+	if err != nil {
+		return []byte("[]")
+	}
+	return raw
 }
 
 func (s *Service) activeFeishuBindingsForTopic(ctx context.Context, workspaceID, topicID, agentID string) []boundThreadTarget {
 	rows, err := s.pool.Query(ctx, `
-		SELECT th.integration_id::text, th.external_chat_id, th.chat_type, th.last_external_message_id
+		SELECT th.id::text, th.integration_id::text, th.external_chat_id, th.chat_type, th.last_external_message_id,
+		       jsonb_array_length(th.pending_reactions) > 0
 		FROM agent_integration_threads th
 		JOIN agent_integrations i ON i.id = th.integration_id AND i.workspace_id = th.workspace_id
 		WHERE th.workspace_id = $1 AND th.topic_id = $2 AND th.agent_id = $3
@@ -58,11 +87,59 @@ func (s *Service) activeFeishuBindingsForTopic(ctx context.Context, workspaceID,
 	var out []boundThreadTarget
 	for rows.Next() {
 		var t boundThreadTarget
-		if rows.Scan(&t.IntegrationID, &t.ExternalChatID, &t.ChatType, &t.LastExternalMessageID) == nil {
+		if rows.Scan(&t.ThreadID, &t.IntegrationID, &t.ExternalChatID, &t.ChatType, &t.LastExternalMessageID, &t.HasPendingReactions) == nil {
 			out = append(out, t)
 		}
 	}
 	return out
+}
+
+func (s *Service) clearThreadPendingReactions(ctx context.Context, threadID string, client *feishu.Client) {
+	if s == nil || s.pool == nil || threadID == "" || client == nil {
+		return
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `
+		WITH prev AS (
+			SELECT id, pending_reactions
+			FROM agent_integration_threads
+			WHERE id = $1 AND jsonb_array_length(pending_reactions) > 0
+			FOR UPDATE
+		)
+		UPDATE agent_integration_threads t
+		SET pending_reactions = '[]'::jsonb, updated_at = now()
+		FROM prev
+		WHERE t.id = prev.id
+		RETURNING prev.pending_reactions`, threadID).Scan(&raw)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var items []pendingReaction
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return
+	}
+	for _, item := range items {
+		if item.MessageID == "" || item.ReactionID == "" {
+			continue
+		}
+		if err := client.DeleteReaction(ctx, item.MessageID, item.ReactionID); err != nil {
+			s.logger.Warn("feishu_delete_reaction_failed", "thread_id", threadID, "message_id", item.MessageID, "error", err)
+		}
+	}
+}
+
+func (s *Service) hasActiveAgentRun(ctx context.Context, workspaceID, topicID, agentID string) bool {
+	if s == nil || s.pool == nil || workspaceID == "" || topicID == "" || agentID == "" {
+		return false
+	}
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM runs
+			WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3
+			  AND state IN ('queued','leased','running','waiting')
+		)`, workspaceID, topicID, agentID).Scan(&exists)
+	return err == nil && exists
 }
 
 func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEnvelope) {
@@ -131,7 +208,6 @@ func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEn
 		client := s.clientForRow(row, secrets)
 		replyInThread := target.ChatType == "group" && boolVal(row.Config, "reply_in_thread", true)
 		replyFormat := stringVal(row.Config, "reply_format")
-		topicLink := s.topicURL(envelope.Subject.TopicID)
 
 		sendOne := func(msgType, content string) error {
 			var err error
@@ -147,16 +223,12 @@ func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEn
 
 		if strings.TrimSpace(body) != "" {
 			chunks := feishu.SplitMarkdownChunks(body, 26000)
-			for idx, chunk := range chunks {
+			for _, chunk := range chunks {
 				var err error
 				if replyFormat == ReplyFormatText {
 					err = sendOne("text", feishu.TextContentJSON(chunk))
 				} else {
-					link := ""
-					if idx == len(chunks)-1 {
-						link = topicLink
-					}
-					card := feishu.BuildAgentReplyCard(row.AgentName, chunk, link, "")
+					card := feishu.BuildAgentReplyCard(row.AgentName, chunk, "")
 					err = sendOne("interactive", feishu.CardJSON(card))
 				}
 				if err != nil {
@@ -190,6 +262,8 @@ func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEn
 				}
 			}
 		}
+
+		s.clearThreadPendingReactions(ctx, target.ThreadID, client)
 	}
 }
 
@@ -271,11 +345,37 @@ func (s *Service) onRunFailed(ctx context.Context, envelope v1.EventEnvelope) {
 		}
 		card := feishu.BuildNotificationCard("error", row.AgentName+" · 运行失败", detail, s.topicURL(envelope.Subject.TopicID), "查看运行详情")
 		replyInThread := target.ChatType == "group" && boolVal(row.Config, "reply_in_thread", true)
+		delivered := false
 		if target.LastExternalMessageID != "" {
 			if _, err := client.ReplyMessage(ctx, target.LastExternalMessageID, "interactive", feishu.CardJSON(card), replyInThread); err == nil {
-				continue
+				delivered = true
 			}
 		}
-		_, _ = client.SendMessage(ctx, "chat_id", target.ExternalChatID, "interactive", feishu.CardJSON(card))
+		if !delivered {
+			_, _ = client.SendMessage(ctx, "chat_id", target.ExternalChatID, "interactive", feishu.CardJSON(card))
+		}
+		if !s.hasActiveAgentRun(ctx, envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.AgentID) {
+			s.clearThreadPendingReactions(ctx, target.ThreadID, client)
+		}
+	}
+}
+
+func (s *Service) onRunTerminalClearReactions(ctx context.Context, envelope v1.EventEnvelope) {
+	if envelope.Subject.TopicID == "" || envelope.Subject.AgentID == "" {
+		return
+	}
+	if s.hasActiveAgentRun(ctx, envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.AgentID) {
+		return
+	}
+	targets := s.activeFeishuBindingsForTopic(ctx, envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.AgentID)
+	for _, target := range targets {
+		if !target.HasPendingReactions {
+			continue
+		}
+		row, secrets, err := s.loadIntegrationByID(ctx, target.IntegrationID)
+		if err != nil || !row.Enabled {
+			continue
+		}
+		s.clearThreadPendingReactions(ctx, target.ThreadID, s.clientForRow(row, secrets))
 	}
 }

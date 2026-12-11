@@ -226,8 +226,11 @@ func (s *Service) processFeishuMessage(ctx context.Context, row integrationRow, 
 	}
 
 	// Acknowledge receipt immediately with a Feishu emoji reaction when enabled.
+	reactionID := ""
 	if boolVal(row.Config, "reaction_ack", true) {
-		_, _ = client.AddReaction(ctx, msgID, "THINKING")
+		if id, rxErr := client.AddReaction(ctx, msgID, "THINKING"); rxErr == nil {
+			reactionID = strings.TrimSpace(id)
+		}
 	}
 
 	// Import any Feishu image/file attachments into PodGents workspace file storage.
@@ -240,8 +243,11 @@ func (s *Service) processFeishuMessage(ctx context.Context, row integrationRow, 
 	}
 
 	// Resolve or open the target PodGents topic.
-	topicID, isNewTopic, err := s.resolveOrCreateTopic(ctx, row, client, originUserID, chatID, chatType, threadKey, msgID, senderOpenID, body, bodyFormat, attachmentIDs)
+	topicID, isNewTopic, err := s.resolveOrCreateTopic(ctx, row, client, originUserID, chatID, chatType, threadKey, msgID, senderOpenID, reactionID, body, bodyFormat, attachmentIDs)
 	if err != nil {
+		if reactionID != "" {
+			_ = client.DeleteReaction(ctx, msgID, reactionID)
+		}
 		card := feishu.BuildNotificationCard("error", "消息投递失败", "未能将消息路由到 PodGents："+err.Error(), "", "")
 		_, _ = client.ReplyMessage(ctx, msgID, "interactive", feishu.CardJSON(card), replyInThread)
 		return err
@@ -271,18 +277,15 @@ func (s *Service) processFeishuMessage(ctx context.Context, row integrationRow, 
 			ClientMessageID: "feishu:" + msgID,
 		}, topic.RequestMeta{RequestID: "feishu-" + msgID, TraceID: "feishu-" + msgID})
 		if err != nil {
+			if reactionID != "" {
+				s.removePendingReaction(ctx, row.ID, chatID, threadKey, client, msgID, reactionID)
+			}
 			card := feishu.BuildNotificationCard("error", "消息投递失败", "未能将消息发送到对应话题："+err.Error(), s.topicURL(topicID), "打开话题")
 			_, _ = client.ReplyMessage(ctx, msgID, "interactive", feishu.CardJSON(card), replyInThread)
 			return err
 		}
 	}
 
-	// Keep thread binding fresh with latest inbound Feishu message ID so the agent's reply threads properly.
-	_, _ = s.pool.Exec(ctx, `
-		UPDATE agent_integration_threads
-		SET last_external_message_id = $2, last_sender_external_id = $3, last_activity_at = now(), updated_at = now()
-		WHERE integration_id = $1 AND external_chat_id = $4 AND external_thread_key = $5 AND active = true`,
-		row.ID, msgID, senderOpenID, chatID, threadKey)
 	return nil
 }
 
@@ -312,7 +315,7 @@ func (s *Service) handleSlashCommand(
 			"- `/bind` — 绑定你的 PodGents 账号",
 			"- `/help` — 查看指令说明",
 		}, "\n")
-		card := feishu.BuildAgentReplyCard(row.AgentName, help, s.agentURL(row.AgentID), "")
+		card := feishu.BuildAgentReplyCard(row.AgentName, help, "")
 		_, err := client.ReplyMessage(ctx, msgID, "interactive", feishu.CardJSON(card), replyInThread)
 		return true, err
 
@@ -323,6 +326,7 @@ func (s *Service) handleSlashCommand(
 		if _, allowed, err := s.resolveAndAuthorizeFeishuSender(ctx, row, client, chatID, msgID, senderOpenID, senderUnionID, ev.Sender.TenantKey, boundUserID, isBound, replyInThread); !allowed {
 			return true, err
 		}
+		s.clearActiveThreadPendingReactions(ctx, row.ID, chatID, threadKey, client)
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE agent_integration_threads SET active = false, updated_at = now()
 			WHERE integration_id = $1 AND external_chat_id = $2 AND external_thread_key = $3 AND active = true`,
@@ -340,11 +344,12 @@ func (s *Service) handleSlashCommand(
 		if title == "" {
 			title = "飞书话题 · " + row.AgentName
 		}
+		s.clearActiveThreadPendingReactions(ctx, row.ID, chatID, threadKey, client)
 		_, _ = s.pool.Exec(ctx, `
 			UPDATE agent_integration_threads SET active = false, updated_at = now()
 			WHERE integration_id = $1 AND external_chat_id = $2 AND external_thread_key = $3 AND active = true`,
 			row.ID, chatID, threadKey)
-		created, err := s.createBoundTopic(ctx, row, client, originUserID, chatID, chatType, threadKey, msgID, senderOpenID, title, title, "markdown", nil)
+		created, err := s.createBoundTopic(ctx, row, client, originUserID, chatID, chatType, threadKey, msgID, senderOpenID, "", title, title, "markdown", nil)
 		if err != nil {
 			card := feishu.BuildNotificationCard("error", "创建话题失败", err.Error(), "", "")
 			_, _ = client.ReplyMessage(ctx, msgID, "interactive", feishu.CardJSON(card), replyInThread)
@@ -393,11 +398,7 @@ func (s *Service) handleSlashCommand(
 			fmt.Sprintf("**运行中任务**：%d", activeRuns),
 			fmt.Sprintf("**账号身份**：%s", bindText),
 		}
-		link := s.topicURL(topicID)
-		if link == "" {
-			link = s.agentURL(row.AgentID)
-		}
-		card := feishu.BuildAgentReplyCard(row.AgentName+" · 状态", strings.Join(lines, "\n"), link, "")
+		card := feishu.BuildAgentReplyCard(row.AgentName+" · 状态", strings.Join(lines, "\n"), "")
 		_, err := client.ReplyMessage(ctx, msgID, "interactive", feishu.CardJSON(card), replyInThread)
 		return true, err
 
@@ -436,6 +437,8 @@ func (s *Service) handleSlashCommand(
 		msg := "当前没有正在运行的任务。"
 		if stopped > 0 {
 			msg = fmt.Sprintf("已请求停止 %d 个运行中的任务。", stopped)
+		} else {
+			s.clearActiveThreadPendingReactions(ctx, row.ID, chatID, threadKey, client)
 		}
 		card := feishu.BuildNotificationCard("info", "任务停止", msg, s.topicURL(topicID), "查看话题")
 		_, err = client.ReplyMessage(ctx, msgID, "interactive", feishu.CardJSON(card), replyInThread)
@@ -514,18 +517,19 @@ func (s *Service) resolveOrCreateTopic(
 	ctx context.Context,
 	row integrationRow,
 	client *feishu.Client,
-	originUserID, chatID, chatType, threadKey, msgID, senderOpenID, body, bodyFormat string,
+	originUserID, chatID, chatType, threadKey, msgID, senderOpenID, reactionID, body, bodyFormat string,
 	attachmentIDs []string,
 ) (string, bool, error) {
-	// 1. Reuse an existing active thread binding.
-	var existingTopicID string
+	// 1. Reuse an existing active thread binding and record latest message + pending reaction before posting.
+	var existingThreadID, existingTopicID string
 	err := s.pool.QueryRow(ctx, `
-		SELECT th.topic_id::text
+		SELECT th.id::text, th.topic_id::text
 		FROM agent_integration_threads th
 		JOIN topics t ON t.id = th.topic_id AND t.deleted_at IS NULL
 		WHERE th.integration_id = $1 AND th.external_chat_id = $2 AND th.external_thread_key = $3 AND th.active = true`,
-		row.ID, chatID, threadKey).Scan(&existingTopicID)
+		row.ID, chatID, threadKey).Scan(&existingThreadID, &existingTopicID)
 	if err == nil && existingTopicID != "" {
+		s.recordInboundThreadActivity(ctx, existingThreadID, msgID, senderOpenID, reactionID)
 		return existingTopicID, false, nil
 	}
 
@@ -537,14 +541,14 @@ func (s *Service) resolveOrCreateTopic(
 			WHERE workspace_id = $1 AND agent_id = $2 AND enabled = true`,
 			row.WorkspaceID, row.AgentID).Scan(&homeTopicID)
 		if homeTopicID != "" {
-			if err := s.saveThreadBinding(ctx, row, chatID, threadKey, chatType, "私聊", homeTopicID, msgID, senderOpenID); err == nil {
+			if err := s.saveThreadBinding(ctx, row, chatID, threadKey, chatType, "私聊", homeTopicID, msgID, senderOpenID, reactionID); err == nil {
 				return homeTopicID, false, nil
 			}
 		}
 	}
 
 	// 3. Create a fresh PodGents Topic and bind this chat/thread to it.
-	created, err := s.createBoundTopic(ctx, row, client, originUserID, chatID, chatType, threadKey, msgID, senderOpenID, "", body, bodyFormat, attachmentIDs)
+	created, err := s.createBoundTopic(ctx, row, client, originUserID, chatID, chatType, threadKey, msgID, senderOpenID, reactionID, "", body, bodyFormat, attachmentIDs)
 	if err != nil {
 		return "", false, err
 	}
@@ -555,7 +559,7 @@ func (s *Service) createBoundTopic(
 	ctx context.Context,
 	row integrationRow,
 	client *feishu.Client,
-	originUserID, chatID, chatType, threadKey, msgID, senderOpenID, explicitTitle, body, bodyFormat string,
+	originUserID, chatID, chatType, threadKey, msgID, senderOpenID, reactionID, explicitTitle, body, bodyFormat string,
 	attachmentIDs []string,
 ) (topic.Topic, error) {
 	if s.topics == nil {
@@ -616,24 +620,74 @@ func (s *Service) createBoundTopic(
 	if err != nil {
 		return topic.Topic{}, err
 	}
-	if err := s.saveThreadBinding(ctx, row, chatID, threadKey, chatType, chatName, created.ID, msgID, senderOpenID); err != nil {
+	if err := s.saveThreadBinding(ctx, row, chatID, threadKey, chatType, chatName, created.ID, msgID, senderOpenID, reactionID); err != nil {
 		return topic.Topic{}, err
 	}
 	return created, nil
 }
 
-func (s *Service) saveThreadBinding(ctx context.Context, row integrationRow, chatID, threadKey, chatType, chatName, topicID, msgID, senderOpenID string) error {
+func (s *Service) saveThreadBinding(ctx context.Context, row integrationRow, chatID, threadKey, chatType, chatName, topicID, msgID, senderOpenID, reactionID string) error {
+	pendingJSON := encodePendingReactionArray(msgID, reactionID)
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO agent_integration_threads (
 			workspace_id, integration_id, agent_id, external_chat_id, external_thread_key,
 			chat_type, chat_name, topic_id, last_external_message_id, last_sender_external_id,
-			last_activity_at, active
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::uuid,$9,$10,now(),true)
+			pending_reactions, last_activity_at, active
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11::jsonb,now(),true)
 		ON CONFLICT (integration_id, external_chat_id, external_thread_key) WHERE active = true
-		DO UPDATE SET topic_id = EXCLUDED.topic_id, last_external_message_id = EXCLUDED.last_external_message_id,
-		              last_sender_external_id = EXCLUDED.last_sender_external_id, last_activity_at = now(), updated_at = now()`,
-		row.WorkspaceID, row.ID, row.AgentID, chatID, threadKey, chatType, chatName, topicID, msgID, senderOpenID)
+		DO UPDATE SET topic_id = EXCLUDED.topic_id,
+		              last_external_message_id = EXCLUDED.last_external_message_id,
+		              last_sender_external_id = EXCLUDED.last_sender_external_id,
+		              pending_reactions = agent_integration_threads.pending_reactions || EXCLUDED.pending_reactions,
+		              last_activity_at = now(),
+		              updated_at = now()`,
+		row.WorkspaceID, row.ID, row.AgentID, chatID, threadKey, chatType, chatName, topicID, msgID, senderOpenID, pendingJSON)
 	return err
+}
+
+func (s *Service) recordInboundThreadActivity(ctx context.Context, threadID, msgID, senderOpenID, reactionID string) {
+	pendingJSON := encodePendingReactionArray(msgID, reactionID)
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE agent_integration_threads
+		SET last_external_message_id = $2,
+		    last_sender_external_id = $3,
+		    pending_reactions = pending_reactions || $4::jsonb,
+		    last_activity_at = now(),
+		    updated_at = now()
+		WHERE id = $1`,
+		threadID, msgID, senderOpenID, pendingJSON)
+}
+
+func (s *Service) removePendingReaction(ctx context.Context, integrationID, chatID, threadKey string, client *feishu.Client, msgID, reactionID string) {
+	if reactionID == "" {
+		return
+	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE agent_integration_threads
+		SET pending_reactions = COALESCE((
+			SELECT jsonb_agg(elem)
+			FROM jsonb_array_elements(pending_reactions) AS elem
+			WHERE elem->>'reaction_id' <> $4
+		), '[]'::jsonb),
+		    updated_at = now()
+		WHERE integration_id = $1 AND external_chat_id = $2 AND external_thread_key = $3 AND active = true`,
+		integrationID, chatID, threadKey, reactionID)
+	if client != nil && msgID != "" {
+		_ = client.DeleteReaction(ctx, msgID, reactionID)
+	}
+}
+
+func (s *Service) clearActiveThreadPendingReactions(ctx context.Context, integrationID, chatID, threadKey string, client *feishu.Client) {
+	var threadID string
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text FROM agent_integration_threads
+		WHERE integration_id = $1 AND external_chat_id = $2 AND external_thread_key = $3
+		  AND active = true AND jsonb_array_length(pending_reactions) > 0`,
+		integrationID, chatID, threadKey).Scan(&threadID)
+	if err != nil || threadID == "" {
+		return
+	}
+	s.clearThreadPendingReactions(ctx, threadID, client)
 }
 
 func (s *Service) importFeishuResources(ctx context.Context, workspaceID, userID string, client *feishu.Client, messageID string, resources []feishu.ParsedMessageResource) []string {
