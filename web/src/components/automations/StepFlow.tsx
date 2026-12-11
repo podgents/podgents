@@ -1676,24 +1676,14 @@ function FlowStepNode({
       data-error={errorKey ? "true" : undefined}
       style={{ "--node-tone": errorKey ? "var(--err)" : tone.color } as React.CSSProperties}
       className={cn(
-        "flow-node-card group/node relative w-full min-w-0 rounded-[14px] pl-4 pr-3.5 py-3",
+        "flow-node-card group/node relative w-full min-w-0 rounded-[14px] px-3.5 py-3",
         isRoot ? "max-w-[388px]" : "max-w-full",
         isDragging && "opacity-40",
       )}
     >
-      {/* Left vertical accent bar */}
-      <span
-        className="pointer-events-none absolute bottom-2.5 left-1.5 top-2.5 w-[3px] rounded-full transition-opacity duration-150"
-        style={{
-          background: errorKey ? "var(--err)" : tone.color,
-          opacity: selected || errorKey ? 1 : 0.45,
-        }}
-        aria-hidden="true"
-      />
-
       {!ctx.readOnly ? (
         <span
-          className="pointer-events-none absolute left-0.5 top-1/2 hidden -translate-y-1/2 text-ink-4 opacity-0 transition-opacity duration-150 group-hover/node:opacity-100 desk:block"
+          className="pointer-events-none absolute left-1 top-1/2 hidden -translate-y-1/2 text-ink-4 opacity-0 transition-opacity duration-150 group-hover/node:opacity-100 desk:block"
           aria-hidden="true"
         >
           <GripVertical className="h-3 w-3" />
