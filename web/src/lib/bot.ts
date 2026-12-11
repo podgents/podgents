@@ -152,11 +152,34 @@ export type BotDesktopSource = "auto" | "local" | "pool";
 export const DEFAULT_DESKTOP_PREFERENCE: BotDesktopPreference = "host_first";
 export const DEFAULT_DESKTOP_SOURCE: BotDesktopSource = "auto";
 export const VIRTUAL_DESKTOP_STAGE_SESSION = "vdesktop";
+export const HOST_DESKTOP_STAGE_SESSION = "desktop";
 
 /** Reports whether a stage session name targets either the local virtual desktop or a remote pool instance. */
 export function isVirtualDesktopStageSession(sessionName?: string | null): boolean {
   const s = (sessionName ?? "").trim();
   return s === VIRTUAL_DESKTOP_STAGE_SESSION || s.startsWith("vdesktop-");
+}
+
+/** Reports whether a stage session name targets the machine's host OS desktop. */
+export function isHostDesktopStageSession(sessionName?: string | null): boolean {
+  return (sessionName ?? "").trim() === HOST_DESKTOP_STAGE_SESSION;
+}
+
+/** Reports whether a machine exposes a host OS desktop surface alongside browser and virtual surfaces. */
+export function supportsHostDesktopSurface(
+  machine?: { kind?: string; os?: string; owner_user_id?: string } | null,
+  options?: {
+    isOfficial?: boolean;
+    isOtherUsersDesktop?: boolean;
+    hasLocalDesktopSession?: boolean;
+  },
+): boolean {
+  if (options?.isOfficial || options?.isOtherUsersDesktop) return false;
+  if (options?.hasLocalDesktopSession) return true;
+  if (!machine) return false;
+  if (machine.kind === "desktop") return true;
+  const os = (machine.os ?? "").toLowerCase();
+  return os === "darwin" || os === "windows";
 }
 
 export interface BotWakeInput {

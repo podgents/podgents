@@ -22,7 +22,6 @@ import { CommandPalette, useCommandShortcut } from "@/components/shell/CommandPa
 import { BotDrawer, TopbarBotDock } from "@/components/shell/BotDock"
 import {
   DesktopLiveStageProvider,
-  EmbeddedLiveStageDock,
   ForegroundRequestToastHost,
   TopbarLiveStagePill,
 } from "@/components/shell/DesktopLiveStageHost"
@@ -165,7 +164,6 @@ export function AppFrame({
             </header>
 
             <div className="min-h-0 flex-1 overflow-auto">{children}</div>
-            <EmbeddedLiveStageDock hasDesktopHeader={desktopHeader} />
             <ForegroundRequestToastHost />
           </SidebarInset>
 

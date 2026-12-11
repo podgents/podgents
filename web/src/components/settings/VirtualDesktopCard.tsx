@@ -74,12 +74,15 @@ export function VirtualDesktopCard({
   bridge,
   initialStatus = null,
   vdesktopMeta = null,
+  canOpenInStage = true,
 }: {
   bridge: DesktopVirtualDesktopBridge;
   /** Optional pre-populated snapshot for deterministic previews and tests. */
   initialStatus?: VirtualDesktopStatus | null;
   /** Platform-advertised virtual desktop image metadata from /api/v1/meta. */
   vdesktopMeta?: MetaVirtualDesktop | null;
+  /** Shows the floating stage launch button only when floating stage presentation is active. */
+  canOpenInStage?: boolean;
 }) {
   const { t } = useI18n();
   const { toast } = useToast();
@@ -507,13 +510,15 @@ export function VirtualDesktopCard({
                     ) : null}
                   </>
                 ) : running ? (
-                  <Button
-                    size="sm"
-                    onClick={() => void bridge.openInStage("expanded")}
-                    disabled={busy}
-                  >
-                    {t("settings.vdesktop.action.open")}
-                  </Button>
+                  canOpenInStage ? (
+                    <Button
+                      size="sm"
+                      onClick={() => void bridge.openInStage("expanded")}
+                      disabled={busy}
+                    >
+                      {t("settings.vdesktop.action.open")}
+                    </Button>
+                  ) : null
                 ) : starting ? (
                   <MosaicSpinner size={14} />
                 ) : (

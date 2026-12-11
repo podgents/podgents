@@ -42,23 +42,6 @@ export interface DesktopLiveStageSessionSummary {
 
 export type DesktopStageSessionSummary = DesktopLiveStageSessionSummary;
 
-export interface DesktopLiveStageEmbeddedBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  visible: boolean;
-}
-
-export interface DesktopFramePreview {
-  data: string;
-  contentType: string;
-  width: number;
-  height: number;
-  title?: string;
-  appName?: string;
-}
-
 export type DesktopForegroundState =
   | {
       kind: "pending";
@@ -133,7 +116,6 @@ export interface DesktopLiveStageBridge {
   status: () => Promise<DesktopLiveStageStatus>;
   setEnabled: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setPresentation?: (presentation: DesktopLiveStagePresentation) => Promise<DesktopLiveStageStatus>;
-  setEmbeddedBounds?: (bounds: DesktopLiveStageEmbeddedBounds | null) => Promise<boolean>;
   selectSession?: (sessionId: string) => Promise<DesktopLiveStageStatus>;
   setDesktopCursorOverlay: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setForegroundApprovalRequired?: (required: boolean) => Promise<DesktopLiveStageStatus>;
@@ -142,8 +124,6 @@ export interface DesktopLiveStageBridge {
   reclaimForeground?: () => Promise<boolean>;
   open: (mode?: "mini" | "expanded", sessionId?: string) => Promise<DesktopLiveStageStatus>;
   hide: () => Promise<DesktopLiveStageStatus>;
-  captureDesktopFrame?: () => Promise<DesktopFramePreview | null>;
-  focusDesktopApp?: () => Promise<boolean>;
   onStatus?: (listener: (status: DesktopLiveStageStatus) => void) => () => void;
   onOpenTopic?: (listener: (topicId: string) => void) => () => void;
 }

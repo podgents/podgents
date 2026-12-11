@@ -12,4 +12,10 @@ func TestBrowserSessionNames(t *testing.T) {
 	if got := TopicBrowserSessionName("", ""); got != "default" {
 		t.Fatalf("TopicBrowserSessionName empty = %q, want default", got)
 	}
+	if !IsHostDesktopStageSession(HostDesktopStageSession) || !IsHostDesktopStageSession(" desktop ") {
+		t.Fatal("expected IsHostDesktopStageSession to accept HostDesktopStageSession")
+	}
+	if IsHostDesktopStageSession("vdesktop") || IsHostDesktopStageSession("bot-abc") {
+		t.Fatal("expected IsHostDesktopStageSession to reject non-host sessions")
+	}
 }

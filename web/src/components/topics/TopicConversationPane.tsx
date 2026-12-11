@@ -35,15 +35,18 @@ import { useConversation } from "@/hooks/useConversation";
 import { useTopicTakeovers } from "@/hooks/useBot";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
-import { useLocalDesktopPreview, useStageDisplayMode, useTopicRemoteStage } from "@/hooks/useTopicStage";
+import { useStageDisplayMode, useTopicRemoteStage } from "@/hooks/useTopicStage";
 import { agentWho } from "@/lib/agentIdentity";
 import {
+  HOST_DESKTOP_STAGE_SESSION,
   VIRTUAL_DESKTOP_STAGE_SESSION,
   completeBotTakeover,
+  isHostDesktopStageSession,
   isVirtualDesktopStageSession,
   releaseBotTakeover,
   skipBotTakeover,
   startBotTakeover,
+  supportsHostDesktopSurface,
   type BotTakeover,
 } from "@/lib/bot";
 import { botBrowserSessionName, topicBrowserSessionName } from "@/lib/topicStage";
@@ -756,11 +759,22 @@ export function TopicConversationPane({
     if (effectiveStageAgent?.virtualDesktopEnabled || topicLocalSessions.some((s) => s.kind === "virtual")) {
       list.push("virtual");
     }
-    if (localDesktopSession) {
+    if (
+      supportsHostDesktopSurface(selectedAgentMachine, {
+        isOfficial: effectiveStageAgent?.officialBotPoolOnly,
+        hasLocalDesktopSession: Boolean(localDesktopSession),
+      })
+    ) {
       list.push("desktop");
     }
     return list;
-  }, [effectiveStageAgent?.officialBotPoolOnly, effectiveStageAgent?.virtualDesktopEnabled, topicLocalSessions, localDesktopSession]);
+  }, [
+    effectiveStageAgent?.officialBotPoolOnly,
+    effectiveStageAgent?.virtualDesktopEnabled,
+    topicLocalSessions,
+    selectedAgentMachine,
+    localDesktopSession,
+  ]);
 
   const resolvedStageSurface: TopicStageSurface = availableSurfaces.includes(stageSurface)
     ? stageSurface
@@ -768,12 +782,6 @@ export function TopicConversationPane({
 
   const hasActiveLocalTopicSession = topicLocalSessions.some((s) => s.active);
   const latestLocalActivityAt = topicLocalSessions.reduce((max, item) => Math.max(max, item.updatedAt ?? 0), 0);
-  const nativeEmbeddedDockActive = Boolean(
-    desktopBridge &&
-      desktopStatus?.visible &&
-      (desktopStatus.presentation ?? "embedded") === "embedded" &&
-      (desktopStatus.mode === "mini" || desktopStatus.mode === "expanded"),
-  );
   const useNativeFloatingStage = Boolean(isLocalDesktopHost && desktopBridge && stageDisplayMode === "window");
 
   const prevStageModeRef = useRef<StageDisplayMode>(stageDisplayMode);
@@ -784,18 +792,18 @@ export function TopicConversationPane({
     prevStageModeRef.current = stageDisplayMode;
   }, [stageDisplayMode]);
 
-  // Keep React's topic stage closed when Electron's native floating window or manually opened dock owns the stage.
+  // Keep React's topic stage closed when Electron's native floating window owns the stage.
   useEffect(() => {
-    if (!useNativeFloatingStage && !nativeEmbeddedDockActive) return;
+    if (!useNativeFloatingStage) return;
     setStageOpen(false);
     setStageDrawerOpen(false);
     setStageExpanded(false);
-  }, [useNativeFloatingStage, nativeEmbeddedDockActive]);
+  }, [useNativeFloatingStage]);
 
   // Follow fresh local browser/desktop/vdesktop activity when the embedded topic stage panel is already open,
   // without popping open a collapsed sidebar or floating overlay automatically.
   useEffect(() => {
-    if (!topic || stageDisplayMode !== "embedded" || nativeEmbeddedDockActive) return;
+    if (!topic || stageDisplayMode !== "embedded") return;
     if (!hasActiveLocalTopicSession || latestLocalActivityAt <= dismissedLocalActivityRef.current) return;
     const newest = topicLocalSessions.find((s) => s.active);
     if (!newest) return;
@@ -803,7 +811,7 @@ export function TopicConversationPane({
     if (newest.kind === "virtual") setStageSurface("virtual");
     else if (newest.kind === "desktop") setStageSurface("desktop");
     else if (newest.kind === "browser") setStageSurface("browser");
-  }, [topic, stageDisplayMode, nativeEmbeddedDockActive, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
+  }, [topic, stageDisplayMode, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
 
   const primaryActiveTakeover = useMemo(() => {
     if (takeoverTarget?.takeoverId) {
@@ -825,9 +833,11 @@ export function TopicConversationPane({
   const effectiveStageSessionName = useMemo(() => {
     if (!topic || !effectiveStageAgent) return "";
     if (resolvedStageSurface === "virtual") return VIRTUAL_DESKTOP_STAGE_SESSION;
+    if (resolvedStageSurface === "desktop") return HOST_DESKTOP_STAGE_SESSION;
     if (
       takeoverTarget?.sessionName &&
       !isVirtualDesktopStageSession(takeoverTarget.sessionName) &&
+      !isHostDesktopStageSession(takeoverTarget.sessionName) &&
       primaryActiveTakeover?.id === takeoverTarget.takeoverId
     ) {
       return takeoverTarget.sessionName;
@@ -854,8 +864,7 @@ export function TopicConversationPane({
     stageAgents.length > 0 &&
     stageDisplayMode === "embedded" &&
     stageOpen &&
-    !compactDetail &&
-    !nativeEmbeddedDockActive;
+    !compactDetail;
 
   const showFloatingStageWindow =
     !isCreating &&
@@ -868,8 +877,7 @@ export function TopicConversationPane({
   const showExpandedStageDialog =
     !isCreating && Boolean(topic) && stageAgents.length > 0 && stageExpanded && !useNativeFloatingStage;
 
-  const showEmbeddedStageDrawer =
-    stageDrawerOpen && stageDisplayMode === "embedded" && !nativeEmbeddedDockActive;
+  const showEmbeddedStageDrawer = stageDrawerOpen && stageDisplayMode === "embedded";
 
   const stageViewportVisible =
     showEmbeddedStageColumn ||
@@ -878,10 +886,7 @@ export function TopicConversationPane({
     showExpandedStageDialog;
 
   const remoteStageSupported = Boolean(
-    topic &&
-      effectiveStageAgent &&
-      resolvedStageSurface !== "desktop" &&
-      effectiveStageAgent.machineState !== "offline",
+    topic && effectiveStageAgent && effectiveStageAgent.machineState !== "offline",
   );
   const remoteStageUnsupportedReason =
     effectiveStageAgent?.machineState === "offline" ? "machine_offline" : !effectiveStageAgent ? "machine_missing" : null;
@@ -894,7 +899,7 @@ export function TopicConversationPane({
     takeoverId: primaryActiveTakeover?.id,
     supported: remoteStageSupported,
     unsupportedReason: remoteStageUnsupportedReason,
-    active: stageViewportVisible && resolvedStageSurface !== "desktop",
+    active: stageViewportVisible,
     expanded: showExpandedStageDialog,
     onControlError: (reason, controllerName) => {
       if (reason === "stage_control_occupied" || reason === "takeover_already_controlled") {
@@ -917,10 +922,6 @@ export function TopicConversationPane({
     },
   });
 
-  const { preview: localDesktopPreview, focusDesktopApp } = useLocalDesktopPreview(
-    stageViewportVisible && resolvedStageSurface === "desktop" && Boolean(localDesktopSession),
-  );
-
   const handleStageModeChange = useCallback(
     (nextMode: StageDisplayMode) => {
       const targetLocalId =
@@ -940,9 +941,6 @@ export function TopicConversationPane({
         return;
       }
       void modeUpdate;
-      if (nativeEmbeddedDockActive && desktopBridge) {
-        void desktopBridge.hide();
-      }
       dismissedLocalActivityRef.current = 0;
       setStageExpanded(false);
       if (compactDetailRef.current) {
@@ -957,7 +955,6 @@ export function TopicConversationPane({
       resolvedStageSurface,
       setStageDisplayMode,
       isLocalDesktopHost,
-      nativeEmbeddedDockActive,
       desktopBridge,
     ],
   );
@@ -980,9 +977,6 @@ export function TopicConversationPane({
       });
       return;
     }
-    if (nativeEmbeddedDockActive && desktopBridge) {
-      void desktopBridge.hide();
-    }
     if (compactDetail) {
       setStageDrawerOpen((prev) => !prev);
       return;
@@ -995,7 +989,6 @@ export function TopicConversationPane({
     });
   }, [
     useNativeFloatingStage,
-    nativeEmbeddedDockActive,
     stageDisplayMode,
     desktopBridge,
     desktopStatus?.visible,
@@ -1043,7 +1036,11 @@ export function TopicConversationPane({
   const openTakeoverInTopicStage = useCallback(
     (takeover: BotTakeover) => {
       const requested = takeover.session_name?.trim() || botBrowserSessionName(takeover.agent_id);
-      const targetSurface: TopicStageSurface = isVirtualDesktopStageSession(requested) ? "virtual" : "browser";
+      const targetSurface: TopicStageSurface = isVirtualDesktopStageSession(requested)
+        ? "virtual"
+        : isHostDesktopStageSession(requested)
+          ? "desktop"
+          : "browser";
       setSelectedStageAgentId(takeover.agent_id);
       setStageSurface(targetSurface);
       setTakeoverTarget({ takeoverId: takeover.id, sessionName: requested });
@@ -1053,7 +1050,11 @@ export function TopicConversationPane({
       } else {
         setStageExpanded(true);
       }
-      return targetSurface === "virtual" ? VIRTUAL_DESKTOP_STAGE_SESSION : requested;
+      return targetSurface === "virtual"
+        ? VIRTUAL_DESKTOP_STAGE_SESSION
+        : targetSurface === "desktop"
+          ? HOST_DESKTOP_STAGE_SESSION
+          : requested;
     },
     [useNativeFloatingStage, desktopBridge],
   );
@@ -1760,9 +1761,6 @@ export function TopicConversationPane({
             surfaces={availableSurfaces}
             onSurfaceChange={setStageSurface}
             remoteStage={remoteStage}
-            localDesktopSession={localDesktopSession}
-            localDesktopPreview={localDesktopPreview}
-            onFocusDesktopApp={focusDesktopApp}
             onExpand={() => setStageExpanded(true)}
             onSaveScreenshot={() => void handleSaveStageScreenshot()}
             onClose={handleCloseStage}
@@ -1810,9 +1808,6 @@ export function TopicConversationPane({
           surfaces={availableSurfaces}
           onSurfaceChange={setStageSurface}
           remoteStage={remoteStage}
-          localDesktopSession={localDesktopSession}
-          localDesktopPreview={localDesktopPreview}
-          onFocusDesktopApp={focusDesktopApp}
           onDockEmbedded={() => handleStageModeChange("embedded")}
           onToggleExpanded={(next) => {
             setStageExpanded(next);
@@ -1839,9 +1834,6 @@ export function TopicConversationPane({
             surfaces={availableSurfaces}
             onSurfaceChange={setStageSurface}
             remoteStage={remoteStage}
-            localDesktopSession={localDesktopSession}
-            localDesktopPreview={localDesktopPreview}
-            onFocusDesktopApp={focusDesktopApp}
             onExpand={() => {
               setStageDrawerOpen(false);
               setStageExpanded(true);

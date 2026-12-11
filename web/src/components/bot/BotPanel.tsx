@@ -75,6 +75,7 @@ export interface BotPanelProps {
   remoteStageFloatingOpen?: boolean;
   remoteStageExpanded?: boolean;
   onRemoteStagePresentationChange?: (presentation: DesktopLiveStagePresentation) => void;
+  stageSurfaces?: BotStageSurface[];
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover?: BotTakeover | null;
@@ -147,6 +148,7 @@ export function BotPanel({
   remoteStageFloatingOpen = false,
   remoteStageExpanded = false,
   onRemoteStagePresentationChange,
+  stageSurfaces,
   stageSurface,
   onStageSurfaceChange,
   activeTakeover = null,
@@ -295,6 +297,7 @@ export function BotPanel({
             remoteStageFloatingOpen={remoteStageFloatingOpen}
             remoteStageExpanded={remoteStageExpanded}
             onRemoteStagePresentationChange={onRemoteStagePresentationChange}
+            stageSurfaces={stageSurfaces}
             stageSurface={stageSurface}
             onStageSurfaceChange={onStageSurfaceChange}
             activeTakeover={activeTakeover}

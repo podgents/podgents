@@ -1,4 +1,4 @@
-import { Camera, ExternalLink, Hand, Maximize2, PanelRight, PictureInPicture2, RefreshCw, X } from "lucide-react";
+import { Camera, Hand, Maximize2, PanelRight, PictureInPicture2, RefreshCw, X } from "lucide-react";
 
 import { BotRemoteStageViewport } from "@/components/bot/BotRemoteStageViewport";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
@@ -7,7 +7,7 @@ import { StatusDot } from "@/components/ui/pill";
 import type { RemoteStageController } from "@/hooks/useBot";
 import { agentWho } from "@/lib/agentIdentity";
 import { cn } from "@/lib/cn";
-import type { DesktopFramePreview, DesktopStageSessionSummary, StageDisplayMode } from "@/lib/desktop";
+import type { StageDisplayMode } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 
 export type TopicStageSurface = "browser" | "virtual" | "desktop";
@@ -34,9 +34,6 @@ export interface TopicStagePanelProps {
   surfaces: TopicStageSurface[];
   onSurfaceChange: (surface: TopicStageSurface) => void;
   remoteStage: RemoteStageController;
-  localDesktopSession: DesktopStageSessionSummary | null;
-  localDesktopPreview: DesktopFramePreview | null;
-  onFocusDesktopApp?: () => void;
   onExpand: () => void;
   onSaveScreenshot: () => void;
   onClose: () => void;
@@ -45,8 +42,8 @@ export interface TopicStagePanelProps {
 
 /**
  * Embedded live stage panel rendered alongside the topic message stream.
- * Surfaces agent identity, display-mode switch (embedded/window), live viewport,
- * and interactive takeover controls without unnecessary explanatory copy.
+ * Surfaces agent identity, display-mode switch (embedded/window), unified live viewport
+ * across browser, virtual desktop, and host desktop surfaces, and takeover controls.
  */
 export function TopicStagePanel({
   agents,
@@ -58,9 +55,6 @@ export function TopicStagePanel({
   surfaces,
   onSurfaceChange,
   remoteStage,
-  localDesktopSession,
-  localDesktopPreview,
-  onFocusDesktopApp,
   onExpand,
   onSaveScreenshot,
   onClose,
@@ -68,23 +62,27 @@ export function TopicStagePanel({
 }: TopicStagePanelProps) {
   const { t } = useI18n();
   const currentAgent = agents.find((item) => item.id === selectedAgentId) ?? agents[0] ?? null;
-  const isLocalDesktop = surface === "desktop";
 
   const occupiedByOther = Boolean(remoteStage.controller && !remoteStage.youAreController);
   const controllerLabel = remoteStage.controller?.user_name || remoteStage.controller?.user_id?.slice(0, 8) || "";
+  const stageError = remoteStage.connectionState === "error" || remoteStage.streamState === "error";
 
-  const statusBadge = isLocalDesktop
-    ? localDesktopSession?.active
-      ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
-      : { tone: "idle" as const, text: t("chat.stage.waitingDesktop"), cls: "bg-surface-2 text-ink-3" }
-    : remoteStage.youAreController
-      ? { tone: "ok" as const, text: t("bot.desktop.inControl"), cls: "bg-ok-bg text-ok" }
-      : occupiedByOther
-        ? { tone: "warn" as const, text: t("bot.desktop.inControlBy", { name: controllerLabel }), cls: "bg-warn-bg text-warn" }
-        : remoteStage.streamState === "live"
-          ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
-          : remoteStage.connectionState === "connecting"
-            ? { tone: "warn" as const, text: t("bot.desktop.connecting"), cls: "bg-surface-2 text-ink-2" }
+  const statusBadge = remoteStage.youAreController
+    ? { tone: "ok" as const, text: t("bot.desktop.inControl"), cls: "bg-ok-bg text-ok" }
+    : occupiedByOther
+      ? { tone: "warn" as const, text: t("bot.desktop.inControlBy", { name: controllerLabel }), cls: "bg-warn-bg text-warn" }
+      : remoteStage.streamState === "live"
+        ? { tone: "ok" as const, text: t("bot.desktop.live"), cls: "bg-ok-bg text-ok" }
+        : remoteStage.connectionState === "connecting"
+          ? { tone: "warn" as const, text: t("bot.desktop.connecting"), cls: "bg-surface-2 text-ink-2" }
+          : stageError
+            ? remoteStage.errorReason === "screen_recording_required"
+              ? { tone: "warn" as const, text: t("bot.desktop.screenRecordingRequired"), cls: "bg-warn-bg text-warn" }
+              : remoteStage.errorReason === "desktop_unavailable"
+                ? { tone: "idle" as const, text: t("bot.desktop.desktopUnavailable"), cls: "bg-surface-2 text-ink-3" }
+                : remoteStage.errorReason === "machine_offline" || currentAgent?.machineState === "offline"
+                  ? { tone: "idle" as const, text: t("bot.desktop.offline"), cls: "bg-surface-2 text-ink-3" }
+                  : { tone: "err" as const, text: t("bot.desktop.disconnected"), cls: "bg-err-bg text-err" }
             : {
                 tone: "idle" as const,
                 text:
@@ -92,7 +90,9 @@ export function TopicStagePanel({
                     ? t("bot.desktop.offline")
                     : surface === "virtual"
                       ? t("bot.desktop.virtualWaiting")
-                      : t("bot.desktop.waitingSession"),
+                      : surface === "desktop"
+                        ? t("bot.desktop.desktopWaiting")
+                        : t("bot.desktop.waitingSession"),
                 cls: "bg-surface-2 text-ink-3",
               };
 
@@ -203,10 +203,10 @@ export function TopicStagePanel({
         <section
           className={cn(
             "overflow-hidden rounded-[12px] border bg-surface",
-            remoteStage.youAreController && !isLocalDesktop ? "border-ok-line" : "border-line-soft",
+            remoteStage.youAreController ? "border-ok-line" : "border-line-soft",
           )}
         >
-          <div className="flex items-center justify-between gap-2 border-b border-line-soft px-3 py-2">
+          <div className="flex items-center justify-between gap-1.5 border-b border-line-soft px-2.5 py-2">
             {surfaces.length > 1 ? (
               <div
                 role="tablist"
@@ -224,13 +224,13 @@ export function TopicStagePanel({
                       data-topic-stage-surface={item}
                       onClick={() => onSurfaceChange(item)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium transition-colors",
                         selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2",
                       )}
                     >
                       <span
                         className={cn(
-                          "h-1.5 w-1.5 rounded-full",
+                          "h-1.5 w-1.5 flex-none rounded-full",
                           item === "browser" ? "bg-[#23b58e]" : item === "virtual" ? "bg-[#8b7cf6]" : "bg-[#5ea8e6]",
                         )}
                         aria-hidden="true"
@@ -252,80 +252,57 @@ export function TopicStagePanel({
               </span>
             )}
 
-            <div className="flex flex-none items-center gap-1">
+            <div className="flex flex-none items-center gap-0.5">
               {surfaces.length > 1 ? (
                 <span
+                  title={statusBadge.text}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-pill px-1.5 py-0.5 text-[10.5px] font-medium",
+                    "mr-0.5 inline-flex size-5 items-center justify-center rounded-full",
                     statusBadge.cls,
                   )}
                 >
                   <StatusDot tone={statusBadge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
-                  <span>{statusBadge.text}</span>
+                  <span className="sr-only">{statusBadge.text}</span>
                 </span>
               ) : null}
 
-              {!isLocalDesktop ? (
-                <>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    disabled={!remoteStage.supported || remoteStage.connectionState !== "open"}
-                    aria-label={t("bot.desktop.refreshFrame")}
-                    title={t("bot.desktop.refreshFrame")}
-                    onClick={remoteStage.requestScreenshot}
-                    className="size-7 text-ink-2 hover:text-ink"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    disabled={!remoteStage.supported || remoteStage.screenshotBusy}
-                    aria-label={t("bot.desktop.saveScreenshot")}
-                    title={t("bot.desktop.saveScreenshot")}
-                    onClick={onSaveScreenshot}
-                    className="size-7 text-ink-2 hover:text-ink"
-                  >
-                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                </>
-              ) : null}
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={!remoteStage.supported || remoteStage.connectionState !== "open"}
+                aria-label={t("bot.desktop.refreshFrame")}
+                title={t("bot.desktop.refreshFrame")}
+                onClick={remoteStage.requestScreenshot}
+                className="size-6 text-ink-2 hover:text-ink"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={!remoteStage.supported || remoteStage.screenshotBusy}
+                aria-label={t("bot.desktop.saveScreenshot")}
+                title={t("bot.desktop.saveScreenshot")}
+                onClick={onSaveScreenshot}
+                className="size-6 text-ink-2 hover:text-ink"
+              >
+                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
             </div>
           </div>
 
           <div className="p-2">
-            {isLocalDesktop ? (
-              <LocalDesktopViewport
-                session={localDesktopSession}
-                preview={localDesktopPreview}
-                emptyLabel={t("chat.stage.waitingDesktop")}
-                onExpand={onExpand}
-              />
-            ) : (
-              <BotRemoteStageViewport
-                stage={remoteStage}
-                interactive
-                compact
-                onExpand={onExpand}
-                className="aspect-[16/10] w-full"
-              />
-            )}
+            <BotRemoteStageViewport
+              stage={remoteStage}
+              interactive
+              compact
+              onExpand={onExpand}
+              className="aspect-[16/10] w-full"
+            />
           </div>
 
           <div className="flex items-center gap-1.5 border-t border-line-soft px-3 py-2">
-            {isLocalDesktop ? (
-              <Button
-                size="sm"
-                variant="default"
-                disabled={!localDesktopSession}
-                onClick={onFocusDesktopApp}
-                className="h-7 flex-1 gap-1.5 text-micro"
-              >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("chat.stage.openApp")}
-              </Button>
-            ) : remoteStage.youAreController ? (
+            {remoteStage.youAreController ? (
               <Button
                 size="sm"
                 variant="default"
@@ -357,83 +334,5 @@ export function TopicStagePanel({
         </section>
       </div>
     </aside>
-  );
-}
-
-/** Displays a local native desktop capture preview or live command pills inside the topic stage. */
-export function LocalDesktopViewport({
-  session,
-  preview,
-  emptyLabel,
-  onExpand,
-  className,
-}: {
-  session: DesktopStageSessionSummary | null;
-  preview: DesktopFramePreview | null;
-  emptyLabel: string;
-  onExpand?: () => void;
-  className?: string;
-}) {
-  const hasImage = Boolean(preview?.data);
-  const targetLabel = session?.windowTitle || session?.appName || preview?.title || preview?.appName || "";
-  const actions = session?.recentActions?.slice(-4) ?? [];
-
-  return (
-    <div
-      data-local-desktop-viewport=""
-      onClick={() => onExpand?.()}
-      className={cn(
-        "relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden rounded-[9px] border border-[#91c4b2]/20 bg-[#08110e] select-none",
-        onExpand && "cursor-pointer",
-        className,
-      )}
-      style={{
-        backgroundImage: "radial-gradient(rgba(145, 196, 178, 0.14) 1px, transparent 1px)",
-        backgroundSize: "18px 18px",
-      }}
-    >
-      {hasImage && preview ? (
-        <img
-          src={`data:${preview.contentType || "image/jpeg"};base64,${preview.data}`}
-          alt={targetLabel || emptyLabel}
-          className="relative z-[1] h-full w-full object-contain"
-        />
-      ) : (
-        <div className="relative z-[2] flex max-w-[85%] flex-col items-center gap-2 px-4 text-center">
-          <span className="inline-flex items-center gap-2 rounded-full border border-[#72baa0]/25 bg-[#10201a]/90 px-3 py-1 text-[12px] font-medium text-[#d6e7e0]">
-            <span
-              className={cn("size-1.5 rounded-full", session?.active ? "bg-[#23b58e]" : "bg-[#788c83]")}
-              aria-hidden="true"
-            />
-            <span className="truncate">{targetLabel || emptyLabel}</span>
-          </span>
-          {actions.length > 0 ? (
-            <div className="flex flex-wrap justify-center gap-1">
-              {actions.map((cmd, idx) => (
-                <span
-                  key={`${cmd}-${idx}`}
-                  className={cn(
-                    "rounded-full border px-2 py-0.5 font-mono text-[10.5px]",
-                    idx === actions.length - 1
-                      ? "border-[#23b58e]/45 bg-[#1fa07e]/20 text-[#8ef0d2]"
-                      : "border-white/10 bg-white/5 text-[#9fb8ad]",
-                  )}
-                >
-                  {cmd}
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      )}
-
-      {hasImage && session?.lastCommand ? (
-        <div className="pointer-events-none absolute inset-x-2 bottom-2 z-[2] flex items-center justify-between gap-2">
-          <span className="max-w-[85%] truncate rounded-full border border-white/10 bg-[#070e0c]/80 px-2.5 py-0.5 font-mono text-[10.5px] text-[#dcebe4] backdrop-blur-sm">
-            {targetLabel ? `${targetLabel} · ${session.lastCommand}` : session.lastCommand}
-          </span>
-        </div>
-      ) : null}
-    </div>
   );
 }

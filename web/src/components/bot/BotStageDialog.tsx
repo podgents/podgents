@@ -16,6 +16,7 @@ export interface BotStageDialogProps {
   agentName: string;
   stage: RemoteStageController;
   virtualDesktopEnabled?: boolean;
+  stageSurfaces?: BotStageSurface[];
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover: BotTakeover | null;
@@ -37,6 +38,7 @@ export function BotStageDialog({
   agentName,
   stage,
   virtualDesktopEnabled = false,
+  stageSurfaces,
   stageSurface = "browser",
   onStageSurfaceChange,
   activeTakeover,
@@ -63,13 +65,16 @@ export function BotStageDialog({
   );
   const canResolveTakeover = Boolean(activeTakeover && (!takeoverOccupiedByOther || canManage));
 
+  const surfaces: BotStageSurface[] = stageSurfaces ?? (virtualDesktopEnabled ? ["browser", "virtual"] : ["browser"]);
   const accentColor = stage.youAreController
     ? "#24d1a0"
     : occupiedByOther || activeTakeover
       ? "#f2b84b"
       : stageSurface === "virtual"
         ? "#9584ff"
-        : "#24d1a0";
+        : stageSurface === "desktop"
+          ? "#55b5ff"
+          : "#24d1a0";
 
   const stageError = stage.connectionState === "error" || stage.streamState === "error";
   const badge = stage.youAreController
@@ -94,7 +99,9 @@ export function BotStageDialog({
                       ? t("bot.desktop.offline")
                       : stageSurface === "virtual"
                         ? t("bot.desktop.virtualWaiting")
-                        : t("bot.desktop.offline"),
+                        : stageSurface === "desktop"
+                          ? t("bot.desktop.desktopWaiting")
+                          : t("bot.desktop.offline"),
                   cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
                 }
               : stageError
@@ -106,14 +113,31 @@ export function BotStageDialog({
                         text: t("bot.desktop.virtualWaiting"),
                         cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
                       }
-                    : {
-                        dot: "#f26d66",
-                        text: t("bot.desktop.disconnected"),
-                        cls: "border-[#f26d66]/35 bg-[#f26d66]/12 text-[#ffb4af]",
-                      }
+                    : stage.errorReason === "screen_recording_required"
+                      ? {
+                          dot: "#f2b84b",
+                          text: t("bot.desktop.screenRecordingRequired"),
+                          cls: "border-[#f2b84b]/40 bg-[#f2b84b]/16 text-[#f9d98c]",
+                        }
+                      : stage.errorReason === "desktop_unavailable"
+                        ? {
+                            dot: "#6c8279",
+                            text: t("bot.desktop.desktopUnavailable"),
+                            cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
+                          }
+                        : {
+                            dot: "#f26d66",
+                            text: t("bot.desktop.disconnected"),
+                            cls: "border-[#f26d66]/35 bg-[#f26d66]/12 text-[#ffb4af]",
+                          }
                 : {
                     dot: "#6c8279",
-                    text: stageSurface === "virtual" ? t("bot.desktop.virtualWaiting") : t("bot.desktop.waitingSession"),
+                    text:
+                      stageSurface === "virtual"
+                        ? t("bot.desktop.virtualWaiting")
+                        : stageSurface === "desktop"
+                          ? t("bot.desktop.desktopWaiting")
+                          : t("bot.desktop.waitingSession"),
                     cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
                   };
 
@@ -151,13 +175,13 @@ export function BotStageDialog({
         <header className="flex h-12 flex-none items-center gap-2 border-b border-white/[0.07] bg-[#0b1512] px-3.5">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-small font-semibold text-[#eef7f3]">{agentName}</span>
-            {virtualDesktopEnabled && onStageSurfaceChange ? (
+            {surfaces.length > 1 && onStageSurfaceChange ? (
               <div
                 role="tablist"
                 aria-label={t("bot.desktop.remoteTitle")}
                 className="inline-flex flex-none items-center rounded-full bg-white/[0.06] p-0.5"
               >
-                {(["browser", "virtual"] as const).map((surface) => {
+                {surfaces.map((surface) => {
                   const selected = stageSurface === surface;
                   return (
                     <button
@@ -174,7 +198,11 @@ export function BotStageDialog({
                       <span
                         className={cn(
                           "h-1.5 w-1.5 rounded-full",
-                          surface === "browser" ? "bg-[#24d1a0]" : "bg-[#9584ff]",
+                          surface === "browser"
+                            ? "bg-[#24d1a0]"
+                            : surface === "virtual"
+                              ? "bg-[#9584ff]"
+                              : "bg-[#55b5ff]",
                         )}
                         aria-hidden="true"
                       />

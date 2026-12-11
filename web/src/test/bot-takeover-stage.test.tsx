@@ -10,7 +10,14 @@ import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import { ToastProvider } from "@/components/ui/toast";
 import { useRemoteStage, type LiveStageController, type RemoteStageController } from "@/hooks/useBot";
 import type { ClientConfig } from "@/lib/api";
-import { compactUrlLabel, isSafeHttpUrl, type BotStatus, type BotTakeover } from "@/lib/bot";
+import {
+  compactUrlLabel,
+  isHostDesktopStageSession,
+  isSafeHttpUrl,
+  supportsHostDesktopSurface,
+  type BotStatus,
+  type BotTakeover,
+} from "@/lib/bot";
 import type { Agent, Machine } from "@/lib/catalog";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
@@ -403,21 +410,67 @@ describe("BotDesktopTab and BotStageDialog", () => {
     expect(onExpand).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves Electron local Live Stage controls for owned desktop machines", () => {
+  it("renders unified embedded stage with browser, virtual, and host desktop surfaces on owned desktop hosts", () => {
     const liveStage = makeLiveStage(true);
+    const onSurface = vi.fn();
+    const remoteStage = makeRemoteStage({ sessionName: "desktop", streamState: "waiting_session", frame: null });
+    wrap(
+      <BotDesktopTab
+        agent={{ ...AGENT, machine_id: "m-desktop" }}
+        machine={DESKTOP_MACHINE}
+        status={{
+          ...BOT_STATUS,
+          virtual_desktop: {
+            available: true,
+            mode: "remote",
+            source: "pool",
+            pool_ready: true,
+            pool_machines: 1,
+            pool_capacity: 4,
+            pool_in_use: 0,
+            instance: null,
+          },
+        }}
+        liveStage={liveStage}
+        remoteStage={remoteStage}
+        stageSurface="desktop"
+        onStageSurfaceChange={onSurface}
+        currentUserId="u-1"
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "打开视窗" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "浏览器" })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("tab", { name: "虚拟桌面" })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("tab", { name: "本机桌面" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByText("等待本机桌面画面").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("tab", { name: "浏览器" }));
+    expect(onSurface).toHaveBeenCalledWith("browser");
+    expect(liveStage.open).not.toHaveBeenCalled();
+  });
+
+  it("displays screen recording permission error clearly for host desktop relay", () => {
     wrap(
       <BotDesktopTab
         agent={{ ...AGENT, machine_id: "m-desktop" }}
         machine={DESKTOP_MACHINE}
         status={BOT_STATUS}
-        liveStage={liveStage}
-        remoteStage={makeRemoteStage()}
+        liveStage={makeLiveStage(true)}
+        remoteStage={makeRemoteStage({
+          sessionName: "desktop",
+          streamState: "error",
+          errorReason: "screen_recording_required",
+          frame: null,
+        })}
+        stageSurface="desktop"
+        onStageSurfaceChange={vi.fn()}
         currentUserId="u-1"
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "打开视窗" }));
-    expect(liveStage.open).toHaveBeenCalledWith("mini");
+    expect(screen.getAllByText("需要屏幕录制权限").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "重连" })).toBeInTheDocument();
   });
 
   it("supports floating PiP mini-window collapse, restore, and docking back to embedded", () => {
@@ -495,6 +548,44 @@ describe("BotDesktopTab and BotStageDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "我已完成" }));
     expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ id: "tk-1" }), "");
+  });
+
+  it("supports switching across browser, virtual desktop, and host desktop surfaces in BotStageDialog", () => {
+    const onSurfaceChange = vi.fn();
+    wrap(
+      <BotStageDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        agentName="OpsBot"
+        stage={makeRemoteStage({ sessionName: "desktop", streamState: "waiting_session", frame: null })}
+        stageSurfaces={["browser", "virtual", "desktop"]}
+        stageSurface="desktop"
+        onStageSurfaceChange={onSurfaceChange}
+        activeTakeover={null}
+        currentUserId="u-1"
+        onSaveScreenshot={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "本机桌面" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "虚拟桌面" }));
+    expect(onSurfaceChange).toHaveBeenCalledWith("virtual");
+  });
+
+  it("evaluates host desktop surface availability by machine kind, OS, and ownership", () => {
+    expect(isHostDesktopStageSession("desktop")).toBe(true);
+    expect(isHostDesktopStageSession(" desktop ")).toBe(true);
+    expect(isHostDesktopStageSession("vdesktop")).toBe(false);
+    expect(isHostDesktopStageSession("bot-123")).toBe(false);
+
+    expect(supportsHostDesktopSurface({ kind: "desktop", os: "darwin" })).toBe(true);
+    expect(supportsHostDesktopSurface({ kind: "desktop", os: "linux" })).toBe(true);
+    expect(supportsHostDesktopSurface({ kind: "user", os: "darwin" })).toBe(true);
+    expect(supportsHostDesktopSurface({ kind: "user", os: "windows" })).toBe(true);
+    expect(supportsHostDesktopSurface({ kind: "user", os: "linux" })).toBe(false);
+    expect(supportsHostDesktopSurface({ kind: "user", os: "linux" }, { hasLocalDesktopSession: true })).toBe(true);
+    expect(supportsHostDesktopSurface({ kind: "desktop", os: "darwin" }, { isOfficial: true })).toBe(false);
+    expect(supportsHostDesktopSurface({ kind: "desktop", os: "darwin" }, { isOtherUsersDesktop: true })).toBe(false);
   });
 });
 

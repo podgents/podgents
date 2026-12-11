@@ -1035,29 +1035,65 @@ describe("BotMemoryTab", () => {
 });
 
 describe("BotDesktopTab", () => {
-  it("invokes Live Stage open and switches inside desktop shell", () => {
+  it("renders unified embedded stage without popping legacy floating controls inside desktop shell", () => {
     const liveStage = makeStage({
       supported: true,
       status: {
         enabled: true,
         visible: false,
         mode: "hidden",
+        presentation: "embedded",
         sessionCount: 1,
         desktopCursorOverlay: false,
         supportsDesktopCursorOverlay: true,
       },
     });
+    const remoteStage = {
+      supported: true,
+      unsupportedReason: null,
+      active: true,
+      connectionState: "open" as const,
+      streamState: "live" as const,
+      sessionName: "bot-bot1",
+      machineName: "mac-studio",
+      viewerCount: 1,
+      controller: null,
+      youAreController: false,
+      frame: null,
+      hasFrame: false,
+      frameUrl: "",
+      frameTitle: "",
+      frameWidth: 1280,
+      frameHeight: 720,
+      errorReason: null,
+      controlBusy: false,
+      screenshotBusy: false,
+      acquireControl: vi.fn(),
+      releaseControl: vi.fn(),
+      sendInput: vi.fn(),
+      requestScreenshot: vi.fn(),
+      saveScreenshot: vi.fn(async () => "shot.jpg"),
+      reconnect: vi.fn(),
+    };
+    const onSurfaceChange = vi.fn();
 
-    wrap(<BotDesktopTab agent={BOT_AGENT} machine={MACHINE} status={sampleBotView().status} liveStage={liveStage} />);
+    wrap(
+      <BotDesktopTab
+        agent={BOT_AGENT}
+        machine={MACHINE}
+        status={sampleBotView().status}
+        liveStage={liveStage}
+        remoteStage={remoteStage}
+        stageSurface="browser"
+        onStageSurfaceChange={onSurfaceChange}
+      />,
+    );
 
-    fireEvent.click(screen.getByRole("button", { name: "打开视窗" }));
-    expect(liveStage.open).toHaveBeenCalledWith("mini");
-
-    fireEvent.click(screen.getByRole("switch", { name: "自动显示" }));
-    expect(liveStage.setEnabled).toHaveBeenCalledWith(false);
-
-    fireEvent.click(screen.getByRole("switch", { name: "主桌面光标" }));
-    expect(liveStage.setCursorOverlay).toHaveBeenCalledWith(true);
+    expect(screen.queryByRole("button", { name: "打开视窗" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "浏览器" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "本机桌面" }));
+    expect(onSurfaceChange).toHaveBeenCalledWith("desktop");
+    expect(liveStage.open).not.toHaveBeenCalled();
     expect(screen.getByText("bot-bot1")).toBeInTheDocument();
   });
 

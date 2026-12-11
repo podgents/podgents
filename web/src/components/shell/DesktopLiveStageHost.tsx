@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { ArrowRight, Check, ExternalLink } from "lucide-react";
@@ -19,28 +18,12 @@ import { agentWho } from "@/lib/agentIdentity";
 import { cn } from "@/lib/cn";
 import {
   desktopLiveStageBridge,
-  type DesktopLiveStageEmbeddedBounds,
   type DesktopLiveStagePresentation,
   type DesktopLiveStageSessionKind,
   type DesktopLiveStageStatus,
 } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
-
-const EMBEDDED_WIDTH_KEY = "podgents.liveStage.embeddedWidth";
-const DEFAULT_EMBEDDED_WIDTH = 448;
-const MIN_EMBEDDED_WIDTH = 340;
-const MAX_EMBEDDED_WIDTH = 640;
-const EMBEDDED_HEADER_HEIGHT = 42;
-const EMBEDDED_ASPECT_RATIO = 10 / 16;
-
-const OCCLUSION_SELECTOR = [
-  '[data-slot="dialog-overlay"]',
-  '[data-slot="sheet-overlay"]',
-  '[data-slot="alert-dialog-overlay"]',
-  '[data-radix-popper-content-wrapper]',
-  '[role="dialog"][aria-modal="true"]',
-].join(",");
 
 interface DesktopLiveStageContextValue {
   supported: boolean;
@@ -55,51 +38,9 @@ interface DesktopLiveStageContextValue {
   reclaimForeground: () => Promise<boolean>;
   registerInlineForegroundPrompt: (id: string) => () => void;
   hasInlineForegroundPrompt: (id: string) => boolean;
-  reportEmbeddedBounds: (bounds: DesktopLiveStageEmbeddedBounds | null) => void;
 }
 
 const DesktopLiveStageContext = createContext<DesktopLiveStageContextValue | null>(null);
-
-function readStoredEmbeddedWidth(): number {
-  if (typeof window === "undefined") return DEFAULT_EMBEDDED_WIDTH;
-  try {
-    const raw = Number(window.localStorage.getItem(EMBEDDED_WIDTH_KEY));
-    if (Number.isFinite(raw) && raw >= MIN_EMBEDDED_WIDTH && raw <= MAX_EMBEDDED_WIDTH) {
-      return Math.round(raw);
-    }
-  } catch {
-    /* Ignore storage access errors. */
-  }
-  return DEFAULT_EMBEDDED_WIDTH;
-}
-
-function saveEmbeddedWidth(width: number): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(EMBEDDED_WIDTH_KEY, String(Math.round(width)));
-  } catch {
-    /* Ignore storage access errors. */
-  }
-}
-
-function hasBlockingOverlay(): boolean {
-  if (typeof document === "undefined") return false;
-  const nodes = document.querySelectorAll<HTMLElement>(OCCLUSION_SELECTOR);
-  for (const node of nodes) {
-    if (node.dataset.liveStageBackdrop === "true") continue;
-    if (
-      node.matches("[data-radix-popper-content-wrapper]") &&
-      node.querySelector('[data-slot="tooltip-content"], [role="tooltip"]')
-    ) {
-      continue;
-    }
-    const style = window.getComputedStyle(node);
-    if (style.display === "none" || style.visibility === "hidden") continue;
-    const rect = node.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) return true;
-  }
-  return false;
-}
 
 function accentColorForKind(kind?: DesktopLiveStageSessionKind, attention = false): string {
   if (attention) return "#f2b84b";
@@ -109,13 +50,12 @@ function accentColorForKind(kind?: DesktopLiveStageSessionKind, attention = fals
 }
 
 /**
- * Provides desktop Live Stage status and embedded WebContentsView coordinate syncing across the shell.
+ * Provides desktop Live Stage status and foreground approval actions across the shell.
  */
 export function DesktopLiveStageProvider({ children }: { children: ReactNode }) {
   const bridge = useMemo(() => desktopLiveStageBridge(), []);
   const [status, setStatus] = useState<DesktopLiveStageStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const lastSentKeyRef = useRef<string>("");
   const inlinePromptCountsRef = useRef<Map<string, number>>(new Map());
   const [inlinePromptVersion, setInlinePromptVersion] = useState(0);
 
@@ -137,40 +77,6 @@ export function DesktopLiveStageProvider({ children }: { children: ReactNode }) 
     return () => {
       active = false;
       unsubscribe?.();
-    };
-  }, [bridge]);
-
-  const reportEmbeddedBounds = useCallback(
-    (bounds: DesktopLiveStageEmbeddedBounds | null) => {
-      if (!bridge?.setEmbeddedBounds) return;
-      const key = bounds
-        ? `${bounds.visible ? 1 : 0}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`
-        : "null";
-      if (key === lastSentKeyRef.current) return;
-      lastSentKeyRef.current = key;
-      void bridge.setEmbeddedBounds(bounds).catch(() => undefined);
-    },
-    [bridge],
-  );
-
-  // Clear native embedded bounds whenever the stage leaves embedded presentation or hides.
-  useEffect(() => {
-    if (!bridge?.setEmbeddedBounds) return;
-    const embeddedActive =
-      status &&
-      (status.presentation ?? "embedded") === "embedded" &&
-      status.visible &&
-      (status.mode === "mini" || status.mode === "expanded");
-    if (!embeddedActive) {
-      reportEmbeddedBounds(null);
-    }
-  }, [bridge, status, reportEmbeddedBounds]);
-
-  useEffect(() => {
-    return () => {
-      if (bridge?.setEmbeddedBounds) {
-        void bridge.setEmbeddedBounds(null).catch(() => undefined);
-      }
     };
   }, [bridge]);
 
@@ -275,7 +181,6 @@ export function DesktopLiveStageProvider({ children }: { children: ReactNode }) 
       reclaimForeground,
       registerInlineForegroundPrompt,
       hasInlineForegroundPrompt,
-      reportEmbeddedBounds,
     }),
     [
       bridge,
@@ -290,7 +195,6 @@ export function DesktopLiveStageProvider({ children }: { children: ReactNode }) 
       reclaimForeground,
       registerInlineForegroundPrompt,
       hasInlineForegroundPrompt,
-      reportEmbeddedBounds,
     ],
   );
 
@@ -303,7 +207,8 @@ export function useDesktopLiveStage(): DesktopLiveStageContextValue | null {
 
 /**
  * Kinetic topbar status pill for active desktop Live Stage sessions.
- * Appears only when the desktop shell has active sessions, a pending foreground request, or an open stage.
+ * In floating mode it toggles the OS floating stage window; in embedded mode it jumps to
+ * the owning topic or Bot without opening a global dock or floating popup.
  */
 export function TopbarLiveStagePill({
   compact = false,
@@ -317,9 +222,15 @@ export function TopbarLiveStagePill({
 
   if (!stage?.supported || !stage.status) return null;
   const { status } = stage;
-  const hasActivity = Boolean(
-    status.sessionCount > 0 || status.visible || status.foregroundPending || status.foregroundActive,
-  );
+  const isFloating = (status.presentation ?? "embedded") === "floating";
+  const embeddedTarget = status.activeSessionTopicId
+    ? `topics/${status.activeSessionTopicId}`
+    : status.activeSessionAgentId
+      ? `agents/${status.activeSessionAgentId}/bot`
+      : null;
+  const hasActivity = isFloating
+    ? Boolean(status.sessionCount > 0 || status.visible || status.foregroundPending || status.foregroundActive)
+    : Boolean((status.sessionCount > 0 || status.foregroundPending || status.foregroundActive) && embeddedTarget);
   if (!hasActivity) return null;
 
   const isLive = Boolean(status.sessionCount > 0 || status.foregroundActive);
@@ -327,7 +238,17 @@ export function TopbarLiveStagePill({
   const accent = accentColorForKind(status.activeSessionKind, isAttention);
   const provenanceLabel = [status.activeSessionAgentName, status.activeSessionTopicTitle].filter(Boolean).join(" · ");
   const label = provenanceLabel || status.activeSessionTitle || t("bot.desktop.stageTitle");
-  const isOpen = status.visible && status.mode !== "collapsed";
+  const isOpen = isFloating && status.visible && status.mode !== "collapsed";
+
+  const handleClick = () => {
+    if (isFloating) {
+      void stage.toggle();
+      return;
+    }
+    if (embeddedTarget) {
+      navigate(embeddedTarget);
+    }
+  };
 
   return (
     <button
@@ -336,9 +257,9 @@ export function TopbarLiveStagePill({
       data-open={isOpen ? "true" : "false"}
       data-attention={isAttention ? "true" : "false"}
       aria-label={label}
-      aria-pressed={isOpen}
+      aria-pressed={isFloating ? isOpen : undefined}
       title={label}
-      onClick={() => void stage.toggle()}
+      onClick={handleClick}
       className={cn(
         "group relative inline-flex h-[30px] flex-none items-center gap-2 rounded-pill border px-2.5 text-tiny font-medium transition-all duration-150 focus-visible:outline-none focus-visible:shadow-ring",
         isOpen
@@ -372,173 +293,6 @@ export function TopbarLiveStagePill({
         </>
       ) : null}
     </button>
-  );
-}
-
-/**
- * Embedded dock/studio host for the Electron Live Stage WebContentsView.
- * Reserves a resizable right-side column in mini mode and expands to an in-window studio overlay
- * when expanded, automatically yielding whenever a modal dialog or drawer opens above the page.
- */
-export function EmbeddedLiveStageDock({ hasDesktopHeader = true }: { hasDesktopHeader?: boolean }) {
-  const stage = useDesktopLiveStage();
-  const slotRef = useRef<HTMLDivElement | null>(null);
-  const [width, setWidth] = useState<number>(() => readStoredEmbeddedWidth());
-  const [occluded, setOccluded] = useState(false);
-  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
-
-  const status = stage?.status ?? null;
-  const presentation = status?.presentation ?? "embedded";
-  const active = Boolean(
-    stage?.supported &&
-      status &&
-      presentation === "embedded" &&
-      status.visible &&
-      (status.mode === "mini" || status.mode === "expanded"),
-  );
-  const expanded = active && status?.mode === "expanded";
-
-  // Watch for modals, sheets, and floating menus so the native WebContentsView never paints over them.
-  useEffect(() => {
-    if (!active) {
-      setOccluded(false);
-      return;
-    }
-    let rafId: number | null = null;
-    const check = () => {
-      rafId = null;
-      const next = hasBlockingOverlay();
-      setOccluded((prev) => (prev === next ? prev : next));
-    };
-    const schedule = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(check);
-    };
-    check();
-    const observer = new MutationObserver(schedule);
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["style", "class", "data-state", "hidden"],
-    });
-    return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      observer.disconnect();
-    };
-  }, [active]);
-
-  // Continuously sync exact CSS pixel coordinates of the embedded slot to Electron main process.
-  useEffect(() => {
-    if (!stage || !active) return;
-    let rafId: number | null = null;
-    const sync = () => {
-      rafId = null;
-      const node = slotRef.current;
-      if (!node || occluded) {
-        stage.reportEmbeddedBounds({ x: 0, y: 0, width: 0, height: 0, visible: false });
-        return;
-      }
-      const rect = node.getBoundingClientRect();
-      stage.reportEmbeddedBounds({
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
-        visible: rect.width >= 80 && rect.height >= 80,
-      });
-    };
-    const schedule = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(sync);
-    };
-
-    sync();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
-    if (observer && slotRef.current) observer.observe(slotRef.current);
-    window.addEventListener("resize", schedule);
-    return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      observer?.disconnect();
-      window.removeEventListener("resize", schedule);
-    };
-  }, [stage, active, expanded, width, occluded, hasDesktopHeader]);
-
-  const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    dragRef.current = { startX: event.clientX, startWidth: width };
-    const onMove = (moveEvent: PointerEvent) => {
-      const current = dragRef.current;
-      if (!current) return;
-      const maxWidth = Math.min(MAX_EMBEDDED_WIDTH, Math.floor(window.innerWidth * 0.56));
-      const next = Math.max(
-        MIN_EMBEDDED_WIDTH,
-        Math.min(maxWidth, current.startWidth + (current.startX - moveEvent.clientX)),
-      );
-      setWidth(next);
-    };
-    const onEnd = () => {
-      dragRef.current = null;
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onEnd);
-      window.removeEventListener("pointercancel", onEnd);
-      setWidth((current) => {
-        saveEmbeddedWidth(current);
-        return current;
-      });
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onEnd);
-    window.addEventListener("pointercancel", onEnd);
-  };
-
-  if (!active) return null;
-
-  if (expanded) {
-    return (
-      <div
-        data-live-stage-backdrop="true"
-        onClick={() => void stage?.open("mini")}
-        className="fixed inset-0 z-40 flex items-center justify-center bg-[#040a08]/55 p-4 backdrop-blur-[4px] desk:left-[68px] desk:top-14 desk:p-6"
-      >
-        <div
-          ref={slotRef}
-          data-live-stage-slot="expanded"
-          onClick={(event) => event.stopPropagation()}
-          className="h-[min(86vh,780px)] w-[min(94vw,1220px)] overflow-hidden rounded-[16px] border border-white/10 bg-[#060c0a] shadow-2xl"
-        />
-      </div>
-    );
-  }
-
-  const embeddedHeight = Math.round(width * EMBEDDED_ASPECT_RATIO) + EMBEDDED_HEADER_HEIGHT;
-
-  return (
-    <aside
-      data-live-stage-dock=""
-      style={{ width, height: embeddedHeight }}
-      className={cn(
-        "pointer-events-auto fixed right-3.5 z-30 flex max-w-[calc(100vw-92px)] max-h-[calc(100vh-92px)] flex-col",
-        hasDesktopHeader ? "top-[68px]" : "top-3.5",
-      )}
-    >
-      {/* Slim interactive resize sash along the left edge */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        onPointerDown={startResize}
-        className="group absolute inset-y-4 -left-2 z-20 flex w-3.5 cursor-col-resize items-center justify-center"
-      >
-        <span className="h-10 w-1 rounded-full bg-[#24d1a0]/35 transition-all duration-150 group-hover:h-16 group-hover:bg-[#24d1a0]" />
-      </div>
-
-      <div
-        ref={slotRef}
-        data-live-stage-slot="embedded"
-        className="h-full w-full flex-1 overflow-hidden rounded-[16px] border border-white/12 bg-[#060c0a] shadow-[0_18px_40px_-12px_rgba(4,12,9,0.45)]"
-      />
-    </aside>
   );
 }
 

@@ -62,16 +62,27 @@ func TestTopicRemoteStageAuthRelayAndScreenshot(t *testing.T) {
 	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+pubTopicID+"/stage/tickets", ownerToken, map[string]any{"agent_id": otherAgentID}), http.StatusNotFound, "non-participating agent denied")
 	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+pubTopicID+"/stage/tickets", memberToken, map[string]any{"agent_id": agentID, "session_name": "foreign-session"}), http.StatusForbidden, "non-manager denied arbitrary session")
 
-	// Desktop machine is accessible only to its owner.
+	// Desktop machine is accessible only to its owner, including for host desktop relay sessions.
 	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET kind = 'desktop', owner_user_id = $2 WHERE id = $1`, machineID, ownerID); err != nil {
 		t.Fatal(err)
 	}
 	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+pubTopicID+"/stage/tickets", memberToken, map[string]any{"agent_id": agentID}), http.StatusForbidden, "non-owner refused desktop machine")
+	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+pubTopicID+"/stage/tickets", memberToken, map[string]any{"agent_id": agentID, "session_name": v1.HostDesktopStageSession}), http.StatusForbidden, "non-owner refused host desktop relay on desktop machine")
 	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+pubTopicID+"/stage/tickets", ownerToken, map[string]any{"agent_id": agentID}), http.StatusOK, "owner allowed desktop machine")
+	ownerDesktopTicket := env.request(http.MethodPost, base+"/topics/"+pubTopicID+"/stage/tickets", ownerToken, map[string]any{"agent_id": agentID, "session_name": v1.HostDesktopStageSession})
+	expectStatus(t, ownerDesktopTicket, http.StatusOK, "owner allowed host desktop relay")
+	if str(ownerDesktopTicket.body, "session_name") != v1.HostDesktopStageSession {
+		t.Fatalf("expected host desktop session_name %q, got %#v", v1.HostDesktopStageSession, ownerDesktopTicket.body)
+	}
 
-	// Restore shared user machine for multi-viewer relay checks.
+	// Restore shared user machine for multi-viewer relay checks, including non-manager host desktop access.
 	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET kind = 'user', owner_user_id = NULL, last_seen_at = $2 WHERE id = $1`, machineID, env.now()); err != nil {
 		t.Fatal(err)
+	}
+	memberDesktopTicket := env.request(http.MethodPost, base+"/topics/"+pubTopicID+"/stage/tickets", memberToken, map[string]any{"agent_id": agentID, "session_name": v1.HostDesktopStageSession})
+	expectStatus(t, memberDesktopTicket, http.StatusOK, "member allowed host desktop relay on shared user machine")
+	if str(memberDesktopTicket.body, "session_name") != v1.HostDesktopStageSession {
+		t.Fatalf("expected member host desktop session_name %q, got %#v", v1.HostDesktopStageSession, memberDesktopTicket.body)
 	}
 
 	expectedSession := v1.TopicBrowserSessionName(pubTopicID, agentID)

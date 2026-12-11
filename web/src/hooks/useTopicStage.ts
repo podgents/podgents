@@ -12,7 +12,6 @@ import {
 } from "@/lib/bot";
 import {
   desktopLiveStageBridge,
-  type DesktopFramePreview,
   type DesktopLiveStageStatus,
   type StageDisplayMode,
 } from "@/lib/desktop";
@@ -73,7 +72,7 @@ export function useTopicRemoteStage({
   const [viewerCount, setViewerCount] = useState(0);
   const [controller, setController] = useState<BotStageController | null>(null);
   const [youAreController, setYouAreController] = useState(false);
-  const [frame, setFrame] = useState<BotStageFrame | null>(null);
+  const [hasFrame, setHasFrame] = useState(false);
   const [frameUrl, setFrameUrl] = useState("");
   const [frameTitle, setFrameTitle] = useState("");
   const [frameWidth, setFrameWidth] = useState(0);
@@ -85,6 +84,8 @@ export function useTopicRemoteStage({
 
   const wsRef = useRef<WebSocket | null>(null);
   const connectedSessionRef = useRef<string | null>(null);
+  const latestFrameRef = useRef<BotStageFrame | null>(null);
+  const frameListenersRef = useRef(new Set<(frame: BotStageFrame | null) => void>());
   const supportedRef = useRef(supported);
   supportedRef.current = supported;
   const agentIdRef = useRef(agentId);
@@ -108,6 +109,22 @@ export function useTopicRemoteStage({
   const onControlChangedRef = useRef(onControlChanged);
   onControlChangedRef.current = onControlChanged;
 
+  const publishFrame = useCallback((next: BotStageFrame | null) => {
+    latestFrameRef.current = next;
+    for (const listener of frameListenersRef.current) {
+      listener(next);
+    }
+  }, []);
+
+  const getLatestFrame = useCallback(() => latestFrameRef.current, []);
+
+  const subscribeFrame = useCallback((listener: (frame: BotStageFrame | null) => void) => {
+    frameListenersRef.current.add(listener);
+    return () => {
+      frameListenersRef.current.delete(listener);
+    };
+  }, []);
+
   useEffect(() => {
     if (typeof document === "undefined") return;
     const handleVisibility = () => setPageHidden(document.visibilityState === "hidden");
@@ -117,12 +134,13 @@ export function useTopicRemoteStage({
 
   // Reset cached frame when switching topic, agent, or surface session.
   useEffect(() => {
-    setFrame(null);
+    publishFrame(null);
+    setHasFrame(false);
     setFrameUrl("");
     setFrameTitle("");
     setFrameWidth(0);
     setFrameHeight(0);
-  }, [topicId, agentId, sessionName]);
+  }, [topicId, agentId, sessionName, publishFrame]);
 
   // Clear queued takeover control requests on topic changes or when switching away from the target agent.
   useEffect(() => {
@@ -154,6 +172,8 @@ export function useTopicRemoteStage({
       }
       setConnectionState("idle");
       setStreamState("stopped");
+      publishFrame(null);
+      setHasFrame(false);
       setViewerCount(0);
       setController(null);
       setYouAreController(false);
@@ -165,6 +185,8 @@ export function useTopicRemoteStage({
     let cancelled = false;
     const abort = new AbortController();
 
+    publishFrame(null);
+    setHasFrame(false);
     setConnectionState("connecting");
     setStreamState("waiting_daemon");
     setErrorReason(null);
@@ -260,7 +282,8 @@ export function useTopicRemoteStage({
               source: msg.source === "screenshot" ? "screenshot" : "stream",
               captured_at: typeof msg.captured_at === "string" ? msg.captured_at : new Date().toISOString(),
             };
-            setFrame(nextFrame);
+            publishFrame(nextFrame);
+            setHasFrame(true);
             setStreamState("live");
             setErrorReason(null);
             if (nextFrame.url) setFrameUrl(nextFrame.url);
@@ -324,8 +347,9 @@ export function useTopicRemoteStage({
         wsRef.current = null;
         connectedSessionRef.current = null;
       }
+      publishFrame(null);
     };
-  }, [shouldConnect, config.baseUrl, config.token, workspaceId, topicId, agentId, sessionName, reconnectTick]);
+  }, [shouldConnect, config.baseUrl, config.token, workspaceId, topicId, agentId, sessionName, reconnectTick, publishFrame]);
 
   useEffect(() => {
     const ws = wsRef.current;
@@ -449,7 +473,10 @@ export function useTopicRemoteStage({
     viewerCount,
     controller,
     youAreController,
-    frame,
+    frame: null,
+    hasFrame,
+    getLatestFrame,
+    subscribeFrame,
     frameUrl,
     frameTitle,
     frameWidth,
@@ -531,47 +558,4 @@ export function useStageDisplayMode() {
     desktopBridge: bridge,
     desktopStatus,
   };
-}
-
-/**
- * Polls live JPEG thumbnails from Electron's desktopCapturer only while an embedded local desktop
- * session is visible inside the topic.
- */
-export function useLocalDesktopPreview(active: boolean) {
-  const bridge = desktopLiveStageBridge();
-  const [preview, setPreview] = useState<DesktopFramePreview | null>(null);
-
-  useEffect(() => {
-    if (!active || !bridge?.captureDesktopFrame) {
-      setPreview(null);
-      return;
-    }
-    let cancelled = false;
-    let inFlight = false;
-    const capture = () => {
-      if (cancelled || inFlight || !bridge.captureDesktopFrame) return;
-      inFlight = true;
-      void bridge
-        .captureDesktopFrame()
-        .then((frame) => {
-          if (!cancelled && frame) setPreview(frame);
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    capture();
-    const timer = window.setInterval(capture, 750);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [active, bridge]);
-
-  const focusDesktopApp = useCallback(() => {
-    void bridge?.focusDesktopApp?.();
-  }, [bridge]);
-
-  return { preview, focusDesktopApp };
 }

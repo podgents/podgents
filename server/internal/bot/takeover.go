@@ -1289,7 +1289,7 @@ func (s *Service) AuthorizeStage(ctx context.Context, workspaceID, agentID strin
 	if !ValidateBrowserSessionName(sessionName) {
 		return StageTarget{}, invalid("session_name", "invalid_session_name")
 	}
-	if sessionName != defaultSession && !v1.IsVirtualDesktopStageSession(sessionName) && !isManager {
+	if sessionName != defaultSession && !v1.IsVirtualDesktopStageSession(sessionName) && !v1.IsHostDesktopStageSession(sessionName) && !isManager {
 		var allowed bool
 		if err := s.pool.QueryRow(ctx, `
 			SELECT EXISTS (
@@ -1524,7 +1524,8 @@ func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID,
 		return StageTarget{}, invalid("session_name", "invalid_session_name")
 	}
 	isAllowedVDesktop := sessionName == v1.VirtualDesktopStageSession || (botEnabled && v1.IsVirtualDesktopStageSession(sessionName))
-	if sessionName != defaultSession && !isAllowedVDesktop && !isManager {
+	isAllowedHostDesktop := v1.IsHostDesktopStageSession(sessionName)
+	if sessionName != defaultSession && !isAllowedVDesktop && !isAllowedHostDesktop && !isManager {
 		allowed := false
 		if botEnabled {
 			if err := s.pool.QueryRow(ctx, `

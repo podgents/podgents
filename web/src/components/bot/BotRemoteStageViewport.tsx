@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef } from "react";
 import { RefreshCw } from "lucide-react";
 
 import type { RemoteStageController } from "@/hooks/useBot";
-import { compactUrlLabel, isVirtualDesktopStageSession, type BotStageFrame } from "@/lib/bot";
+import {
+  compactUrlLabel,
+  isHostDesktopStageSession,
+  isVirtualDesktopStageSession,
+  type BotStageFrame,
+} from "@/lib/bot";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
@@ -96,7 +101,14 @@ export function BotRemoteStageViewport({
   const canSendInput = interactive && stage.youAreController && stage.connectionState === "open";
   const hasFrame = stage.hasFrame ?? Boolean(stage.frame?.data);
   const isVirtual = isVirtualDesktopStageSession(stage.sessionName);
-  const accentColor = canSendInput ? "#24d1a0" : isVirtual ? "#9584ff" : "#24d1a0";
+  const isHostDesktop = isHostDesktopStageSession(stage.sessionName);
+  const accentColor = canSendInput
+    ? "#24d1a0"
+    : isVirtual
+      ? "#9584ff"
+      : isHostDesktop
+        ? "#55b5ff"
+        : "#24d1a0";
 
   // Decode and draw frames off the React render path with single-flight latest-frame coalescing.
   useEffect(() => {
@@ -252,12 +264,18 @@ export function BotRemoteStageViewport({
           ? t("bot.desktop.offline")
           : stage.errorReason === "vdesktop_not_leased"
             ? t("bot.desktop.virtualWaiting")
-            : t("bot.desktop.disconnected")
+            : stage.errorReason === "screen_recording_required"
+              ? t("bot.desktop.screenRecordingRequired")
+              : stage.errorReason === "desktop_unavailable"
+                ? t("bot.desktop.desktopUnavailable")
+                : t("bot.desktop.disconnected")
         : stage.streamState === "waiting_daemon"
           ? t("bot.desktop.waitingDaemon")
           : isVirtual
             ? t("bot.desktop.virtualWaiting")
-            : t("bot.desktop.waitingSession");
+            : isHostDesktop
+              ? t("bot.desktop.desktopWaiting")
+              : t("bot.desktop.waitingSession");
 
   const showRetry = stage.supported && (stage.connectionState === "error" || stage.streamState === "error");
   const isConnecting =

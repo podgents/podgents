@@ -2,6 +2,15 @@ package v1
 
 import "strings"
 
+// HostDesktopStageSession is the reserved remote stage session name that targets
+// a machine's host operating system desktop.
+const HostDesktopStageSession = "desktop"
+
+// IsHostDesktopStageSession reports whether sessionName targets a machine's host desktop.
+func IsHostDesktopStageSession(sessionName string) bool {
+	return strings.TrimSpace(sessionName) == HostDesktopStageSession
+}
+
 // BotBrowserSessionName derives the deterministic agent-browser session name for a Bot home topic.
 func BotBrowserSessionName(agentID string) string {
 	compact := compactStageID(agentID, 12)

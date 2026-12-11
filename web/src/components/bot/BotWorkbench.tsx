@@ -26,6 +26,7 @@ import { AgentSettingsDrawer } from "@/components/agents/AgentSettingsDrawer";
 import { botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
+import type { BotStageSurface } from "@/components/bot/BotDesktopTab";
 import { BotFloatingStageWindow } from "@/components/bot/BotFloatingStageWindow";
 import { BotPanel, type BotPanelTab } from "@/components/bot/BotPanel";
 import { BotStageDialog } from "@/components/bot/BotStageDialog";
@@ -71,15 +72,18 @@ import { agentWho } from "@/lib/agentIdentity";
 import {
   DEFAULT_QUIET_END,
   DEFAULT_QUIET_START,
+  HOST_DESKTOP_STAGE_SESSION,
+  VIRTUAL_DESKTOP_STAGE_SESSION,
   botStateTone,
   completeBotTakeover,
   enableBot,
+  isHostDesktopStageSession,
   isVirtualDesktopStageSession,
   pauseBot,
   releaseBotTakeover,
   resumeBot,
   skipBotTakeover,
-  startBotTakeover,
+  supportsHostDesktopSurface,
   wakeBot,
   type BotTakeover,
 } from "@/lib/bot";
@@ -189,7 +193,7 @@ export function BotWorkbench({
   const [stageFloatingCollapsed, setStageFloatingCollapsed] = useState(false);
   const [remoteStagePresentation, setRemoteStagePresentation] = useState<DesktopLiveStagePresentation>("embedded");
   const [stageTarget, setStageTarget] = useState<{ sessionName: string; takeoverId?: string } | null>(null);
-  const [stageSurface, setStageSurface] = useState<"browser" | "virtual">("browser");
+  const [stageSurface, setStageSurface] = useState<BotStageSurface>("browser");
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
   const [configSection, setConfigSection] = useState<ConfigSection>("basic");
@@ -237,6 +241,7 @@ export function BotWorkbench({
     setStageFloatingCollapsed(false);
     setRemoteStagePresentation("embedded");
     setStageTarget(null);
+    setStageSurface("browser");
     setOpenRun(null);
     setPreviewAttachment(null);
     setPreviewGallery(undefined);
@@ -326,11 +331,6 @@ export function BotWorkbench({
       ? (bot?.status.pending_takeover_count ?? 0)
       : activeTakeovers.length;
 
-  const isLocalDesktopHost = Boolean(
-    liveStage.supported &&
-      machine?.kind !== "user" &&
-      (!machine?.owner_user_id || machine.owner_user_id === currentUserId),
-  );
   const isOfficialRuntime = agent?.runtime_kind === "official";
   const botVirtualDesktop = bot?.status.virtual_desktop;
   const remotePoolInstance = botVirtualDesktop?.instance ?? null;
@@ -354,32 +354,59 @@ export function BotWorkbench({
     return stageTarget;
   }, [stageTarget, takeoverById]);
   const virtualDesktopEnabled = Boolean(machine?.virtual_desktop?.enabled || isRemotePoolMode);
-  const resolvedStageSurface: "browser" | "virtual" =
-    isOfficialRuntime && isRemotePoolMode
-      ? "virtual"
-      : isLocalDesktopHost && isRemotePoolMode
-        ? "virtual"
-        : virtualDesktopEnabled &&
-            (activeStageTarget?.sessionName === "vdesktop" ||
-              activeStageTarget?.sessionName?.startsWith("vdesktop-") ||
-              (!activeStageTarget &&
-                (stageSurface === "virtual" ||
-                  primaryActiveTakeover?.session_name === "vdesktop" ||
-                  primaryActiveTakeover?.session_name?.startsWith("vdesktop-"))))
-          ? "virtual"
-          : "browser";
-  const handleStageSurfaceChange = (surface: "browser" | "virtual") => {
+  const hostDesktopSupported = supportsHostDesktopSurface(machine, {
+    isOfficial: isOfficialRuntime,
+    isOtherUsersDesktop,
+  });
+  const availableStageSurfaces = useMemo<BotStageSurface[]>(() => {
+    if (isOfficialRuntime) {
+      return isRemotePoolMode ? ["virtual"] : [];
+    }
+    const list: BotStageSurface[] = ["browser"];
+    if (virtualDesktopEnabled) list.push("virtual");
+    if (hostDesktopSupported) list.push("desktop");
+    return list;
+  }, [isOfficialRuntime, isRemotePoolMode, virtualDesktopEnabled, hostDesktopSupported]);
+  const surfaceForSession = (sessionName?: string | null): BotStageSurface | null => {
+    if (!sessionName) return null;
+    if (isVirtualDesktopStageSession(sessionName)) {
+      return availableStageSurfaces.includes("virtual") ? "virtual" : null;
+    }
+    if (isHostDesktopStageSession(sessionName)) {
+      return availableStageSurfaces.includes("desktop") ? "desktop" : null;
+    }
+    return availableStageSurfaces.includes("browser") ? "browser" : null;
+  };
+  const resolvedStageSurface: BotStageSurface =
+    surfaceForSession(activeStageTarget?.sessionName) ??
+    (stageSurface !== "browser" && availableStageSurfaces.includes(stageSurface) ? stageSurface : null) ??
+    surfaceForSession(primaryActiveTakeover?.session_name) ??
+    availableStageSurfaces[0] ??
+    "browser";
+  const handleStageSurfaceChange = (surface: BotStageSurface) => {
     setStageSurface(surface);
     setStageTarget(
       surface === "virtual"
-        ? { sessionName: remotePoolInstance?.stage_session || "vdesktop" }
-        : { sessionName: defaultBrowserSession },
+        ? { sessionName: remotePoolInstance?.stage_session || VIRTUAL_DESKTOP_STAGE_SESSION }
+        : surface === "desktop"
+          ? { sessionName: HOST_DESKTOP_STAGE_SESSION }
+          : { sessionName: defaultBrowserSession },
     );
   };
   const effectiveStageSession =
     resolvedStageSurface === "virtual"
-      ? remotePoolInstance?.stage_session || "vdesktop"
-      : activeStageTarget?.sessionName || primaryActiveTakeover?.session_name || defaultBrowserSession;
+      ? remotePoolInstance?.stage_session || VIRTUAL_DESKTOP_STAGE_SESSION
+      : resolvedStageSurface === "desktop"
+        ? HOST_DESKTOP_STAGE_SESSION
+        : activeStageTarget?.sessionName &&
+            !isVirtualDesktopStageSession(activeStageTarget.sessionName) &&
+            !isHostDesktopStageSession(activeStageTarget.sessionName)
+          ? activeStageTarget.sessionName
+          : primaryActiveTakeover?.session_name &&
+              !isVirtualDesktopStageSession(primaryActiveTakeover.session_name) &&
+              !isHostDesktopStageSession(primaryActiveTakeover.session_name)
+            ? primaryActiveTakeover.session_name
+            : defaultBrowserSession;
   const usingRemoteVirtualStage = resolvedStageSurface === "virtual" && isRemotePoolMode;
   const remoteStageSupported = usingRemoteVirtualStage
     ? Boolean(botEnabled && remotePoolInstance?.machine_online)
@@ -399,24 +426,15 @@ export function BotWorkbench({
           : !hasRemoteMachine
             ? "machine_missing"
             : null;
-  const localStagePresentation: DesktopLiveStagePresentation = liveStage.status?.presentation ?? "embedded";
-  const useLocalLiveStage = isLocalDesktopHost && !isRemotePoolMode;
-  const showRemoteStageSurfaces = (!isLocalDesktopHost && !isOfficialRuntime) || isRemotePoolMode;
+  const showStageSurfaces = Boolean(!isOfficialRuntime || isRemotePoolMode);
   const desktopTabShowing = (compactPanel ? drawerOpen : panelOpen) && panelTab === "desktop";
   const floatingViewportVisible = stageFloatingOpen && !stageFloatingCollapsed;
-  const localEmbeddedViewportActive = Boolean(
-    useLocalLiveStage &&
-      localStagePresentation === "embedded" &&
-      desktopTabShowing &&
-      !liveStage.status?.visible,
-  );
   const remoteStageActive = Boolean(
     botEnabled &&
-      (localEmbeddedViewportActive ||
-        (showRemoteStageSurfaces &&
-          (stageExpanded ||
-            floatingViewportVisible ||
-            (desktopTabShowing && !(remoteStagePresentation === "floating" && stageFloatingOpen))))),
+      showStageSurfaces &&
+      (stageExpanded ||
+        floatingViewportVisible ||
+        (desktopTabShowing && !(remoteStagePresentation === "floating" && stageFloatingOpen))),
   );
 
   // Refresh Bot status when opening the remote virtual desktop view so leases started or
@@ -590,11 +608,7 @@ export function BotWorkbench({
   };
 
   const handleDesktopButton = () => {
-    if (useLocalLiveStage && localStagePresentation === "floating") {
-      void (liveStage.status?.visible ? liveStage.hide() : liveStage.open("mini"));
-      return;
-    }
-    if (!useLocalLiveStage && remoteStagePresentation === "floating") {
+    if (remoteStagePresentation === "floating") {
       setStageFloatingOpen((open) => !open);
       return;
     }
@@ -617,54 +631,28 @@ export function BotWorkbench({
   const resolveTakeoverSessionName = useCallback(
     (takeover: BotTakeover) => {
       const requested = takeover.session_name?.trim() ?? "";
+      if (isHostDesktopStageSession(requested)) {
+        return HOST_DESKTOP_STAGE_SESSION;
+      }
       if (isRemotePoolMode && (!requested || isVirtualDesktopStageSession(requested))) {
-        return remotePoolInstance?.stage_session || "vdesktop";
+        return remotePoolInstance?.stage_session || VIRTUAL_DESKTOP_STAGE_SESSION;
       }
       return requested || defaultBrowserSession;
     },
     [defaultBrowserSession, isRemotePoolMode, remotePoolInstance?.stage_session],
   );
 
-  const shouldUseLocalLiveStageForTakeover = useCallback(
-    (takeover: BotTakeover) => {
-      if (!isLocalDesktopHost) return false;
-      if (!isRemotePoolMode) return true;
-      const requested = takeover.session_name?.trim() ?? "";
-      return Boolean(requested && !isVirtualDesktopStageSession(requested));
-    },
-    [isLocalDesktopHost, isRemotePoolMode],
-  );
-
   const handleOpenTakeoverScreen = useCallback(
     (takeover: BotTakeover) => {
-      if (shouldUseLocalLiveStageForTakeover(takeover)) {
-        void liveStage.open("expanded");
-        return;
-      }
       setStageTarget({ sessionName: resolveTakeoverSessionName(takeover), takeoverId: takeover.id });
       setStageExpanded(true);
     },
-    [liveStage, resolveTakeoverSessionName, shouldUseLocalLiveStageForTakeover],
+    [resolveTakeoverSessionName],
   );
 
   const handleTakeTakeoverScreen = useCallback(
     async (takeover: BotTakeover) => {
       if (!workspaceId) return;
-      if (shouldUseLocalLiveStageForTakeover(takeover)) {
-        setTakeoverBusyId(takeover.id);
-        try {
-          const updated = await startBotTakeover(session.config, workspaceId, agentId, takeover.id);
-          replaceTakeover(updated);
-          botState.reload();
-          await liveStage.open("expanded");
-        } catch (error) {
-          toast({ message: localizeFailure(error), tone: "error" });
-          takeoversState.reload();
-        } finally {
-          setTakeoverBusyId(null);
-        }
-        return;
-      }
       const nextSession = resolveTakeoverSessionName(takeover);
       setStageTarget({ sessionName: nextSession, takeoverId: takeover.id });
       setStageExpanded(true);
@@ -673,18 +661,9 @@ export function BotWorkbench({
       }
     },
     [
-      agentId,
-      botState,
-      liveStage,
-      localizeFailure,
       remoteStage.acquireControl,
       remoteStageSupported,
-      replaceTakeover,
       resolveTakeoverSessionName,
-      session.config,
-      shouldUseLocalLiveStageForTakeover,
-      takeoversState,
-      toast,
       workspaceId,
     ],
   );
@@ -830,7 +809,7 @@ export function BotWorkbench({
   );
 
   const canOpenTakeoverScreen =
-    isLocalDesktopHost || isRemotePoolMode || (!isOfficialRuntime && hasRemoteMachine && !isOtherUsersDesktop);
+    isRemotePoolMode || (!isOfficialRuntime && hasRemoteMachine && !isOtherUsersDesktop);
 
   const renderTakeoverSystemNote = useCallback(
     (message: { id: string; created_at: string; meta?: Record<string, unknown> }) => {
@@ -1175,9 +1154,9 @@ export function BotWorkbench({
     remoteStageFloatingOpen: stageFloatingOpen,
     remoteStageExpanded: stageExpanded,
     onRemoteStagePresentationChange: handleRemoteStagePresentationChange,
+    stageSurfaces: availableStageSurfaces,
     stageSurface: resolvedStageSurface,
-    onStageSurfaceChange:
-      virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined,
+    onStageSurfaceChange: availableStageSurfaces.length > 1 ? handleStageSurfaceChange : undefined,
     activeTakeover: primaryActiveTakeover,
     pendingTakeoverCount,
     currentUserId,
@@ -1203,9 +1182,7 @@ export function BotWorkbench({
   };
 
   const desktopActive =
-    useLocalLiveStage && localStagePresentation === "floating"
-      ? Boolean(liveStage.status?.visible)
-      : stageExpanded || stageFloatingOpen || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
+    stageExpanded || stageFloatingOpen || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
 
   const emptyStarter = (
     <div className={cn("mx-auto flex max-w-[560px] flex-col items-center gap-5 px-4 text-center", isDrawer ? "py-10" : "py-14")}>
@@ -1778,17 +1755,16 @@ export function BotWorkbench({
         />
       ) : null}
 
-      {showRemoteStageSurfaces ? (
+      {showStageSurfaces ? (
         <>
           <BotFloatingStageWindow
             open={stageFloatingOpen && !stageExpanded}
             agentName={agent.name}
             stage={remoteStage}
-            virtualDesktopEnabled={virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost}
+            virtualDesktopEnabled={virtualDesktopEnabled}
+            stageSurfaces={availableStageSurfaces}
             stageSurface={resolvedStageSurface}
-            onStageSurfaceChange={
-              virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined
-            }
+            onStageSurfaceChange={availableStageSurfaces.length > 1 ? handleStageSurfaceChange : undefined}
             activeTakeover={primaryActiveTakeover}
             collapsed={stageFloatingCollapsed}
             onCollapsedChange={setStageFloatingCollapsed}
@@ -1814,11 +1790,10 @@ export function BotWorkbench({
             }}
             agentName={agent.name}
             stage={remoteStage}
-            virtualDesktopEnabled={virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost}
+            virtualDesktopEnabled={virtualDesktopEnabled}
+            stageSurfaces={availableStageSurfaces}
             stageSurface={resolvedStageSurface}
-            onStageSurfaceChange={
-              virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined
-            }
+            onStageSurfaceChange={availableStageSurfaces.length > 1 ? handleStageSurfaceChange : undefined}
             activeTakeover={primaryActiveTakeover}
             currentUserId={currentUserId}
             canManage={canManage}
