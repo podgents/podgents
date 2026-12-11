@@ -183,7 +183,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
             })}
           </nav>
 
-          <div className="flex min-w-0 flex-col gap-4 desk:min-h-0 desk:overflow-y-auto desk:overscroll-contain desk:pr-1">
+          <div className="flex min-w-0 flex-col gap-4 [&>*]:shrink-0 desk:min-h-0 desk:overflow-y-auto desk:overscroll-contain desk:pr-1">
             {currentSection === "desktop" ? (
               desktop ? (
                 <DesktopPane />
