@@ -1066,25 +1066,34 @@ func mergePinnedPromptMemories(recalled []MemoryRecallItem, pinned []MemoryEntry
 		return recalled
 	}
 
-	keepRecalled := len(recalled)
-	if keepRecalled+len(extras) > limit {
-		keepRecalled = limit - len(extras)
-		if keepRecalled < 0 {
-			keepRecalled = 0
-		}
-	}
-	// Place pinned anchors ahead of non-pinned matches so prompt token truncation never drops them.
-	out := make([]MemoryRecallItem, 0, keepRecalled+len(extras))
-	for _, item := range recalled[:keepRecalled] {
+	// Partition recalled items before capping so a matched pinned entry near the end is never dropped.
+	recalledPinned := make([]MemoryRecallItem, 0, pinnedPresent)
+	recalledRegular := make([]MemoryRecallItem, 0, len(recalled))
+	for _, item := range recalled {
 		if item.Entry.Pinned {
-			out = append(out, item)
+			recalledPinned = append(recalledPinned, item)
+		} else {
+			recalledRegular = append(recalledRegular, item)
 		}
 	}
-	out = append(out, extras...)
-	for _, item := range recalled[:keepRecalled] {
-		if !item.Entry.Pinned {
-			out = append(out, item)
+	out := make([]MemoryRecallItem, 0, min(limit, len(recalled)+len(extras)))
+	for _, item := range recalledPinned {
+		if len(out) >= limit {
+			break
 		}
+		out = append(out, item)
+	}
+	for _, item := range extras {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, item)
+	}
+	for _, item := range recalledRegular {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, item)
 	}
 	return out
 }

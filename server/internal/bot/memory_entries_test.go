@@ -199,6 +199,24 @@ func TestMergePinnedPromptMemories(t *testing.T) {
 		}
 	}
 
+	// A recalled pinned entry sitting at the tail of recalled must still survive truncation.
+	tailPinnedRecalled := []MemoryRecallItem{
+		{Entry: MemoryEntry{ID: "m1"}, Score: 0.9},
+		{Entry: MemoryEntry{ID: "m2"}, Score: 0.8},
+		{Entry: MemoryEntry{ID: "m3"}, Score: 0.7},
+		{Entry: pinnedA, Score: 0.6},
+	}
+	tailMerged := mergePinnedPromptMemories(tailPinnedRecalled, []MemoryEntry{pinnedA, pinnedB}, 4, 2)
+	wantTail := []string{"pin-a", "pin-b", "m1", "m2"}
+	if len(tailMerged) != len(wantTail) {
+		t.Fatalf("tailMerged len = %d, want %d", len(tailMerged), len(wantTail))
+	}
+	for i, want := range wantTail {
+		if tailMerged[i].Entry.ID != want {
+			t.Fatalf("tailMerged[%d] = %s, want %s", i, tailMerged[i].Entry.ID, want)
+		}
+	}
+
 	// Explicit search via scoreMemoryCandidates still filters unrelated pinned entries below minRel.
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	pinnedRow := memoryEntryRow{
