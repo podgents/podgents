@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -267,6 +268,42 @@ func (s *Service) GetForAgent(ctx context.Context, workspaceID, agentID, integra
 	return s.decorateIntegration(ctx, r, s.isAgentManager(item, actor)), nil
 }
 
+// findByProviderAppID looks up an existing integration for the same agent, provider, and app_id.
+func (s *Service) findByProviderAppID(ctx context.Context, workspaceID, agentID, provider, appID string, includeCallback bool) (Integration, bool, error) {
+	appID = strings.TrimSpace(appID)
+	if appID == "" {
+		return Integration{}, false, nil
+	}
+	r, err := scanIntegrationRow(s.pool.QueryRow(ctx, `
+		SELECT `+integrationColumns+`
+		FROM agent_integrations i
+		JOIN agents a ON a.id = i.agent_id AND a.workspace_id = i.workspace_id
+		WHERE i.workspace_id = $1 AND i.agent_id = $2 AND i.provider = $3 AND i.config->>'app_id' = $4
+		ORDER BY i.created_at ASC, i.id ASC
+		LIMIT 1`, workspaceID, agentID, provider, appID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Integration{}, false, nil
+	}
+	if err != nil {
+		return Integration{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	return s.decorateIntegration(ctx, r, includeCallback), true, nil
+}
+
+// integrationAppLockKey derives a deterministic PostgreSQL advisory lock key for one agent/provider/app tuple.
+func integrationAppLockKey(workspaceID, agentID, provider, appID string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("agent_integration_app:"))
+	_, _ = h.Write([]byte(workspaceID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(agentID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(provider))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(appID))
+	return int64(h.Sum64())
+}
+
 // Create registers a new external integration for an agent, encrypts its secrets, and verifies connectivity.
 func (s *Service) Create(ctx context.Context, workspaceID, agentID string, actor Actor, in CreateInput, meta RequestMeta) (Integration, error) {
 	if s.vault == nil {
@@ -361,6 +398,30 @@ func (s *Service) Create(ctx context.Context, workspaceID, agentID string, actor
 		return Integration{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize concurrent creations for the same (workspace, agent, provider, app_id) and prevent duplicates.
+	if appID := strings.TrimSpace(stringVal(cfg, "app_id")); appID != "" {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, integrationAppLockKey(workspaceID, agentID, provider, appID)); err != nil {
+			return Integration{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		var existingID string
+		err := tx.QueryRow(ctx, `
+			SELECT id::text
+			FROM agent_integrations
+			WHERE workspace_id = $1 AND agent_id = $2 AND provider = $3 AND config->>'app_id' = $4
+			ORDER BY created_at ASC, id ASC
+			LIMIT 1`, workspaceID, agentID, provider, appID).Scan(&existingID)
+		if err == nil {
+			return Integration{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
+				"field":          "app_id",
+				"reason":         "integration_app_already_exists",
+				"integration_id": existingID,
+			})
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return Integration{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+	}
 
 	var count int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent_integrations WHERE workspace_id = $1 AND agent_id = $2`,
@@ -492,6 +553,30 @@ func (s *Service) Update(ctx context.Context, workspaceID, agentID, integrationI
 	nextCfg, err := normalizeFeishuConfig(mergedCfg)
 	if err != nil {
 		return Integration{}, err
+	}
+
+	// Prevent changing app_id to one already connected on another integration of the same agent.
+	if nextAppID := strings.TrimSpace(stringVal(nextCfg, "app_id")); nextAppID != "" && nextAppID != strings.TrimSpace(stringVal(current.Config, "app_id")) {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, integrationAppLockKey(workspaceID, agentID, current.Provider, nextAppID)); err != nil {
+			return Integration{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		var existingID string
+		err := tx.QueryRow(ctx, `
+			SELECT id::text
+			FROM agent_integrations
+			WHERE workspace_id = $1 AND agent_id = $2 AND provider = $3 AND config->>'app_id' = $4 AND id <> $5::uuid
+			ORDER BY created_at ASC, id ASC
+			LIMIT 1`, workspaceID, agentID, current.Provider, nextAppID, integrationID).Scan(&existingID)
+		if err == nil {
+			return Integration{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
+				"field":          "app_id",
+				"reason":         "integration_app_already_exists",
+				"integration_id": existingID,
+			})
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return Integration{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
 	}
 
 	existingSecrets, err := s.openSecretMap(ctx, tx, workspaceID, current.SecretID, "agent_integration")

@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AgentIntegrationsPane } from "@/components/agents/AgentIntegrationsPane";
+import { FeishuIntegrationModal } from "@/components/agents/FeishuIntegrationModal";
 import { encodeQrMatrix, QrCodeSvg } from "@/components/integrations/QrCodeSvg";
 import { FeishuPushCard } from "@/components/settings/FeishuPushCard";
 import { ToastProvider } from "@/components/ui/toast";
@@ -189,6 +190,136 @@ describe("AgentIntegrationsPane", () => {
     await waitFor(() => {
       expect(screen.getByText("使用飞书扫一扫确认创建机器人")).toBeInTheDocument();
     });
+  });
+
+  it("does not starve QR polling or drop approval when parent re-renders with new callbacks", async () => {
+    let beginCount = 0;
+    let pollCount = 0;
+    let resolvePoll: ((resp: Response) => void) | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/auth/session")) {
+        return jsonResponse({
+          user: { id: "u-1", email: "owner@test.dev", display_name: "Owner", locale: "zh-CN", timezone: "Asia/Shanghai" },
+          workspaces: [{ id: WORKSPACE_ID, name: "Lab", role: "superadmin", permissions: ["workspace.agent.manage_any"] }],
+        });
+      }
+      if (url.includes("/feishu/qr/begin")) {
+        beginCount += 1;
+        return jsonResponse({
+          region: "feishu",
+          device_code: "dev_rerender_1",
+          verification_uri: "https://accounts.feishu.cn/v",
+          verification_uri_complete: "https://accounts.feishu.cn/v?code=dev_rerender_1",
+          expires_in: 300,
+          interval: 2,
+        });
+      }
+      if (url.includes("/feishu/qr/poll")) {
+        pollCount += 1;
+        return await new Promise<Response>((resolve) => {
+          resolvePoll = resolve;
+        });
+      }
+      return jsonResponse({});
+    });
+
+    vi.useFakeTimers();
+    try {
+      const savedCalls: number[] = [];
+      const closedCalls: number[] = [];
+      const renderModal = (tick: number) => (
+        <PreferencesProvider>
+          <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+            <ToastProvider>
+              <SessionProvider baseUrl="http://localhost">
+                <FeishuIntegrationModal
+                  open
+                  agentId={AGENT_ID}
+                  agentName="Ops Companion"
+                  editing={null}
+                  members={[]}
+                  onClose={() => {
+                    closedCalls.push(tick);
+                  }}
+                  onSaved={() => {
+                    savedCalls.push(tick);
+                  }}
+                />
+              </SessionProvider>
+            </ToastProvider>
+          </I18nProvider>
+        </PreferencesProvider>
+      );
+
+      window.localStorage.setItem("podgents.sessionToken", "tok-test");
+      window.localStorage.setItem("podgents.workspaceId", WORKSPACE_ID);
+      const { rerender } = render(renderModal(0));
+
+      // Flush session bootstrap + qr/begin microtasks.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(beginCount).toBe(1);
+      expect(pollCount).toBe(0);
+
+      // Re-render parent every 500ms with fresh inline callbacks while poll interval is 2000ms.
+      for (let tick = 1; tick <= 4; tick += 1) {
+        rerender(renderModal(tick));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500);
+        });
+      }
+
+      // Polling must still fire at 2000ms instead of being reset on each parent re-render.
+      expect(pollCount).toBe(1);
+      expect(resolvePoll).not.toBeNull();
+
+      // Re-render parent again while the approved poll request is in flight.
+      rerender(renderModal(5));
+      await act(async () => {
+        resolvePoll?.(
+          jsonResponse({
+            status: "approved",
+            integration: {
+              id: "intg-qr-1",
+              workspace_id: WORKSPACE_ID,
+              agent_id: AGENT_ID,
+              provider: "feishu",
+              name: "Ops Companion · Feishu",
+              enabled: true,
+              connection_mode: "websocket",
+              config: { region: "feishu", app_id: "cli_qr_1" },
+              secret_configured: true,
+              secret_version: 1,
+              status: "connecting",
+              inbound_count: 0,
+              outbound_count: 0,
+              thread_count: 0,
+              version: 1,
+              created_at: "2026-12-11T08:12:00Z",
+              updated_at: "2026-12-11T08:12:00Z",
+            },
+          }),
+        );
+        await Promise.resolve();
+      });
+
+      // The in-flight approval must not be discarded, and no duplicate poll may fire afterward.
+      expect(savedCalls).toHaveLength(1);
+      expect(closedCalls).toHaveLength(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(pollCount).toBe(1);
+      expect(beginCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

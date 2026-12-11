@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Search } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
@@ -13,13 +13,25 @@ import { StatePanel } from "@/components/ui/state-panel";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { listAuditLogs, type AuditLogQuery, type AuditLogRecord } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 import { useFormat } from "@/lib/useFormat";
 
 type TimeRange = "24h" | "7d" | "30d" | "all";
+type PageSize = 20 | 50 | 100;
 
+interface PageState {
+  workspaceId: string;
+  index: number;
+  cursors: (number | undefined)[];
+}
+
+function initialPage(workspaceId: string): PageState {
+  return { workspaceId, index: 0, cursors: [undefined] };
+}
+const PAGE_SIZES: readonly PageSize[] = [20, 50, 100];
 const ALL_FILTER = "__all__";
 const ACTOR_KINDS = ["user", "agent", "machine", "system"] as const;
 const TARGET_KINDS = [
@@ -73,7 +85,7 @@ const KNOWN_TARGET_KINDS = new Set<string>([
 ]);
 
 /**
- * Read-only workspace audit log viewer with time, actor, target, and keyword filters.
+ * Read-only workspace audit log viewer with filters and cursor-based page navigation.
  */
 export function AuditLogsPane() {
   const { t } = useI18n();
@@ -86,40 +98,51 @@ export function AuditLogsPane() {
   const [targetKind, setTargetKind] = useState<string>(ALL_FILTER);
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [pageSize, setPageSize] = useState<PageSize>(20);
+  const [page, setPage] = useState<PageState>(() => initialPage(workspaceId));
   const [tick, setTick] = useState(0);
+
+  const activePage = page.workspaceId === workspaceId ? page : initialPage(workspaceId);
 
   const [items, setItems] = useState<AuditLogRecord[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [nextBeforeId, setNextBeforeId] = useState<number | undefined>(undefined);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const queryGenRef = useRef(0);
-  const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const prevPageIndexRef = useRef(0);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setSearchQuery(searchInput.trim()), 250);
+    const timer = window.setTimeout(() => {
+      const trimmed = searchInput.trim();
+      if (trimmed !== searchQueryRef.current) {
+        setSearchQuery(trimmed);
+        setPage(initialPage(workspaceId));
+      }
+    }, 250);
     return () => window.clearTimeout(timer);
-  }, [searchInput]);
+  }, [searchInput, workspaceId]);
+
+  const currentBeforeId = activePage.cursors[activePage.index];
 
   const buildQuery = useCallback(
-    (beforeId?: number): AuditLogQuery => ({
+    (): AuditLogQuery => ({
       from: fromTimestampFor(range),
       actor_kind: actorKind === ALL_FILTER ? undefined : actorKind,
       target_kind: targetKind === ALL_FILTER ? undefined : targetKind,
       q: searchQuery || undefined,
-      before_id: beforeId,
-      limit: 50,
+      before_id: currentBeforeId,
+      limit: pageSize,
     }),
-    [range, actorKind, targetKind, searchQuery],
+    [range, actorKind, targetKind, searchQuery, currentBeforeId, pageSize],
   );
 
   useEffect(() => {
     queryGenRef.current += 1;
-    loadMoreAbortRef.current?.abort();
-    loadMoreAbortRef.current = null;
-    setLoadingMore(false);
     if (!workspaceId || !session.config.token) {
       setLoading(false);
       return;
@@ -130,11 +153,11 @@ export function AuditLogsPane() {
     setFailure(null);
     setExpandedId(null);
     listAuditLogs(session.config, workspaceId, buildQuery(), controller.signal)
-      .then((page) => {
+      .then((result) => {
         if (controller.signal.aborted || queryGenRef.current !== gen) return;
-        setItems(page.items ?? []);
-        setHasMore(Boolean(page.has_more));
-        setNextBeforeId(page.next_before_id);
+        setItems(result.items ?? []);
+        setHasMore(Boolean(result.has_more));
+        setNextBeforeId(result.next_before_id);
         setLoading(false);
       })
       .catch((error: unknown) => {
@@ -144,39 +167,61 @@ export function AuditLogsPane() {
       });
     return () => {
       controller.abort();
-      loadMoreAbortRef.current?.abort();
-      loadMoreAbortRef.current = null;
     };
   }, [workspaceId, session.config.token, session.config.baseUrl, buildQuery, tick]);
 
-  const loadMore = async () => {
-    if (!workspaceId || !nextBeforeId || loadingMore) return;
-    const gen = queryGenRef.current;
-    const controller = new AbortController();
-    loadMoreAbortRef.current?.abort();
-    loadMoreAbortRef.current = controller;
-    setLoadingMore(true);
-    try {
-      const page = await listAuditLogs(session.config, workspaceId, buildQuery(nextBeforeId), controller.signal);
-      if (controller.signal.aborted || queryGenRef.current !== gen) return;
-      setItems((prev) => [...prev, ...(page.items ?? [])]);
-      setHasMore(Boolean(page.has_more));
-      setNextBeforeId(page.next_before_id);
-    } catch (error) {
-      if (controller.signal.aborted || queryGenRef.current !== gen) return;
-      setFailure(toAuditFailure(error));
-    } finally {
-      if (loadMoreAbortRef.current === controller) {
-        loadMoreAbortRef.current = null;
-      }
-      if (queryGenRef.current === gen) {
-        setLoadingMore(false);
+  useEffect(() => {
+    if (prevPageIndexRef.current !== activePage.index) {
+      prevPageIndexRef.current = activePage.index;
+      if (typeof cardRef.current?.scrollIntoView === "function") {
+        cardRef.current.scrollIntoView({ block: "start" });
       }
     }
+  }, [activePage.index]);
+
+  const handleRangeChange = (next: TimeRange) => {
+    setRange(next);
+    setPage(initialPage(workspaceId));
+  };
+
+  const handleActorKindChange = (next: string) => {
+    setActorKind(next);
+    setPage(initialPage(workspaceId));
+  };
+
+  const handleTargetKindChange = (next: string) => {
+    setTargetKind(next);
+    setPage(initialPage(workspaceId));
+  };
+
+  const handlePageSizeChange = (value: string) => {
+    const parsed = Number(value) as PageSize;
+    if (!PAGE_SIZES.includes(parsed) || parsed === pageSize) return;
+    setPageSize(parsed);
+    setPage(initialPage(workspaceId));
+  };
+
+  const goPrev = () => {
+    if (activePage.index === 0 || loading) return;
+    setPage({
+      workspaceId,
+      index: Math.max(0, activePage.index - 1),
+      cursors: activePage.cursors,
+    });
+  };
+
+  const goNext = () => {
+    if (!hasMore || nextBeforeId === undefined || loading) return;
+    setPage({
+      workspaceId,
+      index: activePage.index + 1,
+      cursors: [...activePage.cursors.slice(0, activePage.index + 1), nextBeforeId],
+    });
   };
 
   const loadingVisible = useMinimumVisible(loading);
   const reload = () => setTick((value) => value + 1);
+  const showPagination = !failure && (items.length > 0 || activePage.index > 0);
 
   const actorKindLabel = (kind: string) =>
     KNOWN_ACTOR_KINDS.has(kind) ? t(`settings.audit.actor.${kind}`) : kind;
@@ -184,14 +229,14 @@ export function AuditLogsPane() {
     KNOWN_TARGET_KINDS.has(kind) ? t(`settings.audit.target.${kind}`) : kind;
 
   return (
-    <Card className="overflow-hidden">
+    <Card ref={cardRef} className="overflow-hidden">
       <CardHeader>
         <CardTitle>{t("settings.audit.title")}</CardTitle>
         <div className="ml-auto flex items-center gap-2">
           <Segmented<TimeRange>
             size="sm"
             value={range}
-            onValueChange={setRange}
+            onValueChange={handleRangeChange}
             label={t("settings.audit.range")}
             options={[
               { value: "24h", label: t("settings.audit.range.24h") },
@@ -227,7 +272,7 @@ export function AuditLogsPane() {
           />
         </div>
 
-        <Select value={actorKind} onValueChange={setActorKind}>
+        <Select value={actorKind} onValueChange={handleActorKindChange}>
           <SelectTrigger className="h-8 w-[132px] text-mini" aria-label={t("settings.audit.col.actor")}>
             <SelectValue />
           </SelectTrigger>
@@ -243,7 +288,7 @@ export function AuditLogsPane() {
           </SelectContent>
         </Select>
 
-        <Select value={targetKind} onValueChange={setTargetKind}>
+        <Select value={targetKind} onValueChange={handleTargetKindChange}>
           <SelectTrigger className="h-8 w-[144px] text-mini" aria-label={t("settings.audit.col.target")}>
             <SelectValue />
           </SelectTrigger>
@@ -264,12 +309,12 @@ export function AuditLogsPane() {
         <div className="p-4">
           <ErrorNotice failure={failure} onRetry={reload} />
         </div>
-      ) : loadingVisible ? (
+      ) : loadingVisible && items.length === 0 ? (
         <StatePanel kind="loading" title={t("common.loading")} />
       ) : items.length === 0 ? (
         <StatePanel kind="empty" title={t("settings.audit.empty")} prop="box" size="sm" className="py-8" />
       ) : (
-        <>
+        <div className={cn("transition-opacity duration-150", loading && "pointer-events-none opacity-60")}>
           <Table>
             <TableHeader>
               <TableRow>
@@ -387,17 +432,47 @@ export function AuditLogsPane() {
               })}
             </TableBody>
           </Table>
-
-          {hasMore ? (
-            <div className="flex justify-center border-t border-line-soft py-3">
-              <Button size="sm" variant="ghost" onClick={() => void loadMore()} disabled={loadingMore}>
-                {loadingMore ? <MosaicSpinner size={14} /> : null}
-                {t("settings.audit.loadMore")}
-              </Button>
-            </div>
-          ) : null}
-        </>
+        </div>
       )}
+
+      {showPagination ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft bg-surface-2/30 px-4 py-2.5">
+          <Select value={String(pageSize)} onValueChange={handlePageSizeChange} disabled={loading}>
+            <SelectTrigger className="h-8 w-[116px] text-mini" aria-label={t("settings.audit.pageSize")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {PAGE_SIZES.map((size) => (
+                  <SelectItem key={size} value={String(size)}>
+                    {t("settings.audit.pageSizeOption", { count: size })}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+
+          <div className="flex items-center gap-1.5">
+            {loadingVisible ? <MosaicSpinner size={14} /> : null}
+            <Button size="sm" variant="ghost" onClick={goPrev} disabled={activePage.index === 0 || loading}>
+              <ChevronLeft className="ic h-3.5 w-3.5" aria-hidden="true" />
+              {t("settings.audit.prevPage")}
+            </Button>
+            <span className="min-w-[64px] text-center text-mini tabular-nums text-ink-3">
+              {t("settings.audit.page", { page: activePage.index + 1 })}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={goNext}
+              disabled={!hasMore || nextBeforeId === undefined || loading}
+            >
+              {t("settings.audit.nextPage")}
+              <ChevronRight className="ic h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </Card>
   );
 }
