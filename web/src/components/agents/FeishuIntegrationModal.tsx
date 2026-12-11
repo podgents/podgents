@@ -416,6 +416,13 @@ export function FeishuIntegrationModal({
     setFailure(null);
     try {
       const res = await testAgentIntegration(config, ws, agentId, editing.id);
+      if (!res.ok) {
+        toast({
+          message: res.detail || t("integrations.toast.testFailed"),
+          tone: "error",
+        });
+        return;
+      }
       toast({
         message: res.external_name
           ? t("integrations.toast.testOk", { name: res.external_name })

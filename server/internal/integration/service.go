@@ -1220,7 +1220,14 @@ func (s *Service) resolveDeepLink(link string) string {
 	if s.publicURL == "" {
 		return ""
 	}
-	return s.publicURL + "/#/" + strings.TrimLeft(trimmed, "/")
+	rel := strings.TrimLeft(trimmed, "/")
+	rel = strings.TrimPrefix(rel, "#/")
+	rel = strings.TrimPrefix(rel, "#")
+	rel = strings.TrimLeft(rel, "/")
+	if rel == "" {
+		return s.publicURL
+	}
+	return s.publicURL + "/#/" + rel
 }
 
 func normalizeFeishuConfig(raw map[string]any) (map[string]any, error) {

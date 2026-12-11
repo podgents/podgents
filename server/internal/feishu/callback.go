@@ -198,7 +198,11 @@ func ParseMessageContent(msgType, rawContent string, mentions []EventMention, bo
 			out.Text = cleanMentions(payload.Text, mentions, botOpenID)
 		}
 	case "post":
-		out.Text, out.Resources = parsePostContent(rawContent, mentions, botOpenID)
+		var postMentioned bool
+		out.Text, out.Resources, postMentioned = parsePostContent(rawContent, mentions, botOpenID)
+		if postMentioned {
+			out.BotMentioned = true
+		}
 	case "image":
 		var payload struct {
 			ImageKey string `json:"image_key"`
@@ -210,7 +214,7 @@ func ParseMessageContent(msgType, rawContent string, mentions []EventMention, bo
 				FileName: payload.ImageKey + ".png",
 			})
 		}
-	case "file":
+	case "file", "media":
 		var payload struct {
 			FileKey  string `json:"file_key"`
 			FileName string `json:"file_name"`
@@ -227,10 +231,19 @@ func ParseMessageContent(msgType, rawContent string, mentions []EventMention, bo
 			})
 		}
 	default:
-		out.Text = strings.TrimSpace(rawContent)
+		trimmed := trimMessageSpace(rawContent)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "{") {
+			out.Text = trimmed
+		}
 	}
-	out.Text = strings.TrimSpace(out.Text)
+	out.Text = trimMessageSpace(out.Text)
 	return out
+}
+
+func trimMessageSpace(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool {
+		return r == '\u200b' || r == '\ufeff' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
 }
 
 func cleanMentions(text string, mentions []EventMention, botOpenID string) string {
@@ -247,10 +260,10 @@ func cleanMentions(text string, mentions []EventMention, botOpenID string) strin
 			result = strings.ReplaceAll(result, m.Key, "")
 		}
 	}
-	return strings.TrimSpace(result)
+	return trimMessageSpace(result)
 }
 
-func parsePostContent(rawContent string, mentions []EventMention, botOpenID string) (string, []ParsedMessageResource) {
+func parsePostContent(rawContent string, mentions []EventMention, botOpenID string) (string, []ParsedMessageResource, bool) {
 	var body struct {
 		Title   string `json:"title"`
 		Content [][]struct {
@@ -285,6 +298,7 @@ func parsePostContent(rawContent string, mentions []EventMention, botOpenID stri
 
 	var lines []string
 	var resources []ParsedMessageResource
+	botMentioned := false
 	if strings.TrimSpace(body.Title) != "" {
 		lines = append(lines, strings.TrimSpace(body.Title))
 	}
@@ -306,6 +320,7 @@ func parsePostContent(rawContent string, mentions []EventMention, botOpenID stri
 				}
 			case "at":
 				if botOpenID != "" && elem.UserID == botOpenID {
+					botMentioned = true
 					continue
 				}
 				if elem.UserName != "" {
@@ -319,6 +334,18 @@ func parsePostContent(rawContent string, mentions []EventMention, botOpenID stri
 						FileName: elem.ImageKey + ".png",
 					})
 				}
+			case "media":
+				if elem.FileKey != "" {
+					name := strings.TrimSpace(elem.FileName)
+					if name == "" {
+						name = elem.FileKey
+					}
+					resources = append(resources, ParsedMessageResource{
+						Type:     "file",
+						Key:      elem.FileKey,
+						FileName: name,
+					})
+				}
 			case "code_block":
 				if elem.Text != "" {
 					b.WriteString("\n```\n" + elem.Text + "\n```\n")
@@ -329,5 +356,5 @@ func parsePostContent(rawContent string, mentions []EventMention, botOpenID stri
 			lines = append(lines, line)
 		}
 	}
-	return strings.Join(lines, "\n"), resources
+	return strings.Join(lines, "\n"), resources, botMentioned
 }

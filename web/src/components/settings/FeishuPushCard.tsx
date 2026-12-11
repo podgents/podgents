@@ -102,7 +102,10 @@ export function FeishuPushCard() {
   };
 
   const configured = Boolean(
-    channel?.id && (channel.mode === "dm" ? Boolean(channel.bound_identity) : channel.secret_configured),
+    channel?.id &&
+      (channel.mode === "dm"
+        ? Boolean(channel.bound_identity)
+        : Boolean(channel.secret_fields ? channel.secret_fields.includes("webhook_url") : channel.secret_configured)),
   );
   const enabled = Boolean(channel?.enabled && configured);
 

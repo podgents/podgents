@@ -189,18 +189,72 @@ func TestClientTokenCacheBotInfoAndMessaging(t *testing.T) {
 }
 
 func TestBuildAgentReplyCardOmitsActionButtons(t *testing.T) {
-	card := BuildAgentReplyCard("Ops Bot", "All checks passed.", "footer note")
-	elements, ok := card["elements"].([]map[string]any)
+	card := BuildAgentReplyCard("Ops Bot", "## Summary\n\n```go\nfmt.Println(\"ok\")\n```", "footer note")
+	if card["schema"] != "2.0" {
+		t.Fatalf("expected Card JSON 2.0 schema, got %v", card["schema"])
+	}
+	body, ok := card["body"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected card.body object, got %#v", card["body"])
+	}
+	elements, ok := body["elements"].([]map[string]any)
 	if !ok || len(elements) != 2 {
-		t.Fatalf("expected markdown and note elements only, got %#v", card["elements"])
+		t.Fatalf("expected markdown and notation elements only, got %#v", body["elements"])
+	}
+	if elements[1]["text_size"] != "notation" {
+		t.Fatalf("expected notation footer markdown element, got %#v", elements[1])
 	}
 	for _, el := range elements {
-		if el["tag"] == "action" {
-			t.Fatalf("unexpected action button element in agent reply card: %#v", el)
+		if el["tag"] == "action" || el["tag"] == "note" {
+			t.Fatalf("unexpected element tag in Card 2.0 reply card: %#v", el)
 		}
 	}
 	if strings.Contains(CardJSON(card), "在 PodGents 中查看") {
 		t.Fatalf("agent reply card must not include view-in-podgents button: %s", CardJSON(card))
+	}
+}
+
+func TestClientInvalidatesTokenAndRetriesOnExpiredCode(t *testing.T) {
+	var tokenCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			n := tokenCalls.Add(1)
+			tok := "t-stale"
+			if n >= 2 {
+				tok = "t-fresh"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":                0,
+				"tenant_access_token": tok,
+				"expire":              7200,
+			})
+		case "/open-apis/bot/v3/info":
+			if r.Header.Get("Authorization") == "Bearer t-stale" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 99991663,
+					"msg":  "Invalid access token for authorization",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"bot":  map[string]any{"app_name": "Recovered Bot", "open_id": "ou_bot_recovered"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient("cli_retry", "sec_retry", ClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client()})
+	info, err := client.GetBotInfo(context.Background())
+	if err != nil {
+		t.Fatalf("GetBotInfo should recover after stale token refresh, got error: %v", err)
+	}
+	if info.AppName != "Recovered Bot" || tokenCalls.Load() != 2 {
+		t.Fatalf("unexpected info=%+v tokenCalls=%d", info, tokenCalls.Load())
 	}
 }
 
@@ -257,13 +311,32 @@ func TestParseMessageContent(t *testing.T) {
 		t.Fatalf("unexpected parsed text: %q", parsed.Text)
 	}
 
-	postRaw := `{"title":"Incident","content":[[{"tag":"text","text":"See "},{"tag":"a","text":"logs","href":"https://example.com"},{"tag":"img","image_key":"img_1"}]]}`
+	postRaw := `{"title":"Incident","content":[[{"tag":"at","user_id":"ou_bot","user_name":"DevBot"},{"tag":"text","text":"See "},{"tag":"a","text":"logs","href":"https://example.com"},{"tag":"img","image_key":"img_1"}]]}`
 	postParsed := ParseMessageContent("post", postRaw, nil, "ou_bot")
+	if !postParsed.BotMentioned {
+		t.Fatal("expected bot mention inside post content to set BotMentioned")
+	}
 	if !strings.Contains(postParsed.Text, "Incident") || !strings.Contains(postParsed.Text, "[logs](https://example.com)") {
 		t.Fatalf("unexpected post text: %q", postParsed.Text)
 	}
 	if len(postParsed.Resources) != 1 || postParsed.Resources[0].Key != "img_1" {
 		t.Fatalf("unexpected post resources: %+v", postParsed.Resources)
+	}
+
+	// Zero-width spaces around bot mention must be stripped so slash commands parse cleanly.
+	zwParsed := ParseMessageContent("text", "{\"text\":\"@_user_1\u200b /help\"}", mentions[:1], "ou_bot")
+	if zwParsed.Text != "/help" {
+		t.Fatalf("expected /help after stripping zero-width space, got %q", zwParsed.Text)
+	}
+
+	// Media messages are extracted as file resources; unsupported JSON envelopes do not leak raw JSON text.
+	mediaParsed := ParseMessageContent("media", `{"file_key":"file_vid_1","file_name":"demo.mp4"}`, nil, "ou_bot")
+	if len(mediaParsed.Resources) != 1 || mediaParsed.Resources[0].Key != "file_vid_1" {
+		t.Fatalf("unexpected media resources: %+v", mediaParsed.Resources)
+	}
+	stickerParsed := ParseMessageContent("sticker", `{"file_key":"stk_1"}`, nil, "ou_bot")
+	if stickerParsed.Text != "" {
+		t.Fatalf("expected raw sticker JSON to be omitted, got %q", stickerParsed.Text)
 	}
 }
 

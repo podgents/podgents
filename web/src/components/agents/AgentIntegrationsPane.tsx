@@ -105,6 +105,16 @@ export function AgentIntegrationsPane({
     void load();
   }, [load]);
 
+  // Refresh silently while any enabled integration is establishing its WebSocket connection.
+  const hasConnecting = items.some((item) => item.enabled && item.status === "connecting");
+  useEffect(() => {
+    if (!hasConnecting) return;
+    const timer = window.setInterval(() => {
+      void load(true);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [hasConnecting, load]);
+
   const handleModalClose = useCallback(() => {
     setModalOpen(false);
     setEditing(null);
@@ -135,6 +145,13 @@ export function AgentIntegrationsPane({
     setBusyId(item.id);
     try {
       const res = await testAgentIntegration(config, ws, agent.id, item.id);
+      if (!res.ok) {
+        toast({
+          message: res.detail || t("integrations.toast.testFailed"),
+          tone: "error",
+        });
+        return;
+      }
       toast({
         message: res.external_name
           ? t("integrations.toast.testOk", { name: res.external_name })
