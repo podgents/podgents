@@ -684,7 +684,7 @@ export function VirtualDesktopPoolCard({
                       <div className="min-w-0 flex-1">
                         {inst.agent_id ? (
                           <a
-                            href={`#/bots/${inst.agent_id}`}
+                            href={`#/agents/${inst.agent_id}/bot`}
                             className="block truncate text-small font-medium text-ink hover:underline"
                           >
                             {inst.agent_name || inst.agent_id.slice(0, 8)}

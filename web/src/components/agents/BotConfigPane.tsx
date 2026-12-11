@@ -573,7 +573,7 @@ export function BotConfigPane({
               <span className="mt-0.5 block text-tiny text-warn">{t("bot.config.privateOnly")}</span>
             ) : null}
           </div>
-          {showOpenWorkbench && view.enabled && !agent.archived_at ? (
+          {showOpenWorkbench && view.enabled && !agent.archived_at && agent.can_use ? (
             <Button
               size="sm"
               variant="default"
@@ -586,7 +586,7 @@ export function BotConfigPane({
           ) : null}
           <Switch
             checked={view.enabled}
-            disabled={readOnly || toggling || privateRequired}
+            disabled={readOnly || toggling || privateRequired || (!view.enabled && !agent.can_use)}
             aria-label={t("bot.config.toggle")}
             onCheckedChange={(checked) => void toggleEnabled(checked)}
           />
