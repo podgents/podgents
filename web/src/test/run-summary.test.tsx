@@ -209,5 +209,45 @@ describe("话题信息可就地修改", () => {
     // Values are still shown, but are not clickable editors.
     expect(screen.getAllByText("陈鹏").length).toBeGreaterThan(0);
   });
+
+  it("renders participant chips with inline names, owner cues, and bot indicators", () => {
+    const botAgent: Agent = {
+      ...AGENT,
+      id: "agent-bot",
+      name: "黄晨鹏的个人助理",
+      bot: { enabled: true },
+    } as Agent;
+    const topicWithBot = {
+      ...TOPIC,
+      participants: [
+        { kind: "user", id: "u1", name: "陈鹏", role: "owner" },
+        { kind: "agent", id: "agent-1", name: "pi", role: "member" },
+        { kind: "agent", id: "agent-bot", name: "黄晨鹏的个人助理", role: "member" },
+      ],
+    } as unknown as Topic;
+    const dirWithBot = buildDirectory(topicWithBot, [], [AGENT, botAgent]);
+
+    const { container } = render(wrap(<TopicDetail {...baseProps} topic={topicWithBot} directory={dirWithBot} />));
+    const chips = Array.from(container.querySelectorAll(".ppl-stack .ppl-chip"));
+    expect(chips).toHaveLength(3);
+    const [ownerChip, agentChip, botChip] = chips;
+
+    // Owner chip carries owner marker and inline avatar class.
+    expect(ownerChip).toHaveClass("is-owner");
+    expect(ownerChip?.querySelector(".ppl-ava")).not.toBeNull();
+    expect(ownerChip?.querySelector(".ppl-name")?.textContent).toBe("陈鹏");
+
+    // Agent chip links to the agent without elevating into a sibling-covering z-20 layer.
+    expect(agentChip?.tagName).toBe("A");
+    expect(agentChip).not.toHaveClass("z-20");
+    expect(agentChip?.querySelector(".ppl-name")?.textContent).toBe("pi");
+    expect(agentChip?.querySelector(".ppl-bot-ic")).toBeNull();
+
+    // Bot chip keeps its icon inside the chip alongside the name.
+    expect(botChip?.tagName).toBe("A");
+    expect(botChip).toHaveClass("is-bot");
+    expect(botChip?.querySelector(".ppl-name")?.textContent).toBe("黄晨鹏的个人助理");
+    expect(botChip?.querySelector(".ppl-bot-ic")).not.toBeNull();
+  });
 });
 

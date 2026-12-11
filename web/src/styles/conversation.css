@@ -1696,73 +1696,78 @@ button.detail-meta-item:hover .meta-ic {
   --s: 20px;
 }
 
-/* Participants: one row of avatars. The owner carries a terra ring, names sit in the tooltip. */
+/* Participants: compact wrapping chips with avatar, name, and optional bot icon. */
 .ppl-stack {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .ppl-chip {
-  position: relative;
   display: inline-flex;
+  min-width: 0;
   max-width: 100%;
   align-items: center;
-  padding: 2px;
-  border-radius: 9999px;
-  background: transparent;
-  transition: transform 0.2s var(--spring);
-}
-
-/* The name surfaces beside the avatar on hover, floating above its neighbours instead of
-   pushing them into a new line. */
-.ppl-chip .ppl-name {
-  position: absolute;
-  left: 34px;
-  top: 50%;
-  z-index: 2;
-  max-width: 170px;
-  overflow: hidden;
-  padding: 3px 10px;
-  border-radius: 9999px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 4px;
   border: 1px solid var(--line);
+  border-radius: 9999px;
   background: var(--surface);
   color: var(--ink);
   font-size: 12px;
   font-weight: 500;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-4px, -50%);
+  line-height: 1;
+  text-decoration: none;
   transition:
-    opacity 0.15s var(--ease),
-    transform 0.2s var(--ease);
+    border-color 0.16s var(--ease),
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
 }
 
-.ppl-chip:hover,
-.ppl-chip:focus-within {
-  z-index: 3;
-  transform: translateY(-1px);
+.ppl-chip.is-bot {
+  padding-right: 8px;
 }
 
-.ppl-chip:hover .ppl-name,
-.ppl-chip:focus-within .ppl-name {
-  opacity: 1;
-  transform: translate(0, -50%);
+a.ppl-chip {
+  cursor: pointer;
 }
 
-.ppl-chip:hover .ava,
-.ppl-chip:focus-within .ava {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--line-2);
+a.ppl-chip:hover {
+  border-color: color-mix(in srgb, var(--brand-400) 48%, var(--line));
+  background: var(--surface-3);
+  color: var(--ink);
 }
 
-.ppl-chip[data-owner="true"] .ava {
+a.ppl-chip:focus-visible {
+  outline: none;
+  border-color: var(--brand-400);
+  box-shadow: var(--ring);
+}
+
+.ppl-chip .ppl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+
+.ppl-chip .ppl-bot-ic {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--brand-500);
+  opacity: 0.85;
+}
+
+[data-theme="dark"] .ppl-chip .ppl-bot-ic {
+  color: var(--brand-soft-ink);
+}
+
+.ppl-chip.is-owner .ppl-ava,
+.ppl-chip[data-owner="true"] .ppl-ava {
   box-shadow: 0 0 0 1.5px var(--terra);
-}
-
-.ppl-chip[data-owner="true"]:hover .ava {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--terra);
 }
 
 .sub-it {
@@ -2012,28 +2017,6 @@ button.detail-meta-item:hover .meta-ic {
 
   .detail-chip .chev {
     opacity: 0.72;
-  }
-
-  .ppl-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    max-width: 100%;
-    padding: 2px 9px 2px 2px;
-    border-radius: 9999px;
-    border: 1px solid var(--line-soft);
-    background: var(--surface);
-  }
-
-  .ppl-chip .ppl-name {
-    position: static;
-    opacity: 1;
-    pointer-events: auto;
-    transform: none;
-    border: 0;
-    background: transparent;
-    padding: 0;
-    max-width: 140px;
   }
 }
 
