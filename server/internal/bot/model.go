@@ -135,7 +135,7 @@ const (
 	DefaultQuietStart                   = "22:00"
 	DefaultQuietEnd                     = "08:00"
 	DefaultQuietTimezone                = "UTC"
-	DefaultHeartbeatPrompt              = "检查待办事项、长期记忆与近期状态；若无需要处理或汇报的实质进展，仅输出 NO_REPLY。"
+	DefaultHeartbeatPrompt              = "检查待办事项、长期记忆与近期状态；若有值得沉淀的长期偏好/经验或需替代的过时记忆可静默整理；若无需要处理或汇报的实质进展，仅输出 NO_REPLY。"
 	DefaultManualWakePrompt             = "收到手动唤醒指令，请检查当前待办事项、记忆与最新对话并决定下一步行动。"
 	DefaultWatcherPrompt                = "监测目标发生变更，请结合下方摘要判断是否需要处理或汇报；若无需通知，仅输出 NO_REPLY。"
 	DefaultWebhookPrompt                = "收到外部 Webhook 事件，请结合下方负载判断是否需要处理或汇报；若无需通知，仅输出 NO_REPLY。"

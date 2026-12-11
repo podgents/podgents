@@ -96,6 +96,17 @@ func (r testBotMemoryRecaller) RecallForPrompt(ctx context.Context, workspaceID,
 	return out, nil
 }
 
+func (r testBotMemoryRecaller) DistillEnabled() bool {
+	return r.bots != nil && r.bots.DistillEnabled()
+}
+
+func (r testBotMemoryRecaller) DistillArchiveTranscript(ctx context.Context, workspaceID, agentID, topicID string, startSeq, endSeq int64, transcript string) {
+	if r.bots == nil {
+		return
+	}
+	r.bots.DistillArchiveTranscript(ctx, workspaceID, agentID, topicID, startSeq, endSeq, transcript)
+}
+
 func newBotTestEnv(t *testing.T, schema string) *botTestEnv {
 	t.Helper()
 	dsn := pgtest.DSN(t, schema)

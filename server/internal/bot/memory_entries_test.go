@@ -169,3 +169,106 @@ func TestShouldArchiveByDecay(t *testing.T) {
 		t.Fatal("high-importance entry (importance 5) should not auto-archive on passive decay")
 	}
 }
+
+func TestMergePinnedPromptMemories(t *testing.T) {
+	pinnedA := MemoryEntry{ID: "pin-a", Kind: MemoryKindSemantic, Summary: "Rule A", Content: "Always sign commits", Importance: 5, Pinned: true}
+	pinnedB := MemoryEntry{ID: "pin-b", Kind: MemoryKindProcedural, Summary: "Rule B", Content: "Check logs before restart", Importance: 4, Pinned: true}
+	pinnedC := MemoryEntry{ID: "pin-c", Kind: MemoryKindSemantic, Summary: "Rule C", Content: "Extra pinned", Importance: 3, Pinned: true}
+
+	// Empty associative recall still receives up to maxPinned anchors.
+	onlyPinned := mergePinnedPromptMemories(nil, []MemoryEntry{pinnedA, pinnedB, pinnedC}, 6, 2)
+	if len(onlyPinned) != 2 || onlyPinned[0].Entry.ID != "pin-a" || onlyPinned[1].Entry.ID != "pin-b" {
+		t.Fatalf("onlyPinned = %+v, want [pin-a, pin-b]", onlyPinned)
+	}
+
+	// Already-recalled pinned entry is not duplicated and counts toward the pinned quota.
+	recalled := []MemoryRecallItem{
+		{Entry: pinnedA, Score: 0.9},
+		{Entry: MemoryEntry{ID: "m1"}, Score: 0.8},
+		{Entry: MemoryEntry{ID: "m2"}, Score: 0.7},
+		{Entry: MemoryEntry{ID: "m3"}, Score: 0.6},
+	}
+	merged := mergePinnedPromptMemories(recalled, []MemoryEntry{pinnedA, pinnedB, pinnedC}, 4, 2)
+	if len(merged) != 4 {
+		t.Fatalf("merged len = %d, want 4", len(merged))
+	}
+	wantIDs := []string{"pin-a", "m1", "m2", "pin-b"}
+	for i, want := range wantIDs {
+		if merged[i].Entry.ID != want {
+			t.Fatalf("merged[%d] = %s, want %s (all=%+v)", i, merged[i].Entry.ID, want, merged)
+		}
+	}
+
+	// Explicit search via scoreMemoryCandidates still filters unrelated pinned entries below minRel.
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	pinnedRow := memoryEntryRow{
+		entry: MemoryEntry{
+			ID: "pin-unrelated", Kind: MemoryKindSemantic, Summary: "GPG commit signing",
+			Content: "Sign git commits with verified key", Importance: 5, Pinned: true,
+			Status: MemoryStatusActive, Retention: 1.0, CreatedAt: now, UpdatedAt: now,
+		},
+	}
+	scored, _ := scoreMemoryCandidates("午饭吃什么沙拉", nil, "", []memoryEntryRow{pinnedRow})
+	if len(scored) != 0 {
+		t.Fatalf("explicit search should not return unrelated pinned entry, got %+v", scored)
+	}
+}
+
+func TestFormatDistillWindowAndExistingContext(t *testing.T) {
+	msgs := []distillWindowMessage{
+		{Sequence: 1, AuthorKind: "user", AuthorID: "u1", Body: "以后发版前先跑完回归测试"},
+		{Sequence: 2, AuthorKind: "agent", AuthorID: "bot-1", Body: "NO_REPLY"},
+		{Sequence: 3, AuthorKind: "agent", AuthorID: "agent-other", Body: "我来检查 lint"},
+		{Sequence: 4, AuthorKind: "user", AuthorID: "u1", Body: "不对，也要附上页面截图"},
+		{Sequence: 5, AuthorKind: "agent", AuthorID: "bot-1", Body: "收到，后续每次发版前都会跑回归并附截图。"},
+	}
+
+	window, runes := formatDistillWindow(msgs, "bot-1", 2000)
+	if runes == 0 {
+		t.Fatal("expected non-zero content runes")
+	}
+	for _, want := range []string{"User:\n以后发版前先跑完回归测试", "OtherAgent:\n我来检查 lint", "User:\n不对，也要附上页面截图", "Bot:\n收到，后续每次发版前都会跑回归并附截图。"} {
+		if !strings.Contains(window, want) {
+			t.Fatalf("window missing %q:\n%s", want, window)
+		}
+	}
+	if strings.Contains(window, "NO_REPLY") {
+		t.Fatalf("window must omit NO_REPLY:\n%s", window)
+	}
+
+	// Tight budget keeps the newest triggering turn instead of dropping it.
+	tight, _ := formatDistillWindow(msgs, "bot-1", 40)
+	if !strings.Contains(tight, "Bot:\n收到") {
+		t.Fatalf("tight window should retain newest reply, got:\n%s", tight)
+	}
+
+	prompt := buildDistillUserPrompt("偏好简洁回答", []MemoryEntry{
+		{ID: "mem-1", Kind: MemoryKindSemantic, Summary: "发版要求", Content: "发版前跑回归测试"},
+	}, "RECENT CONVERSATION", window)
+	for _, want := range []string{"CORE MEMORY (MEMORY.md):", "偏好简洁回答", "EXISTING MEMORIES", "[mem-1] (semantic) 发版要求", "RECENT CONVERSATION:"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("distill prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
+func TestParseDistilledDraftsActions(t *testing.T) {
+	raw := "```json\n" + `[
+		{"action":"supersede","supersedes_id":"11111111-2222-3333-4444-555555555555","kind":"semantic","summary":"发版要求升级","content":"发版前跑回归并附截图","tags":["release"],"importance":4},
+		{"action":"skip","kind":"episodic","summary":"寒暄","content":"打招呼"},
+		{"kind":"procedural","summary":"旧格式兼容","content":"未传 action 时默认创建"}
+	]` + "\n```"
+	drafts := parseDistilledDrafts(raw)
+	if len(drafts) != 3 {
+		t.Fatalf("drafts len = %d, want 3", len(drafts))
+	}
+	if drafts[0].Action != "supersede" || drafts[0].SupersedesID != "11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("drafts[0] = %+v", drafts[0])
+	}
+	if drafts[1].Action != "skip" {
+		t.Fatalf("drafts[1].Action = %q, want skip", drafts[1].Action)
+	}
+	if drafts[2].Action != "" || drafts[2].Kind != "procedural" {
+		t.Fatalf("drafts[2] = %+v", drafts[2])
+	}
+}
