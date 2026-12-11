@@ -74,7 +74,7 @@ export interface TopicDetailProps {
  * The topic's own facts read in two steps: the status and the owner as the identity row,
  * then project, visibility and mode as one quiet meta line. Each value opens its own menu
  * in place, so the panel carries values instead of a label column, and the arrow only shows
- * up when the pointer is on it. People are avatars; names stay in the accessible label and the tooltip.
+ * up when the pointer is on it. Participants render as compact chips with avatars and names.
  * Subtopics report progress as a bar rather than a sentence, usage as one stacked bar.
  * Run history closes the panel and opens each run's detail dialog.
  */
@@ -425,25 +425,24 @@ export function TopicDetail({
           {topic.participants.map((participant) => {
             const entry = directory.get(participant.kind, participant.id);
             const isOwner = participant.role === "owner";
+            const isBot = entry.kind === "agent" && Boolean(entry.isBot);
             const roleName =
               participant.role === "owner"
                 ? t("detail.role.owner")
                 : entry.kind === "agent"
-                  ? entry.isBot
+                  ? isBot
                     ? t("bot.badge")
                     : "Agent"
                   : t("detail.role.member");
             const body = (
               <>
                 {entry.kind === "agent" && entry.who ? (
-                  <AgentAvatar who={entry.who} avatar={entry.avatar} size={28} name={entry.name} />
+                  <AgentAvatar who={entry.who} avatar={entry.avatar} size={20} name={entry.name} className="ppl-ava" />
                 ) : (
-                  <UserAvatar name={entry.name} avatar={entry.avatar} size={28} />
+                  <UserAvatar name={entry.name} avatar={entry.avatar} size={20} className="ppl-ava" />
                 )}
                 <span className="ppl-name">{entry.name}</span>
-                {entry.kind === "agent" && entry.isBot ? (
-                  <Bot className="h-3 w-3 flex-none text-brand-500" aria-hidden="true" />
-                ) : null}
+                {isBot ? <Bot className="ppl-bot-ic" aria-hidden="true" /> : null}
                 <span className="sr-only">{roleName}</span>
               </>
             );
@@ -455,7 +454,8 @@ export function TopicDetail({
                   id={participant.id}
                   name={entry.name}
                   variant="plain"
-                  className="ppl-chip hover:border-brand-400/50 hover:bg-surface-2"
+                  interactive={false}
+                  className={cn("ppl-chip", isOwner && "is-owner", isBot && "is-bot")}
                 >
                   {body}
                 </EntityLink>
@@ -464,8 +464,9 @@ export function TopicDetail({
             return (
               <div
                 key={`${participant.kind}:${participant.id}`}
-                className="ppl-chip"
+                className={cn("ppl-chip", isOwner && "is-owner")}
                 data-owner={isOwner ? "true" : undefined}
+                title={entry.name}
               >
                 {body}
               </div>
