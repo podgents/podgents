@@ -42,10 +42,13 @@ export function historyMarks(stops: Message[], limit: number): HistoryMark[] {
  * Index of the topmost visible stop, or null when no stop is on screen (empty state, or only
  * system notes).
  */
-export function topVisibleStop(stops: Message[], visibleMessageIds: readonly string[]): number | null {
-  const visible = new Set(visibleMessageIds);
-  const index = stops.findIndex((stop) => visible.has(stop.id));
-  return index < 0 ? null : index;
+export function topVisibleStop(stopIndexes: ReadonlyMap<string, number>, visibleMessageIds: Iterable<string>): number | null {
+  let top: number | null = null;
+  for (const id of visibleMessageIds) {
+    const index = stopIndexes.get(id);
+    if (index !== undefined && (top === null || index < top)) top = index;
+  }
+  return top;
 }
 
 /** Mark at or above a stop, or null when the rail has no marks. */

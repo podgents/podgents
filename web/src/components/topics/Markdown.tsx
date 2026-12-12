@@ -274,12 +274,13 @@ const BODY_COMPONENTS: Components = {
   blockquote: MarkdownBlockquote,
 };
 
-export const Markdown = memo(function Markdown({
+// Only the source and mention rules affect parsing. Attachment handlers and file
+// metadata change independently and flow directly to links/images via context.
+const ParsedMarkdown = memo(function ParsedMarkdown({
   source,
-  variant = "message",
-  attachments,
+  variant,
   mentionNames,
-}: MarkdownProps) {
+}: Omit<MarkdownProps, "attachments">) {
   const plugins = useMemo(
     () =>
       variant === "doc"
@@ -288,18 +289,34 @@ export const Markdown = memo(function Markdown({
     [variant, mentionNames],
   );
   return (
+    <ReactMarkdown
+      remarkPlugins={plugins}
+      // `mention:` and `attachment:` are internal schemes (rendered only in components); other URLs go through the default filter.
+      urlTransform={(url) =>
+        url.startsWith("mention:") || url.startsWith("attachment:") ? url : defaultUrlTransform(url)
+      }
+      components={BODY_COMPONENTS}
+    >
+      {source}
+    </ReactMarkdown>
+  );
+}, (prev, next) => {
+  if (prev.source !== next.source || prev.variant !== next.variant) return false;
+  const a = prev.mentionNames ?? [];
+  const b = next.mentionNames ?? [];
+  return a === b || (a.length === b.length && a.every((name, i) => name === b[i]));
+});
+
+export const Markdown = memo(function Markdown({
+  source,
+  variant = "message",
+  attachments,
+  mentionNames,
+}: MarkdownProps) {
+  return (
     <div className={cn("md min-w-0 [overflow-wrap:anywhere]", variant === "doc" && "md-doc")}>
       <AttachmentContext.Provider value={attachments}>
-        <ReactMarkdown
-          remarkPlugins={plugins}
-          // `mention:` and `attachment:` are internal schemes (rendered only in components); other URLs go through the default filter.
-          urlTransform={(url) =>
-            url.startsWith("mention:") || url.startsWith("attachment:") ? url : defaultUrlTransform(url)
-          }
-          components={BODY_COMPONENTS}
-        >
-          {source}
-        </ReactMarkdown>
+        <ParsedMarkdown source={source} variant={variant} mentionNames={source.includes("@") ? mentionNames : undefined} />
       </AttachmentContext.Provider>
     </div>
   );
