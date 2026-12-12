@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -232,7 +233,7 @@ func (b *DockerBackend) findWorkingDockerContext(ctx context.Context, bin string
 func (b *DockerBackend) lookPathDocker() (string, error) {
 	var info windowsHostInfo
 	if b.goos() == "windows" {
-		info = b.host().InspectWindows(context.Background())
+		info.DockerAppPath = b.host().DockerAppPath()
 	}
 	if bin, ok := b.resolveDockerBinary(info); ok {
 		return bin, nil
@@ -262,15 +263,45 @@ func (b *DockerBackend) volumeName() string {
 	return "podgents-vdesktop-data-" + b.slug()
 }
 
+// windowsInventory is shared only by heartbeats serialized by the pool's probe gate.
+// Cache PowerShell/CIM diagnostics, not Docker's installation path or engine state.
+type windowsInventory struct {
+	info    windowsHostInfo
+	expires time.Time
+}
+
 func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
+	return b.probe(ctx, nil)
+}
+
+func (b *DockerBackend) probe(ctx context.Context, inventory *windowsInventory) ProbeResult {
 	h := b.host()
 	isWin := b.goos() == "windows"
-	var info windowsHostInfo
-	if isWin {
-		info = h.InspectWindows(ctx)
-	}
-
 	marker, hasMarker := readPendingDockerSetup(b.DataDir)
+	var info windowsHostInfo
+	// Full host diagnostics launch PowerShell and several CIM queries. Only a pending
+	// setup or failed discovery needs them, not a healthy engine or a path lookup.
+	inspect := sync.OnceValue(func() windowsHostInfo {
+		if inventory == nil || hasMarker {
+			return h.InspectWindows(ctx)
+		}
+		if h.Now().Before(inventory.expires) {
+			return inventory.info
+		}
+		fresh := h.InspectWindows(ctx)
+		if ctx.Err() == nil {
+			inventory.info = fresh
+			inventory.expires = h.Now().Add(2 * time.Minute)
+		}
+		return fresh
+	})
+	if isWin {
+		if hasMarker {
+			info = inspect()
+		} else {
+			info.DockerAppPath = h.DockerAppPath()
+		}
+	}
 	if hasMarker && !markerStillActive(marker, info) {
 		clearPendingDockerSetup(b.DataDir)
 		hasMarker = false
@@ -367,7 +398,7 @@ func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
 				Detail:        "WSL 2 requires installation or kernel update",
 			}
 		}
-		if isWin && info.virtualizationDisabled() {
+		if isWin && inspect().virtualizationDisabled() {
 			return ProbeResult{
 				Backend:       b.Name(),
 				Supported:     true,
@@ -408,6 +439,7 @@ func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
 				Detail:        "Docker Desktop is installed but not running",
 			}
 		}
+		info = inspect()
 		if b.goarch() == "386" || (info.Probed && ((info.Build > 0 && info.Build < minWindowsBuildForDocker) || info.isServerEdition())) {
 			return ProbeResult{
 				Backend:       b.Name(),

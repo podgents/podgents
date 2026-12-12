@@ -23,6 +23,7 @@ type fakeDockerHost struct {
 	paths        map[string]string
 	files        map[string]bool
 	winInfo      windowsHostInfo
+	inspections  int
 	freeDisk     uint64
 	hasFreeDisk  bool
 	homeDir      string
@@ -95,9 +96,16 @@ func (f *fakeDockerHost) RunElevated(ctx context.Context, filePath string, args 
 	return 0, false, nil
 }
 
+func (f *fakeDockerHost) DockerAppPath() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.winInfo.DockerAppPath
+}
+
 func (f *fakeDockerHost) InspectWindows(_ context.Context) windowsHostInfo {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.inspections++
 	return f.winInfo
 }
 
@@ -243,6 +251,78 @@ func TestWindowsDockerInstallerURLSelection(t *testing.T) {
 	}
 }
 
+func TestWindowsHeartbeatSharesDockerInventory(t *testing.T) {
+	ctx := context.Background()
+	host := newFakeDockerHost(t)
+	backend := &DockerBackend{DataDir: t.TempDir(), GOOS: "windows", GOARCH: "amd64", hostImpl: host}
+	local, err := NewManager(ManagerOptions{
+		DataDir: backend.DataDir, GOOS: "windows", GOARCH: "amd64",
+		Backends: map[string]Backend{backend.Name(): backend},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := NewPoolManager(PoolManagerOptions{
+		DataDir: backend.DataDir, GOOS: "windows", Now: host.Now,
+	})
+	pool.probeDocker = backend.probe
+	for beat := 0; beat < 4; beat++ {
+		if beat > 0 {
+			host.now = host.now.Add(30 * time.Second)
+		}
+		var wg sync.WaitGroup
+		for _, ws := range []string{"ws1", "ws2"} {
+			wg.Go(func() {
+				status := local.HeartbeatStatus(ctx, pool.HeartbeatDockerProbe)
+				report := pool.Report(ctx, ws)
+				if status.ErrorReason != v1.VirtualDesktopReasonDockerRequired || report.ErrorReason != status.ErrorReason {
+					t.Errorf("inconsistent Docker status: %+v, %+v", status, report)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	if host.inspections != 1 {
+		t.Fatalf("got %d inventories for 4 heartbeats, want 1", host.inspections)
+	}
+	// The next heartbeat must see an install before the inventory expires.
+	host.now = host.now.Add(10 * time.Second)
+	host.winInfo.DockerAppPath = `D:\Apps\Docker`
+	bin := joinOSPath(host.winInfo.DockerAppPath, "resources", "bin", "docker.exe")
+	host.files[bin] = true
+	host.runFn = func(context.Context, string, ...string) ([]byte, int, error) {
+		return []byte(`{"ServerVersion":"27.3.1","OSType":"linux"}`), 0, nil
+	}
+	if !pool.Report(ctx, "ws1").DockerAvailable || host.inspections != 1 {
+		t.Fatal("newly installed engine not detected via fresh registry lookup")
+	}
+	delete(host.files, bin)
+	if st := local.PublicStatus(ctx); st.ErrorReason != v1.VirtualDesktopReasonDockerRequired {
+		t.Fatalf("explicit status used a stale heartbeat: %+v", st)
+	}
+	host.now = host.now.Add(20 * time.Second)
+	if pool.Report(ctx, "ws2").DockerAvailable || host.inspections != 3 {
+		t.Fatalf("expected fresh explicit and expired heartbeat inventories, got %d", host.inspections)
+	}
+}
+
+func TestCanceledDockerInventoryIsNotCached(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	pool := NewPoolManager(PoolManagerOptions{DataDir: t.TempDir(), GOOS: "windows", ProbeDocker: func(context.Context) ProbeResult {
+		calls++
+		if calls == 1 {
+			cancel()
+			return ProbeResult{Supported: true, MissingReason: v1.VirtualDesktopReasonDockerRequired}
+		}
+		return ProbeResult{Supported: true, Available: true}
+	}})
+	if pool.Report(ctx, "ws1") != nil || !pool.Report(t.Context(), "ws2").DockerAvailable {
+		t.Fatal("a canceled inventory leaked into another workspace heartbeat")
+	}
+}
+
 func TestWindowsDockerProbeMatrix(t *testing.T) {
 	ctx := context.Background()
 
@@ -330,6 +410,12 @@ func TestWindowsDockerProbeMatrix(t *testing.T) {
 		b := &DockerBackend{DataDir: t.TempDir(), GOOS: "windows", GOARCH: "amd64", hostImpl: fh}
 		if pr := b.Probe(ctx); !pr.Available {
 			t.Fatalf("expected healthy probe via custom registry path, got %+v", pr)
+		}
+		if bin, err := b.lookPathDocker(); err != nil || bin != dockerExe {
+			t.Fatalf("Docker path = %q, err = %v", bin, err)
+		}
+		if fh.inspections != 0 {
+			t.Fatalf("healthy engine and CLI lookup started %d full inventories", fh.inspections)
 		}
 	})
 

@@ -125,6 +125,7 @@ const MAX_TRACE_LINE_BYTES = 256 * 1024;
 const MAX_REFMAP_BYTES = 4 * 1024 * 1024;
 const MAX_REFMAP_CACHE_ENTRIES = 16;
 const MAX_RECENT_ACTIONS = 8;
+const MAX_RUN_CACHE_ENTRIES = 512;
 const META_PROBE_MIN_INTERVAL_MS = 2_000;
 const SNAPSHOT_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
 const NON_WINDOW_SURFACES = new Set(["dock", "menubar", "menu-bar-extras"]);
@@ -283,6 +284,7 @@ export class StageWatcher {
   private disposed = false;
 
   private readonly traceOffsets = new Map<string, number>();
+  private readonly runCache = new Map<string, { stamp: string; record: StageRunRecord }>();
   private desktopState: {
     sessionId: string;
     snapshotId?: string;
@@ -363,6 +365,7 @@ export class StageWatcher {
     }
     this.closeBrowserWatcher();
     this.closeDesktopWatcher();
+    this.runCache.clear();
   }
 
   private scheduleRefreshFromWatch(): void {
@@ -379,11 +382,14 @@ export class StageWatcher {
     this.ensureBrowserWatcher();
     this.ensureDesktopWatcher();
 
-    const runMetas = this.scanStageRuns();
+    // Most polls have no stage. Only open run files when a live session needs attribution.
+    let records: StageRunRecord[] | undefined;
+    const runMetas = () => (records ??= this.scanStageRuns());
     const browserSessions = this.scanBrowserSessions(runMetas);
     this.scanDesktopTrace();
     const desktopSession = this.buildDesktopSession(runMetas);
     const virtualSession = this.scanVirtualDesktopSession(runMetas);
+    if (!records) this.runCache.clear();
 
     const sessions: StageSession[] = [...browserSessions];
     if (desktopSession) sessions.push(desktopSession);
@@ -407,24 +413,42 @@ export class StageWatcher {
   }
 
   private scanStageRuns(): StageRunRecord[] {
-    if (!this.stageRunsDir || !fs.existsSync(this.stageRunsDir)) return [];
-    let entries: string[];
+    if (!this.stageRunsDir) return [];
+    let entries: Set<string>;
     try {
-      entries = fs.readdirSync(this.stageRunsDir);
+      entries = new Set(fs.readdirSync(this.stageRunsDir));
     } catch {
+      this.runCache.clear();
       return [];
+    }
+    for (const file of this.runCache.keys()) {
+      if (!entries.has(file)) this.runCache.delete(file);
     }
     const records: StageRunRecord[] = [];
     for (const file of entries) {
       if (!file.endsWith(".json")) continue;
-      const parsed = readJson(path.join(this.stageRunsDir, file));
+      const fullPath = path.join(this.stageRunsDir, file);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      // The daemon replaces files atomically; include identity as well as modification time.
+      const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+      const cached = this.runCache.get(file);
+      if (cached?.stamp === stamp) {
+        records.push(cached.record);
+        continue;
+      }
+      const parsed = readJson(fullPath);
       if (!parsed) continue;
       const topicId = nonEmptyString(parsed.topic_id);
       const agentId = nonEmptyString(parsed.agent_id);
       if (!topicId && !agentId) continue;
       const updatedRaw = nonEmptyString(parsed.updated_at) ?? nonEmptyString(parsed.started_at);
       const updatedMs = updatedRaw ? Date.parse(updatedRaw) : NaN;
-      records.push({
+      const record: StageRunRecord = {
         topicId,
         topicTitle: nonEmptyString(parsed.topic_title),
         agentId,
@@ -432,14 +456,16 @@ export class StageWatcher {
         browserSession: nonEmptyString(parsed.browser_session),
         desktopSession: nonEmptyString(parsed.desktop_session),
         active: parsed.active === true,
-        updatedAt: Number.isFinite(updatedMs) ? updatedMs : statMtime(path.join(this.stageRunsDir, file)),
-      });
+        updatedAt: Number.isFinite(updatedMs) ? updatedMs : Math.round(stat.mtimeMs),
+      };
+      records.push(record);
+      if (cached || this.runCache.size < MAX_RUN_CACHE_ENTRIES) this.runCache.set(file, { stamp, record });
     }
     records.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt);
     return records;
   }
 
-  private scanVirtualDesktopSession(runMetas: StageRunRecord[]): VirtualDesktopStageSession | null {
+  private scanVirtualDesktopSession(runMetas: () => StageRunRecord[]): VirtualDesktopStageSession | null {
     if (!this.virtualDesktopStatePath) return null;
     try {
       const raw = fs.readFileSync(this.virtualDesktopStatePath, "utf8");
@@ -477,7 +503,7 @@ export class StageWatcher {
         ...(nonEmptyString(parsed.last_agent_id) ? { agentId: nonEmptyString(parsed.last_agent_id) } : {}),
         ...(nonEmptyString(parsed.last_agent_name) ? { agentName: nonEmptyString(parsed.last_agent_name) } : {}),
       };
-      const fallback = stateProvenance.topicId || stateProvenance.agentId ? null : singleActiveProvenance(runMetas);
+      const fallback = stateProvenance.topicId || stateProvenance.agentId ? null : singleActiveProvenance(runMetas());
       const provenance = fallback ?? stateProvenance;
       return {
         id: "virtual:vdesktop",
@@ -548,7 +574,7 @@ export class StageWatcher {
     this.desktopWatcher = null;
   }
 
-  private scanBrowserSessions(runMetas: StageRunRecord[]): BrowserStageSession[] {
+  private scanBrowserSessions(runMetas: () => StageRunRecord[]): BrowserStageSession[] {
     if (!fs.existsSync(this.browserRunDir)) return [];
     let entries: string[];
     try {
@@ -590,7 +616,7 @@ export class StageWatcher {
       const enginePath = path.join(this.browserRunDir, `${sessionName}.engine`);
       const engine = fs.existsSync(enginePath) ? readTrimmed(enginePath) || undefined : undefined;
 
-      const provenance = matchBrowserProvenance(sessionName, runMetas);
+      const provenance = matchBrowserProvenance(sessionName, runMetas());
 
       sessions.push({
         id: `browser:${sessionName}`,
@@ -887,13 +913,13 @@ export class StageWatcher {
       });
   }
 
-  private buildDesktopSession(runMetas: StageRunRecord[]): DesktopStageSession | null {
+  private buildDesktopSession(runMetas: () => StageRunRecord[]): DesktopStageSession | null {
     const state = this.desktopState;
     if (!state) return null;
     const age = this.now() - state.updatedAt;
     if (age > this.desktopActiveTtlMs && state.status !== "running") return null;
     const title = state.windowTitle || state.appName || "Desktop";
-    const provenance = matchDesktopProvenance(state.sessionId, runMetas);
+    const provenance = matchDesktopProvenance(state.sessionId, runMetas());
     return {
       id: `desktop:${state.sessionId}`,
       kind: "desktop",

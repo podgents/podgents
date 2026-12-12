@@ -10,6 +10,8 @@ import (
 
 func configureHiddenWindow(_ *exec.Cmd) {}
 
+func windowsDockerAppPath() string { return "" }
+
 func inspectWindowsHost(_ context.Context) windowsHostInfo {
 	return windowsHostInfo{}
 }

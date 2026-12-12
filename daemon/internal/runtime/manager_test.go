@@ -330,6 +330,9 @@ func TestToolProbeReprobesImmediately(t *testing.T) {
 		// The probe cache never expires here: only a control-plane request may trigger a new detection.
 		ToolRefresh: time.Hour,
 	}
+	if summary := manager.ProbeTools(context.Background()); len(summary) == 0 {
+		t.Fatal("missing startup summary")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

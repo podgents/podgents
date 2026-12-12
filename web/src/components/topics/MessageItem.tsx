@@ -133,10 +133,7 @@ export function MessageItem({
   return (
     <Message
       align={mine ? "end" : "start"}
-      className={cn(
-        "animate-rise",
-        mine ? "py-2 ps-6 desk:ps-10" : isAgent ? "py-3.5" : "py-2.5",
-      )}
+      className={mine ? "py-2 ps-6 desk:ps-10" : isAgent ? "py-3.5" : "py-2.5"}
       data-message={message.id}
       data-sequence={message.sequence}
     >
