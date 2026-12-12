@@ -1648,7 +1648,7 @@ func (e *Executor) officialRuntimeEnv(lease *v1.RunLease, workspaceID string) ([
 	if err := writeFileAtomic(filepath.Join(home, "models.json"), encoded, 0o600); err != nil {
 		return nil, "", err
 	}
-	if err := ensureOfficialPiSettings(home); err != nil {
+	if err := ensureOfficialPiSettings(home, e.opts.BundledTools[tools.Pi]); err != nil {
 		return nil, "", err
 	}
 	model := strings.TrimSpace(lease.Model)
@@ -1664,9 +1664,8 @@ func (e *Executor) officialRuntimeEnv(lease *v1.RunLease, workspaceID string) ([
 	}, model, nil
 }
 
-// ensureOfficialPiSettings initializes settings.json in the managed Pi home with codemode enabled
-// by default while preserving existing settings and explicit defaultTools overrides.
-func ensureOfficialPiSettings(home string) error {
+// ensureOfficialPiSettings sets defaults only in the managed per-Agent Pi home.
+func ensureOfficialPiSettings(home, bundledPi string) error {
 	path := filepath.Join(home, "settings.json")
 	settings := map[string]any{}
 	if data, err := os.ReadFile(path); err == nil {
@@ -1680,12 +1679,19 @@ func ensureOfficialPiSettings(home string) error {
 		return err
 	}
 
-	if raw, ok := settings["defaultTools"]; ok {
-		if _, isList := raw.([]any); isList {
-			return nil
-		}
+	changed := false
+	if _, ok := settings["defaultTools"].([]any); !ok {
+		settings["defaultTools"] = []string{"+codemode"}
+		changed = true
 	}
-	settings["defaultTools"] = []string{"+codemode"}
+	current, _ := settings["shellPath"].(string)
+	if shell := bundledPiShell(bundledPi, current); shell != "" {
+		settings["shellPath"] = shell
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
 
 	encoded, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
@@ -1693,6 +1699,22 @@ func ensureOfficialPiSettings(home string) error {
 	}
 	encoded = append(encoded, '\n')
 	return writeFileAtomic(path, encoded, 0o600)
+}
+
+// Use the Git Bash launcher directly: Windows PATH lookup can pick WSL or misread
+// localized installation paths. Only replace the bundled default when the app moves.
+func bundledPiShell(pi, current string) string {
+	if !filepath.IsAbs(pi) || filepath.Base(pi) != "pi.exe" {
+		return ""
+	}
+	shell := filepath.Join(filepath.Dir(pi), "..", "bash", "bin", "bash.exe")
+	if current == shell || (current != "" && !strings.HasSuffix(filepath.ToSlash(current), "/runtime/bash/bin/bash.exe")) {
+		return ""
+	}
+	if info, err := os.Stat(shell); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return shell
 }
 
 // writeFileAtomic writes data to a temporary file in the target directory and renames it into place.

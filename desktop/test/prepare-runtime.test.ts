@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const builderConfig = require("../electron-builder.config.cjs") as {
@@ -204,6 +204,28 @@ describe("prepare-runtime packaging helpers", () => {
         args: ["--flag", "value with spaces"],
       });
     } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a corrupt Windows shell archive before extracting it", async () => {
+    const modPath = "../scripts/windows-bash.mjs";
+    const { stageWindowsBash } = await import(modPath);
+    const download = vi.fn(async () => new Response("invalid archive"));
+    vi.stubGlobal("fetch", download);
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-bash-"));
+    try {
+      await expect(stageWindowsBash(temp, temp, {
+        PORTABLE_GIT_VERSION: "2.56.1.2",
+        PORTABLE_GIT_SHA256: "a".repeat(64),
+      })).rejects.toThrow("SHA-256 mismatch");
+      expect(download).toHaveBeenCalledWith(
+        "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe",
+        expect.anything(),
+      );
+      expect(fs.readdirSync(temp)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
       fs.rmSync(temp, { recursive: true, force: true });
     }
   });

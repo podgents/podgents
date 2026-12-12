@@ -13,6 +13,9 @@ This product includes software developed by third parties under their respective
   - @earendil-works/pi-coding-agent (Pi), Copyright (c) 2026 Earendil Inc.
   - Electron, React, Vite, Vitest, Chi, Tailwind CSS, Radix UI, and MIT dependencies declared in go.mod and package.json.
 
+- Windows desktop only: Git for Windows launchers, Bash, MSYS2 and command-line utilities
+  (GPL and other licenses; see THIRD_PARTY_NOTICES.md and runtime/bash).
+
 - ISC License:
   - Lucide (`lucide-react`) and ISC dependencies declared in package.json.
 

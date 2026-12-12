@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/daemon/internal/tools"
 )
 
 func officialLease() *v1.RunLease {
@@ -129,6 +130,61 @@ func TestOfficialRuntimeEnvPreservesExistingPiSettings(t *testing.T) {
 	}
 	if string(after) != custom {
 		t.Fatalf("settings.json = %s, want explicit override %s untouched", string(after), custom)
+	}
+}
+
+func TestDesktopPiShell(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "桌面 app", "runtime")
+	pi := filepath.Join(root, "bin", "pi.exe")
+	shell := filepath.Join(root, "bash", "bin", "bash.exe")
+	if got := bundledPiShell(pi, ""); got != "" {
+		t.Fatalf("missing shell should leave Pi discovery intact: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Dir(shell), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shell, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, launcher, current, want string }{
+		{"fresh", pi, "", shell},
+		{"upgrade", pi, "", shell},
+		{"moved", pi, filepath.Join(t.TempDir(), "runtime", "bash", "bin", "bash.exe"), shell},
+		{"override", pi, "custom.exe", "custom.exe"},
+		{"unix", filepath.Join(root, "bin", "pi"), "", ""},
+		{"server", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			agent := filepath.Join(home, "ws-1", "agent-1")
+			if err := os.MkdirAll(agent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(agent, "settings.json")
+			wantTools := []string{"+codemode"}
+			if tc.name != "fresh" {
+				wantTools = []string{"-codemode"}
+				seed, _ := json.Marshal(map[string]any{"defaultTools": wantTools, "shellPath": tc.current})
+				if err := os.WriteFile(file, seed, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e := &Executor{opts: Options{RuntimeHome: home, BundledTools: map[tools.Tool]string{tools.Pi: tc.launcher}}}
+			if _, _, err := e.officialRuntimeEnv(officialLease(), "ws-1"); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				ShellPath    string
+				DefaultTools []string
+			}
+			if err := json.Unmarshal(raw, &got); err != nil || got.ShellPath != tc.want || !reflect.DeepEqual(got.DefaultTools, wantTools) {
+				t.Fatalf("settings = %s, want shellPath %q and tools %v", raw, tc.want, wantTools)
+			}
+		})
 	}
 }
 
