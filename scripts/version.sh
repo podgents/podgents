@@ -229,10 +229,12 @@ sync_manifests() {
 }
 
 write_versions() {
-  local product=$1 still=$2 pi browser agent boxlite vdesktop_tag
+  local product=$1 still=$2 pi browser agent boxlite vdesktop_tag portable_git portable_git_sha256
   pi=$(read_key PI_VERSION)
   browser=$(read_key AGENT_BROWSER_VERSION)
   agent=$(read_key AGENT_DESKTOP_VERSION)
+  portable_git=$(read_key PORTABLE_GIT_VERSION)
+  portable_git_sha256=$(read_key PORTABLE_GIT_SHA256)
   boxlite=$(read_key BOXLITE_VERSION)
   vdesktop_tag=$(read_key VDESKTOP_IMAGE_TAG)
   cat >"$VERSIONS_FILE" <<EOF
@@ -256,6 +258,10 @@ PI_VERSION=${pi}
 AGENT_BROWSER_VERSION=${browser}
 AGENT_DESKTOP_VERSION=${agent}
 
+# Git for Windows release and SHA-256 of its x64 PortableGit archive.
+PORTABLE_GIT_VERSION=${portable_git}
+PORTABLE_GIT_SHA256=${portable_git_sha256}
+
 # Optional on-demand Linux virtual desktop runtime and OCI image versions.
 BOXLITE_VERSION=${boxlite}
 VDESKTOP_IMAGE_TAG=${vdesktop_tag}
@@ -276,6 +282,10 @@ check_all() {
     [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
       fail "${name} must be x.y.z, got '$current'"
   done
+  [[ "$(read_key PORTABLE_GIT_VERSION)" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] ||
+    fail "PORTABLE_GIT_VERSION must be x.y.z or x.y.z.rev"
+  [[ "$(read_key PORTABLE_GIT_SHA256)" =~ ^[0-9a-f]{64}$ ]] ||
+    fail "PORTABLE_GIT_SHA256 must be a SHA-256 hex digest"
   current=$(read_key VDESKTOP_IMAGE_TAG)
   [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]] ||
     fail "VDESKTOP_IMAGE_TAG must be x.y.z (optionally with .rev or -suffix), got '$current'"

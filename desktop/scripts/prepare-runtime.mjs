@@ -144,7 +144,7 @@ function fail(message) {
   process.exit(1);
 }
 
-function main() {
+async function main() {
   const pinnedVersions = readVersionsEnv(path.join(repoRoot, "versions.env"));
   const piVersion = pinnedVersions.PI_VERSION;
   const versions = {
@@ -262,6 +262,12 @@ function main() {
   });
 
   stagePiRuntime(modules, path.join(runtime, "pi"));
+  if (platform === "win32") {
+    const { stageWindowsBash } = await import("./windows-bash.mjs");
+    console.log(`Staging Bash from PortableGit ${pinnedVersions.PORTABLE_GIT_VERSION}...`);
+    await stageWindowsBash(runtime, cache, pinnedVersions);
+    versions.portableGit = pinnedVersions.PORTABLE_GIT_VERSION;
+  }
 
   copyEntry(
     path.join(modules, agentBrowserPackage, "bin", executable("agent-browser")),
@@ -295,5 +301,5 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  await main();
 }

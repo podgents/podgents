@@ -27,6 +27,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyWindowsBash } from "./windows-bash.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.resolve(here, "..");
@@ -207,6 +208,7 @@ const main = () => {
     console.log(`desktop package: PodGents ${version} (${commit}) for ${platform}-${arch}`);
     runBatch("npm", ["run", "build"], { cwd: desktop, stdio: "inherit" });
     runBatch(builder, flags, { cwd: desktop, env: builderEnv, stdio: "inherit" });
+    if (platform === "win32") verifyWindowsBash(path.join(releaseDir, "win-unpacked", "resources", "runtime"));
   } finally {
     if (versionChanged) fs.writeFileSync(packagePath, originalPackage);
   }
