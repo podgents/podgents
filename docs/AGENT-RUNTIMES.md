@@ -20,7 +20,7 @@ Rules:
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
 | Codex | `codex` | Codex app-server | verified | 0.175.0 | 2026-12-09 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | verified | 1.9.1 | 2026-12-11 | `@earendil-works/pi-coding-agent` |
+| Pi | `pi` | Pi RPC | verified | 1.10.0 | 2026-12-12 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | verified | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | verified | - | - | vendor CLI |
@@ -29,7 +29,7 @@ Rules:
 | OpenCode | `opencode` | OpenCode NDJSON | verified | - | - | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | verified | - | - | vendor CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | verified | - | - | vendor CLI |
-| Antigravity | `agy` | ACP v1 | verified | 1.5.28 | 2026-12-11 | vendor CLI |
+| Antigravity | `agy` | ACP v1 | verified | 1.5.29 | 2026-12-12 | vendor CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | verified | - | - | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | verified | - | - | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | verified | - | - | `@moonshot-ai/kimi-code` |
@@ -231,7 +231,7 @@ Four or more "no" answers means do not integrate yet; record it as a candidate w
 
 | Candidate | Upstream | Status | Primary gap / note |
 | --- | --- | --- | --- |
-| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.2`) | Candidate | Ships `vibe-acp` ACP v1 entrypoint; needs protocol-frame and install-path verification |
+| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.3`) | Candidate | Ships `vibe-acp` ACP v1 entrypoint; needs protocol-frame and install-path verification |
 | Continue CLI | `continuedev/continue` (`@continuedev/cli`) | Candidate | Supports `--headless --format json --resume --auto`; JSON event schema unverified |
 | OpenHands | `OpenHands/OpenHands` | Candidate | Headless CLI protocol and local distribution footprint not yet verified |
 | Crush | `charmbracelet/crush` (`v1.0.0`) | Deferred | Non-interactive `run` prints plain text only; no structured JSON/ACP event stream |
