@@ -56,7 +56,7 @@ type PoolManager struct {
 	goos           string
 	goarch         string
 	backendFactory func(workspaceID, desktopID, instanceKey, stateRoot string, labels map[string]string) Backend
-	probeDocker    func(ctx context.Context) ProbeResult
+	probeDocker    func(context.Context, *windowsInventory) ProbeResult
 	probeHealth    func(ctx context.Context, port int) (StreamHealth, bool)
 	now            func() time.Time
 	logger         *slog.Logger
@@ -70,6 +70,7 @@ type PoolManager struct {
 	probeGate      chan struct{}
 	probeExpires   time.Time
 	lastProbeValue ProbeResult
+	inventory      windowsInventory
 }
 
 // NewPoolManager creates a multi-instance Docker pool manager rooted at opts.DataDir.
@@ -123,15 +124,9 @@ func NewPoolManager(opts PoolManagerOptions) *PoolManager {
 		}
 	}
 	if opts.ProbeDocker != nil {
-		pm.probeDocker = opts.ProbeDocker
+		pm.probeDocker = func(ctx context.Context, _ *windowsInventory) ProbeResult { return opts.ProbeDocker(ctx) }
 	} else {
-		pm.probeDocker = func(ctx context.Context) ProbeResult {
-			return (&DockerBackend{
-				DataDir: pm.dataDir,
-				GOOS:    pm.goos,
-				GOARCH:  pm.goarch,
-			}).Probe(ctx)
-		}
+		pm.probeDocker = (&DockerBackend{DataDir: pm.dataDir, GOOS: pm.goos, GOARCH: pm.goarch}).probe
 	}
 	return pm
 }
@@ -199,25 +194,12 @@ func (m *PoolManager) HeartbeatDockerProbe(ctx context.Context) ProbeResult {
 	if m.now().Before(m.probeExpires) {
 		return m.lastProbeValue
 	}
-	val := m.probeDocker(ctx)
+	val := m.probeDocker(ctx, &m.inventory)
 	if ctx.Err() == nil {
 		m.lastProbeValue = val
-		m.probeExpires = m.now().Add(m.probeTTL(val))
+		m.probeExpires = m.now().Add(5 * time.Second)
 	}
 	return val
-}
-
-func (m *PoolManager) probeTTL(val ProbeResult) time.Duration {
-	// Missing prerequisites require a PowerShell/CIM inventory on Windows. Recheck
-	// these less often than a running engine, which can stop at any moment.
-	if m.goos == "windows" {
-		switch val.MissingReason {
-		case v1.VirtualDesktopReasonDockerRequired, v1.VirtualDesktopReasonDockerOSUnsupported,
-			v1.VirtualDesktopReasonDockerVirtDisabled, v1.VirtualDesktopReasonDockerLowDisk:
-			return 2 * time.Minute
-		}
-	}
-	return 5 * time.Second
 }
 
 // ConfigFor returns the latest desired pool config offered for workspaceID.
@@ -465,7 +447,7 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 	if err != nil {
 		return State{}, err
 	}
-	probe := m.probeDocker(ctx)
+	probe := m.probeDocker(ctx, nil)
 	if !probe.Supported || !probe.Available {
 		reason := probe.MissingReason
 		if reason == "" {

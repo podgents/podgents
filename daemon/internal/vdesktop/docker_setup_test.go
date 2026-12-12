@@ -263,9 +263,13 @@ func TestWindowsHeartbeatSharesDockerInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool := NewPoolManager(PoolManagerOptions{
-		DataDir: backend.DataDir, GOOS: "windows", Now: host.Now, ProbeDocker: backend.Probe,
+		DataDir: backend.DataDir, GOOS: "windows", Now: host.Now,
 	})
+	pool.probeDocker = backend.probe
 	for beat := 0; beat < 4; beat++ {
+		if beat > 0 {
+			host.now = host.now.Add(30 * time.Second)
+		}
 		var wg sync.WaitGroup
 		for _, ws := range []string{"ws1", "ws2"} {
 			wg.Go(func() {
@@ -277,21 +281,28 @@ func TestWindowsHeartbeatSharesDockerInventory(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		host.now = host.now.Add(30 * time.Second)
 	}
 	if host.inspections != 1 {
 		t.Fatalf("got %d inventories for 4 heartbeats, want 1", host.inspections)
 	}
-	host.paths["docker"] = "docker.exe"
+	// The next heartbeat must see an install before the inventory expires.
+	host.now = host.now.Add(10 * time.Second)
+	host.winInfo.DockerAppPath = `D:\Apps\Docker`
+	bin := joinOSPath(host.winInfo.DockerAppPath, "resources", "bin", "docker.exe")
+	host.files[bin] = true
 	host.runFn = func(context.Context, string, ...string) ([]byte, int, error) {
 		return []byte(`{"ServerVersion":"27.3.1","OSType":"linux"}`), 0, nil
 	}
-	if !pool.Report(ctx, "ws1").DockerAvailable {
-		t.Fatal("expected engine discovery after negative cache expiry")
+	if !pool.Report(ctx, "ws1").DockerAvailable || host.inspections != 1 {
+		t.Fatal("newly installed engine not detected via fresh registry lookup")
 	}
-	delete(host.paths, "docker")
+	delete(host.files, bin)
 	if st := local.PublicStatus(ctx); st.ErrorReason != v1.VirtualDesktopReasonDockerRequired {
 		t.Fatalf("explicit status used a stale heartbeat: %+v", st)
+	}
+	host.now = host.now.Add(20 * time.Second)
+	if pool.Report(ctx, "ws2").DockerAvailable || host.inspections != 3 {
+		t.Fatalf("expected fresh explicit and expired heartbeat inventories, got %d", host.inspections)
 	}
 }
 

@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -248,15 +247,15 @@ func (q *QuotaDetector) runUsageCommand(ctx context.Context, binary string, args
 	if err := PrepareLaunch(cmd, append([]string{binary}, args...)); err != nil {
 		return "", err
 	}
-	var out cappedBuffer
+	out := cappedBuffer{limit: maxUsageCommandOutput}
 	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	if err := runProbeCommand(ctx, cmd); err != nil {
 		return "", err
 	}
 	if out.overflow {
 		return "", fmt.Errorf("usage report exceeded %d bytes", maxUsageCommandOutput)
 	}
-	return out.String(), nil
+	return out.buf.String(), nil
 }
 
 // privateProbeDir creates a private working directory for one probe and fills it with failing
@@ -276,24 +275,4 @@ func privateProbeDir() (string, func(), error) {
 		}
 	}
 	return dir, func() { _ = os.RemoveAll(dir) }, nil
-}
-
-// cappedBuffer keeps a noisy usage report from growing without bound.
-type cappedBuffer struct {
-	bytes.Buffer
-	overflow bool
-}
-
-func (b *cappedBuffer) Write(p []byte) (int, error) {
-	remaining := maxUsageCommandOutput - b.Len()
-	if remaining <= 0 {
-		b.overflow = true
-		return len(p), nil
-	}
-	if len(p) > remaining {
-		_, _ = b.Buffer.Write(p[:remaining])
-		b.overflow = true
-		return len(p), nil
-	}
-	return b.Buffer.Write(p)
 }

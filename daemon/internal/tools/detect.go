@@ -184,13 +184,51 @@ func New(paths map[Tool]string, minVersions map[string]string, timeout time.Dura
 		if err := PrepareLaunch(command, append([]string{binary}, args...)); err != nil {
 			return "", err
 		}
-		output, err := command.CombinedOutput()
-		return string(output), err
+		output := cappedBuffer{limit: maxProbeOutput}
+		command.Stdout, command.Stderr = &output, &output
+		err := runProbeCommand(ctx, command)
+		if output.overflow {
+			return "", fmt.Errorf("probe exceeded %d bytes", maxProbeOutput)
+		}
+		return output.buf.String(), err
 	}
 	detector.RunRPC = func(ctx context.Context, binary string, args, requests, waitFor []string) (string, error) {
 		return runRPCProbe(ctx, binary, args, requests, waitFor, detector.Env)
 	}
 	return detector
+}
+
+const maxProbeOutput = 8 << 20
+
+// runProbeCommand bounds the pipe drain even if a launcher exits before it can
+// be assigned to a Windows job and its descendants inherit the output handles.
+func runProbeCommand(ctx context.Context, command *exec.Cmd) error {
+	command.WaitDelay = time.Second
+	if err := command.Start(); err != nil {
+		return err
+	}
+	if release, _ := TrackProcessTree(command); release != nil {
+		stop := context.AfterFunc(ctx, release)
+		defer release()
+		defer stop()
+	}
+	return command.Wait()
+}
+
+// cappedBuffer drains the entire pipe but retains at most limit bytes.
+type cappedBuffer struct {
+	buf      strings.Builder
+	limit    int
+	overflow bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := min(len(p), b.limit-b.buf.Len())
+	if n < len(p) {
+		b.overflow = true
+	}
+	_, _ = b.buf.Write(p[:n])
+	return len(p), nil
 }
 
 // runRPCProbe is the default interactive protocol probe: keeps stdin open and asks line by line,
@@ -249,13 +287,12 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 	for _, id := range waitFor {
 		pending[id] = true
 	}
-	const maxOutput = 8 << 20
 	var captured strings.Builder
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxOutput)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxProbeOutput)
 	for scanner.Scan() {
-		if captured.Len()+len(scanner.Bytes())+1 > maxOutput {
-			return "", fmt.Errorf("interactive probe exceeded %d bytes", maxOutput)
+		if captured.Len()+len(scanner.Bytes())+1 > maxProbeOutput {
+			return "", fmt.Errorf("interactive probe exceeded %d bytes", maxProbeOutput)
 		}
 		line := scanner.Bytes()
 		captured.Write(line)
