@@ -217,9 +217,21 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 		cancel()
 		return "", err
 	}
+	// On Windows pi.exe and .cmd are launchers. Killing only the launcher can leave
+	// Electron/Node running with stdout open, blocking Scan even past the deadline.
+	release, _ := TrackProcessTree(command)
+	stop := context.AfterFunc(ctx, func() {
+		if release != nil {
+			release()
+		}
+		_ = stdout.Close()
+	})
 	defer func() {
-		// Cancel before Wait: the tool is terminated by a signal, and reversing the order makes Wait block until it exits on its own.
+		stop()
 		cancel()
+		if release != nil {
+			release()
+		}
 		_ = command.Wait()
 	}()
 	go func() {
@@ -237,17 +249,21 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 	for _, id := range waitFor {
 		pending[id] = true
 	}
+	const maxOutput = 8 << 20
 	var captured strings.Builder
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxOutput)
 	for scanner.Scan() {
-		line := scanner.Text()
-		captured.WriteString(line)
+		if captured.Len()+len(scanner.Bytes())+1 > maxOutput {
+			return "", fmt.Errorf("interactive probe exceeded %d bytes", maxOutput)
+		}
+		line := scanner.Bytes()
+		captured.Write(line)
 		captured.WriteByte('\n')
 		var frame struct {
 			ID json.RawMessage `json:"id"`
 		}
-		if err := json.Unmarshal([]byte(line), &frame); err == nil {
+		if err := json.Unmarshal(line, &frame); err == nil {
 			if id := normalizeRPCID(frame.ID); id != "" && pending[id] {
 				delete(pending, id)
 			}

@@ -143,20 +143,39 @@ func (m *Manager) refreshConfig() {
 
 // ProbeAll returns availability for every registered backend on the current host.
 func (m *Manager) ProbeAll(ctx context.Context) map[string]ProbeResult {
+	return m.probeAll(ctx, nil)
+}
+
+func (m *Manager) probeAll(ctx context.Context, probeDocker func(context.Context) ProbeResult) map[string]ProbeResult {
 	out := make(map[string]ProbeResult, len(m.backends))
 	for name, b := range m.backends {
-		out[name] = b.Probe(ctx)
+		if name == v1.VirtualDesktopBackendDocker && probeDocker != nil {
+			out[name] = probeDocker(ctx)
+		} else {
+			out[name] = b.Probe(ctx)
+		}
 	}
 	return out
 }
 
 // Status refreshes live state against backend probes and returns the redacted snapshot.
 func (m *Manager) Status(ctx context.Context) State {
+	return m.status(ctx, nil)
+}
+
+// HeartbeatStatus shares Docker discovery with the pool, but reconciles local state on every beat.
+func (m *Manager) HeartbeatStatus(ctx context.Context, probeDocker func(context.Context) ProbeResult) v1.VirtualDesktopStatus {
+	return m.status(ctx, probeDocker).PublicStatus()
+}
+
+func (m *Manager) status(ctx context.Context, probeDocker func(context.Context) ProbeResult) State {
 	m.refreshConfig()
-	probes := m.ProbeAll(ctx)
+	probes := m.probeAll(ctx, probeDocker)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.reconcileLocked(ctx, probes)
+	if ctx.Err() == nil {
+		m.reconcileLocked(ctx, probes)
+	}
 	return m.state
 }
 

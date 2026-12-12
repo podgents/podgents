@@ -116,6 +116,7 @@ type dockerHost interface {
 	FileExists(path string) bool
 	Run(ctx context.Context, name string, args ...string) ([]byte, int, error)
 	RunElevated(ctx context.Context, filePath string, args ...string) (exitCode int, canceled bool, err error)
+	DockerAppPath() string
 	InspectWindows(ctx context.Context) windowsHostInfo
 	FreeDiskBytes(path string) (uint64, bool)
 	VerifyDockerInstaller(ctx context.Context, installerPath string) error
@@ -184,6 +185,8 @@ func (h *osDockerHost) RunSplit(ctx context.Context, name string, args ...string
 func (h *osDockerHost) RunElevated(ctx context.Context, filePath string, args ...string) (int, bool, error) {
 	return runWindowsElevated(ctx, filePath, args)
 }
+
+func (h *osDockerHost) DockerAppPath() string { return windowsDockerAppPath() }
 
 func (h *osDockerHost) InspectWindows(ctx context.Context) windowsHostInfo {
 	return inspectWindowsHost(ctx)

@@ -730,7 +730,7 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		if cfg.Official || vdesktopMgr == nil {
 			return nil
 		}
-		pub := vdesktopMgr.PublicStatus(beatCtx)
+		pub := vdesktopMgr.HeartbeatStatus(beatCtx, vdesktopPoolMgr.HeartbeatDockerProbe)
 		return &pub
 	}
 	vdesktopEnabledFn := func() bool {
@@ -761,9 +761,6 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 	} else if removed > 0 {
 		logger.Info("mcp_config_swept", "removed", removed)
 	}
-
-	detector := newDetector(cfg)
-	detections := detector.DetectAll(ctx)
 
 	// Drain gate for upgrades: executors, builds and infra steps share one, so a single pause stops them all.
 	gate := draingate.New()
@@ -831,7 +828,7 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		Collector:                collector,
 		Store:                    store,
 		Ledger:                   ledger.New(cfg.DataDir),
-		Detector:                 detector,
+		Detector:                 newDetector(cfg),
 		BundledDetector:          newBundledDetector(cfg),
 		QuotaDetector:            tools.NewQuotaDetector(),
 		Config:                   cfg,
@@ -853,6 +850,8 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 			notifyReady()
 		},
 	}
+
+	detections := manager.ProbeTools(ctx)
 
 	// Execution loops run alongside heartbeats: heartbeats keep the registration alive while
 	// executors claim by lease, append input, report results and backfill.

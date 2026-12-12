@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -232,7 +233,7 @@ func (b *DockerBackend) findWorkingDockerContext(ctx context.Context, bin string
 func (b *DockerBackend) lookPathDocker() (string, error) {
 	var info windowsHostInfo
 	if b.goos() == "windows" {
-		info = b.host().InspectWindows(context.Background())
+		info.DockerAppPath = b.host().DockerAppPath()
 	}
 	if bin, ok := b.resolveDockerBinary(info); ok {
 		return bin, nil
@@ -265,12 +266,18 @@ func (b *DockerBackend) volumeName() string {
 func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
 	h := b.host()
 	isWin := b.goos() == "windows"
-	var info windowsHostInfo
-	if isWin {
-		info = h.InspectWindows(ctx)
-	}
-
 	marker, hasMarker := readPendingDockerSetup(b.DataDir)
+	var info windowsHostInfo
+	// Full host diagnostics launch PowerShell and several CIM queries. Only a pending
+	// setup or failed discovery needs them, not a healthy engine or a path lookup.
+	inspect := sync.OnceValue(func() windowsHostInfo { return h.InspectWindows(ctx) })
+	if isWin {
+		if hasMarker {
+			info = inspect()
+		} else {
+			info.DockerAppPath = h.DockerAppPath()
+		}
+	}
 	if hasMarker && !markerStillActive(marker, info) {
 		clearPendingDockerSetup(b.DataDir)
 		hasMarker = false
@@ -367,7 +374,7 @@ func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
 				Detail:        "WSL 2 requires installation or kernel update",
 			}
 		}
-		if isWin && info.virtualizationDisabled() {
+		if isWin && inspect().virtualizationDisabled() {
 			return ProbeResult{
 				Backend:       b.Name(),
 				Supported:     true,
@@ -408,6 +415,7 @@ func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
 				Detail:        "Docker Desktop is installed but not running",
 			}
 		}
+		info = inspect()
 		if b.goarch() == "386" || (info.Probed && ((info.Build > 0 && info.Build < minWindowsBuildForDocker) || info.isServerEdition())) {
 			return ProbeResult{
 				Backend:       b.Name(),

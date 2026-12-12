@@ -61,14 +61,15 @@ type PoolManager struct {
 	now            func() time.Time
 	logger         *slog.Logger
 
-	mu             sync.Mutex
-	configs        map[string]v1.VirtualDesktopPoolConfig
-	instanceLocks  map[string]*sync.Mutex
-	imageLocks     map[string]*sync.Mutex
-	reconciling    map[string]bool
-	lastProbeAt    time.Time
+	mu            sync.Mutex
+	configs       map[string]v1.VirtualDesktopPoolConfig
+	instanceLocks map[string]*sync.Mutex
+	imageLocks    map[string]*sync.Mutex
+	reconciling   map[string]bool
+
+	probeGate      chan struct{}
+	probeExpires   time.Time
 	lastProbeValue ProbeResult
-	hasLastProbe   bool
 }
 
 // NewPoolManager creates a multi-instance Docker pool manager rooted at opts.DataDir.
@@ -98,6 +99,7 @@ func NewPoolManager(opts PoolManagerOptions) *PoolManager {
 		goos:          goos,
 		goarch:        goarch,
 		probeHealth:   probeHealth,
+		probeGate:     make(chan struct{}, 1),
 		now:           nowFn,
 		logger:        logger,
 		configs:       map[string]v1.VirtualDesktopPoolConfig{},
@@ -182,22 +184,40 @@ func (m *PoolManager) backendFor(workspaceID, desktopID string) (Backend, string
 	return m.backendFactory(workspaceID, desktopID, key, dir, labels), dir, nil
 }
 
-func (m *PoolManager) dockerProbe(ctx context.Context) ProbeResult {
-	m.mu.Lock()
-	if m.hasLastProbe && m.now().Sub(m.lastProbeAt) < 5*time.Second {
-		val := m.lastProbeValue
-		m.mu.Unlock()
-		return val
+// HeartbeatDockerProbe coalesces the local and pooled reports across workspace heartbeats.
+// User-initiated setup, status and starts always use a fresh probe.
+func (m *PoolManager) HeartbeatDockerProbe(ctx context.Context) ProbeResult {
+	select {
+	case <-ctx.Done():
+		return ProbeResult{}
+	case m.probeGate <- struct{}{}:
 	}
-	m.mu.Unlock()
-
+	defer func() { <-m.probeGate }()
+	if ctx.Err() != nil {
+		return ProbeResult{}
+	}
+	if m.now().Before(m.probeExpires) {
+		return m.lastProbeValue
+	}
 	val := m.probeDocker(ctx)
-	m.mu.Lock()
-	m.lastProbeValue = val
-	m.lastProbeAt = m.now()
-	m.hasLastProbe = true
-	m.mu.Unlock()
+	if ctx.Err() == nil {
+		m.lastProbeValue = val
+		m.probeExpires = m.now().Add(m.probeTTL(val))
+	}
 	return val
+}
+
+func (m *PoolManager) probeTTL(val ProbeResult) time.Duration {
+	// Missing prerequisites require a PowerShell/CIM inventory on Windows. Recheck
+	// these less often than a running engine, which can stop at any moment.
+	if m.goos == "windows" {
+		switch val.MissingReason {
+		case v1.VirtualDesktopReasonDockerRequired, v1.VirtualDesktopReasonDockerOSUnsupported,
+			v1.VirtualDesktopReasonDockerVirtDisabled, v1.VirtualDesktopReasonDockerLowDisk:
+			return 2 * time.Minute
+		}
+	}
+	return 5 * time.Second
 }
 
 // ConfigFor returns the latest desired pool config offered for workspaceID.
@@ -308,7 +328,10 @@ func (m *PoolManager) Report(ctx context.Context, workspaceID string) *v1.Virtua
 	if !IsSafePoolID(workspaceID) {
 		return nil
 	}
-	probe := m.dockerProbe(ctx)
+	probe := m.HeartbeatDockerProbe(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
 	var rev int64
 	if cfg, ok := m.ConfigFor(workspaceID); ok {
 		rev = cfg.Revision
