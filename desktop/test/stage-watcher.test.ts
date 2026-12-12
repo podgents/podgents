@@ -23,6 +23,41 @@ describe("StageWatcher", () => {
     expect(formatBrowserTitle("about:blank", "task-1")).toBe("task-1");
   });
 
+  it("skips idle run scans and rereads only changed provenance while sessions are live", () => {
+    const dir = makeTempDir("podgents-stage-cache-");
+    const stageRunsDir = path.join(dir, "runs");
+    fs.mkdirSync(stageRunsDir);
+    const run = path.join(stageRunsDir, "run.json");
+    const other = path.join(stageRunsDir, "other.json");
+    const topic = (id: string) => JSON.stringify({ browser_session: "a", topic_id: id });
+    fs.writeFileSync(run, topic("first"));
+    fs.writeFileSync(other, JSON.stringify({ browser_session: "b", topic_id: "second" }));
+    const watcher = new StageWatcher({ browserRunDir: dir, stageRunsDir, onChange: () => {} });
+    const read = vi.spyOn(fs, "readFileSync");
+    const runReads = () => read.mock.calls.filter(([file]) => file === run || file === other).length;
+    try {
+      expect(watcher.refresh().sessions).toHaveLength(0);
+      expect(runReads()).toBe(0);
+      fs.writeFileSync(path.join(dir, "a.stream"), "5123");
+      fs.writeFileSync(path.join(dir, "b.stream"), "5124");
+      const current = () => watcher.refresh().sessions.find((s) => s.id === "browser:a")?.topicId;
+      expect(current()).toBe("first");
+      expect(current()).toBe("first");
+      expect(runReads()).toBe(2);
+      fs.writeFileSync(run + ".tmp", topic("third"));
+      fs.renameSync(run + ".tmp", run);
+      expect(current()).toBe("third");
+      expect(runReads()).toBe(3);
+      fs.unlinkSync(run);
+      expect(current()).toBeUndefined();
+      expect(runReads()).toBe(3);
+    } finally {
+      read.mockRestore();
+      watcher.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("discovers live agent-browser sessions and skips stale dead PIDs", () => {
     const browserRunDir = makeTempDir("podgents-stage-browser-");
     fs.writeFileSync(path.join(browserRunDir, "live.stream"), "62361\n");

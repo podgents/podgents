@@ -119,8 +119,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	if m.QuotaRefresh <= 0 {
 		m.QuotaRefresh = 2 * time.Minute
 	}
-	m.refreshTools(ctx)
-	m.triggerQuotaRefresh(ctx, m.cachedDetections(), false)
+	m.triggerQuotaRefresh(ctx, m.ProbeTools(ctx), false)
 
 	m.loopsMu.Lock()
 	m.loops = map[string]context.CancelFunc{}
@@ -697,29 +696,29 @@ func (m *Manager) fullRefreshDueLocked(now time.Time) bool {
 		(m.BundledDetector != nil && m.bundledCache.fullRefreshDue(now, fullInterval))
 }
 
-// refreshTools re-detects tool capabilities with debounce and isolated per-detector budgets.
-// Detection failures are logged at WARN level and do not affect heartbeats.
-func (m *Manager) refreshTools(ctx context.Context) {
-	m.refreshToolsInternal(ctx, false, false)
+// ProbeTools shares the startup probe between the CLI summary and the first heartbeat.
+func (m *Manager) ProbeTools(ctx context.Context) []tools.Detection {
+	m.refreshToolsIfDue(ctx)
+	return m.cachedDetections()
 }
 
 // refreshToolsForced re-detects all tools and publishes the fresh results immediately without grace debounce.
 func (m *Manager) refreshToolsForced(ctx context.Context) {
-	m.refreshToolsInternal(ctx, true, false)
+	m.refreshToolsInternal(ctx, true)
 }
 
 // refreshToolsIfDue runs a full refresh only if the cache is still expired after acquiring refreshMu.
 func (m *Manager) refreshToolsIfDue(ctx context.Context) bool {
-	return m.refreshToolsInternal(ctx, false, true)
+	return m.refreshToolsInternal(ctx, false)
 }
 
-func (m *Manager) refreshToolsInternal(ctx context.Context, force, onlyIfDue bool) bool {
+func (m *Manager) refreshToolsInternal(ctx context.Context, force bool) bool {
 	if m.Detector == nil && m.BundledDetector == nil {
 		return false
 	}
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
-	if onlyIfDue {
+	if !force {
 		m.mu.Lock()
 		due := m.fullRefreshDueLocked(m.now())
 		m.mu.Unlock()

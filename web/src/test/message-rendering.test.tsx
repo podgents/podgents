@@ -82,6 +82,14 @@ describe("消息正文", () => {
     expect(container.querySelector(".mention")?.textContent).toBe("@Pixel");
   });
 
+  it("参与者更名时重新识别带空格的提及", () => {
+    const body = "@Static Reviewer 请评审";
+    const view = render(<MessageBody body={body} mentionNames={["Static Reviewer"]} />);
+    expect(view.container.querySelector(".mention")).toHaveTextContent("@Static Reviewer");
+    view.rerender(<MessageBody body={body} mentionNames={["Other Name"]} />);
+    expect(view.container.querySelector(".mention")).toBeNull();
+  });
+
   it("消息里的 HTML 作为文本，不生成脚本节点", () => {
     const { container } = render(<MessageBody body={"<script>alert(1)</script> 正常文本"} bodyFormat="markdown" />);
     expect(container.querySelector("script")).toBeNull();

@@ -184,13 +184,51 @@ func New(paths map[Tool]string, minVersions map[string]string, timeout time.Dura
 		if err := PrepareLaunch(command, append([]string{binary}, args...)); err != nil {
 			return "", err
 		}
-		output, err := command.CombinedOutput()
-		return string(output), err
+		output := cappedBuffer{limit: maxProbeOutput}
+		command.Stdout, command.Stderr = &output, &output
+		err := runProbeCommand(ctx, command)
+		if output.overflow {
+			return "", fmt.Errorf("probe exceeded %d bytes", maxProbeOutput)
+		}
+		return output.buf.String(), err
 	}
 	detector.RunRPC = func(ctx context.Context, binary string, args, requests, waitFor []string) (string, error) {
 		return runRPCProbe(ctx, binary, args, requests, waitFor, detector.Env)
 	}
 	return detector
+}
+
+const maxProbeOutput = 8 << 20
+
+// runProbeCommand bounds the pipe drain even if a launcher exits before it can
+// be assigned to a Windows job and its descendants inherit the output handles.
+func runProbeCommand(ctx context.Context, command *exec.Cmd) error {
+	command.WaitDelay = time.Second
+	if err := command.Start(); err != nil {
+		return err
+	}
+	if release, _ := TrackProcessTree(command); release != nil {
+		stop := context.AfterFunc(ctx, release)
+		defer release()
+		defer stop()
+	}
+	return command.Wait()
+}
+
+// cappedBuffer drains the entire pipe but retains at most limit bytes.
+type cappedBuffer struct {
+	buf      strings.Builder
+	limit    int
+	overflow bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := min(len(p), b.limit-b.buf.Len())
+	if n < len(p) {
+		b.overflow = true
+	}
+	_, _ = b.buf.Write(p[:n])
+	return len(p), nil
 }
 
 // runRPCProbe is the default interactive protocol probe: keeps stdin open and asks line by line,
@@ -217,9 +255,21 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 		cancel()
 		return "", err
 	}
+	// On Windows pi.exe and .cmd are launchers. Killing only the launcher can leave
+	// Electron/Node running with stdout open, blocking Scan even past the deadline.
+	release, _ := TrackProcessTree(command)
+	stop := context.AfterFunc(ctx, func() {
+		if release != nil {
+			release()
+		}
+		_ = stdout.Close()
+	})
 	defer func() {
-		// Cancel before Wait: the tool is terminated by a signal, and reversing the order makes Wait block until it exits on its own.
+		stop()
 		cancel()
+		if release != nil {
+			release()
+		}
 		_ = command.Wait()
 	}()
 	go func() {
@@ -239,15 +289,18 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 	}
 	var captured strings.Builder
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxProbeOutput)
 	for scanner.Scan() {
-		line := scanner.Text()
-		captured.WriteString(line)
+		if captured.Len()+len(scanner.Bytes())+1 > maxProbeOutput {
+			return "", fmt.Errorf("interactive probe exceeded %d bytes", maxProbeOutput)
+		}
+		line := scanner.Bytes()
+		captured.Write(line)
 		captured.WriteByte('\n')
 		var frame struct {
 			ID json.RawMessage `json:"id"`
 		}
-		if err := json.Unmarshal([]byte(line), &frame); err == nil {
+		if err := json.Unmarshal(line, &frame); err == nil {
 			if id := normalizeRPCID(frame.ID); id != "" && pending[id] {
 				delete(pending, id)
 			}

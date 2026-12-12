@@ -8,6 +8,7 @@ import { AutoLoadMore } from "@/components/ui/auto-load-more"
 import { EmptyHint } from "@/components/ui/empty"
 import { EntityLink } from "@/components/ui/entity-link"
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
+import { MessageGroup } from "@/components/ui/message"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -255,6 +256,7 @@ export function MessageStream({
   }
 
   const streamLabel = t("chat.streamLabel", { title: topic.title })
+  const viewport = useRef<HTMLDivElement>(null)
   const resolvedViewportId = viewportId ?? (compact ? `topic-stream-${topic.id}` : "topic-stream")
   const startedAt = topic.parent_topic_id ? topic.started_at : undefined
   const startIndex = startedAt && !searching
@@ -266,6 +268,7 @@ export function MessageStream({
       <MessageScroller className="flex-1" aria-label={streamLabel}>
         <FollowOwnMessage messages={messages} currentUserId={currentUserId} />
         <MessageScrollerViewport
+          ref={viewport}
           id={resolvedViewportId}
           aria-label={streamLabel}
           className={cn("chat-stream bg-surface px-0", compact ? "pb-3 tc-stream" : "pb-6")}
@@ -306,64 +309,71 @@ export function MessageStream({
               </MessageScrollerItem>
             ))}
 
-            {messages.map((message, index) => {
-              const anchored = pendingAfter.get(message.id) ?? []
-              return (
-                <Fragment key={message.id}>
-                  {index === startIndex ? (
-                    <MessageScrollerItem messageId="discussion-start">
-                      <StartMarker />
-                    </MessageScrollerItem>
-                  ) : null}
-                  <MessageScrollerItem messageId={message.id}>
-                    {message.author_kind === "system" ? (
-                      renderSystemNote?.(message) ?? (
-                        <SystemNote
+            {/* The scroller measures every direct child on each scroll. Group the history
+                into one measured box; individual items remain registered jump targets. */}
+            <MessageGroup className="shrink-0 gap-0.5">
+              {messages.map((message, index) => {
+                const anchored = pendingAfter.get(message.id) ?? []
+                return (
+                  <Fragment key={message.id}>
+                    {index === startIndex ? (
+                      <MessageScrollerItem messageId="discussion-start">
+                        <StartMarker />
+                      </MessageScrollerItem>
+                    ) : null}
+                    <MessageScrollerItem
+                      messageId={message.id}
+                      className={!searching && index === messages.length - 1 ? "animate-rise" : undefined}
+                    >
+                      {message.author_kind === "system" ? (
+                        renderSystemNote?.(message) ?? (
+                          <SystemNote
+                            message={message}
+                            directory={directory}
+                            topic={topic}
+                            onOpenSubtopic={onOpenSubtopic}
+                          />
+                        )
+                      ) : (
+                        <MessageItem
                           message={message}
                           directory={directory}
-                          topic={topic}
-                          onOpenSubtopic={onOpenSubtopic}
+                          currentUserId={currentUserId}
+                          runs={runsByMessage.get(message.id) ?? []}
+                          onDownload={onDownload}
+                          onPreviewAttachment={onPreviewAttachment}
+                          onOpenRun={onOpenRun}
+                          config={config}
+                          failure={failureOf(message)}
+                          onRetryRun={onRetryRun}
+                          retryingRunId={retryingRunId}
+                          delivery={deliveries?.get(message.id)}
+                          onWithdraw={onWithdrawMessage}
+                          withdrawing={withdrawingMessageId === message.id}
+                          onInterruptForMessage={onInterruptForMessage}
+                          interrupting={interruptingRuns}
+                          isTopicOwner={topic.owner.kind === "user" && topic.owner.id === currentUserId}
+                          compactLayout={compact}
+                          onSubmitInteraction={onSubmitInteraction}
+                          onQuickReply={onQuickReply}
                         />
-                      )
-                    ) : (
-                      <MessageItem
-                        message={message}
-                        directory={directory}
-                        currentUserId={currentUserId}
-                        runs={runsByMessage.get(message.id) ?? []}
-                        onDownload={onDownload}
-                        onPreviewAttachment={onPreviewAttachment}
-                        onOpenRun={onOpenRun}
-                        config={config}
-                        failure={failureOf(message)}
-                        onRetryRun={onRetryRun}
-                        retryingRunId={retryingRunId}
-                        delivery={deliveries?.get(message.id)}
-                        onWithdraw={onWithdrawMessage}
-                        withdrawing={withdrawingMessageId === message.id}
-                        onInterruptForMessage={onInterruptForMessage}
-                        interrupting={interruptingRuns}
-                        isTopicOwner={topic.owner.kind === "user" && topic.owner.id === currentUserId}
-                        compactLayout={compact}
-                        onSubmitInteraction={onSubmitInteraction}
-                        onQuickReply={onQuickReply}
-                      />
-                    )}
-                  </MessageScrollerItem>
-                  {anchored.map((entry) => (
-                    <MessageScrollerItem key={entry.key} messageId={`pending:${entry.key}`}>
-                      <PendingReplyItem
-                        pending={entry}
-                        directory={directory}
-                        config={config}
-                        onStopRun={onStopRun}
-                        onOpenRun={onOpenRun}
-                      />
+                      )}
                     </MessageScrollerItem>
-                  ))}
-                </Fragment>
-              )
-            })}
+                    {anchored.map((entry) => (
+                      <MessageScrollerItem key={entry.key} messageId={`pending:${entry.key}`}>
+                        <PendingReplyItem
+                          pending={entry}
+                          directory={directory}
+                          config={config}
+                          onStopRun={onStopRun}
+                          onOpenRun={onOpenRun}
+                        />
+                      </MessageScrollerItem>
+                    ))}
+                  </Fragment>
+                )
+              })}
+            </MessageGroup>
 
             {startedAt && !searching && startIndex === -1 ? (
               <MessageScrollerItem messageId="discussion-start">
@@ -427,7 +437,7 @@ export function MessageStream({
 
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        {compact ? null : <HistoryRail messages={messages} directory={directory} />}
+        {compact ? null : <HistoryRail messages={messages} directory={directory} viewport={viewport} />}
         <MessageScrollerButton
           className={cn(
             "border border-line-2 bg-surface p-0 text-ink-2 hover:bg-surface-2 hover:text-ink",
@@ -533,7 +543,7 @@ function SystemNote({
   return (
     <div className="mx-4 my-2 desk:mx-6">
     <Marker
-      className="items-start gap-2.5 rounded-xl border border-line-soft bg-surface-2/70 px-3.5 py-2 text-mini text-ink-2 animate-rise"
+      className="items-start gap-2.5 rounded-xl border border-line-soft bg-surface-2/70 px-3.5 py-2 text-mini text-ink-2"
       data-message={message.id}
     >
       <MarkerIcon className={cn("mt-0.5", reason === "failed" ? "text-err" : reason === "done" ? "text-ok" : "text-brand-500")}>

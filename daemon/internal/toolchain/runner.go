@@ -308,7 +308,7 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 	// so descendants end with the run instead of outliving it. Assignment happens right after
 	// start, so a child created in that window can escape, and a failure here keeps the run alive
 	// with a warning in the tool log. Other platforms already start the tool in its own process group.
-	if releaseTree, treeErr := trackProcessTree(command); treeErr == nil {
+	if releaseTree, treeErr := tools.TrackProcessTree(command); treeErr == nil {
 		run.releaseTree = releaseTree
 	} else {
 		_, _ = fmt.Fprintf(logFile, "warning process_tree_not_contained: %v\n", treeErr)
