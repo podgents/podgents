@@ -155,9 +155,9 @@
   `session/resume`（Kimi / Hermes / Reasonix / ZeroClaw / Antigravity / Command Code / Mistral Vibe 优先走 `session/resume`）。
 - 模型目录与切换：同时解析 `models.availableModels` 与 `configOptions`（`category: "model"` /
   `"thought_level"`）。会话建立后若 `session/new` 返回了 `model` 配置项，则优先用
-  `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo / Antigravity / Command Code / Mistral Vibe），否则走
-  `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw
-  不支持动态切模型，故不探测模型表）。
+  `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo / Antigravity / Command Code），否则走
+  `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw / Mistral Vibe
+  不支持会话隔离的动态切模型，故不探测模型表）。
 - Antigravity：`agy acp --dangerously-skip-permissions`（并附 `--add-dir <cwd>`），支持
   `session/resume`、并发 `session/prompt` 运行中追加、HTTP `mcpServers` 注入、
   `session/set_config_option`（`model` / `thought_level`）、`PromptResponse.usage` + `usage_update`，
@@ -180,15 +180,15 @@
   `~/.commandcode/mcp.json` 本机 MCP 发现以及 `.commandcode/skills` / `~/.commandcode/skills`
   技能目录；登录态走 `status --json`，模型目录优先走 ACP `session/new` 并回退 `--no-auto-update --list-models`。
 - Mistral Vibe：独立 `vibe-acp` ACP v1 stdio 二进制，支持 `session/resume`（失败回退 `session/load`）、
-  串行 `session/set_mode`（`auto-approve`）与 `session/set_config_option`（`model` / `thinking`）、
-  HTTP `mcpServers` 注入、`PromptResponse.usage` + `usage_update` 以及 `.vibe/skills` / `~/.vibe/skills`
-  技能目录；模型目录通过 ACP `session/new` `configOptions` 探测。
+  串行 `session/set_mode`（`auto-approve`）、HTTP `mcpServers` 注入、`PromptResponse.usage` +
+  `usage_update` 以及 `.vibe/skills` / `~/.vibe/skills` 技能目录；登录态通过 ACP `_auth/status` 探测；
+  因上游 `session/set_config_option` 会改写用户全局默认配置，暂不开放动态模型与思考档位切换。
 
 ### 探测命令
 
 - 所有工具：`--version` 取版本。
 - Claude Code：`auth status`；Codex：`login status`；Pi：`auth check --provider <p> --json --no-refresh`；
-  Qoder：`--list-models`；Cursor：`status`；Command Code：`status --json`。
+  Qoder：`--list-models`；Cursor：`status`；Command Code：`status --json`；Mistral Vibe：ACP `_auth/status`。
 - 能力矩阵只读 `--help` 中真实存在的参数；无法读取帮助或无法确认机制时标为不支持。
 
 ## 3. 变更落点

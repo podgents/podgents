@@ -104,8 +104,8 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 				models = parseDSHModelList(output)
 			}
 		}
-	case QwenPaw, MiniMaxCode, ZeroClaw:
-		// These ACP runtimes do not support session/set_model model switching.
+	case QwenPaw, MiniMaxCode, ZeroClaw, MistralVibe:
+		// These ACP runtimes do not support isolated per-session model switching.
 		return nil
 	case CommandCode:
 		if descriptor, ok := Describe(tool); ok && len(descriptor.LaunchArgs) > 0 {
@@ -118,7 +118,7 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 			}
 		}
 	default:
-		if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP {
+		if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP && len(descriptor.LaunchArgs) > 0 {
 			models = d.discoverACPModels(ctx, path, descriptor.LaunchArgs)
 		}
 	}
@@ -270,7 +270,7 @@ const acpDiscoveryTimeout = 6 * time.Second
 // discoverACPModels probes an ACP v1 runtime via `initialize` + `session/new` to read
 // `result.models.availableModels`. Returns nil if the tool does not report models or times out.
 func (d *Detector) discoverACPModels(ctx context.Context, path string, launchArgs []string) []ModelOption {
-	if d.RunRPC == nil {
+	if d.RunRPC == nil || len(launchArgs) == 0 {
 		return nil
 	}
 	timeout := min(d.probeTimeout(), acpDiscoveryTimeout)

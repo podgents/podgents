@@ -1,6 +1,12 @@
--- Reversible down migration: removes rows referencing mistral-vibe before restoring the previous tool constraint.
-DELETE FROM agent_config_versions WHERE tool = 'mistral-vibe';
-DELETE FROM agents WHERE tool = 'mistral-vibe';
+-- Reversible down migration: refuses to roll back while any agent or config version still references mistral-vibe.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM agents WHERE tool = 'mistral-vibe')
+        OR EXISTS (SELECT 1 FROM agent_config_versions WHERE tool = 'mistral-vibe') THEN
+        RAISE EXCEPTION 'cannot roll back mistral-vibe tool while agents or agent_config_versions still reference tool=''mistral-vibe''; migrate or remove those records first';
+    END IF;
+END
+$$;
 
 ALTER TABLE agents
     DROP CONSTRAINT IF EXISTS agents_tool_check,

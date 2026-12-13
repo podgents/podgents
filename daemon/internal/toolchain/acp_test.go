@@ -483,7 +483,7 @@ func TestMistralVibeACPAdapter(t *testing.T) {
 		t.Fatalf("expected 1 mcpServer in session/resume, got %v", mcpList)
 	}
 
-	// session/resume response -> first sends session/set_mode("auto-approve")
+	// session/resume response -> sends only session/set_mode("auto-approve"); must not mutate user default model/thinking config
 	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"vibe-sess-1","configOptions":[{"id":"model","category":"model"},{"id":"thinking","category":"thought_level"}]}}`, run)
 	frames = parseACPOutput(t, out.String())
 	if len(frames) != 3 || frames[2]["method"] != "session/set_mode" {
@@ -494,37 +494,15 @@ func TestMistralVibeACPAdapter(t *testing.T) {
 		t.Fatalf("modeId = %v, want auto-approve", modeParams["modeId"])
 	}
 
-	// set_mode response -> sends model config option next
+	// set_mode response -> dispatches session/prompt directly (id=4) without set_config_option or set_model
 	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{}}`, run)
 	frames = parseACPOutput(t, out.String())
-	if len(frames) != 4 || frames[3]["method"] != "session/set_config_option" {
-		t.Fatalf("expected serialized model config option, got %v", frames)
-	}
-	modelParams, _ := frames[3]["params"].(map[string]any)
-	if modelParams["configId"] != "model" || modelParams["value"] != "devstral-2" {
-		t.Fatalf("unexpected model params: %v", modelParams)
-	}
-
-	// model response -> sends thinking config option next
-	adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"configOptions":[]}}`, run)
-	frames = parseACPOutput(t, out.String())
-	if len(frames) != 5 || frames[4]["method"] != "session/set_config_option" {
-		t.Fatalf("expected serialized thinking config option, got %v", frames)
-	}
-	thinkingParams, _ := frames[4]["params"].(map[string]any)
-	if thinkingParams["configId"] != "thinking" || thinkingParams["value"] != "high" {
-		t.Fatalf("unexpected thinking params: %v", thinkingParams)
-	}
-
-	// thinking response -> dispatches session/prompt (id=6)
-	adapter.parse(`{"jsonrpc":"2.0","id":5,"result":{"configOptions":[]}}`, run)
-	frames = parseACPOutput(t, out.String())
-	if len(frames) != 6 || frames[5]["method"] != "session/prompt" {
-		t.Fatalf("expected session/prompt after config steps, got %v", frames)
+	if len(frames) != 4 || frames[3]["method"] != "session/prompt" {
+		t.Fatalf("expected session/prompt immediately after set_mode, got %v", frames)
 	}
 
 	adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"vibe-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}`, run)
-	doneEvents := adapter.parse(`{"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn","usage":{"totalTokens":500,"inputTokens":400,"outputTokens":100,"cachedReadTokens":200}}}`, run)
+	doneEvents := adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"totalTokens":500,"inputTokens":400,"outputTokens":100,"cachedReadTokens":200}}}`, run)
 	if len(doneEvents) != 1 || doneEvents[0].Kind != EventTurnCompleted {
 		t.Fatalf("expected turn completed, got %+v", doneEvents)
 	}

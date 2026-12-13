@@ -558,7 +558,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			})
 		}
 	}
-	if session.thinkingLevel != "" && a.tool != tools.Grok {
+	if session.thinkingLevel != "" && a.tool != tools.Grok && a.tool != tools.MistralVibe {
 		configID := ""
 		for _, opt := range payload.ConfigOptions {
 			id := strings.ToLower(strings.TrimSpace(opt.ID))
@@ -571,8 +571,6 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		}
 		if configID == "" && a.tool == tools.CommandCode {
 			configID = "effort"
-		} else if configID == "" && a.tool == tools.MistralVibe {
-			configID = "thinking"
 		}
 		if configID != "" {
 			configCalls = append(configCalls, acpConfigCall{
@@ -646,7 +644,7 @@ func (a acpAdapter) flushQueuedPromptsLocked(session *acpSession) {
 
 func (a acpAdapter) supportsSetModel() bool {
 	switch a.tool {
-	case tools.QwenPaw, tools.MiniMaxCode, tools.ZeroClaw:
+	case tools.QwenPaw, tools.MiniMaxCode, tools.ZeroClaw, tools.MistralVibe:
 		return false
 	default:
 		return true

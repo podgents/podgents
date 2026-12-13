@@ -167,8 +167,8 @@ row here.
 - Model catalog & switching: probes both `models.availableModels` and `configOptions`
   (`category: "model"` / `"thought_level"`). At runtime `session/set_config_option` is preferred when
   `session/new` advertises a `model` config option (used by Goose, Kimi 2.x, Cline, Kilo,
-  Antigravity, Command Code and Mistral Vibe), falling back to `session/set_model`. Configuration failures do not stop the session
-  (QwenPaw, MiniMax and ZeroClaw do not support dynamic model switching, so no catalog is probed).
+  Antigravity and Command Code), falling back to `session/set_model`. Configuration failures do not stop the session
+  (QwenPaw, MiniMax, ZeroClaw and Mistral Vibe do not support isolated per-session model switching, so no catalog is probed).
 - Antigravity: `agy acp --dangerously-skip-permissions` (plus `--add-dir <cwd>`); supports
   `session/resume`, concurrent `session/prompt` mid-run append, HTTP `mcpServers` injection,
   `session/set_config_option` (`model` and `thought_level`), `PromptResponse.usage` + `usage_update`,
@@ -196,16 +196,16 @@ row here.
   skills in `.commandcode/skills` / `~/.commandcode/skills`. Login state uses `status --json`; model
   catalog probes ACP `session/new` first and falls back to `--no-auto-update --list-models`.
 - Mistral Vibe: dedicated `vibe-acp` ACP v1 stdio binary; supports `session/resume` (with
-  `session/load` fallback), serialized `session/set_mode` (`auto-approve`) and
-  `session/set_config_option` (`model` and `thinking`), HTTP `mcpServers` injection,
-  `PromptResponse.usage` + `usage_update`, and skills in `.vibe/skills` / `~/.vibe/skills`. Model
-  catalog is probed via ACP `session/new` `configOptions`.
+  `session/load` fallback), serialized `session/set_mode` (`auto-approve`), HTTP `mcpServers`
+  injection, `PromptResponse.usage` + `usage_update`, and skills in `.vibe/skills` / `~/.vibe/skills`.
+  Login state is probed via ACP `_auth/status`; dynamic model and thinking switching is disabled
+  because upstream `session/set_config_option` persists to the user's global Vibe config.
 
 ### Probing
 
 - Every tool: `--version`.
 - Claude Code: `auth status`; Codex: `login status`; Pi: `auth check --provider <p> --json --no-refresh`;
-  Qoder: `--list-models`; Cursor: `status`; Command Code: `status --json`.
+  Qoder: `--list-models`; Cursor: `status`; Command Code: `status --json`; Mistral Vibe: ACP `_auth/status`.
 - Capability detection only reads flags that actually exist in `--help`. When help cannot be read or a
   mechanism cannot be confirmed, mark the capability unsupported.
 
