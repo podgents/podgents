@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.1.0.10] - 2026-12-13 — controlplane
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.10.0` and refreshed runtime baseline documentation.
+
+## [0.1.0.10] - 2026-12-13 — web
+
+### Changed
+
+- Eliminated per-message geometry reads on topic scroll and reused parsed message bodies across `MessageStream`, `HistoryRail`, `Markdown`, and `MessageItem`.
+
+## [0.1.0.9] - 2026-12-13 — daemon
+
+### Changed
+
+- Reduced Windows background probes across tool detection, runtime management, and virtual desktop pools.
+
+### Fixed
+
+- Configured the managed Pi shell to use bundled Git Bash on Windows.
+- Bounded launcher probes with Windows job-object cleanup and refreshed Docker discovery on each heartbeat cycle.
+
+## [0.1.0-9] - 2026-12-13 — desktop
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.10.0`.
+- Reduced live stage file-watching churn in `stage-watcher`.
+
+### Fixed
+
+- Bundled PortableGit (`2.56.1.2`) Bash for the Windows local runtime.
+
 ## [0.1.0.9] - 2026-12-11 — controlplane
 
 ### Changed
