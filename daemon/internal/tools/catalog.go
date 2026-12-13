@@ -118,7 +118,7 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 			}
 		}
 	default:
-		if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP && len(descriptor.LaunchArgs) > 0 {
+		if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP {
 			models = d.discoverACPModels(ctx, path, descriptor.LaunchArgs)
 		}
 	}
@@ -270,7 +270,7 @@ const acpDiscoveryTimeout = 6 * time.Second
 // discoverACPModels probes an ACP v1 runtime via `initialize` + `session/new` to read
 // `result.models.availableModels`. Returns nil if the tool does not report models or times out.
 func (d *Detector) discoverACPModels(ctx context.Context, path string, launchArgs []string) []ModelOption {
-	if d.RunRPC == nil || len(launchArgs) == 0 {
+	if d.RunRPC == nil {
 		return nil
 	}
 	timeout := min(d.probeTimeout(), acpDiscoveryTimeout)

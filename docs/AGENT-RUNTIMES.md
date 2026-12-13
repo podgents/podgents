@@ -29,7 +29,7 @@ Rules:
 | OpenCode | `opencode` | OpenCode NDJSON | verified | - | - | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | verified | - | - | vendor CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | verified | - | - | vendor CLI |
-| Antigravity | `agy` | ACP v1 | verified | 1.5.29 | 2026-12-12 | vendor CLI |
+| Antigravity | `agy` | ACP v1 | verified | 1.5.30 | 2026-12-13 | vendor CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | verified | - | - | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | verified | - | - | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | verified | - | - | `@moonshot-ai/kimi-code` |
@@ -48,6 +48,7 @@ Rules:
 | Kilo Code CLI | `kilo` | ACP v1 | verified | - | - | `@kilocode/cli` |
 | Goose | `goose` | ACP v1 | verified | - | - | `aaif-goose/goose` |
 | Command Code | `command-code` | ACP v1 | verified | - | - | `command-code` |
+| Mistral Vibe | `vibe-acp` | ACP v1 | verified | - | - | `mistralai/mistral-vibe` |
 
 `Verified Version` is the last version confirmed by a real local run. The minimum supported version
 is a separate compatibility floor, pinned in `daemon/configs/daemon.example.yaml` `min_versions`.
@@ -159,14 +160,14 @@ row here.
 - Non-interactive approval: `session/request_permission` is answered automatically (prefer a
   session-level allow, then `allow_once` / `allow*`, then the first option). Gemini, TRAE, Kiro,
   Grok and Antigravity also disable approval through launch flags; Cline passes `--acp --auto-approve true`;
-  Command Code switches to `bypass` via `session/set_mode` before the first prompt.
+  Command Code switches to `bypass` and Mistral Vibe switches to `auto-approve` via `session/set_mode` before the first prompt.
 - Steering / append: unsupported in base ACP; Kiro (`_session/steer`), Grok (`_x.ai/interject`) and
   Antigravity (concurrent `session/prompt`) support mid-run append. Continuation tries `session/load`
-  first, then `session/resume` (Kimi, Hermes, Reasonix, ZeroClaw, Antigravity and Command Code prefer `session/resume`).
+  first, then `session/resume` (Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, Command Code and Mistral Vibe prefer `session/resume`).
 - Model catalog & switching: probes both `models.availableModels` and `configOptions`
   (`category: "model"` / `"thought_level"`). At runtime `session/set_config_option` is preferred when
   `session/new` advertises a `model` config option (used by Goose, Kimi 2.x, Cline, Kilo,
-  Antigravity and Command Code), falling back to `session/set_model`. Configuration failures do not stop the session
+  Antigravity, Command Code and Mistral Vibe), falling back to `session/set_model`. Configuration failures do not stop the session
   (QwenPaw, MiniMax and ZeroClaw do not support dynamic model switching, so no catalog is probed).
 - Antigravity: `agy acp --dangerously-skip-permissions` (plus `--add-dir <cwd>`); supports
   `session/resume`, concurrent `session/prompt` mid-run append, HTTP `mcpServers` injection,
@@ -194,6 +195,11 @@ row here.
   `PromptResponse.usage` + `usage_update`, user MCP discovery in `~/.commandcode/mcp.json`, and
   skills in `.commandcode/skills` / `~/.commandcode/skills`. Login state uses `status --json`; model
   catalog probes ACP `session/new` first and falls back to `--no-auto-update --list-models`.
+- Mistral Vibe: dedicated `vibe-acp` ACP v1 stdio binary; supports `session/resume` (with
+  `session/load` fallback), serialized `session/set_mode` (`auto-approve`) and
+  `session/set_config_option` (`model` and `thinking`), HTTP `mcpServers` injection,
+  `PromptResponse.usage` + `usage_update`, and skills in `.vibe/skills` / `~/.vibe/skills`. Model
+  catalog is probed via ACP `session/new` `configOptions`.
 
 ### Probing
 
@@ -231,9 +237,8 @@ Four or more "no" answers means do not integrate yet; record it as a candidate w
 
 | Candidate | Upstream | Status | Primary gap / note |
 | --- | --- | --- | --- |
-| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.3`) | Candidate | Ships `vibe-acp` ACP v1 entrypoint; needs protocol-frame and install-path verification |
 | Continue CLI | `continuedev/continue` (`@continuedev/cli`) | Candidate | Supports `--headless --format json --resume --auto`; JSON event schema unverified |
-| OpenHands | `OpenHands/OpenHands` | Candidate | Headless CLI protocol and local distribution footprint not yet verified |
+| OpenHands | `OpenHands/OpenHands` (`v1.54.0`) | Candidate | Supports `--headless --json` and `openhands acp`; ACP frame shape and lightweight local install footprint unverified |
 | Crush | `charmbracelet/crush` (`v1.0.0`) | Deferred | Non-interactive `run` prints plain text only; no structured JSON/ACP event stream |
 | Aider | `Aider-AI/aider` | Deferred | Interactive/batch text workflow without structured JSON/ACP tool events |
 | Factory Droid / Auggie / Amp | Proprietary CLIs | Deferred | Closed-source CLIs without local runtime or published protocol verification |

@@ -407,3 +407,56 @@ func TestCommandCodeDetectionAuthFallbackAndCapabilities(t *testing.T) {
 		t.Fatalf("legacy command-code without acp must report unsupported, got %q", status)
 	}
 }
+
+func TestMistralVibeDetectionAndCatalog(t *testing.T) {
+	help := "usage: vibe-acp [-h] [-v] [--setup]\n\nRun Mistral Vibe in ACP mode\n\noptions:\n  -h, --help     show this help message and exit\n  -v, --version  show program's version number and exit\n  --setup        Sign in to Mistral or register an API key, then exit\n"
+	detector := New(nil, nil, 0)
+	detector.LookPath = func(name string) (string, error) {
+		if name == "vibe-acp" {
+			return "/usr/local/bin/vibe-acp", nil
+		}
+		return "", os.ErrNotExist
+	}
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch strings.Join(args, " ") {
+		case "--version":
+			return "vibe-acp 3.2.3\n", nil
+		case "--help":
+			return help, nil
+		default:
+			return "", nil
+		}
+	}
+	var rpcArgs []string
+	detector.RunRPC = func(_ context.Context, _ string, args, _, _ []string) (string, error) {
+		rpcArgs = append([]string(nil), args...)
+		return strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`,
+			`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"vibe-1","configOptions":[{"id":"model","category":"model","currentValue":"devstral-2","options":[{"value":"devstral-2","name":"Devstral 2"},{"value":"mistral-large","name":"Mistral Large"}]},{"id":"thinking","category":"thought_level","currentValue":"medium","options":[{"value":"off","name":"Off"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}`,
+		}, "\n"), nil
+	}
+
+	detection := detector.Detect(context.Background(), MistralVibe)
+	if !detection.Installed || detection.Binary != "/usr/local/bin/vibe-acp" || detection.Version != "3.2.3" {
+		t.Fatalf("unexpected detection: %+v", detection)
+	}
+	if len(rpcArgs) != 0 {
+		t.Fatalf("vibe-acp RunRPC args = %v, want empty", rpcArgs)
+	}
+	for _, capName := range []CapabilityName{
+		CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityModelSelect, CapabilityMCP, CapabilitySkills,
+	} {
+		if status := capabilityStatus(detection, capName); status != StatusSupported {
+			t.Fatalf("mistral-vibe capability %s = %q, want supported", capName, status)
+		}
+	}
+	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
+		t.Fatalf("mistral-vibe append = %q, want unsupported", status)
+	}
+	if len(detection.Models) != 2 || detection.Models[0].ID != "devstral-2" ||
+		detection.Models[0].Label != "Devstral 2" ||
+		strings.Join(detection.Models[0].ThinkingLevels, ",") != "off,medium,high" ||
+		detection.Models[0].DefaultThinkingLevel != "medium" {
+		t.Fatalf("unexpected mistral-vibe models: %+v", detection.Models)
+	}
+}

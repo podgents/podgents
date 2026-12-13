@@ -439,7 +439,7 @@ func selectACPPermissionOption(params json.RawMessage) string {
 
 func acpResumeMethod(tool tools.Tool) string {
 	switch tool {
-	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode:
+	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode, tools.MistralVibe:
 		return "session/resume"
 	default:
 		return "session/load"
@@ -522,6 +522,15 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 				"modeId":    "bypass",
 			},
 		})
+	} else if a.tool == tools.MistralVibe && session.sessionID != "" {
+		// Mistral Vibe ACP defaults to interactive approval; switch to "auto-approve" for unattended runs.
+		configCalls = append(configCalls, acpConfigCall{
+			method: "session/set_mode",
+			params: map[string]any{
+				"sessionId": session.sessionID,
+				"modeId":    "auto-approve",
+			},
+		})
 	}
 	if session.model != "" && a.supportsSetModel() {
 		modelConfigID := ""
@@ -562,6 +571,8 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		}
 		if configID == "" && a.tool == tools.CommandCode {
 			configID = "effort"
+		} else if configID == "" && a.tool == tools.MistralVibe {
+			configID = "thinking"
 		}
 		if configID != "" {
 			configCalls = append(configCalls, acpConfigCall{
@@ -585,10 +596,9 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			})
 		}
 	}
-	// Antigravity and Command Code process ACP configuration updates asynchronously (model switches
-	// reject overlapping requests while settling), so config calls must complete sequentially before
-	// the first prompt is dispatched.
-	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode) && len(configCalls) > 0 {
+	// Antigravity, Command Code, and Mistral Vibe process ACP configuration updates sequentially so
+	// mode and model/thinking changes settle before the first prompt is dispatched.
+	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || a.tool == tools.MistralVibe) && len(configCalls) > 0 {
 		session.awaitingConfig = true
 		session.pendingConfigs = configCalls[1:]
 		first := configCalls[0]

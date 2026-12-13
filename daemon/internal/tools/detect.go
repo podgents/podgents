@@ -65,6 +65,7 @@ const (
 	Kilo        Tool = "kilo"
 	Goose       Tool = "goose"
 	CommandCode Tool = "command-code"
+	MistralVibe Tool = "mistral-vibe"
 )
 
 // All returns all supported tools (order comes from the descriptor table).
@@ -740,7 +741,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		}
 		resumeNote := "ACP session/load 续接同一会话"
 		switch tool {
-		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode:
+		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode, MistralVibe:
 			resumeNote = "ACP session/resume 续接同一会话"
 		}
 		modelCap := Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_model"}
@@ -753,6 +754,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / thought_level）"}
 		case CommandCode:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / effort）"}
+		case MistralVibe:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / thinking）"}
 		}
 		mcpCap := Capability{Name: CapabilityMCP, Status: StatusSupported, Note: "session/new 的 mcpServers（HTTP 传输）"}
 		if tool == ZeroClaw {
@@ -763,7 +766,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		usageCap := Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 usage 通知（工具不报时为缺失）"}
 		if tool == Cline {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusUnsupported, Note: "cline ACP 当前不通过 usage_update 或 PromptResponse 上报 Token 用量"}
-		} else if tool == Antigravity || tool == CommandCode {
+		} else if tool == Antigravity || tool == CommandCode || tool == MistralVibe {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/prompt 结果与 usage_update 含用量"}
 		}
 		skills := Capability{Name: CapabilitySkills, Status: StatusUnsupported, Note: "当前协议未确认原生技能机制"}
@@ -780,6 +783,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 goose skills；项目 .agents/skills、全局 ~/.agents/skills"}
 		case CommandCode:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 command-code skills；项目 .commandcode/skills、全局 ~/.commandcode/skills"}
+		case MistralVibe:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 mistral-vibe skills；项目 .vibe/skills、全局 ~/.vibe/skills"}
 		}
 		return []Capability{
 			appendCap,
