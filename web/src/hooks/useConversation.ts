@@ -265,6 +265,7 @@ export function useConversation(
   const initialSyncRef = useRef(false);
   // When an incremental catch-up page still has more, schedule another sync so gaps beyond the page limit aren't silently dropped.
   const catchUpTimerRef = useRef<number | null>(null);
+  const eventTimerRef = useRef<number | null>(null);
   const syncRef = useRef<((mode?: "full" | "delta") => Promise<void>) | null>(null);
 
   /**
@@ -425,10 +426,6 @@ export function useConversation(
     messagesRef.current = [];
     seenCursorRef.current = 0;
     operationRunsRef.current = new Set();
-    if (catchUpTimerRef.current !== null) {
-      window.clearTimeout(catchUpTimerRef.current);
-      catchUpTimerRef.current = null;
-    }
     setTopic(null);
     setMessages([]);
     setWorkItems([]);
@@ -450,15 +447,15 @@ export function useConversation(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [topicId, sync]);
 
-  // On unmount, clear queued incremental catch-ups so a left page stops making requests.
+  // Pending syncs belong to this topic and client, not to a particular stream render.
   useEffect(
     () => () => {
-      if (catchUpTimerRef.current !== null) {
-        window.clearTimeout(catchUpTimerRef.current);
-        catchUpTimerRef.current = null;
-      }
+      if (catchUpTimerRef.current !== null) window.clearTimeout(catchUpTimerRef.current);
+      if (eventTimerRef.current !== null) window.clearTimeout(eventTimerRef.current);
+      catchUpTimerRef.current = null;
+      eventTimerRef.current = null;
     },
-    [],
+    [sync],
   );
 
   // After reconnect or cursor invalidation, reconcile first: catch up messages and re-fetch topic, runs, and work items.
@@ -484,6 +481,7 @@ export function useConversation(
     const interactedIds = new Set<string>();
     for (const event of fresh) {
       const subject = event.subject ?? {};
+      if (subject.topic_id && subject.topic_id !== topicId) continue;
       if (subject.run_id && event.type.startsWith("operation.")) operationRunsRef.current.add(subject.run_id);
       if (event.type === "message.withdrawn" && subject.topic_id === topicId && subject.message_id) {
         withdrawnIds.add(subject.message_id);
@@ -513,8 +511,11 @@ export function useConversation(
       });
     }
     if (!relevant) return;
-    const timer = window.setTimeout(() => void sync("delta"), 300);
-    return () => window.clearTimeout(timer);
+    if (eventTimerRef.current !== null) window.clearTimeout(eventTimerRef.current);
+    eventTimerRef.current = window.setTimeout(() => {
+      eventTimerRef.current = null;
+      void sync("delta");
+    }, 300);
   }, [stream.events, stream.cursor, topicId, sync]);
 
   const send = useCallback<ConversationActions["send"]>(
