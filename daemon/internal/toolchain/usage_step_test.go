@@ -131,7 +131,7 @@ func TestACPOccupancyUpdateAndMultiStepAggregateGuard(t *testing.T) {
 	// Used/size update records occupancy without fabricating a zero cache-read probe.
 	run := newUsageStepTestRun(tools.Gemini)
 	defer run.queue.close()
-	sess := &acpSession{inflight: map[int64]string{9: "session/prompt"}, activePrompts: 1}
+	sess := &acpSession{inflight: map[int64]acpInflightRequest{9: {method: "session/prompt"}}, activePrompts: 1}
 	run.setProtocolState(sess)
 	adapter := acpAdapter{tool: tools.Gemini}
 
@@ -150,7 +150,7 @@ func TestACPOccupancyUpdateAndMultiStepAggregateGuard(t *testing.T) {
 	// Single-step run without tool calls promotes result.usage to initial/last observation.
 	single := newUsageStepTestRun(tools.Gemini)
 	defer single.queue.close()
-	single.setProtocolState(&acpSession{inflight: map[int64]string{2: "session/prompt"}, activePrompts: 1})
+	single.setProtocolState(&acpSession{inflight: map[int64]acpInflightRequest{2: {method: "session/prompt"}}, activePrompts: 1})
 	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn","usage":{"inputTokens":2000,"outputTokens":100,"cachedReadTokens":36000}}}`, single)
 	sg := single.Usage()
 	if !sg.HasInitialSample || sg.InitialInputTokens != 38000 || sg.InitialCacheReadTokens != 36000 || sg.ContextTokens != 38000 {

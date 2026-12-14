@@ -1925,9 +1925,33 @@ func classifyToolFailure(waitErr error, errorText string, resumed bool) (reason,
 		strings.Contains(lower, "unauthorized") ||
 		strings.Contains(lower, "http 401"):
 		return ReasonAuthExpired, "tool", true, "retry_run"
+	case isInvalidModelMessage(lower):
+		return ReasonToolStartFailed, "spawn", false, ReasonToolStartFailed
+	case isTransientModelInitMessage(lower):
+		return ReasonToolStartFailed, "spawn", true, "retry_run"
 	default:
 		return ReasonToolExited, "tool", true, "retry_run"
 	}
+}
+
+func isInvalidModelMessage(lower string) bool {
+	return strings.Contains(lower, "acp invalid model")
+}
+
+func isTransientModelInitMessage(lower string) bool {
+	patterns := []string{
+		"acp model catalog unavailable",
+		"acp model unavailable",
+		"acp model selection failed",
+		"failed to construct executor: plan model not specified",
+		"tls handshake timeout",
+	}
+	for _, p := range patterns {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func isContextOverflowMessage(lower string) bool {
