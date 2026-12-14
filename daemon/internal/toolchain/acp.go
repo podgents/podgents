@@ -620,8 +620,13 @@ func acpModelConfigOptionAvailable(currentValue string, rawOptions json.RawMessa
 		return true
 	}
 	trimmed := strings.TrimSpace(string(rawOptions))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" {
+		// Options field omitted (minimal/legacy ACP response); treat model selection as available.
 		return true
+	}
+	if trimmed == "null" {
+		// Explicit null options with no active model indicates an unloaded/empty catalog.
+		return false
 	}
 	var choices []struct {
 		Value   string `json:"value"`
@@ -755,10 +760,10 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			})
 		}
 	}
-	// Antigravity and Command Code process ACP configuration updates asynchronously (model switches
-	// reject overlapping requests while settling), so config calls must complete sequentially before
-	// the first prompt is dispatched.
-	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode) && len(configCalls) > 0 {
+	// Antigravity and Command Code reject overlapping config updates while settling, and any
+	// session with a model selection call must finish model setup before sending session/prompt
+	// so a rejected model cannot execute the prompt or cause duplicate side effects on retry.
+	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || hasACPModelConfigCall(configCalls)) && len(configCalls) > 0 {
 		session.awaitingConfig = true
 		session.pendingConfigs = configCalls[1:]
 		first := configCalls[0]
@@ -781,6 +786,15 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 	}
 	session.mu.Unlock()
 	return nil
+}
+
+func hasACPModelConfigCall(calls []acpConfigCall) bool {
+	for _, call := range calls {
+		if call.kind == acpConfigKindModel {
+			return true
+		}
+	}
+	return false
 }
 
 // afterConfigStep advances serialized ACP configuration calls and sends queued prompts once done.
@@ -874,6 +888,12 @@ func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time)
 		}
 		if session.activePrompts > 0 {
 			session.mu.Unlock()
+			if a.tool == tools.Antigravity {
+				if noModelMsg, ok := detectAntigravityNoModelOutput(run.Result(), run.sawToolCalls()); ok {
+					run.setResult("")
+					return a.failACP(session, run, "acp model unavailable: "+noModelMsg, true, now)
+				}
+			}
 			if usageUpdated {
 				return []Event{{At: now, Kind: EventUsage, RawType: "acp.usage", Usage: usagePointer(run.Usage())}}
 			}
@@ -907,13 +927,34 @@ func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time)
 }
 
 // detectAntigravityNoModelOutput catches Antigravity's standalone executor construction banner
-// when a prompt runs without a valid model and still returns end_turn.
+// (including repeated banners across queued prompts) when a prompt runs without a valid model
+// and still returns end_turn.
 func detectAntigravityNoModelOutput(output string, sawToolCalls bool) (string, bool) {
 	if sawToolCalls {
 		return "", false
 	}
-	trimmed := strings.TrimSpace(output)
-	if trimmed == "" || len(trimmed) > 300 || strings.Contains(trimmed, "\n") {
+	firstBanner := ""
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		cleaned, ok := parseAntigravityNoModelLine(trimmed)
+		if !ok {
+			return "", false
+		}
+		if firstBanner == "" {
+			firstBanner = cleaned
+		}
+	}
+	if firstBanner == "" {
+		return "", false
+	}
+	return firstBanner, true
+}
+
+func parseAntigravityNoModelLine(trimmed string) (string, bool) {
+	if len(trimmed) > 300 {
 		return "", false
 	}
 	cleaned := strings.TrimPrefix(trimmed, "⚠️")
