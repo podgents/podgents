@@ -154,7 +154,7 @@ export function BotStageDialog({
           }
         }}
         className={cn(
-          "relative flex h-[min(90vh,860px)] w-[min(96vw,1360px)] max-w-none flex-col gap-0 overflow-hidden rounded-[18px] bg-[#070d0b] p-0 text-[#eef7f3] shadow-2xl",
+          "relative flex h-[min(90dvh,860px)] w-[min(96vw,1360px)] max-w-none flex-col gap-0 overflow-hidden rounded-[18px] bg-[#070d0b] p-0 text-[#eef7f3] shadow-2xl",
           stage.youAreController ? "border border-[#24d1a0]/65" : "border border-white/12",
         )}
       >
@@ -172,9 +172,9 @@ export function BotStageDialog({
           }}
         />
 
-        <header className="flex h-12 flex-none items-center gap-2 border-b border-white/[0.07] bg-[#0b1512] px-3.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-small font-semibold text-[#eef7f3]">{agentName}</span>
+        <header className="flex min-h-12 flex-none flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-white/[0.07] bg-[#0b1512] px-3 py-2 desk:h-12 desk:flex-nowrap desk:px-3.5 desk:py-0">
+          <div className="flex w-full min-w-0 items-center gap-2 desk:w-auto desk:flex-initial">
+            <span className="min-w-0 flex-1 truncate text-small font-semibold text-[#eef7f3] desk:flex-initial">{agentName}</span>
             {surfaces.length > 1 && onStageSurfaceChange ? (
               <div
                 role="tablist"
@@ -191,13 +191,13 @@ export function BotStageDialog({
                       aria-selected={selected}
                       onClick={() => onStageSurfaceChange(surface)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
                         selected ? "bg-white/14 text-white" : "text-[#a9bfb5] hover:text-white",
                       )}
                     >
                       <span
                         className={cn(
-                          "h-1.5 w-1.5 rounded-full",
+                          "h-1.5 w-1.5 flex-none rounded-full",
                           surface === "browser"
                             ? "bg-[#24d1a0]"
                             : surface === "virtual"
@@ -215,7 +215,7 @@ export function BotStageDialog({
             <span
               data-stage-status-badge="expanded"
               className={cn(
-                "inline-flex flex-none items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-[11px] font-medium",
+                "inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-pill border px-2.5 py-0.5 text-[11px] font-medium",
                 badge.cls,
               )}
             >
@@ -228,7 +228,7 @@ export function BotStageDialog({
             </span>
           </div>
 
-          <div className="hidden min-w-0 flex-1 justify-center px-2 sm:flex">
+          <div className="hidden min-w-0 flex-1 justify-center px-2 lg:flex">
             {safeDisplayUrl ? (
               <a
                 href={safeDisplayUrl}
@@ -251,7 +251,7 @@ export function BotStageDialog({
             )}
           </div>
 
-          <div className="ml-auto flex flex-none items-center gap-1.5 sm:ml-0">
+          <div className="flex w-full flex-wrap items-center justify-end gap-1 desk:ml-auto desk:w-auto desk:flex-none desk:flex-nowrap desk:gap-1.5 lg:ml-0">
             {stage.youAreController ? (
               <button
                 type="button"

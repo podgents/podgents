@@ -261,7 +261,7 @@ export function TopicsCollectionWidget({
                       {topic.last_message?.excerpt?.trim() || t("console.topics.noMessage")}
                     </span>
                   </div>
-                  <div className="pointer-events-none relative z-20 max-h-0 overflow-hidden pl-8 opacity-0 transition-[max-height,opacity] duration-200 focus-within:pointer-events-auto focus-within:max-h-8 focus-within:opacity-100 group-hover/row:pointer-events-auto group-hover/row:max-h-8 group-hover/row:opacity-100">
+                  <div className="pointer-events-none relative z-20 max-h-0 overflow-hidden pl-8 opacity-0 transition-[max-height,opacity] duration-200 focus-within:pointer-events-auto focus-within:max-h-8 focus-within:opacity-100 group-hover/row:pointer-events-auto group-hover/row:max-h-8 group-hover/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:max-h-8 [@media(hover:none)]:opacity-100">
                     <InlineTopicReply topic={topic} onSent={onSent} />
                   </div>
                 </article>

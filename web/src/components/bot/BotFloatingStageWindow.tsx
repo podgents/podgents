@@ -9,9 +9,40 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
 const MARGIN = 18;
+const NARROW_MARGIN = 12;
+const NARROW_BREAKPOINT = 440;
 const SNAP_THRESHOLD = 28;
 const COMPACT_SIZE = { width: 388, height: 256 };
 const COLLAPSED_SIZE = { width: 224, height: 40 };
+
+interface FloatingLayout {
+  width: number;
+  height: number;
+  margin: number;
+}
+
+function resolveFloatingLayout(collapsed: boolean): FloatingLayout {
+  if (typeof window === "undefined") {
+    return { ...(collapsed ? COLLAPSED_SIZE : COMPACT_SIZE), margin: MARGIN };
+  }
+  const margin = window.innerWidth < NARROW_BREAKPOINT ? NARROW_MARGIN : MARGIN;
+  const maxWidth = Math.max(200, window.innerWidth - margin * 2);
+  const maxHeight = Math.max(160, window.innerHeight - margin * 2);
+  if (collapsed) {
+    return {
+      width: Math.min(COLLAPSED_SIZE.width, maxWidth),
+      height: COLLAPSED_SIZE.height,
+      margin,
+    };
+  }
+  const width = Math.min(COMPACT_SIZE.width, maxWidth);
+  const scaledHeight = Math.round((width / COMPACT_SIZE.width) * COMPACT_SIZE.height);
+  return {
+    width,
+    height: Math.min(Math.max(180, scaledHeight), maxHeight),
+    margin,
+  };
+}
 
 export interface BotFloatingStageWindowProps {
   open: boolean;
@@ -29,26 +60,26 @@ export interface BotFloatingStageWindowProps {
   onClose: () => void;
 }
 
-function clampPos(x: number, y: number, width: number, height: number): { x: number; y: number } {
+function clampPos(x: number, y: number, width: number, height: number, margin: number): { x: number; y: number } {
   if (typeof window === "undefined") return { x, y };
-  const maxX = Math.max(MARGIN, window.innerWidth - width - MARGIN);
-  const maxY = Math.max(MARGIN, window.innerHeight - height - MARGIN);
+  const maxX = Math.max(margin, window.innerWidth - width - margin);
+  const maxY = Math.max(margin, window.innerHeight - height - margin);
   return {
-    x: Math.round(Math.min(maxX, Math.max(MARGIN, x))),
-    y: Math.round(Math.min(maxY, Math.max(MARGIN, y))),
+    x: Math.round(Math.min(maxX, Math.max(margin, x))),
+    y: Math.round(Math.min(maxY, Math.max(margin, y))),
   };
 }
 
-function snapPos(x: number, y: number, width: number, height: number): { x: number; y: number } {
+function snapPos(x: number, y: number, width: number, height: number, margin: number): { x: number; y: number } {
   if (typeof window === "undefined") return { x, y };
-  const clamped = clampPos(x, y, width, height);
-  const rightEdge = Math.max(MARGIN, window.innerWidth - width - MARGIN);
-  const bottomEdge = Math.max(MARGIN, window.innerHeight - height - MARGIN);
+  const clamped = clampPos(x, y, width, height, margin);
+  const rightEdge = Math.max(margin, window.innerWidth - width - margin);
+  const bottomEdge = Math.max(margin, window.innerHeight - height - margin);
   let nextX = clamped.x;
   let nextY = clamped.y;
-  if (Math.abs(nextX - MARGIN) <= SNAP_THRESHOLD) nextX = MARGIN;
+  if (Math.abs(nextX - margin) <= SNAP_THRESHOLD) nextX = margin;
   else if (Math.abs(nextX - rightEdge) <= SNAP_THRESHOLD) nextX = rightEdge;
-  if (Math.abs(nextY - MARGIN) <= SNAP_THRESHOLD) nextY = MARGIN;
+  if (Math.abs(nextY - margin) <= SNAP_THRESHOLD) nextY = margin;
   else if (Math.abs(nextY - bottomEdge) <= SNAP_THRESHOLD) nextY = bottomEdge;
   return { x: nextX, y: nextY };
 }
@@ -84,11 +115,13 @@ export function BotFloatingStageWindow({
     [controlledCollapsed, onCollapsedChange],
   );
   const [dragging, setDragging] = useState(false);
+  const [layout, setLayout] = useState<FloatingLayout>(() => resolveFloatingLayout(collapsed));
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     if (typeof window === "undefined") return { x: 24, y: 24 };
+    const initial = resolveFloatingLayout(collapsed);
     return {
-      x: Math.max(MARGIN, window.innerWidth - COMPACT_SIZE.width - MARGIN),
-      y: Math.max(MARGIN, window.innerHeight - COMPACT_SIZE.height - MARGIN),
+      x: Math.max(initial.margin, window.innerWidth - initial.width - initial.margin),
+      y: Math.max(initial.margin, window.innerHeight - initial.height - initial.margin),
     };
   });
   const dragRef = useRef<{
@@ -99,18 +132,18 @@ export function BotFloatingStageWindow({
     originY: number;
   } | null>(null);
 
-  const size = collapsed ? COLLAPSED_SIZE : COMPACT_SIZE;
-
-  const ensureInViewport = useCallback(() => {
-    setPos((curr) => clampPos(curr.x, curr.y, size.width, size.height));
-  }, [size.height, size.width]);
+  const syncViewport = useCallback(() => {
+    const nextLayout = resolveFloatingLayout(collapsed);
+    setLayout(nextLayout);
+    setPos((curr) => clampPos(curr.x, curr.y, nextLayout.width, nextLayout.height, nextLayout.margin));
+  }, [collapsed]);
 
   useEffect(() => {
     if (!open) return;
-    ensureInViewport();
-    window.addEventListener("resize", ensureInViewport);
-    return () => window.removeEventListener("resize", ensureInViewport);
-  }, [open, ensureInViewport]);
+    syncViewport();
+    window.addEventListener("resize", syncViewport);
+    return () => window.removeEventListener("resize", syncViewport);
+  }, [open, syncViewport]);
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -129,11 +162,13 @@ export function BotFloatingStageWindow({
     const onMove = (moveEvent: PointerEvent) => {
       const curr = dragRef.current;
       if (!curr || moveEvent.pointerId !== curr.pointerId) return;
+      const nextLayout = resolveFloatingLayout(collapsed);
       const next = clampPos(
         curr.originX + (moveEvent.clientX - curr.startX),
         curr.originY + (moveEvent.clientY - curr.startY),
-        size.width,
-        size.height,
+        nextLayout.width,
+        nextLayout.height,
+        nextLayout.margin,
       );
       setPos(next);
     };
@@ -143,7 +178,8 @@ export function BotFloatingStageWindow({
       if (!curr || endEvent.pointerId !== curr.pointerId) return;
       dragRef.current = null;
       setDragging(false);
-      setPos((latest) => snapPos(latest.x, latest.y, size.width, size.height));
+      const nextLayout = resolveFloatingLayout(collapsed);
+      setPos((latest) => snapPos(latest.x, latest.y, nextLayout.width, nextLayout.height, nextLayout.margin));
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onEnd);
       window.removeEventListener("pointercancel", onEnd);
@@ -176,8 +212,9 @@ export function BotFloatingStageWindow({
       style={{
         left: pos.x,
         top: pos.y,
-        width: size.width,
-        height: size.height,
+        width: layout.width,
+        height: layout.height,
+        maxWidth: `calc(100vw - ${layout.margin * 2}px)`,
       }}
       className={cn(
         "fixed z-40 overflow-hidden bg-[#070d0b]/[0.97] text-[#eef7f3] select-none",
@@ -204,7 +241,7 @@ export function BotFloatingStageWindow({
         <div
           onPointerDown={startDrag}
           onDoubleClick={() => setCollapsed(false)}
-          className="flex h-full cursor-grab items-center gap-2 pl-3 pr-1.5 active:cursor-grabbing"
+          className="flex h-full cursor-grab touch-none items-center gap-2 pl-3 pr-1.5 active:cursor-grabbing"
         >
           <span className="relative flex size-2 flex-none items-center justify-center" aria-hidden="true">
             {isLive || activeTakeover ? (
@@ -253,7 +290,7 @@ export function BotFloatingStageWindow({
         <div className="relative flex h-full w-full flex-col">
           <div
             onPointerDown={startDrag}
-            className="flex h-9 flex-none cursor-grab items-center gap-1.5 border-b border-white/[0.06] bg-[#0b1512]/90 px-2.5 active:cursor-grabbing"
+            className="flex h-9 flex-none cursor-grab touch-none items-center gap-1.5 border-b border-white/[0.06] bg-[#0b1512]/90 px-2.5 active:cursor-grabbing"
           >
             <span className="relative flex size-2 flex-none items-center justify-center" aria-hidden="true">
               {isLive || activeTakeover ? (
@@ -312,14 +349,17 @@ export function BotFloatingStageWindow({
                   stage.youAreController ? stage.releaseControl() : stage.acquireControl(activeTakeover?.id)
                 }
                 className={cn(
-                  "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[10.5px] font-medium transition-colors disabled:opacity-40",
+                  "inline-flex h-6 items-center gap-1 rounded-full border text-[10.5px] font-medium transition-colors disabled:opacity-40",
+                  layout.width < 360 ? "w-6 justify-center px-0" : "px-2",
                   stage.youAreController
                     ? "border-[#24d1a0]/70 bg-[#24d1a0]/20 text-[#5ff0c6]"
                     : "border-white/12 bg-white/[0.06] text-[#d6e7e0] hover:bg-white/12 hover:text-white",
                 )}
               >
-                <Hand className="h-3 w-3" aria-hidden="true" />
-                <span>{stage.youAreController ? t("bot.desktop.inControl") : t("bot.desktop.takeControl")}</span>
+                <Hand className="h-3 w-3 flex-none" aria-hidden="true" />
+                <span className={layout.width < 360 ? "sr-only" : undefined}>
+                  {stage.youAreController ? t("bot.desktop.inControl") : t("bot.desktop.takeControl")}
+                </span>
               </button>
 
               <button
