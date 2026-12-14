@@ -526,6 +526,12 @@ func (r *Run) setSession(sessionID string) {
 	r.mu.Unlock()
 }
 
+func (r *Run) clearSession() {
+	r.mu.Lock()
+	r.state.session = ""
+	r.mu.Unlock()
+}
+
 func (r *Run) sessionID() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -666,6 +672,12 @@ func (r *Run) toolName(id string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.state.toolNames[id]
+}
+
+func (r *Run) sawToolCalls() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state.sawToolCall
 }
 
 func (r *Run) markFailed(reason string) {
