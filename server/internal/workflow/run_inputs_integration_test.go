@@ -142,6 +142,43 @@ func (f *runInputsFixture) finishRunSucceeded(topicID, runID, workID, agentID, r
 		WHERE workspace_id = $1 AND id = $2`, f.workspace, runID, msgID, updatedAt)
 }
 
+func (f *runInputsFixture) completeDirectWork(topicID, roundID, agentID, workID, replyBody string) {
+	f.t.Helper()
+	tx, err := f.pool.Begin(f.ctx)
+	if err != nil {
+		f.t.Fatalf("begin tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(f.ctx) }()
+
+	var msgID string
+	if err := tx.QueryRow(f.ctx, `WITH next_seq AS (
+		UPDATE topics SET last_message_sequence = last_message_sequence + 1
+		WHERE workspace_id = $1 AND id = $2
+		RETURNING last_message_sequence
+	)
+	INSERT INTO topic_messages
+		(workspace_id, topic_id, sequence, author_kind, author_id, body_format, body)
+		SELECT $1, $2, last_message_sequence, 'agent', $3, 'markdown', $4 FROM next_seq
+		RETURNING id::text`,
+		f.workspace, topicID, agentID, replyBody).Scan(&msgID); err != nil {
+		f.t.Fatalf("insert reply: %v", err)
+	}
+	if _, err := tx.Exec(f.ctx, `INSERT INTO runs
+		(workspace_id, topic_id, round_id, agent_id, work_item_id, correlation_id, trigger,
+		 input_watermark, origin_user_id, config_version, state, result_outcome, result_message_id)
+		VALUES ($1,$2,$3,$4,$5,$6,'automation',1,$7,1,'succeeded','replied',$8)`,
+		f.workspace, topicID, roundID, agentID, workID, uuid.NewString(), f.userID, msgID); err != nil {
+		f.t.Fatalf("insert run: %v", err)
+	}
+	if _, err := tx.Exec(f.ctx, `UPDATE topic_work_items SET state = 'completed', outcome = 'replied', completed_at = now()
+		WHERE workspace_id = $1 AND id = $2`, f.workspace, workID); err != nil {
+		f.t.Fatalf("complete work item: %v", err)
+	}
+	if err := tx.Commit(f.ctx); err != nil {
+		f.t.Fatalf("commit tx: %v", err)
+	}
+}
+
 func (f *runInputsFixture) waitForStepWork(runID, stepID string) (stepRowID, topicID, roundID, workID string) {
 	f.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -208,14 +245,7 @@ func TestWorkflowStepConsumedViaRunInputsAdvancesPipeline(t *testing.T) {
 	// Step 1 finishes normally, while Agent B already starts an active mention run on the topic.
 	_, topicID, roundID, step1Work := f.waitForStepWork(run.ID, "step-1")
 	mentionWorkID, absorbingRunID := f.startActiveRun(topicID, roundID, f.agentB)
-	step1Msg := f.appendAgentMessage(topicID, f.agentA, "Draft ready @AgentBeta")
-	f.exec(`UPDATE topic_work_items SET state = 'completed', outcome = 'replied', completed_at = now()
-		WHERE workspace_id = $1 AND id = $2`, f.workspace, step1Work)
-	f.exec(`INSERT INTO runs
-		(workspace_id, topic_id, round_id, agent_id, work_item_id, correlation_id, trigger,
-		 input_watermark, origin_user_id, config_version, state, result_outcome, result_message_id)
-		VALUES ($1,$2,$3,$4,$5,$6,'automation',1,$7,1,'succeeded','replied',$8)`,
-		f.workspace, topicID, roundID, f.agentA, step1Work, uuid.NewString(), f.userID, step1Msg)
+	f.completeDirectWork(topicID, roundID, f.agentA, step1Work, "Draft ready @AgentBeta")
 
 	// Step 2 dispatches its work item, which is absorbed by Agent B's in-flight run.
 	_, _, _, step2Work := f.waitForStepWork(run.ID, "step-2")
@@ -266,14 +296,7 @@ func TestWorkflowStepConsumedViaRunInputsAdvancesPipeline(t *testing.T) {
 		t.Fatalf("step-3 prompt = %q, want absorbing run reply", step3Prompt)
 	}
 
-	step3Msg := f.appendAgentMessage(topicID, f.agentA, "Final release published")
-	f.exec(`UPDATE topic_work_items SET state = 'completed', outcome = 'replied', completed_at = now()
-		WHERE workspace_id = $1 AND id = $2`, f.workspace, step3Work)
-	f.exec(`INSERT INTO runs
-		(workspace_id, topic_id, round_id, agent_id, work_item_id, correlation_id, trigger,
-		 input_watermark, origin_user_id, config_version, state, result_outcome, result_message_id)
-		VALUES ($1,$2,$3,$4,$5,$6,'automation',1,$7,1,'succeeded','replied',$8)`,
-		f.workspace, topicID, roundID, f.agentA, step3Work, uuid.NewString(), f.userID, step3Msg)
+	f.completeDirectWork(topicID, roundID, f.agentA, step3Work, "Final release published")
 
 	status, output, errText := f.waitForWorkflowStatus(run.ID, StatusSucceeded)
 	if status != StatusSucceeded || errText != "" {
@@ -285,7 +308,8 @@ func TestWorkflowStepConsumedViaRunInputsAdvancesPipeline(t *testing.T) {
 }
 
 // TestWorkflowStepConsumedViaRunInputsFollowsDownstreamHandoff verifies that chainState,
-// collectRuns, and chainEndedAt follow handoffs originating from an absorbing run.
+// collectRuns, and chainEndedAt follow only handoffs created after the absorbed input's
+// watermark, ignoring earlier failed handoffs from the same absorbing run.
 func TestWorkflowStepConsumedViaRunInputsFollowsDownstreamHandoff(t *testing.T) {
 	f := newRunInputsFixture(t, "workflow_run_inputs_handoff")
 	svc := New(f.pool, f.topics, nil, Options{})
@@ -298,17 +322,36 @@ func TestWorkflowStepConsumedViaRunInputsFollowsDownstreamHandoff(t *testing.T) 
 	f.scan(&roundID, `INSERT INTO topic_rounds (workspace_id, topic_id, state, mode, watermark)
 		VALUES ($1,$2,'open','directed',1) RETURNING id::text`, f.workspace, topicID)
 
+	mentionWorkID, absorbingRunID := f.startActiveRun(topicID, roundID, f.agentA)
+
+	// Earlier handoff issued by the absorbing run before the step input arrived (watermark 2 < 3),
+	// whose downstream run failed; this must not be included in the step's wait chain.
+	var earlyHandoffID, earlyWorkID string
+	f.scan(&earlyHandoffID, `INSERT INTO topic_handoffs
+		(workspace_id, topic_id, from_agent_id, to_agent_id, source_run_id, note, dedupe_key, created_by)
+		VALUES ($1,$2,$3,$4,$5,'earlier task',$6,$7) RETURNING id::text`,
+		f.workspace, topicID, f.agentA, f.agentB, absorbingRunID, uuid.NewString(), f.userID)
+	f.scan(&earlyWorkID, `INSERT INTO topic_work_items
+		(workspace_id, topic_id, round_id, agent_id, source_event_key, triggers, trigger_handoff_id,
+		 input_watermark, origin_user_id, state, outcome, completed_at)
+		VALUES ($1,$2,$3,$4,$5,'{group_handoff}',$6,2,$7,'completed','failed',now()) RETURNING id::text`,
+		f.workspace, topicID, roundID, f.agentB, "handoff:"+earlyHandoffID, earlyHandoffID, f.userID)
+	f.exec(`INSERT INTO runs
+		(workspace_id, topic_id, round_id, agent_id, work_item_id, correlation_id, trigger,
+		 input_watermark, origin_user_id, config_version, state, failure_stage, failure_reason, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,'group_handoff',2,$7,1,'failed','tool','earlier_handoff_failed',now())`,
+		f.workspace, topicID, roundID, f.agentB, earlyWorkID, uuid.NewString(), f.userID)
+
+	// Step work item arrives at watermark 3 and is absorbed into the active run.
 	var stepWorkID string
 	f.scan(&stepWorkID, `INSERT INTO topic_work_items
 		(workspace_id, topic_id, round_id, agent_id, source_event_key, triggers,
 		 input_watermark, origin_user_id, state)
-		VALUES ($1,$2,$3,$4,$5,'{automation}',2,$6,'pending') RETURNING id::text`,
+		VALUES ($1,$2,$3,$4,$5,'{automation}',3,$6,'pending') RETURNING id::text`,
 		f.workspace, topicID, roundID, f.agentA, "automation:"+uuid.NewString(), f.userID)
-
-	mentionWorkID, absorbingRunID := f.startActiveRun(topicID, roundID, f.agentA)
 	f.consumeWorkIntoRun(absorbingRunID, stepWorkID)
 
-	// The absorbing run hands off to Agent B before completing.
+	// Later handoff issued after absorbing the step input (watermark 4 > 3).
 	var handoffID, downstreamWorkID string
 	f.scan(&handoffID, `INSERT INTO topic_handoffs
 		(workspace_id, topic_id, from_agent_id, to_agent_id, source_run_id, note, dedupe_key, created_by)
@@ -317,19 +360,19 @@ func TestWorkflowStepConsumedViaRunInputsFollowsDownstreamHandoff(t *testing.T) 
 	f.scan(&downstreamWorkID, `INSERT INTO topic_work_items
 		(workspace_id, topic_id, round_id, agent_id, source_event_key, triggers, trigger_handoff_id,
 		 input_watermark, origin_user_id, state)
-		VALUES ($1,$2,$3,$4,$5,'{handoff}',$6,3,$7,'claimed') RETURNING id::text`,
+		VALUES ($1,$2,$3,$4,$5,'{group_handoff}',$6,4,$7,'claimed') RETURNING id::text`,
 		f.workspace, topicID, roundID, f.agentB, "handoff:"+handoffID, handoffID, f.userID)
 	var downstreamRunID string
 	f.scan(&downstreamRunID, `INSERT INTO runs
 		(workspace_id, topic_id, round_id, agent_id, work_item_id, correlation_id, trigger,
 		 input_watermark, origin_user_id, config_version, state)
-		VALUES ($1,$2,$3,$4,$5,$6,'group_handoff',3,$7,1,'running') RETURNING id::text`,
+		VALUES ($1,$2,$3,$4,$5,$6,'group_handoff',4,$7,1,'running') RETURNING id::text`,
 		f.workspace, topicID, roundID, f.agentB, downstreamWorkID, uuid.NewString(), f.userID)
 
 	t1 := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
 	f.finishRunSucceeded(topicID, absorbingRunID, mentionWorkID, f.agentA, "Alpha handed off", t1)
 
-	// Absorbing run is done, but downstream handoff run is still active.
+	// Absorbing run is done, downstream post-absorption handoff is still active; earlier failed handoff is excluded.
 	pending, active, runsCount, err := svc.chainState(f.ctx, f.workspace, stepWorkID)
 	if err != nil {
 		t.Fatalf("chainState: %v", err)
@@ -597,14 +640,7 @@ func TestResumeStepWithConsumedRunInputs(t *testing.T) {
 		t.Fatalf("step-2 prompt = %q, want absorbed step-1 reply", step2Prompt)
 	}
 
-	step2Msg := f.appendAgentMessage(topicID, f.agentB, "Summary ready")
-	f.exec(`UPDATE topic_work_items SET state = 'completed', outcome = 'replied', completed_at = now()
-		WHERE workspace_id = $1 AND id = $2`, f.workspace, step2Work)
-	f.exec(`INSERT INTO runs
-		(workspace_id, topic_id, round_id, agent_id, work_item_id, correlation_id, trigger,
-		 input_watermark, origin_user_id, config_version, state, result_outcome, result_message_id)
-		VALUES ($1,$2,$3,$4,$5,$6,'automation',2,$7,1,'succeeded','replied',$8)`,
-		f.workspace, topicID, roundID, f.agentB, step2Work, uuid.NewString(), f.userID, step2Msg)
+	f.completeDirectWork(topicID, roundID, f.agentB, step2Work, "Summary ready")
 
 	status, output, errText := f.waitForWorkflowStatus(run.ID, StatusSucceeded)
 	if status != StatusSucceeded || errText != "" {

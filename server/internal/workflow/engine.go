@@ -1097,7 +1097,8 @@ func (ex *execution) waitForWorkItem(workID, recordID string) (string, error) {
 
 // chainRunsCTE resolves every work item in a step's causal handoff chain and every
 // run that executed them, either directly via runs.work_item_id or after being
-// absorbed into an in-flight run via a consumed run_inputs record.
+// absorbed into an in-flight run via a consumed run_inputs record. For absorbed
+// inputs, only handoffs created after the input's watermark belong to the chain.
 const chainRunsCTE = `
 	WITH RECURSIVE chain AS (
 		SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
@@ -1113,6 +1114,7 @@ const chainRunsCTE = `
 		 AND (h.source_run_id = r.id OR h.source_run_id = ri.run_id)
 		JOIN topic_work_items w
 		  ON w.workspace_id = h.workspace_id AND w.trigger_handoff_id = h.id
+		 AND (h.source_run_id = r.id OR (h.source_run_id = ri.run_id AND w.input_watermark > ri.watermark))
 	),
 	chain_runs AS (
 		SELECT r.id
