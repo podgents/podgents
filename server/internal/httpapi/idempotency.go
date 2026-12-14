@@ -21,8 +21,12 @@ import (
 // maxIdempotentBody is the maximum JSON body size included in the idempotency digest. Larger bodies are rejected to avoid caching large objects.
 const maxIdempotentBody = 1 << 20
 
-// idempotencyFinalizeTimeout bounds detached Complete/Abort writes after client cancellation or panic.
-const idempotencyFinalizeTimeout = 5 * time.Second
+const (
+	// idempotencyFinalizeTimeout bounds detached Complete/Abort writes after client cancellation or panic.
+	idempotencyFinalizeTimeout = 5 * time.Second
+	// idempotencyCompleteAttempts is the bounded retry count for persisting a 2xx response.
+	idempotencyCompleteAttempts = 3
+)
 
 // idempotent provides idempotency-key semantics for side-effecting endpoints.
 func (s *Server) idempotent(scope string) func(http.Handler) http.Handler {
@@ -102,9 +106,9 @@ func (s *Server) idempotent(scope string) func(http.Handler) http.Handler {
 				return
 			}
 
-			completed := false
+			shouldAbort := true
 			defer func() {
-				if completed {
+				if !shouldAbort {
 					return
 				}
 				abortCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), idempotencyFinalizeTimeout)
@@ -119,26 +123,45 @@ func (s *Server) idempotent(scope string) func(http.Handler) http.Handler {
 			next.ServeHTTP(recorder, r)
 			status := recorder.statusCode()
 			if status >= 200 && status < 300 && !(recorder.status == 0 && r.Context().Err() != nil) {
+				// The handler already produced a 2xx response; disable deferred Abort so a write-back
+				// failure preserves the reservation rather than allowing a retry to duplicate side effects.
+				shouldAbort = false
 				var payload []byte
 				if strings.HasPrefix(recorder.Header().Get("Content-Type"), "application/json") && !recorder.overflow {
 					payload = recorder.body.Bytes()
 				}
-				completeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), idempotencyFinalizeTimeout)
-				err := s.Idempotency.Complete(completeCtx, key, status, payload)
-				cancel()
-				if err != nil {
-					if s.Logger != nil {
-						s.Logger.Error("idempotency_complete", "error", err,
-							"request_id", requestID(r.Context()), "trace_id", traceID(r.Context()))
-					}
-					return
+				if err := s.completeIdempotency(r.Context(), key, status, payload); err != nil && s.Logger != nil {
+					s.Logger.Error("idempotency_complete", "error", err,
+						"request_id", requestID(r.Context()), "trace_id", traceID(r.Context()))
 				}
-				completed = true
 				return
 			}
 			// Failed responses and aborted disconnects are not cached; the deferred Abort frees the key for retry.
 		})
 	}
+}
+
+// completeIdempotency persists a completed 2xx response on a detached timeout context with bounded retries.
+func (s *Server) completeIdempotency(reqCtx context.Context, key idempotency.Key, status int, payload []byte) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), idempotencyFinalizeTimeout)
+	defer cancel()
+
+	var err error
+	for attempt := 0; attempt < idempotencyCompleteAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(time.Duration(attempt) * 50 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if err = s.Idempotency.Complete(ctx, key, status, payload); err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 func (s *Server) idempotencyKey(r *http.Request) (idempotency.Key, bool) {

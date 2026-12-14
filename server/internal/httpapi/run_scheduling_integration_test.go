@@ -1123,4 +1123,62 @@ func TestRunStartedRetryAfterLeaseClearedDoesNotPanicAndRestoresLease(t *testing
 		"reply": map[string]any{"body_format": "markdown", "body": "已完成发布步骤"},
 	})
 	expectStatus(t, done, http.StatusOK, "report result after start retry")
+
+	// Start a second run with rebuilt/recreated context_gap and verify retry metadata preservation.
+	env.postMention(linToken, workspaceID, topicID, agentID, "补充第二轮发布检查")
+	lease2 := leaseOf(t, env.claim(machineToken), "claim second run")
+	run2ID, attempt2ID := str(lease2, "run_id"), str(lease2, "attempt_id")
+	const originalGap = "会话损坏，已重建背景；工作目录缺失，已重建"
+	rebuiltStart := map[string]any{
+		"session_reuse": "rebuilt",
+		"session_ref":   "sess-2",
+		"dir_reuse":     "recreated",
+		"dir_ref":       dirRef(workspaceID, topicID, agentID),
+		"context_gap":   originalGap,
+	}
+	expectStatus(t, env.startRun(machineToken, run2ID, attempt2ID, rebuiltStart), http.StatusOK, "start rebuilt run")
+
+	var origStartedAt time.Time
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT started_at FROM run_attempts WHERE id = $1`, attempt2ID).Scan(&origStartedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(context.Background(), `
+		UPDATE run_attempts SET lease_expires_at = now() - interval '1 minute'
+		WHERE id = $1`, attempt2ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.runs.ReapWorkspace(context.Background(), workspaceID); err != nil {
+		t.Fatalf("reap second run lease: %v", err)
+	}
+
+	// Retrying with empty context_gap must be rejected and must not wipe the recorded context_gap.
+	emptyGapRetry := map[string]any{
+		"session_reuse": "rebuilt",
+		"session_ref":   "sess-2",
+		"dir_reuse":     "recreated",
+		"dir_ref":       dirRef(workspaceID, topicID, agentID),
+		"context_gap":   "",
+	}
+	expectCode(t, env.startRun(machineToken, run2ID, attempt2ID, emptyGapRetry), "invalid_argument", "retry with empty context_gap must fail")
+
+	// Retrying with the same start metadata restores lease and running state without altering metadata.
+	expectStatus(t, env.startRun(machineToken, run2ID, attempt2ID, rebuiltStart), http.StatusOK, "retry rebuilt start with matching gap")
+	var storedGap string
+	var storedStartedAt time.Time
+	var restoredLease *time.Time
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT context_gap, started_at, lease_expires_at FROM run_attempts WHERE id = $1`, attempt2ID).
+		Scan(&storedGap, &storedStartedAt, &restoredLease); err != nil {
+		t.Fatal(err)
+	}
+	if storedGap != originalGap {
+		t.Fatalf("context_gap = %q, want %q", storedGap, originalGap)
+	}
+	if !storedStartedAt.Equal(origStartedAt) {
+		t.Fatalf("started_at changed on retry: got %v, want %v", storedStartedAt, origStartedAt)
+	}
+	if restoredLease == nil || !restoredLease.After(time.Now().UTC()) {
+		t.Fatalf("expected restored future lease_expires_at, got %v", restoredLease)
+	}
 }

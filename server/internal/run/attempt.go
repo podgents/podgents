@@ -138,51 +138,74 @@ func (s *Service) Started(ctx context.Context, m machine.Credential, runID strin
 		})
 	}
 	sessionRef := strings.TrimSpace(req.SessionRef)
-	// A retry of an already-started attempt with the same session/directory metadata was already validated
-	// on its initial transition to running; re-checking against the run_contexts row it wrote would spuriously fail.
-	alreadyStarted := attempt.State == "running" &&
-		req.SessionReuse == attempt.SessionReuse &&
-		req.DirReuse == attempt.DirReuse &&
-		sessionRef == attempt.SessionRef
-	if !alreadyStarted {
-		if req.SessionReuse == "resumed" {
-			if storedContext.SessionRef == "" || sessionRef != storedContext.SessionRef {
-				return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrSessionUnavailable, map[string]any{
-					"reason": "session_not_recorded", "run_id": run.ID,
-					"detail": "没有可核验的会话记录；请在重建背景后以 session_reuse=rebuilt 并披露 context_gap 重试",
-				})
-			}
-		} else {
-			if storedContext.SessionRef != "" && strings.TrimSpace(req.ContextGap) == "" {
-				return v1.RunStartedResponse{}, invalid("context_gap", "required_when_rebuilding_session")
-			}
-			if req.SessionReuse == "new" && storedContext.SessionRef != "" {
-				return v1.RunStartedResponse{}, invalid("session_reuse", "must_disclose_rebuild")
-			}
-		}
-		if req.DirReuse == "resumed" && (storedContext.DirRef == "" || storedContext.DirRef != dirRef) {
-			return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrWorkspaceDirMissing, map[string]any{
-				"reason": "dir_not_recorded", "dir_ref": dirRef,
-				"detail": "没有可核验的目录记录；请在重建目录后以 dir_reuse=recreated 并披露 context_gap 重试",
-			})
-		}
-		if req.DirReuse != "resumed" && storedContext.DirRef != "" && strings.TrimSpace(req.ContextGap) == "" {
-			return v1.RunStartedResponse{}, invalid("context_gap", "required_when_recreating_dir")
-		}
-	}
+	contextGap := strings.TrimSpace(req.ContextGap)
 	if len(req.ContextGap) > 2000 || strings.ContainsRune(req.ContextGap, 0) {
 		return v1.RunStartedResponse{}, invalid("context_gap", "too_long")
 	}
 
-	startedAt := req.StartedAt.UTC()
-	if req.StartedAt.IsZero() || startedAt.After(now.Add(time.Minute)) {
-		startedAt = now
-	}
 	// Restore or extend lease_expires_at so a running attempt always carries a valid lease even
 	// after ReapWorkspace or Reconcile cleared lease_expires_at prior to a retry.
 	leaseExpiresAt := now.Add(s.opts.HeartbeatTimeout)
 	if attempt.LeaseExpiresAt != nil && attempt.LeaseExpiresAt.After(leaseExpiresAt) {
 		leaseExpiresAt = *attempt.LeaseExpiresAt
+	}
+
+	// An idempotent retry of an already-started attempt with identical start metadata only restores
+	// the lease and running state without overwriting start metadata or re-emitting run.started.
+	if attempt.State == "running" &&
+		req.SessionReuse == attempt.SessionReuse &&
+		req.DirReuse == attempt.DirReuse &&
+		sessionRef == attempt.SessionRef &&
+		contextGap == attempt.ContextGap {
+		if _, err := tx.Exec(ctx, `
+			UPDATE run_attempts
+			SET lease_expires_at = $3, last_heartbeat_at = $4, updated_at = $4
+			WHERE workspace_id = $1 AND id = $2`,
+			m.WorkspaceID, attempt.ID, leaseExpiresAt, now); err != nil {
+			return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE runs SET state = 'running', waiting_reason = '', updated_at = $3
+			WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, run.ID, now); err != nil {
+			return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		return v1.RunStartedResponse{
+			RunState: string(v1.RunRunning), ConfigVersion: attempt.ConfigVersion,
+			LeaseExpiresAt: leaseExpiresAt,
+		}, nil
+	}
+
+	if req.SessionReuse == "resumed" {
+		if storedContext.SessionRef == "" || sessionRef != storedContext.SessionRef {
+			return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrSessionUnavailable, map[string]any{
+				"reason": "session_not_recorded", "run_id": run.ID,
+				"detail": "没有可核验的会话记录；请在重建背景后以 session_reuse=rebuilt 并披露 context_gap 重试",
+			})
+		}
+	} else {
+		if storedContext.SessionRef != "" && contextGap == "" {
+			return v1.RunStartedResponse{}, invalid("context_gap", "required_when_rebuilding_session")
+		}
+		if req.SessionReuse == "new" && storedContext.SessionRef != "" {
+			return v1.RunStartedResponse{}, invalid("session_reuse", "must_disclose_rebuild")
+		}
+	}
+	if req.DirReuse == "resumed" && (storedContext.DirRef == "" || storedContext.DirRef != dirRef) {
+		return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrWorkspaceDirMissing, map[string]any{
+			"reason": "dir_not_recorded", "dir_ref": dirRef,
+			"detail": "没有可核验的目录记录；请在重建目录后以 dir_reuse=recreated 并披露 context_gap 重试",
+		})
+	}
+	if req.DirReuse != "resumed" && storedContext.DirRef != "" && contextGap == "" {
+		return v1.RunStartedResponse{}, invalid("context_gap", "required_when_recreating_dir")
+	}
+
+	startedAt := req.StartedAt.UTC()
+	if req.StartedAt.IsZero() || startedAt.After(now.Add(time.Minute)) {
+		startedAt = now
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE run_attempts
@@ -193,7 +216,7 @@ func (s *Service) Started(ctx context.Context, m machine.Credential, runID strin
 		    last_heartbeat_at = $10, updated_at = $10
 		WHERE workspace_id = $1 AND id = $2`,
 		m.WorkspaceID, attempt.ID, req.ToolVersion, req.Model, sessionRef,
-		req.SessionReuse, req.DirReuse, strings.TrimSpace(req.ContextGap), startedAt, now, leaseExpiresAt); err != nil {
+		req.SessionReuse, req.DirReuse, contextGap, startedAt, now, leaseExpiresAt); err != nil {
 		return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if _, err := tx.Exec(ctx, `

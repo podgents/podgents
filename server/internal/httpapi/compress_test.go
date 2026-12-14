@@ -351,3 +351,53 @@ func TestRecoverPanicRePanicsErrAbortHandler(t *testing.T) {
 		t.Fatalf("aborted handler must not flush body, got len=%d", recorder.Body.Len())
 	}
 }
+
+func TestCompressJSONAndRecoverPanicAfterCommitAbortsStream(t *testing.T) {
+	var logBuf bytes.Buffer
+	server := compressServer()
+	server.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	router := chi.NewRouter()
+	router.Use(server.withRequestContext)
+	router.Use(server.compressJSON)
+	router.Use(server.recoverPanic)
+	router.Get("/committed-panic", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		// Exceed compressMinBytes so gzipWriter commits the 200 header and starts compressing.
+		_, _ = io.WriteString(w, `{"items":[`+strings.Repeat(`{"id":"0000"},`, 200))
+		panic("late boom after commit")
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/committed-panic", nil)
+	request.Header.Set("Accept-Encoding", "gzip")
+	recorder := httptest.NewRecorder()
+
+	var caught any
+	func() {
+		defer func() { caught = recover() }()
+		router.ServeHTTP(recorder, request)
+	}()
+
+	if caught != http.ErrAbortHandler {
+		t.Fatalf("recovered = %v, want http.ErrAbortHandler", caught)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "late boom after commit") || !strings.Contains(logged, "stack=") {
+		t.Fatalf("expected panic value and stack in logs:\n%s", logged)
+	}
+	if strings.Contains(recorder.Body.String(), "internal_error") {
+		t.Fatal("error envelope must not be appended after response headers are committed")
+	}
+	// Because gzipWriter.Close did not run on abort, reading the gzip stream must fail with unexpected EOF
+	// instead of presenting a cleanly terminated 200 response.
+	if reader, err := gzip.NewReader(bytes.NewReader(recorder.Body.Bytes())); err == nil {
+		decoded, readErr := io.ReadAll(reader)
+		if readErr == nil {
+			t.Fatalf("expected truncated gzip stream on abort, got clean decode (%d bytes)", len(decoded))
+		}
+		if strings.Contains(string(decoded), "internal_error") {
+			t.Fatal("decoded stream must not contain an appended internal_error envelope")
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,13 +16,14 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/config"
 	"github.com/podgents/podgents/server/internal/idempotency"
 	"github.com/podgents/podgents/server/internal/pgtest"
 	"github.com/podgents/podgents/server/internal/store"
 )
 
-func newIdempotencyTestServer(t *testing.T) *Server {
+func newIdempotencyTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
 	dsn := pgtest.DSN(t, "httpapi_idempotency")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -40,11 +42,11 @@ func newIdempotencyTestServer(t *testing.T) *Server {
 	cfg.HTTP.Compress = true
 	srv := New(cfg, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	srv.Idempotency = idempotency.New(db.Pool(), 24*time.Hour)
-	return srv
+	return srv, db
 }
 
 func TestIdempotentDisconnectOnFailureAllowsRetry(t *testing.T) {
-	srv := newIdempotencyTestServer(t)
+	srv, _ := newIdempotencyTestServer(t)
 	var calls atomic.Int32
 
 	router := chi.NewRouter()
@@ -100,7 +102,7 @@ func TestIdempotentDisconnectOnFailureAllowsRetry(t *testing.T) {
 }
 
 func TestIdempotentDisconnectSilentReturnAllowsRetry(t *testing.T) {
-	srv := newIdempotencyTestServer(t)
+	srv, _ := newIdempotencyTestServer(t)
 	var calls atomic.Int32
 
 	router := chi.NewRouter()
@@ -139,7 +141,7 @@ func TestIdempotentDisconnectSilentReturnAllowsRetry(t *testing.T) {
 }
 
 func TestIdempotentDisconnectAfter2xxStillCompletesReplay(t *testing.T) {
-	srv := newIdempotencyTestServer(t)
+	srv, _ := newIdempotencyTestServer(t)
 	var calls atomic.Int32
 
 	router := chi.NewRouter()
@@ -190,7 +192,7 @@ func TestIdempotentDisconnectAfter2xxStillCompletesReplay(t *testing.T) {
 }
 
 func TestIdempotentPanicAbortsKeyAndReturns500(t *testing.T) {
-	srv := newIdempotencyTestServer(t)
+	srv, _ := newIdempotencyTestServer(t)
 	var calls atomic.Int32
 
 	router := chi.NewRouter()
@@ -228,6 +230,87 @@ func TestIdempotentPanicAbortsKeyAndReturns500(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("handler calls = %d, want 2", calls.Load())
+	}
+}
+
+func TestIdempotentCompleteFailurePreservesPlaceholderAndExecutesOnce(t *testing.T) {
+	var logBuf bytes.Buffer
+	srv, db := newIdempotencyTestServer(t)
+	srv.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+	var calls atomic.Int32
+
+	key := "idem-complete-fail-" + uuid.NewString()
+	ctx := context.Background()
+	if _, err := db.Pool().Exec(ctx, `
+		CREATE OR REPLACE FUNCTION fail_idempotency_complete_test() RETURNS trigger AS $fn$
+		BEGIN
+			IF NEW.idempotency_key = '`+key+`' THEN
+				RAISE EXCEPTION 'simulated idempotency complete write failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$fn$ LANGUAGE plpgsql`); err != nil {
+		t.Fatalf("create trigger function: %v", err)
+	}
+	if _, err := db.Pool().Exec(ctx, `
+		DROP TRIGGER IF EXISTS trg_fail_idempotency_complete_test ON idempotency_keys;
+		CREATE TRIGGER trg_fail_idempotency_complete_test
+		BEFORE UPDATE ON idempotency_keys
+		FOR EACH ROW EXECUTE FUNCTION fail_idempotency_complete_test()`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Pool().Exec(context.Background(), `
+			DROP TRIGGER IF EXISTS trg_fail_idempotency_complete_test ON idempotency_keys;
+			DROP FUNCTION IF EXISTS fail_idempotency_complete_test()`)
+	})
+
+	router := chi.NewRouter()
+	router.Use(srv.withRequestContext)
+	router.With(srv.idempotent("workspace")).Post("/workspaces/{workspace_id}/items", func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		writeJSON(w, http.StatusCreated, map[string]any{"attempt": n})
+	})
+
+	body := `{"name":"item-once"}`
+	firstReq := httptest.NewRequest(http.MethodPost, "/workspaces/ws-1/items", bytes.NewBufferString(body))
+	firstReq.Header.Set("Idempotency-Key", key)
+	firstRec := httptest.NewRecorder()
+	router.ServeHTTP(firstRec, firstReq)
+	if firstRec.Code != http.StatusCreated {
+		t.Fatalf("first status = %d, want 201", firstRec.Code)
+	}
+	if !strings.Contains(logBuf.String(), "idempotency_complete") {
+		t.Fatalf("expected idempotency_complete error log, got:\n%s", logBuf.String())
+	}
+
+	// Reservation must remain intact with response_status = 0 so retries cannot re-execute the mutation.
+	var storedStatus int
+	if err := db.Pool().QueryRow(ctx, `
+		SELECT response_status FROM idempotency_keys
+		WHERE scope = 'workspace' AND scope_id = 'ws-1' AND idempotency_key = $1`, key).Scan(&storedStatus); err != nil {
+		t.Fatalf("expected placeholder row to remain after Complete failure: %v", err)
+	}
+	if storedStatus != 0 {
+		t.Fatalf("stored response_status = %d, want 0", storedStatus)
+	}
+
+	retryReq := httptest.NewRequest(http.MethodPost, "/workspaces/ws-1/items", bytes.NewBufferString(body))
+	retryReq.Header.Set("Idempotency-Key", key)
+	retryRec := httptest.NewRecorder()
+	router.ServeHTTP(retryRec, retryReq)
+	if retryRec.Code != http.StatusConflict {
+		t.Fatalf("retry status = %d, want 409 (body=%s)", retryRec.Code, retryRec.Body.String())
+	}
+	var env errorEnvelope
+	if err := json.Unmarshal(retryRec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode error envelope: %v", err)
+	}
+	if env.Error.Code != v1.ErrOperationInFlight {
+		t.Fatalf("error code = %q, want %q", env.Error.Code, v1.ErrOperationInFlight)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("handler calls = %d, want 1 (must not re-execute after 2xx Complete failure)", calls.Load())
 	}
 }
 
