@@ -7,6 +7,8 @@ import {
   isOperationTerminal,
   listCertificates,
   listClusters,
+  listDNSCredentials,
+  listDNSProviders,
   listDeploymentTargets,
   listEnvironmentScopes,
   listEnvironments,
@@ -16,6 +18,8 @@ import {
   type Cluster,
   type ClusterNode,
   type ClusterOperation,
+  type DNSCredential,
+  type DNSProviderSpec,
   type DeploymentTarget,
   type Environment,
   type IngressRoute,
@@ -66,6 +70,24 @@ export function useCertificates(config: ClientConfig): ResourceState<Certificate
     catalogKey(config, "infra:certificates"),
     (signal) => listCertificates(config, workspaceId, signal),
     isCatalogReady(config),
+  );
+}
+
+export function useDNSCredentials(config: ClientConfig, enabled = true): ResourceState<DNSCredential[]> {
+  const workspaceId = config.workspaceId ?? "";
+  return useResource<DNSCredential[]>(
+    catalogKey(config, "infra:dns-credentials"),
+    (signal) => listDNSCredentials(config, workspaceId, signal),
+    isCatalogReady(config) && enabled,
+  );
+}
+
+export function useDNSProviders(config: ClientConfig, enabled = true): ResourceState<DNSProviderSpec[]> {
+  const workspaceId = config.workspaceId ?? "";
+  return useResource<DNSProviderSpec[]>(
+    catalogKey(config, "infra:dns-providers"),
+    (signal) => listDNSProviders(config, workspaceId, signal),
+    isCatalogReady(config) && enabled,
   );
 }
 

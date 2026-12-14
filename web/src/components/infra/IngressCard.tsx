@@ -287,7 +287,9 @@ export function IngressCard({
               </span>
             ) : null}
             <span className="font-mono">{certificate.domains.join(", ")}</span>
-            <span>{t("infra.env.certExpires", { time: format.date(certificate.not_after) })}</span>
+            {certificate.not_after ? (
+              <span>{t("infra.env.certExpires", { time: format.date(certificate.not_after) })}</span>
+            ) : null}
           </div>
         ) : null}
 
