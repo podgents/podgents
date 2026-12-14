@@ -860,7 +860,7 @@ func commandTable() []command {
 			Run: runAutomationRuns, Scope: "read", Output: "list"},
 		{Path: []string{"automation", "duplicate"}, Args: 1, Summary: "duplicate an automation recipe",
 			Run: runAutomationDuplicate, Scope: "write", Output: "single"},
-		{Path: []string{"automation", "run-get"}, Args: 2, Summary: "show one automation run, including waiting gate message_id/block_id and submitted result",
+		{Path: []string{"automation", "run-get"}, Args: 2, Summary: "show one automation run, including human approval message_id/block_id and submitted result",
 			Run: runAutomationRunGet, Scope: "read", Output: "single"},
 
 		// --- bots ---

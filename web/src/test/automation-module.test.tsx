@@ -276,13 +276,13 @@ describe("自动化模块", () => {
     expect(within(sheet).getByLabelText("任务描述")).toBeTruthy();
   });
 
-  it("人工关口校验问题并保存审批卡片", async () => {
+  it("人工审批校验问题并保存审批卡片", async () => {
     const create = vi.mocked(createWorkflow);
     create.mockClear();
     wrap(<AutomationsPage id="new" />);
     const sheet = within(await screen.findByRole("dialog"));
     fireEvent.change(sheet.getByRole("textbox", { name: "名称" }), { target: { value: "上线确认" } });
-    fireEvent.click(sheet.getByRole("button", { name: /等待审批或填写表单/ }));
+    fireEvent.click(sheet.getByRole("button", { name: /人工审批/ }));
     fireEvent.click(sheet.getByRole("button", { name: "保存" }));
     expect(create).not.toHaveBeenCalled();
     fireEvent.change(sheet.getByLabelText("需要确认什么？"), { target: { value: "是否发布？" } });

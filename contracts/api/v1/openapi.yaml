@@ -3313,7 +3313,7 @@ paths:
       tags: [topic]
       operationId: submitMessageInteraction
       summary: 提交消息交互块
-      description: 提交表单、风险确认卡或交互式清单，记录结果并发送用户回执。自动化人工关口仅接受交互式用户会话；首次有效提交使原运行重新排队，不唤醒话题智能体。
+      description: 提交表单、风险确认卡或交互式清单，记录结果并发送用户回执。自动化人工审批仅接受交互式用户会话；首次有效提交使原运行重新排队，不唤醒话题智能体。
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -10833,7 +10833,7 @@ components:
         kind: { type: string, enum: [agent, condition, loop, break, handoff, human_gate] }
         gate:
           type: object
-          description: human_gate 必填。使用话题 confirm 或 form 交互块，挂起期间释放执行槽位。form 必须提供 fields。
+          description: 人工审批（human_gate）必填。使用话题 confirm 或 form 交互块，挂起期间释放执行槽位。form 必须提供 fields。
           required: [type, title]
           properties:
             id: { type: string, description: 省略时自动生成 }
@@ -10910,7 +10910,7 @@ components:
       required: [step_id, kind, source]
       properties:
         step_id: { type: string }
-        kind: { type: string, enum: [agent, handoff, condition, loop, break] }
+        kind: { type: string, enum: [agent, handoff, condition, loop, break, human_gate] }
         rounds: { type: array, items: { type: integer } }
         input: { type: string }
         target: { type: string }
@@ -10933,7 +10933,7 @@ components:
         parent_step_id: { type: string }
         kind: { type: string, enum: [agent, condition, loop, break, handoff, human_gate] }
         status: { type: string, enum: [running, waiting, succeeded, failed, skipped] }
-        message_id: { type: string, description: 人工关口卡片所在消息 }
+        message_id: { type: string, description: 人工审批卡片所在消息 }
         block_id: { type: string, description: 通过 submitMessageInteraction 提交此块 }
         result:
           type: object
