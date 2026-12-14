@@ -72,6 +72,8 @@ type Config struct {
 
 // Deploy is the configurable boundary for rollout and operations; timeouts and log retention are set by release config and visible in the UI.
 type Deploy struct {
+	// HealthWindow bounds observation after rollout; it does not extend the deployment lock.
+	HealthWindow time.Duration `yaml:"health_window"`
 	// RolloutTimeout is the upper bound for one target to become ready during rollout; on timeout it is reported as not ready, never as success.
 	RolloutTimeout time.Duration `yaml:"rollout_timeout"`
 	// PollInterval is the rollout status polling interval.
@@ -406,6 +408,7 @@ func Default() Config {
 			Timeout: 6 * time.Second,
 		},
 		Deploy: Deploy{
+			HealthWindow:       2 * time.Minute,
 			RolloutTimeout:     2 * time.Minute,
 			PollInterval:       2 * time.Second,
 			MaxLogLines:        1000,
@@ -669,6 +672,9 @@ func splitList(value string) []string {
 // Validate checks the config. It must be shared by service startup and CLI config checks.
 func (c Config) Validate() error {
 	var problems []string
+	if c.Deploy.HealthWindow < 0 || c.Deploy.HealthWindow > time.Hour {
+		problems = append(problems, "deploy.health_window must be between 0 and 1h")
+	}
 	switch c.Environment {
 	case EnvDev, EnvStaging, EnvProd:
 	default:

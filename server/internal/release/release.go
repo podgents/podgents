@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/app"
@@ -28,6 +29,7 @@ type CreateInput struct {
 	// Intent is deploy (default) or rollback; rollback requires RollbackOfReleaseID.
 	Intent              string `json:"intent"`
 	RollbackOfReleaseID string `json:"rollback_of_release_id"`
+	HealthReceiptID     string `json:"health_receipt_id,omitempty"`
 	// AcknowledgeScopeChange confirms exiting targets after a scope reduction.
 	AcknowledgeScopeChange bool `json:"acknowledge_scope_change"`
 	// ReplicaChoice is required when the pending edit differs from the confirmed replica baseline: config or baseline.
@@ -67,7 +69,7 @@ func (s *Service) Create(ctx context.Context, workspaceID, appID string, in Crea
 	if !isUUID(in.EnvironmentID) {
 		return Release{}, errInvalid("environment_id", "")
 	}
-	actor, err := s.normaliseActor(ctx, workspaceID, appID, actor)
+	actor, err := s.ResolveActor(ctx, workspaceID, actor)
 	if err != nil {
 		return Release{}, err
 	}
@@ -274,6 +276,18 @@ func (s *Service) createRollback(ctx context.Context, workspaceID, appID string,
 	if !isUUID(releaseID) {
 		return Release{}, errInvalid("rollback_of_release_id", "required")
 	}
+	if in.HealthReceiptID != "" {
+		if !isUUID(in.HealthReceiptID) {
+			return Release{}, errInvalid("health_receipt_id", "invalid_uuid")
+		}
+		candidate, err := s.rollbackCandidate(ctx, workspaceID, appID, in.EnvironmentID, in.HealthReceiptID)
+		if err != nil {
+			return Release{}, err
+		}
+		if candidate != releaseID {
+			return Release{}, errConflict("stale_receipt", nil)
+		}
+	}
 	source, err := s.loadRelease(ctx, workspaceID, appID, releaseID)
 	if err != nil {
 		return Release{}, err
@@ -302,7 +316,7 @@ func (s *Service) createRollback(ctx context.Context, workspaceID, appID string,
 		return Release{}, blockingError("rollback", release, result)
 	}
 	return s.launchWithSource(ctx, workspaceID, appID, "rollback", result.snapshot, actor, meta,
-		in.AcknowledgeScopeChange, source.ID, "", "")
+		in.AcknowledgeScopeChange, source.ID, "", "", in.HealthReceiptID)
 }
 
 // precheckDeploy collects all gaps for a release: image, config, secrets, targets, scope changes and replica differences.
@@ -620,12 +634,12 @@ func (s *Service) precheckRollback(ctx context.Context, workspaceID, appID, envi
 // launch creates a new release (normal deploy).
 func (s *Service) launch(ctx context.Context, workspaceID, appID, intent string, snapshot Snapshot,
 	actor Actor, meta RequestMeta, acknowledge bool, deployOf string) (Release, error) {
-	return s.launchWithSource(ctx, workspaceID, appID, intent, snapshot, actor, meta, acknowledge, "", "", deployOf)
+	return s.launchWithSource(ctx, workspaceID, appID, intent, snapshot, actor, meta, acknowledge, "", "", deployOf, "")
 }
 
 // launchWithSource persists the release and per-target rows, then executes targets serially.
 func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, intent string, snapshot Snapshot,
-	actor Actor, meta RequestMeta, acknowledge bool, rollbackOf, retryOf, deployOf string) (Release, error) {
+	actor Actor, meta RequestMeta, acknowledge bool, rollbackOf, retryOf, deployOf, healthID string) (Release, error) {
 	releaseID := s.newID()
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)
@@ -673,22 +687,44 @@ func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, inte
 	if intent == "rollback" {
 		changeKind = "rollback"
 	}
+	var changeID string
+	if healthID != "" {
+		// Claim the slot and validate the receipt before publishing any retryable targets.
+		// On conflict the entire transaction, including the release, is rolled back.
+		changeID = s.newID()
+		if err := s.insertChange(ctx, tx, changeID, workspaceID, appID, snapshot.EnvironmentID, changeKind, releaseID, actor, changeTarget, meta); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return Release{}, v1.NewAPIError(v1.ErrOperationInFlight, map[string]any{"reason": "change_in_flight"})
+			}
+			return Release{}, errUnavailable("")
+		}
+		current, err := currentChange(ctx, tx, healthID, changeID)
+		if err != nil {
+			return Release{}, errUnavailable("")
+		}
+		if !current {
+			return Release{}, errConflict("stale_receipt", nil)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Release{}, errUnavailable("")
 	}
-	changeID, err := s.beginChange(ctx, workspaceID, appID, snapshot.EnvironmentID, changeKind, releaseID, actor, changeTarget, meta)
-	if err != nil {
-		// In-flight change conflict: do not start the release; record it as failed with reasons so it doesn't look running.
-		if markErr := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{
-			Code:   "operation_in_progress",
-			Detail: "同一应用环境已有在途变更，本次发布未执行",
-		}}); markErr != nil {
-			return Release{}, markErr
+	if changeID == "" {
+		changeID, err = s.beginChange(ctx, workspaceID, appID, snapshot.EnvironmentID, changeKind, releaseID, actor, changeTarget, meta)
+		if err != nil {
+			// In-flight change conflict: do not start the release; record it as failed with reasons so it doesn't look running.
+			if markErr := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{
+				Code:   "operation_in_progress",
+				Detail: "同一应用环境已有在途变更，本次发布未执行",
+			}}); markErr != nil {
+				return Release{}, markErr
+			}
+			s.auditChange(ctx, workspaceID, "app.release.blocked", "release", releaseID, actor, meta, map[string]any{
+				"app_id": appID, "environment_id": snapshot.EnvironmentID, "reason": "operation_in_progress",
+			})
+			return Release{}, err
 		}
-		s.auditChange(ctx, workspaceID, "app.release.blocked", "release", releaseID, actor, meta, map[string]any{
-			"app_id": appID, "environment_id": snapshot.EnvironmentID, "reason": "operation_in_progress",
-		})
-		return Release{}, err
 	}
 	s.emit(ctx, v1.EventEnvelope{
 		WorkspaceID: workspaceID, Type: v1.EventReleaseCreated,

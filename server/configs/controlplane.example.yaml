@@ -9,6 +9,9 @@
 environment: dev          # dev | staging | production
 instance_mode: self_hosted # hosted | self_hosted
 
+deploy:
+  health_window: 2m      # Post-rollout observation window (0 uses the default; maximum 1h).
+
 http:
   addr: ":8080"
   public_url: "http://localhost:8080"

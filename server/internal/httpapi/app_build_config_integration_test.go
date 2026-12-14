@@ -119,7 +119,7 @@ func newAppEnv(t *testing.T, schema string) *t13Env {
 	infraService.SetAppValidator(appService)
 	releaseService := release.New(pool, publisher, appService, infraService, release.Options{
 		Logger: logger, RolloutTimeout: 2 * time.Second, RolloutPollInterval: 10 * time.Millisecond,
-		MaxLogLines: 50,
+		MaxLogLines: 50, HealthWindow: 3 * time.Second, PostNotice: topicService.PostSystemNoticeOnce,
 	})
 	infraService.SetDeployTargets(releaseService)
 	// Release operation origin is traceable to agent runs; use the real run scheduler and run IDs to verify attribution.

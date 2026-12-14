@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react"
 import { ChevronDown, MessageSquare } from "lucide-react"
 
+import { TopicHealthReceipt } from "@/components/apps/ReleaseHealthCard"
 import { EmptyState } from "@/components/EmptyState"
 import { useDesktopLiveStage } from "@/components/shell/DesktopLiveStageHost"
 import { cn } from "@/lib/cn"
@@ -508,6 +509,9 @@ function SystemNote({
   const format = useFormat()
   const meta = (message.meta ?? {}) as Record<string, unknown>
   const type = typeof meta["type"] === "string" ? meta["type"] : ""
+  if (type === "release_health" && typeof meta.app_id === "string" && typeof meta.release_id === "string" && typeof meta.receipt_id === "string") {
+    return <TopicHealthReceipt appId={meta.app_id} releaseId={meta.release_id} receiptId={meta.receipt_id} fallback={message.body ?? t("apps.health.title")} />
+  }
   const childId = typeof meta["child_topic_id"] === "string" ? meta["child_topic_id"] : ""
   const child = topic.subtopics.find((item) => item.id === childId)
   const fromName = typeof meta["from_agent_id"] === "string" ? directory.get("agent", meta["from_agent_id"]).name : ""
