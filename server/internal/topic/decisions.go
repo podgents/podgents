@@ -477,26 +477,17 @@ func (s *Service) UpdateDecision(ctx context.Context, workspaceID, topicID, deci
 			sourceMessageID = &resolved.MessageID
 			seq := resolved.Sequence
 			sourceSequence = &seq
-			if in.SourceExcerpt != nil {
+			if rebinding {
+				// Always derive excerpt from the newly bound message so stale or cross-visibility text cannot carry over.
+				excerpt = deriveDecisionExcerpt(resolved.Body)
+			} else if in.SourceExcerpt != nil {
 				excerpt, err = validateDecisionExcerpt(*in.SourceExcerpt)
 				if err != nil {
 					return Decision{}, err
 				}
-				if rebinding && excerpt == "" {
+				if excerpt == "" {
 					excerpt = deriveDecisionExcerpt(resolved.Body)
 				}
-			} else if rebinding {
-				// Discard any previous excerpt when rebinding to prevent cross-visibility text carryover.
-				excerpt = deriveDecisionExcerpt(resolved.Body)
-			}
-		}
-	} else if in.SourceExcerpt != nil {
-		if sourceMessageID == nil {
-			excerpt = ""
-		} else {
-			excerpt, err = validateDecisionExcerpt(*in.SourceExcerpt)
-			if err != nil {
-				return Decision{}, err
 			}
 		}
 	}

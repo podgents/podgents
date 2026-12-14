@@ -347,4 +347,42 @@ describe("DecisionLedgerDialog & DecisionEditorDialog", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(onSaved).not.toHaveBeenCalled();
   });
+
+  it("omits read-only source_excerpt when editing rationale on an existing decision", async () => {
+    const existing = makeDecision({
+      id: "dec-edit-1",
+      source_message_id: "msg-private-9",
+      source_sequence: 9,
+      source_excerpt: "私有子话题原话",
+    });
+    updateTopicDecisionMock.mockResolvedValueOnce({ ...existing, rationale: "仅更新理由" });
+    const onSaved = vi.fn();
+
+    render(
+      wrap(
+        <DecisionEditorDialog
+          open
+          config={CONFIG}
+          topicId="topic-1"
+          topicTitle="存储方案评审"
+          currentUserId="u-1"
+          people={[{ kind: "user", id: "u-1", name: "林澈" }]}
+          decision={existing}
+          draft={null}
+          onClose={noop}
+          onSaved={onSaved}
+          onDeleted={noop}
+        />,
+      ),
+    );
+
+    fireEvent.change(screen.getByLabelText("原因"), { target: { value: "仅更新理由" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(updateTopicDecisionMock).toHaveBeenCalledTimes(1));
+    const payload = updateTopicDecisionMock.mock.calls[0]?.[3] as Record<string, unknown>;
+    expect(payload).not.toHaveProperty("source_excerpt");
+    expect(payload).not.toHaveProperty("source_message_id");
+    expect(payload.rationale).toBe("仅更新理由");
+  });
 });

@@ -213,11 +213,7 @@ export function DecisionEditorDialog({
           rationale: rationale.trim(),
           status,
           decided_by: decidedBy,
-          ...(sourceCleared
-            ? { source_message_id: "" }
-            : sourceMessageId
-              ? { source_excerpt: sourceExcerpt.trim() }
-              : {}),
+          ...(sourceCleared ? { source_message_id: "" } : {}),
           references: finalRefs,
         });
         if (requestScope !== scopeRef.current || requestSession !== sessionRef.current) return;

@@ -159,17 +159,30 @@ func TestTopicDecisionsCRUDAndProvenance(t *testing.T) {
 		}
 	}
 
-	// 4b. Rebinding a decision from a private subtopic message to a parent message must discard the old excerpt.
+	// 4b. Rebinding a decision from a private subtopic message to a parent message must derive excerpt from the new message,
+	// and a stale edit form saving rationale + old source_excerpt without source_message_id must not overwrite it.
 	rebound := env.request(http.MethodPatch, decisionsPath+"/"+subCitedID, memberToken, map[string]any{
 		"source_message_id": firstMsgID,
+		"source_excerpt":    "子话题内部敏感讨论：确认保留旧表兼容一周",
 	})
 	expectStatus(t, rebound, http.StatusOK, "rebind decision from private subtopic to parent message")
 	if str(rebound.body, "source_message_id") != firstMsgID {
 		t.Fatalf("rebound source_message_id = %q, want %q", str(rebound.body, "source_message_id"), firstMsgID)
 	}
-	if excerpt := str(rebound.body, "source_excerpt"); excerpt == "" || excerpt == "子话题内部敏感讨论：确认保留旧表兼容一周" {
-		t.Fatalf("rebound source_excerpt leaked or empty: %q", excerpt)
+	reboundExcerpt := str(rebound.body, "source_excerpt")
+	if reboundExcerpt == "" || reboundExcerpt == "子话题内部敏感讨论：确认保留旧表兼容一周" {
+		t.Fatalf("rebound source_excerpt leaked or empty: %q", reboundExcerpt)
 	}
+
+	staleFormSave := env.request(http.MethodPatch, decisionsPath+"/"+subCitedID, ownerToken, map[string]any{
+		"rationale":      "补充说明",
+		"source_excerpt": "子话题内部敏感讨论：确认保留旧表兼容一周",
+	})
+	expectStatus(t, staleFormSave, http.StatusOK, "stale form save after rebind")
+	if got := str(staleFormSave.body, "source_excerpt"); got != reboundExcerpt {
+		t.Fatalf("stale form save overwrote source_excerpt: got %q, want %q", got, reboundExcerpt)
+	}
+
 	unbound := env.request(http.MethodPatch, decisionsPath+"/"+subCitedID, memberToken, map[string]any{
 		"source_message_id": "",
 		"source_excerpt":    "should be cleared on unbind",
