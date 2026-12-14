@@ -1241,17 +1241,11 @@ func (s *Service) interruptRun(ctx context.Context, runID string, steps []openSt
 // run's duration to here keeps the record about the work, not about when the sweep ran.
 func (s *Service) chainEndedAt(ctx context.Context, workspaceID, workID string) time.Time {
 	var endedAt *time.Time
-	err := s.pool.QueryRow(ctx, `
-		WITH RECURSIVE chain AS (
-			SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
-			UNION
-			SELECT w.id
-			FROM topic_work_items w
-			JOIN topic_handoffs h ON h.id = w.trigger_handoff_id AND h.workspace_id = w.workspace_id
-			JOIN runs r ON r.id = h.source_run_id AND r.workspace_id = h.workspace_id
-			JOIN chain c ON r.work_item_id = c.id
-		)
-		SELECT max(r.updated_at) FROM runs r JOIN chain c ON c.id = r.work_item_id`,
+	err := s.pool.QueryRow(ctx, chainRunsCTE+`
+		SELECT max(r.updated_at)
+		FROM runs r
+		JOIN chain_runs cr ON cr.id = r.id
+		WHERE r.workspace_id = $1`,
 		workspaceID, workID).Scan(&endedAt)
 	if err != nil || endedAt == nil {
 		return time.Time{}
