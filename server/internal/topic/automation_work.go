@@ -9,6 +9,24 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
+// AutomationLink binds a workflow step to its dispatch before commit. A terminal
+// routing decision has a decision ID but no work item. Errors abort the dispatch.
+type AutomationLink func(tx pgx.Tx, topicID, workItemID, decisionID string) error
+
+func (s *Service) linkAutomationMessageTx(ctx context.Context, tx pgx.Tx, workspaceID string, msg Message, link AutomationLink) error {
+	if len(msg.Mentions) != 1 {
+		return invalid("mentions", "automation_target_required")
+	}
+	work, found, err := s.workBySourceKey(ctx, tx, workspaceID, msg.TopicID, msg.Mentions[0], "message:"+msg.ID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "automation_work_missing"})
+	}
+	return link(tx, msg.TopicID, work.ID, "")
+}
+
 // Cancelling automation work that nobody wants anymore.
 //
 // An automation message creates a pending work item like any other trigger, and the dispatcher

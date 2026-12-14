@@ -947,10 +947,18 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 	if err != nil {
 		return Message{}, err
 	}
+	if link := in.LinkAutomation; link != nil {
+		if err := s.linkAutomationMessageTx(ctx, tx, workspaceID, result.Message, link); err != nil {
+			return Message{}, err
+		}
+	}
 	if result.Replayed {
-		// Client message ID hit an existing message: return the first result without
-		// re-emitting events or adding participants.
-		_ = tx.Rollback(ctx)
+		// Rebind the existing result without re-emitting events or adding participants.
+		if in.LinkAutomation != nil {
+			if err := tx.Commit(ctx); err != nil {
+				return Message{}, v1.NewAPIError(v1.ErrInternal, nil)
+			}
+		}
 		return result.Message, nil
 	}
 	if actor.Kind == "user" {
@@ -2202,6 +2210,11 @@ func (s *Service) Handoff(ctx context.Context, workspaceID string, actor Actor, 
 		result.HandoffID = handoffID
 		result.MessageID = message.Message.ID
 		result.WorkItem = &work
+		if in.LinkAutomation != nil {
+			if err := in.LinkAutomation(tx, topic.ID, work.ID, decisionID); err != nil {
+				return HandoffResult{}, err
+			}
+		}
 		s.audit(ctx, tx, workspaceID, actor, "topic.handoff", "topic", topic.ID, map[string]any{
 			"from_agent_id": in.FromAgentID, "to_agent_id": target, "handoff_id": handoffID,
 			"decision_id": decisionID, "rule_id": decision.RuleID, "outcome": decision.Outcome,
@@ -2215,6 +2228,11 @@ func (s *Service) Handoff(ctx context.Context, workspaceID string, actor Actor, 
 			s.notifyWorkflowEvent(ctx, workspaceID, topic.ID, "handoff.created", "handoff:"+handoffID)
 		}
 		return result, nil
+	}
+	if in.LinkAutomation != nil {
+		if err := in.LinkAutomation(tx, topic.ID, "", decisionID); err != nil {
+			return HandoffResult{}, err
+		}
 	}
 	s.audit(ctx, tx, workspaceID, actor, "topic.handoff", "topic", topic.ID, map[string]any{
 		"from_agent_id": in.FromAgentID, "decision_id": decisionID,
