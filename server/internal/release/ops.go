@@ -146,7 +146,7 @@ type ChangeFilter struct {
 // annotation to the Pod template; results are per cluster, and unreachable or empty targets fail explicitly.
 func (s *Service) Restart(ctx context.Context, workspaceID, appID, environmentID string, in RestartInput,
 	actor Actor, meta RequestMeta) (Change, error) {
-	actor, err := s.normaliseActor(ctx, workspaceID, appID, actor)
+	actor, err := s.ResolveActor(ctx, workspaceID, actor)
 	if err != nil {
 		return Change{}, err
 	}
@@ -361,7 +361,7 @@ func (s *Service) Scale(ctx context.Context, workspaceID, appID, environmentID s
 	if in.Replicas > 10000 {
 		return Change{}, errInvalid("replicas", "out_of_range")
 	}
-	actor, err := s.normaliseActor(ctx, workspaceID, appID, actor)
+	actor, err := s.ResolveActor(ctx, workspaceID, actor)
 	if err != nil {
 		return Change{}, err
 	}
@@ -671,6 +671,7 @@ func scanChange(row rowScanner) (Change, error) {
 	// Receipt signals are available only through the permission-filtered release view.
 	delete(item.Result, "health_receipt")
 	delete(item.Result, "health_pending")
+	delete(item.Result, "health_retry")
 	item.StartedAt = item.StartedAt.UTC()
 	item.FinishedAt = utcPointer(item.FinishedAt)
 	return item, nil

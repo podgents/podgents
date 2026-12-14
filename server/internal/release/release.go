@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/app"
@@ -68,7 +69,7 @@ func (s *Service) Create(ctx context.Context, workspaceID, appID string, in Crea
 	if !isUUID(in.EnvironmentID) {
 		return Release{}, errInvalid("environment_id", "")
 	}
-	actor, err := s.normaliseActor(ctx, workspaceID, appID, actor)
+	actor, err := s.ResolveActor(ctx, workspaceID, actor)
 	if err != nil {
 		return Release{}, err
 	}
@@ -686,31 +687,43 @@ func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, inte
 	if intent == "rollback" {
 		changeKind = "rollback"
 	}
+	var changeID string
+	if healthID != "" {
+		// Claim the slot and validate the receipt before publishing any retryable targets.
+		// On conflict the entire transaction, including the release, is rolled back.
+		changeID = s.newID()
+		if err := s.insertChange(ctx, tx, changeID, workspaceID, appID, snapshot.EnvironmentID, changeKind, releaseID, actor, changeTarget, meta); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return Release{}, v1.NewAPIError(v1.ErrOperationInFlight, map[string]any{"reason": "change_in_flight"})
+			}
+			return Release{}, errUnavailable("")
+		}
+		current, err := currentChange(ctx, tx, healthID, changeID)
+		if err != nil {
+			return Release{}, errUnavailable("")
+		}
+		if !current {
+			return Release{}, errConflict("stale_receipt", nil)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Release{}, errUnavailable("")
 	}
-	changeID, err := s.beginChange(ctx, workspaceID, appID, snapshot.EnvironmentID, changeKind, releaseID, actor, changeTarget, meta)
-	if err != nil {
-		// In-flight change conflict: do not start the release; record it as failed with reasons so it doesn't look running.
-		if markErr := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{
-			Code:   "operation_in_progress",
-			Detail: "同一应用环境已有在途变更，本次发布未执行",
-		}}); markErr != nil {
-			return Release{}, markErr
-		}
-		s.auditChange(ctx, workspaceID, "app.release.blocked", "release", releaseID, actor, meta, map[string]any{
-			"app_id": appID, "environment_id": snapshot.EnvironmentID, "reason": "operation_in_progress",
-		})
-		return Release{}, err
-	}
-	if healthID != "" {
-		current, checkErr := s.currentChange(ctx, healthID, changeID)
-		if checkErr != nil || !current {
-			s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "stale_receipt"})
-			if err := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{Code: "stale_receipt"}}); err != nil {
-				return Release{}, err
+	if changeID == "" {
+		changeID, err = s.beginChange(ctx, workspaceID, appID, snapshot.EnvironmentID, changeKind, releaseID, actor, changeTarget, meta)
+		if err != nil {
+			// In-flight change conflict: do not start the release; record it as failed with reasons so it doesn't look running.
+			if markErr := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{
+				Code:   "operation_in_progress",
+				Detail: "同一应用环境已有在途变更，本次发布未执行",
+			}}); markErr != nil {
+				return Release{}, markErr
 			}
-			return Release{}, errConflict("stale_receipt", nil)
+			s.auditChange(ctx, workspaceID, "app.release.blocked", "release", releaseID, actor, meta, map[string]any{
+				"app_id": appID, "environment_id": snapshot.EnvironmentID, "reason": "operation_in_progress",
+			})
+			return Release{}, err
 		}
 	}
 	s.emit(ctx, v1.EventEnvelope{

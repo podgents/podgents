@@ -2,8 +2,11 @@ package release
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
 func TestReceiptErrorWindow(t *testing.T) {
@@ -56,6 +59,26 @@ func TestReceiptVerdicts(t *testing.T) {
 				t.Fatalf("got %s, want %s", h.Status, tc.want)
 			}
 		})
+	}
+}
+
+func TestReceiptReadinessStopsAtDeadline(t *testing.T) {
+	end := time.Now()
+	last := end.Add(-time.Second)
+	h := HealthReceipt{EndsAt: end, Samples: 3, Ready: 2, Expected: 2, ObservedAt: &last}
+	for _, at := range []time.Time{end, end.Add(time.Millisecond)} {
+		if h.beginReadiness(at) || h.Samples != 3 || h.Ready != 2 || h.Expected != 2 || !h.ObservedAt.Equal(last) {
+			t.Fatalf("backfilled readiness: %+v", h)
+		}
+	}
+}
+
+func TestHealthNoticeRetry(t *testing.T) {
+	if retryHealthNotice(v1.NewAPIError(v1.ErrNotFound, nil)) || retryHealthNotice(v1.NewAPIError(v1.ErrForbidden, nil)) {
+		t.Fatal("permanent failure must drain")
+	}
+	if !retryHealthNotice(v1.NewAPIError(v1.ErrUnavailable, nil)) || !retryHealthNotice(errors.New("temporary")) {
+		t.Fatal("transient failure lost")
 	}
 }
 

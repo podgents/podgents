@@ -343,8 +343,8 @@ func mustPayload(value any) json.RawMessage {
 	return payload
 }
 
-// normaliseActor validates the change origin and resolves agent-initiated changes to the accountable workspace user.
-func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string, actor Actor) (Actor, error) {
+// ResolveActor validates the change origin and resolves the accountable workspace user.
+func (s *Service) ResolveActor(ctx context.Context, workspaceID string, actor Actor) (Actor, error) {
 	actor.Kind = strings.TrimSpace(actor.Kind)
 	actor.ID = strings.TrimSpace(actor.ID)
 	actor.RunID = strings.TrimSpace(actor.RunID)
@@ -360,7 +360,7 @@ func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string,
 		actor.RunID = ""
 		return actor, nil
 	case "agent":
-		if actor.RunID == "" {
+		if !isUUID(actor.RunID) {
 			return Actor{}, errInvalid("actor", "agent_run_not_found")
 		}
 		var originUserID string
@@ -375,11 +375,29 @@ func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string,
 		if err != nil {
 			return Actor{}, errUnavailable("")
 		}
+		if actor.UserID != "" && actor.UserID != originUserID {
+			return Actor{}, errInvalid("actor", "agent_run_not_found")
+		}
 		actor.UserID = originUserID
 		return actor, nil
 	default:
 		return Actor{}, errInvalid("actor.kind", "must_be_user_or_agent")
 	}
+}
+
+type changeExecutor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func (s *Service) insertChange(ctx context.Context, q changeExecutor, changeID, workspaceID, appID, environmentID, kind, releaseID string,
+	actor Actor, target map[string]any, meta RequestMeta) error {
+	_, err := q.Exec(ctx, `
+		INSERT INTO app_env_changes (id, workspace_id, app_id, environment_id, kind, state, release_id,
+		                             actor_kind, actor_id, agent_run_id, target, trace_id, started_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,'running',NULLIF($6,'')::uuid,$7,$8,NULLIF($9,'')::uuid,$10,$11,$12,$12)`,
+		changeID, workspaceID, appID, environmentID, kind, releaseID, actor.Kind, actor.ID, actor.RunID,
+		marshaled(target), traceOr(meta.TraceID, meta.RequestID), s.now())
+	return err
 }
 
 // beginChange claims the change slot for (app, environment). Only one in-flight change is allowed at a time;
@@ -388,12 +406,7 @@ func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string,
 func (s *Service) beginChange(ctx context.Context, workspaceID, appID, environmentID, kind, releaseID string,
 	actor Actor, target map[string]any, meta RequestMeta) (string, error) {
 	changeID := s.newID()
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO app_env_changes (id, workspace_id, app_id, environment_id, kind, state, release_id,
-		                             actor_kind, actor_id, agent_run_id, target, trace_id, started_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,'running',NULLIF($6,'')::uuid,$7,$8,NULLIF($9,'')::uuid,$10,$11,$12,$12)`,
-		changeID, workspaceID, appID, environmentID, kind, releaseID, actor.Kind, actor.ID, actor.RunID,
-		marshaled(target), traceOr(meta.TraceID, meta.RequestID), s.now())
+	err := s.insertChange(ctx, s.pool, changeID, workspaceID, appID, environmentID, kind, releaseID, actor, target, meta)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {

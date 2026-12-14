@@ -20,9 +20,7 @@ import (
 // Rules:
 //   - Authorization uses unified permission points (app.release.*, app.instance.*,
 //     app.logs.read, app.metrics.read), decided server-side; clients add no rules.
-//   - Actor: the current user by default; agents declare via X-PodGents-Agent-Id and
-//     X-PodGents-Run-Id, and the server verifies the run belongs to that agent in the
-//     current workspace before recording agent attribution.
+//   - A run credential fixes attribution. User-declared attribution must belong to that user.
 //   - Results in records come only from real execution evidence; a request body
 //     cannot claim success.
 
@@ -34,18 +32,32 @@ func (s *Server) releaseReady(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// actorFromRequest resolves the actor. Agents must also supply a run ID, so an agent ID alone is not attribution.
-func actorFromRequest(r *http.Request) release.Actor {
+// Resolve before any side effect, including queuing a build or saving configuration.
+func (s *Server) releaseActor(w http.ResponseWriter, r *http.Request) (release.Actor, bool) {
 	principal, _ := principalFrom(r.Context())
 	actor := release.Actor{Kind: "user", ID: principal.UserID, UserID: principal.UserID}
 	agentID := strings.TrimSpace(r.Header.Get("X-PodGents-Agent-Id"))
 	runID := strings.TrimSpace(r.Header.Get("X-PodGents-Run-Id"))
-	if agentID != "" || runID != "" {
-		actor.Kind = "agent"
-		actor.ID = agentID
-		actor.RunID = runID
+	if run := principal.Run; run != nil {
+		if (agentID != "" && agentID != run.AgentID) || (runID != "" && runID != run.RunID) {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "run_attribution_mismatch"}))
+			return release.Actor{}, false
+		}
+		return release.Actor{Kind: "agent", ID: run.AgentID, RunID: run.RunID, UserID: run.OriginUserID}, true
 	}
-	return actor
+	if agentID != "" || runID != "" {
+		if !s.releaseReady(w, r) {
+			return release.Actor{}, false
+		}
+		actor.Kind, actor.ID, actor.RunID = "agent", agentID, runID
+		validated, err := s.Release.ResolveActor(r.Context(), pathParam(r, "workspace_id"), actor)
+		if err != nil {
+			s.failErr(w, r, err)
+			return release.Actor{}, false
+		}
+		return validated, true
+	}
+	return actor, true
 }
 
 // handleCreateRelease starts a release or rollback. A failed precheck returns 422 precheck_failed
@@ -78,8 +90,12 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	actor, ok := s.releaseActor(w, r)
+	if !ok {
+		return
+	}
 	created, err := s.Release.Create(r.Context(), pathParam(r, "workspace_id"), appID, body,
-		actorFromRequest(r), requestMeta(r))
+		actor, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -168,8 +184,12 @@ func (s *Server) handleRetryFailedTargets(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, err)
 		return
 	}
+	actor, ok := s.releaseActor(w, r)
+	if !ok {
+		return
+	}
 	item, err := s.Release.RetryFailed(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "release_id"), actorFromRequest(r), requestMeta(r))
+		pathParam(r, "release_id"), actor, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -193,8 +213,12 @@ func (s *Server) handleRestartAppInstances(w http.ResponseWriter, r *http.Reques
 		s.failErr(w, r, err)
 		return
 	}
+	actor, ok := s.releaseActor(w, r)
+	if !ok {
+		return
+	}
 	change, err := s.Release.Restart(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "environment_id"), body, actorFromRequest(r), requestMeta(r))
+		pathParam(r, "environment_id"), body, actor, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -217,8 +241,12 @@ func (s *Server) handleScaleAppReplicas(w http.ResponseWriter, r *http.Request) 
 		s.failErr(w, r, err)
 		return
 	}
+	actor, ok := s.releaseActor(w, r)
+	if !ok {
+		return
+	}
 	change, err := s.Release.Scale(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "environment_id"), body, actorFromRequest(r), requestMeta(r))
+		pathParam(r, "environment_id"), body, actor, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return

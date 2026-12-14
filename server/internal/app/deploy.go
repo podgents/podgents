@@ -68,7 +68,7 @@ type ResolveConflictInput struct {
 }
 
 // CreateDeploy queues a build according to the deploy mode and creates a tracked app_deploy record.
-func (s *Service) CreateDeploy(ctx context.Context, workspaceID, appID, actorKind, actorID, agentRunID string,
+func (s *Service) CreateDeploy(ctx context.Context, workspaceID, appID, actorKind, actorID, agentRunID, actorUserID string,
 	in CreateDeployInput, meta RequestMeta) (Deploy, error) {
 	item, err := s.Get(ctx, workspaceID, appID)
 	if err != nil {
@@ -198,7 +198,7 @@ func (s *Service) CreateDeploy(ctx context.Context, workspaceID, appID, actorKin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	buildID, err := s.queueBuildTx(ctx, tx, workspaceID, appID, actorID, machineID, params, commitSHA)
+	buildID, err := s.queueBuildTx(ctx, tx, workspaceID, appID, actorUserID, machineID, params, commitSHA)
 	if err != nil {
 		return Deploy{}, err
 	}

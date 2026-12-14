@@ -214,13 +214,16 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 	if s.apps == nil || s.infra == nil {
 		return Release{}, errUnavailable("service_not_configured")
 	}
-	actor, err := s.normaliseActor(ctx, workspaceID, appID, actor)
+	actor, err := s.ResolveActor(ctx, workspaceID, actor)
 	if err != nil {
 		return Release{}, err
 	}
 	current, err := s.loadRelease(ctx, workspaceID, appID, releaseID)
 	if err != nil {
 		return Release{}, err
+	}
+	if hasReason(current.Reasons, "stale_receipt") {
+		return Release{}, errConflict("stale_receipt", nil)
 	}
 	switch current.State {
 	case "partial", "failed":

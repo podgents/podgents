@@ -95,6 +95,15 @@ func (h *HealthReceipt) conclude(partial bool) {
 	}
 }
 
+func (h *HealthReceipt) beginReadiness(at time.Time) bool {
+	if !at.Before(h.EndsAt) {
+		return false
+	}
+	h.Samples++
+	h.ObservedAt, h.Ready, h.Expected = &at, 0, 0
+	return true
+}
+
 func (s *Service) sampleHealth(ctx context.Context, job *healthJob, now time.Time) {
 	h := &job.receipt
 	if h.Logs == nil {
@@ -110,10 +119,6 @@ func (s *Service) sampleHealth(ctx context.Context, job *healthJob, now time.Tim
 	if now.Sub(since) > 2*h.interval() {
 		h.ReadinessGap = true
 	}
-	until := now
-	if until.After(h.EndsAt) {
-		until = h.EndsAt
-	}
 	// A controller that missed the observation window cannot attest to historical readiness.
 	if now.After(h.EndsAt.Add(h.interval())) {
 		h.ReadinessGap, h.Logs.Incomplete = true, true
@@ -127,8 +132,12 @@ func (s *Service) sampleHealth(ctx context.Context, job *healthJob, now time.Tim
 			clusters[c.ClusterID] = c
 		}
 	}
-	h.Samples++
-	h.ObservedAt, h.Ready, h.Expected = &until, 0, 0
+	// Only timestamped signals can be backfilled after the window closes.
+	until := s.now()
+	live := h.beginReadiness(until)
+	if !live {
+		until = h.EndsAt
+	}
 	usage := HealthUsage{}
 	complete := true
 	for _, target := range job.targets {
@@ -142,10 +151,15 @@ func (s *Service) sampleHealth(ctx context.Context, job *healthJob, now time.Tim
 		if expected == 0 {
 			continue
 		}
-		h.Expected += expected
+		if live {
+			h.Expected += expected
+		}
 		c, ok := clusters[target.ClusterID]
 		if !ok || c.Error != "" || c.Namespace != target.Namespace {
-			h.ReadinessGap, h.Logs.Incomplete, complete = true, true, false
+			if live {
+				h.ReadinessGap = true
+			}
+			h.Logs.Incomplete, complete = true, false
 			continue
 		}
 		ready, total := 0, 0
@@ -154,13 +168,15 @@ func (s *Service) sampleHealth(ctx context.Context, job *healthJob, now time.Tim
 				continue
 			}
 			total++
-			if pod.Ready {
-				ready++
-			} else if h.UnreadyTarget == "" {
-				h.UnreadyTarget = pod.Name
+			if live {
+				if pod.Ready {
+					ready++
+				} else if h.UnreadyTarget == "" {
+					h.UnreadyTarget = pod.Name
+				}
 			}
 			m := pod.CPUMemory
-			if m == nil || m.Stale || m.SampledAt == nil || m.SampledAt.Before(h.StartedAt) || m.SampledAt.After(h.EndsAt) || m.CPURequestedMillicores == nil || m.MemoryBytes == nil {
+			if m == nil || m.Stale || m.SampledAt == nil || m.SampledAt.Before(h.StartedAt) || !m.SampledAt.Before(h.EndsAt) || m.CPURequestedMillicores == nil || m.MemoryBytes == nil {
 				complete = false
 			} else {
 				usage.CPUMilli += *m.CPURequestedMillicores
@@ -176,18 +192,20 @@ func (s *Service) sampleHealth(ctx context.Context, job *healthJob, now time.Tim
 			}
 			h.Logs.add(page, since, until, s.opts.MaxLogLines)
 		}
-		h.Ready += ready
 		if total != expected {
 			complete = false
 		}
-		if ready < expected && h.UnreadyTarget == "" {
-			h.UnreadyTarget = firstNonEmpty(c.Cluster, c.ClusterID)
+		if live {
+			h.Ready += ready
+			if ready < expected && h.UnreadyTarget == "" {
+				h.UnreadyTarget = firstNonEmpty(c.Cluster, c.ClusterID)
+			}
 		}
 	}
 	if complete && !usage.At.IsZero() {
 		h.Metrics.record(usage)
 	}
-	if !now.Before(h.EndsAt) {
+	if !until.Before(h.EndsAt) {
 		h.conclude(job.partial)
 	}
 }

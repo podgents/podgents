@@ -6,6 +6,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/release"
 )
 
 func TestPostReleaseHealth(t *testing.T) {
@@ -28,13 +33,20 @@ func TestPostReleaseHealth(t *testing.T) {
 	prev := env.publish(token, ws, appID, map[string]any{"environment_id": environment, "app_version_id": first})
 	expectStatus(t, prev, http.StatusCreated, "release baseline")
 	save(second, 1)
-	agent, run := seedAgentRun(t, env, token, ws)
-	deployed := env.requestWithHeaders(http.MethodPost, path, token, map[string]any{
-		"environment_id": environment, "app_version_id": second,
-	}, map[string]string{"X-PodGents-Agent-Id": agent, "X-PodGents-Run-Id": run})
+	agent, run, runToken := seedAgentRun(t, env, token, ws)
+	expectStatus(t, env.request(http.MethodPut, "/api/v1/workspaces/"+ws+"/agents/"+agent+"/permissions", token,
+		map[string]any{"permission_points": []string{string(v1.PermAppRelease), string(v1.PermAppRead)}}), http.StatusOK, "grant release and read")
+	body := map[string]any{"environment_id": environment, "app_version_id": second}
+	for _, headers := range []map[string]string{{"X-PodGents-Run-Id": uuid.NewString()}, {"X-PodGents-Agent-Id": uuid.NewString()}} {
+		expectStatus(t, env.requestWithHeaders(http.MethodPost, path, runToken, body, headers), http.StatusForbidden, "reject conflicting attribution")
+	}
+	deployed := env.request(http.MethodPost, path, runToken, body)
 	expectStatus(t, deployed, http.StatusCreated, "release new version")
 	if str(nested(deployed.body, "health_receipt"), "status") != "observing" {
 		t.Fatalf("missing initial receipt: %s", deployed.raw)
+	}
+	if actor := nested(deployed.body, "actor"); str(actor, "run_id") != run || str(actor, "id") != agent {
+		t.Fatalf("missing authenticated run: %+v", actor)
 	}
 	releaseID := str(deployed.body, "id")
 	namespace := str(findTarget(t, deployed.body, cluster), "namespace")
@@ -61,6 +73,11 @@ func TestPostReleaseHealth(t *testing.T) {
 		str(nested(receipt, "logs"), "pod") != pod || nested(receipt, "logs")["errors"] != float64(1) || receipt["ready"] != float64(1) || nested(receipt, "metrics")["latest"] == nil {
 		t.Fatalf("bad receipt: %#v", receipt)
 	}
+	limited := env.request(http.MethodGet, path+"/"+releaseID, runToken, nil)
+	expectStatus(t, limited, http.StatusOK, "limited receipt")
+	if h := nested(limited.body, "health_receipt"); str(h, "status") != "degraded" || h["metrics"] != nil || h["logs"] != nil || h["rollback_release_id"] != nil {
+		t.Fatalf("unfiltered receipt: %+v", h)
+	}
 	prior := env.request(http.MethodGet, path+"/"+str(prev.body, "id"), token, nil)
 	if str(nested(prior.body, "health_receipt"), "status") != "superseded" {
 		t.Fatal("mixed release observations")
@@ -84,6 +101,9 @@ func TestPostReleaseHealth(t *testing.T) {
 	if err := env.pool.QueryRow(ctx, `SELECT result::text FROM app_env_changes WHERE id=$1`, str(receipt, "id")).Scan(&persisted); err != nil || strings.Contains(persisted, "private-log-detail") {
 		t.Fatalf("raw log persisted or query failed: %v", err)
 	}
+	cancel()
+	<-done
+	testHealthNoticeRecovery(t, env, str(receipt, "id"))
 	input := map[string]any{"intent": "rollback", "environment_id": environment, "rollback_of_release_id": str(prev.body, "id"), "health_receipt_id": str(receipt, "id")}
 	rollback := env.publish(token, ws, appID, input)
 	expectStatus(t, rollback, http.StatusCreated, "guarded rollback")
@@ -95,4 +115,50 @@ func TestPostReleaseHealth(t *testing.T) {
 		t.Fatal("stale rollback still offered")
 	}
 	expectStatus(t, env.publish(token, ws, appID, input), http.StatusConflict, "reject stale receipt")
+	if n := env.seedQuery(`SELECT count(*)::text FROM releases WHERE app_id=$1 AND intent='rollback'`, appID); n != "1" {
+		t.Fatalf("rejected rollback left a release: %s", n)
+	}
+	expectStatus(t, env.retryFailed(token, ws, appID, str(rollback.body, "id")), http.StatusConflict, "nothing to retry after rejection")
+	// Historical rejected rollbacks may still have failed targets.
+	env.seedExec(`UPDATE releases SET state='failed',reasons='[{"code":"stale_receipt"}]' WHERE id=$1`, str(rollback.body, "id"))
+	env.seedExec(`UPDATE release_targets SET state='failed' WHERE release_id=$1`, str(rollback.body, "id"))
+	expectStatus(t, env.retryFailed(token, ws, appID, str(rollback.body, "id")), http.StatusConflict, "never retry rejected targets")
+}
+
+func testHealthNoticeRecovery(t *testing.T, env *t14Env, id string) {
+	t.Helper()
+	env.seedExec(`UPDATE app_env_changes SET result=result || '{"health_pending":true}' WHERE id=$1`, id)
+	for _, code := range []v1.ErrorCode{v1.ErrUnavailable, v1.ErrNotFound} {
+		observer := release.New(env.pool, nil, env.apps, env.infra, release.Options{
+			PostNotice: func(context.Context, string, string, string, string, string, map[string]any) error {
+				return v1.NewAPIError(code, nil)
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); observer.RunHealthObserver(ctx) }()
+		deadline := time.Now().Add(5 * time.Second)
+		want := "deferred"
+		if code == v1.ErrNotFound {
+			want = "drained"
+		}
+		var got string
+		for time.Now().Before(deadline) {
+			got = env.seedQuery(`SELECT CASE WHEN NOT result ? 'health_pending' THEN 'drained'
+				WHEN result ? 'health_retry' AND updated_at > now()-interval '1 minute' THEN 'deferred' ELSE 'pending' END
+				FROM app_env_changes WHERE id=$1`, id)
+			if got == want {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		cancel()
+		<-done
+		if got != want {
+			t.Fatalf("%s delivery: got %s, want %s", code, got, want)
+		}
+		if code == v1.ErrUnavailable {
+			env.seedExec(`UPDATE app_env_changes SET updated_at=now()-interval '2 minutes' WHERE id=$1`, id)
+		}
+	}
 }

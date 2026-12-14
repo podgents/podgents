@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/app"
 )
 
@@ -36,7 +38,9 @@ func (s *Service) RunHealthObserver(ctx context.Context) {
 	}()
 	restore := func() {
 		rows, err := s.pool.Query(ctx, `SELECT id::text FROM app_env_changes
-			WHERE result->>'health_pending' = 'true' ORDER BY updated_at LIMIT 256`)
+			WHERE result->>'health_pending' = 'true'
+			AND (NOT (result ? 'health_retry') OR updated_at <= now() - interval '1 minute')
+			ORDER BY updated_at, id LIMIT 256`)
 		if err != nil {
 			s.opts.Logger.Error("health_resume_failed", "error", err)
 			return
@@ -67,6 +71,11 @@ func (s *Service) RunHealthObserver(ctx context.Context) {
 				delay, err := s.observeHealth(ctx, id)
 				if err != nil {
 					s.opts.Logger.Warn("health_observation_failed", "change_id", id, "error", err)
+					// A failed row must yield its place in the bounded recovery batch.
+					if _, retryErr := s.pool.Exec(ctx, `UPDATE app_env_changes SET updated_at=now(),
+						result=result || '{"health_retry":true}'::jsonb WHERE id=$1 AND result->>'health_pending'='true'`, id); retryErr != nil && ctx.Err() == nil {
+						s.opts.Logger.Warn("health_retry_failed", "change_id", id, "error", retryErr)
+					}
 					return
 				}
 				if delay > 0 {
@@ -97,7 +106,8 @@ func (s *Service) observeHealth(ctx context.Context, id string) (time.Duration, 
 		r.snapshot->'config'->'components'
 		FROM app_env_changes c JOIN releases r ON r.id=c.release_id AND r.workspace_id=c.workspace_id
 		LEFT JOIN runs u ON u.workspace_id=c.workspace_id AND u.id=coalesce(c.agent_run_id,r.agent_run_id)
-		WHERE c.id=$1 AND c.result->>'health_pending'='true'`, id).Scan(&j.workspace, &j.app, &j.env, &j.release,
+		WHERE c.id=$1 AND c.result->>'health_pending'='true'
+		AND (NOT (c.result ? 'health_retry') OR c.updated_at <= now() - interval '1 minute')`, id).Scan(&j.workspace, &j.app, &j.env, &j.release,
 		&j.partial, &j.topic, &j.user, &raw, &j.components)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
@@ -123,7 +133,7 @@ func (s *Service) observeHealth(ctx context.Context, id string) (time.Duration, 
 		if err != nil {
 			return 0, err
 		}
-		current, err := s.currentChange(ctx, id, "")
+		current, err := currentChange(ctx, s.pool, id, "")
 		if err != nil {
 			return 0, err
 		}
@@ -131,7 +141,7 @@ func (s *Service) observeHealth(ctx context.Context, id string) (time.Duration, 
 			sampleCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			s.sampleHealth(sampleCtx, &j, s.now())
 			cancel()
-			current, err = s.currentChange(ctx, id, "")
+			current, err = currentChange(ctx, s.pool, id, "")
 			if err != nil {
 				return 0, err
 			}
@@ -141,7 +151,7 @@ func (s *Service) observeHealth(ctx context.Context, id string) (time.Duration, 
 		}
 		// Optimistic comparison prevents overlapping workers from counting a log interval twice.
 		tag, err := s.pool.Exec(ctx, `UPDATE app_env_changes SET updated_at=now(),
-			result=jsonb_set(result,'{health_receipt}',$2::jsonb)
+			result=jsonb_set(result-'health_retry','{health_receipt}',$2::jsonb)
 			WHERE id=$1 AND result->'health_receipt'=$3::jsonb AND result->>'health_pending'='true'`, id, marshaled(h), raw)
 		if err != nil || tag.RowsAffected() == 0 {
 			return 0, err
@@ -158,18 +168,28 @@ func (s *Service) observeHealth(ctx context.Context, id string) (time.Duration, 
 			"type": "release_health", "app_id": j.app, "release_id": j.release, "receipt_id": id,
 		})
 		if err != nil {
-			return 0, err
+			if retryHealthNotice(err) {
+				return 0, err
+			}
+			s.opts.Logger.Warn("health_notice_undeliverable", "change_id", id, "error", err)
 		}
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE app_env_changes SET result=result-'health_pending' WHERE id=$1`, id)
+	_, err = s.pool.Exec(ctx, `UPDATE app_env_changes SET result=result-'health_pending'-'health_retry' WHERE id=$1`, id)
 	return 0, err
+}
+
+func retryHealthNotice(err error) bool {
+	var apiErr v1.APIError
+	return !errors.As(err, &apiErr) || apiErr.Retryable
 }
 
 // A later release, retry, restart or scale invalidates attribution, including when it began
 // during a cluster read. The guarded rollback checks again under the environment change lock.
-func (s *Service) currentChange(ctx context.Context, id, except string) (bool, error) {
+func currentChange(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, id, except string) (bool, error) {
 	var current bool
-	err := s.pool.QueryRow(ctx, `SELECT NOT EXISTS (
+	err := q.QueryRow(ctx, `SELECT NOT EXISTS (
 		SELECT 1 FROM app_env_changes n WHERE n.workspace_id=c.workspace_id AND n.app_id=c.app_id
 		AND n.environment_id=c.environment_id AND n.started_at>c.started_at AND n.id::text<>$2
 		AND NOT (n.state='failed' AND n.result->>'reason' IS NOT DISTINCT FROM 'stale_receipt'))
@@ -200,7 +220,7 @@ func (s *Service) loadHealth(ctx context.Context, workspace string, r *Release) 
 	if h.Status != "degraded" {
 		return nil
 	}
-	current, err := s.currentChange(ctx, h.ID, "")
+	current, err := currentChange(ctx, s.pool, h.ID, "")
 	if err != nil {
 		return errUnavailable("")
 	}
