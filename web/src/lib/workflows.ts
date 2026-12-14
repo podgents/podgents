@@ -250,6 +250,52 @@ export function runWorkflow(config: ClientConfig, workspaceId: string, workflowI
   });
 }
 
+export type ShadowDraft = Pick<WorkflowWrite, "steps" | "work_group_id">;
+
+export interface ShadowStep {
+  step_id: string;
+  kind: WorkflowStepKind;
+  rounds?: number[];
+  input?: string;
+  target?: WorkflowStep["target"];
+  agent_id?: string;
+  outcome?: string;
+  max_iterations?: number;
+  decision?: boolean;
+  source: "recorded" | "sample" | "local" | "fixed" | "unknown";
+  excerpt?: string;
+  match?: string;
+  evidence_step?: number;
+  no_match?: boolean;
+  changed?: boolean;
+}
+
+export interface ShadowResult {
+  run_id: string;
+  definition_version: number;
+  current_version: number;
+  before: ShadowStep[];
+  after: ShadowStep[];
+  first_change?: number;
+  first_divergence?: number;
+  stopped?: "missing_sample" | "unknown_condition" | "shadow_limit";
+}
+
+export function shadowWorkflowRun(
+  config: ClientConfig,
+  workspaceId: string,
+  workflowId: string,
+  runId: string,
+  draft?: ShadowDraft,
+  signal?: AbortSignal,
+) {
+  return request<ShadowResult>(
+    config,
+    `/api/v1/workspaces/${workspaceId}/automations/${workflowId}/runs/${runId}/shadow`,
+    { method: "POST", body: draft ? { draft: { steps: draft.steps, work_group_id: draft.work_group_id } } : {}, signal },
+  );
+}
+
 export function listWorkflowRuns(
   config: ClientConfig,
   workspaceId: string,

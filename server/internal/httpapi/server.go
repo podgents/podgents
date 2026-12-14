@@ -536,6 +536,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", noExternal(v1.PermAutomationManage), s.handleRunWorkflow)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", point(v1.PermAutomationManage), s.handleListWorkflowRuns)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}/runs/{run_id}", point(v1.PermAutomationManage), s.handleGetWorkflowRun)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/runs/{run_id}/shadow", noExternal(v1.PermAutomationManage), s.handleShadowRun)
 
 			// Workspace-level public link candidates: picked directly in the project form and recorded automatically on save.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/links", point(v1.PermProjectRead), s.handleListWorkspaceLinks)

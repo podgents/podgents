@@ -269,25 +269,32 @@ func normalizeWrite(in *Write, now time.Time, hasGroup bool) (*time.Time, error)
 	if (in.Trigger.Kind == TriggerSchedule || in.Trigger.Kind == TriggerEvent) && len(in.Steps) == 0 {
 		return nil, invalid("steps", "steps_required")
 	}
-	seen := map[string]bool{}
-	count := 0
-	if err := normalizeSteps(in.Steps, hasGroup, 0, false, seen, &count); err != nil {
+	if err := normalizeRecipe(in.Steps, hasGroup); err != nil {
 		return nil, err
-	}
-	if len(in.Steps) > 0 {
-		switch in.Steps[0].Kind {
-		case StepHandoff:
-			return nil, invalid("steps", "handoff_first_step")
-		case StepAgent:
-			if in.Steps[0].Target == TargetRule {
-				return nil, invalid("steps", "rule_first_step")
-			}
-		}
 	}
 	if !in.Enabled || in.Trigger.Kind != TriggerSchedule {
 		return nil, nil
 	}
 	return NextRun(in.Trigger, now)
+}
+
+func normalizeRecipe(steps []Step, hasGroup bool) error {
+	seen := map[string]bool{}
+	count := 0
+	if err := normalizeSteps(steps, hasGroup, 0, false, seen, &count); err != nil {
+		return err
+	}
+	if len(steps) > 0 {
+		switch steps[0].Kind {
+		case StepHandoff:
+			return invalid("steps", "handoff_first_step")
+		case StepAgent:
+			if steps[0].Target == TargetRule {
+				return invalid("steps", "rule_first_step")
+			}
+		}
+	}
+	return nil
 }
 
 func normalizeTrigger(trigger *Trigger, now time.Time) error {

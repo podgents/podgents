@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
@@ -73,6 +73,14 @@ vi.mock("@/lib/workflows", async (importOriginal) => {
   return {
     ...actual,
     listWorkflowRuns: vi.fn(async () => [FAILED, SUCCEEDED]),
+    shadowWorkflowRun: vi.fn(async () => ({
+      before: [{ step_id: "gate", kind: "condition", source: "recorded", input: "包含「失败」", decision: false }],
+      after: [
+        { step_id: "gate", kind: "condition", source: "local", input: "包含「上线」", decision: true, excerpt: "发布已上线", match: "上线" },
+        { step_id: "new", kind: "agent", source: "unknown", input: "通知值班" },
+      ],
+      first_divergence: 1, stopped: "missing_sample", definition_version: 1, current_version: 2,
+    })),
     getWorkflowRun: vi.fn(async (_config, _workspaceId, _workflowId, runId: string) =>
       runId === SUCCEEDED.id ? SUCCEEDED : FAILED,
     ),
@@ -108,6 +116,25 @@ describe("运行记录", () => {
     // The step trace carries the same reason, and the run's own duration is readable.
     expect(screen.getAllByText("失败").length).toBeGreaterThan(0);
     expect(screen.getAllByText("45m 00s").length).toBeGreaterThan(0);
+  });
+
+  it("仅对选中的已完成样本试跑，显示证据和停止点", async () => {
+    const { shadowWorkflowRun } = await import("@/lib/workflows");
+    wrap(
+      <RunPanel
+        open canManage onClose={() => undefined}
+        config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+        workflowId="wf1" workflowName="自动发版"
+      />,
+    );
+    const completed = await screen.findByRole("button", { name: /已完成/ });
+    expect(screen.queryByRole("button", { name: "影子试跑" })).toBeNull();
+    fireEvent.click(completed);
+    fireEvent.click(await screen.findByRole("button", { name: "影子试跑" }));
+    expect(await screen.findByText("第 1 步分叉")).toBeTruthy();
+    expect(screen.getByText("上线").tagName).toBe("MARK");
+    expect(screen.getByText(/没有这一步的历史输出/)).toBeTruthy();
+    expect(shadowWorkflowRun).toHaveBeenCalledWith(expect.anything(), "w1", "wf1", SUCCEEDED.id, undefined, expect.anything());
   });
 
   it("成功的运行展示 agent 给出的结果", async () => {
