@@ -320,7 +320,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                     </Button>
                   ) : undefined
                 }
-                bodyClassName="p-2.5 desk:p-3"
+                bodyClassName="p-0"
               >
                 <StepFlow
                   steps={current.steps}

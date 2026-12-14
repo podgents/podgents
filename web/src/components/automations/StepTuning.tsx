@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 
 import { AgentMark } from "@/components/agents/AgentMark";
-import { WORKFLOW_COLOR_VARS } from "@/components/automations/AutomationMark";
 import { AddStepMenu, STEP_TONES, stepSummaryText } from "@/components/automations/StepFlow";
 import { TriggerEditorBody, triggerIcon } from "@/components/automations/TriggerPopover";
 import { Button } from "@/components/ui/button";
@@ -42,7 +41,6 @@ import {
 export function TriggerInspector({
   trigger,
   nextRunAt,
-  workflowColor,
   groupScoped,
   errorKey,
   disabled,
@@ -51,7 +49,7 @@ export function TriggerInspector({
 }: {
   trigger: WorkflowTrigger;
   nextRunAt?: string;
-  workflowColor: WorkflowColor;
+  workflowColor?: WorkflowColor;
   groupScoped: boolean;
   errorKey?: string;
   disabled?: boolean;
@@ -61,7 +59,6 @@ export function TriggerInspector({
   const { t } = useI18n();
   const format = useFormat();
   const Icon = triggerIcon(trigger);
-  const tone = WORKFLOW_COLOR_VARS[workflowColor] ?? WORKFLOW_COLOR_VARS.terra;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface">
@@ -79,15 +76,10 @@ export function TriggerInspector({
         ) : null}
 
         <span
-          className="grid size-6 flex-none place-items-center rounded-[7px] border"
-          style={{
-            color: tone,
-            borderColor: `color-mix(in srgb, ${tone} 26%, var(--line))`,
-            background: `color-mix(in srgb, ${tone} 11%, var(--surface))`,
-          }}
+          className="grid size-6 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
           aria-hidden="true"
         >
-          <Icon className="h-3 w-3" strokeWidth={1.9} />
+          <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
         </span>
 
         <span className="min-w-0 flex-1 truncate text-small font-semibold text-ink">
@@ -216,15 +208,10 @@ export function StepTuning({
         ) : null}
 
         <span
-          className="grid size-6 flex-none place-items-center rounded-[7px] border"
-          style={{
-            color: tone.color,
-            borderColor: `color-mix(in srgb, ${tone.color} 24%, var(--line))`,
-            background: `color-mix(in srgb, ${tone.color} 10%, var(--surface))`,
-          }}
+          className="grid size-6 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
           aria-hidden="true"
         >
-          <Icon className="h-3 w-3" strokeWidth={1.9} />
+          <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
         </span>
 
         <nav className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-small" aria-label={stepKindLabel}>
@@ -803,7 +790,7 @@ function BranchSummaryRow({
                 onClick={() => onSelectStep(child.id)}
                 className="inline-flex max-w-[240px] items-center gap-1.5 rounded-[8px] border border-line bg-surface-2 px-2.5 py-1 text-small text-ink-2 transition-colors hover:border-line-2 hover:bg-surface hover:text-ink"
               >
-                <ChildIcon className="h-3 w-3 flex-none" style={{ color: tone.color }} aria-hidden="true" />
+                <ChildIcon className="h-3 w-3 flex-none text-ink-3" aria-hidden="true" />
                 <span className="truncate">{text}</span>
               </button>
             );
