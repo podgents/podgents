@@ -14,6 +14,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { ShadowRunButton } from "@/components/automations/ShadowRun";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
@@ -81,12 +82,14 @@ export function RunPanel({
   config,
   workflowId,
   workflowName,
+  canManage,
 }: {
   open: boolean;
   onClose: () => void;
   config: ClientConfig;
   workflowId: string;
   workflowName: string;
+  canManage?: boolean;
 }) {
   const { t } = useI18n();
   const format = useFormat();
@@ -143,7 +146,7 @@ export function RunPanel({
   }, [open, selectedId, config, workspaceId, workflowId]);
 
   const selected = useMemo(
-    () => detail ?? runs.find((run) => run.id === selectedId) ?? runs[0] ?? null,
+    () => (detail?.id === selectedId ? detail : runs.find((run) => run.id === selectedId) ?? runs[0] ?? null),
     [detail, runs, selectedId],
   );
 
@@ -267,6 +270,9 @@ export function RunPanel({
                         <span className="size-1.5 animate-pulse-dot rounded-full bg-terra" aria-hidden="true" />
                         {t("automation.run.live")}
                       </span>
+                    ) : null}
+                    {canManage && selected.status === "succeeded" ? (
+                      <ShadowRunButton key={selected.id} config={config} workflowId={workflowId} workflowName={workflowName} run={selected} />
                     ) : null}
                     {selected.topic_id ? (
                       <a

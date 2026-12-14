@@ -7,6 +7,7 @@ import {
   WORKFLOW_ICONS as WORKFLOW_ICON_COMPONENTS,
 } from "@/components/automations/AutomationMark";
 import { collectContainerStepIds, StepFlow } from "@/components/automations/StepFlow";
+import { ShadowRunButton } from "@/components/automations/ShadowRun";
 import { StepTuning, TriggerInspector } from "@/components/automations/StepTuning";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
@@ -521,6 +522,9 @@ export function AutomationEditorSheet({
           <EditorSheetHeader
             parent={t("nav.automations")}
             title={t(workflow ? "automation.edit.title" : "automation.new.title")}
+            action={workflow && canManage && workflow.run_count > 0 ? (
+              <ShadowRunButton config={session.config} workflowId={workflow.id} workflowName={draft.name} draft={draft} />
+            ) : undefined}
           />
 
           {/* Compact identity and scope bar */}

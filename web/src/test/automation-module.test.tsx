@@ -96,6 +96,7 @@ vi.mock("@/lib/workflows", async (importOriginal) => {
     deleteWorkflow: vi.fn(async () => undefined),
     runWorkflow: vi.fn(async () => ({ id: "run-1" })),
     listWorkflowRuns: vi.fn(async () => []),
+    shadowWorkflowRun: vi.fn(async () => ({ before: [], after: [], definition_version: 1 })),
   };
 });
 
@@ -208,6 +209,26 @@ describe("自动化模块", () => {
 
     fireEvent.click(within(sheet).getByRole("button", { name: "保存" }));
     expect(await within(sheet).findByText("请填写名称")).toBeTruthy();
+  });
+
+  it("未保存的步骤可直接试跑，不触发保存或派工", async () => {
+    const { listWorkflowRuns, shadowWorkflowRun, runWorkflow } = await import("@/lib/workflows");
+    vi.mocked(runWorkflow).mockClear();
+    vi.mocked(updateWorkflow).mockClear();
+    vi.mocked(listWorkflowRuns).mockResolvedValue([{
+      id: "r1", workspace_id: "w1", workflow_id: "wf1", status: "succeeded", trigger: "manual",
+      input: "", output: "", error: "", created_at: "2026-11-12T01:00:00Z", definition_version: 1,
+    }]);
+    wrap(<AutomationsPage id="wf1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const instruction = await screen.findByDisplayValue("拉取昨天的结算流水。");
+    fireEvent.change(instruction, { target: { value: "检查本周流水。" } });
+    fireEvent.click(screen.getByRole("button", { name: "影子试跑" }));
+    expect(await screen.findByText("路径一致")).toBeTruthy();
+    expect(vi.mocked(shadowWorkflowRun).mock.calls[0]?.[4]?.steps[0]?.instruction).toBe("检查本周流水。");
+    expect(updateWorkflow).not.toHaveBeenCalled();
+    expect(runWorkflow).not.toHaveBeenCalled();
+    vi.mocked(listWorkflowRuns).mockResolvedValue([]);
   });
 
   it("关闭创建话题后保存 hide_topic", async () => {

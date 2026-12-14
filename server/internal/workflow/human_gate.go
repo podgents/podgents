@@ -214,12 +214,12 @@ func (s *Service) ResolveGateTx(ctx context.Context, tx pgx.Tx, workspaceID stri
 
 // Gate predicates bypass both the helper model and textual matching. In
 // particular an earlier confirmation or a note cannot approve a later request.
-func (ex *execution) gateDecision(condition string) (bool, error) {
-	if ex.gate == nil {
+func (g *GateResult) matches(condition string) (bool, error) {
+	if g == nil {
 		return false, fmt.Errorf("workflow: no human decision")
 	}
 	if condition == "gate.approved" {
-		return ex.gate.Decision == "confirmed" || ex.gate.Decision == "submitted", nil
+		return g.Decision == "confirmed" || g.Decision == "submitted", nil
 	}
 	key, want, ok := strings.Cut(condition, "==")
 	if !ok {
@@ -227,10 +227,10 @@ func (ex *execution) gateDecision(condition string) (bool, error) {
 	}
 	key, want = strings.TrimSpace(key), strings.TrimSpace(want)
 	if key == "gate.decision" {
-		return ex.gate.Decision == want, nil
+		return g.Decision == want, nil
 	}
 	if name, ok := strings.CutPrefix(key, "gate.values."); ok && name != "" {
-		value, exists := ex.gate.Values[name]
+		value, exists := g.Values[name]
 		return exists && fmt.Sprint(value) == want, nil
 	}
 	return false, invalid("condition", "invalid_gate_predicate")

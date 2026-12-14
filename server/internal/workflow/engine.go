@@ -1194,24 +1194,30 @@ func (ex *execution) renderInstruction(instruction string) string {
 	return rendered
 }
 
+const (
+	contextSeparator = "\n\n---\n\n"
+	contextLimit     = 12000
+)
+
 func (ex *execution) contextText() string {
-	if len(ex.outputs) == 0 {
-		return ""
-	}
-	// Prefer recent output after a gate; a long earlier response must not
-	// crowd the decision out of the helper model's context.
+	// Prefer recent output after an approval, so a long earlier response
+	// cannot crowd the decision out of the helper model's context.
 	if ex.gate != nil {
-		var recent []string
-		remaining := 12000
-		for i := len(ex.outputs) - 1; i >= 0 && remaining > 0; i-- {
-			output := truncateRunes(ex.outputs[i], remaining)
-			recent = append(recent, output)
-			remaining -= utf8.RuneCountInString(output) + 7
-		}
-		slices.Reverse(recent)
-		return strings.Join(recent, "\n\n---\n\n")
+		return strings.Join(recentOutputs(ex.outputs), contextSeparator)
 	}
-	return truncateRunes(strings.Join(ex.outputs, "\n\n---\n\n"), 12000)
+	return truncateRunes(strings.Join(ex.outputs, contextSeparator), contextLimit)
+}
+
+func recentOutputs(outputs []string) []string {
+	var recent []string
+	remaining := contextLimit
+	for i := len(outputs) - 1; i >= 0 && remaining > 0; i-- {
+		output := truncateRunes(outputs[i], remaining)
+		recent = append(recent, output)
+		remaining -= utf8.RuneCountInString(output) + len(contextSeparator)
+	}
+	slices.Reverse(recent)
+	return recent
 }
 
 // evaluate asks the helper model for a yes/no decision. When the helper model is disabled or
@@ -1219,7 +1225,7 @@ func (ex *execution) contextText() string {
 // else is reported as unavailable instead of silently choosing a branch.
 func (ex *execution) evaluate(condition string) (bool, error) {
 	if strings.HasPrefix(condition, "gate.") {
-		return ex.gateDecision(condition)
+		return ex.gate.matches(condition)
 	}
 	contextText := ex.contextText()
 	if ex.service.llm != nil && ex.service.llm.Enabled() {
@@ -1258,37 +1264,46 @@ func parseDecision(answer string) (bool, bool) {
 }
 
 func localDecision(condition, contextText string) (bool, bool) {
+	value, ok, _ := explainLocalDecision(condition, contextText)
+	return value, ok
+}
+
+type decisionEvidence struct {
+	match   string
+	noMatch bool // Only a quoted search can report a missing fragment.
+}
+
+func explainLocalDecision(condition, contextText string) (value, decided bool, evidence decisionEvidence) {
 	text := strings.ToLower(condition)
 	quoted := quotedFragments(condition)
 	negative := containsAny(text, "不包含", "不含", "没有包含", "没有提到", "does not contain", "not contain", "doesn't contain", "not include", "without")
 	positive := containsAny(text, "包含", "含有", "提到", "出现", "contains", "includes", "mentions")
 	if len(quoted) > 0 && (positive || negative) {
-		matched := false
 		lowerContext := strings.ToLower(contextText)
 		for _, fragment := range quoted {
 			if strings.Contains(lowerContext, strings.ToLower(fragment)) {
-				matched = true
-				break
+				return !negative, true, decisionEvidence{match: fragment}
 			}
 		}
-		if negative {
-			return !matched, true
-		}
-		return matched, true
+		return negative, true, decisionEvidence{noMatch: true}
 	}
 	if containsAny(text, "不为空", "有内容", "not empty", "non-empty") {
-		return strings.TrimSpace(contextText) != "", true
+		return strings.TrimSpace(contextText) != "", true, decisionEvidence{}
 	}
 	if containsAny(text, "为空", "没有内容", "empty", "blank") {
-		return strings.TrimSpace(contextText) == "", true
+		return strings.TrimSpace(contextText) == "", true, decisionEvidence{}
 	}
-	if containsAny(text, "成功", "succeeded", "successful") {
-		return strings.TrimSpace(contextText) != "" && !containsAny(strings.ToLower(contextText), "失败", "failed", "error"), true
+	success := containsAny(text, "成功", "succeeded", "successful")
+	if success || containsAny(text, "失败", "failed", "error") {
+		lowerContext := strings.ToLower(contextText)
+		for _, fragment := range []string{"失败", "failed", "error"} {
+			if strings.Contains(lowerContext, fragment) {
+				return !success, true, decisionEvidence{match: fragment}
+			}
+		}
+		return success && strings.TrimSpace(contextText) != "", true, decisionEvidence{}
 	}
-	if containsAny(text, "失败", "failed", "error") {
-		return containsAny(strings.ToLower(contextText), "失败", "failed", "error"), true
-	}
-	return false, false
+	return false, false, decisionEvidence{}
 }
 
 func quotedFragments(value string) []string {
