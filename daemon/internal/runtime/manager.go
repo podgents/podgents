@@ -173,8 +173,8 @@ func (m *Manager) Run(ctx context.Context) error {
 		m.loopsMu.Lock()
 		for workspaceID, cancel := range m.loops {
 			if !seen[workspaceID] {
+				// Only the exiting heartbeat removes its entry, before a replacement starts.
 				cancel()
-				delete(m.loops, workspaceID)
 			}
 		}
 		m.loopsMu.Unlock()
@@ -311,34 +311,21 @@ const SkillProbeInterval = 5 * time.Second
 // needs them (import dialog, agent skills page); the daemon scans local tool skill directories
 // and reports once, doing no scanning while idle.
 func (m *Manager) probeLoop(ctx context.Context, workspaceID string) {
-	ticker := time.NewTicker(SkillProbeInterval)
+	m.pollRegistration(ctx, workspaceID, SkillProbeInterval, "skill_probe_failed", m.claimAndReportSkills)
+}
+
+// The parent heartbeat owns the workspace lifetime. A missing or revoked registration
+// can be replaced before the parent notices, so both probes re-read it on every tick.
+func (m *Manager) pollRegistration(ctx context.Context, workspaceID string, interval time.Duration, failureEvent string, poll func(context.Context, registration.Registration) error) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
+	for ctx.Err() == nil {
 		item, ok, err := m.registration(workspaceID)
-		if err != nil || !ok {
-			return
-		}
-		// Skip probe polling while the heartbeat is backing off: avoid repeating requests and
-		// flooding logs every 5s while the control plane is unreachable; the heartbeat loop
-		// handles recovery and probing resumes after a successful heartbeat.
-		if item.State == "unreachable" {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
+		if err == nil && ok && item.MachineToken != "" && item.State != "unreachable" {
+			if err := poll(ctx, item); err != nil && !errors.Is(err, ErrRevoked) {
+				m.log("debug", failureEvent, "workspace_id", workspaceID,
+					"error", registration.SanitizeError(errorSummary(err), item.MachineToken))
 			}
-			continue
-		}
-		if err := m.claimAndReportSkills(ctx, item); err != nil {
-			if errors.Is(err, ErrRevoked) {
-				return
-			}
-			// Polling is frequent, so failures log at debug level to avoid log floods during outages; heartbeats record real disconnects.
-			m.log("debug", "skill_probe_failed", "workspace_id", item.WorkspaceID,
-				"error", registration.SanitizeError(errorSummary(err), item.MachineToken))
 		}
 		select {
 		case <-ctx.Done():
@@ -422,31 +409,7 @@ const BotWatcherInterval = 10 * time.Second
 
 // watcherLoop claims due command/file Bot watcher probes independently from skill probes and heartbeats.
 func (m *Manager) watcherLoop(ctx context.Context, workspaceID string) {
-	ticker := time.NewTicker(BotWatcherInterval)
-	defer ticker.Stop()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		item, ok, err := m.registration(workspaceID)
-		if err != nil || !ok {
-			return
-		}
-		if item.State != "unreachable" {
-			if err := m.claimAndReportBotWatcher(ctx, item); err != nil {
-				if errors.Is(err, ErrRevoked) {
-					return
-				}
-				m.log("debug", "bot_watcher_probe_failed", "workspace_id", item.WorkspaceID,
-					"error", registration.SanitizeError(errorSummary(err), item.MachineToken))
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	m.pollRegistration(ctx, workspaceID, BotWatcherInterval, "bot_watcher_probe_failed", m.claimAndReportBotWatcher)
 }
 
 func (m *Manager) claimAndReportBotWatcher(ctx context.Context, item registration.Registration) error {
@@ -556,7 +519,7 @@ func (m *Manager) heartbeat(ctx context.Context, item registration.Registration)
 			return heartbeatRevoked, ErrRevoked
 		}
 		message := registration.SanitizeError(errorSummary(err), item.MachineToken)
-		_ = m.Store.Update(item.WorkspaceID, func(current *registration.Registration) {
+		_ = m.Store.UpdateIfCurrent(item, func(current *registration.Registration) {
 			current.State = "unreachable"
 			current.LastError = message
 		})
@@ -596,7 +559,7 @@ func (m *Manager) heartbeat(ctx context.Context, item registration.Registration)
 		})
 	}
 	now := time.Now().UTC()
-	_ = m.Store.Update(item.WorkspaceID, func(current *registration.Registration) {
+	_ = m.Store.UpdateIfCurrent(item, func(current *registration.Registration) {
 		current.State = "active"
 		current.LastError = ""
 		current.LastHeartbeatAt = &now

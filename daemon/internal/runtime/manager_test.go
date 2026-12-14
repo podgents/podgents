@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/podgents/podgents/daemon/internal/config"
@@ -170,6 +171,57 @@ func TestStaleRevocationCannotRemoveNewEnrollment(t *testing.T) {
 	if err != nil || !ok || got.MachineToken != current.MachineToken {
 		t.Fatalf("new enrollment lost: present=%v err=%v", ok, err)
 	}
+}
+
+func TestProbesResumeAfterRevocationAndRapidReenrollment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		m := &Manager{Store: registration.New(dir)}
+		cli := registration.New(dir)
+		old := registration.Registration{WorkspaceID: "ws", MachineToken: "old"}
+		if err := cli.Upsert(old); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var skills, watchers int
+		poll := func(_ context.Context, item registration.Registration) error {
+			skills++
+			if skills == 1 {
+				if removed, err := m.Store.RemoveIfCurrent(item); err != nil || !removed {
+					t.Errorf("revoke: removed=%v err=%v", removed, err)
+				}
+				return ErrRevoked
+			}
+			if item.MachineToken != "new" {
+				t.Error("probe used old binding")
+			}
+			return nil
+		}
+		go m.pollRegistration(ctx, "ws", SkillProbeInterval, "skill_probe_failed", poll)
+		synctest.Wait()
+		// The sibling also observes the missing registration. Neither probe
+		// should require the parent heartbeat to restart it.
+		go m.pollRegistration(ctx, "ws", BotWatcherInterval, "bot_watcher_probe_failed", func(_ context.Context, item registration.Registration) error {
+			watchers++
+			if item.MachineToken != "new" {
+				t.Error("watcher used old binding")
+			}
+			return nil
+		})
+		synctest.Wait()
+		if watchers != 0 || skills != 1 {
+			t.Fatalf("polls while unregistered: skills=%d watchers=%d", skills, watchers)
+		}
+		if err := cli.Upsert(registration.Registration{WorkspaceID: "ws", MachineToken: "new"}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(BotWatcherInterval)
+		synctest.Wait()
+		if skills < 2 || watchers != 1 {
+			t.Fatalf("not all probes resumed: skills=%d watchers=%d", skills, watchers)
+		}
+	})
 }
 
 func TestConvertDetectionsPreservesUnknownAuthentication(t *testing.T) {
