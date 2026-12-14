@@ -913,6 +913,10 @@ func (s *Service) ListRuns(ctx context.Context, workspaceID, workflowID, viewerI
 
 // GetRun returns one execution with its step trace.
 func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, viewerID string) (Run, error) {
+	return s.getRun(ctx, workspaceID, workflowID, runID, viewerID, nil)
+}
+
+func (s *Service) getRun(ctx context.Context, workspaceID, workflowID, runID, viewerID string, limit *int) (Run, error) {
 	if err := s.requireMember(ctx, workspaceID, viewerID); err != nil {
 		return Run{}, err
 	}
@@ -925,9 +929,9 @@ func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, vi
 	run, err := scanRun(s.pool.QueryRow(ctx, `
 		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
 		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
-		       definition_version, '{}'::jsonb, created_at, started_at, finished_at
+		       definition_version, CASE WHEN $4 THEN definition ELSE '{}'::jsonb END, created_at, started_at, finished_at
 		FROM workflow_runs
-		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3`, workspaceID, workflowID, runID))
+		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3`, workspaceID, workflowID, runID, limit != nil))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, notFound()
 	}
@@ -939,7 +943,7 @@ func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, vi
 		       coalesce(decision_id::text, ''), created_at, started_at, finished_at
 		FROM workflow_run_steps
 		WHERE workspace_id = $1 AND run_id = $2
-		ORDER BY created_at`, workspaceID, runID)
+		ORDER BY created_at LIMIT $3`, workspaceID, runID, limit)
 	if err != nil {
 		return Run{}, unavailable()
 	}

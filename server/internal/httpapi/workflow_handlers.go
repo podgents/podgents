@@ -183,6 +183,27 @@ func (s *Server) handleGetWorkflowRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (s *Server) handleShadowRun(w http.ResponseWriter, r *http.Request) {
+	if s.Workflows == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	var body workflow.ShadowRequest
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	result, err := s.Workflows.ShadowRun(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "workflow_id"), pathParam(r, "run_id"), principal.UserID, body)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, result)
+}
+
 // handleDuplicateWorkflow copies a recipe into a new disabled recipe owned by the caller.
 func (s *Server) handleDuplicateWorkflow(w http.ResponseWriter, r *http.Request) {
 	if s.Workflows == nil {
