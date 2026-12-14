@@ -723,6 +723,18 @@ export function buildToolWaterfall(
     };
   }
 
+  const stepsByName = new Map<string, RunLogStep[]>();
+  for (const step of toolSteps) {
+    const key = normalizeToolKey(step.tool || splitToolText(step.text, step.tool).name);
+    const bucket = stepsByName.get(key) ?? [];
+    bucket.push(step);
+    stepsByName.set(key, bucket);
+  }
+  const ambiguousLogTools = new Set<string>();
+  for (const [key, bucket] of stepsByName.entries()) {
+    if (hasOverlappingSteps(bucket)) ambiguousLogTools.add(key);
+  }
+
   const parsedStart = runStartedAt ? new Date(runStartedAt).getTime() : Number.NaN;
   const firstStepAt = new Date(toolSteps[0]!.at).getTime();
   const originMs = !Number.isNaN(parsedStart) ? parsedStart : !Number.isNaN(firstStepAt) ? firstStepAt : 0;
@@ -733,8 +745,29 @@ export function buildToolWaterfall(
   let slowestMs = 0;
 
   const rawItems = toolSteps.map((step, index) => {
+    const { name, summary } = splitToolText(step.text, step.tool);
+    const toolKey = normalizeToolKey(step.tool || name);
+    const ambiguous = ambiguousLogTools.has(toolKey);
     const startAt = new Date(step.at).getTime();
     const startMs = !Number.isNaN(startAt) ? Math.max(0, startAt - originMs) : index * 100;
+
+    if (ambiguous) {
+      // Overlapping same-named log calls cannot reliably attribute FIFO results; keep start info only.
+      if (startMs > maxEndMs) maxEndMs = startMs;
+      return {
+        key: step.key,
+        index: index + 1,
+        name: name || "Tool",
+        summary,
+        status: "ok" as WaterfallStatus,
+        rawStatus: undefined,
+        startMs,
+        durationMs: 0,
+        ambiguous: true,
+        output: undefined,
+      };
+    }
+
     const durationMs = stepDurationMs(step) ?? 0;
     const endMs = startMs + Math.max(durationMs, 1);
     if (endMs > maxEndMs) maxEndMs = endMs;
@@ -744,7 +777,6 @@ export function buildToolWaterfall(
     if (status === "error" || status === "denied") failedCount += 1;
     if (durationMs > slowestMs) slowestMs = durationMs;
 
-    const { name, summary } = splitToolText(step.text, step.tool);
     return {
       key: step.key,
       index: index + 1,
@@ -754,6 +786,7 @@ export function buildToolWaterfall(
       rawStatus: step.status,
       startMs,
       durationMs,
+      ambiguous: false,
       output: step.result?.trim() || undefined,
     };
   });
@@ -763,10 +796,20 @@ export function buildToolWaterfall(
     const share = totalToolMs > 0 ? item.durationMs / totalToolMs : 0;
     const offsetPct = Math.min(96, (item.startMs / totalSpanMs) * 100);
     return {
-      ...item,
+      key: item.key,
+      index: item.index,
+      name: item.name,
+      summary: item.summary,
+      status: item.status,
+      rawStatus: item.rawStatus,
+      startMs: item.startMs,
+      durationMs: item.durationMs,
+      output: item.output,
       offsetPct,
-      widthPct: Math.max(2, Math.min(100 - offsetPct, (Math.max(item.durationMs, totalSpanMs * 0.02) / totalSpanMs) * 100)),
-      isSlow: item.durationMs > 0 && (item.durationMs >= SLOW_DURATION_MS || (rawItems.length > 1 && share >= SLOW_SHARE_RATIO)),
+      widthPct: item.ambiguous
+        ? 0
+        : Math.max(2, Math.min(100 - offsetPct, (Math.max(item.durationMs, totalSpanMs * 0.02) / totalSpanMs) * 100)),
+      isSlow: !item.ambiguous && item.durationMs > 0 && (item.durationMs >= SLOW_DURATION_MS || (rawItems.length > 1 && share >= SLOW_SHARE_RATIO)),
     };
   });
 

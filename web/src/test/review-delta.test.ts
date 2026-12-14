@@ -324,6 +324,38 @@ describe("reviewDelta core", () => {
     expect(waterfall.items[0]?.durationMs).toBe(3000);
     expect(waterfall.items[1]?.durationMs).toBe(800);
     expect(waterfall.timingMode).toBe("duration");
+
+    // Pure log-only branch (active run with empty tool_calls) also drops ambiguous outcomes/timing/output for overlapping same-named calls.
+    const readStep: RunLogStep = {
+      key: "c0",
+      kind: "tool",
+      at: "2026-12-14T10:00:00.200Z",
+      endAt: "2026-12-14T10:00:00.700Z",
+      text: "Read: index.ts",
+      tool: "Read",
+      status: "succeeded",
+      result: "file body",
+      failed: false,
+      lines: 2,
+    };
+    const logsOnly = buildToolWaterfall([], [readStep, ...overlappingLogs], "2026-12-14T10:00:00.000Z");
+    expect(logsOnly.source).toBe("logs");
+    expect(logsOnly.failedCount).toBe(0);
+    expect(logsOnly.totalToolMs).toBe(500);
+    // Non-overlapping Read retains full duration and output.
+    expect(logsOnly.items[0]?.durationMs).toBe(500);
+    expect(logsOnly.items[0]?.output).toBe("file body");
+    // Overlapping Bash calls keep start metadata only, without misattributed failure/output/duration.
+    expect(logsOnly.items[1]?.summary).toBe("cmd-1");
+    expect(logsOnly.items[1]?.startMs).toBe(1000);
+    expect(logsOnly.items[1]?.status).toBe("ok");
+    expect(logsOnly.items[1]?.durationMs).toBe(0);
+    expect(logsOnly.items[1]?.widthPct).toBe(0);
+    expect(logsOnly.items[1]?.output).toBeUndefined();
+    expect(logsOnly.items[2]?.summary).toBe("cmd-2");
+    expect(logsOnly.items[2]?.status).toBe("ok");
+    expect(logsOnly.items[2]?.durationMs).toBe(0);
+    expect(logsOnly.items[2]?.output).toBeUndefined();
   });
 
   it("attributes each cited file to its own rounds and suppresses single-agent @mention on mixed-author selections", () => {
