@@ -967,6 +967,173 @@ func (inv *invocation) ingressAction(action string) int {
 			url.PathEscape(ingressID)+"/"+action, nil, nil)
 }
 
+func runDNSProviderList(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	spec := listSpec{
+		path:    "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/dns-providers",
+		columns: []string{"id", "name"},
+	}
+	return inv.runList(spec, nil)
+}
+
+func runDNSCredentialList(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	spec := listSpec{
+		path:    "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/dns-credentials",
+		columns: []string{"id", "name", "provider", "bound_certificate_count", "updated_at"},
+	}
+	return inv.runList(spec, nil)
+}
+
+func runDNSCredentialGet(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	credentialID, err := inv.requireArg(0, "credential-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodGet,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/dns-credentials/"+
+			url.PathEscape(credentialID), nil, nil)
+}
+
+// parseDNSCredentialSecret parses a write-only secret payload into provider fields.
+// Accepts JSON object, key=value lines, or a raw API token when provider is cloudflare.
+func parseDNSCredentialSecret(provider, raw string) (map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, &cli.UsageError{Code: "cli.usage", Reason: "empty_secret",
+			Details: map[string]any{"field": "credentials"}}
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		out := map[string]string{}
+		if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+			return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_secret_json",
+				Details: map[string]any{"field": "credentials"}}
+		}
+		return out, nil
+	}
+	if strings.Contains(trimmed, "=") {
+		out := map[string]string{}
+		for _, line := range strings.Split(trimmed, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			k, v, ok := strings.Cut(line, "=")
+			if !ok || strings.TrimSpace(k) == "" {
+				return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_secret_format",
+					Details: map[string]any{"field": "credentials"}}
+			}
+			out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), "cloudflare") {
+		return map[string]string{"api_token": trimmed}, nil
+	}
+	return nil, &cli.UsageError{Code: "cli.usage", Reason: "expected_json_or_kv_secret",
+		Details: map[string]any{"provider": provider}}
+}
+
+func runDNSCredentialCreate(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	name, err := inv.requireFlag("name", "--name")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	provider, err := inv.requireFlag("provider", "--provider")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	rawSecret, err := inv.readSecret("dns-credentials", "DNS provider credentials (JSON or key=value lines)")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	creds, err := parseDNSCredentialSecret(provider, rawSecret)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body := map[string]any{
+		"name":        name,
+		"provider":    provider,
+		"credentials": creds,
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/dns-credentials", nil, body)
+}
+
+func runDNSCredentialUpdate(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	credentialID, err := inv.requireArg(0, "credential-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body := map[string]any{}
+	if name := strings.TrimSpace(inv.flags.String("name")); name != "" {
+		body["name"] = name
+	}
+	if rawSecret, err := inv.optionalSecret("dns-credentials"); err != nil {
+		return inv.out.Error(err)
+	} else if rawSecret != "" {
+		// Fetch current provider so raw cloudflare tokens can be accepted during rotation.
+		currentRaw, _, getErr := inv.call(http.MethodGet,
+			"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/dns-credentials/"+url.PathEscape(credentialID),
+			nil, nil)
+		if getErr != nil {
+			return inv.out.Error(getErr)
+		}
+		var current struct {
+			Provider string `json:"provider"`
+		}
+		_ = json.Unmarshal(currentRaw, &current)
+		creds, parseErr := parseDNSCredentialSecret(current.Provider, rawSecret)
+		if parseErr != nil {
+			return inv.out.Error(parseErr)
+		}
+		body["credentials"] = creds
+	}
+	if len(body) == 0 {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "nothing_to_update"})
+	}
+	return inv.record(http.MethodPatch,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/dns-credentials/"+
+			url.PathEscape(credentialID), nil, body)
+}
+
+func runDNSCredentialDelete(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if err := inv.requireYes("dns-credential delete"); err != nil {
+		return inv.out.Error(err)
+	}
+	credentialID, err := inv.requireArg(0, "credential-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodDelete,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/dns-credentials/"+
+			url.PathEscape(credentialID), nil, nil)
+}
+
 func runCertificateList(inv *invocation) int {
 	workspaceID, err := inv.ws()
 	if err != nil {
@@ -974,7 +1141,7 @@ func runCertificateList(inv *invocation) int {
 	}
 	spec := listSpec{
 		path:    "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/certificates",
-		columns: []string{"id", "name", "domains", "not_after", "fingerprint"},
+		columns: []string{"id", "name", "source", "state", "renewal_status", "domains", "not_after"},
 	}
 	return inv.runList(spec, nil)
 }
@@ -1018,6 +1185,161 @@ func runCertificateImport(inv *invocation) int {
 	}
 	return inv.record(http.MethodPost,
 		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/certificates", nil, body)
+}
+
+func (inv *invocation) awaitCertificate(workspaceID, certificateID string) (json.RawMessage, error) {
+	deadline := time.Now().Add(inv.timeout() * 20)
+	var last json.RawMessage
+	for {
+		raw, _, err := inv.call(http.MethodGet,
+			"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/certificates/"+url.PathEscape(certificateID),
+			nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		last = raw
+		var cert struct {
+			RenewalStatus string `json:"renewal_status"`
+		}
+		if err := json.Unmarshal(raw, &cert); err != nil {
+			return nil, &cli.LocalError{Err: err}
+		}
+		if cert.RenewalStatus != "issuing" && cert.RenewalStatus != "renewing" {
+			return raw, nil
+		}
+		if time.Now().After(deadline) {
+			return last, &cli.LocalError{Err: fmt.Errorf(
+				"certificate %s still %q after waiting; inspect with `podgents certificate get %s`",
+				certificateID, cert.RenewalStatus, certificateID)}
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func runCertificateIssue(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	name, err := inv.requireFlag("name", "--name")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	dnsCredID, err := inv.requireFlag("dns-credential", "--dns-credential")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	domains := inv.flags.Strings("domain")
+	if len(domains) == 0 {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag",
+			Details: map[string]any{"flag": "--domain"}})
+	}
+	autoRenew := !inv.flags.Bool("no-auto-renew")
+	body := map[string]any{
+		"name":              name,
+		"domains":           domains,
+		"dns_credential_id": dnsCredID,
+		"auto_renew":        autoRenew,
+	}
+	if email := strings.TrimSpace(inv.flags.String("email")); email != "" {
+		body["acme_email"] = email
+	}
+	if dir := strings.TrimSpace(inv.flags.String("directory")); dir != "" {
+		body["acme_directory"] = dir
+	}
+	if days := inv.flags.Int("renew-before-days"); days > 0 {
+		body["renew_before_days"] = days
+	}
+	raw, _, err := inv.call(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/certificates/issue", nil, body)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if inv.flags.Bool("wait") {
+		var created struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(raw, &created)
+		if created.ID != "" {
+			waited, waitErr := inv.awaitCertificate(workspaceID, created.ID)
+			if waitErr != nil {
+				return inv.out.Error(waitErr)
+			}
+			raw = waited
+		}
+	}
+	return inv.outputRecord(raw)
+}
+
+func runCertificateUpdate(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	certificateID, err := inv.requireArg(0, "certificate-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	body := map[string]any{}
+	if cred := strings.TrimSpace(inv.flags.String("dns-credential")); cred != "" {
+		body["dns_credential_id"] = cred
+	}
+	if inv.flags.Changed("email") {
+		body["acme_email"] = strings.TrimSpace(inv.flags.String("email"))
+	}
+	if inv.flags.Bool("auto-renew") {
+		body["auto_renew"] = true
+	} else if inv.flags.Bool("no-auto-renew") {
+		body["auto_renew"] = false
+	}
+	if days := inv.flags.Int("renew-before-days"); days > 0 {
+		body["renew_before_days"] = days
+	}
+	if len(body) == 0 {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "nothing_to_update"})
+	}
+	return inv.record(http.MethodPatch,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/certificates/"+
+			url.PathEscape(certificateID), nil, body)
+}
+
+func runCertificateRenew(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	certificateID, err := inv.requireArg(0, "certificate-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	raw, _, err := inv.call(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/certificates/"+
+			url.PathEscape(certificateID)+"/renew", nil, nil)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	if inv.flags.Bool("wait") {
+		waited, waitErr := inv.awaitCertificate(workspaceID, certificateID)
+		if waitErr != nil {
+			return inv.out.Error(waitErr)
+		}
+		raw = waited
+	}
+	return inv.outputRecord(raw)
+}
+
+func runCertificateSync(inv *invocation) int {
+	workspaceID, err := inv.ws()
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	certificateID, err := inv.requireArg(0, "certificate-id")
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	return inv.record(http.MethodPost,
+		"/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/certificates/"+
+			url.PathEscape(certificateID)+"/sync", nil, nil)
 }
 
 func runCertificateDelete(inv *invocation) int {

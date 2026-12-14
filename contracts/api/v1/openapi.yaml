@@ -6213,6 +6213,109 @@ paths:
                   ingress: { $ref: "#/components/schemas/IngressRoute" }
                   operation: { $ref: "#/components/schemas/ClusterOperation" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/dns-providers:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+    get:
+      tags: [infra]
+      operationId: listDNSProviders
+      summary: 支持的 DNS-01 服务商列表
+      responses:
+        "200":
+          description: DNS 服务商定义
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DNSProviderSpec" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/dns-credentials:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+    get:
+      tags: [infra]
+      operationId: listDNSCredentials
+      summary: DNS 凭据列表（密钥只写不回显）
+      responses:
+        "200":
+          description: DNS 凭据元数据
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DNSCredential" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [infra]
+      operationId: createDNSCredential
+      summary: 新增 DNS 服务商凭据（密钥只写）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, provider, credentials]
+              properties:
+                name: { type: string, maxLength: 120 }
+                provider: { type: string, enum: [cloudflare, alidns, dnspod] }
+                credentials:
+                  type: object
+                  writeOnly: true
+                  additionalProperties: { type: string }
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DNSCredential" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/dns-credentials/{credential_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/DNSCredentialID" }
+    get:
+      tags: [infra]
+      operationId: getDNSCredential
+      summary: DNS 凭据详情（不含密钥）
+      responses:
+        "200":
+          description: DNS 凭据元数据
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DNSCredential" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [infra]
+      operationId: updateDNSCredential
+      summary: 修改名称或轮换 DNS 凭据密钥
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 120 }
+                credentials:
+                  type: object
+                  writeOnly: true
+                  additionalProperties: { type: string }
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DNSCredential" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [infra]
+      operationId: deleteDNSCredential
+      summary: 删除 DNS 凭据（仍被证书引用时拒绝）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204": { description: 已删除并清理密钥引用 }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/certificates:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -6252,6 +6355,35 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Certificate" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/certificates/issue:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+    post:
+      tags: [infra]
+      operationId: issueCertificate
+      summary: 通过 ACME DNS-01 自动签发证书
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, domains, dns_credential_id]
+              properties:
+                name: { type: string, maxLength: 120 }
+                domains: { type: array, items: { type: string } }
+                dns_credential_id: { type: string }
+                acme_directory: { type: string }
+                acme_email: { type: string }
+                auto_renew: { type: boolean, default: true }
+                renew_before_days: { type: integer, minimum: 1, maximum: 60, default: 30 }
+      responses:
+        "202":
+          description: 已接受并开始后台签发
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Certificate" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/certificates/{certificate_id}:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -6267,13 +6399,68 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Certificate" }
         default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [infra]
+      operationId: updateCertificate
+      summary: 更新 ACME 证书自动续签配置
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dns_credential_id: { type: string }
+                acme_email: { type: string }
+                auto_renew: { type: boolean }
+                renew_before_days: { type: integer, minimum: 1, maximum: 60 }
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Certificate" }
+        default: { $ref: "#/components/responses/Error" }
     delete:
       tags: [infra]
       operationId: deleteCertificate
-      summary: 删除证书（仍被入口引用时拒绝）
+      summary: 删除证书（仍被入口引用或续签中时拒绝）
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
         "204": { description: 已删除并清理私钥引用 }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/certificates/{certificate_id}/renew:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/CertificateID" }
+    post:
+      tags: [infra]
+      operationId: renewCertificate
+      summary: 立即续签 ACME 证书并自动同步集群网关
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "202":
+          description: 已触发后台续签
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Certificate" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/certificates/{certificate_id}/sync:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/CertificateID" }
+    post:
+      tags: [infra]
+      operationId: syncCertificate
+      summary: 同步证书 TLS Secret 到所有已绑定的集群入口网关
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 同步完成后的证书状态
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Certificate" }
         default: { $ref: "#/components/responses/Error" }
   /machines/infra-operations/claim:
     post:
@@ -9089,6 +9276,11 @@ components:
       schema: { type: string }
     CertificateID:
       name: certificate_id
+      in: path
+      required: true
+      schema: { type: string }
+    DNSCredentialID:
+      name: credential_id
       in: path
       required: true
       schema: { type: string }
@@ -12257,18 +12449,63 @@ components:
               status: { type: string, enum: [supported, unsupported] }
               detail: { type: string }
         note: { type: string }
-    Certificate:
+    DNSProviderSpec:
       type: object
-      required: [id, name, domains, not_before, not_after, state, private_key_configured]
+      required: [id, name, fields]
+      properties:
+        id: { type: string, enum: [cloudflare, alidns, dnspod] }
+        name: { type: string }
+        fields:
+          type: array
+          items:
+            type: object
+            required: [key, label, secret, required]
+            properties:
+              key: { type: string }
+              label: { type: string }
+              secret: { type: boolean }
+              required: { type: boolean }
+    DNSCredential:
+      type: object
+      required: [id, name, provider, configured, bound_certificate_count]
       properties:
         id: { type: string }
         name: { type: string }
+        provider: { type: string, enum: [cloudflare, alidns, dnspod] }
+        configured: { type: boolean }
+        bound_certificate_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Certificate:
+      type: object
+      required: [id, name, source, domains, state, private_key_configured]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        source: { type: string, enum: [imported, acme] }
+        challenge_type: { type: string, enum: ["", dns01] }
+        acme_directory: { type: string }
+        acme_email: { type: string }
+        dns_credential_id: { type: string }
+        dns_credential_name: { type: string }
+        dns_provider: { type: string }
+        auto_renew: { type: boolean }
+        renew_before_days: { type: integer }
+        renewal_status: { type: string, enum: ["", idle, issuing, renewing, succeeded, failed] }
+        renewal_error: { type: string }
+        renewal_attempts: { type: integer }
+        last_renewed_at: { type: string, format: date-time }
+        last_renewal_attempt_at: { type: string, format: date-time }
+        next_renewal_at: { type: string, format: date-time }
+        last_sync_status: { type: string, enum: ["", pending, synced, partial, failed] }
+        last_sync_error: { type: string }
+        last_synced_at: { type: string, format: date-time }
         subject: { type: string }
         issuer: { type: string }
         domains: { type: array, items: { type: string } }
         not_before: { type: string, format: date-time }
         not_after: { type: string, format: date-time }
-        state: { type: string, enum: [valid, expiring, expired] }
+        state: { type: string, enum: [valid, expiring, expired, not_yet_valid, pending, failed] }
         fingerprint_sha256: { type: string }
         private_key_configured: { type: boolean }
         bound_route_count: { type: integer }
