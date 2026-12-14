@@ -298,16 +298,32 @@ describe("桌面端本地运行时", () => {
 
   it("断开单个空间时移除本地登记与归属记录，无剩余空间时停掉 Daemon", async () => {
     const onStatus = vi.fn();
-    const { runtime, child } = makeRuntime({ onStatus });
+    const exec = vi.fn(async (_command: string, args: string[]) => {
+      const dir = args[args.indexOf("--data-dir") + 1]!;
+      fs.writeFileSync(path.join(dir, "registrations.json"), JSON.stringify({ registrations: [] }));
+      return { stdout: "", stderr: "" };
+    });
+    const { runtime, child } = makeRuntime({ onStatus, exec });
     await runtime.enable(input);
     expect(runtime.status().workspaces).toEqual(["ws-1"]);
     expect(runtime.status().machineIds).toEqual({ "ws-1": "machine-1" });
 
-    const next = runtime.disable("ws-1");
+    const next = await runtime.disable("ws-1");
+    expect(exec.mock.calls[0]?.[1].slice(0, 2)).toEqual(["daemon", "unenroll"]);
+    expect(exec.mock.calls[0]?.[1].slice(-2)).toEqual(["--workspace", "ws-1"]);
     expect(next.state).toBe("idle");
     expect(next.workspaces).toBeUndefined();
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
     expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ state: "idle", piVersion: "1.5.2" }));
+  });
+
+  it("keeps the enrollment and owner when the bundled unenroll command fails", async () => {
+    const { runtime } = makeRuntime({ exec: vi.fn().mockRejectedValue(new Error("unenroll failed")) });
+    await runtime.enable(input);
+    await expect(runtime.keepStandalone("ws-1")).rejects.toThrow("unenroll failed");
+    expect(runtime.status().owners?.["ws-1"]).toBe("user-1");
+    expect(runtime.status().workspaces).toEqual(["ws-1"]);
+    expect(runtime.status().standaloneWorkspaces).toBeUndefined();
   });
 
   it("一次性令牌走环境变量，不进入命令行参数", async () => {
@@ -481,7 +497,7 @@ describe("桌面端本地运行时", () => {
       onStatus: (next) => updates.push({ state: next.state, standaloneWorkspaces: next.standaloneWorkspaces }),
     });
 
-    const kept = runtime.keepStandalone("ws-1");
+    const kept = await runtime.keepStandalone("ws-1");
     expect(kept.state).toBe("idle");
     expect(kept.standaloneWorkspaces).toEqual(["ws-1"]);
     expect(runtime.status().standaloneWorkspaces).toEqual(["ws-1"]);

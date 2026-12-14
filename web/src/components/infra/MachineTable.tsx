@@ -167,8 +167,10 @@ export function MachineTable({
               {canManage && !revoked && managesOwnDaemon(machine) && view === "cards" ? (
                 <span
                   className={cn(
-                    "absolute right-3.5 top-3.5 z-30 hidden items-center desk:flex",
-                    isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
+                    "absolute right-3.5 top-3.5 z-30 flex items-center",
+                    isSelected
+                      ? "opacity-100"
+                      : "opacity-100 desk:opacity-0 desk:group-hover:opacity-100 desk:group-focus-within:opacity-100 [@media(hover:none)]:opacity-95",
                   )}
                 >
                   <Checkbox

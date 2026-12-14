@@ -411,6 +411,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
         }}
         config={session.config}
         workflowId={current.id}
+        canManage={canManage}
         workflowName={current.name || t("automation.title")}
       />
     </>

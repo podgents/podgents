@@ -90,6 +90,23 @@ body.col-resizing * {
   grid-template-columns: minmax(0, 1fr) 384px;
 }
 
+.chat-layout.is-compact-rail {
+  grid-template-columns: minmax(0, 1fr) 304px;
+}
+
+.chat-layout.is-compact-rail.no-detail {
+  grid-template-columns: minmax(0, 1fr) 0px;
+}
+
+.chat-layout.is-compact-rail.has-stage {
+  grid-template-columns: minmax(0, 1fr) 384px;
+}
+
+.chat-layout.is-compact-rail > .topic-list,
+.chat-layout.is-compact-rail > .chat-split {
+  display: none;
+}
+
 .topic-list {
   border-right: 1px solid var(--line-soft);
   background: var(--surface-2);
@@ -595,7 +612,11 @@ body.col-resizing * {
 }
 
 @media (min-width: 761px) {
-  .chat-head-minimal {
+  .chat-head-minimal:not([data-compact-rail="true"]) {
+    display: none;
+  }
+
+  .chat-head-minimal[data-compact-rail="true"] .right {
     display: none;
   }
 }
@@ -641,11 +662,15 @@ body.col-resizing * {
   min-width: 0;
 }
 
+.chat-title > .chat-nav-btn {
+  flex: none;
+}
+
 .chat-title > .presence {
   order: 2;
   margin-left: auto;
-  /* The strip keeps its size and clips its own overflow: a crowded header never covers the actions. */
-  flex: 0 0 auto;
+  /* Allow the presence strip to shrink before clipping trailing actions on narrow containers. */
+  flex: 0 1 auto;
   min-width: 0;
   flex-wrap: nowrap;
   overflow: hidden;
@@ -654,11 +679,26 @@ body.col-resizing * {
   margin-block: -3px;
 }
 
+.chat-title > .chat-row-break {
+  display: none;
+}
+
 /* Stopping every run stays reachable while the presence strip gives way. */
 .chat-title > .pres-stop {
   order: 2;
   margin-left: 2px;
   flex: none;
+}
+
+.chat-title .chat-secondary-actions {
+  order: 3;
+  margin-left: 6px;
+  flex: none;
+  gap: 6px;
+}
+
+.chat-title .chat-secondary-actions[data-has-stage="true"] + .right {
+  margin-left: 0;
 }
 
 .chat-title .right {
@@ -706,6 +746,80 @@ body.col-resizing * {
     .chat-title > .presence > .pres-user,
     .chat-title > .presence > .pres-sep {
       display: none;
+    }
+  }
+
+  /* When the conversation pane itself is narrow (e.g. tablet split view or narrow desktop window),
+     fold status, presence, stop, and stage onto a compact second row so title and trailing actions
+     (stop, stage, search, detail) stay visible and clickable without clipping. */
+  @container chat (max-width: 600px) {
+    .chat-title {
+      flex-wrap: wrap;
+      row-gap: 4px;
+      column-gap: 6px;
+    }
+
+    .chat-title > .chat-nav-btn {
+      order: 1;
+      flex: none;
+    }
+
+    .chat-title-name {
+      order: 1;
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    .chat-title-input {
+      order: 1;
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    .chat-title .right {
+      order: 2;
+      margin-left: auto;
+      gap: 4px;
+    }
+
+    .chat-title > .chat-row-break {
+      display: block;
+      order: 3;
+      flex: 0 0 100%;
+      height: 0;
+      margin: -2px 0;
+    }
+
+    .chat-title > .chat-status {
+      display: inline-flex;
+      order: 4;
+      flex: none;
+    }
+
+    .chat-title > .chat-nav-btn {
+  flex: none;
+}
+
+.chat-title > .presence {
+      order: 4;
+      flex: 1 1 0;
+      width: auto;
+      min-width: 0;
+      margin-left: 0;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .chat-title > .pres-stop {
+      order: 4;
+      margin-left: 0;
+    }
+
+    .chat-title .chat-secondary-actions {
+      order: 5;
+      margin-left: auto;
+      gap: 4px;
     }
   }
 }
@@ -955,8 +1069,8 @@ body.col-resizing * {
 }
 
 .live-md-check-on {
-  border-color: var(--brand-500);
-  background: var(--brand-500);
+  border-color: var(--brand-solid);
+  background: var(--brand-solid);
 }
 
 .live-md-check-on::after {
@@ -1087,7 +1201,7 @@ body.col-resizing * {
 
 .md li > input[type="checkbox"] {
   margin: 0 6px 0 0;
-  accent-color: var(--brand-500);
+  accent-color: var(--brand-solid);
   vertical-align: -1px;
 }
 
@@ -1912,16 +2026,29 @@ a.ppl-chip:focus-visible {
 
   .chat-title {
     flex-wrap: wrap;
-    gap: 6px 8px;
+    row-gap: 4px;
+    column-gap: 4px;
+  }
+
+  .chat-title > .chat-nav-btn {
+    order: 1;
+    flex: none;
   }
 
   .chat-title-name {
+    order: 1;
     flex: 1 1 0;
     min-width: 0;
   }
 
+  .chat-title-name .chat-title-edit {
+    display: none;
+  }
+
   .chat-title-input {
+    order: 1;
     flex: 1 1 0;
+    min-width: 0;
     font-size: 16px;
   }
 
@@ -1935,9 +2062,30 @@ a.ppl-chip:focus-visible {
     gap: 2px;
   }
 
-  .chat-title > .presence {
+  .chat-title .chat-search-desktop {
+    display: none;
+  }
+
+  .chat-title > .chat-row-break {
+    display: block;
     order: 3;
-    flex: 1 1 auto;
+    flex: 0 0 100%;
+    height: 0;
+    margin: -2px 0;
+  }
+
+  .chat-title > .chat-status {
+    order: 4;
+    flex: none;
+  }
+
+  .chat-title > .chat-nav-btn {
+  flex: none;
+}
+
+.chat-title > .presence {
+    order: 4;
+    flex: 1 1 0;
     width: auto;
     min-width: 0;
     margin-left: 0;
@@ -1947,8 +2095,14 @@ a.ppl-chip:focus-visible {
   }
 
   .chat-title > .pres-stop {
-    order: 3;
+    order: 4;
     margin-left: 0;
+  }
+
+  .chat-title .chat-secondary-actions {
+    order: 5;
+    margin-left: auto;
+    gap: 2px;
   }
 
   .pres {

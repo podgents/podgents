@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
   ExternalLink,
@@ -24,6 +24,28 @@ import { agentWho } from "@/lib/agentIdentity";
 import { compactUrlLabel, isSafeHttpUrl } from "@/lib/bot";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+
+const FLOATING_MARGIN = 12;
+const FLOATING_BOTTOM = 88;
+const FLOATING_DESKTOP_RIGHT = 20;
+
+function clampFloatingOffset(rawX: number, rawY: number, node: HTMLElement | null): { x: number; y: number } {
+  if (typeof window === "undefined") return { x: rawX, y: rawY };
+  const rect = node?.getBoundingClientRect();
+  const width = rect && rect.width > 0 ? rect.width : Math.min(window.innerWidth - FLOATING_MARGIN * 2, 392);
+  const height = rect && rect.height > 0 ? rect.height : 320;
+  const rightInset = window.innerWidth >= 761 ? FLOATING_DESKTOP_RIGHT : FLOATING_MARGIN;
+  const naturalLeft = window.innerWidth - rightInset - width;
+  const naturalTop = window.innerHeight - FLOATING_BOTTOM - height;
+  const minX = FLOATING_MARGIN - naturalLeft;
+  const maxX = Math.max(minX, window.innerWidth - FLOATING_MARGIN - width - naturalLeft);
+  const minY = FLOATING_MARGIN - naturalTop;
+  const maxY = Math.max(minY, window.innerHeight - FLOATING_MARGIN - height - naturalTop);
+  return {
+    x: Math.round(Math.min(maxX, Math.max(minX, rawX))),
+    y: Math.round(Math.min(maxY, Math.max(minY, rawY))),
+  };
+}
 
 export interface TopicStageWindowProps {
   /** "floating" renders the draggable corner PiP window; "expanded" renders the full modal. */
@@ -96,28 +118,42 @@ export function TopicStageWindow({
   const safeDisplayUrl = isSafeHttpUrl(displayUrl) ? displayUrl : undefined;
 
   const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const floatingRef = useRef<HTMLElement | null>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  const clampCurrentOffset = useCallback(() => {
+    setOffset((curr) => clampFloatingOffset(curr.x, curr.y, floatingRef.current));
+  }, []);
 
   useEffect(() => {
+    if (presentation !== "floating") return;
+    clampCurrentOffset();
+
     const onMove = (event: PointerEvent) => {
-      if (!dragRef.current) return;
-      const dx = event.clientX - dragRef.current.startX;
-      const dy = event.clientY - dragRef.current.startY;
-      setOffset({
-        x: Math.min(20, Math.max(-window.innerWidth + 420, dragRef.current.origX + dx)),
-        y: Math.min(68, Math.max(-window.innerHeight + 350, dragRef.current.origY + dy)),
-      });
+      const curr = dragRef.current;
+      if (!curr || event.pointerId !== curr.pointerId) return;
+      const dx = event.clientX - curr.startX;
+      const dy = event.clientY - curr.startY;
+      setOffset(clampFloatingOffset(curr.origX + dx, curr.origY + dy, floatingRef.current));
     };
-    const onUp = () => {
+    const onEnd = (event: PointerEvent) => {
+      const curr = dragRef.current;
+      if (!curr || event.pointerId !== curr.pointerId) return;
       dragRef.current = null;
     };
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    window.addEventListener("resize", clampCurrentOffset);
+    window.addEventListener("orientationchange", clampCurrentOffset);
     return () => {
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      window.removeEventListener("resize", clampCurrentOffset);
+      window.removeEventListener("orientationchange", clampCurrentOffset);
     };
-  }, []);
+  }, [presentation, agents.length, surfaces.length, clampCurrentOffset]);
 
   if (presentation === "expanded") {
     return (
@@ -127,74 +163,74 @@ export function TopicStageWindow({
           onEscapeKeyDown={(event) => {
             if (remoteStage.youAreController) event.preventDefault();
           }}
-          className="flex h-[min(90vh,860px)] w-[min(96vw,1360px)] max-w-none flex-col gap-0 overflow-hidden p-0"
+          className="flex h-[min(90dvh,860px)] w-[min(96vw,1360px)] max-w-none flex-col gap-0 overflow-hidden p-0"
         >
           <DialogTitle className="sr-only">
             {agent ? `${agent.name} · ${topicTitle}` : topicTitle}
           </DialogTitle>
           <DialogDescription className="sr-only">{remoteStage.sessionName}</DialogDescription>
 
-          <header className="flex h-12 flex-none items-center gap-2 border-b border-line-soft bg-surface px-3.5">
-            <div className="flex min-w-0 items-center gap-2">
+          <header className="flex min-h-12 flex-none flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line-soft bg-surface px-3 py-2 desk:h-12 desk:flex-nowrap desk:px-3.5 desk:py-0">
+            <div className="flex w-full min-w-0 items-center gap-2 desk:w-auto desk:flex-initial">
               {agent ? (
                 <AgentAvatar who={agentWho(agent.id)} avatar={agent.avatar} size={22} name={agent.name} />
               ) : null}
-              <span className="max-w-[140px] flex-none truncate text-small font-semibold text-ink">
+              <span className="max-w-[120px] flex-none truncate text-small font-semibold text-ink desk:max-w-[140px]">
                 {agent?.name ?? t("chat.stage.title")}
               </span>
-              <span className="text-ink-4" aria-hidden="true">
+              <span className="flex-none text-ink-4" aria-hidden="true">
                 ·
               </span>
-              <span className="max-w-[220px] truncate text-small text-ink-2" title={topicTitle}>
+              <span className="min-w-0 flex-1 truncate text-small text-ink-2 desk:max-w-[220px] desk:flex-initial" title={topicTitle}>
                 {topicTitle}
               </span>
 
-              {surfaces.length > 1 ? (
-                <div
-                  role="tablist"
-                  aria-label={t("chat.stage.title")}
-                  className="inline-flex flex-none items-center rounded-lg bg-surface-2 p-0.5"
-                >
-                  {surfaces.map((item) => {
-                    const selected = surface === item;
-                    return (
-                      <button
-                        key={item}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        onClick={() => onSurfaceChange(item)}
-                        className={cn(
-                          "inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] font-medium transition-colors",
-                          selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2",
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            item === "browser" ? "bg-[#23b58e]" : item === "virtual" ? "bg-[#8b7cf6]" : "bg-[#5ea8e6]",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span>{t(`chat.stage.surface.${item}`)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-
               <span
                 className={cn(
-                  "inline-flex flex-none items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium",
+                  "inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-pill px-2 py-0.5 text-[11px] font-medium",
                   badge.cls,
                 )}
               >
-                <StatusDot tone={badge.tone} className="h-1.5 w-1.5" aria-hidden="true" />
+                <StatusDot tone={badge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
                 <span>{badge.text}</span>
               </span>
             </div>
 
-            <div className="hidden min-w-0 flex-1 justify-center px-2 sm:flex">
+            {surfaces.length > 1 ? (
+              <div
+                role="tablist"
+                aria-label={t("chat.stage.title")}
+                className="mr-auto inline-flex flex-none items-center rounded-lg bg-surface-2 p-0.5 desk:mr-0"
+              >
+                {surfaces.map((item) => {
+                  const selected = surface === item;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => onSurfaceChange(item)}
+                      className={cn(
+                        "inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium transition-colors desk:gap-1.5 desk:px-2",
+                        selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 flex-none rounded-full",
+                          item === "browser" ? "bg-[#23b58e]" : item === "virtual" ? "bg-[#8b7cf6]" : "bg-[#5ea8e6]",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>{t(`chat.stage.surface.${item}`)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="hidden min-w-0 flex-1 justify-center px-2 lg:flex">
               {safeDisplayUrl ? (
                 <a
                   href={safeDisplayUrl}
@@ -213,7 +249,7 @@ export function TopicStageWindow({
               ) : null}
             </div>
 
-            <div className="ml-auto flex flex-none items-center gap-1.5 sm:ml-0">
+            <div className="ml-auto flex flex-none flex-wrap items-center justify-end gap-1 desk:flex-nowrap desk:gap-1.5 lg:ml-0">
               {remoteStage.youAreController ? (
                 <Button
                   size="sm"
@@ -313,22 +349,24 @@ export function TopicStageWindow({
 
   return (
     <section
+      ref={floatingRef}
       data-slot="topic-stage-window"
       aria-label={agent ? `${agent.name} · ${topicTitle}` : topicTitle}
       style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
-      className="fixed bottom-[88px] right-5 z-40 flex w-[min(92vw,392px)] flex-col overflow-hidden rounded-[14px] border border-line bg-surface shadow-lg"
+      className="fixed bottom-[88px] right-3 z-40 flex max-h-[calc(100dvh-24px)] w-[min(calc(100vw-24px),392px)] flex-col overflow-hidden rounded-[14px] border border-line bg-surface shadow-lg desk:right-5"
     >
       <header
         onPointerDown={(event) => {
           if ((event.target as HTMLElement).closest("button")) return;
           dragRef.current = {
+            pointerId: event.pointerId,
             startX: event.clientX,
             startY: event.clientY,
             origX: offset.x,
             origY: offset.y,
           };
         }}
-        className="flex h-10 cursor-grab items-center gap-2 border-b border-line-soft bg-surface px-2.5 active:cursor-grabbing"
+        className="flex h-10 cursor-grab touch-none items-center gap-2 border-b border-line-soft bg-surface px-2.5 active:cursor-grabbing"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5" title={agent ? `${agent.name} · ${topicTitle}` : topicTitle}>
           <StatusDot tone={badge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />

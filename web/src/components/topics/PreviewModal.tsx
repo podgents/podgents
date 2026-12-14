@@ -40,7 +40,7 @@ export function PreviewModal({ attachment, onClose, onDownload, headerAction, ch
       description={meta || undefined}
       headerAction={headerAction}
       size="wide"
-      className="w-[880px]"
+      className="max-w-[880px]"
       footer={
         <>
           <Button onClick={onClose}>{t("common.close")}</Button>

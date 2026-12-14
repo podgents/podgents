@@ -59,7 +59,7 @@ const ENTITY_ICONS: Record<EntityKind, typeof Bot> = {
 
 const VARIANT_CLASSES: Record<EntityLinkVariant, string> = {
   inline:
-    "inline-flex min-w-0 max-w-full items-center gap-1 rounded-[4px] text-inherit transition-colors duration-150 hover:text-brand-soft-ink hover:underline decoration-brand-400/50 underline-offset-2 focus-visible:outline-none focus-visible:shadow-ring",
+    "inline-flex min-w-0 max-w-full items-center gap-1 rounded-[4px] text-inherit transition-colors duration-150 hover:text-brand-soft hover:underline decoration-brand-400/50 underline-offset-2 focus-visible:outline-none focus-visible:shadow-ring",
   chip:
     "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-line bg-surface px-2 py-0.5 text-micro font-medium text-ink-2 transition-colors duration-150 hover:border-brand-400/45 hover:bg-surface-2 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring",
   pill:

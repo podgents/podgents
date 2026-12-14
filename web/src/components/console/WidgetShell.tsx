@@ -83,7 +83,7 @@ export function WidgetShell({
             role="button"
             tabIndex={0}
             aria-label={t("console.widget.move", { name: label })}
-            className="absolute inset-0 z-20 rounded-[20px] focus-visible:outline-none focus-visible:shadow-ring desk:cursor-grab desk:active:cursor-grabbing"
+            className="absolute inset-0 z-20 touch-none rounded-[20px] focus-visible:outline-none focus-visible:shadow-ring desk:cursor-grab desk:active:cursor-grabbing"
           />
           <button
             type="button"
@@ -130,7 +130,7 @@ export function WidgetShell({
             data-widget-drag=""
             aria-label={t("console.widget.move", { name: label })}
             title={t("console.widget.move", { name: label })}
-            className="hidden size-5 cursor-grab place-items-center rounded-full text-ink-4 transition-colors duration-150 hover:bg-surface-3/80 hover:text-ink active:cursor-grabbing desk:grid focus-visible:outline-none focus-visible:shadow-ring"
+            className="hidden size-5 cursor-grab touch-none place-items-center rounded-full text-ink-4 transition-colors duration-150 hover:bg-surface-3/80 hover:text-ink active:cursor-grabbing desk:grid [@media(hover:none)]:size-7 focus-visible:outline-none focus-visible:shadow-ring"
           >
             <GripVertical className="h-3 w-3" aria-hidden="true" />
           </button>
@@ -225,8 +225,10 @@ export function WidgetShell({
       ) : onPin ? (
         <div
           className={cn(
-            "console-dock-glass absolute right-2 top-2 z-30 flex items-center rounded-pill p-0.5 backdrop-blur-md transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/widget:pointer-events-auto group-hover/widget:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-95 motion-reduce:transition-none",
-            pinned ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0",
+            "console-dock-glass absolute right-2 top-2 z-30 flex items-center rounded-pill p-0.5 backdrop-blur-md transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/widget:pointer-events-auto group-hover/widget:opacity-100 motion-reduce:transition-none",
+            pinned
+              ? "pointer-events-auto opacity-100"
+              : "pointer-events-none opacity-0 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-95",
           )}
         >
           <button
