@@ -35,6 +35,26 @@ const SIDEBAR_KEYBOARD_SHORTCUT = "b"
 /** Delay collapse after the pointer leaves, so brushing past an edge does not flicker. */
 const COLLAPSE_DELAY_MS = 160
 
+/** Tracks devices whose primary input cannot hover (e.g. tablets and touchscreens). */
+function useHoverless() {
+  const [hoverless, setHoverless] = React.useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(hover: none)").matches
+      : false,
+  )
+
+  React.useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
+    const mql = window.matchMedia("(hover: none)")
+    const onChange = () => setHoverless(mql.matches)
+    mql.addEventListener("change", onChange)
+    onChange()
+    return () => mql.removeEventListener("change", onChange)
+  }, [])
+
+  return hoverless
+}
+
 type SidebarContextProps = {
   state: "expanded" | "collapsed"
   open: boolean
@@ -46,6 +66,8 @@ type SidebarContextProps = {
   /** In hover-expand mode, pins the sidebar expanded (child popovers, menus mid-drag). */
   pinSidebar: (pinned: boolean) => void
   hoverExpand: boolean
+  /** True on wide hoverless (touch tablet) devices where hover-expand stays fixed expanded. */
+  fixedExpanded: boolean
   /** Hover/focus handlers: attached to the sidebar element itself, not the page container. */
   hoverHandlers: {
     onMouseEnter: () => void
@@ -80,6 +102,7 @@ const SidebarProvider = React.forwardRef<
     ref,
   ) => {
     const isMobile = useIsMobile()
+    const hoverless = useHoverless()
     const [openMobile, setOpenMobile] = React.useState(false)
     const [_open, _setOpen] = React.useState(defaultOpen)
 
@@ -89,8 +112,10 @@ const SidebarProvider = React.forwardRef<
     const [pinCount, setPinCount] = React.useState(0)
     const collapseTimer = React.useRef<number | null>(null)
 
+    const fixedExpanded = hoverExpand && hoverless && !isMobile
+    const effectiveHoverExpand = hoverExpand && !hoverless
     const derivedOpen = hovering || focusWithin || pinCount > 0
-    const open = openProp ?? (hoverExpand ? derivedOpen : _open)
+    const open = openProp ?? (fixedExpanded ? true : effectiveHoverExpand ? derivedOpen : _open)
 
     const setOpen = React.useCallback(
       (value: boolean | ((value: boolean) => boolean)) => {
@@ -113,21 +138,21 @@ const SidebarProvider = React.forwardRef<
     }, [])
 
     const onPointerEnter = React.useCallback(() => {
-      if (!hoverExpand || isMobile) return
+      if (!effectiveHoverExpand || isMobile) return
       clearTimer()
       setHovering(true)
-    }, [hoverExpand, isMobile, clearTimer])
+    }, [effectiveHoverExpand, isMobile, clearTimer])
 
     const onPointerLeave = React.useCallback(() => {
-      if (!hoverExpand || isMobile) return
+      if (!effectiveHoverExpand || isMobile) return
       clearTimer()
       // No flicker on a quick pass: collapse after a short delay; re-entering cancels it.
       collapseTimer.current = window.setTimeout(() => setHovering(false), COLLAPSE_DELAY_MS)
-    }, [hoverExpand, isMobile, clearTimer])
+    }, [effectiveHoverExpand, isMobile, clearTimer])
 
     const onFocusIn = React.useCallback(
       (event: React.FocusEvent<HTMLElement>) => {
-        if (!hoverExpand || isMobile) return
+        if (!effectiveHoverExpand || isMobile) return
         // Focus events from portal popovers (e.g. sidebar dropdown menus) bubble here through
         // the React tree but live outside the sidebar DOM: they do not mean the keyboard is
         // working in the sidebar, and they never fire focusout on unmount, leaving the pin stuck.
@@ -137,24 +162,25 @@ const SidebarProvider = React.forwardRef<
         clearTimer()
         setFocusWithin(keyboardFocus)
       },
-      [hoverExpand, isMobile, clearTimer],
+      [effectiveHoverExpand, isMobile, clearTimer],
     )
 
     const onFocusOut = React.useCallback(
       (event: React.FocusEvent<HTMLElement>) => {
-        if (!hoverExpand || isMobile) return
+        if (!effectiveHoverExpand || isMobile) return
         if (!event.currentTarget.contains(event.target as Node)) return
         const next = event.relatedTarget as Node | null
         if (next && event.currentTarget.contains(next)) return
         setFocusWithin(false)
       },
-      [hoverExpand, isMobile],
+      [effectiveHoverExpand, isMobile],
     )
 
     const toggleSidebar = React.useCallback(() => {
       if (isMobile) return setOpenMobile((value) => !value)
+      if (fixedExpanded) return
       setHovering((value) => !value)
-    }, [isMobile])
+    }, [isMobile, fixedExpanded])
 
     React.useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
@@ -181,7 +207,8 @@ const SidebarProvider = React.forwardRef<
         setOpenMobile,
         toggleSidebar,
         pinSidebar,
-        hoverExpand,
+        hoverExpand: effectiveHoverExpand,
+        fixedExpanded,
         hoverHandlers: { onMouseEnter: onPointerEnter, onMouseLeave: onPointerLeave, onFocusCapture: onFocusIn, onBlurCapture: onFocusOut },
       }),
       [
@@ -192,7 +219,8 @@ const SidebarProvider = React.forwardRef<
         openMobile,
         toggleSidebar,
         pinSidebar,
-        hoverExpand,
+        effectiveHoverExpand,
+        fixedExpanded,
         onPointerEnter,
         onPointerLeave,
         onFocusIn,
@@ -236,7 +264,7 @@ const Sidebar = React.forwardRef<
     { side = "left", variant = "sidebar", collapsible = "icon", className, children, ...props },
     ref,
   ) => {
-    const { isMobile, state, openMobile, setOpenMobile, hoverExpand, hoverHandlers } = useSidebar()
+    const { isMobile, state, openMobile, setOpenMobile, hoverExpand, fixedExpanded, hoverHandlers } = useSidebar()
     const i18n = useI18nOptional()
     const t = (key: "shell.navigation" | "shell.navigationDescription") => i18n?.t(key) ?? translate(DEFAULT_LOCALE, key)
 
@@ -282,7 +310,8 @@ const Sidebar = React.forwardRef<
         className="group peer hidden text-sidebar-foreground desk:block"
         data-state={state}
         data-collapsible={state === "collapsed" ? collapsible : ""}
-        data-hover-expand={hoverExpand ? "true" : undefined}
+        data-hover-expand={hoverExpand || fixedExpanded ? "true" : undefined}
+        data-touch-expanded={fixedExpanded ? "true" : undefined}
         data-variant={variant}
         data-side={side}
         data-slot="sidebar"
@@ -290,32 +319,36 @@ const Sidebar = React.forwardRef<
       >
         {/*
          * Reserved width: always the rail width in hover-expand mode — the expanded menu
-         * overlays the content, so hover never reflows it; non-hover mode still switches
-         * between 0 and icon width as in the official behavior.
+         * overlays the content, so hover never reflows it; hoverless tablets keep the full
+         * expanded width reserved so labels stay visible without covering page content.
          */}
         <div
           data-slot="sidebar-gap"
           className={cn(
             "relative w-[--sidebar-width] bg-transparent transition-[width] duration-300 ease-ease",
-            hoverExpand
-              ? "w-[--sidebar-width-icon]"
-              : "group-data-[collapsible=icon]:w-[--sidebar-width-icon] group-data-[collapsible=offcanvas]:w-0",
+            fixedExpanded
+              ? "w-[--sidebar-width]"
+              : hoverExpand
+                ? "w-[--sidebar-width-icon]"
+                : "group-data-[collapsible=icon]:w-[--sidebar-width-icon] group-data-[collapsible=offcanvas]:w-0",
             "group-data-[side=right]:rotate-180",
           )}
         />
         <div
           data-slot="sidebar-panel"
           className={cn(
-            "fixed inset-y-0 z-30 hidden h-svh w-[--sidebar-width] flex-col overflow-hidden border-r border-line bg-surface-2",
+            "fixed inset-y-0 z-30 hidden h-dvh w-[--sidebar-width] flex-col overflow-hidden border-r border-line bg-surface-2",
             "transition-[width,box-shadow] duration-300 ease-ease desk:flex",
             // The shadow marks the expanded menu floating over the content, so it follows expansion
             // only: `focus-within` also matches a nav item clicked with the mouse (focus stays after
             // collapsing), which leaves a shadow strip beside the rail until the next click elsewhere.
-            "group-data-[state=expanded]:shadow-lg",
+            !fixedExpanded && "group-data-[state=expanded]:shadow-lg",
             side === "left" ? "left-0" : "right-0 border-l border-r-0",
-            hoverExpand
-              ? "w-[--sidebar-width-icon] group-data-[state=expanded]:w-[--sidebar-width]"
-              : "group-data-[collapsible=icon]:w-[--sidebar-width-icon] group-data-[collapsible=offcanvas]:w-0",
+            fixedExpanded
+              ? "w-[--sidebar-width]"
+              : hoverExpand
+                ? "w-[--sidebar-width-icon] group-data-[state=expanded]:w-[--sidebar-width]"
+                : "group-data-[collapsible=icon]:w-[--sidebar-width-icon] group-data-[collapsible=offcanvas]:w-0",
             className,
           )}
           {...props}

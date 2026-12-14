@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, MessageSquare, Monitor, PanelRight, Pencil, Search, Square, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, MessageSquare, Monitor, MoreHorizontal, PanelRight, Pencil, Search, Square, X } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -26,6 +26,7 @@ import { deriveMessageDeliveries, interruptibleActiveRuns } from "@/components/t
 import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
+import { Menu, MenuItem } from "@/components/ui/menu";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
@@ -1332,11 +1333,11 @@ export function TopicConversationPane({
           ) : (
             <div className="chat-head">
               <div className="chat-title">
-                {!embedded ? <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} /> : null}
+                {!embedded ? <SidebarTrigger className="chat-nav-btn desk:hidden" aria-label={t("nav.workspace")} /> : null}
                 {parentTopicId ? (
                   <button
                     type="button"
-                    className="icon-btn"
+                    className="icon-btn chat-nav-btn"
                     aria-label={t("chat.back")}
                     title={t("chat.back")}
                     onClick={() => onSelectTopic(parentTopicId)}
@@ -1345,7 +1346,7 @@ export function TopicConversationPane({
                   </button>
                 ) : null}
                 {onOpenRail ? (
-                  <span className="desk:hidden">
+                  <span className={cn("chat-nav-btn desk:hidden", parentTopicId && "hidden")}>
                     <button
                       type="button"
                       className="icon-btn"
@@ -1393,6 +1394,7 @@ export function TopicConversationPane({
                     ) : null}
                   </div>
                 )}
+                {topic || !embedded ? <span aria-hidden="true" className="chat-row-break desk:hidden" /> : null}
                 {topic ? (
                   <TopicStatusMenu
                     status={topic.status}
@@ -1483,38 +1485,48 @@ export function TopicConversationPane({
                     )}
                   </button>
                 ) : null}
+                {!embedded || (topic && stageAgents.length > 0) ? (
+                  <div
+                    data-has-stage={topic && stageAgents.length > 0 ? "true" : undefined}
+                    className={cn(
+                      "chat-secondary-actions flex items-center",
+                      !(topic && stageAgents.length > 0) && "desk:hidden",
+                    )}
+                  >
+                    {!embedded ? (
+                      <span className="inline-flex items-center gap-0.5 desk:hidden">
+                        <TopbarBotDock compact />
+                        <NotificationBell />
+                      </span>
+                    ) : null}
+                    {topic && stageAgents.length > 0 ? (
+                      <button
+                        type="button"
+                        className={cn("icon-btn relative", stageButtonPressed && "is-on")}
+                        title={t("chat.stage.title")}
+                        aria-label={t("chat.stage.title")}
+                        aria-pressed={stageButtonPressed}
+                        onClick={handleToggleStageButton}
+                      >
+                        <Monitor className="ic" aria-hidden="true" />
+                        {stageHasLiveDot ? (
+                          <span
+                            className={cn(
+                              "absolute right-1.5 top-1.5 size-1.5 rounded-full",
+                              stageHasPendingTakeover ? "bg-warn" : "bg-brand-500",
+                            )}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="right">
-                  {!embedded ? (
-                    <span className="inline-flex items-center gap-1 desk:hidden">
-                      <TopbarBotDock compact />
-                      <NotificationBell />
-                    </span>
-                  ) : null}
-                  {topic && stageAgents.length > 0 ? (
-                    <button
-                      type="button"
-                      className={cn("icon-btn relative", stageButtonPressed && "is-on")}
-                      title={t("chat.stage.title")}
-                      aria-label={t("chat.stage.title")}
-                      aria-pressed={stageButtonPressed}
-                      onClick={handleToggleStageButton}
-                    >
-                      <Monitor className="ic" aria-hidden="true" />
-                      {stageHasLiveDot ? (
-                        <span
-                          className={cn(
-                            "absolute right-1.5 top-1.5 size-1.5 rounded-full",
-                            stageHasPendingTakeover ? "bg-warn" : "bg-brand-500",
-                          )}
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                    </button>
-                  ) : null}
                   {topic ? (
                     <button
                       type="button"
-                      className={cn("icon-btn", searching && "is-on")}
+                      className={cn("icon-btn chat-search-desktop", searching && "is-on")}
                       title={t("chat.search")}
                       aria-label={t("chat.search")}
                       aria-pressed={searching}
@@ -1546,6 +1558,65 @@ export function TopicConversationPane({
                   >
                     <PanelRight className="ic" aria-hidden="true" />
                   </button>
+                  {topic || (onOpenRail && parentTopicId) ? (
+                    <span className="inline-flex desk:hidden">
+                      <Menu
+                        align="end"
+                        panelClassName="min-w-[180px]"
+                        trigger={({ open }) => (
+                          <button
+                            type="button"
+                            className={cn("icon-btn", (open || searching) && "is-on")}
+                            title={t("common.more")}
+                            aria-label={t("common.more")}
+                            aria-expanded={open}
+                          >
+                            <MoreHorizontal className="ic" aria-hidden="true" />
+                          </button>
+                        )}
+                      >
+                        {({ close }) => (
+                          <>
+                            {topic ? (
+                              <MenuItem
+                                icon={<Search className="ic" aria-hidden="true" />}
+                                active={searching}
+                                onSelect={() => {
+                                  close();
+                                  setSearching((value) => !value);
+                                  setQuery("");
+                                }}
+                              >
+                                {t("chat.search")}
+                              </MenuItem>
+                            ) : null}
+                            {topic && canManage ? (
+                              <MenuItem
+                                icon={<Pencil className="ic" aria-hidden="true" />}
+                                onSelect={() => {
+                                  close();
+                                  startRename();
+                                }}
+                              >
+                                {t("topic.rename")}
+                              </MenuItem>
+                            ) : null}
+                            {onOpenRail && parentTopicId ? (
+                              <MenuItem
+                                icon={<MessageSquare className="ic" aria-hidden="true" />}
+                                onSelect={() => {
+                                  close();
+                                  onOpenRail();
+                                }}
+                              >
+                                {t("nav.topics")}
+                              </MenuItem>
+                            ) : null}
+                          </>
+                        )}
+                      </Menu>
+                    </span>
+                  ) : null}
                   {onClose ? (
                     <button
                       type="button"

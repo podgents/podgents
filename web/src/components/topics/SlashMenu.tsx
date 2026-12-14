@@ -5,6 +5,7 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { PopoverContent } from "@/components/ui/popover";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useTouchSafeMenuPress } from "@/lib/touchMenuPress";
 import {
   SLASH_CATEGORY_ORDER,
   filterSlashItems,
@@ -178,6 +179,8 @@ export interface SlashMenuContentProps {
   onSelect: (item: SlashItem) => void;
   loading?: boolean;
   side?: "top" | "bottom";
+  onInteractStart?: () => void;
+  onInteractEnd?: () => void;
 }
 
 /**
@@ -192,9 +195,12 @@ export function SlashMenuContent({
   onSelect,
   loading = false,
   side = "top",
+  onInteractStart,
+  onInteractEnd,
 }: SlashMenuContentProps) {
   const { t } = useI18n();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const menuPress = useTouchSafeMenuPress({ onInteractStart, onInteractEnd });
 
   useEffect(() => {
     optionRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });
@@ -219,10 +225,11 @@ export function SlashMenuContent({
       className="w-[min(360px,calc(100vw-24px))] p-1.5"
       onOpenAutoFocus={(event) => event.preventDefault()}
       aria-label={t("chat.slash")}
+      {...menuPress.containerProps}
     >
       {showTabs ? (
         <div
-          className="mb-1 flex items-center gap-0.5 overflow-x-auto border-b border-line-soft pb-1.5"
+          className="strip-scroll mb-1 flex items-center gap-0.5 overflow-x-auto border-b border-line-soft pb-1.5"
           role="tablist"
           aria-label={t("chat.slash")}
         >
@@ -234,15 +241,7 @@ export function SlashMenuContent({
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  onTabChange(entry);
-                }}
-                onPointerDown={(event) => {
-                  if (event.pointerType === "mouse") return;
-                  event.preventDefault();
-                  onTabChange(entry);
-                }}
+                {...menuPress.itemProps(() => onTabChange(entry))}
                 className={cn(
                   "flex-none rounded-md px-2 py-1 text-tiny font-medium transition-colors duration-150",
                   selected ? "bg-surface-3 text-ink" : "text-ink-3 hover:bg-surface-3/60 hover:text-ink",
@@ -285,15 +284,7 @@ export function SlashMenuContent({
                     {hiddenCount > 0 ? (
                       <button
                         type="button"
-                        onMouseDown={(event) => {
-                          event.preventDefault();
-                          onTabChange(group.category);
-                        }}
-                        onPointerDown={(event) => {
-                          if (event.pointerType === "mouse") return;
-                          event.preventDefault();
-                          onTabChange(group.category);
-                        }}
+                        {...menuPress.itemProps(() => onTabChange(group.category))}
                         className="rounded px-1 text-micro font-medium text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink"
                       >
                         +{hiddenCount}
@@ -319,15 +310,7 @@ export function SlashMenuContent({
                         active ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3/70 hover:text-ink",
                       )}
                       onMouseEnter={() => onActiveIndexChange(index)}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        onSelect(item);
-                      }}
-                      onPointerDown={(event) => {
-                        if (event.pointerType === "mouse") return;
-                        event.preventDefault();
-                        onSelect(item);
-                      }}
+                      {...menuPress.itemProps(() => onSelect(item))}
                     >
                       <SlashItemIcon kind={item.iconKind} />
                       <div className="min-w-0 flex-1">

@@ -661,6 +661,17 @@ body.col-resizing * {
   flex: none;
 }
 
+.chat-title .chat-secondary-actions {
+  order: 3;
+  margin-left: 6px;
+  flex: none;
+  gap: 6px;
+}
+
+.chat-title .chat-secondary-actions[data-has-stage="true"] + .right {
+  margin-left: 0;
+}
+
 .chat-title .right {
   order: 3;
   margin-left: 6px;
@@ -1912,16 +1923,29 @@ a.ppl-chip:focus-visible {
 
   .chat-title {
     flex-wrap: wrap;
-    gap: 6px 8px;
+    row-gap: 4px;
+    column-gap: 4px;
+  }
+
+  .chat-title > .chat-nav-btn {
+    order: 1;
+    flex: none;
   }
 
   .chat-title-name {
+    order: 1;
     flex: 1 1 0;
     min-width: 0;
   }
 
+  .chat-title-name .chat-title-edit {
+    display: none;
+  }
+
   .chat-title-input {
+    order: 1;
     flex: 1 1 0;
+    min-width: 0;
     font-size: 16px;
   }
 
@@ -1935,9 +1959,25 @@ a.ppl-chip:focus-visible {
     gap: 2px;
   }
 
-  .chat-title > .presence {
+  .chat-title .chat-search-desktop {
+    display: none;
+  }
+
+  .chat-title > .chat-row-break {
     order: 3;
-    flex: 1 1 auto;
+    flex: 0 0 100%;
+    height: 0;
+    margin: -2px 0;
+  }
+
+  .chat-title > .chat-status {
+    order: 4;
+    flex: none;
+  }
+
+  .chat-title > .presence {
+    order: 4;
+    flex: 1 1 0;
     width: auto;
     min-width: 0;
     margin-left: 0;
@@ -1947,8 +1987,14 @@ a.ppl-chip:focus-visible {
   }
 
   .chat-title > .pres-stop {
-    order: 3;
+    order: 4;
     margin-left: 0;
+  }
+
+  .chat-title .chat-secondary-actions {
+    order: 5;
+    margin-left: auto;
+    gap: 2px;
   }
 
   .pres {

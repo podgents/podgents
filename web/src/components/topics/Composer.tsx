@@ -8,6 +8,7 @@ import { InputGroup, InputGroupAddon } from "@/components/ui/input-group"
 import { useI18n } from "@/lib/i18n"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/cn"
+import { useTouchSafeMenuPress } from "@/lib/touchMenuPress"
 
 import type { ClientConfig } from "@/lib/api"
 import type { Agent } from "@/lib/catalog"
@@ -141,6 +142,7 @@ export function Composer({
   const editorRef = useRef<ComposerEditorHandle | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
   const blurTimerRef = useRef<number | null>(null)
+  const popoverInteractingRef = useRef(false)
 
   const clearBlurTimer = useCallback(() => {
     if (blurTimerRef.current !== null) {
@@ -148,6 +150,20 @@ export function Composer({
       blurTimerRef.current = null
     }
   }, [])
+
+  const beginPopoverInteraction = useCallback(() => {
+    popoverInteractingRef.current = true
+    clearBlurTimer()
+  }, [clearBlurTimer])
+
+  const endPopoverInteraction = useCallback(() => {
+    popoverInteractingRef.current = false
+  }, [])
+
+  const mentionPress = useTouchSafeMenuPress({
+    onInteractStart: beginPopoverInteraction,
+    onInteractEnd: endPopoverInteraction,
+  })
 
   useEffect(() => clearBlurTimer, [clearBlurTimer])
 
@@ -292,6 +308,7 @@ export function Composer({
     setMentionOpen(false)
     setMentionQuery("")
     editor?.setMarkdown(`${before}@${entry.name} ${tail}`, `${before}@${entry.name} `.length)
+    editor?.focus()
   }
 
   const selectSlashItem = (item: SlashItem) => {
@@ -497,9 +514,12 @@ export function Composer({
                 });
               }}
               onBlur={() => {
+                if (popoverInteractingRef.current) return
                 clearBlurTimer()
                 blurTimerRef.current = window.setTimeout(() => {
                   blurTimerRef.current = null
+                  if (popoverInteractingRef.current) return
+                  if (document.activeElement?.closest("[data-radix-popper-content-wrapper], [role='listbox']")) return
                   setMentionOpen(false)
                   setSlashOpen(false)
                 }, 120)
@@ -662,6 +682,7 @@ export function Composer({
             className="w-[min(320px,calc(100vw-24px))] p-1.5"
             onOpenAutoFocus={(event) => event.preventDefault()}
             aria-label={t("chat.mention")}
+            {...mentionPress.containerProps}
           >
             <div className="px-2 py-1.5 text-tiny text-ink-4">{t("chat.mention")}</div>
             {candidates.length === 0 ? (
@@ -678,15 +699,7 @@ export function Composer({
                     "flex min-h-10 w-full items-center gap-2.5 rounded-[9px] px-2 py-1.5 text-left text-body desk:min-h-0",
                     index === activeIndex ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3",
                   )}
-                  onMouseDown={(event) => {
-                    event.preventDefault()
-                    insertMention(entry)
-                  }}
-                  onPointerDown={(event) => {
-                    if (event.pointerType === "mouse") return
-                    event.preventDefault()
-                    insertMention(entry)
-                  }}
+                  {...mentionPress.itemProps(() => insertMention(entry))}
                 >
                   {entry.kind === "agent" && entry.who ? (
                     <AgentAvatar who={entry.who} avatar={entry.avatar} size={26} name={entry.name} state={presence.get(entry.id)?.state ?? "idle"} />
@@ -716,6 +729,8 @@ export function Composer({
             onActiveIndexChange={setSlashActiveIndex}
             onSelect={selectSlashItem}
             loading={slashData.loading}
+            onInteractStart={beginPopoverInteraction}
+            onInteractEnd={endPopoverInteraction}
           />
         ) : null}
       </Popover>

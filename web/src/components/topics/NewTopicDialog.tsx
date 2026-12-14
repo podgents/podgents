@@ -94,11 +94,22 @@ export function NewTopicDialog({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const blurTimerRef = useRef<number | null>(null);
 
+  const popoverInteractingRef = useRef(false);
+
   const clearBlurTimer = () => {
     if (blurTimerRef.current !== null) {
       window.clearTimeout(blurTimerRef.current);
       blurTimerRef.current = null;
     }
+  };
+
+  const beginPopoverInteraction = () => {
+    popoverInteractingRef.current = true;
+    clearBlurTimer();
+  };
+
+  const endPopoverInteraction = () => {
+    popoverInteractingRef.current = false;
   };
 
   useEffect(() => clearBlurTimer, []);
@@ -475,9 +486,12 @@ export function NewTopicDialog({
                       });
                     }}
                     onBlur={() => {
+                      if (popoverInteractingRef.current) return;
                       clearBlurTimer();
                       blurTimerRef.current = window.setTimeout(() => {
                         blurTimerRef.current = null;
+                        if (popoverInteractingRef.current) return;
+                        if (document.activeElement?.closest("[data-radix-popper-content-wrapper], [role='listbox']")) return;
                         setSlashOpen(false);
                       }, 120);
                     }}
@@ -495,6 +509,8 @@ export function NewTopicDialog({
                 onActiveIndexChange={setSlashActiveIndex}
                 onSelect={selectSlashItem}
                 loading={slashData.loading}
+                onInteractStart={beginPopoverInteraction}
+                onInteractEnd={endPopoverInteraction}
               />
             ) : null}
           </Popover>

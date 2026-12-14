@@ -103,9 +103,12 @@ export function TopicStageWindow({
       if (!dragRef.current) return;
       const dx = event.clientX - dragRef.current.startX;
       const dy = event.clientY - dragRef.current.startY;
+      const windowWidth = Math.min(window.innerWidth * 0.92, 392);
+      const minX = Math.min(0, -window.innerWidth + windowWidth + 24);
+      const minY = Math.min(0, -window.innerHeight + 320);
       setOffset({
-        x: Math.min(20, Math.max(-window.innerWidth + 420, dragRef.current.origX + dx)),
-        y: Math.min(68, Math.max(-window.innerHeight + 350, dragRef.current.origY + dy)),
+        x: Math.min(12, Math.max(minX, dragRef.current.origX + dx)),
+        y: Math.min(68, Math.max(minY, dragRef.current.origY + dy)),
       });
     };
     const onUp = () => {
@@ -127,74 +130,74 @@ export function TopicStageWindow({
           onEscapeKeyDown={(event) => {
             if (remoteStage.youAreController) event.preventDefault();
           }}
-          className="flex h-[min(90vh,860px)] w-[min(96vw,1360px)] max-w-none flex-col gap-0 overflow-hidden p-0"
+          className="flex h-[min(90dvh,860px)] w-[min(96vw,1360px)] max-w-none flex-col gap-0 overflow-hidden p-0"
         >
           <DialogTitle className="sr-only">
             {agent ? `${agent.name} · ${topicTitle}` : topicTitle}
           </DialogTitle>
           <DialogDescription className="sr-only">{remoteStage.sessionName}</DialogDescription>
 
-          <header className="flex h-12 flex-none items-center gap-2 border-b border-line-soft bg-surface px-3.5">
-            <div className="flex min-w-0 items-center gap-2">
+          <header className="flex min-h-12 flex-none flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line-soft bg-surface px-3 py-2 desk:h-12 desk:flex-nowrap desk:px-3.5 desk:py-0">
+            <div className="flex w-full min-w-0 items-center gap-2 desk:w-auto desk:flex-initial">
               {agent ? (
                 <AgentAvatar who={agentWho(agent.id)} avatar={agent.avatar} size={22} name={agent.name} />
               ) : null}
-              <span className="max-w-[140px] flex-none truncate text-small font-semibold text-ink">
+              <span className="max-w-[120px] flex-none truncate text-small font-semibold text-ink desk:max-w-[140px]">
                 {agent?.name ?? t("chat.stage.title")}
               </span>
-              <span className="text-ink-4" aria-hidden="true">
+              <span className="flex-none text-ink-4" aria-hidden="true">
                 ·
               </span>
-              <span className="max-w-[220px] truncate text-small text-ink-2" title={topicTitle}>
+              <span className="min-w-0 flex-1 truncate text-small text-ink-2 desk:max-w-[220px] desk:flex-initial" title={topicTitle}>
                 {topicTitle}
               </span>
 
-              {surfaces.length > 1 ? (
-                <div
-                  role="tablist"
-                  aria-label={t("chat.stage.title")}
-                  className="inline-flex flex-none items-center rounded-lg bg-surface-2 p-0.5"
-                >
-                  {surfaces.map((item) => {
-                    const selected = surface === item;
-                    return (
-                      <button
-                        key={item}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        onClick={() => onSurfaceChange(item)}
-                        className={cn(
-                          "inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[11px] font-medium transition-colors",
-                          selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2",
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            item === "browser" ? "bg-[#23b58e]" : item === "virtual" ? "bg-[#8b7cf6]" : "bg-[#5ea8e6]",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span>{t(`chat.stage.surface.${item}`)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-
               <span
                 className={cn(
-                  "inline-flex flex-none items-center gap-1.5 rounded-pill px-2 py-0.5 text-[11px] font-medium",
+                  "inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-pill px-2 py-0.5 text-[11px] font-medium",
                   badge.cls,
                 )}
               >
-                <StatusDot tone={badge.tone} className="h-1.5 w-1.5" aria-hidden="true" />
+                <StatusDot tone={badge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
                 <span>{badge.text}</span>
               </span>
             </div>
 
-            <div className="hidden min-w-0 flex-1 justify-center px-2 sm:flex">
+            {surfaces.length > 1 ? (
+              <div
+                role="tablist"
+                aria-label={t("chat.stage.title")}
+                className="mr-auto inline-flex flex-none items-center rounded-lg bg-surface-2 p-0.5 desk:mr-0"
+              >
+                {surfaces.map((item) => {
+                  const selected = surface === item;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => onSurfaceChange(item)}
+                      className={cn(
+                        "inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium transition-colors desk:gap-1.5 desk:px-2",
+                        selected ? "bg-surface text-ink shadow-xs" : "text-ink-3 hover:text-ink-2",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 flex-none rounded-full",
+                          item === "browser" ? "bg-[#23b58e]" : item === "virtual" ? "bg-[#8b7cf6]" : "bg-[#5ea8e6]",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>{t(`chat.stage.surface.${item}`)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="hidden min-w-0 flex-1 justify-center px-2 lg:flex">
               {safeDisplayUrl ? (
                 <a
                   href={safeDisplayUrl}
@@ -213,7 +216,7 @@ export function TopicStageWindow({
               ) : null}
             </div>
 
-            <div className="ml-auto flex flex-none items-center gap-1.5 sm:ml-0">
+            <div className="ml-auto flex flex-none flex-wrap items-center justify-end gap-1 desk:flex-nowrap desk:gap-1.5 lg:ml-0">
               {remoteStage.youAreController ? (
                 <Button
                   size="sm"
@@ -316,7 +319,7 @@ export function TopicStageWindow({
       data-slot="topic-stage-window"
       aria-label={agent ? `${agent.name} · ${topicTitle}` : topicTitle}
       style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
-      className="fixed bottom-[88px] right-5 z-40 flex w-[min(92vw,392px)] flex-col overflow-hidden rounded-[14px] border border-line bg-surface shadow-lg"
+      className="fixed bottom-[88px] right-3 z-40 flex w-[min(calc(100vw-24px),392px)] flex-col overflow-hidden rounded-[14px] border border-line bg-surface shadow-lg desk:right-5"
     >
       <header
         onPointerDown={(event) => {
@@ -328,7 +331,7 @@ export function TopicStageWindow({
             origY: offset.y,
           };
         }}
-        className="flex h-10 cursor-grab items-center gap-2 border-b border-line-soft bg-surface px-2.5 active:cursor-grabbing"
+        className="flex h-10 cursor-grab touch-none items-center gap-2 border-b border-line-soft bg-surface px-2.5 active:cursor-grabbing"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5" title={agent ? `${agent.name} · ${topicTitle}` : topicTitle}>
           <StatusDot tone={badge.tone} className="h-1.5 w-1.5 flex-none" aria-hidden="true" />
