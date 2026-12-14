@@ -120,9 +120,12 @@ func (f *resumeFixture) completeWorkItem(topicID, workItemID, replyBody string) 
 		SELECT $1, $2, last_message_sequence, 'agent', $3, 'markdown', $4 FROM next_seq
 		RETURNING id::text`,
 		f.workspace, topicID, f.agentID, replyBody)
-	f.exec(`UPDATE topic_work_items SET state = 'completed', outcome = 'replied', completed_at = now()
-		WHERE workspace_id = $1 AND id = $2`, f.workspace, workItemID)
-	f.exec(`INSERT INTO runs
+	// Publish completion and the corresponding run in one snapshot for the poller.
+	f.exec(`WITH completed AS (
+		UPDATE topic_work_items SET state = 'completed', outcome = 'replied', completed_at = now()
+		WHERE workspace_id = $1 AND id = $5
+	)
+	INSERT INTO runs
 		(workspace_id, topic_id, round_id, agent_id, work_item_id, correlation_id, trigger,
 		 input_watermark, origin_user_id, config_version, state, result_outcome, result_message_id)
 		VALUES ($1,$2,$3,$4,$5,$6,'automation',1,$7,1,'succeeded','replied',$8)`,
@@ -234,7 +237,7 @@ func TestResumeMultiStepAfterGracefulShutdown(t *testing.T) {
 }
 
 // TestResumeNestedConditionWithoutLinkedWorkItem verifies that a crash inside a condition branch
-// before linkStep wrote work_item_id reconnects via automation_step_id metadata without reposting.
+// with a missing work_item_id reconnects via automation_step_id metadata without reposting.
 func TestResumeNestedConditionWithoutLinkedWorkItem(t *testing.T) {
 	f := newResumeFixture(t, "workflow_resume_nested")
 	steps := []Step{
@@ -269,7 +272,7 @@ func TestResumeNestedConditionWithoutLinkedWorkItem(t *testing.T) {
 	defer cancel()
 	svc1.Shutdown(shutdownCtx)
 
-	// Simulate an ungraceful crash right before linkStep persisted work_item_id and before
+	// Simulate an older writer crashing before it persisted work_item_id and before
 	// condition output was persisted.
 	f.exec(`UPDATE workflow_run_steps SET work_item_id = NULL WHERE id = $1`, step3RowID)
 	f.exec(`UPDATE workflow_run_steps SET output = '' WHERE run_id = $1 AND step_id = 'check-ready'`, run.ID)

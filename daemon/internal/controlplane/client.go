@@ -458,6 +458,12 @@ func (e *Error) Reason() string {
 	return value
 }
 
+// IsUnauthorized also recognizes 401 responses without a contract error envelope.
+func IsUnauthorized(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && (e.Status == http.StatusUnauthorized || e.Code == v1.ErrUnauthorized)
+}
+
 // IsMachineRevoked reports whether the error means the registration was unbound or the workspace was deleted.
 func IsMachineRevoked(err error) bool {
 	var contractErr *Error

@@ -34,6 +34,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -397,6 +398,13 @@ func (h *Host) registrationPath() string {
 
 // saveRegistrations writes the file atomically with 0600 so the Daemon never reads a partial file.
 func (h *Host) saveRegistrations() error {
+	// Serialize with the child daemon's heartbeat and revocation writes.
+	lock := flock.New(h.registrationPath() + ".lock")
+	if err := lock.Lock(); err != nil {
+		return fmt.Errorf("lock registrations: %w", err)
+	}
+	defer func() { _ = lock.Unlock() }()
+
 	items := make([]registration, 0, len(h.entries))
 	for _, item := range h.entries {
 		items = append(items, item)

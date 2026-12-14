@@ -1132,7 +1132,7 @@ func (s *Service) ResolveRoutineSlot(ctx context.Context, workspaceID, agentID, 
 // metadata and slot_id are visible.
 func (s *Service) EnqueueSilentRoutineWork(
 	ctx context.Context,
-	workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string,
+	workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string, link topic.AutomationLink,
 ) (topic.WorkItem, error) {
 	now := s.now().UTC()
 	tx, err := s.pool.Begin(ctx)
@@ -1150,6 +1150,9 @@ func (s *Service) EnqueueSilentRoutineWork(
 	}
 	work, err := s.topics.EnqueueSilentWorkTx(ctx, tx, workspaceID, topicID, agentID, originUserID, sourceEventKey, []string{topic.TriggerAutomation})
 	if err != nil {
+		return topic.WorkItem{}, err
+	}
+	if err := link(tx, topicID, work.ID, ""); err != nil {
 		return topic.WorkItem{}, err
 	}
 	var inserted bool
