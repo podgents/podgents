@@ -558,6 +558,11 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 	if err != nil {
 		return Topic{}, err
 	}
+	if link := in.FirstMessage.LinkAutomation; link != nil {
+		if err := s.linkAutomationMessageTx(ctx, tx, workspaceID, result.Message, link); err != nil {
+			return Topic{}, err
+		}
+	}
 	if park := in.FirstMessage.ParkGate; park != nil {
 		if err := park(ctx, tx, result.Message); err != nil {
 			return Topic{}, err

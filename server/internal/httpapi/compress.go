@@ -28,8 +28,9 @@ import (
 // compressMinBytes is the payload below which a gzip header and trailer cost more than they save.
 const compressMinBytes = 1024
 
-// compressJSON negotiates gzip per request and wraps the writer. It must stay innermost in the
-// chain so the access log records the bytes actually put on the wire.
+// compressJSON negotiates gzip per request and wraps the writer. It sits inside logRequests so
+// the access log records encoded wire bytes, and outside recoverPanic so handler panics produce a
+// 500 error envelope before gzipWriter commits headers.
 func (s *Server) compressJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.Config.HTTP.Compress {
@@ -44,8 +45,8 @@ func (s *Server) compressJSON(next http.Handler) http.Handler {
 		// an error envelope); caches must not hand a compressed body to a client that cannot read it.
 		w.Header().Add("Vary", "Accept-Encoding")
 		writer := &gzipWriter{ResponseWriter: w, status: http.StatusOK}
-		defer writer.Close()
 		next.ServeHTTP(writer, r)
+		writer.Close()
 	})
 }
 
@@ -168,6 +169,15 @@ func (w *gzipWriter) compressible() bool {
 		return false
 	}
 	return strings.HasPrefix(contentType, "application/json")
+}
+
+// reset discards buffered state that has not yet been written to the underlying ResponseWriter.
+func (w *gzipWriter) reset() {
+	w.status = http.StatusOK
+	w.headerSent = false
+	w.pending = nil
+	w.Header().Del("Content-Encoding")
+	w.Header().Del("Content-Length")
 }
 
 func (w *gzipWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
