@@ -44,7 +44,9 @@ type RequestMeta = identity.RequestMeta
 
 // Options is the instance-level configuration for the release module. Zero values are filled with safe defaults.
 type Options struct {
-	Logger *slog.Logger
+	Logger       *slog.Logger
+	HealthWindow time.Duration
+	PostNotice   func(ctx context.Context, workspaceID, topicID, causedBy, key, body string, meta map[string]any) error
 	// RolloutTimeout is the maximum time to wait for a single target's rolling update to become ready.
 	RolloutTimeout time.Duration
 	// RolloutPollInterval is the polling interval for rollout status.
@@ -74,13 +76,14 @@ type Actor struct {
 
 // Service is the single entry point for release, rollback, restart, replicas and runtime observation.
 type Service struct {
-	pool  *pgxpool.Pool
-	pub   *events.Publisher
-	apps  *app.Service
-	infra *infra.Service
-	opts  Options
-	now   func() time.Time
-	newID func() string
+	pool        *pgxpool.Pool
+	pub         *events.Publisher
+	apps        *app.Service
+	infra       *infra.Service
+	opts        Options
+	now         func() time.Time
+	newID       func() string
+	healthQueue chan string
 }
 
 // New constructs the release service. The app and infra services are required dependencies:
@@ -89,6 +92,9 @@ func New(pool *pgxpool.Pool, pub *events.Publisher, apps *app.Service, infraServ
 	opts Options) *Service {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+	if opts.HealthWindow <= 0 {
+		opts.HealthWindow = 2 * time.Minute
 	}
 	if opts.RolloutTimeout <= 0 {
 		opts.RolloutTimeout = 2 * time.Minute
@@ -110,8 +116,9 @@ func New(pool *pgxpool.Pool, pub *events.Publisher, apps *app.Service, infraServ
 	}
 	return &Service{
 		pool: pool, pub: pub, apps: apps, infra: infraService, opts: opts,
-		now:   func() time.Time { return time.Now().UTC() },
-		newID: func() string { return uuid.NewString() },
+		now:         func() time.Time { return time.Now().UTC() },
+		newID:       func() string { return uuid.NewString() },
+		healthQueue: make(chan string, 256),
 	}
 }
 
@@ -229,6 +236,7 @@ type Release struct {
 	UpdatedAt      time.Time         `json:"updated_at"`
 	FinishedAt     *time.Time        `json:"finished_at,omitempty"`
 	Summary        ReleaseSummary    `json:"summary"`
+	HealthReceipt  *HealthReceipt    `json:"health_receipt,omitempty"`
 }
 
 // ReleaseSummary is a list item.

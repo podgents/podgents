@@ -5162,6 +5162,7 @@ paths:
                 app_config_version: { type: integer, minimum: 1, description: 0/省略表示该环境最新配置版本 }
                 intent: { type: string, enum: [deploy, rollback] }
                 rollback_of_release_id: { type: string, description: intent=rollback 时必填 }
+                health_receipt_id: { type: string, format: uuid, description: 从回执回滚时校验观察批次仍是当前变更且回滚目标匹配 }
                 acknowledge_scope_change: { type: boolean, description: 范围缩小并收口退出目标时必须显式确认 }
                 replica_choice:
                   type: string
@@ -11720,6 +11721,47 @@ components:
           type: array
           items: { $ref: "#/components/schemas/AppConfigSyncIssue" }
         config: { $ref: "#/components/schemas/AppEnvConfig" }
+    HealthUsage:
+      type: object
+      required: [cpu_millicores, memory_bytes, at]
+      properties:
+        cpu_millicores: { type: integer, format: int64 }
+        memory_bytes: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
+    ReleaseHealthReceipt:
+      type: object
+      description: 发布后观察结果，独立于发布执行状态。回滚入口仅返回当前批次可用的历史快照。
+      required: [id, status, started_at, ends_at, samples, ready, expected]
+      properties:
+        id: { type: string, format: uuid }
+        app_name: { type: string }
+        environment_name: { type: string }
+        status: { type: string, enum: [observing, healthy, degraded, inconclusive, superseded] }
+        started_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        observed_at: { type: string, format: date-time }
+        samples: { type: integer }
+        ready: { type: integer }
+        expected: { type: integer }
+        readiness_gap: { type: boolean }
+        unready_target: { type: string }
+        rollback_release_id: { type: string, format: uuid }
+        logs:
+          type: object
+          description: 仅日志可读时返回，不包含原文
+          required: [errors]
+          properties:
+            errors: { type: integer }
+            pod: { type: string }
+            incomplete: { type: boolean }
+        metrics:
+          type: object
+          description: 仅指标可读时返回，观察窗口内首个与最新有效样本
+          properties:
+            baseline: { $ref: "#/components/schemas/HealthUsage" }
+            latest: { $ref: "#/components/schemas/HealthUsage" }
+            cpu_spike: { type: boolean }
+            memory_spike: { type: boolean }
     Release:
       type: object
       required: [id, app_id, environment_id, state, targets, snapshot, snapshot_digest, actor, reasons, summary]
@@ -11733,6 +11775,7 @@ components:
         app_config_version: { type: integer }
         image_ref: { type: string, description: 固定到 digest 的镜像引用 }
         image_digest: { type: string }
+        health_receipt: { $ref: "#/components/schemas/ReleaseHealthReceipt" }
         snapshot_digest: { type: string, description: 与保存并部署意图两侧共用的稳定摘要 }
         rollback_of_release_id: { type: string }
         retry_of_release_id: { type: string }

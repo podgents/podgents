@@ -28,6 +28,7 @@ type CreateInput struct {
 	// Intent is deploy (default) or rollback; rollback requires RollbackOfReleaseID.
 	Intent              string `json:"intent"`
 	RollbackOfReleaseID string `json:"rollback_of_release_id"`
+	HealthReceiptID     string `json:"health_receipt_id,omitempty"`
 	// AcknowledgeScopeChange confirms exiting targets after a scope reduction.
 	AcknowledgeScopeChange bool `json:"acknowledge_scope_change"`
 	// ReplicaChoice is required when the pending edit differs from the confirmed replica baseline: config or baseline.
@@ -274,6 +275,18 @@ func (s *Service) createRollback(ctx context.Context, workspaceID, appID string,
 	if !isUUID(releaseID) {
 		return Release{}, errInvalid("rollback_of_release_id", "required")
 	}
+	if in.HealthReceiptID != "" {
+		if !isUUID(in.HealthReceiptID) {
+			return Release{}, errInvalid("health_receipt_id", "invalid_uuid")
+		}
+		candidate, err := s.rollbackCandidate(ctx, workspaceID, appID, in.EnvironmentID, in.HealthReceiptID)
+		if err != nil {
+			return Release{}, err
+		}
+		if candidate != releaseID {
+			return Release{}, errConflict("stale_receipt", nil)
+		}
+	}
 	source, err := s.loadRelease(ctx, workspaceID, appID, releaseID)
 	if err != nil {
 		return Release{}, err
@@ -302,7 +315,7 @@ func (s *Service) createRollback(ctx context.Context, workspaceID, appID string,
 		return Release{}, blockingError("rollback", release, result)
 	}
 	return s.launchWithSource(ctx, workspaceID, appID, "rollback", result.snapshot, actor, meta,
-		in.AcknowledgeScopeChange, source.ID, "", "")
+		in.AcknowledgeScopeChange, source.ID, "", "", in.HealthReceiptID)
 }
 
 // precheckDeploy collects all gaps for a release: image, config, secrets, targets, scope changes and replica differences.
@@ -620,12 +633,12 @@ func (s *Service) precheckRollback(ctx context.Context, workspaceID, appID, envi
 // launch creates a new release (normal deploy).
 func (s *Service) launch(ctx context.Context, workspaceID, appID, intent string, snapshot Snapshot,
 	actor Actor, meta RequestMeta, acknowledge bool, deployOf string) (Release, error) {
-	return s.launchWithSource(ctx, workspaceID, appID, intent, snapshot, actor, meta, acknowledge, "", "", deployOf)
+	return s.launchWithSource(ctx, workspaceID, appID, intent, snapshot, actor, meta, acknowledge, "", "", deployOf, "")
 }
 
 // launchWithSource persists the release and per-target rows, then executes targets serially.
 func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, intent string, snapshot Snapshot,
-	actor Actor, meta RequestMeta, acknowledge bool, rollbackOf, retryOf, deployOf string) (Release, error) {
+	actor Actor, meta RequestMeta, acknowledge bool, rollbackOf, retryOf, deployOf, healthID string) (Release, error) {
 	releaseID := s.newID()
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)
@@ -689,6 +702,16 @@ func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, inte
 			"app_id": appID, "environment_id": snapshot.EnvironmentID, "reason": "operation_in_progress",
 		})
 		return Release{}, err
+	}
+	if healthID != "" {
+		current, checkErr := s.currentChange(ctx, healthID, changeID)
+		if checkErr != nil || !current {
+			s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "stale_receipt"})
+			if err := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{Code: "stale_receipt"}}); err != nil {
+				return Release{}, err
+			}
+			return Release{}, errConflict("stale_receipt", nil)
+		}
 	}
 	s.emit(ctx, v1.EventEnvelope{
 		WorkspaceID: workspaceID, Type: v1.EventReleaseCreated,

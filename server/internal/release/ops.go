@@ -668,6 +668,9 @@ func scanChange(row rowScanner) (Change, error) {
 	}
 	item.Target = unmarshaledMap(target)
 	item.Result = unmarshaledMap(result)
+	// Receipt signals are available only through the permission-filtered release view.
+	delete(item.Result, "health_receipt")
+	delete(item.Result, "health_pending")
 	item.StartedAt = item.StartedAt.UTC()
 	item.FinishedAt = utcPointer(item.FinishedAt)
 	return item, nil

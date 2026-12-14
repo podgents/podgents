@@ -85,6 +85,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setCorrelationHeaders(w, r)
+	s.filterHealth(r, &created)
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -123,7 +124,22 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setCorrelationHeaders(w, r)
+	s.filterHealth(r, &item)
 	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) filterHealth(r *http.Request, item *release.Release) {
+	if h := item.HealthReceipt; h != nil {
+		if !s.can(r, v1.PermAppMetrics, item.AppID) {
+			h.Metrics = nil
+		}
+		if !s.can(r, v1.PermAppLogs, item.AppID) {
+			h.Logs = nil
+		}
+		if !s.can(r, v1.PermAppRollback, item.AppID) {
+			h.RollbackID = ""
+		}
+	}
 }
 
 func (s *Server) handleListEnvironmentServices(w http.ResponseWriter, r *http.Request) {
@@ -159,6 +175,7 @@ func (s *Server) handleRetryFailedTargets(w http.ResponseWriter, r *http.Request
 		return
 	}
 	setCorrelationHeaders(w, r)
+	s.filterHealth(r, &item)
 	writeJSON(w, http.StatusAccepted, item)
 }
 

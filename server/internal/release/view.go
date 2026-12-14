@@ -102,6 +102,11 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 	item.Summary.CommitMessage = commitMessage
 	item.Summary.CommitAuthor = commitAuthor
 	item.Summary.CommitAt = utcPointer(commitAt)
+	if item.State == "succeeded" || item.State == "partial" {
+		if err := s.loadHealth(ctx, workspaceID, &item); err != nil {
+			return Release{}, err
+		}
+	}
 	return item, nil
 }
 
