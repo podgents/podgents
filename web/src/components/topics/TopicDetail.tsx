@@ -18,6 +18,7 @@ import type { ClientConfig } from "@/lib/api";
 import type { TopicResourcesState } from "@/hooks/useTopicResources";
 import { cn } from "@/lib/cn";
 import type { TopicRunHistory as RunHistoryState } from "@/hooks/useTopicRunHistory";
+import { TopicChanges } from "./TopicChanges";
 import { TopicRunHistory } from "./TopicRunHistory";
 import { TopicResources } from "./TopicResources";
 import { TopicStatusMenu } from "./TopicStatusMenu";
@@ -65,6 +66,8 @@ export interface TopicDetailProps {
   onOpenSubtopic: (topicId: string) => void;
   onInvite: () => void;
   onConclusion: () => void;
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void;
+  onReviewed?: () => void;
   className?: string;
 }
 
@@ -103,6 +106,8 @@ export function TopicDetail({
   onOpenSubtopic,
   onInvite,
   onConclusion,
+  onQuoteToDraft,
+  onReviewed,
   className,
 }: TopicDetailProps) {
   const { t } = useI18n();
@@ -576,6 +581,19 @@ export function TopicDetail({
           </dl>
         </section>
       ) : null}
+
+      <TopicChanges
+        topicId={topic.id}
+        workspaceId={config?.workspaceId}
+        runs={runs}
+        directory={directory}
+        hasMoreHistory={runHistory.hasMore}
+        loadingMoreHistory={runHistory.loading}
+        onLoadMoreHistory={() => void runHistory.loadMore()}
+        onOpenRun={onOpenRun}
+        onQuoteToDraft={onQuoteToDraft}
+        onReviewed={onReviewed}
+      />
 
       <TopicRunHistory history={runHistory} directory={directory} onOpenRun={onOpenRun} />
     </aside>

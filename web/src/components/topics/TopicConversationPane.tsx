@@ -56,6 +56,7 @@ import { entityHref } from "@/lib/entityRoutes";
 import type { ClientConfig } from "@/lib/api";
 import type { Agent, Machine, Project, WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import { enqueueDraftSnippet } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -1291,6 +1292,18 @@ export function TopicConversationPane({
     hasActiveLocalTopicSession || remoteStage.youAreController || remoteStage.streamState === "live" || stageHasPendingTakeover;
 
   const failure = conversation.failure ?? listFailure;
+  const quoteToDraft = useCallback(
+    (snippet: { text: string; mentionName?: string }, closeDrawer = false) => {
+      if (!topic) return;
+      enqueueDraftSnippet(topic.id, snippet);
+      toast({ message: t("run.changes.quotedToast") });
+      if (closeDrawer) setDrawerOpen(false);
+    },
+    [topic, toast, t],
+  );
+  const handleReviewed = useCallback(() => {
+    toast({ message: t("run.changes.reviewedToast") });
+  }, [toast, t]);
   const detailVisible = detailOpen && !compactDetail && !showEmbeddedStageColumn;
   const resourcesPending = Boolean(topic) && !topicResources.settled;
   const detailPending = detailVisible && Boolean(topicId) && !conversation.failure && (!topic || resourcesPending);
@@ -1789,6 +1802,7 @@ export function TopicConversationPane({
                   await conversation.actions.send(text, { mentions });
                   onTopicMutated?.();
                 }}
+                onQuoteToDraft={(snippet) => quoteToDraft(snippet)}
               />
               <div className="chat-composer" ref={composerRef}>
                 <Composer
@@ -1880,6 +1894,8 @@ export function TopicConversationPane({
             onOpenSubtopic={onSelectTopic}
             onInvite={() => setParticipantOpen(true)}
             onConclusion={() => setConclusionOpen(true)}
+            onQuoteToDraft={(snippet) => quoteToDraft(snippet)}
+            onReviewed={handleReviewed}
           />
         ) : detailPending ? (
           <TopicDetailSkeleton />
@@ -2031,6 +2047,8 @@ export function TopicConversationPane({
               setDrawerOpen(false);
               setConclusionOpen(true);
             }}
+            onQuoteToDraft={(snippet) => quoteToDraft(snippet, true)}
+            onReviewed={handleReviewed}
           />
         ) : topic ? (
           <TopicDetailSkeleton className="is-inline" />

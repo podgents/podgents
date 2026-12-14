@@ -271,14 +271,14 @@ export interface RunAttempt {
   duration_ms?: number;
 }
 
-type RunFileChangeReason =
+export type RunFileChangeReason =
   | "not_git_worktree"
   | "no_base"
   | "git_unavailable"
   | "too_many_files"
   | "size_exceeded";
 
-interface RunFileChange {
+export interface RunFileChange {
   path: string;
   from_path?: string;
   added: number;

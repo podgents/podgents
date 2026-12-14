@@ -82,6 +82,7 @@ export interface MessageStreamProps {
   interruptingRuns?: boolean
   onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>
   onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
 }
 
 /**
@@ -126,6 +127,7 @@ export function MessageStream({
   interruptingRuns = false,
   onSubmitInteraction,
   onQuickReply,
+  onQuoteToDraft,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -357,6 +359,7 @@ export function MessageStream({
                           compactLayout={compact}
                           onSubmitInteraction={onSubmitInteraction}
                           onQuickReply={onQuickReply}
+                          onQuoteToDraft={onQuoteToDraft}
                         />
                       )}
                     </MessageScrollerItem>
