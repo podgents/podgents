@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Copy, Globe, Pencil, Plus, ShieldCheck, Target, Trash2 } from "lucide-react";
+import { Cloud, Copy, Globe, Pencil, Plus, ShieldCheck, Target, Trash2 } from "lucide-react";
 
 import { EmbeddedAlertingSection } from "@/components/alerting/EmbeddedAlertingSection";
 import { ObjectAlertControls } from "@/components/alerting/ObjectAlertControls";
@@ -14,6 +14,7 @@ import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { useApps, useEnvironmentServices } from "@/hooks/useDelivery";
+import { useVisiblePolling } from "@/hooks/usePolling";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -30,7 +31,15 @@ import {
 } from "@/lib/infra";
 import { useFormat } from "@/lib/useFormat";
 import { useSession } from "@/lib/session";
-import { AddEnvironmentClusterDialog, CertificateDialog, DeleteCertificateDialog, EnvironmentFormDialog } from "./EnvironmentDialogs";
+import {
+  AddEnvironmentClusterDialog,
+  CertificateDialog,
+  CertificateRowCard,
+  DeleteCertificateDialog,
+  DnsCredentialsDialog,
+  EnvironmentFormDialog,
+  hasInFlightCertificate,
+} from "./EnvironmentDialogs";
 import { IngressCard } from "./IngressCard";
 import { IngressDialog } from "./IngressDialog";
 import { clusterTone, environmentHealth, InfraError, StatePill } from "./shared";
@@ -87,8 +96,11 @@ export function EnvironmentDetailPage({
   const [retiringBusy, setRetiringBusy] = useState(false);
   const [retireFailure, setRetireFailure] = useState<ApiFailure | null>(null);
   const [certDialog, setCertDialog] = useState(false);
+  const [dnsDialog, setDnsDialog] = useState(false);
   const [certToDelete, setCertToDelete] = useState<Certificate | null>(null);
   const [ingressFor, setIngressFor] = useState<{ appId?: string; route: IngressRoute | null } | null>(null);
+
+  useVisiblePolling(onOpenCertificatesChanged, hasInFlightCertificate(certificates), 3_000);
 
   const envScopes = useMemo(
     () => scopes.filter((scope) => scope.environment_id === environment.id),
@@ -493,10 +505,16 @@ export function EnvironmentDetailPage({
               count={certificates.length}
               action={
                 canManageCert ? (
-                  <Button size="sm" onClick={() => setCertDialog(true)}>
-                    <Plus className="ic" aria-hidden="true" />
-                    {t("infra.env.importCert")}
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" onClick={() => setDnsDialog(true)}>
+                      <Cloud className="ic" aria-hidden="true" />
+                      {t("infra.env.dnsCredentials")}
+                    </Button>
+                    <Button size="sm" onClick={() => setCertDialog(true)}>
+                      <Plus className="ic" aria-hidden="true" />
+                      {t("infra.env.addCert")}
+                    </Button>
+                  </div>
                 ) : null
               }
               bodyClassName="p-4"
@@ -511,24 +529,13 @@ export function EnvironmentDetailPage({
               ) : (
                 <div className="grid gap-2 desk:grid-cols-2">
                   {certificates.map((certificate) => (
-                    <div key={certificate.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2.5">
-                      <StatePill tone={certificate.state === "valid" ? "ok" : certificate.state === "expiring" ? "warn" : "err"}>
-                        {t(`infra.env.certState.${certificate.state}`)}
-                      </StatePill>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-mini font-medium text-ink">{certificate.name}</div>
-                        <div className="truncate font-mono text-micro text-ink-3">{certificate.domains.join(", ")}</div>
-                      </div>
-                      <div className="text-right text-micro text-ink-3">
-                        <div>{t("infra.env.certExpires", { time: format.date(certificate.not_after) })}</div>
-                        <div>{t("infra.env.certBound", { count: certificate.bound_route_count ?? 0 })}</div>
-                      </div>
-                      {canManageCert ? (
-                        <Button size="icon" variant="ghost" aria-label={t("infra.env.deleteCert")} onClick={() => setCertToDelete(certificate)}>
-                          <Trash2 className="ic h-4 w-4" aria-hidden="true" />
-                        </Button>
-                      ) : null}
-                    </div>
+                    <CertificateRowCard
+                      key={certificate.id}
+                      certificate={certificate}
+                      canManage={canManageCert}
+                      onChanged={onOpenCertificatesChanged}
+                      onDelete={setCertToDelete}
+                    />
                   ))}
                 </div>
               )}
@@ -663,6 +670,7 @@ export function EnvironmentDetailPage({
       </Modal>
 
       <CertificateDialog open={certDialog} onClose={() => setCertDialog(false)} onDone={onOpenCertificatesChanged} />
+      <DnsCredentialsDialog open={dnsDialog} onClose={() => setDnsDialog(false)} />
       <DeleteCertificateDialog
         certificate={certToDelete}
         open={Boolean(certToDelete)}

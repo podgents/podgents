@@ -558,6 +558,11 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 	if err != nil {
 		return Topic{}, err
 	}
+	if link := in.FirstMessage.LinkAutomation; link != nil {
+		if err := s.linkAutomationMessageTx(ctx, tx, workspaceID, result.Message, link); err != nil {
+			return Topic{}, err
+		}
+	}
 	s.audit(ctx, tx, workspaceID, actor, "topic.created", "topic", topicID, map[string]any{
 		"visibility": item.Visibility, "mode": item.Mode, "project_id": item.ProjectID,
 		"group_id": item.GroupID, "parent_topic_id": item.ParentTopicID,

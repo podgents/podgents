@@ -197,10 +197,11 @@ func (s *Server) Routes() http.Handler {
 	router := chi.NewRouter()
 	router.Use(s.withRequestContext)
 	router.Use(s.securityHeaders)
-	router.Use(s.recoverPanic)
 	router.Use(s.logRequests)
-	// Innermost: the access log keeps recording the encoded bytes that actually reach the client.
+	// Wrap compression outside panic recovery so panics become 500 error responses before
+	// gzipWriter commits headers, while the access log still records encoded wire bytes.
 	router.Use(s.compressJSON)
+	router.Use(s.recoverPanic)
 
 	router.Get("/healthz", s.handleHealth)
 	router.Get("/readyz", s.handleReady)
@@ -641,9 +642,20 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ingresses/{ingress_id}/verify", point(v1.PermIngressManage), s.handleVerifyIngress)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ingresses/{ingress_id}/apply", point(v1.PermIngressManage), s.handleApplyIngress)
 
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-providers", point(v1.PermInfraRead), s.handleListDNSProviders)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-credentials", point(v1.PermInfraRead), s.handleListDNSCredentials)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/dns-credentials", point(v1.PermCertManage), s.handleCreateDNSCredential)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermInfraRead), s.handleGetDNSCredential)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermCertManage), s.handleUpdateDNSCredential)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermCertManage), s.handleDeleteDNSCredential)
+
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/certificates", point(v1.PermInfraRead), s.handleListCertificates)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates", point(v1.PermCertManage), s.handleImportCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/issue", point(v1.PermCertManage), s.handleIssueCertificate)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermInfraRead), s.handleGetCertificate)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermCertManage), s.handleUpdateCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/{certificate_id}/renew", point(v1.PermCertManage), s.handleRenewCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/{certificate_id}/sync", point(v1.PermCertManage), s.handleSyncCertificate)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermCertManage), s.handleDeleteCertificate)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps", point(v1.PermAppRead), s.handleListApps)

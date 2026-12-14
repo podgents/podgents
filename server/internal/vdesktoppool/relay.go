@@ -92,6 +92,14 @@ func (h *RelayHub) wakeLocked(q *machineQueue) {
 	q.notify = make(chan struct{})
 }
 
+func (h *RelayHub) deleteEmptyQueueLocked(machineID string, q *machineQueue) {
+	if len(q.pending) == 0 {
+		// A blocked claim must follow the next dispatch to the replacement queue.
+		close(q.notify)
+		delete(h.queues, machineID)
+	}
+}
+
 // Dispatch queues cmd for machineID and blocks until the Daemon reports a result,
 // claimTimeout expires without claim, or ctx is canceled.
 func (h *RelayHub) Dispatch(
@@ -187,9 +195,7 @@ func (h *RelayHub) removeCommand(id, machineID string, target *relayEntry) {
 				break
 			}
 		}
-		if len(q.pending) == 0 {
-			delete(h.queues, machineID)
-		}
+		h.deleteEmptyQueueLocked(machineID, q)
 	}
 	target.inputPayload = nil
 	target.outputPayload = nil
@@ -303,9 +309,7 @@ func (h *RelayHub) SweepExpired() {
 			}
 		}
 		q.pending = kept
-		if len(q.pending) == 0 {
-			delete(h.queues, machineID)
-		}
+		h.deleteEmptyQueueLocked(machineID, q)
 	}
 	h.mu.Unlock()
 	for _, entry := range expired {

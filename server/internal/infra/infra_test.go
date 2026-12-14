@@ -106,7 +106,8 @@ func TestIngressStatusNeverHealthyWhenUnknown(t *testing.T) {
 	}
 
 	// An expired certificate must not be ready even when other layers are healthy.
-	expired := &Certificate{Domains: []string{"example.com"}, NotAfter: time.Now().UTC().Add(-time.Hour)}
+	expiredAt := time.Now().UTC().Add(-time.Hour)
+	expired := &Certificate{Domains: []string{"example.com"}, NotAfter: &expiredAt}
 	checked := time.Now().UTC()
 	record.Host = "example.com"
 	record.Observations = map[string]any{
@@ -120,7 +121,8 @@ func TestIngressStatusNeverHealthyWhenUnknown(t *testing.T) {
 	}
 
 	// Expired observations are marked stale, not treated as current.
-	stale := &Certificate{Domains: []string{"example.com"}, NotAfter: time.Now().UTC().Add(90 * 24 * time.Hour)}
+	staleAt := time.Now().UTC().Add(90 * 24 * time.Hour)
+	stale := &Certificate{Domains: []string{"example.com"}, NotAfter: &staleAt}
 	old := time.Now().UTC().Add(-10 * time.Minute)
 	record.Observations = map[string]any{
 		"dns":          map[string]any{"state": "resolved", "checked_at": old.Format(time.RFC3339Nano)},
