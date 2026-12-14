@@ -32,7 +32,8 @@
   --sage-50-rgb: 242 247 243;
   --terra-rgb: 211 107 73;
   --terra-600-rgb: 187 85 53;
-  --terra-solid-hover-rgb: var(--terra-600-rgb);
+  --terra-solid-rgb: 186 84 52;
+  --terra-solid-hover-rgb: 165 71 41;
   --terra-200-rgb: 242 198 180;
   --terra-100-rgb: 251 231 222;
   --terra-50-rgb: 253 244 239;
@@ -137,6 +138,7 @@
   --brand-soft-ink-rgb: 159 217 195;
 
   --terra-600-rgb: 236 146 114;
+  --terra-solid-rgb: 181 79 48;
   --terra-solid-hover-rgb: 190 87 55;
   --terra-soft-ink-rgb: 240 154 123;
   --sky-rgb: 94 160 224;
@@ -212,6 +214,7 @@
   --sage-50: rgb(var(--sage-50-rgb));
   --terra: rgb(var(--terra-rgb));
   --terra-600: rgb(var(--terra-600-rgb));
+  --terra-solid: rgb(var(--terra-solid-rgb));
   --terra-solid-hover: rgb(var(--terra-solid-hover-rgb));
   --terra-200: rgb(var(--terra-200-rgb));
   --terra-100: rgb(var(--terra-100-rgb));

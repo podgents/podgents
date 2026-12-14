@@ -955,8 +955,8 @@ body.col-resizing * {
 }
 
 .live-md-check-on {
-  border-color: var(--brand-500);
-  background: var(--brand-500);
+  border-color: var(--brand-solid);
+  background: var(--brand-solid);
 }
 
 .live-md-check-on::after {
@@ -1087,7 +1087,7 @@ body.col-resizing * {
 
 .md li > input[type="checkbox"] {
   margin: 0 6px 0 0;
-  accent-color: var(--brand-500);
+  accent-color: var(--brand-solid);
   vertical-align: -1px;
 }
 

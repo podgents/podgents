@@ -41,6 +41,7 @@ const config: Config = {
         terra: {
           DEFAULT: rgbVar("--terra-rgb"),
           600: rgbVar("--terra-600-rgb"),
+          solid: rgbVar("--terra-solid-rgb"),
           "solid-hover": rgbVar("--terra-solid-hover-rgb"),
           200: rgbVar("--terra-200-rgb"),
           100: rgbVar("--terra-100-rgb"),

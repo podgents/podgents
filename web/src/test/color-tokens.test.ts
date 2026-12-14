@@ -166,7 +166,12 @@ describe("Tailwind color tokens and alpha modifiers", () => {
     const brandSolidHover = resolveRgb("--brand-solid-hover-rgb", darkRgb);
     const onBrand = resolveRgb("--on-brand-rgb", darkRgb);
     const terra600 = resolveRgb("--terra-600-rgb", darkRgb);
+    const terraSolid = resolveRgb("--terra-solid-rgb", darkRgb);
     const terraSolidHover = resolveRgb("--terra-solid-hover-rgb", darkRgb);
+    const lightBrandSolid = resolveRgb("--brand-solid-rgb", lightRgb);
+    const lightOnBrand = resolveRgb("--on-brand-rgb", lightRgb);
+    const lightTerraSolid = resolveRgb("--terra-solid-rgb", lightRgb);
+    const lightTerraSolidHover = resolveRgb("--terra-solid-hover-rgb", lightRgb);
     const white: RGB = [255, 255, 255];
 
     const pairs: Array<[string, RGB, RGB]> = [
@@ -182,9 +187,15 @@ describe("Tailwind color tokens and alpha modifiers", () => {
       ["dark --terra-600 on --surface", terra600, surface],
       ["dark --terra-600 on --terra-50", terra600, terra50],
       ["dark --terra-600 on --terra-100", terra600, terra100],
-      ["dark --on-brand on --brand-solid", onBrand, brandSolid],
+      ["dark --on-brand on --brand-solid (checkbox/button)", onBrand, brandSolid],
+      ["dark white on --brand-solid (switch thumb)", white, brandSolid],
       ["dark --on-brand on --brand-solid-hover", onBrand, brandSolidHover],
-      ["dark white on --terra-solid-hover", white, terraSolidHover],
+      ["dark white on --terra-solid (accent default)", white, terraSolid],
+      ["dark white on --terra-solid-hover (accent hover)", white, terraSolidHover],
+      ["light --on-brand on --brand-solid", lightOnBrand, lightBrandSolid],
+      ["light white on --brand-solid (switch thumb)", white, lightBrandSolid],
+      ["light white on --terra-solid (accent default)", white, lightTerraSolid],
+      ["light white on --terra-solid-hover (accent hover)", white, lightTerraSolidHover],
     ];
 
     for (const [label, fg, bg] of pairs) {

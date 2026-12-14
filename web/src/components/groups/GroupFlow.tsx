@@ -204,7 +204,7 @@ export function GroupFlow({ group }: { group: WorkGroup }) {
               ref={register("first")}
               className="relative flex items-center gap-2.5 rounded-[10px] border border-terra bg-surface px-3 py-2.5 transition-colors hover:bg-surface-2"
             >
-              <span className="absolute -top-2.5 left-3 rounded-pill bg-terra px-2 py-px text-[10.5px] font-semibold text-white">
+              <span className="absolute -top-2.5 left-3 rounded-pill bg-terra-solid px-2 py-px text-[10.5px] font-semibold text-white">
                 {t("groups.flow.first")}
               </span>
               <EntityLink kind="agent" id={first.id} name={first.name} variant="avatar">
