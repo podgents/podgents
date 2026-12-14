@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, Check, CheckCheck, ChevronDown, MessageSquareQuote } from "lucide-react";
+import { ArrowUpRight, Check, CheckCheck, ChevronDown, MessageSquareQuote, TriangleAlert } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,8 +11,10 @@ import { useI18n } from "@/lib/i18n";
 import {
   buildReviewRounds,
   computeIncrementalReview,
+  createReviewCheckpoint,
   formatFilesCitation,
   readReviewCheckpoint,
+  resolveCitationMention,
   resolveDefaultBaselineId,
   reviewCheckpointScope,
   splitFilePath,
@@ -29,13 +31,17 @@ const COLLAPSED_FILE_LIMIT = 8;
  * Topic-side incremental code changes inspector.
  *
  * Focuses on changes introduced since the last reviewed checkpoint or previous round,
- * supports multi-selecting changed files, and quotes them with provenance directly into the composer draft.
+ * tracks exact reviewed run IDs so late-finishing concurrent runs are never missed,
+ * and quotes selected files with per-file provenance directly into the composer draft.
  */
 export function TopicChanges({
   topicId,
   workspaceId,
   runs,
   directory,
+  hasMoreHistory = false,
+  loadingMoreHistory = false,
+  onLoadMoreHistory,
   onOpenRun,
   onQuoteToDraft,
   onReviewed,
@@ -44,6 +50,9 @@ export function TopicChanges({
   workspaceId?: string;
   runs: readonly Run[];
   directory: Directory;
+  hasMoreHistory?: boolean;
+  loadingMoreHistory?: boolean;
+  onLoadMoreHistory?: () => void;
   onOpenRun: (runId: string) => void;
   onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void;
   onReviewed?: () => void;
@@ -76,20 +85,21 @@ export function TopicChanges({
     [rounds, latestRound?.run.id, checkpoint],
   );
   const activeBaselineId = customBaselineId !== undefined ? customBaselineId : defaultBaselineId;
-
-  const isLatestReviewed = Boolean(latestRound && checkpoint?.runId === latestRound.run.id);
-  const upToDateSinceReview = mode === "incremental" && customBaselineId === undefined && isLatestReviewed;
+  const useCheckpoint = mode === "incremental" && customBaselineId === undefined && Boolean(checkpoint);
 
   const summary = useMemo(
     () =>
       computeIncrementalReview(rounds, {
-        mode: rounds.length > 1 ? mode : "all",
+        mode: rounds.length > 1 || checkpoint ? mode : "all",
         targetRunId: latestRound?.run.id ?? null,
         baselineRunId: mode === "incremental" ? activeBaselineId : null,
+        checkpoint,
+        useCheckpoint,
       }),
-    [rounds, mode, latestRound?.run.id, activeBaselineId],
+    [rounds, checkpoint, mode, latestRound?.run.id, activeBaselineId, useCheckpoint],
   );
 
+  const upToDateSinceReview = mode === "incremental" && customBaselineId === undefined && summary.upToDate;
   const files = upToDateSinceReview ? [] : summary.files;
   const visibleFiles = expanded ? files : files.slice(0, COLLAPSED_FILE_LIMIT);
   const hiddenCount = Math.max(0, files.length - visibleFiles.length);
@@ -111,11 +121,25 @@ export function TopicChanges({
     });
   }, [files]);
 
+  const resolveAgentName = useMemo(
+    () => (agentId: string) => directory.get("agent", agentId).name,
+    [directory],
+  );
+
   if (rounds.length === 0 || !latestRound) return null;
 
   const priorRounds = rounds.slice(0, -1);
   const baselineMatchesCheckpoint = Boolean(checkpoint && summary.baselineRound?.run.id === checkpoint.runId);
   const selectedEntries = files.filter((file) => selectedPaths.has(file.path));
+  // Mark reviewed is disabled only when every loaded round is already covered by the saved checkpoint.
+  const allLoadedReviewed = Boolean(
+    checkpoint &&
+      rounds.every((round) =>
+        checkpoint.reviewedRunIds && checkpoint.reviewedRunIds.length > 0
+          ? checkpoint.reviewedRunIds.includes(round.run.id) || checkpoint.runId === round.run.id
+          : round.run.id === checkpoint.runId || rounds.findIndex((item) => item.run.id === checkpoint.runId) >= round.index - 1,
+      ),
+  );
 
   const toggleSelect = (path: string) => {
     setSelectedPaths((prev) => {
@@ -128,24 +152,20 @@ export function TopicChanges({
 
   const quoteFiles = (items: readonly IncrementalFileEntry[]) => {
     if (!onQuoteToDraft || items.length === 0) return;
-    const latestAgentId = items[items.length - 1]?.latestAgentId ?? latestRound.run.agent_id;
-    const agent = directory.get("agent", latestAgentId);
-    const roundIdx = items[items.length - 1]?.latestRoundIndex ?? latestRound.index;
+    const mentionName = resolveCitationMention(items, resolveAgentName);
     const text = formatFilesCitation({
       files: items,
-      agentName: agent.name,
-      roundLabel: t("run.changes.round", { n: roundIdx }),
+      resolveAgentName,
     });
-    onQuoteToDraft({ text, mentionName: agent.name });
+    onQuoteToDraft({ text, mentionName });
     setSelectedPaths(new Set());
   };
 
   const markReviewed = () => {
-    writeReviewCheckpoint(scope, {
-      runId: latestRound.run.id,
-      reviewedAt: new Date().toISOString(),
-      base: latestRound.changes.base,
-    });
+    writeReviewCheckpoint(
+      scope,
+      createReviewCheckpoint(rounds, latestRound.run.id, checkpoint, latestRound.changes.base),
+    );
     setCustomBaselineId(undefined);
     onReviewed?.();
   };
@@ -163,22 +183,22 @@ export function TopicChanges({
         <span className="right flex items-center gap-1">
           <button
             type="button"
-            className={cn("detail-link", isLatestReviewed && "text-ok")}
+            className={cn("detail-link", allLoadedReviewed && "text-ok")}
             onClick={markReviewed}
-            disabled={isLatestReviewed}
-            title={isLatestReviewed ? t("run.changes.reviewed") : t("run.changes.markReviewed")}
+            disabled={allLoadedReviewed}
+            title={allLoadedReviewed ? t("run.changes.reviewed") : t("run.changes.markReviewed")}
           >
-            {isLatestReviewed ? (
+            {allLoadedReviewed ? (
               <CheckCheck className="size-3" aria-hidden="true" />
             ) : (
               <Check className="size-3" aria-hidden="true" />
             )}
-            <span>{isLatestReviewed ? t("run.changes.reviewed") : t("run.changes.markReviewed")}</span>
+            <span>{allLoadedReviewed ? t("run.changes.reviewed") : t("run.changes.markReviewed")}</span>
           </button>
         </span>
       </h4>
 
-      {rounds.length > 1 ? (
+      {rounds.length > 1 || summary.upToDate || summary.checkpointMissing ? (
         <div className="mb-2 flex flex-wrap items-center gap-1.5">
           <Segmented
             size="sm"
@@ -193,7 +213,7 @@ export function TopicChanges({
               { value: "all", label: t("run.changes.all") },
             ]}
           />
-          {mode === "incremental" && !upToDateSinceReview ? (
+          {mode === "incremental" && !upToDateSinceReview && priorRounds.length > 0 ? (
             <Menu
               align="start"
               trigger={({ open }) => (
@@ -255,6 +275,38 @@ export function TopicChanges({
               )}
             </Menu>
           ) : null}
+        </div>
+      ) : null}
+
+      {summary.checkpointMissing ? (
+        <div
+          data-slot="baseline-outside-window"
+          className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-warn-bg px-2 py-1.5 text-micro text-warn"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1">
+            <TriangleAlert className="size-3 flex-none" aria-hidden="true" />
+            <span className="truncate">{t("run.changes.baselineOutsideWindow", { count: rounds.length })}</span>
+          </span>
+          {hasMoreHistory && onLoadMoreHistory ? (
+            <button
+              type="button"
+              disabled={loadingMoreHistory}
+              onClick={onLoadMoreHistory}
+              className="flex-none font-medium text-ink underline-offset-2 hover:underline disabled:opacity-50"
+            >
+              {t("run.changes.loadEarlier")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!upToDateSinceReview && summary.truncated ? (
+        <div
+          data-slot="file-changes-truncated"
+          className="mb-2 flex items-center gap-1 rounded-lg bg-warn-bg px-2 py-1 text-micro text-warn"
+        >
+          <TriangleAlert className="size-3 flex-none" aria-hidden="true" />
+          <span>{t("run.outputs.truncated")}</span>
         </div>
       ) : null}
 

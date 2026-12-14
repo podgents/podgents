@@ -77,7 +77,14 @@ export function RunToolWaterfall({
       <div className="flex flex-none flex-wrap items-center gap-2 border-b border-line-soft px-4 py-2">
         <div className="flex min-w-0 items-center gap-2 font-mono text-micro tabular-nums text-ink-3">
           <span className="font-medium text-ink">{t("run.waterfall.calls", { count: waterfall.items.length })}</span>
-          {waterfall.totalToolMs > 0 ? <span>· {formatDuration(waterfall.totalToolMs)}</span> : null}
+          {waterfall.totalToolMs > 0 ? (
+            <span>
+              ·{" "}
+              {waterfall.timingMode === "duration"
+                ? t("run.waterfall.durationTotal", { value: formatDuration(waterfall.totalToolMs) })
+                : formatDuration(waterfall.totalToolMs)}
+            </span>
+          ) : null}
           {waterfall.failedCount > 0 ? (
             <>
               <span aria-hidden="true">·</span>
@@ -170,13 +177,15 @@ export function RunToolWaterfall({
 
                     <div className="col-span-2 flex items-center px-5 desk:col-span-1 desk:px-0">
                       <div className="relative h-2 w-full overflow-hidden rounded-full bg-surface-3" aria-hidden="true">
-                        <span
-                          className={cn("absolute top-0 bottom-0 min-w-[6px] rounded-full transition-all", barTone)}
-                          style={{
-                            left: filter === "slow" ? "0%" : `${item.offsetPct}%`,
-                            width: `${filter === "slow" && waterfall.slowestMs > 0 ? Math.max(3, (item.durationMs / waterfall.slowestMs) * 100) : item.widthPct}%`,
-                          }}
-                        />
+                        {item.widthPct > 0 ? (
+                          <span
+                            className={cn("absolute top-0 bottom-0 min-w-[6px] rounded-full transition-all", barTone)}
+                            style={{
+                              left: filter === "slow" || waterfall.timingMode === "duration" ? "0%" : `${item.offsetPct}%`,
+                              width: `${filter === "slow" && waterfall.slowestMs > 0 ? Math.max(3, (item.durationMs / waterfall.slowestMs) * 100) : item.widthPct}%`,
+                            }}
+                          />
+                        ) : null}
                       </div>
                     </div>
 

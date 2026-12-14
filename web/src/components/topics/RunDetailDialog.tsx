@@ -12,8 +12,11 @@ import { cancelRun, listTopicRuns, type Run, type TopicParticipant } from "@/lib
 import { ApiFailure } from "@/lib/errors"
 import { errorReasonKey } from "@/lib/messages"
 import { useI18n } from "@/lib/i18n"
-import { latestAttemptOf } from "@/lib/reviewDelta"
+import { latestAttemptOf, readReviewCheckpoint, reviewCheckpointScope } from "@/lib/reviewDelta"
 import { RunDetail, type RunDetailTab } from "./RunDetail"
+
+const TOPIC_RUNS_PAGE_SIZE = 30
+const MAX_BASELINE_PAGES = 5
 
 /** Fetches details and logs only while mounted; releases subscriptions and returns focus to the opener on close. */
 export function RunDetailDialog({ topicId, runId, config, participants, initialTab, onClose }: {
@@ -35,6 +38,15 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
   const returnFocus = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null)
   const contentRef = useRef<HTMLDivElement>(null)
   const run = view.run
+  const resolveAgentName = useCallback(
+    (agentId: string) => {
+      const matchedParticipant = participants?.find((item) => item.kind === "agent" && item.id === agentId)
+      if (matchedParticipant?.name) return matchedParticipant.name
+      const matchedAgent = (agents.data ?? []).find((item) => item.id === agentId)
+      return matchedAgent?.name
+    },
+    [participants, agents.data],
+  )
   const participant = participants?.find((item) => item.kind === "agent" && item.id === run?.agent_id)
   const agent = (agents.data ?? []).find((item) => item.id === run?.agent_id)
   const agentName = participant?.name || agent?.name || "Agent"
@@ -42,17 +54,41 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
   const machineId = run?.machine_id ?? latestAttemptOf(run ?? ({ attempts: [] } as unknown as Run))?.machine_id
   const machineName = (machines.data ?? []).find((machine) => machine.id === machineId)?.name
 
-  // Load recent topic runs in the background so incremental review can compare against earlier rounds.
+  // Load recent topic runs and paginate further when needed to recover an older reviewed baseline.
   useEffect(() => {
     if (!config.workspaceId || !config.token || !topicId) return
     const controller = new AbortController()
-    listTopicRuns(config, topicId, 30, controller.signal)
-      .then((items) => {
-        if (!controller.signal.aborted) setTopicRuns(items)
-      })
-      .catch(() => {
-        /* Degrade gracefully to single-run changes view */
-      })
+    const checkpoint = readReviewCheckpoint(reviewCheckpointScope(config.workspaceId, topicId))
+    const targetBaselineId = checkpoint?.runId
+
+    void (async () => {
+      try {
+        const collected: Run[] = []
+        const seen = new Set<string>()
+        let beforeId: string | undefined
+
+        for (let pageIndex = 0; pageIndex < MAX_BASELINE_PAGES; pageIndex += 1) {
+          const page = await listTopicRuns(config, topicId, TOPIC_RUNS_PAGE_SIZE, controller.signal, beforeId)
+          if (controller.signal.aborted) return
+          for (const item of page) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id)
+              collected.push(item)
+            }
+          }
+          setTopicRuns([...collected])
+          if (!targetBaselineId || seen.has(targetBaselineId) || page.length < TOPIC_RUNS_PAGE_SIZE) {
+            break
+          }
+          const nextCursor = page.at(-1)?.id
+          if (!nextCursor || nextCursor === beforeId) break
+          beforeId = nextCursor
+        }
+      } catch {
+        /* Degrade gracefully to whatever pages were loaded */
+      }
+    })()
+
     return () => controller.abort()
   }, [config, topicId, run?.updated_at])
 
@@ -100,6 +136,7 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
             agentAvatar={agentAvatar}
             machineName={machineName}
             topicRuns={topicRuns}
+            resolveAgentName={resolveAgentName}
             initialTab={initialTab}
             onQuoteToDraft={quoteToDraft}
             onReviewed={handleReviewed}

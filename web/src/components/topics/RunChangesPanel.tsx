@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, CheckCheck, ChevronDown, MessageSquareQuote, Search, X } from "lucide-react";
+import { Check, CheckCheck, ChevronDown, MessageSquareQuote, Search, TriangleAlert, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,9 +13,11 @@ import { useI18n } from "@/lib/i18n";
 import {
   buildReviewRounds,
   computeIncrementalReview,
+  createReviewCheckpoint,
   fileChangesOf,
   formatFilesCitation,
   readReviewCheckpoint,
+  resolveCitationMention,
   resolveDefaultBaselineId,
   reviewCheckpointScope,
   splitFilePath,
@@ -29,13 +31,14 @@ import {
  * File changes and incremental round-comparison panel inside RunDetail.
  *
  * Shows either the current run's changes or the incremental delta since the last
- * reviewed checkpoint / earlier round, with multi-select citation back to the topic draft.
+ * reviewed checkpoint / earlier round, with per-file provenance citations back to the topic draft.
  */
 export function RunChangesPanel({
   run,
   topicRuns,
   workspaceId,
   agentName,
+  resolveAgentName,
   onQuoteToDraft,
   onReviewed,
   className,
@@ -44,6 +47,7 @@ export function RunChangesPanel({
   topicRuns?: readonly Run[];
   workspaceId?: string;
   agentName?: string;
+  resolveAgentName?: (agentId: string) => string | undefined;
   onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void;
   onReviewed?: () => void;
   className?: string;
@@ -82,17 +86,18 @@ export function RunChangesPanel({
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
 
   const activeBaselineId = customBaselineId !== undefined ? customBaselineId : defaultBaselineId;
+  const useCheckpoint = mode === "incremental" && customBaselineId === undefined && Boolean(checkpoint);
 
   const summary = useMemo(() => {
-    if (targetRound) {
-      return computeIncrementalReview(rounds, {
-        mode: priorRounds.length > 0 ? mode : "all",
-        targetRunId: targetRound.run.id,
-        baselineRunId: mode === "incremental" ? activeBaselineId : null,
-      });
-    }
-    return null;
-  }, [rounds, targetRound, priorRounds.length, mode, activeBaselineId]);
+    if (!targetRound) return null;
+    return computeIncrementalReview(rounds, {
+      mode: priorRounds.length > 0 || checkpoint ? mode : "all",
+      targetRunId: targetRound.run.id,
+      baselineRunId: mode === "incremental" ? activeBaselineId : null,
+      checkpoint,
+      useCheckpoint,
+    });
+  }, [rounds, targetRound, priorRounds.length, checkpoint, mode, activeBaselineId, useCheckpoint]);
 
   const files = summary?.files ?? [];
   const filteredFiles = useMemo(() => {
@@ -114,8 +119,18 @@ export function RunChangesPanel({
     });
   }, [files]);
 
-  const isCurrentReviewed = Boolean(checkpoint && checkpoint.runId === run.id);
+  const agentNameLookup = useMemo(
+    () => (agentId: string) => resolveAgentName?.(agentId) ?? (agentId === run.agent_id ? agentName : undefined),
+    [resolveAgentName, run.agent_id, agentName],
+  );
+
+  const isCurrentReviewed = Boolean(
+    checkpoint &&
+      (checkpoint.runId === run.id || (checkpoint.reviewedRunIds?.includes(run.id) ?? false)) &&
+      (!summary || summary.upToDate || summary.mode === "all"),
+  );
   const baselineMatchesCheckpoint = Boolean(checkpoint && summary?.baselineRound?.run.id === checkpoint.runId);
+  const isTruncated = Boolean(summary?.truncated || currentChanges?.truncated);
 
   const toggleSelect = (path: string) => {
     setSelectedPaths((prev) => {
@@ -128,22 +143,19 @@ export function RunChangesPanel({
 
   const quoteFiles = (items: readonly IncrementalFileEntry[]) => {
     if (!onQuoteToDraft || items.length === 0) return;
-    const roundLabel = targetRound ? t("run.changes.round", { n: targetRound.index }) : undefined;
-    const text = formatFilesCitation({ files: items, agentName, roundLabel });
-    onQuoteToDraft({ text, mentionName: agentName });
+    const mentionName = resolveCitationMention(items, agentNameLookup);
+    const text = formatFilesCitation({ files: items, resolveAgentName: agentNameLookup });
+    onQuoteToDraft({ text, mentionName });
     setSelectedPaths(new Set());
   };
 
   const markReviewed = () => {
-    writeReviewCheckpoint(scope, {
-      runId: run.id,
-      reviewedAt: new Date().toISOString(),
-      base: currentChanges?.base,
-    });
+    writeReviewCheckpoint(scope, createReviewCheckpoint(rounds, run.id, checkpoint, currentChanges?.base));
+    setCustomBaselineId(undefined);
     onReviewed?.();
   };
 
-  // Unavailable reason reported by daemon: display truthfully without fabricating zeros.
+  // Unavailable reason reported by daemon with no sampled items: display truthfully without fabricating zeros.
   if (currentChanges?.reason && currentChanges.items.length === 0) {
     const reasonKey = `run.outputs.reason.${currentChanges.reason}`;
     return (
@@ -157,7 +169,7 @@ export function RunChangesPanel({
     );
   }
 
-  if (!targetRound || files.length === 0) {
+  if (!targetRound || (!summary?.upToDate && files.length === 0)) {
     return (
       <div className={cn("grid min-h-0 flex-1 place-items-center p-6", className)}>
         <Empty className="py-6">
@@ -175,19 +187,22 @@ export function RunChangesPanel({
   return (
     <div data-slot="run-changes-panel" className={cn("flex min-h-0 flex-1 flex-col", className)}>
       <div className="flex flex-none flex-wrap items-center gap-2 border-b border-line-soft px-4 py-2">
-        {priorRounds.length > 0 ? (
+        {priorRounds.length > 0 || summary?.upToDate || summary?.checkpointMissing ? (
           <>
             <Segmented
               size="sm"
               value={mode}
-              onValueChange={(next) => setMode(next)}
+              onValueChange={(next) => {
+                setMode(next);
+                if (next === "all") setCustomBaselineId(undefined);
+              }}
               label={t("run.changes.title")}
               options={[
                 { value: "incremental", label: t("run.changes.incremental") },
                 { value: "all", label: t("run.changes.all") },
               ]}
             />
-            {mode === "incremental" ? (
+            {mode === "incremental" && priorRounds.length > 0 ? (
               <Menu
                 align="start"
                 trigger={({ open }) => (
@@ -252,11 +267,13 @@ export function RunChangesPanel({
           </>
         ) : null}
 
-        <div className="flex items-center gap-1.5 font-mono text-micro tabular-nums">
-          <span className="text-ink-3">{files.length}</span>
-          <span className="text-ok">+{summary?.totalAdded ?? 0}</span>
-          <span className="text-err">−{summary?.totalRemoved ?? 0}</span>
-        </div>
+        {!summary?.upToDate ? (
+          <div className="flex items-center gap-1.5 font-mono text-micro tabular-nums">
+            <span className="text-ink-3">{files.length}</span>
+            <span className="text-ok">+{summary?.totalAdded ?? 0}</span>
+            <span className="text-err">−{summary?.totalRemoved ?? 0}</span>
+          </div>
+        ) : null}
 
         <Button
           type="button"
@@ -280,6 +297,23 @@ export function RunChangesPanel({
         </Button>
       </div>
 
+      {summary?.checkpointMissing || isTruncated ? (
+        <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-line-soft bg-warn-bg px-4 py-1.5 text-micro text-warn">
+          {summary?.checkpointMissing ? (
+            <span data-slot="baseline-outside-window" className="inline-flex items-center gap-1">
+              <TriangleAlert className="size-3 flex-none" aria-hidden="true" />
+              <span>{t("run.changes.baselineOutsideWindow", { count: rounds.length })}</span>
+            </span>
+          ) : null}
+          {isTruncated ? (
+            <span data-slot="file-changes-truncated" className="inline-flex items-center gap-1">
+              <TriangleAlert className="size-3 flex-none" aria-hidden="true" />
+              <span>{t("run.outputs.truncated")}</span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       {files.length > 6 ? (
         <div className="flex-none px-4 pt-2">
           <InputGroup className="h-7 rounded-md bg-surface-2">
@@ -302,92 +336,104 @@ export function RunChangesPanel({
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2 desk:px-4">
-        <div className="flex flex-col gap-0.5">
-          {filteredFiles.map((file) => {
-            const { dir, name } = splitFilePath(file.path);
-            const checked = selectedPaths.has(file.path);
-            const total = file.added + file.removed;
-            const addWidth = total > 0 ? Math.round((file.added / maxLineDelta) * 100) : 0;
-            const delWidth = total > 0 ? Math.round((file.removed / maxLineDelta) * 100) : 0;
+      {summary?.upToDate ? (
+        <div className="grid min-h-0 flex-1 place-items-center p-6">
+          <div className="flex items-center gap-2 text-tiny text-ok">
+            <CheckCheck className="size-4" aria-hidden="true" />
+            <span>{t("run.changes.upToDate")}</span>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-tiny text-ink-2" onClick={() => setMode("all")}>
+              {t("run.changes.all")}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2 desk:px-4">
+          <div className="flex flex-col gap-0.5">
+            {filteredFiles.map((file) => {
+              const { dir, name } = splitFilePath(file.path);
+              const checked = selectedPaths.has(file.path);
+              const total = file.added + file.removed;
+              const addWidth = total > 0 ? Math.round((file.added / maxLineDelta) * 100) : 0;
+              const delWidth = total > 0 ? Math.round((file.removed / maxLineDelta) * 100) : 0;
 
-            return (
-              <div
-                key={file.path}
-                data-change-file={file.path}
-                data-change-status={file.status}
-                className={cn(
-                  "group/file flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
-                  checked ? "bg-surface-2 ring-1 ring-inset ring-brand-500" : "hover:bg-surface-2",
-                )}
-              >
-                {onQuoteToDraft ? (
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={checked}
-                    aria-label={file.path}
-                    onClick={() => toggleSelect(file.path)}
-                    className={cn(
-                      "grid size-4 flex-none place-items-center rounded-[4px] border transition-colors",
-                      checked
-                        ? "border-brand bg-brand-solid text-on-brand"
-                        : "border-line-2 bg-surface hover:border-ink-3",
-                    )}
-                  >
-                    {checked ? <Check className="size-3 stroke-[2.5]" aria-hidden="true" /> : null}
-                  </button>
-                ) : null}
+              return (
+                <div
+                  key={file.path}
+                  data-change-file={file.path}
+                  data-change-status={file.status}
+                  className={cn(
+                    "group/file flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
+                    checked ? "bg-surface-2 ring-1 ring-inset ring-brand-500" : "hover:bg-surface-2",
+                  )}
+                >
+                  {onQuoteToDraft ? (
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={checked}
+                      aria-label={file.path}
+                      onClick={() => toggleSelect(file.path)}
+                      className={cn(
+                        "grid size-4 flex-none place-items-center rounded-[4px] border transition-colors",
+                        checked
+                          ? "border-brand bg-brand-solid text-on-brand"
+                          : "border-line-2 bg-surface hover:border-ink-3",
+                      )}
+                    >
+                      {checked ? <Check className="size-3 stroke-[2.5]" aria-hidden="true" /> : null}
+                    </button>
+                  ) : null}
 
-                <FileStatusDot file={file} hasBaseline={Boolean(summary?.baselineRound)} />
+                  <FileStatusDot file={file} hasBaseline={Boolean(summary?.baselineRound)} />
 
-                <div className="min-w-0 flex-1 font-mono text-tiny leading-snug" title={file.fromPath ? `${file.fromPath} → ${file.path}` : file.path}>
-                  <div className="flex min-w-0 flex-col desk:flex-row desk:items-baseline desk:gap-1.5">
-                    <span className="truncate font-medium text-ink desk:flex-none">{name}</span>
-                    {dir ? <span className="truncate text-[11px] text-ink-4 desk:min-w-0">{dir}</span> : null}
+                  <div className="min-w-0 flex-1 font-mono text-tiny leading-snug" title={file.fromPath ? `${file.fromPath} → ${file.path}` : file.path}>
+                    <div className="flex min-w-0 flex-col desk:flex-row desk:items-baseline desk:gap-1.5">
+                      <span className="truncate font-medium text-ink desk:flex-none">{name}</span>
+                      {dir ? <span className="truncate text-[11px] text-ink-4 desk:min-w-0">{dir}</span> : null}
+                    </div>
+                    {file.fromPath ? (
+                      <div className="truncate text-[11px] text-ink-4">← {file.fromPath}</div>
+                    ) : null}
                   </div>
-                  {file.fromPath ? (
-                    <div className="truncate text-[11px] text-ink-4">← {file.fromPath}</div>
+
+                  {file.binary ? (
+                    <span className="flex-none font-mono text-micro text-ink-4">{t("run.changes.binary")}</span>
+                  ) : (
+                    <div className="flex flex-none items-center gap-2">
+                      <div className="hidden h-1.5 w-12 overflow-hidden rounded-full bg-surface-3 desk:flex" aria-hidden="true">
+                        {file.added > 0 ? (
+                          <span className="h-full bg-ok" style={{ width: `${Math.max(8, addWidth)}%` }} />
+                        ) : null}
+                        {file.removed > 0 ? (
+                          <span className="h-full bg-err" style={{ width: `${Math.max(8, delWidth)}%` }} />
+                        ) : null}
+                      </div>
+                      <span className="flex items-center gap-1 font-mono text-micro tabular-nums">
+                        {file.added > 0 ? <span className="text-ok">+{file.added}</span> : null}
+                        {file.removed > 0 ? <span className="text-err">−{file.removed}</span> : null}
+                      </span>
+                    </div>
+                  )}
+
+                  {onQuoteToDraft ? (
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t("run.changes.quoteFile", { path: file.path })}
+                      title={t("run.changes.quote")}
+                      onClick={() => quoteFiles([file])}
+                      className="size-6 flex-none text-ink-4 opacity-100 transition-opacity hover:text-ink desk:opacity-0 desk:group-hover/file:opacity-100 desk:focus-visible:opacity-100"
+                    >
+                      <MessageSquareQuote className="size-3.5" aria-hidden="true" />
+                    </Button>
                   ) : null}
                 </div>
-
-                {file.binary ? (
-                  <span className="flex-none font-mono text-micro text-ink-4">{t("run.changes.binary")}</span>
-                ) : (
-                  <div className="flex flex-none items-center gap-2">
-                    <div className="hidden h-1.5 w-12 overflow-hidden rounded-full bg-surface-3 desk:flex" aria-hidden="true">
-                      {file.added > 0 ? (
-                        <span className="h-full bg-ok" style={{ width: `${Math.max(8, addWidth)}%` }} />
-                      ) : null}
-                      {file.removed > 0 ? (
-                        <span className="h-full bg-err" style={{ width: `${Math.max(8, delWidth)}%` }} />
-                      ) : null}
-                    </div>
-                    <span className="flex items-center gap-1 font-mono text-micro tabular-nums">
-                      {file.added > 0 ? <span className="text-ok">+{file.added}</span> : null}
-                      {file.removed > 0 ? <span className="text-err">−{file.removed}</span> : null}
-                    </span>
-                  </div>
-                )}
-
-                {onQuoteToDraft ? (
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={t("run.changes.quoteFile", { path: file.path })}
-                    title={t("run.changes.quote")}
-                    onClick={() => quoteFiles([file])}
-                    className="size-6 flex-none text-ink-4 opacity-100 transition-opacity hover:text-ink desk:opacity-0 desk:group-hover/file:opacity-100 desk:focus-visible:opacity-100"
-                  >
-                    <MessageSquareQuote className="size-3.5" aria-hidden="true" />
-                  </Button>
-                ) : null}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {onQuoteToDraft && selectedEntries.length > 0 ? (
         <div className="flex flex-none items-center justify-between gap-2 border-t border-line-soft bg-surface-2 px-4 py-2">

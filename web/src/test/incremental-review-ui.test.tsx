@@ -2,18 +2,36 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { RunDetail } from "@/components/topics/RunDetail";
+import { RunDetailDialog } from "@/components/topics/RunDetailDialog";
 import { TopicChanges } from "@/components/topics/TopicChanges";
 import { DiffBlockCard } from "@/components/topics/blocks/EngineeringBlocks";
 import { buildDirectory } from "@/components/topics/directory";
+import { ToastProvider } from "@/components/ui/toast";
 import type { Agent } from "@/lib/catalog";
 import type { Run, Topic } from "@/lib/conversation";
 import { I18nProvider } from "@/lib/i18n";
+import { reviewCheckpointScope, writeReviewCheckpoint } from "@/lib/reviewDelta";
 import { PreferencesProvider } from "@/providers/preferences";
+
+const dialogMocks = vi.hoisted(() => ({
+  listTopicRuns: vi.fn(),
+  run: null as Run | null,
+}));
+
+vi.mock("@/hooks/useRunDetail", () => ({
+  useTopicRun: () => ({ run: dialogMocks.run, loading: false, failure: null, missing: false, reload: vi.fn(async () => undefined) }),
+}));
+
+vi.mock("@/hooks/useCatalog", () => ({
+  useAgents: () => ({ data: [{ id: "agent-1", name: "开发助手" }, { id: "agent-2", name: "前端助手" }] }),
+  useMachines: () => ({ data: [] }),
+}));
 
 vi.mock("@/lib/conversation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/conversation")>();
   return {
     ...actual,
+    listTopicRuns: dialogMocks.listTopicRuns,
     listRunLogs: vi.fn(async () => ({ items: [], last_id: 0, has_more: false })),
     streamRunLogs: vi.fn(() => new Promise<void>(() => {})),
   };
@@ -50,6 +68,12 @@ const AGENT: Agent = {
   runtime: { machine_state: "online", capabilities: [], blockers: [] },
 };
 
+const AGENT_2: Agent = {
+  ...AGENT,
+  id: "agent-2",
+  name: "前端助手",
+};
+
 const TOPIC = {
   id: "topic-1",
   title: "增量审阅",
@@ -64,13 +88,15 @@ const TOPIC = {
   subtopics: [],
 } as unknown as Topic;
 
-const directory = buildDirectory(TOPIC, [], [AGENT]);
+const directory = buildDirectory(TOPIC, [], [AGENT, AGENT_2]);
 const noop = () => undefined;
 
 function wrap(node: React.ReactNode) {
   return (
     <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
-      <PreferencesProvider>{node}</PreferencesProvider>
+      <PreferencesProvider>
+        <ToastProvider>{node}</ToastProvider>
+      </PreferencesProvider>
     </I18nProvider>
   );
 }
@@ -92,6 +118,7 @@ const RUN_1: Run = {
       tool: "claude-code",
       model: "claude-sonnet-5",
       created_at: "2026-12-14T10:00:00Z",
+      finished_at: "2026-12-14T10:02:00Z",
       duration_ms: 12000,
       file_changes: {
         base: "git:1111",
@@ -125,6 +152,7 @@ const RUN_2: Run = {
       tool: "claude-code",
       model: "claude-sonnet-5",
       created_at: "2026-12-14T10:15:00Z",
+      finished_at: "2026-12-14T10:18:00Z",
       duration_ms: 18500,
       tool_calls: [
         { id: "tc-1", name: "Read", status: "ok", duration_ms: 350, summary: "web/App.tsx" },
@@ -175,7 +203,6 @@ describe("incremental review and waterfall UI", () => {
     expect(changesTab).toBeInTheDocument();
     expect(toolsTab).toBeInTheDocument();
 
-    // Open Changes tab: incremental delta defaults to since #1.
     fireEvent.mouseDown(changesTab, { button: 0, ctrlKey: false });
     expect(await screen.findByText("Review.tsx")).toBeInTheDocument();
     expect(screen.getByText("App.tsx")).toBeInTheDocument();
@@ -183,7 +210,6 @@ describe("incremental review and waterfall UI", () => {
     expect(screen.getByText("新改")).toBeInTheDocument();
     expect(screen.getByText("复改")).toBeInTheDocument();
 
-    // Multi-select two files and quote them to the topic draft.
     fireEvent.click(screen.getByRole("checkbox", { name: "web/Review.tsx" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "web/App.tsx" }));
     fireEvent.click(screen.getByRole("button", { name: "引用到草稿" }));
@@ -193,22 +219,57 @@ describe("incremental review and waterfall UI", () => {
     expect(onQuote.mock.calls[0]?.[0]?.text).toContain("`web/Review.tsx`");
     expect(onQuote.mock.calls[0]?.[0]?.text).toContain("`web/App.tsx`");
 
-    // Mark reviewed updates button state and notifies parent.
     fireEvent.click(screen.getByRole("button", { name: "标记已审" }));
     expect(onReviewed).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "已审" })).toBeDisabled();
 
-    // Switch to Tools waterfall tab.
     fireEvent.mouseDown(toolsTab, { button: 0, ctrlKey: false });
     expect(await screen.findByText("3 次")).toBeInTheDocument();
     expect(screen.getByText("1 失败")).toBeInTheDocument();
+    expect(screen.getByText(/累计/)).toBeInTheDocument();
     expect(screen.getByText("npm run test:run")).toBeInTheDocument();
 
-    // Filter failed calls only and expand digest.
     fireEvent.click(screen.getByRole("radio", { name: "失败" }));
     expect(screen.queryByText("web/App.tsx")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Bash/ }));
     expect(screen.getByText("sha256:abc")).toBeInTheDocument();
+  });
+
+  it("displays truncated warning when daemon returns partial file_changes items", async () => {
+    const truncatedRun: Run = {
+      ...RUN_1,
+      attempts: [
+        {
+          ...RUN_1.attempts[0]!,
+          file_changes: {
+            base: "git:1111",
+            reason: "too_many_files",
+            items: [{ path: "server/handler.go", added: 30, removed: 4 }],
+            total_added: 30,
+            total_removed: 4,
+            truncated: true,
+            sampled_files: 1,
+          },
+        },
+      ],
+    };
+
+    render(
+      wrap(
+        <RunDetail
+          run={truncatedRun}
+          config={CONFIG}
+          agentName={AGENT.name}
+          initialTab="changes"
+          onBack={noop}
+          onReload={noop}
+          onStop={noop}
+        />,
+      ),
+    );
+
+    expect(await screen.findByText("handler.go")).toBeInTheDocument();
+    expect(screen.getByText("只统计了部分文件")).toBeInTheDocument();
   });
 
   it("displays daemon unavailable reason cleanly without fabricating zero counts", async () => {
@@ -246,6 +307,68 @@ describe("incremental review and waterfall UI", () => {
     expect(await screen.findByText("工作目录不是 git 工作树")).toBeInTheDocument();
   });
 
+  it("warns when reviewed baseline is outside loaded window and offers loading earlier runs", () => {
+    writeReviewCheckpoint(reviewCheckpointScope("ws-1", "topic-1"), {
+      runId: "run-0-old",
+      reviewedAt: "2026-12-14T09:00:00Z",
+      reviewedRunIds: ["run-0-old"],
+    });
+    const onLoadMore = vi.fn();
+
+    render(
+      wrap(
+        <TopicChanges
+          topicId="topic-1"
+          workspaceId="ws-1"
+          runs={[RUN_2, RUN_1]}
+          directory={directory}
+          hasMoreHistory
+          onLoadMoreHistory={onLoadMore}
+          onOpenRun={noop}
+          onQuoteToDraft={noop}
+        />,
+      ),
+    );
+
+    expect(screen.getByText(/已审基线超出已加载范围/)).toBeInTheDocument();
+    expect(screen.getByText("handler.go")).toBeInTheDocument();
+    expect(screen.getByText("Review.tsx")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "加载更早" }));
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+  });
+
+  it("attributes multi-agent multi-round citations accurately without mis-mentioning one agent", () => {
+    const onQuote = vi.fn();
+    const runByAgent2: Run = {
+      ...RUN_2,
+      agent_id: AGENT_2.id,
+    };
+
+    render(
+      wrap(
+        <TopicChanges
+          topicId="topic-1"
+          workspaceId="ws-1"
+          runs={[runByAgent2, RUN_1]}
+          directory={directory}
+          onOpenRun={noop}
+          onQuoteToDraft={onQuote}
+        />,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "全部" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "server/handler.go" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "web/Review.tsx" }));
+    fireEvent.click(screen.getByRole("button", { name: "引用到草稿" }));
+
+    expect(onQuote).toHaveBeenCalledTimes(1);
+    const payload = onQuote.mock.calls[0]?.[0];
+    expect(payload?.mentionName).toBeUndefined();
+    expect(payload?.text).toContain("`server/handler.go` (+30 -4 · #1 · 开发助手)");
+    expect(payload?.text).toContain("`web/Review.tsx` (+88 · #2 · 前端助手)");
+  });
+
   it("supports topic-side incremental review, mark-reviewed state, and single-file quoting", () => {
     const onOpenRun = vi.fn();
     const onQuote = vi.fn();
@@ -262,20 +385,16 @@ describe("incremental review and waterfall UI", () => {
       ),
     );
 
-    // Defaults to incremental view showing only round #2 changes.
     expect(screen.getByText("Review.tsx")).toBeInTheDocument();
     expect(screen.queryByText("handler.go")).toBeNull();
 
-    // Quote single file to draft.
     fireEvent.click(screen.getByRole("button", { name: "引用 web/Review.tsx" }));
     expect(onQuote).toHaveBeenCalledTimes(1);
     expect(onQuote.mock.calls[0]?.[0]?.text).toContain("`web/Review.tsx`");
 
-    // Mark latest round reviewed -> incremental view shows up-to-date.
     fireEvent.click(screen.getByRole("button", { name: "标记已审" }));
     expect(screen.getByText("无新改动")).toBeInTheDocument();
 
-    // Switch to all cumulative changes restores earlier files.
     fireEvent.click(screen.getByRole("radio", { name: "全部" }));
     expect(screen.getByText("handler.go")).toBeInTheDocument();
   });
@@ -322,5 +441,41 @@ describe("incremental review and waterfall UI", () => {
     expect(quoted?.text).toContain("@@ -10,3 +10,5 @@");
     expect(quoted?.text).toContain("+const delta = computeDelta(base);");
     expect(quoted?.text).toContain("+return delta;");
+  });
+
+  it("paginates topic runs in RunDetailDialog to recover a reviewed baseline beyond the first page", async () => {
+    const firstPage: Run[] = Array.from({ length: 30 }, (_, index) => ({
+      ...RUN_2,
+      id: index === 0 ? RUN_2.id : `run-mid-${index}`,
+      created_at: `2026-12-14T10:${String(59 - index).padStart(2, "0")}:00Z`,
+      updated_at: `2026-12-14T10:${String(59 - index).padStart(2, "0")}:00Z`,
+    }));
+    dialogMocks.run = RUN_2;
+    dialogMocks.listTopicRuns.mockReset();
+    dialogMocks.listTopicRuns
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce([RUN_1]);
+
+    writeReviewCheckpoint(reviewCheckpointScope("ws-1", "topic-1"), {
+      runId: RUN_1.id,
+      reviewedAt: "2026-12-14T10:02:00Z",
+      reviewedRunIds: [RUN_1.id],
+    });
+
+    render(
+      wrap(
+        <RunDetailDialog
+          topicId="topic-1"
+          runId={RUN_2.id}
+          config={CONFIG}
+          initialTab="changes"
+          onClose={noop}
+        />,
+      ),
+    );
+
+    await waitFor(() => expect(dialogMocks.listTopicRuns).toHaveBeenCalledTimes(2));
+    expect(dialogMocks.listTopicRuns).toHaveBeenNthCalledWith(2, CONFIG, "topic-1", 30, expect.anything(), "run-mid-29");
+    expect(screen.queryByText(/已审基线超出已加载范围/)).toBeNull();
   });
 });

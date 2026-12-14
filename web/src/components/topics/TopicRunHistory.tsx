@@ -38,7 +38,7 @@ export function TopicRunHistory({ history, directory, onOpenRun }: {
           const label = [t("chat.run.debugTitle", { name: agent.name }), format.dateTime(run.created_at), status, preview].filter(Boolean).join(" · ");
           const duration = run.attempts.reduce((sum, attempt) => sum + (attempt.duration_ms ?? 0), 0);
           const changes = fileChangesOf(run)?.changes;
-          const hasChanges = Boolean(changes && changes.items.length > 0 && !changes.reason);
+          const hasChanges = Boolean(changes && changes.items.length > 0);
           return (
             <button key={run.id} type="button" data-history-run={run.id} aria-label={label} title={label}
               onClick={() => onOpenRun(run.id)}

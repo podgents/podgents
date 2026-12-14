@@ -430,7 +430,7 @@ export function DiffBlockCard({
 
   const quoteFile = (path: string, added: number, removed: number) => {
     if (!onQuoteToDraft) return;
-    const text = formatFilesCitation({ files: [{ path, added, removed }], agentName: authorName });
+    const text = formatFilesCitation({ files: [{ path, added, removed }] });
     onQuoteToDraft({ text, mentionName: authorName });
   };
 

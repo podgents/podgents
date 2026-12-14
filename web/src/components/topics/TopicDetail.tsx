@@ -587,6 +587,9 @@ export function TopicDetail({
         workspaceId={config?.workspaceId}
         runs={runs}
         directory={directory}
+        hasMoreHistory={runHistory.hasMore}
+        loadingMoreHistory={runHistory.loading}
+        onLoadMoreHistory={() => void runHistory.loadMore()}
         onOpenRun={onOpenRun}
         onQuoteToDraft={onQuoteToDraft}
         onReviewed={onReviewed}

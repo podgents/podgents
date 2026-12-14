@@ -36,6 +36,7 @@ export function RunDetail({
   agentAvatar,
   machineName,
   topicRuns,
+  resolveAgentName,
   initialTab = "process",
   onQuoteToDraft,
   onReviewed,
@@ -50,6 +51,8 @@ export function RunDetail({
   machineName?: string
   /** Optional topic run list used to compute incremental changes against earlier rounds. */
   topicRuns?: readonly Run[]
+  /** Resolves display names for historical runs authored by other agents in the same topic. */
+  resolveAgentName?: (agentId: string) => string | undefined
   initialTab?: RunDetailTab
   /** Writes a source-attributed review citation back to the topic composer draft. */
   onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
@@ -155,6 +158,7 @@ export function RunDetail({
             topicRuns={topicRuns}
             workspaceId={config.workspaceId}
             agentName={agentName}
+            resolveAgentName={resolveAgentName}
             onQuoteToDraft={onQuoteToDraft}
             onReviewed={onReviewed}
           />

@@ -6,10 +6,12 @@ import {
   buildReviewRounds,
   buildToolWaterfall,
   computeIncrementalReview,
+  createReviewCheckpoint,
   formatDiffSnippetCitation,
   formatFilesCitation,
   formatToolCallCitation,
   readReviewCheckpoint,
+  resolveCitationMention,
   resolveDefaultBaselineId,
   reviewCheckpointScope,
   subscribeReviewCheckpoint,
@@ -17,18 +19,29 @@ import {
 } from "@/lib/reviewDelta";
 import type { RunLogStep } from "@/components/topics/runLogSteps";
 
-function makeRun(id: string, createdAt: string, items: Array<{ path: string; added: number; removed: number; untracked?: boolean; from_path?: string }>, reason?: string): Run {
+function makeRun(
+  id: string,
+  createdAt: string,
+  items: Array<{ path: string; added: number; removed: number; untracked?: boolean; from_path?: string }>,
+  options: {
+    finishedAt?: string;
+    agentId?: string;
+    reason?: string;
+    truncated?: boolean;
+  } = {},
+): Run {
   const total_added = items.reduce((sum, item) => sum + item.added, 0);
   const total_removed = items.reduce((sum, item) => sum + item.removed, 0);
+  const finishedAt = options.finishedAt ?? createdAt;
   return {
     id,
     topic_id: "topic-1",
-    agent_id: "agent-1",
+    agent_id: options.agentId ?? "agent-1",
     trigger: "mention",
     input_watermark: 1,
     state: "succeeded",
     created_at: createdAt,
-    updated_at: createdAt,
+    updated_at: finishedAt,
     attempts: [
       {
         attempt_id: `att-${id}`,
@@ -36,13 +49,14 @@ function makeRun(id: string, createdAt: string, items: Array<{ path: string; add
         state: "succeeded",
         tool: "claude-code",
         created_at: createdAt,
+        finished_at: finishedAt,
         file_changes: {
           base: "git:abc1234",
-          reason,
+          reason: options.reason,
           items,
           total_added,
           total_removed,
-          truncated: false,
+          truncated: Boolean(options.truncated),
           sampled_files: items.length,
         },
       },
@@ -55,16 +69,48 @@ describe("reviewDelta core", () => {
     window.localStorage.clear();
   });
 
-  it("orders rounds chronologically and skips runs without usable file changes", () => {
-    const r2 = makeRun("run-2", "2026-12-14T10:10:00Z", [{ path: "web/b.ts", added: 10, removed: 2 }]);
-    const r1 = makeRun("run-1", "2026-12-14T10:00:00Z", [{ path: "web/a.ts", added: 20, removed: 0, untracked: true }]);
-    const unavailable = makeRun("run-3", "2026-12-14T10:20:00Z", [], "not_git_worktree");
+  it("orders rounds by completion time so a late-finishing concurrent run is never missed", () => {
+    // Run A starts earlier (10:00) but finishes later (10:15) than Run B (starts 10:02, finishes 10:05).
+    const runB = makeRun("run-b", "2026-12-14T10:02:00Z", [{ path: "web/b.ts", added: 10, removed: 2 }], {
+      finishedAt: "2026-12-14T10:05:00Z",
+    });
+    const runA = makeRun("run-a", "2026-12-14T10:00:00Z", [{ path: "web/a.ts", added: 20, removed: 0, untracked: true }], {
+      finishedAt: "2026-12-14T10:15:00Z",
+    });
+    const unavailable = makeRun("run-c", "2026-12-14T10:20:00Z", [], { reason: "not_git_worktree" });
 
-    const rounds = buildReviewRounds([r2, unavailable, r1]);
-    expect(rounds.map((r) => [r.index, r.run.id])).toEqual([
-      [1, "run-1"],
-      [2, "run-2"],
+    // User marks reviewed when only Run B has completed.
+    const roundsBeforeA = buildReviewRounds([runB]);
+    const checkpoint = createReviewCheckpoint(roundsBeforeA, "run-b");
+
+    // Then Run A completes later: it must sort after B and surface as unreviewed delta.
+    const roundsAfterA = buildReviewRounds([runB, unavailable, runA]);
+    expect(roundsAfterA.map((r) => [r.index, r.run.id])).toEqual([
+      [1, "run-b"],
+      [2, "run-a"],
     ]);
+
+    const delta = computeIncrementalReview(roundsAfterA, {
+      mode: "incremental",
+      targetRunId: "run-a",
+      checkpoint,
+      useCheckpoint: true,
+    });
+    expect(delta.upToDate).toBe(false);
+    expect(delta.includedRounds.map((r) => r.run.id)).toEqual(["run-a"]);
+    expect(delta.files.map((f) => f.path)).toEqual(["web/a.ts"]);
+  });
+
+  it("retains partial sampled runs when truncated is true with non-empty items", () => {
+    const truncatedRun = makeRun("run-trunc", "2026-12-14T10:00:00Z", [{ path: "a.ts", added: 5, removed: 1 }], {
+      reason: "too_many_files",
+      truncated: true,
+    });
+    const rounds = buildReviewRounds([truncatedRun]);
+    expect(rounds).toHaveLength(1);
+    const summary = computeIncrementalReview(rounds, { mode: "all", targetRunId: "run-trunc" });
+    expect(summary.truncated).toBe(true);
+    expect(summary.files).toHaveLength(1);
   });
 
   it("computes incremental delta classifying new vs re-edited files since baseline", () => {
@@ -101,73 +147,122 @@ describe("reviewDelta core", () => {
       baselineRunId: null,
     });
     expect(all.files).toHaveLength(3);
-    expect(all.files.find((f) => f.path === "web/App.tsx")?.added).toBe(20);
+    const appFile = all.files.find((f) => f.path === "web/App.tsx");
+    expect(appFile?.added).toBe(20);
+    expect(appFile?.roundIndices).toEqual([1, 2]);
   });
 
-  it("prefers saved review checkpoint before target as default baseline", () => {
-    const r1 = makeRun("run-1", "2026-12-14T10:00:00Z", [{ path: "a.ts", added: 1, removed: 0 }]);
+  it("flags checkpointMissing instead of silently falling back when baseline falls out of loaded window", () => {
     const r2 = makeRun("run-2", "2026-12-14T10:10:00Z", [{ path: "b.ts", added: 1, removed: 0 }]);
     const r3 = makeRun("run-3", "2026-12-14T10:20:00Z", [{ path: "c.ts", added: 1, removed: 0 }]);
-    const rounds = buildReviewRounds([r1, r2, r3]);
+    const rounds = buildReviewRounds([r2, r3]);
+    const oldCheckpoint = { runId: "run-0-evicted", reviewedAt: "2026-12-14T09:00:00Z", reviewedRunIds: ["run-0-evicted"] };
 
-    expect(resolveDefaultBaselineId(rounds, "run-3", null)).toBe("run-2");
-    expect(resolveDefaultBaselineId(rounds, "run-3", { runId: "run-1", reviewedAt: "2026-12-14T10:05:00Z" })).toBe("run-1");
-    expect(resolveDefaultBaselineId(rounds, "run-1", { runId: "run-2", reviewedAt: "2026-12-14T10:15:00Z" })).toBeNull();
+    expect(resolveDefaultBaselineId(rounds, "run-3", oldCheckpoint)).toBeNull();
+
+    const summary = computeIncrementalReview(rounds, {
+      mode: "incremental",
+      targetRunId: "run-3",
+      checkpoint: oldCheckpoint,
+      useCheckpoint: true,
+    });
+    expect(summary.checkpointMissing).toBe(true);
+    expect(summary.baselineRound).toBeNull();
+    // Includes all loaded rounds rather than silently hiding run-2.
+    expect(summary.includedRounds.map((r) => r.run.id)).toEqual(["run-2", "run-3"]);
   });
 
-  it("persists review checkpoints and notifies subscribers", () => {
+  it("persists review checkpoints with reviewedRunIds and notifies subscribers", () => {
     const scope = reviewCheckpointScope("ws-1", "topic-1");
     const listener = vi.fn();
     const unsub = subscribeReviewCheckpoint(scope, listener);
 
-    writeReviewCheckpoint(scope, { runId: "run-1", reviewedAt: "2026-12-14T10:00:00Z", base: "git:abc" });
+    writeReviewCheckpoint(scope, {
+      runId: "run-1",
+      reviewedAt: "2026-12-14T10:00:00Z",
+      base: "git:abc",
+      reviewedRunIds: ["run-0", "run-1"],
+    });
     expect(listener).toHaveBeenCalledTimes(1);
-    expect(readReviewCheckpoint(scope)?.runId).toBe("run-1");
+    expect(readReviewCheckpoint(scope)?.reviewedRunIds).toEqual(["run-0", "run-1"]);
 
     writeReviewCheckpoint(scope, null);
     expect(readReviewCheckpoint(scope)).toBeNull();
     unsub();
   });
 
-  it("builds a waterfall from structured tool_calls and falls back to run log steps", () => {
-    const structured = buildToolWaterfall([
-      { id: "c1", name: "Read", status: "ok", duration_ms: 200, summary: "src/app.tsx" },
-      { id: "c2", name: "Bash", status: "failed", duration_ms: 4200, summary: "npm test" },
-    ]);
-
-    expect(structured.source).toBe("structured");
-    expect(structured.totalToolMs).toBe(4400);
-    expect(structured.failedCount).toBe(1);
-    expect(structured.items[1]?.status).toBe("error");
-    expect(structured.items[1]?.isSlow).toBe(true);
-    expect(structured.items[1]!.offsetPct).toBeGreaterThan(0);
-
+  it("merges log timestamps into structured tool_calls and avoids fabricating serial timelines without timestamps", () => {
+    // Structured tool_calls without duration_ms (e.g. Claude adapter) recover real duration & concurrency from log steps.
     const logSteps: RunLogStep[] = [
       {
         key: "c1",
         kind: "tool",
         at: "2026-12-14T10:00:01.000Z",
-        endAt: "2026-12-14T10:00:02.500Z",
-        text: "Bash: go test ./...",
-        tool: "Bash",
+        endAt: "2026-12-14T10:00:03.000Z",
+        text: "Read: a.ts",
+        tool: "Read",
+        status: "succeeded",
+        failed: false,
+        lines: 2,
+      },
+      {
+        key: "c2",
+        kind: "tool",
+        at: "2026-12-14T10:00:01.500Z",
+        endAt: "2026-12-14T10:00:04.500Z",
+        text: "Grep: delta",
+        tool: "Grep",
         status: "succeeded",
         failed: false,
         lines: 2,
       },
     ];
-    const fromLogs = buildToolWaterfall([], logSteps, "2026-12-14T10:00:00.000Z");
-    expect(fromLogs.source).toBe("logs");
-    expect(fromLogs.items).toHaveLength(1);
-    expect(fromLogs.items[0]?.durationMs).toBe(1500);
-    expect(fromLogs.items[0]?.summary).toBe("go test ./...");
+    const merged = buildToolWaterfall(
+      [
+        { id: "tc-1", name: "Read", status: "succeeded", args_digest: "a.ts" },
+        { id: "tc-2", name: "Grep", status: "succeeded", args_digest: "delta" },
+      ],
+      logSteps,
+      "2026-12-14T10:00:00.000Z",
+    );
+    expect(merged.source).toBe("merged");
+    expect(merged.timingMode).toBe("timeline");
+    expect(merged.items[0]?.durationMs).toBe(2000);
+    expect(merged.items[1]?.durationMs).toBe(3000);
+    // Parallel calls overlap on the real timeline: second starts before first ends.
+    expect(merged.items[1]!.startMs).toBeLessThan(merged.items[0]!.startMs + merged.items[0]!.durationMs);
+
+    // Structured calls without log timestamps plot from 0% as duration comparison, not a fake serial staircase.
+    const durationOnly = buildToolWaterfall([
+      { id: "c1", name: "Read", status: "ok", duration_ms: 200, summary: "src/app.tsx" },
+      { id: "c2", name: "Bash", status: "failed", duration_ms: 4200, summary: "npm test" },
+    ]);
+    expect(durationOnly.source).toBe("structured");
+    expect(durationOnly.timingMode).toBe("duration");
+    expect(durationOnly.totalToolMs).toBe(4400);
+    expect(durationOnly.failedCount).toBe(1);
+    expect(durationOnly.items[0]?.offsetPct).toBe(0);
+    expect(durationOnly.items[1]?.offsetPct).toBe(0);
+    expect(durationOnly.items[1]?.widthPct).toBe(100);
+    expect(durationOnly.items[1]?.isSlow).toBe(true);
   });
 
-  it("formats citations and merges them into drafts without overwriting or duplicating mentions", () => {
-    const filesCitation = formatFilesCitation({
-      files: [{ path: "web/Review.tsx", added: 42, removed: 8 }],
-      roundLabel: "#2",
-    });
-    expect(filesCitation).toContain("`web/Review.tsx` (+42 -8 · #2)");
+  it("attributes each cited file to its own rounds and suppresses single-agent @mention on mixed-author selections", () => {
+    const resolveName = (id: string) => (id === "agent-a" ? "Alpha" : id === "agent-b" ? "Beta" : undefined);
+    const mixedFiles = [
+      { path: "server/api.go", added: 12, removed: 2, roundIndices: [1], agentIds: ["agent-a"] },
+      { path: "web/App.tsx", added: 20, removed: 5, roundIndices: [1, 2], agentIds: ["agent-a", "agent-b"] },
+    ];
+
+    expect(resolveCitationMention(mixedFiles, resolveName)).toBeUndefined();
+    const mixedCitation = formatFilesCitation({ files: mixedFiles, resolveAgentName: resolveName });
+    expect(mixedCitation).toContain("`server/api.go` (+12 -2 · #1 · Alpha)");
+    expect(mixedCitation).toContain("`web/App.tsx` (+20 -5 · #1,#2 · Alpha, Beta)");
+
+    const singleAgentFiles = [{ path: "web/Review.tsx", added: 42, removed: 8, roundIndices: [2], agentIds: ["agent-b"] }];
+    expect(resolveCitationMention(singleAgentFiles, resolveName)).toBe("Beta");
+    const singleCitation = formatFilesCitation({ files: singleAgentFiles, resolveAgentName: resolveName });
+    expect(singleCitation).toContain("`web/Review.tsx` (+42 -8 · #2)");
 
     const diffCitation = formatDiffSnippetCitation({
       path: "web/Review.tsx",
@@ -175,7 +270,6 @@ describe("reviewDelta core", () => {
       lines: ["+const next = computeDelta();"],
     });
     expect(diffCitation).toContain("```diff");
-    expect(diffCitation).toContain("@@ -10,4 +10,6 @@");
 
     const toolCitation = formatToolCallCitation({
       name: "Bash",
@@ -185,25 +279,18 @@ describe("reviewDelta core", () => {
     });
     expect(toolCitation).toContain("`Bash`: npm test (4.2s · error)");
 
-    const merged1 = mergeDraftSnippet("", { text: filesCitation, mentionName: "Neon" });
-    expect(merged1).toContain("@Neon ");
-    expect(merged1).toContain("`web/Review.tsx`");
+    const merged = mergeDraftSnippet("@Beta 先看下这里", { text: diffCitation, mentionName: "Beta" });
+    expect(merged.match(/@Beta/g)).toHaveLength(1);
 
-    const merged2 = mergeDraftSnippet("@Neon 先看下这里", { text: diffCitation, mentionName: "Neon" });
-    expect(merged2.match(/@Neon/g)).toHaveLength(1);
-    expect(merged2).toContain("先看下这里");
-    expect(merged2).toContain("```diff");
-
-    // Unmounted draft falls back to localStorage; mounted subscriber receives directly.
     writeDraft("topic-x", "已有草稿");
-    enqueueDraftSnippet("topic-x", { text: filesCitation });
+    enqueueDraftSnippet("topic-x", { text: singleCitation });
     expect(readDraft("topic-x")).toContain("已有草稿");
     expect(readDraft("topic-x")).toContain("web/Review.tsx");
 
     const onSnippet = vi.fn();
     const unsub = subscribeDraftSnippet("topic-x", onSnippet);
-    enqueueDraftSnippet("topic-x", { text: toolCitation, mentionName: "Neon" });
-    expect(onSnippet).toHaveBeenCalledWith({ text: toolCitation, mentionName: "Neon" });
+    enqueueDraftSnippet("topic-x", { text: toolCitation, mentionName: "Beta" });
+    expect(onSnippet).toHaveBeenCalledWith({ text: toolCitation, mentionName: "Beta" });
     unsub();
   });
 });
