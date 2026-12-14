@@ -1065,7 +1065,7 @@ function ConfigHistorySheet({
                       className={cn(
                         "rounded-pill border px-2.5 py-1 font-mono text-micro transition-colors",
                         active
-                          ? "border-brand-400 bg-brand-50 text-brand-700"
+                          ? "border-brand-400 bg-sage-50 text-brand-600"
                           : "border-line bg-surface text-ink-2 hover:border-line-2",
                       )}
                     >
@@ -1083,7 +1083,7 @@ function ConfigHistorySheet({
                       className={cn(
                         "inline-flex items-center gap-1 rounded-pill border px-2.5 py-1 font-mono text-micro transition-colors",
                         active
-                          ? "border-brand-400 bg-brand-50 text-brand-700"
+                          ? "border-brand-400 bg-sage-50 text-brand-600"
                           : "border-line bg-surface text-ink-2 hover:border-line-2",
                       )}
                     >
