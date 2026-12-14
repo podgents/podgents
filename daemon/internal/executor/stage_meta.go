@@ -159,7 +159,7 @@ func pruneExpiredStageRuns(dir string, now time.Time) {
 		}
 		staleOrphan := meta.Active &&
 			((meta.DaemonPID > 0 && meta.DaemonPID != currentPID && meta.UpdatedAt.Before(cutoff)) ||
-				meta.UpdatedAt.Before(staleActiveCutoff))
+				(meta.DaemonPID <= 0 && meta.UpdatedAt.Before(staleActiveCutoff)))
 		if (!meta.Active && meta.UpdatedAt.Before(cutoff)) || staleOrphan {
 			_ = os.Remove(fullPath)
 		}

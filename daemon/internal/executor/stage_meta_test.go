@@ -49,7 +49,8 @@ func TestRecordStageRunLifecycleAndPruning(t *testing.T) {
 	e := &Executor{opts: Options{DataDir: dataDir}}
 	stageDir := filepath.Join(dataDir, "stage-runs")
 
-	// Seed an expired finished entry to verify pruning.
+	// Seed an expired finished entry, a long-running active run on the current daemon,
+	// a legacy PID-less stale active run, and an orphaned active run from another daemon PID.
 	stale := stageRunMetadata{
 		RunID:     "stale-run",
 		TopicID:   "t-old",
@@ -58,8 +59,36 @@ func TestRecordStageRunLifecycleAndPruning(t *testing.T) {
 		StartedAt: time.Now().Add(-2 * time.Hour),
 		UpdatedAt: time.Now().Add(-2 * time.Hour),
 	}
-	if err := writeStageRunMetadata(stageDir, stale); err != nil {
-		t.Fatalf("write stale meta: %v", err)
+	longCurrent := stageRunMetadata{
+		RunID:     "long-current-run",
+		TopicID:   "t-long",
+		AgentID:   "a-long",
+		DaemonPID: os.Getpid(),
+		Active:    true,
+		StartedAt: time.Now().Add(-3 * time.Hour),
+		UpdatedAt: time.Now().Add(-3 * time.Hour),
+	}
+	staleLegacy := stageRunMetadata{
+		RunID:     "stale-legacy-active",
+		TopicID:   "t-legacy",
+		AgentID:   "a-legacy",
+		Active:    true,
+		StartedAt: time.Now().Add(-3 * time.Hour),
+		UpdatedAt: time.Now().Add(-3 * time.Hour),
+	}
+	orphanOtherPID := stageRunMetadata{
+		RunID:     "orphan-other-pid",
+		TopicID:   "t-other",
+		AgentID:   "a-other",
+		DaemonPID: os.Getpid() + 9999,
+		Active:    true,
+		StartedAt: time.Now().Add(-45 * time.Minute),
+		UpdatedAt: time.Now().Add(-45 * time.Minute),
+	}
+	for _, meta := range []stageRunMetadata{stale, longCurrent, staleLegacy, orphanOtherPID} {
+		if err := writeStageRunMetadata(stageDir, meta); err != nil {
+			t.Fatalf("write seed meta %s: %v", meta.RunID, err)
+		}
 	}
 
 	lease := &v1.RunLease{
@@ -73,6 +102,15 @@ func TestRecordStageRunLifecycleAndPruning(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(stageDir, "stale-run.json")); !os.IsNotExist(err) {
 		t.Fatalf("expected expired stage run metadata to be pruned")
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, "stale-legacy-active.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy PID-less stale active run to be pruned")
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, "orphan-other-pid.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected orphaned active run from another daemon PID to be pruned")
+	}
+	if _, err := os.Stat(filepath.Join(stageDir, "long-current-run.json")); err != nil {
+		t.Fatalf("expected long-running active run on current daemon PID to be preserved: %v", err)
 	}
 
 	livePath := filepath.Join(stageDir, "run-live.json")
