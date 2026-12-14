@@ -23,7 +23,7 @@ const buttonVariants = cva(
       variant: {
         default: "border-line-2 bg-surface text-ink hover:border-ink-4 hover:bg-surface-2 active:bg-surface-3",
         primary: "border-brand-solid bg-brand-solid text-on-brand hover:border-brand-solid-hover hover:bg-brand-solid-hover",
-        accent: "border-terra bg-terra text-white hover:border-terra-600 hover:bg-terra-600",
+        accent: "border-terra bg-terra text-white hover:border-terra-solid-hover hover:bg-terra-solid-hover",
         destructive: "border-line-2 bg-surface text-err hover:border-err-line hover:bg-err-bg",
         danger: "border-line-2 bg-surface text-err hover:border-err-line hover:bg-err-bg",
         outline: "border-line-2 bg-transparent text-ink hover:bg-surface-2",

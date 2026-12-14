@@ -186,7 +186,7 @@ export function GroupFlow({ group }: { group: WorkGroup }) {
         <div className="flex flex-col gap-3.5">
           <div
             ref={register("start")}
-            className="flex items-center gap-2.5 rounded-[10px] border border-brand bg-brand px-3 py-2.5 text-on-brand"
+            className="flex items-center gap-2.5 rounded-[10px] border border-brand-solid bg-brand-solid px-3 py-2.5 text-on-brand"
           >
             <span className="grid h-[34px] w-[34px] flex-none place-items-center rounded-full bg-white/10">
               <MessageSquare className="ic" aria-hidden="true" />

@@ -1934,7 +1934,7 @@
 }
 
 .tc-quick-send.is-stop:hover {
-  background: var(--terra-600);
+  background: var(--terra-solid-hover);
 }
 
 /* Precision resize handles: invisible at rest, tactile on hover or drag */

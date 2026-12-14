@@ -338,7 +338,7 @@ export function RoutingRulesEditor({
                     "inline-flex h-7 items-center rounded-pill border px-2.5 text-mini transition-colors duration-150",
                     "focus-visible:outline-none focus-visible:shadow-ring",
                     rule.then.agent_ids.length === 0
-                      ? "border-brand bg-brand text-on-brand"
+                      ? "border-brand-solid bg-brand-solid text-on-brand"
                       : "border-line bg-surface text-ink-2 hover:border-line-2 hover:text-ink",
                   )}
                 >
@@ -362,7 +362,7 @@ export function RoutingRulesEditor({
                         "inline-flex h-7 items-center gap-1.5 rounded-pill border px-2.5 text-mini transition-colors duration-150",
                         "focus-visible:outline-none focus-visible:shadow-ring",
                         active
-                          ? "border-brand bg-brand text-on-brand"
+                          ? "border-brand-solid bg-brand-solid text-on-brand"
                           : "border-line bg-surface text-ink-2 hover:border-line-2 hover:text-ink",
                       )}
                     >
