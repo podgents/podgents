@@ -658,7 +658,32 @@ export interface ReleaseSummary {
   finished_at?: string;
 }
 
+interface HealthUsage {
+  cpu_millicores: number;
+  memory_bytes: number;
+  at: string;
+}
+
+export interface HealthReceipt {
+  id: string;
+  app_name?: string;
+  environment_name?: string;
+  status: "observing" | "healthy" | "degraded" | "inconclusive" | "superseded";
+  started_at: string;
+  ends_at: string;
+  observed_at?: string;
+  samples: number;
+  ready: number;
+  expected: number;
+  readiness_gap?: boolean;
+  unready_target?: string;
+  logs?: { errors: number; pod?: string; incomplete?: boolean };
+  metrics?: { baseline?: HealthUsage; latest?: HealthUsage; cpu_spike?: boolean; memory_spike?: boolean };
+  rollback_release_id?: string;
+}
+
 export interface Release {
+  health_receipt?: HealthReceipt;
   id: string;
   app_id: string;
   environment_id: string;
@@ -685,6 +710,7 @@ export interface Release {
 }
 
 interface ReleaseCreate {
+  health_receipt_id?: string;
   environment_id: string;
   app_version_id?: string;
   app_config_version?: number;

@@ -181,6 +181,11 @@ func (s *Service) postSubtopicNotice(ctx context.Context, workspaceID, childID s
 // PostSystemNotice appends a non-triggering system message to a topic so automated lifecycle
 // events (such as alert recovery) are attributed to the system rather than a workspace user.
 func (s *Service) PostSystemNotice(ctx context.Context, workspaceID, topicID, causedBy, body string, meta map[string]any) error {
+	return s.PostSystemNoticeOnce(ctx, workspaceID, topicID, causedBy, "", body, meta)
+}
+
+// PostSystemNoticeOnce allows a durable producer to retry delivery after a restart.
+func (s *Service) PostSystemNoticeOnce(ctx context.Context, workspaceID, topicID, causedBy, key, body string, meta map[string]any) error {
 	body = strings.TrimSpace(body)
 	if topicID == "" || body == "" {
 		return nil
@@ -191,7 +196,7 @@ func (s *Service) PostSystemNotice(ctx context.Context, workspaceID, topicID, ca
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	item, err := s.loadTopic(ctx, tx, workspaceID, topicID, false)
+	item, err := s.loadTopic(ctx, tx, workspaceID, topicID, key != "")
 	if err != nil {
 		return err
 	}
@@ -202,10 +207,14 @@ func (s *Service) PostSystemNotice(ctx context.Context, workspaceID, topicID, ca
 		BodyFormat: "markdown",
 		Body:       body,
 		Meta:       meta,
+		DedupeKey:  key,
 		Trigger:    false,
 	})
 	if err != nil {
 		return err
+	}
+	if result.Replayed {
+		return nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)

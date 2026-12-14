@@ -342,6 +342,8 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Ops incident reaper: closes abandoned or timed-out autonomous ops incidents.
 	go services.ops.StartReaper(ctx, time.Minute)
 
+	go services.releases.RunHealthObserver(ctx)
+
 	// Interrupted release recovery: verifies or finalizes releases left deploying when the control plane
 	// restarts, then closes the deploys whose release they finalized so no row stays open.
 	go func() {
@@ -624,6 +626,8 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	releaseService := release.New(store.Pool(), publisher,
 		appService, infraService, release.Options{
 			Logger:              logger,
+			HealthWindow:        cfg.Deploy.HealthWindow,
+			PostNotice:          topicService.PostSystemNoticeOnce,
 			RolloutTimeout:      cfg.Deploy.RolloutTimeout,
 			RolloutPollInterval: cfg.Deploy.PollInterval,
 			MaxLogLines:         cfg.Deploy.MaxLogLines,
