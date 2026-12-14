@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, X } from "lucide-react";
 
 import { AgentMark } from "@/components/agents/AgentMark";
@@ -23,6 +23,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { botStatePriority, useOptionalBotDock, type BotDockValue } from "@/providers/botDock";
+import { useOptionalTopicDrawer } from "@/providers/topicDrawer";
 import { useUnread } from "@/providers/unread";
 
 const MAX_VISIBLE_BOTS = 3;
@@ -360,18 +361,36 @@ export function TopbarBotDock({
  */
 export function BotDrawer() {
   const dock = useOptionalBotDock();
+  const topicDrawer = useOptionalTopicDrawer();
+  const prevOpenRef = useRef(false);
+
+  // Close the Topic drawer whenever the Bot drawer opens so right-side drawers never stack.
+  useEffect(() => {
+    const isOpen = Boolean(dock?.open);
+    if (isOpen && !prevOpenRef.current && topicDrawer?.open) {
+      topicDrawer.closeTopic();
+    }
+    prevOpenRef.current = isOpen;
+  }, [dock?.open, topicDrawer]);
+
   if (!dock || !dock.activeBotId) return null;
   return <BotDrawerHost dock={dock} activeBotId={dock.activeBotId} />;
 }
 
 function BotDrawerHost({ dock, activeBotId }: { dock: BotDockValue; activeBotId: string }) {
   const { t } = useI18n();
-  const [inspectorExpanded, setInspectorExpanded] = useState(false);
-  const { open, activeBot, bots, openBot, closeBot, selectBot } = dock;
+  const { open, activeBot, bots, openIntent, openBot, closeBot, selectBot } = dock;
+  const [inspectorExpanded, setInspectorExpanded] = useState(Boolean(openIntent?.openInspector));
 
   useEffect(() => {
-    if (!open) setInspectorExpanded(false);
-  }, [open]);
+    if (!open) {
+      setInspectorExpanded(false);
+      return;
+    }
+    if (openIntent?.openInspector) {
+      setInspectorExpanded(true);
+    }
+  }, [open, openIntent]);
 
   const commands = useMemo<CommandItem[]>(() => {
     if (bots.length === 0) return [];
@@ -415,6 +434,7 @@ function BotDrawerHost({ dock, activeBotId }: { dock: BotDockValue; activeBotId:
               mode="drawer"
               stream={dock.stream}
               bots={bots}
+              inspectorRequest={openIntent}
               onSelectBot={selectBot}
               onClose={closeBot}
               onExpandFullPage={(id) => {

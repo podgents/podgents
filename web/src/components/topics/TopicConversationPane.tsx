@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, BookmarkCheck, ChevronDown, MessageSquare, Monitor, MoreHorizontal, PanelRight, Pencil, Search, Square, X } from "lucide-react";
+import { ArrowLeft, BookmarkCheck, ChevronDown, Maximize2, MessageSquare, Monitor, MoreHorizontal, PanelRight, Pencil, Search, Square, X } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -87,6 +87,7 @@ import type { PresenceState } from "@/lib/presence";
 import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
 import { applyWorkStates, describeWorkItems, type WorkProgress } from "@/lib/workQueue";
 import { useOptionalNotifications } from "@/providers/notifications";
+import type { TopicDrawerStageRequest } from "@/providers/topicDrawer";
 import { useUnread } from "@/providers/unread";
 import type { EventEnvelope } from "@contracts/event-envelope";
 
@@ -128,6 +129,12 @@ export interface TopicConversationPaneProps {
   embedded?: boolean;
   /** Initial open state for the right-hand TopicDetail column. */
   defaultDetailOpen?: boolean;
+  /** Optional imperative request to open the embedded live stage panel on a specific agent or surface. */
+  stageRequest?: TopicDrawerStageRequest | null;
+  /** Reports when either the embedded stage or detail side column is visible so a drawer host can resize. */
+  onSidePanelChange?: (open: boolean) => void;
+  /** Optional expand button placed in the header action row when embedded in a global drawer. */
+  onExpandFullPage?: (topicId: string) => void;
   /** Parent list loading/failure passed from split view. */
   listLoading?: boolean;
   listFailure?: ApiFailure | null;
@@ -173,6 +180,9 @@ export function TopicConversationPane({
   allowEmptyNewStage = false,
   embedded = false,
   defaultDetailOpen = false,
+  stageRequest = null,
+  onSidePanelChange,
+  onExpandFullPage,
   listLoading = false,
   listFailure = null,
   keepUnselected = false,
@@ -266,11 +276,13 @@ export function TopicConversationPane({
   // A narrow embedded pane cannot show the detail column, so an initial detail request opens the drawer instead.
   const drawerStartsOpen = (compact: boolean) => embedded && defaultDetailOpen && compact;
   const [detailOpen, setDetailOpen] = useState(defaultDetailOpen);
-  const [stageOpen, setStageOpen] = useState(false);
+  const [stageOpen, setStageOpen] = useState(() => Boolean(stageRequest && !compactDetail));
   const [stageExpanded, setStageExpanded] = useState(false);
   const [stageDrawerOpen, setStageDrawerOpen] = useState(false);
-  const [selectedStageAgentId, setSelectedStageAgentId] = useState<string | null>(null);
-  const [stageSurface, setStageSurface] = useState<TopicStageSurface>("browser");
+  const [selectedStageAgentId, setSelectedStageAgentId] = useState<string | null>(
+    () => stageRequest?.agentId ?? null,
+  );
+  const [stageSurface, setStageSurface] = useState<TopicStageSurface>(() => stageRequest?.surface ?? "browser");
   const [takeoverTarget, setTakeoverTarget] = useState<{ takeoverId: string; sessionName: string } | null>(null);
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const dismissedLocalActivityRef = useRef(0);
@@ -322,6 +334,17 @@ export function TopicConversationPane({
     setHighlightedMessageId(null);
     decisionWithdrawCursorRef.current = stream.cursor;
   }, [embedded, defaultDetailOpen, topicId]);
+
+  // Apply explicit live-stage focus requests (e.g. from the topbar status icon) after topic resets settle.
+  useEffect(() => {
+    if (!stageRequest) return;
+    if (stageRequest.agentId) setSelectedStageAgentId(stageRequest.agentId);
+    if (stageRequest.surface) setStageSurface(stageRequest.surface);
+    if (stageDisplayMode === "embedded" && !compactDetailRef.current) {
+      setDetailOpen(false);
+      setStageOpen(true);
+    }
+  }, [stageRequest, stageDisplayMode, topicId]);
 
   useEffect(() => {
     if (stream.cursor <= decisionWithdrawCursorRef.current) return;
@@ -1484,6 +1507,10 @@ export function TopicConversationPane({
   const resourcesPending = Boolean(topic) && !topicResources.settled;
   const detailPending = detailVisible && Boolean(topicId) && !conversation.failure && (!topic || resourcesPending);
   const showDetailColumn = !isCreating && detailVisible && Boolean(topicId) && (Boolean(topic) || detailPending);
+
+  useEffect(() => {
+    onSidePanelChange?.(showEmbeddedStageColumn || showDetailColumn);
+  }, [onSidePanelChange, showEmbeddedStageColumn, showDetailColumn]);
   const showNewStage =
     isCreating || (allowEmptyNewStage && !topicId && !keepUnselected && !failure && !conversation.loading && !listLoading);
 
@@ -1836,6 +1863,17 @@ export function TopicConversationPane({
                         )}
                       </Menu>
                     </span>
+                  ) : null}
+                  {embedded && onExpandFullPage && topic ? (
+                    <button
+                      type="button"
+                      className="icon-btn hidden desk:inline-flex"
+                      title={t("topics.drawer.expandPage")}
+                      aria-label={t("topics.drawer.expandPage")}
+                      onClick={() => onExpandFullPage(topic.id)}
+                    >
+                      <Maximize2 className="ic" aria-hidden="true" />
+                    </button>
                   ) : null}
                   {onClose ? (
                     <button

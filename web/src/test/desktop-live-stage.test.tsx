@@ -6,16 +6,20 @@ import { DesktopPane } from "@/components/settings/DesktopPane";
 import {
   DesktopLiveStageProvider,
   ForegroundRequestToastHost,
+  resolveLiveStageTarget,
   TopbarLiveStagePill,
 } from "@/components/shell/DesktopLiveStageHost";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { buildDirectory } from "@/components/topics/directory";
 import { ToastProvider } from "@/components/ui/toast";
+import type { Agent } from "@/lib/catalog";
 import type { Topic } from "@/lib/conversation";
 import type { DesktopLiveStagePresentation, DesktopLiveStageStatus } from "@/lib/desktop";
 import { I18nProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
+import { BotDockProvider, useOptionalBotDock } from "@/providers/botDock";
 import { PreferencesProvider } from "@/providers/preferences";
+import { TopicDrawerProvider, useOptionalTopicDrawer } from "@/providers/topicDrawer";
 
 let stageStatus: DesktopLiveStageStatus;
 
@@ -146,20 +150,203 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
     expect(screen.queryByRole("switch", { name: "主桌面光标" })).not.toBeInTheDocument();
   });
 
-  it("内嵌模式活跃时顶栏胶囊跳转到对应话题，不触发全局小窗开关", async () => {
+  it("内嵌模式点击图标时：Agent 话题打开话题侧栏、Bot 打开 Bot 侧栏，均不跳转页面，且悬停展示详情", async () => {
+    const botAgent: Agent = {
+      id: "bot-1",
+      name: "PodGents 官方运营",
+      description: "",
+      visibility: "public",
+      public: true,
+      enabled: true,
+      can_use: true,
+      config_version: 1,
+      runtime_kind: "machine",
+      machine_id: "m1",
+      tool: "claude-code",
+      model: "claude-sonnet-4",
+      thinking_level: "",
+      fast_mode: false,
+      launch_args: [],
+      role_prompt: "",
+      work_dir: "",
+      my_permission_points: [],
+      grantable_permission_points: [],
+      skills: [],
+      runtime_skills: [],
+      mcp_servers: [],
+      variables: [],
+      avatar: "",
+      created_by: "u-1",
+      created_at: "2026-12-10T00:00:00Z",
+      updated_at: "2026-12-10T00:00:00Z",
+      runtime: { machine_state: "online", capabilities: [], blockers: [] },
+      bot: {
+        enabled: true,
+        autonomy_paused: false,
+        state: "working",
+        home_topic_id: "topic-bot-home",
+      },
+    };
+
+    expect(
+      resolveLiveStageTarget({ agentId: "bot-1", topicId: "topic-bot-home", kind: "browser" }, [botAgent]),
+    ).toEqual({ kind: "bot", agentId: "bot-1", surface: "browser" });
+    expect(
+      resolveLiveStageTarget({ topicId: "topic-bot-home", kind: "virtual" }, [botAgent]),
+    ).toEqual({ kind: "bot", agentId: "bot-1", surface: "virtual" });
+    expect(
+      resolveLiveStageTarget({ agentId: "agent-2", topicId: "topic-9", kind: "desktop" }, [botAgent]),
+    ).toEqual({ kind: "topic", topicId: "topic-9", agentId: "agent-2", surface: "desktop" });
+    expect(
+      resolveLiveStageTarget({ agentId: "bot-1", topicId: "topic-shared-7", kind: "browser" }, [botAgent]),
+    ).toEqual({ kind: "topic", topicId: "topic-shared-7", agentId: "bot-1", surface: "browser" });
+
     window.location.hash = "#/agents";
     stageStatus = {
       ...stageStatus,
       visible: false,
       mode: "hidden",
       presentation: "embedded",
-      sessionCount: 1,
+      sessionCount: 2,
       activeSessionTitle: "Notes",
       activeSessionKind: "desktop",
-      activeSessionAgentId: "agent-1",
-      activeSessionAgentName: "OpsBot",
+      activeSessionAgentId: "agent-2",
+      activeSessionAgentName: "OpsAgent",
       activeSessionTopicId: "topic-9",
       activeSessionTopicTitle: "自动化排查",
+      sessions: [
+        {
+          id: "desktop:s1",
+          kind: "desktop",
+          title: "Notes",
+          appName: "Notes",
+          agentId: "agent-2",
+          agentName: "OpsAgent",
+          topicId: "topic-9",
+          topicTitle: "自动化排查",
+          active: true,
+        },
+        {
+          id: "browser:bot-1",
+          kind: "browser",
+          title: "mail.podgents.com",
+          sessionName: "bot-1",
+          agentId: "bot-1",
+          agentName: "PodGents 官方运营",
+          topicId: "topic-bot-home",
+          topicTitle: "PodGents 官方运营",
+          active: true,
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/agents")) {
+        return new Response(JSON.stringify([botAgent]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("", { status: 200 });
+    });
+
+    function DrawerProbe() {
+      const botDock = useOptionalBotDock();
+      const topicDrawer = useOptionalTopicDrawer();
+      return (
+        <div
+          data-probe=""
+          data-bot-open={botDock?.open ? "true" : "false"}
+          data-bot-id={botDock?.activeBotId ?? ""}
+          data-bot-tab={botDock?.openIntent?.panelTab ?? ""}
+          data-bot-surface={botDock?.openIntent?.stageSurface ?? ""}
+          data-topic-open={topicDrawer?.open ? "true" : "false"}
+          data-topic-id={topicDrawer?.topicId ?? ""}
+          data-topic-agent={topicDrawer?.stageRequest?.agentId ?? ""}
+          data-topic-surface={topicDrawer?.stageRequest?.surface ?? ""}
+        />
+      );
+    }
+
+    render(
+      wrap(
+        <BotDockProvider
+          config={{ baseUrl: "http://localhost", workspaceId: "ws-1", token: "tok" }}
+          scope="ws-1|u-1"
+          enabled
+        >
+          <TopicDrawerProvider scope="ws-1|u-1">
+            <DesktopLiveStageProvider>
+              <TopbarLiveStagePill />
+              <DrawerProbe />
+            </DesktopLiveStageProvider>
+          </TopicDrawerProvider>
+        </BotDockProvider>,
+      ),
+    );
+
+    const trigger = await screen.findByRole("button", { name: "OpsAgent · 自动化排查" });
+    expect(trigger).toHaveTextContent("2");
+    expect(trigger).not.toHaveTextContent("OpsAgent");
+
+    // Hovering opens the session popover with both the Agent topic and Bot sessions.
+    fireEvent.mouseEnter(trigger);
+    expect(await screen.findByText("mail.podgents.com")).toBeInTheDocument();
+    const botRow = screen.getByRole("button", { name: /PodGents 官方运营/ });
+    expect(botRow).not.toHaveTextContent("PodGents 官方运营 · PodGents 官方运营");
+
+    // Clicking the icon opens the primary Agent's Topic drawer without changing the page hash.
+    fireEvent.click(trigger);
+    const probe = document.querySelector("[data-probe]") as HTMLElement;
+    await waitFor(() => expect(probe.dataset.topicOpen).toBe("true"));
+    expect(probe.dataset.topicId).toBe("topic-9");
+    expect(probe.dataset.topicAgent).toBe("agent-2");
+    expect(probe.dataset.topicSurface).toBe("desktop");
+    expect(probe.dataset.botOpen).toBe("false");
+    expect(window.location.hash).toBe("#/agents");
+
+    // Hovering again and clicking the Bot row switches to the Bot side drawer on the Desktop tab without navigating.
+    fireEvent.mouseEnter(trigger);
+    const botRowAgain = await screen.findByRole("button", { name: /PodGents 官方运营/ });
+    fireEvent.click(botRowAgain);
+    await waitFor(() => expect(probe.dataset.botOpen).toBe("true"));
+    expect(probe.dataset.botId).toBe("bot-1");
+    expect(probe.dataset.botTab).toBe("desktop");
+    expect(probe.dataset.botSurface).toBe("browser");
+    expect(probe.dataset.topicOpen).toBe("false");
+    expect(window.location.hash).toBe("#/agents");
+    expect(bridge.liveStage.open).not.toHaveBeenCalled();
+    expect(bridge.liveStage.hide).not.toHaveBeenCalled();
+  });
+
+  it("所有会话结束变为非活跃时顶栏图标自动隐藏", async () => {
+    stageStatus = {
+      ...stageStatus,
+      visible: false,
+      mode: "hidden",
+      presentation: "embedded",
+      sessionCount: 0,
+      sessions: [
+        {
+          id: "browser:bot-1",
+          kind: "browser",
+          title: "mail.podgents.com",
+          agentId: "bot-1",
+          agentName: "PodGents 官方运营",
+          topicId: "topic-bot-home",
+          active: false,
+        },
+        {
+          id: "virtual:vdesktop",
+          kind: "virtual",
+          title: "Linux",
+          agentId: "bot-1",
+          agentName: "PodGents 官方运营",
+          topicId: "topic-bot-home",
+          active: false,
+        },
+      ],
     };
 
     render(
@@ -170,11 +357,8 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
       ),
     );
 
-    const pill = await screen.findByRole("button", { name: "OpsBot · 自动化排查" });
-    fireEvent.click(pill);
-    expect(window.location.hash).toBe("#/topics/topic-9");
-    expect(bridge.liveStage.open).not.toHaveBeenCalled();
-    expect(bridge.liveStage.hide).not.toHaveBeenCalled();
+    await waitFor(() => expect(bridge.liveStage.status).toHaveBeenCalledTimes(1));
+    expect(document.querySelector("[data-live-stage-pill]")).toBeNull();
   });
 
   it("小窗模式活跃时在顶栏渲染动态胶囊并控制独立小窗显隐", async () => {

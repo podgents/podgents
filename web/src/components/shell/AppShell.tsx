@@ -26,6 +26,7 @@ import {
   TopbarLiveStagePill,
 } from "@/components/shell/DesktopLiveStageHost"
 import { NotificationBell, NotificationDrawer } from "@/components/shell/NotificationCenter"
+import { TopicDrawer } from "@/components/shell/TopicDrawer"
 import { DEFAULT_NAV, visibleNav } from "@/components/shell/nav"
 import { NewTopicButton } from "@/components/shell/NewTopicButton"
 import { Button } from "@/components/ui/button"
@@ -170,6 +171,7 @@ export function AppFrame({
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
           <NotificationDrawer />
           <BotDrawer />
+          <TopicDrawer />
         </SidebarProvider>
       </DesktopLiveStageProvider>
     </CrumbContext.Provider>

@@ -379,7 +379,88 @@ describe("StageWatcher", () => {
       topicTitle: "虚拟桌面任务",
       agentId: "agent-vd-1",
       agentName: "Claude Ops",
+      active: true,
     });
     watcher.stop();
+  });
+
+  it("marks browser and virtual desktop sessions inactive once their owning run finishes or goes idle", () => {
+    const browserRunDir = makeTempDir("podgents-stage-idle-browser-");
+    const stageRunsDir = makeTempDir("podgents-stage-idle-runs-");
+    const vdesktopDir = makeTempDir("podgents-stage-idle-vdesktop-");
+    const vdesktopStatePath = path.join(vdesktopDir, "state.json");
+    let clock = 1_700_000_500_000;
+
+    fs.writeFileSync(path.join(browserRunDir, "bot-abc12345.stream"), "62410\n");
+    fs.writeFileSync(path.join(browserRunDir, "bot-abc12345.pid"), "5252\n");
+    fs.writeFileSync(
+      path.join(browserRunDir, "bot-abc12345.target"),
+      JSON.stringify({ url: "https://mail.podgents.com" }),
+    );
+
+    const runPath = path.join(stageRunsDir, "run-bot-1.json");
+    const writeRun = (active: boolean, updatedAt: number) => {
+      fs.writeFileSync(
+        runPath + ".tmp",
+        JSON.stringify({
+          run_id: "run-bot-1",
+          workspace_id: "ws-1",
+          topic_id: "topic-home-1",
+          topic_title: "PodGents 官方运营",
+          agent_id: "abc12345-0000-0000-0000-000000000001",
+          agent_name: "PodGents 官方运营",
+          browser_session: "bot-abc12345",
+          active,
+          updated_at: new Date(updatedAt).toISOString(),
+        }),
+      );
+      fs.renameSync(runPath + ".tmp", runPath);
+    };
+
+    writeRun(true, clock);
+    fs.writeFileSync(
+      vdesktopStatePath,
+      JSON.stringify({
+        enabled: true,
+        state: "running",
+        backend: "docker",
+        resolution: "1280x800",
+        stream_port: 62510,
+        pid: 5253,
+        last_topic_id: "topic-home-1",
+        last_topic_title: "PodGents 官方运营",
+        last_agent_id: "abc12345-0000-0000-0000-000000000001",
+        last_agent_name: "PodGents 官方运营",
+        last_activity_at: new Date(clock).toISOString(),
+      }),
+    );
+
+    const watcher = new StageWatcher({
+      browserRunDir,
+      virtualDesktopStatePath: vdesktopStatePath,
+      stageRunsDir,
+      isPidAlive: (pid) => pid === 5252 || pid === 5253,
+      now: () => clock,
+      onChange: () => undefined,
+    });
+
+    try {
+      const runningSnap = watcher.refresh();
+      expect(runningSnap.hasActiveSessions).toBe(true);
+      expect(runningSnap.sessions.filter((s) => s.active)).toHaveLength(2);
+
+      // Once the run finishes, both persistent browser and warm virtual desktop become inactive.
+      clock += 2_000;
+      writeRun(false, clock);
+      const finishedSnap = watcher.refresh();
+      expect(finishedSnap.hasActiveSessions).toBe(false);
+      expect(finishedSnap.sessions).toHaveLength(2);
+      expect(finishedSnap.sessions.every((s) => s.active === false)).toBe(true);
+    } finally {
+      watcher.stop();
+      fs.rmSync(browserRunDir, { recursive: true, force: true });
+      fs.rmSync(stageRunsDir, { recursive: true, force: true });
+      fs.rmSync(vdesktopDir, { recursive: true, force: true });
+    }
   });
 });

@@ -111,6 +111,7 @@ import { useSession } from "@/lib/session";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
 import { isBotRemoteVirtualDesktopMode } from "@/lib/vdesktop";
 import { applyWorkStates, describeWorkItems } from "@/lib/workQueue";
+import type { BotOpenIntent } from "@/providers/botDock";
 import { useOptionalNotifications } from "@/providers/notifications";
 import { usePreferences } from "@/providers/preferences";
 import { useUnread } from "@/providers/unread";
@@ -130,6 +131,8 @@ export interface BotWorkbenchProps {
   stream?: ReturnType<typeof useEventStream>;
   /** Enabled workspace Bots offered in the inline switcher when running inside the side drawer. */
   bots?: Agent[];
+  /** Optional imperative request to focus a specific inspector tab or stage surface in drawer mode. */
+  inspectorRequest?: BotOpenIntent | null;
   onSelectBot?: (agentId: string) => void;
   onClose?: () => void;
   onExpandFullPage?: (agentId: string) => void;
@@ -149,6 +152,7 @@ export function BotWorkbench({
   mode = "page",
   stream: sharedStream,
   bots,
+  inspectorRequest = null,
   onSelectBot,
   onClose,
   onExpandFullPage,
@@ -199,15 +203,26 @@ export function BotWorkbench({
   usePageCrumb(!isDrawer && agent ? [agent.name] : null);
 
   const compactPanel = useBelow(isDrawer ? 980 : 1100);
-  const [panelOpen, setPanelOpen] = useState(!isDrawer);
+  const compactPanelRef = useRef(compactPanel);
+  compactPanelRef.current = compactPanel;
+  const matchesInspectorRequest = Boolean(
+    inspectorRequest && (!inspectorRequest.agentId || inspectorRequest.agentId === agentId),
+  );
+  const [panelOpen, setPanelOpen] = useState(
+    () => !isDrawer || Boolean(matchesInspectorRequest && inspectorRequest?.openInspector && !compactPanel),
+  );
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [panelTab, setPanelTab] = useState<BotPanelTab>("routines");
+  const [panelTab, setPanelTab] = useState<BotPanelTab>(() =>
+    matchesInspectorRequest && inspectorRequest?.panelTab ? inspectorRequest.panelTab : "routines",
+  );
   const [stageExpanded, setStageExpanded] = useState(false);
   const [stageFloatingOpen, setStageFloatingOpen] = useState(false);
   const [stageFloatingCollapsed, setStageFloatingCollapsed] = useState(false);
   const [remoteStagePresentation, setRemoteStagePresentation] = useState<DesktopLiveStagePresentation>("embedded");
   const [stageTarget, setStageTarget] = useState<{ sessionName: string; takeoverId?: string } | null>(null);
-  const [stageSurface, setStageSurface] = useState<BotStageSurface>("browser");
+  const [stageSurface, setStageSurface] = useState<BotStageSurface>(() =>
+    matchesInspectorRequest && inspectorRequest?.stageSurface ? inspectorRequest.stageSurface : "browser",
+  );
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
   const [configSection, setConfigSection] = useState<ConfigSection>("basic");
@@ -262,6 +277,22 @@ export function BotWorkbench({
     setSendError(null);
     setDecideError(null);
   }, [agentId]);
+
+  // Apply explicit drawer focus requests (e.g. live-stage pill clicks) after agent switches settle.
+  useEffect(() => {
+    if (!inspectorRequest) return;
+    if (inspectorRequest.agentId && inspectorRequest.agentId !== agentId) return;
+    if (inspectorRequest.panelTab) {
+      setPanelTab(inspectorRequest.panelTab);
+    }
+    if (inspectorRequest.stageSurface) {
+      setStageTarget(null);
+      setStageSurface(inspectorRequest.stageSurface);
+    }
+    if (inspectorRequest.openInspector && !compactPanelRef.current) {
+      setPanelOpen(true);
+    }
+  }, [agentId, inspectorRequest]);
 
   const panelVisible = !compactPanel && panelOpen;
   useEffect(() => {

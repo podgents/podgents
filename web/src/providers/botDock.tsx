@@ -9,6 +9,8 @@ import {
   type ReactNode,
 } from "react";
 
+import type { BotStageSurface } from "@/components/bot/BotDesktopTab";
+import type { BotPanelTab } from "@/components/bot/BotPanel";
 import { catalogKey, useAgents } from "@/hooks/useCatalog";
 import { useEventStream } from "@/hooks/useControlPlane";
 import type { ClientConfig } from "@/lib/api";
@@ -38,15 +40,27 @@ const BOT_DOCK_EVENT_TYPES = new Set([
 
 export type WorkspaceEventStream = ReturnType<typeof useEventStream>;
 
+export interface OpenBotOptions {
+  panelTab?: BotPanelTab;
+  stageSurface?: BotStageSurface;
+  openInspector?: boolean;
+}
+
+export interface BotOpenIntent extends OpenBotOptions {
+  nonce: number;
+  agentId: string | null;
+}
+
 export interface BotDockValue {
   bots: Agent[];
   loading: boolean;
   open: boolean;
   activeBotId: string | null;
   activeBot: Agent | null;
+  openIntent: BotOpenIntent | null;
   /** Live workspace SSE stream shared with the Bot side drawer to avoid opening a duplicate stream. */
   stream: WorkspaceEventStream;
-  openBot: (agentId?: string) => void;
+  openBot: (agentId?: string, options?: OpenBotOptions) => void;
   toggleBot: (agentId?: string) => void;
   selectBot: (agentId: string) => void;
   closeBot: () => void;
@@ -133,6 +147,8 @@ export function BotDockProvider({
   const agentsState = useAgents(config, enabled);
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(() => readStoredBotId(scope));
+  const [openIntent, setOpenIntent] = useState<BotOpenIntent | null>(null);
+  const intentNonceRef = useRef(0);
   const scopeRef = useRef(scope);
   const selfInvalidatingRef = useRef(false);
   const reloadRef = useRef(agentsState.reload);
@@ -151,6 +167,7 @@ export function BotDockProvider({
     if (scopeRef.current === scope) return;
     scopeRef.current = scope;
     setOpen(false);
+    setOpenIntent(null);
     setSelectedId(readStoredBotId(scope));
   }, [scope]);
 
@@ -289,24 +306,41 @@ export function BotDockProvider({
   const selectBot = useCallback(
     (agentId: string) => {
       setSelectedId(agentId);
+      setOpenIntent(null);
       writeStoredBotId(scope, agentId);
     },
     [scope],
   );
 
   const openBot = useCallback(
-    (agentId?: string) => {
+    (agentId?: string, options?: OpenBotOptions) => {
+      const targetId = agentId ?? (selectedId || activeBotId);
       if (agentId) {
-        selectBot(agentId);
+        setSelectedId(agentId);
+        writeStoredBotId(scope, agentId);
       } else if (!selectedId && activeBotId) {
-        selectBot(activeBotId);
+        setSelectedId(activeBotId);
+        writeStoredBotId(scope, activeBotId);
+      }
+      if (options && (options.panelTab || options.stageSurface || options.openInspector)) {
+        intentNonceRef.current += 1;
+        setOpenIntent({
+          ...options,
+          nonce: intentNonceRef.current,
+          agentId: targetId ?? null,
+        });
+      } else {
+        setOpenIntent(null);
       }
       setOpen(true);
     },
-    [activeBotId, selectBot, selectedId],
+    [activeBotId, scope, selectedId],
   );
 
-  const closeBot = useCallback(() => setOpen(false), []);
+  const closeBot = useCallback(() => {
+    setOpen(false);
+    setOpenIntent(null);
+  }, []);
 
   const toggleBot = useCallback(
     (agentId?: string) => {
@@ -344,6 +378,7 @@ export function BotDockProvider({
       open,
       activeBotId,
       activeBot,
+      openIntent,
       stream,
       openBot,
       toggleBot,
@@ -351,7 +386,7 @@ export function BotDockProvider({
       closeBot,
       refresh,
     }),
-    [activeBot, activeBotId, agentsState.loading, bots, closeBot, open, openBot, refresh, selectBot, stream, toggleBot],
+    [activeBot, activeBotId, agentsState.loading, bots, closeBot, open, openBot, openIntent, refresh, selectBot, stream, toggleBot],
   );
 
   return <BotDockContext.Provider value={value}>{children}</BotDockContext.Provider>;

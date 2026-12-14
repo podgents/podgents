@@ -394,9 +394,9 @@ export class StageWatcher {
     const sessions: StageSession[] = [...browserSessions];
     if (desktopSession) sessions.push(desktopSession);
     if (virtualSession) sessions.push(virtualSession);
-    sessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    sessions.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
-    const lastActivityAt = sessions.reduce((max, item) => Math.max(max, item.updatedAt), 0);
+    const lastActivityAt = sessions.reduce((max, item) => (item.active ? Math.max(max, item.updatedAt) : max), 0);
     const snapshot: StageSnapshot = {
       sessions,
       hasActiveSessions: sessions.some((item) => item.active),
@@ -503,8 +503,10 @@ export class StageWatcher {
         ...(nonEmptyString(parsed.last_agent_id) ? { agentId: nonEmptyString(parsed.last_agent_id) } : {}),
         ...(nonEmptyString(parsed.last_agent_name) ? { agentName: nonEmptyString(parsed.last_agent_name) } : {}),
       };
-      const fallback = stateProvenance.topicId || stateProvenance.agentId ? null : singleActiveProvenance(runMetas());
+      const records = this.stageRunsDir ? runMetas() : [];
+      const fallback = stateProvenance.topicId || stateProvenance.agentId ? null : singleActiveProvenance(records);
       const provenance = fallback ?? stateProvenance;
+      const active = this.isVirtualDesktopActive(provenance, updatedAt, records);
       return {
         id: "virtual:vdesktop",
         kind: "virtual",
@@ -514,7 +516,7 @@ export class StageWatcher {
         streamPort: port,
         ...provenance,
         updatedAt,
-        active: true,
+        active,
       };
     } catch {
       return null;
@@ -616,7 +618,9 @@ export class StageWatcher {
       const enginePath = path.join(this.browserRunDir, `${sessionName}.engine`);
       const engine = fs.existsSync(enginePath) ? readTrimmed(enginePath) || undefined : undefined;
 
-      const provenance = matchBrowserProvenance(sessionName, runMetas());
+      const matched = matchBrowserRunRecord(sessionName, runMetas());
+      const provenance = toProvenance(matched);
+      const active = this.isBrowserSessionActive(matched, updatedAt);
 
       sessions.push({
         id: `browser:${sessionName}`,
@@ -629,7 +633,7 @@ export class StageWatcher {
         ...(pid !== undefined ? { pid } : {}),
         ...provenance,
         updatedAt,
-        active: true,
+        active,
       });
     }
     return sessions;
@@ -913,6 +917,24 @@ export class StageWatcher {
       });
   }
 
+  private isBrowserSessionActive(matched: StageRunRecord | undefined, updatedAt: number): boolean {
+    if (!this.stageRunsDir) return true;
+    if (matched) return matched.active;
+    return this.now() - updatedAt <= this.desktopActiveTtlMs;
+  }
+
+  private isVirtualDesktopActive(
+    provenance: StageSessionProvenance,
+    updatedAt: number,
+    records: StageRunRecord[],
+  ): boolean {
+    if (!this.stageRunsDir) return true;
+    const matched = matchVirtualDesktopRunRecord(provenance, records);
+    if (matched?.active) return true;
+    if (matched && !matched.active && matched.updatedAt >= updatedAt) return false;
+    return this.now() - updatedAt <= this.desktopActiveTtlMs;
+  }
+
   private buildDesktopSession(runMetas: () => StageRunRecord[]): DesktopStageSession | null {
     const state = this.desktopState;
     if (!state) return null;
@@ -1125,10 +1147,10 @@ function singleActiveProvenance(records: StageRunRecord[]): StageSessionProvenan
   return null;
 }
 
-function matchBrowserProvenance(sessionName: string, records: StageRunRecord[]): StageSessionProvenance {
-  if (records.length === 0) return {};
+function matchBrowserRunRecord(sessionName: string, records: StageRunRecord[]): StageRunRecord | undefined {
+  if (records.length === 0) return undefined;
   const exact = records.find((item) => item.browserSession === sessionName);
-  if (exact) return toProvenance(exact);
+  if (exact) return exact;
 
   const topicMatch = /^topic-([a-z0-9]+)-([a-z0-9]+)$/i.exec(sessionName);
   if (topicMatch) {
@@ -1138,7 +1160,7 @@ function matchBrowserProvenance(sessionName: string, records: StageRunRecord[]):
         compactIdPrefix(item.topicId, topicPrefix!.length) === topicPrefix!.toLowerCase() &&
         compactIdPrefix(item.agentId, agentPrefix!.length) === agentPrefix!.toLowerCase(),
     );
-    if (byPrefix) return toProvenance(byPrefix);
+    if (byPrefix) return byPrefix;
   }
 
   const botMatch = /^bot-([a-z0-9]+)$/i.exec(sessionName);
@@ -1147,10 +1169,27 @@ function matchBrowserProvenance(sessionName: string, records: StageRunRecord[]):
     const byBot = records.find(
       (item) => compactIdPrefix(item.agentId, agentPrefix!.length) === agentPrefix!.toLowerCase(),
     );
-    if (byBot) return toProvenance(byBot);
+    if (byBot) return byBot;
   }
 
-  return singleActiveProvenance(records) ?? {};
+  const active = records.filter((item) => item.active);
+  return active.length === 1 ? active[0] : undefined;
+}
+
+function matchVirtualDesktopRunRecord(
+  provenance: StageSessionProvenance,
+  records: StageRunRecord[],
+): StageRunRecord | undefined {
+  if (records.length === 0) return undefined;
+  if (provenance.topicId || provenance.agentId) {
+    return records.find(
+      (item) =>
+        (provenance.topicId && item.topicId === provenance.topicId) ||
+        (provenance.agentId && item.agentId === provenance.agentId),
+    );
+  }
+  const active = records.filter((item) => item.active);
+  return active.length === 1 ? active[0] : undefined;
 }
 
 function matchDesktopProvenance(sessionId: string, records: StageRunRecord[]): StageSessionProvenance {
