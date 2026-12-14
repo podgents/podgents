@@ -150,7 +150,7 @@ type Detector struct {
 	LookPath func(string) (string, error)
 	// PathResolver supplies the enriched PATH for probe subprocesses; defaults to DefaultPathResolver.
 	PathResolver *PathResolver
-	Run      func(ctx context.Context, binary string, args ...string) (string, error)
+	Run          func(ctx context.Context, binary string, args ...string) (string, error)
 	// RunRPC runs one interactive protocol probe: writes requests line by line to stdin and finishes
 	// once every response id in waitFor has been seen, returning captured output. Data a one-shot
 	// command cannot read (such as per-model thinking levels) must be asked of the tool this way.

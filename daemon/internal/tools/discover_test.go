@@ -216,7 +216,6 @@ func pathFromEnv(env []string) string {
 	return ""
 }
 
-
 func TestLookPathSkipsBundledLauncherDir(t *testing.T) {
 	home := t.TempDir()
 	bundledDir := filepath.Join(home, "app", "runtime", "bin")
