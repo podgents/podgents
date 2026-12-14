@@ -181,6 +181,7 @@ export interface SlashMenuContentProps {
   side?: "top" | "bottom";
   onInteractStart?: () => void;
   onInteractEnd?: () => void;
+  onKeepOpen?: () => void;
 }
 
 /**
@@ -197,10 +198,11 @@ export function SlashMenuContent({
   side = "top",
   onInteractStart,
   onInteractEnd,
+  onKeepOpen,
 }: SlashMenuContentProps) {
   const { t } = useI18n();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const menuPress = useTouchSafeMenuPress({ onInteractStart, onInteractEnd });
+  const menuPress = useTouchSafeMenuPress({ onInteractStart, onInteractEnd, onKeepOpen });
 
   useEffect(() => {
     optionRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });

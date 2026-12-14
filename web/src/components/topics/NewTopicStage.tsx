@@ -96,6 +96,10 @@ export function NewTopicStage({
     popoverInteractingRef.current = false;
   };
 
+  useEffect(() => {
+    if (!slashOpen) popoverInteractingRef.current = false;
+  }, [slashOpen]);
+
   useEffect(() => clearBlurTimer, []);
 
   // Restore saved new-topic defaults and draft attachments on workspace change or mount.
@@ -754,6 +758,7 @@ export function NewTopicStage({
                 loading={slashData.loading}
                 onInteractStart={beginPopoverInteraction}
                 onInteractEnd={endPopoverInteraction}
+                onKeepOpen={clearBlurTimer}
               />
             ) : null}
           </Popover>

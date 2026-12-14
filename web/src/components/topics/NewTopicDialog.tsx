@@ -112,6 +112,10 @@ export function NewTopicDialog({
     popoverInteractingRef.current = false;
   };
 
+  useEffect(() => {
+    if (!slashOpen) popoverInteractingRef.current = false;
+  }, [slashOpen]);
+
   useEffect(() => clearBlurTimer, []);
 
   // Persist the first message as it is typed so closing the dialog or reloading resumes it.
@@ -511,6 +515,7 @@ export function NewTopicDialog({
                 loading={slashData.loading}
                 onInteractStart={beginPopoverInteraction}
                 onInteractEnd={endPopoverInteraction}
+                onKeepOpen={clearBlurTimer}
               />
             ) : null}
           </Popover>

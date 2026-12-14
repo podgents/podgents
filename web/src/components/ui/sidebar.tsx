@@ -87,6 +87,11 @@ function useSidebar() {
   return context
 }
 
+/** Optional sidebar reader for layouts that may render outside SidebarProvider. */
+function useOptionalSidebar() {
+  return React.useContext(SidebarContext)
+}
+
 const SidebarProvider = React.forwardRef<
   HTMLDivElement,
   React.ComponentProps<"div"> & {
@@ -723,5 +728,6 @@ export {
   SIDEBAR_WIDTH,
   SIDEBAR_WIDTH_ICON,
   SidebarIconSlot,
+  useOptionalSidebar,
   useSidebar,
 }

@@ -163,6 +163,7 @@ export function Composer({
   const mentionPress = useTouchSafeMenuPress({
     onInteractStart: beginPopoverInteraction,
     onInteractEnd: endPopoverInteraction,
+    onKeepOpen: clearBlurTimer,
   })
 
   useEffect(() => clearBlurTimer, [clearBlurTimer])
@@ -371,6 +372,12 @@ export function Composer({
   }
 
   const activePopup: "mention" | "slash" | null = mentionOpen ? "mention" : slashOpen ? "slash" : null
+
+  useEffect(() => {
+    if (activePopup === null) {
+      popoverInteractingRef.current = false
+    }
+  }, [activePopup])
 
   return (
     <div
@@ -731,6 +738,7 @@ export function Composer({
             loading={slashData.loading}
             onInteractStart={beginPopoverInteraction}
             onInteractEnd={endPopoverInteraction}
+            onKeepOpen={clearBlurTimer}
           />
         ) : null}
       </Popover>

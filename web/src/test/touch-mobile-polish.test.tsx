@@ -388,4 +388,105 @@ describe("Touch and mobile UX polish", () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("resets popover interaction state after momentum scroll or mouse-down unmount so blur still closes reopened menus", () => {
+    vi.useFakeTimers();
+    try {
+      renderComposer();
+      const editor = screen.getByRole("textbox");
+      typeInto(editor, "@");
+
+      const listbox = screen.getByRole("listbox");
+      const option = within(listbox).getByRole("option", { name: /Gemini Neon/ });
+
+      // Touch start -> browser cancels pointer for native scroll -> momentum scroll fires after cancel.
+      dispatchPointer(option, "pointerdown", { pointerType: "touch", pointerId: 10, clientX: 60, clientY: 120 });
+      dispatchPointer(option, "pointercancel", { pointerType: "touch", pointerId: 10, clientX: 60, clientY: 90 });
+      fireEvent.scroll(listbox);
+
+      // Blurring the editor after momentum scroll must still close the popover.
+      fireEvent.blur(editor);
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(screen.queryByRole("listbox")).toBeNull();
+
+      // Reopen and pick with mouse (unmounting the popover before pointerup).
+      typeInto(editor, "@");
+      const option2 = screen.getByRole("option", { name: /Gemini Neon/ });
+      dispatchPointer(option2, "pointerdown", { pointerType: "mouse", pointerId: 11, clientX: 60, clientY: 120 });
+      fireEvent.mouseDown(option2);
+      expect(screen.queryByRole("listbox")).toBeNull();
+
+      // Reopen again and blur: interaction flag must not be stuck from the unmounted mousedown.
+      typeInto(editor, "@");
+      expect(screen.getByRole("listbox")).toBeInTheDocument();
+      fireEvent.blur(editor);
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(screen.queryByRole("listbox")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clamps TopicStageWindow floating drag by measured height, handles pointercancel, and reclamps on resize", () => {
+    const originalWidth = window.innerWidth;
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 375 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 667 });
+
+    try {
+      const { container } = render(
+        <PreferencesProvider>
+          <I18nProvider available={["zh-CN"]} preferred="zh-CN">
+            <TopicStageWindow
+              presentation="floating"
+              topicTitle="浮窗限位测试"
+              agent={{ id: "agent-1", name: "Gemini Neon", active: true, virtualDesktopEnabled: true }}
+              agents={[
+                { id: "agent-1", name: "Gemini Neon", active: true, virtualDesktopEnabled: true },
+                { id: "agent-2", name: "Static Reviewer", active: false, virtualDesktopEnabled: false },
+              ]}
+              onSelectAgent={vi.fn()}
+              surface="browser"
+              surfaces={["browser", "virtual"]}
+              onSurfaceChange={vi.fn()}
+              remoteStage={makeRemoteStage()}
+              onDockEmbedded={vi.fn()}
+              onToggleExpanded={vi.fn()}
+              onSaveScreenshot={vi.fn()}
+              onClose={vi.fn()}
+            />
+          </I18nProvider>
+        </PreferencesProvider>,
+      );
+
+      const section = container.querySelector<HTMLElement>('[data-slot="topic-stage-window"]')!;
+      const header = section.querySelector("header")!;
+      vi.spyOn(section, "getBoundingClientRect").mockReturnValue(new DOMRect(12, 159, 351, 420));
+
+      // Drag far upward: naturalTop = 667 - 88 - 420 = 159, so minY = 12 - 159 = -147 keeps header >= 12px from top.
+      dispatchPointer(header, "pointerdown", { pointerType: "touch", pointerId: 21, clientX: 100, clientY: 300 });
+      dispatchPointer(window as unknown as Element, "pointermove", { pointerType: "touch", pointerId: 21, clientX: 100, clientY: -400 });
+      expect(section.style.transform).toBe("translate3d(0px, -147px, 0)");
+
+      // Cancelling the pointer stops tracking further moves.
+      dispatchPointer(window as unknown as Element, "pointercancel", { pointerType: "touch", pointerId: 21, clientX: 100, clientY: -400 });
+      dispatchPointer(window as unknown as Element, "pointermove", { pointerType: "touch", pointerId: 21, clientX: 100, clientY: 600 });
+      expect(section.style.transform).toBe("translate3d(0px, -147px, 0)");
+
+      // Shrinking the viewport height (e.g. device rotation) re-clamps so the top bar stays >= 12px inside.
+      act(() => {
+        Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 520 });
+        window.dispatchEvent(new Event("resize"));
+      });
+      // naturalTop = 520 - 88 - 420 = 12, so minY = 0 -> offset.y reclamps from -147 to 0.
+      expect(section.style.transform).toBe("translate3d(0px, 0px, 0)");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: originalHeight });
+    }
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
   ExternalLink,
@@ -24,6 +24,28 @@ import { agentWho } from "@/lib/agentIdentity";
 import { compactUrlLabel, isSafeHttpUrl } from "@/lib/bot";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+
+const FLOATING_MARGIN = 12;
+const FLOATING_BOTTOM = 88;
+const FLOATING_DESKTOP_RIGHT = 20;
+
+function clampFloatingOffset(rawX: number, rawY: number, node: HTMLElement | null): { x: number; y: number } {
+  if (typeof window === "undefined") return { x: rawX, y: rawY };
+  const rect = node?.getBoundingClientRect();
+  const width = rect && rect.width > 0 ? rect.width : Math.min(window.innerWidth - FLOATING_MARGIN * 2, 392);
+  const height = rect && rect.height > 0 ? rect.height : 320;
+  const rightInset = window.innerWidth >= 761 ? FLOATING_DESKTOP_RIGHT : FLOATING_MARGIN;
+  const naturalLeft = window.innerWidth - rightInset - width;
+  const naturalTop = window.innerHeight - FLOATING_BOTTOM - height;
+  const minX = FLOATING_MARGIN - naturalLeft;
+  const maxX = Math.max(minX, window.innerWidth - FLOATING_MARGIN - width - naturalLeft);
+  const minY = FLOATING_MARGIN - naturalTop;
+  const maxY = Math.max(minY, window.innerHeight - FLOATING_MARGIN - height - naturalTop);
+  return {
+    x: Math.round(Math.min(maxX, Math.max(minX, rawX))),
+    y: Math.round(Math.min(maxY, Math.max(minY, rawY))),
+  };
+}
 
 export interface TopicStageWindowProps {
   /** "floating" renders the draggable corner PiP window; "expanded" renders the full modal. */
@@ -96,31 +118,42 @@ export function TopicStageWindow({
   const safeDisplayUrl = isSafeHttpUrl(displayUrl) ? displayUrl : undefined;
 
   const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const floatingRef = useRef<HTMLElement | null>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  const clampCurrentOffset = useCallback(() => {
+    setOffset((curr) => clampFloatingOffset(curr.x, curr.y, floatingRef.current));
+  }, []);
 
   useEffect(() => {
+    if (presentation !== "floating") return;
+    clampCurrentOffset();
+
     const onMove = (event: PointerEvent) => {
-      if (!dragRef.current) return;
-      const dx = event.clientX - dragRef.current.startX;
-      const dy = event.clientY - dragRef.current.startY;
-      const windowWidth = Math.min(window.innerWidth * 0.92, 392);
-      const minX = Math.min(0, -window.innerWidth + windowWidth + 24);
-      const minY = Math.min(0, -window.innerHeight + 320);
-      setOffset({
-        x: Math.min(12, Math.max(minX, dragRef.current.origX + dx)),
-        y: Math.min(68, Math.max(minY, dragRef.current.origY + dy)),
-      });
+      const curr = dragRef.current;
+      if (!curr || event.pointerId !== curr.pointerId) return;
+      const dx = event.clientX - curr.startX;
+      const dy = event.clientY - curr.startY;
+      setOffset(clampFloatingOffset(curr.origX + dx, curr.origY + dy, floatingRef.current));
     };
-    const onUp = () => {
+    const onEnd = (event: PointerEvent) => {
+      const curr = dragRef.current;
+      if (!curr || event.pointerId !== curr.pointerId) return;
       dragRef.current = null;
     };
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    window.addEventListener("resize", clampCurrentOffset);
+    window.addEventListener("orientationchange", clampCurrentOffset);
     return () => {
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      window.removeEventListener("resize", clampCurrentOffset);
+      window.removeEventListener("orientationchange", clampCurrentOffset);
     };
-  }, []);
+  }, [presentation, agents.length, surfaces.length, clampCurrentOffset]);
 
   if (presentation === "expanded") {
     return (
@@ -316,15 +349,17 @@ export function TopicStageWindow({
 
   return (
     <section
+      ref={floatingRef}
       data-slot="topic-stage-window"
       aria-label={agent ? `${agent.name} · ${topicTitle}` : topicTitle}
       style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
-      className="fixed bottom-[88px] right-3 z-40 flex w-[min(calc(100vw-24px),392px)] flex-col overflow-hidden rounded-[14px] border border-line bg-surface shadow-lg desk:right-5"
+      className="fixed bottom-[88px] right-3 z-40 flex max-h-[calc(100dvh-24px)] w-[min(calc(100vw-24px),392px)] flex-col overflow-hidden rounded-[14px] border border-line bg-surface shadow-lg desk:right-5"
     >
       <header
         onPointerDown={(event) => {
           if ((event.target as HTMLElement).closest("button")) return;
           dragRef.current = {
+            pointerId: event.pointerId,
             startX: event.clientX,
             startY: event.clientY,
             origX: offset.x,

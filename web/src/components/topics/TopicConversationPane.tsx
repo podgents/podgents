@@ -27,7 +27,7 @@ import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
 import { Menu, MenuItem } from "@/components/ui/menu";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarTrigger, useOptionalSidebar } from "@/components/ui/sidebar";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
 import { useBelow } from "@/hooks/use-mobile";
@@ -246,8 +246,14 @@ export function TopicConversationPane({
   const [startingSubtopic, setStartingSubtopic] = useState(false);
   const [participantOpen, setParticipantOpen] = useState(false);
   const [conclusionOpen, setConclusionOpen] = useState(false);
+  const sidebar = useOptionalSidebar();
+  const touchExpandedSidebar = Boolean(sidebar?.fixedExpanded);
+  // Wide hoverless tablets keep the 232px sidebar expanded; collapse the split rail into a sheet below 960px
+  // so the conversation pane retains readable width instead of being squeezed to ~250-300px.
+  const narrowTouchTablet = useBelow(960);
+  const compactRail = !embedded && touchExpandedSidebar && narrowTouchTablet;
   // Embedded sheets omit the left topic rail, so side-by-side detail fits down to 860px.
-  const compactDetail = useBelow(embedded ? 860 : 1100);
+  const compactDetail = useBelow(embedded ? 860 : touchExpandedSidebar ? 1240 : 1100);
   const compactDetailRef = useRef(compactDetail);
   compactDetailRef.current = compactDetail;
   // A narrow embedded pane cannot show the detail column, so an initial detail request opens the drawer instead.
@@ -1298,6 +1304,7 @@ export function TopicConversationPane({
         className={cn(
           "chat-layout",
           embedded && "no-rail",
+          compactRail && "is-compact-rail",
           showEmbeddedStageColumn ? "has-stage" : !showDetailColumn && "no-detail",
         )}
         data-stream-status={stream.status}
@@ -1346,7 +1353,7 @@ export function TopicConversationPane({
                   </button>
                 ) : null}
                 {onOpenRail ? (
-                  <span className={cn("chat-nav-btn desk:hidden", parentTopicId && "hidden")}>
+                  <span className={cn("chat-nav-btn", !compactRail && "desk:hidden", parentTopicId && !compactRail && "hidden")}>
                     <button
                       type="button"
                       className="icon-btn"
@@ -1394,7 +1401,7 @@ export function TopicConversationPane({
                     ) : null}
                   </div>
                 )}
-                {topic || !embedded ? <span aria-hidden="true" className="chat-row-break desk:hidden" /> : null}
+                {topic || !embedded ? <span aria-hidden="true" className="chat-row-break" /> : null}
                 {topic ? (
                   <TopicStatusMenu
                     status={topic.status}
