@@ -22,13 +22,13 @@ const Checkbox = React.forwardRef<
       "transition-[background-color,border-color] duration-150 ease-spring",
       "focus-visible:outline-none focus-visible:shadow-ring",
       "disabled:cursor-not-allowed disabled:opacity-50",
-      "data-[state=checked]:border-brand-500 data-[state=checked]:bg-brand-500",
-      "data-[state=indeterminate]:border-brand-500 data-[state=indeterminate]:bg-brand-500",
+      "data-[state=checked]:border-brand-solid data-[state=checked]:bg-brand-solid",
+      "data-[state=indeterminate]:border-brand-solid data-[state=indeterminate]:bg-brand-solid",
       className,
     )}
     {...props}
   >
-    <CheckboxPrimitive.Indicator data-slot="checkbox-indicator" className="grid place-content-center text-white">
+    <CheckboxPrimitive.Indicator data-slot="checkbox-indicator" className="grid place-content-center text-on-brand">
       <Check className="hidden h-[11px] w-[11px] group-data-[state=checked]/checkbox:block" strokeWidth={3} aria-hidden="true" />
       <Minus className="hidden h-[11px] w-[11px] group-data-[state=indeterminate]/checkbox:block" strokeWidth={3} aria-hidden="true" />
     </CheckboxPrimitive.Indicator>

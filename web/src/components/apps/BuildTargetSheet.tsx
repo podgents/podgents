@@ -163,7 +163,7 @@ export function BuildTargetSheet({
                   key={machine.id}
                   className={cn(
                     "flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors duration-150",
-                    checked ? "border-brand-300 bg-surface" : "border-line bg-surface-2/40",
+                    checked ? "border-brand-400 bg-surface" : "border-line bg-surface-2/40",
                   )}
                 >
                   <Checkbox
