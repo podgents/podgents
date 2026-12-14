@@ -312,6 +312,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Ingress verifier: keep active ingress DNS, gateway, and connectivity observations fresh.
 	go services.infra.StartIngressVerifier(ctx, 90*time.Second)
 
+	// Certificate renewer: automatically renews due ACME certificates and retries pending gateway TLS Secret syncs.
+	go services.infra.StartCertificateRenewer(ctx, 10*time.Minute)
+
 	// Automation schedules: scan due recipes and execute them through the normal run queue.
 	go services.workflows.StartScheduler(ctx, 15*time.Second)
 
@@ -338,6 +341,8 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 
 	// Ops incident reaper: closes abandoned or timed-out autonomous ops incidents.
 	go services.ops.StartReaper(ctx, time.Minute)
+
+	go services.releases.RunHealthObserver(ctx)
 
 	// Interrupted release recovery: verifies or finalizes releases left deploying when the control plane
 	// restarts, then closes the deploys whose release they finalized so no row stays open.
@@ -621,6 +626,8 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	releaseService := release.New(store.Pool(), publisher,
 		appService, infraService, release.Options{
 			Logger:              logger,
+			HealthWindow:        cfg.Deploy.HealthWindow,
+			PostNotice:          topicService.PostSystemNoticeOnce,
 			RolloutTimeout:      cfg.Deploy.RolloutTimeout,
 			RolloutPollInterval: cfg.Deploy.PollInterval,
 			MaxLogLines:         cfg.Deploy.MaxLogLines,

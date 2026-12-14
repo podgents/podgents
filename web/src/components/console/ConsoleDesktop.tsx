@@ -703,7 +703,11 @@ export function ConsoleDesktop({
                     {!isPreset ? (
                       <span
                         aria-hidden="true"
-                        className="pointer-events-none absolute bottom-0.5 right-0.5 z-30 size-3.5 cursor-nwse-resize rounded-br-[14px] border-b-2 border-r-2 border-transparent opacity-0 transition-opacity duration-150 hover:border-brand-500 group-hover/tile:pointer-events-auto group-hover/tile:opacity-100 motion-reduce:transition-none"
+                        data-widget-resize=""
+                        className={cn(
+                          "pointer-events-none absolute bottom-0.5 right-0.5 z-30 size-3.5 cursor-nwse-resize touch-none rounded-br-[14px] border-b-2 border-r-2 border-transparent opacity-0 transition-opacity duration-150 hover:border-brand-500 group-hover/tile:pointer-events-auto group-hover/tile:border-ink-4/60 group-hover/tile:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:size-5 [@media(hover:none)]:border-ink-4/60 [@media(hover:none)]:opacity-90 motion-reduce:transition-none",
+                          editing && "pointer-events-auto border-brand-500/70 opacity-100",
+                        )}
                         onPointerDown={(event) => {
                           event.stopPropagation();
                           begin(event, zone.id, widget, "resize");

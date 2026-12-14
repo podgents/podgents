@@ -370,10 +370,10 @@ export class LocalRuntime {
    * Disconnects this computer's bundled Daemon from a single workspace locally.
    * Registrations for other workspaces stay intact; if none remain, the Daemon process stops.
    */
-  disable(workspaceId: string): LocalRuntimeStatus {
+  async disable(workspaceId: string): Promise<LocalRuntimeStatus> {
     const trimmed = workspaceId.trim();
     if (trimmed) {
-      this.removeRegistration(trimmed);
+      await this.removeRegistration(trimmed);
       this.removeOwner(trimmed);
     }
     const remaining = this.registrations();
@@ -392,11 +392,11 @@ export class LocalRuntime {
    * Records that this workspace should keep using an existing standalone Daemon instead of
    * enrolling the bundled desktop runtime, and clears any local bundled registration for it.
    */
-  keepStandalone(workspaceId: string): LocalRuntimeStatus {
+  async keepStandalone(workspaceId: string): Promise<LocalRuntimeStatus> {
     const trimmed = workspaceId.trim();
     if (trimmed) {
+      await this.removeRegistration(trimmed);
       this.addStandalonePreference(trimmed);
-      this.removeRegistration(trimmed);
       this.removeOwner(trimmed);
     }
     const remaining = this.registrations();
@@ -898,23 +898,16 @@ export class LocalRuntime {
     return { matched: false, stillRegistered: false, otherWorkspaces: 0 };
   }
 
-  private removeRegistration(workspaceId: string): void {
+  private async removeRegistration(workspaceId: string): Promise<void> {
     const exists = this.opts.fsExists ?? fs.existsSync;
-    const readFile = this.opts.readFile ?? fs.readFileSync;
-    const writeFile = this.opts.writeFile ?? fs.writeFileSync;
-    const file = path.join(this.dataDir, "registrations.json");
-    if (!exists(file)) return;
-    try {
-      const parsed = JSON.parse(readFile(file, "utf8")) as { registrations?: Registration[] };
-      const items = Array.isArray(parsed.registrations) ? parsed.registrations : [];
-      const filtered = items.filter((item) => item.workspace_id !== workspaceId);
-      if (filtered.length === items.length) return;
-      const temporary = `${file}.tmp`;
-      writeFile(temporary, `${JSON.stringify({ ...parsed, registrations: filtered }, null, 2)}\n`, { mode: 0o600 });
-      fs.renameSync(temporary, file);
-    } catch {
-      /* Leave unreadable file untouched; enrollment will rewrite it. */
-    }
+    if (!exists(path.join(this.dataDir, "registrations.json"))) return;
+    // Use the same locked read-modify-write as enrollment and heartbeats.
+    const exec = this.opts.exec ?? defaultCommand;
+    await exec(
+      this.daemonPath(),
+      ["daemon", "unenroll", "--config", this.configPath(), "--data-dir", this.dataDir, "--workspace", workspaceId],
+      { env: this.childEnv(), timeout: 10_000 },
+    );
   }
 
   private emitStatus(status?: LocalRuntimeStatus): void {

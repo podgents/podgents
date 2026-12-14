@@ -990,7 +990,7 @@ func TestAgentInitiatedReleaseAttribution(t *testing.T) {
 		"origin": map[string]any{"config_version": 0}, "app_version_id": version1,
 	}), http.StatusOK, "save config")
 
-	agentID, runID := seedAgentRun(t, env, token, workspaceID)
+	agentID, runID, _ := seedAgentRun(t, env, token, workspaceID)
 	forged := env.requestWithHeaders(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/apps/"+appID+
 		"/releases", token, map[string]any{
 		"environment_id": environmentID, "app_version_id": version1,
@@ -1027,7 +1027,7 @@ func TestAgentInitiatedReleaseAttribution(t *testing.T) {
 
 // seedAgentRun builds the real machine, agent, mention and claimed-run path
 // so the test has a verifiable agent and run owned by the current user.
-func seedAgentRun(t *testing.T, env *t14Env, token, workspaceID string) (string, string) {
+func seedAgentRun(t *testing.T, env *t14Env, token, workspaceID string) (string, string, string) {
 	t.Helper()
 	machineID, machineToken := enrollMachineWithTools(t, env, token, workspaceID, "audit-machine")
 	created := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/agents", token,
@@ -1046,7 +1046,7 @@ func seedAgentRun(t *testing.T, env *t14Env, token, workspaceID string) (string,
 		map[string]any{"daemon_instance": "release-daemon"})
 	expectStatus(t, claimed, http.StatusOK, "claim release run")
 	lease := leaseOf(t, claimed.body, "release run lease")
-	return agentID, str(lease, "run_id")
+	return agentID, str(lease, "run_id"), str(lease, "run_token")
 }
 
 // enrollMachineWithTools enrols a machine with a logged-in Claude Code, required to create an agent.

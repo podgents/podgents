@@ -85,6 +85,63 @@ func TestUpdateOnlyTouchesTarget(t *testing.T) {
 	}
 }
 
+func TestStoresSerializeEnrollmentWithHeartbeatAndRevocation(t *testing.T) {
+	dir := t.TempDir()
+	daemon, cli := New(dir), New(dir)
+	old := Registration{WorkspaceID: "ws", MachineToken: "old"}
+	next := Registration{WorkspaceID: "ws", MachineToken: "new"}
+	if err := cli.Upsert(old); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the daemon between load and rename. A second Store must wait, not
+	// publish an enrollment that the first writer's stale snapshot will erase.
+	loaded, release := make(chan struct{}), make(chan struct{})
+	heartbeat := make(chan error, 1)
+	go func() {
+		heartbeat <- daemon.UpdateIfCurrent(old, func(item *Registration) {
+			close(loaded)
+			<-release
+			item.State = "unreachable"
+		})
+	}()
+	select {
+	case <-loaded:
+	case err := <-heartbeat:
+		t.Fatalf("heartbeat skipped its update: %v", err)
+	}
+	started, enrolled := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(started)
+		enrolled <- cli.Upsert(next)
+	}()
+	<-started
+	select {
+	case err := <-enrolled:
+		close(release)
+		<-heartbeat
+		t.Fatalf("enrollment bypassed the writer lock: %v", err)
+	case <-time.After(50 * time.Millisecond):
+		close(release)
+	}
+	if err := <-heartbeat; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-enrolled; err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := daemon.RemoveIfCurrent(old); err != nil || removed {
+		t.Fatalf("late revocation removed=%v err=%v", removed, err)
+	}
+	if err := daemon.UpdateIfCurrent(old, func(item *Registration) { item.State = "unreachable" }); err != nil {
+		t.Fatal(err)
+	}
+	items, err := cli.Load()
+	if err != nil || len(items) != 1 || items[0].MachineToken != next.MachineToken || items[0].State != "" {
+		t.Fatalf("replacement was lost or changed: count=%d err=%v", len(items), err)
+	}
+}
+
 func TestSanitizeErrorRemovesToken(t *testing.T) {
 	message := "request failed: Bearer super-secret-token"
 	sanitized := SanitizeError(message, "super-secret-token")
@@ -92,4 +149,3 @@ func TestSanitizeErrorRemovesToken(t *testing.T) {
 		t.Fatalf("token must be redacted, got %q", sanitized)
 	}
 }
-

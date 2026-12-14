@@ -56,7 +56,7 @@ const (
 type BotHook interface {
 	BeforeScheduledRoutine(ctx context.Context, workspaceID, workflowID, agentID, originUserID, prompt string, now time.Time) (effectiveUserID string, allowed bool, deferUntil *time.Time, err error)
 	ResolveRoutineSlot(ctx context.Context, workspaceID, agentID, workflowSlotID string) string
-	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string) (topic.WorkItem, error)
+	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string, link topic.AutomationLink) (topic.WorkItem, error)
 	RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, originUserID, workflowID, prompt, slotID, workItemID string) error
 }
 
@@ -913,6 +913,10 @@ func (s *Service) ListRuns(ctx context.Context, workspaceID, workflowID, viewerI
 
 // GetRun returns one execution with its step trace.
 func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, viewerID string) (Run, error) {
+	return s.getRun(ctx, workspaceID, workflowID, runID, viewerID, nil)
+}
+
+func (s *Service) getRun(ctx context.Context, workspaceID, workflowID, runID, viewerID string, limit *int) (Run, error) {
 	if err := s.requireMember(ctx, workspaceID, viewerID); err != nil {
 		return Run{}, err
 	}
@@ -925,9 +929,9 @@ func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, vi
 	run, err := scanRun(s.pool.QueryRow(ctx, `
 		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
 		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
-		       definition_version, '{}'::jsonb, created_at, started_at, finished_at
+		       definition_version, CASE WHEN $4 THEN definition ELSE '{}'::jsonb END, created_at, started_at, finished_at
 		FROM workflow_runs
-		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3`, workspaceID, workflowID, runID))
+		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3`, workspaceID, workflowID, runID, limit != nil))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, notFound()
 	}
@@ -939,7 +943,7 @@ func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, vi
 		       coalesce(decision_id::text, ''), created_at, started_at, finished_at
 		FROM workflow_run_steps
 		WHERE workspace_id = $1 AND run_id = $2
-		ORDER BY created_at`, workspaceID, runID)
+		ORDER BY created_at LIMIT $3`, workspaceID, runID, limit)
 	if err != nil {
 		return Run{}, unavailable()
 	}
@@ -1212,7 +1216,7 @@ func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID stri
 	}
 	if runs == 0 {
 		s.finishStep(step.id, StatusFailed, "", "workflow: no agent was triggered", time.Time{})
-		s.finishRun(ctx, runID, StatusFailed, "", "workflow: no agent was triggered", time.Time{})
+		s.finishRun(ctx, runID, "", StatusFailed, "", "workflow: no agent was triggered", time.Time{})
 		return
 	}
 	// The run ended when the agent stopped working, not when this sweep found it.
@@ -1220,11 +1224,11 @@ func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID stri
 	output, failure := s.collectRuns(ctx, workspaceID, step.workItemID)
 	if failure != nil {
 		s.finishStep(step.id, StatusFailed, "", errorText(failure), endedAt)
-		s.finishRun(ctx, runID, StatusFailed, "", errorText(failure), endedAt)
+		s.finishRun(ctx, runID, "", StatusFailed, "", errorText(failure), endedAt)
 		return
 	}
 	s.finishStep(step.id, StatusSucceeded, output, "", endedAt)
-	s.finishRun(ctx, runID, StatusSucceeded, output, "", endedAt)
+	s.finishRun(ctx, runID, "", StatusSucceeded, output, "", endedAt)
 }
 
 // interruptRun closes a run whose work cannot be identified: the process died between
@@ -1233,7 +1237,7 @@ func (s *Service) interruptRun(ctx context.Context, runID string, steps []openSt
 	for _, step := range steps {
 		s.finishStep(step.id, StatusFailed, "", reason, time.Time{})
 	}
-	s.finishRun(ctx, runID, StatusFailed, "", reason, time.Time{})
+	s.finishRun(ctx, runID, "", StatusFailed, "", reason, time.Time{})
 	s.logger().Info("workflow_run_interrupted", "run_id", runID, "reason", reason)
 }
 

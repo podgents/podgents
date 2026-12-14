@@ -61,7 +61,7 @@ export function ConfirmBlockCard({
       data-rich-block="confirm"
       data-state={decided || "pending"}
       className={cn(
-        "console-widget-card overflow-hidden rounded-[18px] border",
+        "console-widget-card max-w-full overflow-hidden rounded-[18px] border",
         isConfirmed
           ? "border-ok-line bg-surface-2"
           : isCancelled
@@ -99,7 +99,7 @@ export function ConfirmBlockCard({
           )}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <b className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{block.title}</b>
             {isConfirmed ? (
               <Pill tone="ok" size="sm">
@@ -116,9 +116,9 @@ export function ConfirmBlockCard({
       </div>
 
       {block.details && block.details.length > 0 ? (
-        <dl className="m-0 grid grid-cols-1 gap-1.5 border-t border-line-soft px-4 py-2.5 sm:grid-cols-2">
+        <dl className="m-0 grid grid-cols-1 gap-1.5 border-t border-line-soft px-3 py-2.5 sm:grid-cols-2 sm:px-4">
           {block.details.map((row, idx) => (
-            <div key={idx} className="console-inset-tile flex items-baseline justify-between gap-2 rounded-xl px-2.5 py-1.5">
+            <div key={idx} className="console-inset-tile flex min-w-0 items-baseline justify-between gap-2 rounded-xl px-2.5 py-1.5">
               <dt className="flex-none text-micro text-ink-3">{row.label}</dt>
               <dd className={cn("m-0 min-w-0 truncate text-tiny font-medium text-ink", row.mono && "font-mono")}>
                 {row.value}
@@ -134,7 +134,7 @@ export function ConfirmBlockCard({
           <time dateTime={interaction.created_at}>{format.time(interaction.created_at)}</time>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2 border-t border-line-soft px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 border-t border-line-soft px-3 py-2.5 sm:px-4">
           {lockedForViewer ? (
             <span className="inline-flex items-center gap-1 text-micro text-ink-3">
               <Lock className="h-3 w-3" aria-hidden="true" />
@@ -146,28 +146,30 @@ export function ConfirmBlockCard({
               onChange={(e) => setTyped(e.target.value)}
               disabled={Boolean(busy)}
               placeholder={t("chat.blocks.confirmInputPlaceholder", { text: block.confirm_text ?? "" })}
-              className="h-8 min-w-[240px] flex-1 font-mono text-tiny sm:max-w-[300px]"
+              className="h-8 w-full min-w-0 flex-1 basis-[200px] font-mono text-tiny sm:w-auto sm:max-w-[300px]"
             />
           ) : null}
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
             <Button
               type="button"
               size="sm"
               variant="ghost"
+              className="max-w-full"
               disabled={Boolean(busy) || lockedForViewer || !onSubmit}
               onClick={() => void decide("cancelled")}
             >
-              {block.cancel_label || t("chat.blocks.cancel")}
+              <span className="truncate">{block.cancel_label || t("chat.blocks.cancel")}</span>
             </Button>
             <Button
               type="button"
               size="sm"
               variant={severity === "danger" ? "danger" : "primary"}
+              className="max-w-full"
               disabled={Boolean(busy) || lockedForViewer || !phraseMatches || !onSubmit}
               onClick={() => void decide("confirmed")}
             >
               {busy === "confirmed" ? <MosaicSpinner size={14} /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />}
-              {block.confirm_label || t("chat.blocks.confirm")}
+              <span className="truncate">{block.confirm_label || t("chat.blocks.confirm")}</span>
             </Button>
           </div>
         </div>
@@ -231,12 +233,12 @@ export function ActionsBlockBar({
                 target={external ? "_blank" : undefined}
                 rel={external ? "noreferrer noopener" : undefined}
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-pill border px-3 text-tiny font-medium transition-colors",
+                  "inline-flex h-8 max-w-full items-center gap-1.5 rounded-pill border px-3 text-tiny font-medium transition-colors",
                   styleClass,
                 )}
               >
-                <span>{item.label}</span>
-                {external ? <ExternalLink className="h-3 w-3 opacity-75" aria-hidden="true" /> : null}
+                <span className="truncate">{item.label}</span>
+                {external ? <ExternalLink className="h-3 w-3 flex-none opacity-75" aria-hidden="true" /> : null}
               </a>
             );
           }
@@ -250,16 +252,16 @@ export function ActionsBlockBar({
               disabled={!onQuickReply || Boolean(sendingId)}
               onClick={() => void triggerReply(key, item.reply_text || item.label)}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-pill border px-3 text-tiny font-medium transition-all disabled:opacity-55",
+                "inline-flex h-8 max-w-full items-center gap-1.5 rounded-pill border px-3 text-tiny font-medium transition-all disabled:opacity-55",
                 styleClass,
               )}
             >
               {isSending ? (
                 <MosaicSpinner size={12} />
               ) : alreadySent ? (
-                <Check className="h-3 w-3" aria-hidden="true" />
+                <Check className="h-3 w-3 flex-none" aria-hidden="true" />
               ) : null}
-              <span>{item.label}</span>
+              <span className="truncate">{item.label}</span>
             </button>
           );
         })}

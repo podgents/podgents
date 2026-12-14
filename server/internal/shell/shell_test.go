@@ -172,6 +172,50 @@ func TestSessionLifecycle(t *testing.T) {
 	}
 }
 
+func TestClaimWakesOnCommitWithoutIdleWrites(t *testing.T) {
+	f := newShellFixture(t, "podgents_shell_claim_signal_it")
+	target := f.machineTarget(t, "box")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	var once sync.Once
+	f.service.opts.Now = func() time.Time {
+		once.Do(func() { close(started) })
+		return time.Now()
+	}
+	before := f.pool.Stat().AcquireCount()
+	done := make(chan *Claim, 1)
+	go func() {
+		claim, err := f.service.Claim(ctx, f.machineID, f.workspaceID, 5*time.Second)
+		if err != nil {
+			t.Errorf("claim: %v", err)
+		}
+		done <- claim
+	}()
+	<-started
+	// An unrelated machine must not trigger another claim query.
+	f.service.hub.publish(claimSignalKey(f.workspaceID, "another-machine"))
+	time.Sleep(550 * time.Millisecond)
+	if got := f.pool.Stat().AcquireCount() - before; got != 1 {
+		t.Fatalf("idle claim acquired %d connections, want one initial query", got)
+	}
+	session, err := f.service.Create(ctx, CreateInput{Target: target, CreatedBy: f.userID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case claim := <-done:
+		if claim == nil || claim.Session.ID != session.ID {
+			t.Fatalf("unexpected claim: %+v", claim)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("claim did not wake on commit")
+	}
+	if len(f.service.hub.waiter) != 0 {
+		t.Fatal("claim subscription leaked")
+	}
+}
+
 func TestCreateRejectsOfflineMachineAndLimit(t *testing.T) {
 	fixture := newShellFixture(t, "podgents_shell_limits_it")
 	ctx := context.Background()
