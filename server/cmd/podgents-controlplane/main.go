@@ -312,6 +312,9 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Ingress verifier: keep active ingress DNS, gateway, and connectivity observations fresh.
 	go services.infra.StartIngressVerifier(ctx, 90*time.Second)
 
+	// Certificate renewer: automatically renews due ACME certificates and retries pending gateway TLS Secret syncs.
+	go services.infra.StartCertificateRenewer(ctx, 10*time.Minute)
+
 	// Automation schedules: scan due recipes and execute them through the normal run queue.
 	go services.workflows.StartScheduler(ctx, 15*time.Second)
 

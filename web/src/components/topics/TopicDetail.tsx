@@ -283,7 +283,7 @@ export function TopicDetail({
                 )}
               </Menu>
             ) : topic.project_id && projectName ? (
-              <EntityLink kind="project" id={topic.project_id} name={projectName} variant="plain" className="detail-meta-item hover:text-brand-soft-ink">
+              <EntityLink kind="project" id={topic.project_id} name={projectName} variant="plain" className="detail-meta-item hover:text-brand-soft">
                 <Folder className="meta-ic" aria-hidden="true" />
                 <span className="truncate">{projectName}</span>
               </EntityLink>

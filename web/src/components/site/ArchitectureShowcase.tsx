@@ -265,7 +265,7 @@ cd podgents
                   className={cn(
                     "rounded-pill border px-3.5 py-1.5 text-small font-medium transition-all duration-200",
                     deployTab === tab.id
-                      ? "border-jade bg-brand-600 text-on-brand"
+                      ? "border-jade bg-brand-solid text-on-brand"
                       : "border-code-line bg-code-head text-code-muted hover:border-brand-500 hover:text-on-brand",
                   )}
                 >

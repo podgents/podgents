@@ -364,7 +364,7 @@ export function ProjectEditorSheet({
                                 className={cn(
                                   "grid size-[18px] flex-none place-items-center rounded-full border transition-colors duration-150",
                                   included
-                                    ? "border-brand bg-brand text-on-brand"
+                                    ? "border-brand-solid bg-brand-solid text-on-brand"
                                     : "border-line-2 text-transparent group-hover:border-sage-300",
                                 )}
                               >

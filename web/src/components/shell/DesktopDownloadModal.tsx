@@ -282,7 +282,7 @@ function RecommendedPackageCard({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="truncate text-body-lg font-semibold text-ink">{platformLabel(pkg.platform)}</span>
-            <span className="rounded-pill border border-brand-500/20 bg-brand-500/12 px-2 py-0.5 text-micro font-medium text-brand-600 dark:bg-brand-500/20 dark:text-brand-300">
+            <span className="rounded-pill border border-brand-500/20 bg-brand-500/12 px-2 py-0.5 text-micro font-medium text-brand-600 dark:bg-brand-500/20">
               {t("desktop.download.recommended")}
             </span>
           </div>
@@ -290,7 +290,7 @@ function RecommendedPackageCard({
         </div>
       </div>
 
-      <span className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] bg-brand-600 px-3.5 text-body font-medium text-on-brand transition-colors group-hover:bg-brand-500">
+      <span className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] bg-brand-solid px-3.5 text-body font-medium text-on-brand transition-colors group-hover:bg-brand-solid-hover">
         <Download className="size-4" aria-hidden="true" />
         {t("desktop.download.action")}
       </span>
@@ -355,7 +355,7 @@ function MacOSCommandCard({ command, recommended }: { command: string; recommend
           <div className="flex items-center gap-2">
             <span className="text-body-lg font-semibold text-ink">macOS</span>
             {recommended ? (
-              <span className="rounded-pill border border-brand-500/20 bg-brand-500/12 px-2 py-0.5 text-micro font-medium text-brand-600 dark:bg-brand-500/20 dark:text-brand-300">
+              <span className="rounded-pill border border-brand-500/20 bg-brand-500/12 px-2 py-0.5 text-micro font-medium text-brand-600 dark:bg-brand-500/20">
                 {t("desktop.download.recommended")}
               </span>
             ) : null}

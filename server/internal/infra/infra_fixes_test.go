@@ -113,7 +113,7 @@ func TestCertificateIPSANNotBeforeAndClusterMultiCertCA(t *testing.T) {
 	svc := &Service{now: func() time.Time { return now }}
 	svc.opts.ObservationTTL = 5 * time.Minute
 	svc.opts.CertExpiryWarning = 30 * 24 * time.Hour
-	if state := svc.certificateState(meta.NotBefore, meta.NotAfter); state != "not_yet_valid" {
+	if state := svc.certificateState(&meta.NotBefore, &meta.NotAfter, ""); state != "not_yet_valid" {
 		t.Fatalf("future cert state = %q, want not_yet_valid", state)
 	}
 	if !certificateCoversHost(meta.Domains, "198.51.100.10") {
@@ -138,8 +138,8 @@ func TestCertificateIPSANNotBeforeAndClusterMultiCertCA(t *testing.T) {
 	}
 	status := svc.computeIngressStatus(record, &Certificate{
 		Domains:   meta.Domains,
-		NotBefore: meta.NotBefore,
-		NotAfter:  meta.NotAfter,
+		NotBefore: &meta.NotBefore,
+		NotAfter:  &meta.NotAfter,
 	})
 	if status.Certificate.State != "not_yet_valid" || status.State != "not_ready" {
 		t.Fatalf("expected not_yet_valid/not_ready, got %+v", status)
