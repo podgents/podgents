@@ -156,6 +156,7 @@ type sessionRuntime struct {
 	lastSentShot  int64
 	lastDigest    [32]byte
 	hasDigest     bool
+	lastSentURL   string
 	lastSentAt    time.Time
 	lastErrorBeat time.Time
 	activeWS      *websocket.Conn
@@ -565,7 +566,7 @@ func (w *Worker) relayStreamWS(
 			}
 			digest := sha256.Sum256(encoded.Data)
 			rt.mu.Lock()
-			unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && now.Sub(rt.lastSentAt) < 10*time.Second
+			unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && rt.lastSentURL == liveURL && now.Sub(rt.lastSentAt) < 10*time.Second
 			rt.mu.Unlock()
 			if unchanged {
 				if msg.Seq != nil {
@@ -602,6 +603,7 @@ func (w *Worker) relayStreamWS(
 			rt.mu.Lock()
 			rt.lastDigest = digest
 			rt.hasDigest = true
+			rt.lastSentURL = liveURL
 			rt.lastSentAt = now
 			if shotSeq > rt.lastSentShot {
 				rt.lastSentShot = shotSeq
@@ -744,7 +746,7 @@ func (w *Worker) pushSingleFallbackScreenshot(
 	digest := sha256.Sum256(encoded.Data)
 	rt.mu.Lock()
 	forceShot := shotSeq > rt.lastSentShot
-	unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && now.Sub(rt.lastSentAt) < 10*time.Second
+	unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && rt.lastSentURL == disc.URL && now.Sub(rt.lastSentAt) < 10*time.Second
 	rt.mu.Unlock()
 	if unchanged {
 		return false, 0
@@ -773,6 +775,7 @@ func (w *Worker) pushSingleFallbackScreenshot(
 	rt.mu.Lock()
 	rt.lastDigest = digest
 	rt.hasDigest = true
+	rt.lastSentURL = disc.URL
 	rt.lastSentAt = now
 	rt.lastErrorBeat = time.Time{}
 	if shotSeq > rt.lastSentShot {
