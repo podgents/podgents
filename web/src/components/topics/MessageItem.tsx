@@ -54,6 +54,7 @@ export interface MessageItemProps {
   compactLayout?: boolean
   onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>
   onQuickReply?: (text: string, replyToMessage: MessageModel) => Promise<void> | void
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
 }
 
 /**
@@ -83,6 +84,7 @@ export function MessageItem({
   compactLayout = false,
   onSubmitInteraction,
   onQuickReply,
+  onQuoteToDraft,
 }: MessageItemProps) {
   const { t } = useI18n()
   const format = useFormat()
@@ -224,8 +226,10 @@ export function MessageItem({
               isTopicOwner={isTopicOwner}
               compactLayout={compactLayout}
               hideBody={message.body_format === "attachment_only"}
+              authorName={isAgent ? author.name : undefined}
               onSubmitInteraction={onSubmitInteraction}
               onQuickReply={onQuickReply}
+              onQuoteToDraft={onQuoteToDraft}
             />
           ) : (
             <>
@@ -247,8 +251,10 @@ export function MessageItem({
                     isTopicOwner={isTopicOwner}
                     compactLayout={compactLayout}
                     hideBody
+                    authorName={isAgent ? author.name : undefined}
                     onSubmitInteraction={onSubmitInteraction}
                     onQuickReply={onQuickReply}
+                    onQuoteToDraft={onQuoteToDraft}
                   />
                 </div>
               ) : null}

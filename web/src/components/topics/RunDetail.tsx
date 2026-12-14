@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { Check, CircleSlash, Clock, Copy, RefreshCw, Square, TriangleAlert, X } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
@@ -16,7 +16,13 @@ import type { ClientConfig } from "@/lib/api"
 import { formatDuration, formatTokens, usageShares, usageTotal } from "@/lib/conversationFormat"
 import { failureReasonKey } from "@/lib/messages"
 import { isActiveRun, type Run, type RunAttempt } from "@/lib/conversation"
+import { buildToolWaterfall, fileChangesOf, latestAttemptOf, toolCallsOf } from "@/lib/reviewDelta"
+import { RunChangesPanel } from "./RunChangesPanel"
 import { RunLogPanel } from "./RunLogPanel"
+import { RunToolWaterfall } from "./RunToolWaterfall"
+import type { RunLogStep } from "./runLogSteps"
+
+export type RunDetailTab = "process" | "changes" | "tools" | "details"
 
 /**
  * Run detail: compact header and full transcript, with diagnostic facts in the info tab.
@@ -29,6 +35,10 @@ export function RunDetail({
   agentName,
   agentAvatar,
   machineName,
+  topicRuns,
+  initialTab = "process",
+  onQuoteToDraft,
+  onReviewed,
   onBack,
   onReload,
   onStop,
@@ -38,6 +48,12 @@ export function RunDetail({
   agentName: string
   agentAvatar?: string | null
   machineName?: string
+  /** Optional topic run list used to compute incremental changes against earlier rounds. */
+  topicRuns?: readonly Run[]
+  initialTab?: RunDetailTab
+  /** Writes a source-attributed review citation back to the topic composer draft. */
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
+  onReviewed?: () => void
   onBack: () => void
   onReload: () => void
   onStop: () => void
@@ -48,14 +64,30 @@ export function RunDetail({
   const duration = runDuration(run)
   const queue = queueDuration(run)
   const elapsed = useElapsed(run, active)
-  const attempt = run.attempts?.[0]
+  const attempt = latestAttemptOf(run)
+  const [logSteps, setLogSteps] = useState<readonly RunLogStep[]>([])
+
+  const fileChanges = useMemo(() => fileChangesOf(run)?.changes ?? null, [run])
+  const structuredToolCalls = useMemo(() => toolCallsOf(run), [run])
+  const waterfall = useMemo(
+    () => buildToolWaterfall(structuredToolCalls, logSteps, attempt?.started_at ?? run.created_at),
+    [structuredToolCalls, logSteps, attempt?.started_at, run.created_at],
+  )
+  const showChangesTab = fileChanges !== null
+  const showToolsTab = waterfall.items.length > 0
+  const resolvedInitialTab: RunDetailTab =
+    initialTab === "changes" && !showChangesTab
+      ? "process"
+      : initialTab === "tools" && !showToolsTab
+        ? "process"
+        : initialTab
 
   const meta = [t(`run.trigger.${run.trigger}`), formatDuration(active ? elapsed : duration), attempt?.model ?? ""]
     .filter(Boolean)
     .join(" · ")
 
   return (
-    <Tabs defaultValue="process" className="flex h-full min-h-0 flex-col bg-surface [--ink-3:var(--ink-2)] [--ink-4:var(--ink-2)]">
+    <Tabs defaultValue={resolvedInitialTab} className="flex h-full min-h-0 flex-col bg-surface [--ink-3:var(--ink-2)] [--ink-4:var(--ink-2)]">
       <header className="flex flex-none flex-wrap items-center gap-2 px-3 pb-2.5 pt-3 desk:flex-nowrap desk:gap-2.5 desk:px-4">
         <EntityLink kind="agent" id={run.agent_id} name={agentName} variant="avatar" onClick={onBack}>
           <AgentMark agentId={run.agent_id} name={agentName} avatar={agentAvatar} size={24} />
@@ -66,13 +98,13 @@ export function RunDetail({
           </h2>
           <p className="m-0 mt-0.5 truncate text-micro text-ink-3">{meta}</p>
         </div>
-        <Badge variant={stateVariant(run.state)} size="sm" className="order-3 gap-1 desk:order-none">
+        <Badge variant={stateVariant(run.state)} size="sm" className="gap-1">
           <span className="flex size-3 items-center justify-center [&_svg]:size-3" aria-hidden="true">
             {active ? <span className="size-1.5 animate-pulse rounded-full bg-current" /> : <StateGlyph state={run.state} />}
           </span>
           {stopping ? t("chat.run.stopping") : t(`run.state.${run.state}`)}
         </Badge>
-        <div className="order-2 ml-auto flex flex-none items-center gap-0.5 desk:order-none desk:ml-0">
+        <div className="flex flex-none items-center gap-0.5">
           {active ? (
             <Button
               size="icon-sm"
@@ -96,12 +128,47 @@ export function RunDetail({
 
       <TabsList className="flex-none gap-4 px-4 [&_[data-slot=tabs-trigger]]:text-ink-2" aria-label={t("chat.run.debug")}>
         <TabsTrigger value="process" className="py-1.5 text-mini data-[state=active]:after:bg-brand-500">{t("chat.run.process")}</TabsTrigger>
+        {showChangesTab ? (
+          <TabsTrigger value="changes" className="py-1.5 text-mini data-[state=active]:after:bg-brand-500">
+            <span>{t("run.tab.changes")}</span>
+            {fileChanges.items.length > 0 ? (
+              <span className="font-mono text-micro tabular-nums text-ink-3">{fileChanges.items.length}</span>
+            ) : null}
+          </TabsTrigger>
+        ) : null}
+        {showToolsTab ? (
+          <TabsTrigger value="tools" className="py-1.5 text-mini data-[state=active]:after:bg-brand-500">
+            <span>{t("run.tab.tools")}</span>
+            <span className="font-mono text-micro tabular-nums text-ink-3">{waterfall.items.length}</span>
+          </TabsTrigger>
+        ) : null}
         <TabsTrigger value="details" className="py-1.5 text-mini data-[state=active]:after:bg-brand-500">{t("run.page.details")}</TabsTrigger>
       </TabsList>
       <TabsContent value="process" forceMount className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
         {run.state === "failed" || run.state === "unknown" ? <div className="px-4 pt-2.5"><FailureCard run={run} /></div> : null}
-        <RunLogPanel run={run} config={config} active={active} className="min-h-0 flex-1" />
+        <RunLogPanel run={run} config={config} active={active} onStepsChange={setLogSteps} className="min-h-0 flex-1" />
       </TabsContent>
+      {showChangesTab ? (
+        <TabsContent value="changes" className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
+          <RunChangesPanel
+            run={run}
+            topicRuns={topicRuns}
+            workspaceId={config.workspaceId}
+            agentName={agentName}
+            onQuoteToDraft={onQuoteToDraft}
+            onReviewed={onReviewed}
+          />
+        </TabsContent>
+      ) : null}
+      {showToolsTab ? (
+        <TabsContent value="tools" className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
+          <RunToolWaterfall
+            waterfall={waterfall}
+            agentName={agentName}
+            onQuoteToDraft={onQuoteToDraft}
+          />
+        </TabsContent>
+      ) : null}
       <TabsContent value="details" className="min-h-0 flex-1 overflow-y-auto p-4">
         <div className="flex flex-col gap-3">
           <RunIdRow runId={run.id} />
@@ -133,7 +200,7 @@ function StateGlyph({ state }: { state: Run["state"] }) {
 function RunFacts({ run, agentName, machineName, elapsed, queue }: { run: Run; agentName: string; machineName?: string; elapsed: number; queue: number }) {
   const { t } = useI18n()
   const format = useFormat()
-  const attempt = run.attempts?.[0]
+  const attempt = latestAttemptOf(run)
   return (
     <Card>
       <CardHeader>

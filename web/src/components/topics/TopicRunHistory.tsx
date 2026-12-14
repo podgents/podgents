@@ -9,6 +9,7 @@ import { formatDuration } from "@/lib/conversationFormat";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useFormat } from "@/lib/useFormat";
+import { fileChangesOf } from "@/lib/reviewDelta";
 import type { Directory } from "./directory";
 
 /**
@@ -36,6 +37,8 @@ export function TopicRunHistory({ history, directory, onOpenRun }: {
           const preview = run.result_preview?.trim();
           const label = [t("chat.run.debugTitle", { name: agent.name }), format.dateTime(run.created_at), status, preview].filter(Boolean).join(" · ");
           const duration = run.attempts.reduce((sum, attempt) => sum + (attempt.duration_ms ?? 0), 0);
+          const changes = fileChangesOf(run)?.changes;
+          const hasChanges = Boolean(changes && changes.items.length > 0 && !changes.reason);
           return (
             <button key={run.id} type="button" data-history-run={run.id} aria-label={label} title={label}
               onClick={() => onOpenRun(run.id)}
@@ -55,6 +58,16 @@ export function TopicRunHistory({ history, directory, onOpenRun }: {
               </span>
               {preview ? (
                 <span data-slot="run-result-preview" className="min-w-0 max-w-48 flex-1 truncate text-ink-2" title={preview}>{preview}</span>
+              ) : null}
+              {hasChanges && changes ? (
+                <span
+                  data-slot="run-file-delta"
+                  className="hidden flex-none items-center gap-0.5 font-mono text-[10px] tabular-nums desk:inline-flex"
+                  title={t("run.outputs.fileChanges", { files: changes.items.length, added: changes.total_added, removed: changes.total_removed })}
+                >
+                  {changes.total_added > 0 ? <span className="text-ok">+{changes.total_added}</span> : null}
+                  {changes.total_removed > 0 ? <span className="text-err">−{changes.total_removed}</span> : null}
+                </span>
               ) : null}
               <RunStatus run={run} />
               <span className="flex-none truncate text-right font-mono text-micro tabular-nums text-ink-4">{duration > 0 ? formatDuration(duration) : "—"}</span>

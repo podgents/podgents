@@ -28,8 +28,10 @@ export interface MessageBlocksProps {
   isTopicOwner?: boolean;
   compactLayout?: boolean;
   hideBody?: boolean;
+  authorName?: string;
   onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
   onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void;
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void;
 }
 
 /**
@@ -44,8 +46,10 @@ export function MessageBlocks({
   isTopicOwner = false,
   compactLayout = false,
   hideBody = false,
+  authorName,
   onSubmitInteraction,
   onQuickReply,
+  onQuoteToDraft,
 }: MessageBlocksProps) {
   const segments = useMemo(
     () => splitBodyWithBlocks(hideBody ? "" : (message.body ?? ""), message.blocks ?? []),
@@ -84,8 +88,10 @@ export function MessageBlocks({
             config={config}
             isTopicOwner={isTopicOwner}
             compactLayout={compactLayout}
+            authorName={authorName}
             onSubmitInteraction={onSubmitInteraction}
             onQuickReply={onQuickReply}
+            onQuoteToDraft={onQuoteToDraft}
           />
         );
       })}
@@ -100,8 +106,10 @@ function RichBlockRenderer({
   config,
   isTopicOwner,
   compactLayout,
+  authorName,
   onSubmitInteraction,
   onQuickReply,
+  onQuoteToDraft,
 }: {
   block: MessageBlock;
   interaction?: MessageInteraction;
@@ -109,8 +117,10 @@ function RichBlockRenderer({
   config?: ClientConfig;
   isTopicOwner: boolean;
   compactLayout: boolean;
+  authorName?: string;
   onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
   onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void;
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void;
 }) {
   const submit = onSubmitInteraction
     ? (payload: Record<string, unknown>) => onSubmitInteraction(message.id, block.id, payload)
@@ -171,7 +181,7 @@ function RichBlockRenderer({
     case "timeline":
       return <TimelineBlockCard block={block} />;
     case "diff":
-      return <DiffBlockCard block={block} />;
+      return <DiffBlockCard block={block} authorName={authorName} onQuoteToDraft={onQuoteToDraft} />;
     case "collapsible":
       return <CollapsibleBlockCard block={block} />;
     case "tabs":

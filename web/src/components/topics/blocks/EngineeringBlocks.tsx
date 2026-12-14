@@ -13,6 +13,7 @@ import {
   Info,
   Loader2,
   Lock,
+  MessageSquareQuote,
   MinusCircle,
   XCircle,
 } from "lucide-react";
@@ -35,6 +36,7 @@ import {
   type TimelineBlock,
 } from "@/lib/richBlocks";
 import { useFormat } from "@/lib/useFormat";
+import { formatDiffSnippetCitation, formatFilesCitation } from "@/lib/reviewDelta";
 import { Markdown } from "../Markdown";
 
 const TONE_TEXT: Record<SemanticTone, string> = {
@@ -351,8 +353,16 @@ export function TimelineBlockCard({ block }: { block: TimelineBlock }) {
   );
 }
 
-/** Multi-file collapsible diff card with per-file addition/deletion counts and line highlighting. */
-export function DiffBlockCard({ block }: { block: DiffBlock }) {
+/** Multi-file collapsible diff card with per-file counts, line selection, and draft citation. */
+export function DiffBlockCard({
+  block,
+  authorName,
+  onQuoteToDraft,
+}: {
+  block: DiffBlock;
+  authorName?: string;
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void;
+}) {
   const { t } = useI18n();
   const [openMap, setOpenMap] = useState<Record<number, boolean>>(() => {
     const init: Record<number, boolean> = {};
@@ -363,6 +373,7 @@ export function DiffBlockCard({ block }: { block: DiffBlock }) {
     return init;
   });
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [selection, setSelection] = useState<{ fileIdx: number; anchor: number; start: number; end: number } | null>(null);
 
   const totals = block.files.reduce(
     (acc, f) => {
@@ -382,6 +393,45 @@ export function DiffBlockCard({ block }: { block: DiffBlock }) {
     } catch {
       /* Clipboard unavailable */
     }
+  };
+
+  const toggleLine = (fileIdx: number, lineIdx: number, shiftKey: boolean) => {
+    if (!onQuoteToDraft) return;
+    setSelection((prev) => {
+      if (shiftKey && prev && prev.fileIdx === fileIdx) {
+        return {
+          fileIdx,
+          anchor: prev.anchor,
+          start: Math.min(prev.anchor, lineIdx),
+          end: Math.max(prev.anchor, lineIdx),
+        };
+      }
+      if (prev && prev.fileIdx === fileIdx && prev.start === lineIdx && prev.end === lineIdx) {
+        return null;
+      }
+      return { fileIdx, anchor: lineIdx, start: lineIdx, end: lineIdx };
+    });
+  };
+
+  const quoteSelectedLines = (fileIdx: number, path: string, lines: string[]) => {
+    if (!onQuoteToDraft || !selection || selection.fileIdx !== fileIdx) return;
+    const picked = lines.slice(selection.start, selection.end + 1);
+    let hunkHeader: string | undefined;
+    for (let i = selection.start; i >= 0; i -= 1) {
+      if (lines[i]?.startsWith("@@")) {
+        hunkHeader = lines[i];
+        break;
+      }
+    }
+    const text = formatDiffSnippetCitation({ path, lines: picked, hunkHeader });
+    onQuoteToDraft({ text, mentionName: authorName });
+    setSelection(null);
+  };
+
+  const quoteFile = (path: string, added: number, removed: number) => {
+    if (!onQuoteToDraft) return;
+    const text = formatFilesCitation({ files: [{ path, added, removed }], agentName: authorName });
+    onQuoteToDraft({ text, mentionName: authorName });
   };
 
   return (
@@ -405,6 +455,9 @@ export function DiffBlockCard({ block }: { block: DiffBlock }) {
           const lines = file.patch.split("\n");
           const added = file.added ?? lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
           const removed = file.removed ?? lines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
+          const fileSel = selection && selection.fileIdx === idx ? selection : null;
+          const selectedCount = fileSel ? fileSel.end - fileSel.start + 1 : 0;
+
           return (
             <div key={`${file.path}:${idx}`}>
               <div className="flex items-center gap-2 bg-surface-2 px-3 py-1.5">
@@ -424,6 +477,26 @@ export function DiffBlockCard({ block }: { block: DiffBlock }) {
                   {added > 0 ? <span className="text-ok">+{added}</span> : null}
                   {removed > 0 ? <span className="text-err">-{removed}</span> : null}
                 </span>
+                {onQuoteToDraft && selectedCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => quoteSelectedLines(idx, file.path, lines)}
+                    className="inline-flex h-6 flex-none items-center gap-1 rounded-md bg-brand-solid px-2 text-micro font-medium text-on-brand transition-colors hover:bg-brand-solid-hover"
+                  >
+                    <MessageSquareQuote className="h-3 w-3" aria-hidden="true" />
+                    <span>{t("run.changes.quoteLines", { count: selectedCount })}</span>
+                  </button>
+                ) : onQuoteToDraft ? (
+                  <button
+                    type="button"
+                    aria-label={t("run.changes.quoteFile", { path: file.path })}
+                    title={t("run.changes.quote")}
+                    onClick={() => quoteFile(file.path, added, removed)}
+                    className="grid size-6 flex-none place-items-center rounded-md text-ink-4 hover:bg-surface-3 hover:text-ink"
+                  >
+                    <MessageSquareQuote className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   aria-label={copiedIdx === idx ? t("common.copied") : t("common.copy")}
@@ -443,14 +516,20 @@ export function DiffBlockCard({ block }: { block: DiffBlock }) {
                     const isAdd = line.startsWith("+") && !line.startsWith("+++");
                     const isDel = line.startsWith("-") && !line.startsWith("---");
                     const isHunk = line.startsWith("@@");
+                    const isSelected = Boolean(fileSel && lIdx >= fileSel.start && lIdx <= fileSel.end);
                     return (
                       <div
                         key={lIdx}
+                        data-diff-line={lIdx}
+                        data-selected={isSelected ? "true" : undefined}
+                        onClick={onQuoteToDraft ? (event) => toggleLine(idx, lIdx, event.shiftKey) : undefined}
                         className={cn(
                           "whitespace-pre px-3",
+                          onQuoteToDraft && "cursor-pointer select-text hover:brightness-125",
                           isAdd && "bg-code-add text-[#9ef0b8]",
                           isDel && "bg-code-del text-code-del-fg",
                           isHunk && "bg-code-head text-code-muted",
+                          isSelected && "border-l-[3px] border-[#60a5fa] bg-[#1e3a5f] pl-[9px] text-white",
                         )}
                       >
                         {line || " "}
