@@ -896,7 +896,14 @@ func (s *Service) finishRelease(ctx context.Context, workspaceID string, run tar
 		s.adoptScope(ctx, workspaceID, snapshot, run.ReleaseID, summary, deployClusters)
 		s.markIntentReleased(ctx, workspaceID, snapshot, run.ReleaseID)
 	}
+	if succeeded > 0 && changeID != "" {
+		summary["health_receipt"] = HealthReceipt{ID: changeID, Status: "observing", StartedAt: now, EndsAt: now.Add(s.opts.HealthWindow)}
+		summary["health_pending"] = true
+	}
 	s.finishChange(ctx, changeID, state, summary)
+	if summary["health_pending"] == true {
+		s.enqueueHealth(changeID)
+	}
 	s.auditChange(ctx, workspaceID, "app.release.finished", "release", run.ReleaseID, run.Actor, run.Meta, summary)
 }
 

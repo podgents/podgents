@@ -92,9 +92,12 @@ func (s *Server) handleCreateAppDeploy(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	actor := actorFromRequest(r)
+	actor, ok := s.releaseActor(w, r)
+	if !ok {
+		return
+	}
 	created, err := s.App.CreateDeploy(r.Context(), pathParam(r, "workspace_id"), appID,
-		actor.Kind, actor.ID, actor.RunID, body, requestMeta(r))
+		actor.Kind, actor.ID, actor.RunID, actor.UserID, body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -242,6 +245,10 @@ func (s *Server) handleSaveAndRestartAppConfig(w http.ResponseWriter, r *http.Re
 	envID := pathParam(r, "environment_id")
 	principal, _ := principalFrom(r.Context())
 
+	actor, ok := s.releaseActor(w, r)
+	if !ok {
+		return
+	}
 	// Reject unacknowledged scope shrinks before mutating config so save-and-restart never leaves
 	// a half-applied config version when scope reduction confirmation is missing.
 	if !body.AcknowledgeScopeChange && body.ClusterIDs != nil {
@@ -289,7 +296,7 @@ func (s *Server) handleSaveAndRestartAppConfig(w http.ResponseWriter, r *http.Re
 		ReplicaChoice:          "config",
 		AcknowledgeScopeChange: body.AcknowledgeScopeChange,
 		OverrideAppVersion:     true,
-	}, actorFromRequest(r), requestMeta(r))
+	}, actor, requestMeta(r))
 	if err != nil {
 		var apiErr v1.APIError
 		if errors.As(err, &apiErr) {
@@ -304,6 +311,7 @@ func (s *Server) handleSaveAndRestartAppConfig(w http.ResponseWriter, r *http.Re
 		return
 	}
 	setCorrelationHeaders(w, r)
+	s.filterHealth(r, &rel)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"config":  saved,
 		"release": rel,
