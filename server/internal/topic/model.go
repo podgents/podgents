@@ -251,6 +251,8 @@ type MessageInput struct {
 	// unavailable file drops only that reference instead of failing the whole message (a body
 	// reference may be a typo or a deleted historical file).
 	BodyRefs []string `json:"-"`
+	// ParkGate persists a workflow wait in the same transaction as its card.
+	ParkGate GateCheckpoint `json:"-"`
 	// Meta is server-only provenance for messages posted by an automation. It is not accepted
 	// from the public message endpoint.
 	Meta map[string]any `json:"-"`

@@ -1,4 +1,5 @@
 import { request, type ClientConfig } from "./api";
+import type { ConfirmBlock, FormBlock } from "./richBlocks";
 
 /**
  * Automation recipes.
@@ -8,7 +9,7 @@ import { request, type ClientConfig } from "./api";
  * computation and execution; the UI only edits and renders the same tree.
  */
 
-export type WorkflowStepKind = "agent" | "condition" | "loop" | "break" | "handoff";
+export type WorkflowStepKind = "agent" | "condition" | "loop" | "break" | "handoff" | "human_gate";
 
 export interface WorkflowStep {
   id: string;
@@ -21,6 +22,7 @@ export interface WorkflowStep {
   /** Handoff note; rule steps use it as context for the decision. */
   note?: string;
   instruction?: string;
+  gate?: ConfirmBlock | FormBlock;
   condition?: string;
   max_iterations?: number;
   true_steps?: WorkflowStep[];
@@ -61,7 +63,7 @@ export type WorkflowIcon =
   | "hammer"
   | "rocket";
 
-export type WorkflowRunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type WorkflowRunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
 
 export interface Workflow {
   id: string;
@@ -132,7 +134,18 @@ export interface WorkflowRunStep {
   step_id: string;
   parent_step_id?: string;
   kind: WorkflowStepKind;
-  status: "running" | "succeeded" | "failed" | "skipped";
+  status: "running" | "waiting" | "succeeded" | "failed" | "skipped";
+  message_id?: string;
+  block_id?: string;
+  result?: {
+    actor_id: string;
+    message_id: string;
+    block_id: string;
+    kind: "form" | "confirm";
+    decision: "confirmed" | "submitted" | "cancelled";
+    values?: Record<string, unknown>;
+    note?: string;
+  };
   iteration?: number;
   input?: string;
   output?: string;
@@ -545,6 +558,8 @@ export function blankStep(kind: WorkflowStepKind, groupScoped: boolean): Workflo
         instruction: "",
         ...(groupScoped ? { target: "first" } : { agent_id: "" }),
       };
+    case "human_gate":
+      return { id, kind, gate: { id: "review", type: "confirm", title: "", respondent: "owner" } };
     case "handoff":
       return { id, kind, outcome: "", note: "" };
     case "condition":

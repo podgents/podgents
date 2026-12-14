@@ -860,7 +860,7 @@ func commandTable() []command {
 			Run: runAutomationRuns, Scope: "read", Output: "list"},
 		{Path: []string{"automation", "duplicate"}, Args: 1, Summary: "duplicate an automation recipe",
 			Run: runAutomationDuplicate, Scope: "write", Output: "single"},
-		{Path: []string{"automation", "run-get"}, Args: 2, Summary: "show one automation recipe run",
+		{Path: []string{"automation", "run-get"}, Args: 2, Summary: "show one automation run, including waiting gate message_id/block_id and submitted result",
 			Run: runAutomationRunGet, Scope: "read", Output: "single"},
 
 		// --- bots ---
@@ -1839,7 +1839,7 @@ func automationFlags() []cli.FlagDef {
 		{Name: "slot", Kind: cli.FlagString, Summary: "runtime pool slot id override for agent steps"},
 		{Name: "silent-on-no-reply", Kind: cli.FlagBool, Summary: "keep NO_REPLY bot routine runs silent without posting a prompt message"},
 		{Name: "no-silent-on-no-reply", Kind: cli.FlagBool, Summary: "disable silent_on_no_reply for this recipe"},
-		{Name: "steps-file", Kind: cli.FlagString, Summary: "JSON file with the step tree (- for stdin)"},
+		{Name: "steps-file", Kind: cli.FlagString, Summary: "JSON step tree (- for stdin); human_gate takes a gate object (confirm or form); branch on gate.approved"},
 		{Name: "trigger", Kind: cli.FlagString, Summary: "manual, schedule or event"},
 		{Name: "cron", Kind: cli.FlagString, Summary: "cron expression of a schedule trigger"},
 		{Name: "at", Kind: cli.FlagString, Summary: "one-off RFC3339 time of a schedule trigger"},

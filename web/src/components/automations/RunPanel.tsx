@@ -10,6 +10,7 @@ import {
   Sparkles,
   Timer,
   TriangleAlert,
+  UserCheck,
   type LucideIcon,
 } from "lucide-react";
 
@@ -38,6 +39,7 @@ const STATUS_TONE: Record<WorkflowRunStatus, "ok" | "err" | "run" | "neutral" | 
   failed: "err",
   running: "run",
   queued: "warn",
+  waiting: "warn",
   cancelled: "neutral",
 };
 
@@ -46,6 +48,7 @@ const STATUS_DOT: Record<WorkflowRunStatus, "ok" | "err" | "run" | "idle" | "war
   failed: "err",
   running: "run",
   queued: "warn",
+  waiting: "warn",
   cancelled: "idle",
 };
 
@@ -53,6 +56,7 @@ const STATUS_TEXT: Record<WorkflowRunStatus, string> = {
   succeeded: "text-ok",
   failed: "text-err",
   running: "text-terra",
+  waiting: "text-amber",
   queued: "text-amber",
   cancelled: "text-ink-3",
 };
@@ -62,6 +66,7 @@ const STEP_KINDS: Record<WorkflowStepKind, { icon: LucideIcon; color: string }> 
   condition: { icon: GitBranch, color: "var(--sky)" },
   loop: { icon: Repeat2, color: "var(--plum)" },
   break: { icon: CircleStop, color: "var(--amber)" },
+  human_gate: { icon: UserCheck, color: "var(--amber)" },
   handoff: { icon: ArrowRightLeft, color: "var(--jade)" },
 };
 
@@ -113,7 +118,7 @@ export function RunPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, workspaceId, workflowId]);
 
-  useVisiblePolling(refresh, open && runs.some((run) => run.status === "queued" || run.status === "running"), 2500);
+  useVisiblePolling(refresh, open && runs.some((run) => ["queued", "running", "waiting"].includes(run.status)), 2500);
 
   useEffect(() => {
     if (!open || !selectedId) return;
@@ -269,7 +274,7 @@ export function RunPanel({
                         className="ml-auto inline-flex items-center gap-1 rounded-[8px] px-1.5 py-1 text-micro text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
                       >
                         <MessageSquareText className="h-3 w-3" aria-hidden="true" />
-                        {t("automation.run.openTopic")}
+                        {t(selected.status === "waiting" ? "automation.gate.respond" : "automation.run.openTopic")}
                       </a>
                     ) : null}
                   </div>
@@ -284,7 +289,7 @@ export function RunPanel({
                     </div>
                   ) : null}
 
-                  {selected.output ? (
+                  {selected.output && !selected.steps?.some((step) => step.result && step.output === selected.output) ? (
                     <div>
                       <div className="mb-1.5 text-micro font-medium text-ink-4">{t("automation.run.output")}</div>
                       <div className="rounded-[12px] border border-line-soft bg-surface-2/60 px-3 py-2.5">
@@ -345,7 +350,7 @@ function StepTrace({ steps }: { steps: WorkflowRunStep[] }) {
             : null;
         return (
           <li key={step.id}>
-            <details className="group rounded-[12px] border border-line-soft bg-surface transition-colors duration-150 open:border-line-2">
+            <details open={step.kind === "human_gate" || undefined} className="group rounded-[12px] border border-line-soft bg-surface transition-colors duration-150 open:border-line-2">
               <summary className="flex cursor-pointer list-none items-center gap-2.5 px-2.5 py-2">
                 <span
                   className="grid size-6 flex-none place-items-center rounded-[8px] border"
@@ -378,7 +383,7 @@ function StepTrace({ steps }: { steps: WorkflowRunStep[] }) {
                               : "idle"
                       }
                     />
-                    {t(`automation.run.step.${step.status}`)}
+                    {step.result ? t(`automation.gate.${step.result.decision}`) : t(`automation.run.step.${step.status}`)}
                   </span>
                 </span>
                 <ChevronRight
@@ -390,7 +395,19 @@ function StepTrace({ steps }: { steps: WorkflowRunStep[] }) {
                 {step.input ? (
                   <p className="m-0 line-clamp-3 text-micro leading-relaxed text-ink-3">{step.input}</p>
                 ) : null}
-                {step.output ? (
+                {step.result ? (
+                  <div className="mt-1 space-y-1 break-words text-small text-ink-2">
+                    {Object.entries(step.result.values ?? {}).map(([key, value]) => (
+                      <div key={key} className="whitespace-pre-wrap">
+                        {key !== "answer" || Object.keys(step.result?.values ?? {}).length > 1 ? (
+                          <span className="text-ink-3">{key}: </span>
+                        ) : null}
+                        {String(value)}
+                      </div>
+                    ))}
+                    {step.result.note ? <p className="whitespace-pre-wrap">{step.result.note}</p> : null}
+                  </div>
+                ) : step.output ? (
                   <pre className="m-0 mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-[8px] bg-surface-2 px-2 py-1.5 font-sans text-micro leading-relaxed text-ink-2">
                     {step.output}
                   </pre>

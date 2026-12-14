@@ -73,6 +73,7 @@ type Service struct {
 	mu             sync.Mutex
 	shuttingDown   bool
 	active         map[string]bool
+	wake           map[string]func()
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 	wg             sync.WaitGroup
@@ -108,6 +109,7 @@ func New(pool *pgxpool.Pool, topics *topic.Service, llm TextGenerator, opts Opti
 		slots:          make(chan struct{}, opts.MaxConcurrentRuns),
 		instanceID:     uuid.NewString(),
 		active:         map[string]bool{},
+		wake:           map[string]func(){},
 		shutdownCtx:    shutdownCtx,
 		shutdownCancel: shutdownCancel,
 	}
@@ -194,7 +196,12 @@ func (s *Service) tryTrackRun(runID string) bool {
 func (s *Service) untrackRun(runID string) {
 	s.mu.Lock()
 	delete(s.active, runID)
+	wake := s.wake[runID]
+	delete(s.wake, runID)
 	s.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
 	s.wg.Done()
 }
 
@@ -488,7 +495,7 @@ func (s *Service) ListFiltered(ctx context.Context, workspaceID, viewerID, group
 		FROM workflows w
 		LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
 		LEFT JOIN LATERAL (
-			SELECT status FROM workflow_runs
+			SELECT `+runStatus+` AS status FROM workflow_runs
 			WHERE workspace_id = w.workspace_id AND workflow_id = w.id
 			ORDER BY created_at DESC LIMIT 1
 		) r ON true
@@ -737,6 +744,11 @@ func (s *Service) Delete(ctx context.Context, workspaceID, workflowID, userID st
 		workspaceID, workflowID); err != nil {
 		return unavailable()
 	}
+	if _, err := tx.Exec(ctx, `UPDATE workflow_run_steps g SET status='skipped',finished_at=now(), output=''
+        FROM workflow_runs r WHERE g.run_id=r.id AND r.workspace_id=$1 AND r.workflow_id=$2
+        AND r.status='cancelled' AND g.status='running' AND g.kind='human_gate'`, workspaceID, workflowID); err != nil {
+		return unavailable()
+	}
 	// Work the recipe already queued stops with it; otherwise deleting the automation still leaves
 	// its requests waiting for a free machine, and they start hours later as if it had fired again.
 	if _, err := s.topics.CancelWorkflowWorkTx(ctx, tx, workspaceID, workflowID); err != nil {
@@ -887,12 +899,13 @@ func (s *Service) ListRuns(ctx context.Context, workspaceID, workflowID, viewerI
 		limit = 20
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
+		SELECT id::text, workspace_id::text, workflow_id::text, `+runStatus+`, trigger,
 		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
 		       definition_version, '{}'::jsonb, created_at, started_at, finished_at
 		FROM workflow_runs
 		WHERE workspace_id = $1 AND workflow_id = $2
-		ORDER BY created_at DESC LIMIT $3`, workspaceID, workflowID, limit)
+		  AND `+gateVisible+`
+		ORDER BY created_at DESC LIMIT $3`, workspaceID, workflowID, limit, viewerID)
 	if err != nil {
 		return nil, unavailable()
 	}
@@ -922,19 +935,26 @@ func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, vi
 	if _, err := uuid.Parse(runID); err != nil {
 		return Run{}, notFound()
 	}
-	run, err := scanRun(s.pool.QueryRow(ctx, `
-		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
+	// Read access, status and trace against one snapshot. A card or its answer
+	// can commit between the two queries.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Run{}, unavailable()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	run, err := scanRun(tx.QueryRow(ctx, `
+		SELECT id::text, workspace_id::text, workflow_id::text, `+runStatus+`, trigger,
 		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
 		       definition_version, '{}'::jsonb, created_at, started_at, finished_at
 		FROM workflow_runs
-		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3`, workspaceID, workflowID, runID))
+		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3 AND `+gateVisible, workspaceID, workflowID, runID, viewerID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, notFound()
 	}
 	if err != nil {
 		return Run{}, unavailable()
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tx.Query(ctx, `
 		SELECT id::text, step_id, parent_step_id, kind, status, iteration, input, output, error,
 		       coalesce(decision_id::text, ''), created_at, started_at, finished_at
 		FROM workflow_run_steps
@@ -955,6 +975,9 @@ func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, vi
 		step.CreatedAt = step.CreatedAt.UTC()
 		step.StartedAt = utcPtr(step.StartedAt)
 		step.FinishedAt = utcPtr(step.FinishedAt)
+		if step.Kind == StepHumanGate {
+			step.readGate()
+		}
 		run.Steps = append(run.Steps, step)
 	}
 	if rows.Err() != nil {
@@ -1014,8 +1037,8 @@ func (s *Service) reconcileInterrupted(ctx context.Context) {
 		  AND (
 		      (detached_at IS NOT NULL AND (lease_expires_at IS NULL OR lease_expires_at <= now()))
 		      OR (lease_expires_at IS NOT NULL AND lease_expires_at <= now()
-		          AND coalesce(started_at, created_at) <= now() - make_interval(secs => $1))
-		      OR (lease_expires_at IS NULL AND started_at < now() - make_interval(secs => $2))
+		          AND `+budgetStart+` <= now() - make_interval(secs => $1))
+		      OR (lease_expires_at IS NULL AND NOT `+waitingGate+` AND `+budgetStart+` < now() - make_interval(secs => $2))
 		  )
 		ORDER BY started_at LIMIT 20`, s.opts.RunTimeout.Seconds(), grace.Seconds())
 	if err != nil {
@@ -1041,7 +1064,7 @@ func (s *Service) reconcileInterrupted(ctx context.Context) {
 		UPDATE workflow_runs
 		SET status = 'failed', error = 'run_never_started', finished_at = now(),
 		    lease_owner = '', lease_expires_at = NULL
-		WHERE status = 'queued' AND created_at < now() - interval '1 hour'`); err != nil {
+		WHERE status = 'queued' AND started_at IS NULL AND created_at < now() - interval '1 hour'`); err != nil {
 		s.logger().Error("workflow_queue_recovery_failed", "error", err)
 	}
 	s.resumeOrphanedQueued(ctx)
@@ -1062,7 +1085,7 @@ func (s *Service) resumeOrphanedRuns(ctx context.Context) {
 		  AND detached_at IS NULL
 		  AND lease_expires_at IS NOT NULL
 		  AND lease_expires_at <= now()
-		  AND coalesce(started_at, created_at) > now() - make_interval(secs => $1)
+		  AND `+budgetStart+` > now() - make_interval(secs => $1)
 		ORDER BY started_at LIMIT 20`, s.opts.RunTimeout.Seconds())
 	if err != nil {
 		s.logger().Error("workflow_run_resume_scan_failed", "error", err)
@@ -1120,7 +1143,7 @@ func (s *Service) resumeOrphanedQueued(ctx context.Context) {
 		SELECT workspace_id::text, workflow_id::text, id::text
 		FROM workflow_runs
 		WHERE status = 'queued'
-		  AND created_at < now() - make_interval(secs => $1)
+		  AND (started_at IS NOT NULL OR created_at < now() - make_interval(secs => $1))
 		ORDER BY created_at LIMIT 20`, queuedRecoveryAge.Seconds())
 	if err != nil {
 		s.logger().Error("workflow_queued_resume_scan_failed", "error", err)
@@ -1156,7 +1179,7 @@ func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID stri
 	var startedAt time.Time
 	var detached bool
 	if err := s.pool.QueryRow(ctx, `
-		SELECT coalesce(definition, '{}'::jsonb), coalesce(started_at, created_at), detached_at IS NOT NULL
+		SELECT coalesce(definition, '{}'::jsonb), `+budgetStart+`, detached_at IS NOT NULL
 		FROM workflow_runs
 		WHERE workspace_id = $1 AND id = $2 AND status = 'running'`, workspaceID, runID).
 		Scan(&definition, &startedAt, &detached); err != nil {
