@@ -95,6 +95,15 @@ func (f *fakeKube) handleGateway(w http.ResponseWriter, r *http.Request) bool {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.mu.Lock()
+			hook := f.onSecretPut
+			f.mu.Unlock()
+			if hook != nil {
+				if override := hook(key); override != 0 {
+					w.WriteHeader(override)
+					return true
+				}
+			}
+			f.mu.Lock()
 			f.secrets[key] = body.Data
 			f.secretWrites++
 			f.mu.Unlock()
@@ -106,6 +115,12 @@ func (f *fakeKube) handleGateway(w http.ResponseWriter, r *http.Request) bool {
 			f.mu.Unlock()
 			writeTestJSON(w, map[string]any{"kind": "Status", "status": "Success"})
 			return true
+		}
+		f.mu.Lock()
+		getHook := f.onSecretGet
+		f.mu.Unlock()
+		if getHook != nil {
+			getHook(key)
 		}
 		f.mu.Lock()
 		data, ok := f.secrets[key]

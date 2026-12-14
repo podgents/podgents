@@ -283,7 +283,7 @@ func dnsGuidance(host string) string {
 	if net.ParseIP(host) != nil {
 		return "入口使用 IP 地址，可直接访问；不需要 DNS 解析"
 	}
-	return fmt.Sprintf("将 %s 的 A/AAAA 记录指向集群入口控制器地址；平台不托管 DNS，也不会自动签发证书", host)
+	return fmt.Sprintf("将 %s 的 A/AAAA 记录指向集群入口控制器地址；可使用手动导入或 ACME 自动签发证书", host)
 }
 
 // computeIngressStatus derives the overall state from the four layer checks: unknown or stale is not healthy, and an expired certificate must not show the ingress as healthy.
@@ -318,9 +318,13 @@ func (s *Service) computeIngressStatus(record ingressRecord, certificate *Certif
 	case certificate == nil:
 		status.Certificate = StatusCheck{State: "missing", Detail: "已启用 HTTPS 但未绑定证书"}
 	default:
-		state := s.certificateState(certificate.NotBefore, certificate.NotAfter)
+		state := s.certificateState(certificate.NotBefore, certificate.NotAfter, certificate.RenewalStatus)
 		detail := "证书有效"
 		switch state {
+		case "pending":
+			detail = "证书正在签发中，完成后可下发生效"
+		case "failed":
+			detail = "证书签发失败，请检查 DNS 凭据并重试"
 		case "not_yet_valid":
 			detail = "证书尚未生效，入口不能视为正常"
 		case "expired":
@@ -558,7 +562,7 @@ func (s *Service) resolveRouteCertificate(ctx context.Context, workspaceID strin
 	if strings.TrimSpace(certificateID) == "" {
 		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
 			"reason": "certificate_required_for_tls",
-			"detail": "启用 HTTPS 需要导入并绑定证书；平台不自动签发证书",
+			"detail": "启用 HTTPS 需要绑定已签发或导入的证书",
 		})
 	}
 	if !isUUID(certificateID) {
@@ -567,6 +571,12 @@ func (s *Service) resolveRouteCertificate(ctx context.Context, workspaceID strin
 	certificate, err := s.GetCertificate(ctx, workspaceID, certificateID)
 	if err != nil {
 		return "", err
+	}
+	if certificate.NotAfter == nil {
+		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"reason": "certificate_not_issued",
+			"detail": "证书尚未签发完成，暂不可绑定到入口",
+		})
 	}
 	if !certificateCoversHost(certificate.Domains, host) {
 		return "", v1.NewAPIError(v1.ErrPrecondition, map[string]any{
