@@ -77,7 +77,9 @@ function certStateLabel(t: (key: string, params?: Record<string, string | number
 }
 
 export function hasInFlightCertificate(certificates: Certificate[]): boolean {
-  return certificates.some((c) => c.renewal_status === "issuing" || c.renewal_status === "renewing");
+  return certificates.some(
+    (c) => c.renewal_status === "issuing" || c.renewal_status === "renewing" || c.last_sync_status === "pending",
+  );
 }
 
 /** Compact certificate item card shared by EnvironmentDetail and WorkspaceCertificatesDialog. */
@@ -127,6 +129,8 @@ export function CertificateRowCard({
       const updated = await syncCertificate(session.config, session.config.workspaceId ?? "", certificate.id);
       if (updated.last_sync_status === "synced") {
         toast({ message: t("infra.env.certSynced") });
+      } else if (updated.last_sync_status === "pending") {
+        toast({ message: t("infra.env.certSync.pending") });
       } else if (updated.last_sync_status === "partial" || updated.last_sync_status === "failed") {
         toast({
           message: updated.last_sync_error || t(`infra.env.certSync.${updated.last_sync_status}`),

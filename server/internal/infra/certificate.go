@@ -903,9 +903,15 @@ func (s *Service) syncCertificateToGateways(ctx context.Context, workspaceID, ce
 	routes := make([]boundRoute, 0)
 	for rows.Next() {
 		var r boundRoute
-		if rows.Scan(&r.id, &r.host) == nil {
-			routes = append(routes, r)
+		if err := rows.Scan(&r.id, &r.host); err != nil {
+			rows.Close()
+			return errUnavailable("")
 		}
+		routes = append(routes, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return errUnavailable("")
 	}
 	rows.Close()
 
@@ -918,7 +924,12 @@ func (s *Service) syncCertificateToGateways(ctx context.Context, workspaceID, ce
 			return ctx.Err()
 		}
 		targets, err := s.loadDeployedTargets(ctx, workspaceID, route.id)
-		if err != nil || len(targets) == 0 {
+		if err != nil {
+			total++
+			failures = append(failures, fmt.Sprintf("%s: %s", route.host, apiReason(err)))
+			continue
+		}
+		if len(targets) == 0 {
 			continue
 		}
 		for _, target := range targets {

@@ -1020,8 +1020,24 @@ func (s *Service) ensureTLSSecretChecked(ctx context.Context, endpoint kubeEndpo
 		return fmt.Errorf("启用 HTTPS 但入口没有绑定证书")
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		// Re-verify route binding and certificate fingerprint on every attempt (including 409 retries)
-		// so a delayed sync never rolls back a newer certificate or writes to an unbound route.
+		// Step 1: Read the current K8s Secret (and its resourceVersion) BEFORE verifying DB state.
+		// Any newer certificate committed after this GET either fails our DB check below (if committed
+		// before step 2) or bumps resourceVersion so our conditional PUT receives 409 and retries.
+		var existing struct {
+			Metadata struct {
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
+		}
+		getStatus, err := endpoint.do(ctx, http.MethodGet, "/api/v1/namespaces/"+namespace+"/secrets/"+name, nil, &existing)
+		if err != nil {
+			return fmt.Errorf("读取 TLS Secret 失败：%w", err)
+		}
+		if getStatus != http.StatusOK && getStatus != http.StatusNotFound {
+			return fmt.Errorf("读取 TLS Secret 返回 HTTP %d", getStatus)
+		}
+
+		// Step 2: Verify current route binding and certificate fingerprint AFTER GET so a delayed
+		// sync cannot fetch a newer Secret's resourceVersion and overwrite it with older material.
 		if routeID != "" {
 			var boundTLS bool
 			var boundCertID *string
@@ -1093,19 +1109,11 @@ func (s *Service) ensureTLSSecretChecked(ctx context.Context, endpoint kubeEndpo
 			},
 		}
 
-		var existing struct {
-			Metadata struct {
-				ResourceVersion string `json:"resourceVersion"`
-			} `json:"metadata"`
-		}
-		status, err := endpoint.do(ctx, http.MethodGet, "/api/v1/namespaces/"+namespace+"/secrets/"+name, nil, &existing)
-		if err != nil {
-			return fmt.Errorf("读取 TLS Secret 失败：%w", err)
-		}
-		switch {
-		case status == http.StatusNotFound:
+		// Step 3: Conditionally create or update the Secret using the resourceVersion from Step 1.
+		switch getStatus {
+		case http.StatusNotFound:
 			delete(body["metadata"].(map[string]any), "resourceVersion")
-			status, err = endpoint.do(ctx, http.MethodPost, "/api/v1/namespaces/"+namespace+"/secrets", body, nil)
+			status, err := endpoint.do(ctx, http.MethodPost, "/api/v1/namespaces/"+namespace+"/secrets", body, nil)
 			if err != nil {
 				return fmt.Errorf("创建 TLS Secret 失败：%w", err)
 			}
@@ -1116,11 +1124,10 @@ func (s *Service) ensureTLSSecretChecked(ctx context.Context, endpoint kubeEndpo
 				return fmt.Errorf("创建 TLS Secret 返回 HTTP %d", status)
 			}
 			return nil
-		case status == http.StatusOK:
-			// Updates must carry resourceVersion to avoid overwriting a concurrently written Secret.
+		case http.StatusOK:
 			metadata := body["metadata"].(map[string]any)
 			metadata["resourceVersion"] = existing.Metadata.ResourceVersion
-			status, err = endpoint.do(ctx, http.MethodPut, "/api/v1/namespaces/"+namespace+"/secrets/"+name, body, nil)
+			status, err := endpoint.do(ctx, http.MethodPut, "/api/v1/namespaces/"+namespace+"/secrets/"+name, body, nil)
 			if err != nil {
 				return fmt.Errorf("更新 TLS Secret 失败：%w", err)
 			}
@@ -1131,8 +1138,6 @@ func (s *Service) ensureTLSSecretChecked(ctx context.Context, endpoint kubeEndpo
 				return fmt.Errorf("更新 TLS Secret 返回 HTTP %d", status)
 			}
 			return nil
-		default:
-			return fmt.Errorf("读取 TLS Secret 返回 HTTP %d", status)
 		}
 	}
 	return nil

@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { toast as sonnerToast } from "sonner";
 
-import { CertificateDialog, CertificateRowCard, DnsCredentialsDialog } from "@/components/infra/CertificateDialogs";
+import {
+  CertificateDialog,
+  CertificateRowCard,
+  DnsCredentialsDialog,
+  hasInFlightCertificate,
+} from "@/components/infra/CertificateDialogs";
 import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import type { Certificate, DNSCredential } from "@/lib/infra";
@@ -158,9 +163,46 @@ describe("ACME certificates and DNS credentials UI", () => {
     );
 
     expect(screen.getByText("待同步")).toBeInTheDocument();
+    expect(hasInFlightCertificate([cert])).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "同步网关" }));
     expect(await screen.findByText("hk-cluster: connection refused")).toBeInTheDocument();
     expect(screen.queryByText("已同步到集群网关")).not.toBeInTheDocument();
+  });
+
+  it("shows pending toast instead of empty-routes notice when sync remains pending", async () => {
+    mockApi.syncCertificate.mockResolvedValue({
+      id: "cert-3",
+      last_sync_status: "pending",
+    });
+
+    const cert: Certificate = {
+      id: "cert-3",
+      name: "pending-sync-cert",
+      source: "acme",
+      last_sync_status: "pending",
+      domains: ["pending.example.com"],
+      not_after: "2027-03-10T00:00:00Z",
+      state: "valid",
+      private_key_configured: true,
+      bound_route_count: 1,
+    };
+
+    render(
+      wrap(
+        <CertificateRowCard
+          certificate={cert}
+          canManage
+          onChanged={vi.fn()}
+          onDelete={vi.fn()}
+        />,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "同步网关" }));
+    await waitFor(() => {
+      expect(mockApi.syncCertificate).toHaveBeenCalled();
+    });
+    expect(screen.queryByText("暂无已下发的绑定入口")).not.toBeInTheDocument();
   });
 
   it("submits ACME issuance from CertificateDialog", async () => {

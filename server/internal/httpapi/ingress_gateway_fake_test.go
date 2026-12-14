@@ -117,6 +117,12 @@ func (f *fakeKube) handleGateway(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		f.mu.Lock()
+		getHook := f.onSecretGet
+		f.mu.Unlock()
+		if getHook != nil {
+			getHook(key)
+		}
+		f.mu.Lock()
 		data, ok := f.secrets[key]
 		f.mu.Unlock()
 		if !ok {

@@ -203,6 +203,7 @@ type fakeKube struct {
 	secrets    map[string]map[string]string
 	// secretWrites counts Secret updates so tests can prove a repeat release rewrote it in place.
 	secretWrites      int
+	onSecretGet       func(key string)
 	onSecretPut       func(key string) int
 	ingresses         map[string]*fakeKubeIngress
 	services          map[string]int

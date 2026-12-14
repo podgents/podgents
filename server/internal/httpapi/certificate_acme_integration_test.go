@@ -334,7 +334,50 @@ func TestACMECertificateLifecycleAutoRenewalAndGatewaySync(t *testing.T) {
 		t.Fatal("expected gateway TLS Secret updated after pending sync recovery")
 	}
 
-	// 11. 409 Conflict retry must abort instead of overwriting a newer certificate version.
+	// 11a. Non-409 interleaved write guard: a newer certificate commits and updates K8s Secret
+	// right before/during this sync's GET; because GET runs before DB fingerprint verification,
+	// the stale sync sees the newer fingerprint and aborts WITHOUT issuing PUT at all.
+	var interleaveTriggered atomic.Bool
+	fake.mu.Lock()
+	writesBeforeInterleave := fake.secretWrites
+	fake.onSecretGet = func(k string) {
+		if k == secretKey && interleaveTriggered.CompareAndSwap(false, true) {
+			fake.mu.Lock()
+			fake.secrets[secretKey]["tls.crt"] = "newer-cert-via-interleave"
+			fake.mu.Unlock()
+			_, _ = env.pool.Exec(context.Background(), `
+				UPDATE certificates
+				SET fingerprint_sha256 = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+				    last_sync_status = 'pending'
+				WHERE id = $1`, certID)
+		}
+	}
+	fake.mu.Unlock()
+	interleaveSyncResp := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/certificates/"+certID+"/sync", token, nil)
+	expectStatus(t, interleaveSyncResp, http.StatusOK, "interleaved stale sync aborts cleanly")
+	fake.mu.Lock()
+	fake.onSecretGet = nil
+	afterInterleaveCrt := fake.secrets[secretKey]["tls.crt"]
+	writesAfterInterleave := fake.secretWrites
+	fake.mu.Unlock()
+	if !interleaveTriggered.Load() {
+		t.Fatal("expected interleaved GET hook to trigger")
+	}
+	if writesAfterInterleave != writesBeforeInterleave {
+		t.Fatalf("stale sync must not issue PUT after GET sees newer DB fingerprint: before=%d after=%d",
+			writesBeforeInterleave, writesAfterInterleave)
+	}
+	if afterInterleaveCrt != "newer-cert-via-interleave" {
+		t.Fatalf("interleaved stale sync overwrote newer secret: got %q", afterInterleaveCrt)
+	}
+	if str(interleaveSyncResp.body, "last_sync_status") != "pending" {
+		t.Fatalf("stale sync must not clobber newer cert pending status: %s", interleaveSyncResp.raw)
+	}
+	if _, err := env.pool.Exec(context.Background(), `UPDATE certificates SET fingerprint_sha256 = $2 WHERE id = $1`, certID, fpV3); err != nil {
+		t.Fatalf("restore fingerprint after interleave: %v", err)
+	}
+
+	// 11b. 409 Conflict retry must abort instead of overwriting a newer certificate version.
 	var conflictTriggered atomic.Bool
 	fake.mu.Lock()
 	fake.secrets[secretKey]["tls.crt"] = "newer-cert-already-pushed"
