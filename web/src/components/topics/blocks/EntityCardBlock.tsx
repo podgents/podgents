@@ -318,7 +318,7 @@ function EmbeddedEntityCard({
             "console-dock-glass absolute right-2 top-2 z-30 grid size-6 place-items-center rounded-full backdrop-blur-md transition-opacity duration-150 focus-visible:outline-none focus-visible:shadow-ring",
             pinned
               ? "opacity-100 text-brand-500"
-              : "opacity-0 text-ink-4 hover:text-brand-500 focus-visible:opacity-100 group-hover/rcard:opacity-100",
+              : "opacity-0 text-ink-4 hover:text-brand-500 focus-visible:opacity-100 group-hover/rcard:opacity-100 [@media(hover:none)]:opacity-90",
           )}
         >
           {pinned ? <Check className="h-3 w-3" aria-hidden="true" /> : <Pin className="h-3 w-3" aria-hidden="true" />}
