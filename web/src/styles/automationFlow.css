@@ -104,6 +104,15 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-400) 20%, transparent);
 }
 
+[data-theme="dark"] .flow-loop-frame[data-error="true"] {
+  border-color: var(--err-line);
+}
+
+[data-theme="dark"] .flow-loop-frame[data-error="true"][data-selected="true"] {
+  border-color: var(--err);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent);
+}
+
 /* Node reveal transition */
 .flow-node-enter {
   animation: step-reveal 0.2s var(--ease) both;
@@ -169,18 +178,22 @@
   justify-content: flex-start;
 }
 
-.flow-fork[data-compact="true"] .flow-sequence {
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence,
+.flow-compact-lane > .flow-sequence {
   align-items: stretch;
 }
 
-.flow-fork[data-compact="true"] .flow-break-node,
-.flow-fork[data-compact="true"] .flow-lane-slot-compact {
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence > .flow-break-node,
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-lane-slot-compact,
+.flow-compact-lane > .flow-sequence > .flow-break-node {
   align-self: flex-start;
 }
 
-.flow-fork[data-compact="true"] .flow-stem-inline {
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-stem-inline,
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence > .flow-stem-inline,
+.flow-compact-lane > .flow-sequence > .flow-stem-inline {
   justify-content: flex-start;
-  padding-left: 12px;
+  padding-left: 23px;
 }
 
 @container (max-width: 519px) {
@@ -216,17 +229,18 @@
     justify-content: flex-start;
   }
 
-  .flow-fork .flow-sequence {
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence {
     align-items: stretch;
   }
 
-  .flow-fork .flow-break-node,
-  .flow-fork .flow-lane-slot-compact {
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence > .flow-break-node,
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-lane-slot-compact {
     align-self: flex-start;
   }
 
-  .flow-fork .flow-stem-inline {
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-stem-inline,
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence > .flow-stem-inline {
     justify-content: flex-start;
-    padding-left: 12px;
+    padding-left: 23px;
   }
 }

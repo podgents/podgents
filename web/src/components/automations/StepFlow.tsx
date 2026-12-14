@@ -596,36 +596,36 @@ function FlowStem({
             />
           </svg>
         ) : null}
-      </span>
 
-      {!ctx.readOnly && insertTarget && !ctx.draggingId ? (
-        <AddStepMenu
-          align="center"
-          allowBreak={insertTarget.allowBreak}
-          allowHandoff={insertTarget.allowHandoff}
-          groupScoped={ctx.groupScoped}
-          open={menuOpen}
-          onOpenChange={setMenuOpen}
-          onAdd={(kind) =>
-            ctx.onInsert?.(insertTarget.parentId, insertTarget.container, insertTarget.index, kind)
-          }
-          trigger={
-            <button
-              type="button"
-              aria-label={t("automation.step.insertHere")}
-              title={t("automation.step.insertHere")}
-              className={cn(
-                "absolute left-1/2 top-1/2 z-10 grid size-4 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-ring",
-                menuOpen
-                  ? "border-brand-500 bg-brand-solid text-on-brand"
-                  : "border-line-2 bg-surface text-ink-4 hover:border-brand-500 hover:bg-brand-solid hover:text-on-brand",
-              )}
-            >
-              <Plus className="h-2.5 w-2.5" strokeWidth={2.4} aria-hidden="true" />
-            </button>
-          }
-        />
-      ) : null}
+        {!ctx.readOnly && insertTarget && !ctx.draggingId ? (
+          <AddStepMenu
+            align="center"
+            allowBreak={insertTarget.allowBreak}
+            allowHandoff={insertTarget.allowHandoff}
+            groupScoped={ctx.groupScoped}
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            onAdd={(kind) =>
+              ctx.onInsert?.(insertTarget.parentId, insertTarget.container, insertTarget.index, kind)
+            }
+            trigger={
+              <button
+                type="button"
+                aria-label={t("automation.step.insertHere")}
+                title={t("automation.step.insertHere")}
+                className={cn(
+                  "absolute left-1/2 top-1/2 z-10 grid size-4 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-ring",
+                  menuOpen
+                    ? "border-brand-500 bg-brand-solid text-on-brand"
+                    : "border-line-2 bg-surface text-ink-4 hover:border-brand-500 hover:bg-brand-solid hover:text-on-brand",
+                )}
+              >
+                <Plus className="h-2.5 w-2.5" strokeWidth={2.4} aria-hidden="true" />
+              </button>
+            }
+          />
+        ) : null}
+      </span>
     </div>
   );
 }
@@ -646,6 +646,7 @@ function StepSequence({
   depth: number;
 }) {
   const isRoot = depth === 0;
+  const isBranchLane = container === "true" || container === "false";
   const allowHandoffAt = (index: number) => !(isRoot && index === 0);
 
   return (
@@ -657,6 +658,7 @@ function StepSequence({
               ctx={ctx}
               heightClass={ctx.readOnly ? (isRoot ? "h-4" : "h-3.5") : isRoot ? "h-7" : "h-6"}
               arrow
+              inlineAlign={isBranchLane}
               insertTarget={
                 !ctx.readOnly
                   ? {
@@ -1155,7 +1157,7 @@ function FlowStepNode({
                       {t("automation.step.then")}
                     </span>
                   </div>
-                  <div className="flex w-full flex-col items-start">
+                  <div className="flow-compact-lane flex w-full flex-col items-start">
                     <StepSequence
                       ctx={ctx}
                       steps={trueSteps}
