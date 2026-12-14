@@ -119,7 +119,8 @@ type shadowWalk struct {
 	groupChanged bool
 }
 
-type shadowSource struct{ start, step int }
+// Half-open rune range of one output, excluding separators and the truncation marker.
+type shadowSource struct{ start, end, step int }
 
 var (
 	errMissingSample   = errors.New("missing_sample")
@@ -275,13 +276,18 @@ func (w *shadowWalk) visit(step Step, key shadowKey, depth int, output string, r
 			if w.context != "" {
 				w.context += contextSeparator
 			}
-			w.sources = append(w.sources, shadowSource{utf8.RuneCountInString(w.context), len(w.path) + 1})
+			start := utf8.RuneCountInString(w.context)
+			if start < contextLimit {
+				w.sources = append(w.sources, shadowSource{
+					start: start, end: min(start+utf8.RuneCountInString(output), contextLimit), step: len(w.path) + 1,
+				})
+			}
 			w.context = truncateRunes(w.context+output, contextLimit)
 		}
 	case StepLoop, StepCondition:
 		row.Input, row.MaxIterations = step.Condition, step.MaxIterations
 		digest = sha256.Sum256([]byte(w.context))
-		local, known, match := explainLocalDecision(step.Condition, w.context)
+		local, known, evidence := explainLocalDecision(step.Condition, w.context)
 		if !w.historical {
 			row.Changed = found && (row.Input != old.step.Input || row.MaxIterations != old.step.MaxIterations)
 			switch {
@@ -299,8 +305,8 @@ func (w *shadowWalk) visit(step Step, key shadowKey, depth int, output string, r
 			row.Decision = &decision
 		}
 		if stop == nil && known && local == decision {
-			row.NoMatch = match == "" && len(quotedFragments(step.Condition)) > 0
-			w.evidence(&row, match)
+			row.NoMatch = evidence.noMatch
+			w.evidence(&row, evidence.match)
 		}
 	case StepBreak:
 		row.Source = "fixed"
@@ -329,14 +335,14 @@ func (w *shadowWalk) evidence(row *ShadowStep, match string) {
 		return
 	}
 	start := utf8.RuneCountInString(lower[:pos])
+	end := start + utf8.RuneCountInString(match)
 	for _, source := range w.sources {
-		if source.start > start {
+		if source.start <= start && end <= source.end {
+			row.EvidenceStep = source.step
 			break
 		}
-		row.EvidenceStep = source.step
 	}
 	text := []rune(w.context)
-	end := start + utf8.RuneCountInString(match)
 	row.Match = string(text[start:end])
 	row.Excerpt = string(text[max(0, start-42):min(len(text), end+42)])
 }

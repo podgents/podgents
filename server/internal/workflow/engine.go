@@ -1272,8 +1272,12 @@ func localDecision(condition, contextText string) (bool, bool) {
 	return value, ok
 }
 
-// explainLocalDecision also returns the matched text for a trace, when available.
-func explainLocalDecision(condition, contextText string) (value, decided bool, match string) {
+type decisionEvidence struct {
+	match   string
+	noMatch bool // Only a quoted search can report a missing fragment.
+}
+
+func explainLocalDecision(condition, contextText string) (value, decided bool, evidence decisionEvidence) {
 	text := strings.ToLower(condition)
 	quoted := quotedFragments(condition)
 	negative := containsAny(text, "不包含", "不含", "没有包含", "没有提到", "does not contain", "not contain", "doesn't contain", "not include", "without")
@@ -1282,28 +1286,28 @@ func explainLocalDecision(condition, contextText string) (value, decided bool, m
 		lowerContext := strings.ToLower(contextText)
 		for _, fragment := range quoted {
 			if strings.Contains(lowerContext, strings.ToLower(fragment)) {
-				return !negative, true, fragment
+				return !negative, true, decisionEvidence{match: fragment}
 			}
 		}
-		return negative, true, ""
+		return negative, true, decisionEvidence{noMatch: true}
 	}
 	if containsAny(text, "不为空", "有内容", "not empty", "non-empty") {
-		return strings.TrimSpace(contextText) != "", true, ""
+		return strings.TrimSpace(contextText) != "", true, decisionEvidence{}
 	}
 	if containsAny(text, "为空", "没有内容", "empty", "blank") {
-		return strings.TrimSpace(contextText) == "", true, ""
+		return strings.TrimSpace(contextText) == "", true, decisionEvidence{}
 	}
 	success := containsAny(text, "成功", "succeeded", "successful")
 	if success || containsAny(text, "失败", "failed", "error") {
 		lowerContext := strings.ToLower(contextText)
 		for _, fragment := range []string{"失败", "failed", "error"} {
 			if strings.Contains(lowerContext, fragment) {
-				return !success, true, fragment
+				return !success, true, decisionEvidence{match: fragment}
 			}
 		}
-		return success && strings.TrimSpace(contextText) != "", true, ""
+		return success && strings.TrimSpace(contextText) != "", true, decisionEvidence{}
 	}
-	return false, false, ""
+	return false, false, decisionEvidence{}
 }
 
 func quotedFragments(value string) []string {

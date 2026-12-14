@@ -30,6 +30,51 @@ func TestShadowEvidenceAndDivergence(t *testing.T) {
 	}
 }
 
+func TestShadowOnlyReportsMissForQuotedSearch(t *testing.T) {
+	task := Step{ID: "a", Kind: StepAgent}
+	gate := Step{ID: "c", Kind: StepCondition, Condition: "「结果」不为空"}
+	run := Run{Steps: []RunStep{recorded(task, 0, "结果：通过"), recorded(gate, 0, "true")}}
+	before := runDefinition{Steps: []Step{task, gate}}
+	gate.Condition = "不包含「失败」"
+	got, err := compareShadow(run, before, Workflow{Steps: []Step{task, gate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := got.Before[1]; row.NoMatch || row.Match != "" || !*row.Decision {
+		t.Fatalf("non-empty rule did not search for a fragment: %+v", row)
+	}
+	if row := got.After[1]; !row.NoMatch || row.Match != "" || !*row.Decision {
+		t.Fatalf("negative search should report the missing fragment: %+v", row)
+	}
+}
+
+func TestShadowEvidenceRequiresOneOutput(t *testing.T) {
+	a := Step{ID: "a", Kind: StepAgent}
+	b := Step{ID: "b", Kind: StepAgent}
+	gate := Step{ID: "c", Kind: StepCondition, Condition: "empty"}
+	run := Run{Steps: []RunStep{recorded(a, 0, "A"), recorded(b, 0, "B"), recorded(gate, 0, "false")}}
+	before := runDefinition{Steps: []Step{a, b, gate}}
+	for _, tc := range []struct {
+		fragment string
+		step     int
+	}{
+		{"---", 0},
+		{"A" + contextSeparator + "B", 0},
+		{"A", 1},
+		{"B", 2},
+	} {
+		gate.Condition = "包含「" + tc.fragment + "」"
+		got, err := compareShadow(run, before, Workflow{Steps: []Step{a, b, gate}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := got.After[2]
+		if got.FirstDivergence != 3 || !*row.Decision || row.Match != tc.fragment || row.EvidenceStep != tc.step {
+			t.Errorf("fragment %q, want source %d: %+v", tc.fragment, tc.step, row)
+		}
+	}
+}
+
 func TestShadowPreservesDecisionsOnlyForIdenticalInputs(t *testing.T) {
 	a := Step{ID: "task", Kind: StepAgent}
 	gate := Step{ID: "gate", Kind: StepCondition, Condition: "Can we ship?"}
