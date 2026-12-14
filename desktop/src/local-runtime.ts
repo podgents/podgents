@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 
 import { resolveAgentCursorAssets, type AgentCursorSession, type AgentCursorStyle } from "./agent-cursor";
 import { bundledPiDir, piScript, readPiVersion } from "./lib/pi-versions";
+import { getCachedUserShellPath, mergeEnvPath, warmUserShellPath } from "./shell-path";
 
 /**
  * Runtime bundled with the desktop app: a Daemon plus the Pi client, both shipped inside the
@@ -145,6 +146,8 @@ export interface LocalRuntimeOptions {
   onAgentDesktopSession?: (sessionId: string | null) => void;
   /** Invoked whenever local runtime state changes (enrollment, disconnect, daemon revocation, exit). */
   onStatus?: (status: LocalRuntimeStatus) => void;
+  /** Resolves the user's login shell PATH; injectable for unit tests. */
+  resolveUserShellPath?: () => string;
 }
 
 const RESTART_DELAY_MS = 5_000;
@@ -241,6 +244,7 @@ export class LocalRuntime {
   async statusWithDeviceId(): Promise<LocalRuntimeStatus> {
     if (this.available() && !this.deviceIdResolved) {
       this.deviceIdResolved = true;
+      await this.prepareShellPath();
       this.cachedDeviceId = await readDaemonDeviceId(this.daemonPath(), this.childEnv());
     }
     return this.status();
@@ -249,11 +253,13 @@ export class LocalRuntime {
   /** Starts the runtime for an existing enrollment; called once when the shell boots. */
   async start(): Promise<void> {
     if (!this.available()) return;
+    await this.prepareShellPath();
     if (!this.deviceIdResolved) {
       this.deviceIdResolved = true;
       this.cachedDeviceId = await readDaemonDeviceId(this.daemonPath(), this.childEnv());
     }
     if (this.registrations().length === 0) return;
+    await this.prepareShellPath();
     await this.prepareAgentCursor();
     this.prepare();
     this.startDaemon();
@@ -326,6 +332,7 @@ export class LocalRuntime {
     if (!serverUrl || !token || !workspaceId || !userId) {
       throw new Error("A server address, connect token, workspace and account are required");
     }
+    await this.prepareShellPath();
     await this.prepareAgentCursor();
     this.prepare();
     // The one-time token goes through the environment, not argv, so it is not visible in `ps`.
@@ -412,6 +419,7 @@ export class LocalRuntime {
     const trimmed = workspaceId.trim();
     if (!trimmed || !this.available()) return { outcome: "not_found" };
 
+    await this.prepareShellPath();
     const exec = this.opts.exec ?? defaultCommand;
     const env = this.childEnv();
     const candidates = new Map<string, number>();
@@ -956,12 +964,26 @@ export class LocalRuntime {
     }
   }
 
+  private async prepareShellPath(): Promise<void> {
+    if (this.platform === "win32" || this.opts.resolveUserShellPath) return;
+    await warmUserShellPath({ platform: this.platform });
+  }
+
   private childEnv(): NodeJS.ProcessEnv {
-    const delimiter = this.platform === "win32" ? ";" : ":";
+    const shellPath =
+      this.platform === "win32"
+        ? ""
+        : (this.opts.resolveUserShellPath?.() ?? getCachedUserShellPath({ platform: this.platform }));
+    const mergedPath = mergeEnvPath({
+      platform: this.platform,
+      prependDirs: [this.binDir],
+      processPath: process.env.PATH,
+      shellPath,
+    });
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PODGENTS_DAEMON_DESKTOP: "1",
-      PATH: [this.binDir, process.env.PATH].filter(Boolean).join(delimiter),
+      PATH: mergedPath,
       // The launcher reuses Electron's own Node to run the pinned bundled Pi build.
       PODGENTS_DESKTOP_NODE: this.nodePath(),
       PODGENTS_DESKTOP_PI_SCRIPT: piScript(bundledPiDir(this.opts.resourcesPath)),
@@ -971,6 +993,11 @@ export class LocalRuntime {
       AGENT_DESKTOP_HOME: path.join(this.dataDir, "agent-desktop"),
       PODGENTS_DESKTOP_CURSOR_OVERLAY: this.desktopCursorOverlay ? "1" : "0",
     };
+    if (this.platform === "win32") {
+      for (const key of Object.keys(env)) {
+        if (key !== "PATH" && key.toLowerCase() === "path") delete env[key];
+      }
+    }
     // Every bundled tool run draws on the session started with the runtime; without one the
     // variable stays off so a shell-level value cannot make runs report to another session.
     if (this.agentCursor) env.AGENT_DESKTOP_SESSION = this.agentCursor.id;

@@ -5,12 +5,18 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	pathProbeBegin = "__PODGENTS_PATH_BEGIN__"
+	pathProbeEnd   = "__PODGENTS_PATH_END__"
 )
 
 // PathResolver resolves the real location of tool executables.
@@ -48,8 +54,10 @@ type PathResolver struct {
 	// copy the user installed elsewhere.
 	SkipDirs []string
 
-	once sync.Once
-	dirs []string
+	once      sync.Once
+	dirs      []string
+	shellOnce sync.Once
+	shellDirs []string
 }
 
 // NewPathResolver builds a resolver.
@@ -62,6 +70,25 @@ var defaultResolver = NewPathResolver()
 // DefaultPathResolver returns the process-wide shared resolver: the shell PATH is read
 // only once, so repeated heartbeat probes do not keep spawning a login shell.
 func DefaultPathResolver() *PathResolver { return defaultResolver }
+
+// CloneWithSkipDirs returns a resolver that reuses this resolver's cached login shell PATH
+// while excluding skipDirs from LookPath results.
+func (r *PathResolver) CloneWithSkipDirs(skipDirs ...string) *PathResolver {
+	if r == nil {
+		r = DefaultPathResolver()
+	}
+	shellDirs := r.shellPathDirs()
+	clone := &PathResolver{
+		Shell:          r.Shell,
+		Home:           r.Home,
+		Timeout:        r.Timeout,
+		LookPathDirect: nil,
+		SkipDirs:       append([]string(nil), skipDirs...),
+		shellDirs:      append([]string(nil), shellDirs...),
+	}
+	clone.shellOnce.Do(func() {})
+	return clone
+}
 
 // LookPath returns the absolute path of an executable.
 func (r *PathResolver) LookPath(binary string) (string, error) {
@@ -155,45 +182,51 @@ func (r *PathResolver) buildDirs() []string {
 	for _, dir := range r.shellPathDirs() {
 		add(dir)
 	}
-	switch runtime.GOOS {
-	case "windows":
-		add(filepath.Join(os.Getenv("APPDATA"), "npm"))
-		add(filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs"))
-	case "darwin":
-		add("/opt/homebrew/bin")
-		add("/opt/homebrew/sbin")
+	for _, dir := range r.systemFallbackDirs() {
+		add(dir)
 	}
-	add("/usr/local/bin")
 	add("/usr/bin")
 	add("/bin")
 	return dirs
 }
 
-// shellPathDirs reads the PATH of the user's interactive login shell.
+// shellPathDirs reads and caches the PATH of the user's interactive login shell.
 //
 // Interactive (-i) rather than login-only (-l): users typically put PATH extensions such as
 // nvm or brew shellenv in .zshrc/.bashrc, which only take effect in an interactive shell.
 // Try both flags once; if neither works, give up and fall back to the common install directories.
 func (r *PathResolver) shellPathDirs() []string {
+	r.shellOnce.Do(func() {
+		r.shellDirs = r.probeShellPathDirs()
+	})
+	return r.shellDirs
+}
+
+func (r *PathResolver) probeShellPathDirs() []string {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
 	shell := strings.TrimSpace(r.Shell)
 	if shell == "" {
-		shell = strings.TrimSpace(os.Getenv("SHELL"))
-	}
-	if shell == "" {
-		shell = "/bin/sh"
+		shell = defaultLoginShell(runtime.GOOS, os.Getenv("SHELL"), executableFile)
 	}
 	timeout := r.Timeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
+	probeCmd := shellPathCommand(shell)
 	for _, flag := range []string{"-ilc", "-lc"} {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		output, err := exec.CommandContext(ctx, shell, flag, `printf %s "$PATH"`).Output()
+		cmd := exec.CommandContext(ctx, shell, flag, probeCmd)
+		cmd.Stdin = nil
+		cmd.Stderr = nil
+		configureShellProbe(cmd)
+		output, err := cmd.Output()
 		cancel()
-		if err != nil && len(output) == 0 {
+		if dirs := parseMarkedPathOutput(string(output)); len(dirs) > 0 {
+			return dirs
+		}
+		if err != nil {
 			continue
 		}
 		if dirs := parsePathOutput(string(output)); len(dirs) > 0 {
@@ -203,17 +236,274 @@ func (r *PathResolver) shellPathDirs() []string {
 	return nil
 }
 
-// parsePathOutput extracts PATH from shell output: interactive shell banners/prompts mix
-// into stdout, so only the last non-empty line is used.
+// defaultLoginShell chooses the login shell binary from $SHELL or OS defaults.
+func defaultLoginShell(goos, envShell string, exists func(string) bool) string {
+	candidates := make([]string, 0, 4)
+	if trimmed := strings.TrimSpace(envShell); trimmed != "" {
+		candidates = append(candidates, trimmed)
+	}
+	if goos == "darwin" {
+		candidates = append(candidates, "/bin/zsh", "/bin/bash", "/bin/sh")
+	} else {
+		candidates = append(candidates, "/bin/bash", "/bin/zsh", "/bin/sh")
+	}
+	for _, candidate := range candidates {
+		if exists == nil || exists(candidate) {
+			return candidate
+		}
+	}
+	return "/bin/sh"
+}
+
+// shellPathCommand returns a shell command that prints PATH wrapped in sentinel markers
+// so rc banners or prompts cannot pollute the extracted directories.
+func shellPathCommand(shell string) string {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(shell)))
+	if base == "fish" {
+		return `printf '\n` + pathProbeBegin + `%s` + pathProbeEnd + `\n' (string join : $PATH)`
+	}
+	return `printf '\n` + pathProbeBegin + `%s` + pathProbeEnd + `\n' "$PATH"`
+}
+
+// parseMarkedPathOutput extracts PATH entries enclosed between the probe sentinel markers.
+func parseMarkedPathOutput(output string) []string {
+	start := strings.LastIndex(output, pathProbeBegin)
+	if start < 0 {
+		return nil
+	}
+	rest := output[start+len(pathProbeBegin):]
+	end := strings.Index(rest, pathProbeEnd)
+	if end < 0 {
+		return nil
+	}
+	raw := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(rest[:end], "\r", ""), "\n", ""))
+	if raw == "" {
+		return nil
+	}
+	return filterAbsPathDirs(filepath.SplitList(raw))
+}
+
+// parsePathOutput extracts PATH from shell output: prefers sentinel-delimited output and
+// falls back to the last non-empty line for simple or stubbed shells.
 func parsePathOutput(output string) []string {
+	if dirs := parseMarkedPathOutput(output); len(dirs) > 0 {
+		return dirs
+	}
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	for index := len(lines) - 1; index >= 0; index-- {
 		line := strings.TrimSpace(lines[index])
 		if line != "" {
-			return filepath.SplitList(line)
+			if dirs := filterAbsPathDirs(filepath.SplitList(line)); len(dirs) > 0 {
+				return dirs
+			}
 		}
 	}
 	return nil
+}
+
+func filterAbsPathDirs(raw []string) []string {
+	seen := make(map[string]bool, len(raw))
+	dirs := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		entry = strings.TrimSpace(entry)
+		if entry == "" || !filepath.IsAbs(entry) {
+			continue
+		}
+		clean := filepath.Clean(entry)
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		dirs = append(dirs, clean)
+	}
+	return dirs
+}
+
+func (r *PathResolver) systemFallbackDirs() []string {
+	switch runtime.GOOS {
+	case "windows":
+		var dirs []string
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			dirs = append(dirs, filepath.Join(appData, "npm"))
+		}
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			dirs = append(dirs, filepath.Join(localAppData, "Programs"))
+		}
+		return dirs
+	case "darwin":
+		return []string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"}
+	default:
+		return []string{"/usr/local/bin", "/usr/local/sbin"}
+	}
+}
+
+// childFallbackDirs returns fallback directories appended to child PATH values when not already
+// present in the process or login shell PATH. User-level directories are included only when they
+// exist on disk, while standard package-manager directories are always retained as fallbacks.
+func (r *PathResolver) childFallbackDirs() []string {
+	var dirs []string
+	home := strings.TrimSpace(r.Home)
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home != "" {
+		for _, rel := range []string{
+			".local/bin",
+			"bin",
+			".npm-global/bin",
+			".bun/bin",
+			".volta/bin",
+			".asdf/shims",
+			".local/share/pnpm",
+			"Library/pnpm",
+			".local/share/mise/shims",
+			".claude/local",
+		} {
+			candidate := filepath.Join(home, rel)
+			if dirExists(candidate) {
+				dirs = append(dirs, candidate)
+			}
+		}
+		dirs = append(dirs, versionedBinDirs(filepath.Join(home, ".nvm", "versions", "node"), "bin")...)
+		dirs = append(dirs, versionedBinDirs(filepath.Join(home, ".fnm", "node-versions"), filepath.Join("installation", "bin"))...)
+	}
+	dirs = append(dirs, r.systemFallbackDirs()...)
+	return dirs
+}
+
+func dirExists(target string) bool {
+	info, err := os.Stat(target)
+	return err == nil && info.IsDir()
+}
+
+// EnrichedPath merges prependDirs, currentPath, the user's cached login shell PATH, and platform
+// fallback directories in priority order with deduplication.
+func (r *PathResolver) EnrichedPath(currentPath string, prependDirs ...string) string {
+	return MergePath(currentPath, prependDirs, r.shellPathDirs(), r.childFallbackDirs())
+}
+
+// InheritProcessPath enriches the current process's PATH with the user's login shell PATH and
+// fallback directories while preserving any higher-priority directories already present.
+func (r *PathResolver) InheritProcessPath() string {
+	current := os.Getenv("PATH")
+	enriched := r.EnrichedPath(current)
+	if enriched != "" && enriched != current {
+		_ = os.Setenv("PATH", enriched)
+	}
+	return enriched
+}
+
+// MergePath builds an ordered, deduplicated PATH string combining priority directories,
+// current process PATH entries, login shell PATH entries, and platform fallback directories.
+func MergePath(currentPath string, prependDirs, shellDirs, fallbackDirs []string) string {
+	return mergePathForOS(runtime.GOOS, os.PathListSeparator, currentPath, prependDirs, shellDirs, fallbackDirs)
+}
+
+func mergePathForOS(goos string, sep rune, currentPath string, prependDirs, shellDirs, fallbackDirs []string) string {
+	seen := make(map[string]bool, 32)
+	result := make([]string, 0, 32)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		key, cleaned := normalizePathEntry(goos, trimmed)
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		result = append(result, cleaned)
+	}
+
+	currentEntries := splitPathList(sep, currentPath)
+	if goos == "windows" {
+		for _, dir := range prependDirs {
+			add(dir)
+		}
+		for _, dir := range currentEntries {
+			add(dir)
+		}
+		for _, dir := range fallbackDirs {
+			add(dir)
+		}
+		return strings.Join(result, string(sep))
+	}
+
+	var currentCustom []string
+	var currentSystem []string
+	for _, dir := range currentEntries {
+		_, cleaned := normalizePathEntry(goos, dir)
+		if isUnixBaseSystemDir(cleaned) {
+			currentSystem = append(currentSystem, cleaned)
+		} else {
+			currentCustom = append(currentCustom, cleaned)
+		}
+	}
+
+	// Priority order on Unix:
+	//  1. Explicit PodGents/tool prepend directories (shims, runtime/bin, tool binary dir).
+	//  2. Non-base entries already present in the process PATH (terminal overrides, runtime/bin).
+	//  3. User login shell PATH in the user's own configured order (nvm, volta, homebrew, etc.).
+	//  4. Platform and user install fallback directories (e.g. /opt/homebrew/bin, /usr/local/bin).
+	//  5. Base system entries from the process PATH and POSIX defaults.
+	for _, dir := range prependDirs {
+		add(dir)
+	}
+	for _, dir := range currentCustom {
+		add(dir)
+	}
+	for _, dir := range shellDirs {
+		add(dir)
+	}
+	for _, dir := range fallbackDirs {
+		add(dir)
+	}
+	for _, dir := range currentSystem {
+		add(dir)
+	}
+	for _, dir := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+		add(dir)
+	}
+	return strings.Join(result, string(sep))
+}
+
+func splitPathList(sep rune, raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, string(sep))
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func normalizePathEntry(goos, raw string) (key string, cleaned string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ""
+	}
+	if goos == "windows" {
+		cleaned = strings.ReplaceAll(trimmed, "/", `\`)
+		for len(cleaned) > 3 && strings.HasSuffix(cleaned, `\`) {
+			cleaned = strings.TrimSuffix(cleaned, `\`)
+		}
+		return strings.ToLower(cleaned), cleaned
+	}
+	cleaned = path.Clean(trimmed)
+	return cleaned, cleaned
+}
+
+func isUnixBaseSystemDir(cleanDir string) bool {
+	switch cleanDir {
+	case "/usr/bin", "/bin", "/usr/sbin", "/sbin":
+		return true
+	default:
+		return false
+	}
 }
 
 // versionedBinDirs returns directories of the form <root>/<version>/<suffix>, newest version first.
@@ -247,6 +537,27 @@ func versionedBinDirs(root, suffix string) []string {
 	return dirs
 }
 
+// EnvWithResolvedPath returns the inherited environment with PATH enriched from resolver's
+// login shell PATH and fallback directories, keeping prependDirs and the binary's directory first
+// in order without duplicates.
+func EnvWithResolvedPath(resolver *PathResolver, binary string, prependDirs ...string) []string {
+	if resolver == nil {
+		resolver = DefaultPathResolver()
+	}
+	env := os.Environ()
+	priority := make([]string, 0, len(prependDirs)+1)
+	for _, dir := range prependDirs {
+		if trimmed := strings.TrimSpace(dir); trimmed != "" {
+			priority = append(priority, trimmed)
+		}
+	}
+	if binDir := filepath.Dir(strings.TrimSpace(binary)); binDir != "" && binDir != "." {
+		priority = append(priority, binDir)
+	}
+	merged := resolver.EnrichedPath(envPathValue(env), priority...)
+	return setEnvPath(env, merged)
+}
+
 // EnvWithBinaryPath returns the inherited environment with the tool's own directory placed
 // first in PATH.
 //
@@ -260,49 +571,70 @@ func EnvWithBinaryPath(binary string) []string {
 	if dir == "" || dir == "." {
 		return env
 	}
-	sep := string(os.PathListSeparator)
-	for index, item := range env {
-		if !strings.HasPrefix(item, "PATH=") {
-			continue
-		}
-		current := strings.TrimPrefix(item, "PATH=")
-		if current == dir || strings.HasPrefix(current, dir+sep) {
-			return env
-		}
-		if current == "" {
-			env[index] = "PATH=" + dir
-		} else {
-			env[index] = "PATH=" + dir + sep + current
-		}
-		return env
-	}
-	return append(env, "PATH="+dir)
+	return PrependPath(env, dir)
 }
 
-// PrependPath puts dir first in the PATH entry of env; replaces an existing entry and never
-// duplicates. Returns env unchanged when dir is empty. Used to make the platform git shim
-// visible to Agent tool processes.
+// PrependPath puts dir first in the PATH entry of env, removing any duplicate occurrences while
+// preserving the order of remaining entries. Returns env unchanged when dir is empty.
 func PrependPath(env []string, dir string) []string {
+	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return env
 	}
-	sep := string(os.PathListSeparator)
-	for index, item := range env {
-		if !strings.HasPrefix(item, "PATH=") {
+	current := envPathValue(env)
+	entries := append([]string{dir}, splitPathList(os.PathListSeparator, current)...)
+	seen := make(map[string]bool, len(entries))
+	deduped := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		key, cleaned := normalizePathEntry(runtime.GOOS, entry)
+		if key == "" || seen[key] {
 			continue
 		}
-		current := strings.TrimPrefix(item, "PATH=")
-		if current == dir || strings.HasPrefix(current, dir+sep) {
-			return env
-		}
-		if current == "" {
-			env[index] = "PATH=" + dir
-		} else {
-			env[index] = "PATH=" + dir + sep + current
-		}
-		return env
+		seen[key] = true
+		deduped = append(deduped, cleaned)
 	}
-	return append(env, "PATH="+dir)
+	return setEnvPath(env, strings.Join(deduped, string(os.PathListSeparator)))
+}
+
+func isPathEnvEntry(item string) bool {
+	key, _, ok := strings.Cut(item, "=")
+	if !ok {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(key, "PATH")
+	}
+	return key == "PATH"
+}
+
+func envPathValue(env []string) string {
+	for _, item := range env {
+		if isPathEnvEntry(item) {
+			_, value, _ := strings.Cut(item, "=")
+			return value
+		}
+	}
+	return ""
+}
+
+func setEnvPath(env []string, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	replaced := false
+	for _, item := range env {
+		if isPathEnvEntry(item) {
+			if !replaced {
+				key, _, _ := strings.Cut(item, "=")
+				out = append(out, key+"="+value)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, item)
+	}
+	if !replaced {
+		out = append(out, "PATH="+value)
+	}
+	return out
 }
 
 // executableFile reports whether path is an executable file; Windows does not check the execute bit.

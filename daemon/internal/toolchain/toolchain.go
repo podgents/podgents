@@ -383,17 +383,19 @@ type appendCapabilityReporter interface {
 
 // Registry resolves adapters and executables by tool.
 type Registry struct {
-	paths    map[tools.Tool]string
-	adapters map[tools.Tool]Adapter
-	lookPath func(string) (string, error)
+	paths        map[tools.Tool]string
+	adapters     map[tools.Tool]Adapter
+	lookPath     func(string) (string, error)
+	pathResolver *tools.PathResolver
 }
 
 // NewRegistry builds from config; empty binary means the tool's default name.
 func NewRegistry(paths map[tools.Tool]string) *Registry {
 	registry := &Registry{
-		paths:    map[tools.Tool]string{},
-		adapters: map[tools.Tool]Adapter{},
-		lookPath: tools.DefaultPathResolver().LookPath,
+		paths:        map[tools.Tool]string{},
+		adapters:     map[tools.Tool]Adapter{},
+		lookPath:     tools.DefaultPathResolver().LookPath,
+		pathResolver: tools.DefaultPathResolver(),
 	}
 	for _, tool := range tools.All() {
 		registry.paths[tool] = strings.TrimSpace(paths[tool])
@@ -435,6 +437,20 @@ func (r *Registry) SetLookPath(fn func(string) (string, error)) {
 	if fn != nil {
 		r.lookPath = fn
 	}
+}
+
+// SetPathResolver overrides the PathResolver used to enrich child process PATH values.
+func (r *Registry) SetPathResolver(resolver *tools.PathResolver) {
+	if resolver != nil {
+		r.pathResolver = resolver
+	}
+}
+
+func (r *Registry) resolver() *tools.PathResolver {
+	if r != nil && r.pathResolver != nil {
+		return r.pathResolver
+	}
+	return tools.DefaultPathResolver()
 }
 
 // Binary returns the tool executable path; returns a readable reason when not installed.

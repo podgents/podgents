@@ -238,7 +238,7 @@ func (q *QuotaDetector) runUsageCommand(ctx context.Context, binary string, args
 
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
-	env := append(EnvWithBinaryPath(binary), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	env := append(EnvWithResolvedPath(q.PathResolver, binary), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	if runtime.GOOS != "windows" {
 		env = PrependPath(env, dir)
 		env = append(env, "BROWSER="+filepath.Join(dir, "open"))

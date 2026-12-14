@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -841,4 +843,96 @@ func TestRuntimeSkillFlags(t *testing.T) {
 			t.Fatalf("no toggles must not add an override: %v", args)
 		}
 	})
+}
+
+func TestRunnerInheritsUserShellPathUnderMinimalGUIEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX login shell test")
+	}
+	home := t.TempDir()
+	workDir := t.TempDir()
+	logDir := t.TempDir()
+	shimDir := filepath.Join(home, "data", "bin")
+	cliDir := filepath.Join(home, "app", "runtime", "bin")
+	shellBinDir := filepath.Join(home, "fake-homebrew", "bin")
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli", "bin")
+	for _, dir := range []string{shimDir, cliDir, shellBinDir, agyDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fakeNode := filepath.Join(shellBinDir, "node")
+	if err := os.WriteFile(fakeNode, []byte("#!/bin/sh\necho 'v24.7.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeShell := filepath.Join(home, "fake-shell")
+	shellScript := "#!/bin/sh\nprintf '\\n__PODGENTS_PATH_BEGIN__%s__PODGENTS_PATH_END__\\n' '" + shellBinDir + ":/usr/bin:/bin'\n"
+	if err := os.WriteFile(fakeShell, []byte(shellScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake executor script simulating a tool (e.g. agy) that needs `node` from the user's shell PATH.
+	capturedPathFile := filepath.Join(home, "captured-path.txt")
+	capturedNodeFile := filepath.Join(home, "captured-node.txt")
+	fakeTool := filepath.Join(agyDir, "fake-tool")
+	toolScript := "#!/bin/sh\n" +
+		"printf '%s' \"$PATH\" > '" + capturedPathFile + "'\n" +
+		"node -v > '" + capturedNodeFile + "'\n" +
+		"echo 'ok'\n"
+	if err := os.WriteFile(fakeTool, []byte(toolScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a minimal macOS/Linux GUI process environment with duplicated runtime/bin.
+	t.Setenv("PATH", cliDir+":/usr/bin:/bin:/usr/sbin:/sbin")
+	resolver := &tools.PathResolver{Home: home, Shell: fakeShell, Timeout: 2 * time.Second, LookPathDirect: exec.LookPath}
+	registry := NewRegistry(map[tools.Tool]string{tools.TraeCLI: fakeTool})
+	registry.SetLookPath(resolver.LookPath)
+	registry.SetPathResolver(resolver)
+
+	run, err := registry.Start(context.Background(), tools.TraeCLI, Request{
+		Dir:     workDir,
+		Prompt:  "check path",
+		ShimDir: shimDir,
+		CLIDir:  cliDir,
+	}, logDir)
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	for range run.Events() {
+	}
+	if err := run.Wait(); err != nil {
+		t.Fatalf("tool run failed (node likely not found on PATH): %v", err)
+	}
+
+	gotNode, err := os.ReadFile(capturedNodeFile)
+	if err != nil {
+		t.Fatalf("read captured node output: %v", err)
+	}
+	if strings.TrimSpace(string(gotNode)) != "v24.7.0" {
+		t.Fatalf("node -v = %q, want v24.7.0", strings.TrimSpace(string(gotNode)))
+	}
+
+	gotPathRaw, err := os.ReadFile(capturedPathFile)
+	if err != nil {
+		t.Fatalf("read captured PATH: %v", err)
+	}
+	parts := filepath.SplitList(string(gotPathRaw))
+	if len(parts) < 4 || parts[0] != shimDir || parts[1] != cliDir || parts[2] != agyDir || parts[3] != shellBinDir {
+		t.Fatalf("child PATH ordering mismatch: %v", parts)
+	}
+	if runtime.GOOS == "darwin" && !slices.Contains(parts, "/opt/homebrew/bin") {
+		t.Fatalf("child PATH missing /opt/homebrew/bin fallback on darwin: %v", parts)
+	}
+	if !slices.Contains(parts, "/usr/local/bin") {
+		t.Fatalf("child PATH missing /usr/local/bin fallback: %v", parts)
+	}
+	seen := map[string]bool{}
+	for _, entry := range parts {
+		if seen[entry] {
+			t.Fatalf("child PATH contains duplicate entry %q: %v", entry, parts)
+		}
+		seen[entry] = true
+	}
 }

@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { getCachedUserShellPath, mergeEnvPath } from "./shell-path";
+
 /**
  * Coordinates the optional isolated Linux virtual desktop via the bundled Daemon CLI,
  * streaming preparation progress to the renderer and keeping stream tokens out of main-window IPC.
@@ -74,6 +76,8 @@ export interface VirtualDesktopControllerOptions {
   ) => Promise<{ stdout: string; stderr: string }>;
   /** Invoked whenever virtual desktop status or preparation progress changes. */
   onStatus?: (status: VirtualDesktopStatus) => void;
+  /** Resolves the user's login shell PATH; injectable for unit tests. */
+  resolveUserShellPath?: () => string;
 }
 
 const execFileAsync = promisify(execFile);
@@ -226,10 +230,31 @@ export class VirtualDesktopController {
     return [...prefix, "--config", this.configPath, "--data-dir", this.opts.runtimeDataDir, ...subArgs];
   }
 
+  private childEnv(): NodeJS.ProcessEnv {
+    const platform = this.opts.platform ?? process.platform;
+    const shellPath =
+      platform === "win32"
+        ? ""
+        : (this.opts.resolveUserShellPath?.() ?? getCachedUserShellPath({ platform }));
+    const mergedPath = mergeEnvPath({
+      platform,
+      prependDirs: [path.dirname(this.opts.daemonBinary)],
+      processPath: process.env.PATH,
+      shellPath,
+    });
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: mergedPath };
+    if (platform === "win32") {
+      for (const key of Object.keys(env)) {
+        if (key !== "PATH" && key.toLowerCase() === "path") delete env[key];
+      }
+    }
+    return env;
+  }
+
   private async runCli(subArgs: string[], timeout: number): Promise<{ stdout: string; stderr: string }> {
     const args = this.baseArgs(subArgs);
     const runner = this.opts.exec ?? ((cmd, a, o) => execFileAsync(cmd, a, o));
-    return runner(this.opts.daemonBinary, args, { env: process.env, timeout });
+    return runner(this.opts.daemonBinary, args, { env: this.childEnv(), timeout });
   }
 
   private runStreamingAction(
@@ -266,7 +291,7 @@ export class VirtualDesktopController {
 
     return new Promise((resolve, reject) => {
       const child = spawn(this.opts.daemonBinary, args, {
-        env: process.env,
+        env: this.childEnv(),
         stdio: ["ignore", "pipe", "pipe"],
       });
       this.activeChild = child;

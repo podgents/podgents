@@ -118,6 +118,54 @@ describe("桌面端本地运行时", () => {
     expect(env.PATH?.split(":").at(0)).toContain(path.join("runtime", "bin"));
   });
 
+  it("在精简 GUI PATH 下合并用户 login shell PATH，保留 runtime/bin 优先级并去重", async () => {
+    const previousPath = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    try {
+      const sent: NodeJS.ProcessEnv[] = [];
+      const { runtime, resources } = makeRuntime({
+        resolveUserShellPath: () => "/Users/dev/.nvm/versions/node/v24.3.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin",
+        spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+          sent.push(options.env);
+          return { on: vi.fn(), kill: vi.fn(() => true) };
+        }) as never,
+      });
+      await runtime.enable(input);
+
+      const parts = (sent[0]?.PATH ?? "").split(":");
+      expect(parts[0]).toBe(path.join(resources, "runtime", "bin"));
+      expect(parts[1]).toBe("/Users/dev/.nvm/versions/node/v24.3.0/bin");
+      expect(parts[2]).toBe("/opt/homebrew/bin");
+      expect(new Set(parts).size).toBe(parts.length);
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  });
+
+  it("login shell 读取失败时仍对 /opt/homebrew/bin 与 /usr/local/bin 兜底", async () => {
+    const previousPath = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    try {
+      const sent: NodeJS.ProcessEnv[] = [];
+      const { runtime, resources } = makeRuntime({
+        resolveUserShellPath: () => "",
+        spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+          sent.push(options.env);
+          return { on: vi.fn(), kill: vi.fn(() => true) };
+        }) as never,
+      });
+      await runtime.enable(input);
+
+      const parts = (sent[0]?.PATH ?? "").split(":");
+      expect(parts[0]).toBe(path.join(resources, "runtime", "bin"));
+      expect(parts).toContain("/opt/homebrew/bin");
+      expect(parts).toContain("/usr/local/bin");
+      expect(parts.indexOf("/opt/homebrew/bin")).toBeLessThan(parts.indexOf("/usr/bin"));
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  });
+
   it("桌面全局光标开关实时生效且不重启正在运行的 Daemon", async () => {
     const sent: NodeJS.ProcessEnv[] = [];
     const sessionIds: Array<string | null> = [];
