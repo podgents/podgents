@@ -1095,27 +1095,50 @@ func (ex *execution) waitForWorkItem(workID, recordID string) (string, error) {
 	}
 }
 
+// chainRunsCTE resolves every work item in a step's causal handoff chain and every
+// run that executed them, either directly via runs.work_item_id or after being
+// absorbed into an in-flight run via a consumed run_inputs record.
+const chainRunsCTE = `
+	WITH RECURSIVE chain AS (
+		SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
+		UNION
+		SELECT w.id
+		FROM chain c
+		LEFT JOIN runs r
+		  ON r.workspace_id = $1 AND r.work_item_id = c.id
+		LEFT JOIN run_inputs ri
+		  ON ri.workspace_id = $1 AND ri.work_item_id = c.id AND ri.state = 'consumed'
+		JOIN topic_handoffs h
+		  ON h.workspace_id = $1
+		 AND (h.source_run_id = r.id OR h.source_run_id = ri.run_id)
+		JOIN topic_work_items w
+		  ON w.workspace_id = h.workspace_id AND w.trigger_handoff_id = h.id
+	),
+	chain_runs AS (
+		SELECT r.id
+		FROM runs r
+		JOIN chain c ON c.id = r.work_item_id
+		WHERE r.workspace_id = $1
+		UNION
+		SELECT ri.run_id AS id
+		FROM run_inputs ri
+		JOIN chain c ON c.id = ri.work_item_id
+		WHERE ri.workspace_id = $1 AND ri.state = 'consumed'
+	)`
+
 // chainState counts the work items and runs a step is still waiting on. The chain
 // follows handoffs, so a group step settles only after every handoff it caused.
 func (s *Service) chainState(ctx context.Context, workspaceID, workID string) (int, int, int, error) {
 	var pending, active, runs int
-	err := s.pool.QueryRow(ctx, `
-		WITH RECURSIVE chain AS (
-			SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
-			UNION
-			SELECT w.id
-			FROM topic_work_items w
-			JOIN topic_handoffs h ON h.id = w.trigger_handoff_id AND h.workspace_id = w.workspace_id
-			JOIN runs r ON r.id = h.source_run_id AND r.workspace_id = h.workspace_id
-			JOIN chain c ON r.work_item_id = c.id
-		)
+	err := s.pool.QueryRow(ctx, chainRunsCTE+`
 		SELECT
 			(SELECT count(*) FROM topic_work_items
-			  WHERE id IN (SELECT id FROM chain) AND state IN ('pending', 'claimed')),
+			  WHERE workspace_id = $1 AND id IN (SELECT id FROM chain) AND state IN ('pending', 'claimed')),
 			(SELECT count(*) FROM runs
-			  WHERE work_item_id IN (SELECT id FROM chain)
+			  WHERE workspace_id = $1 AND id IN (SELECT id FROM chain_runs)
 			    AND state IN ('queued', 'leased', 'running', 'waiting')),
-			(SELECT count(*) FROM runs WHERE work_item_id IN (SELECT id FROM chain))`,
+			(SELECT count(*) FROM runs
+			  WHERE workspace_id = $1 AND id IN (SELECT id FROM chain_runs))`,
 		workspaceID, workID).Scan(&pending, &active, &runs)
 	if err != nil {
 		return 0, 0, 0, unavailable()
@@ -1125,24 +1148,16 @@ func (s *Service) chainState(ctx context.Context, workspaceID, workID string) (i
 
 // collectRuns renders the outcome of a settled chain as the step's output.
 func (s *Service) collectRuns(ctx context.Context, workspaceID, workID string) (string, error) {
-	rows, err := s.pool.Query(ctx, `
-		WITH RECURSIVE chain AS (
-			SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
-			UNION
-			SELECT w.id
-			FROM topic_work_items w
-			JOIN topic_handoffs h ON h.id = w.trigger_handoff_id AND h.workspace_id = w.workspace_id
-			JOIN runs r ON r.id = h.source_run_id AND r.workspace_id = h.workspace_id
-			JOIN chain c ON r.work_item_id = c.id
-		)
+	rows, err := s.pool.Query(ctx, chainRunsCTE+`
 		SELECT r.state, coalesce(r.failure_reason, ''), coalesce(r.failure_detail, ''),
 		       coalesce(r.result_outcome, ''), coalesce(a.name, ''),
 		       coalesce(m.body, '')
 		FROM runs r
-		JOIN chain c ON c.id = r.work_item_id
+		JOIN chain_runs cr ON cr.id = r.id
 		LEFT JOIN agents a ON a.id = r.agent_id AND a.workspace_id = r.workspace_id
 		LEFT JOIN topic_messages m ON m.id = r.result_message_id
 		  AND m.workspace_id = r.workspace_id AND m.topic_id = r.topic_id
+		WHERE r.workspace_id = $1
 		ORDER BY r.created_at`, workspaceID, workID)
 	if err != nil {
 		return "", unavailable()
