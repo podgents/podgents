@@ -196,6 +196,24 @@
   .strip-scroll::-webkit-scrollbar {
     display: none;
   }
+
+  /* Wide touch devices cannot hover to expand the icon rail; keep the hover-expand sidebar fixed expanded. */
+  @media (hover: none) and (min-width: 761px) {
+    [data-slot="sidebar"][data-hover-expand="true"] [data-slot="sidebar-gap"],
+    [data-slot="sidebar"][data-hover-expand="true"] [data-slot="sidebar-panel"] {
+      width: var(--sidebar-width);
+    }
+
+    [data-slot="sidebar"][data-hover-expand="true"] [data-slot="sidebar-panel"] {
+      box-shadow: none;
+    }
+
+    [data-slot="sidebar"][data-hover-expand="true"] [data-sidebar="group-label"],
+    [data-slot="sidebar"][data-hover-expand="true"] [data-sidebar="menu-label"] {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
 }
 
 /* Scale only, never transform, for Radix popper overlays. */
