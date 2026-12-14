@@ -10,7 +10,10 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
-const stageRunRetention = 30 * time.Minute
+const (
+	stageRunRetention       = 30 * time.Minute
+	staleActiveRunRetention = 2 * time.Hour
+)
 
 // stageRunMetadata describes one local run's topic, agent, and browser session ownership so the
 // desktop live stage watcher can attribute browser, desktop, and virtual desktop sessions.
@@ -23,6 +26,7 @@ type stageRunMetadata struct {
 	AgentName      string     `json:"agent_name,omitempty"`
 	BrowserSession string     `json:"browser_session,omitempty"`
 	DesktopSession string     `json:"desktop_session,omitempty"`
+	DaemonPID      int        `json:"daemon_pid,omitempty"`
 	Active         bool       `json:"active"`
 	StartedAt      time.Time  `json:"started_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
@@ -98,6 +102,7 @@ func (e *Executor) recordStageRunStart(lease *v1.RunLease, workspaceID string) f
 		AgentName:      strings.TrimSpace(lease.AgentName),
 		BrowserSession: resolveBrowserSession(lease),
 		DesktopSession: strings.TrimSpace(os.Getenv("AGENT_DESKTOP_SESSION")),
+		DaemonPID:      os.Getpid(),
 		Active:         true,
 		StartedAt:      now,
 		UpdatedAt:      now,
@@ -137,6 +142,8 @@ func pruneExpiredStageRuns(dir string, now time.Time) {
 		return
 	}
 	cutoff := now.Add(-stageRunRetention)
+	staleActiveCutoff := now.Add(-staleActiveRunRetention)
+	currentPID := os.Getpid()
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -150,7 +157,10 @@ func pruneExpiredStageRuns(dir string, now time.Time) {
 		if json.Unmarshal(raw, &meta) != nil {
 			continue
 		}
-		if !meta.Active && meta.UpdatedAt.Before(cutoff) {
+		staleOrphan := meta.Active &&
+			((meta.DaemonPID > 0 && meta.DaemonPID != currentPID && meta.UpdatedAt.Before(cutoff)) ||
+				(meta.DaemonPID <= 0 && meta.UpdatedAt.Before(staleActiveCutoff)))
+		if (!meta.Active && meta.UpdatedAt.Before(cutoff)) || staleOrphan {
 			_ = os.Remove(fullPath)
 		}
 	}

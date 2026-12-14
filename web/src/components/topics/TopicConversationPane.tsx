@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, BookmarkCheck, ChevronDown, MessageSquare, Monitor, MoreHorizontal, PanelRight, Pencil, Search, Square, X } from "lucide-react";
+import { ArrowLeft, BookmarkCheck, ChevronDown, Maximize2, MessageSquare, Monitor, MoreHorizontal, PanelRight, Pencil, Search, Square, X } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -87,6 +87,7 @@ import type { PresenceState } from "@/lib/presence";
 import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
 import { applyWorkStates, describeWorkItems, type WorkProgress } from "@/lib/workQueue";
 import { useOptionalNotifications } from "@/providers/notifications";
+import type { TopicDrawerStageRequest } from "@/providers/topicDrawer";
 import { useUnread } from "@/providers/unread";
 import type { EventEnvelope } from "@contracts/event-envelope";
 
@@ -128,6 +129,12 @@ export interface TopicConversationPaneProps {
   embedded?: boolean;
   /** Initial open state for the right-hand TopicDetail column. */
   defaultDetailOpen?: boolean;
+  /** Optional imperative request to open the embedded live stage panel on a specific agent or surface. */
+  stageRequest?: TopicDrawerStageRequest | null;
+  /** Reports when either the embedded stage or detail side column is visible so a drawer host can resize. */
+  onSidePanelChange?: (open: boolean) => void;
+  /** Optional expand button placed in the header action row when embedded in a global drawer. */
+  onExpandFullPage?: (topicId: string) => void;
   /** Parent list loading/failure passed from split view. */
   listLoading?: boolean;
   listFailure?: ApiFailure | null;
@@ -173,6 +180,9 @@ export function TopicConversationPane({
   allowEmptyNewStage = false,
   embedded = false,
   defaultDetailOpen = false,
+  stageRequest = null,
+  onSidePanelChange,
+  onExpandFullPage,
   listLoading = false,
   listFailure = null,
   keepUnselected = false,
@@ -266,14 +276,23 @@ export function TopicConversationPane({
   // A narrow embedded pane cannot show the detail column, so an initial detail request opens the drawer instead.
   const drawerStartsOpen = (compact: boolean) => embedded && defaultDetailOpen && compact;
   const [detailOpen, setDetailOpen] = useState(defaultDetailOpen);
-  const [stageOpen, setStageOpen] = useState(false);
+  const [stageOpen, setStageOpen] = useState(() => Boolean(stageRequest && !compactDetail));
   const [stageExpanded, setStageExpanded] = useState(false);
   const [stageDrawerOpen, setStageDrawerOpen] = useState(false);
-  const [selectedStageAgentId, setSelectedStageAgentId] = useState<string | null>(null);
-  const [stageSurface, setStageSurface] = useState<TopicStageSurface>("browser");
+  const [selectedStageAgentId, setSelectedStageAgentId] = useState<string | null>(
+    () => stageRequest?.agentId ?? null,
+  );
+  const [stageSurface, setStageSurface] = useState<TopicStageSurface>(() => stageRequest?.surface ?? "browser");
   const [takeoverTarget, setTakeoverTarget] = useState<{ takeoverId: string; sessionName: string } | null>(null);
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const dismissedLocalActivityRef = useRef(0);
+  const explicitStageLockRef = useRef<{ pendingTopic: boolean; activityAt: number }>({
+    pendingTopic: Boolean(stageRequest),
+    activityAt: 0,
+  });
+  const topicLoadedRef = useRef(Boolean(topic));
+  topicLoadedRef.current = Boolean(topic);
+  const latestLocalActivityAtRef = useRef(0);
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [decisionsOpen, setDecisionsOpen] = useState(false);
   const [decisionEditor, setDecisionEditor] = useState<{
@@ -314,6 +333,7 @@ export function TopicConversationPane({
     setTakeoverTarget(null);
     setTakeoverBusyId(null);
     dismissedLocalActivityRef.current = 0;
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: 0 };
     setSearching(false);
     setQuery("");
     setDecisionsOpen(false);
@@ -322,6 +342,25 @@ export function TopicConversationPane({
     setHighlightedMessageId(null);
     decisionWithdrawCursorRef.current = stream.cursor;
   }, [embedded, defaultDetailOpen, topicId]);
+
+  // Apply explicit live-stage focus requests (e.g. from the topbar status icon) after topic resets settle.
+  useEffect(() => {
+    if (!stageRequest) return;
+    explicitStageLockRef.current = {
+      pendingTopic: !topicLoadedRef.current,
+      activityAt: latestLocalActivityAtRef.current,
+    };
+    if (stageRequest.agentId) setSelectedStageAgentId(stageRequest.agentId);
+    if (stageRequest.surface) setStageSurface(stageRequest.surface);
+    if (stageDisplayMode === "embedded") {
+      if (compactDetailRef.current) {
+        setStageDrawerOpen(true);
+      } else {
+        setDetailOpen(false);
+        setStageOpen(true);
+      }
+    }
+  }, [stageRequest, stageDisplayMode, topicId]);
 
   useEffect(() => {
     if (stream.cursor <= decisionWithdrawCursorRef.current) return;
@@ -974,6 +1013,7 @@ export function TopicConversationPane({
 
   const hasActiveLocalTopicSession = topicLocalSessions.some((s) => s.active);
   const latestLocalActivityAt = topicLocalSessions.reduce((max, item) => Math.max(max, item.updatedAt ?? 0), 0);
+  latestLocalActivityAtRef.current = latestLocalActivityAt;
   const useNativeFloatingStage = Boolean(isLocalDesktopHost && desktopBridge && stageDisplayMode === "window");
 
   const prevStageModeRef = useRef<StageDisplayMode>(stageDisplayMode);
@@ -993,10 +1033,23 @@ export function TopicConversationPane({
   }, [useNativeFloatingStage]);
 
   // Follow fresh local browser/desktop/vdesktop activity when the embedded topic stage panel is already open,
-  // without popping open a collapsed sidebar or floating overlay automatically.
+  // preserving explicit session picks until genuinely newer activity arrives.
   useEffect(() => {
     if (!topic || stageDisplayMode !== "embedded") return;
-    if (!hasActiveLocalTopicSession || latestLocalActivityAt <= dismissedLocalActivityRef.current) return;
+    if (!hasActiveLocalTopicSession) return;
+    if (explicitStageLockRef.current.pendingTopic) {
+      explicitStageLockRef.current = {
+        pendingTopic: false,
+        activityAt: latestLocalActivityAt,
+      };
+      return;
+    }
+    if (
+      latestLocalActivityAt <= dismissedLocalActivityRef.current ||
+      latestLocalActivityAt <= explicitStageLockRef.current.activityAt
+    ) {
+      return;
+    }
     const newest = topicLocalSessions.find((s) => s.active);
     if (!newest) return;
     if (newest.agentId) setSelectedStageAgentId(newest.agentId);
@@ -1004,6 +1057,16 @@ export function TopicConversationPane({
     else if (newest.kind === "desktop") setStageSurface("desktop");
     else if (newest.kind === "browser") setStageSurface("browser");
   }, [topic, stageDisplayMode, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
+
+  const handleSelectStageAgent = useCallback((agentId: string) => {
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: latestLocalActivityAtRef.current };
+    setSelectedStageAgentId(agentId);
+  }, []);
+
+  const handleSelectStageSurface = useCallback((surface: TopicStageSurface) => {
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: latestLocalActivityAtRef.current };
+    setStageSurface(surface);
+  }, []);
 
   const primaryActiveTakeover = useMemo(() => {
     if (takeoverTarget?.takeoverId) {
@@ -1484,6 +1547,10 @@ export function TopicConversationPane({
   const resourcesPending = Boolean(topic) && !topicResources.settled;
   const detailPending = detailVisible && Boolean(topicId) && !conversation.failure && (!topic || resourcesPending);
   const showDetailColumn = !isCreating && detailVisible && Boolean(topicId) && (Boolean(topic) || detailPending);
+
+  useEffect(() => {
+    onSidePanelChange?.(showEmbeddedStageColumn || showDetailColumn);
+  }, [onSidePanelChange, showEmbeddedStageColumn, showDetailColumn]);
   const showNewStage =
     isCreating || (allowEmptyNewStage && !topicId && !keepUnselected && !failure && !conversation.loading && !listLoading);
 
@@ -1837,6 +1904,17 @@ export function TopicConversationPane({
                       </Menu>
                     </span>
                   ) : null}
+                  {embedded && onExpandFullPage && topic ? (
+                    <button
+                      type="button"
+                      className="icon-btn hidden desk:inline-flex"
+                      title={t("topics.drawer.expandPage")}
+                      aria-label={t("topics.drawer.expandPage")}
+                      onClick={() => onExpandFullPage(topic.id)}
+                    >
+                      <Maximize2 className="ic" aria-hidden="true" />
+                    </button>
+                  ) : null}
                   {onClose ? (
                     <button
                       type="button"
@@ -2059,12 +2137,12 @@ export function TopicConversationPane({
           <TopicStagePanel
             agents={stageAgents}
             selectedAgentId={effectiveStageAgent?.id ?? null}
-            onSelectAgent={setSelectedStageAgentId}
+            onSelectAgent={handleSelectStageAgent}
             displayMode={stageDisplayMode}
             onDisplayModeChange={handleStageModeChange}
             surface={resolvedStageSurface}
             surfaces={availableSurfaces}
-            onSurfaceChange={setStageSurface}
+            onSurfaceChange={handleSelectStageSurface}
             remoteStage={remoteStage}
             onExpand={() => setStageExpanded(true)}
             onSaveScreenshot={() => void handleSaveStageScreenshot()}
@@ -2115,10 +2193,10 @@ export function TopicConversationPane({
           topicTitle={topic.title}
           agent={effectiveStageAgent}
           agents={stageAgents}
-          onSelectAgent={setSelectedStageAgentId}
+          onSelectAgent={handleSelectStageAgent}
           surface={resolvedStageSurface}
           surfaces={availableSurfaces}
-          onSurfaceChange={setStageSurface}
+          onSurfaceChange={handleSelectStageSurface}
           remoteStage={remoteStage}
           onDockEmbedded={() => handleStageModeChange("embedded")}
           onToggleExpanded={(next) => {
@@ -2139,12 +2217,12 @@ export function TopicConversationPane({
             className="border-l-0"
             agents={stageAgents}
             selectedAgentId={effectiveStageAgent?.id ?? null}
-            onSelectAgent={setSelectedStageAgentId}
+            onSelectAgent={handleSelectStageAgent}
             displayMode={stageDisplayMode}
             onDisplayModeChange={handleStageModeChange}
             surface={resolvedStageSurface}
             surfaces={availableSurfaces}
-            onSurfaceChange={setStageSurface}
+            onSurfaceChange={handleSelectStageSurface}
             remoteStage={remoteStage}
             onExpand={() => {
               setStageDrawerOpen(false);
