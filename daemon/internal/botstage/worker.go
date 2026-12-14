@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -467,6 +468,7 @@ func (w *Worker) relayStreamWS(
 	}()
 
 	liveURL := disc.URL
+	var lastDecodeErrLog time.Time
 	for ctx.Err() == nil {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
@@ -476,22 +478,44 @@ func (w *Worker) relayStreamWS(
 			continue
 		}
 		var msg struct {
-			Type     string `json:"type"`
-			Seq      *int64 `json:"seq,omitempty"`
-			Data     string `json:"data,omitempty"`
-			URL      string `json:"url,omitempty"`
+			Type string `json:"type"`
+			Seq  *int64 `json:"seq,omitempty"`
+			Data string `json:"data,omitempty"`
+			URL  string `json:"url,omitempty"`
+			Tabs []struct {
+				Active bool   `json:"active"`
+				URL    string `json:"url,omitempty"`
+			} `json:"tabs,omitempty"`
 			Metadata *struct {
-				DeviceWidth  int `json:"deviceWidth"`
-				DeviceHeight int `json:"deviceHeight"`
+				// CDP screencast metadata serializes viewport dimensions as JSON floats (e.g. 1280.0).
+				DeviceWidth  float64 `json:"deviceWidth"`
+				DeviceHeight float64 `json:"deviceHeight"`
 			} `json:"metadata,omitempty"`
 		}
-		if json.Unmarshal(data, &msg) != nil {
+		if err := json.Unmarshal(data, &msg); err != nil {
+			now := w.opts.Now()
+			if lastDecodeErrLog.IsZero() || now.Sub(lastDecodeErrLog) >= 30*time.Second {
+				w.opts.Logger.Warn("bot_stage_stream_decode_failed",
+					"workspace_id", w.opts.WorkspaceID,
+					"session_id", claim.ID,
+					"session_name", disc.SessionName,
+					"error", err.Error(),
+				)
+				lastDecodeErrLog = now
+			}
 			continue
 		}
 		switch msg.Type {
 		case "url":
 			if strings.TrimSpace(msg.URL) != "" {
 				liveURL = strings.TrimSpace(msg.URL)
+			}
+		case "tabs":
+			for _, tab := range msg.Tabs {
+				if tab.Active && strings.TrimSpace(tab.URL) != "" {
+					liveURL = strings.TrimSpace(tab.URL)
+					break
+				}
 			}
 		case "frame":
 			if msg.Data == "" {
@@ -530,10 +554,14 @@ func (w *Worker) relayStreamWS(
 				continue
 			}
 			frameW, frameH := encoded.Width, encoded.Height
-			if msg.Metadata != nil && msg.Metadata.DeviceWidth > 0 && msg.Metadata.DeviceHeight > 0 {
-				// Preserve logical device viewport coordinates for accurate mouse mapping.
-				frameW = msg.Metadata.DeviceWidth
-				frameH = msg.Metadata.DeviceHeight
+			if msg.Metadata != nil {
+				devW := roundedPositiveInt(msg.Metadata.DeviceWidth)
+				devH := roundedPositiveInt(msg.Metadata.DeviceHeight)
+				if devW > 0 && devH > 0 {
+					// Preserve logical device viewport coordinates for accurate mouse mapping.
+					frameW = devW
+					frameH = devH
+				}
 			}
 			digest := sha256.Sum256(encoded.Data)
 			rt.mu.Lock()
@@ -547,8 +575,10 @@ func (w *Worker) relayStreamWS(
 			}
 
 			title := disc.Title
-			if title == "" {
+			if liveURL != "" {
 				title = FormatBrowserTitle(liveURL, disc.SessionName)
+			} else if title == "" {
+				title = disc.SessionName
 			}
 			ack, postErr := w.client.PostBotStageFrame(ctx, claim.ID, controlplane.BotStageFrameUpload{
 				Status:      "live",
@@ -990,6 +1020,14 @@ func (w *Worker) resolveAgentBrowser() string {
 		return ""
 	}
 	return found
+}
+
+// roundedPositiveInt converts a positive finite float64 pixel dimension to the nearest int.
+func roundedPositiveInt(v float64) int {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1<<20 {
+		return 0
+	}
+	return int(math.Round(v))
 }
 
 func (w *Worker) sleep(ctx context.Context, d time.Duration) {

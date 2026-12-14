@@ -331,6 +331,93 @@ func TestWorkerRelaysStreamFramesInputsAndStopsOnRemoteClose(t *testing.T) {
 	<-done
 }
 
+func TestWorkerRelaysFloatMetadataAndTabsURL(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	ackCh := make(chan int64, 4)
+
+	jpegBytes := makeTestImage(t, 640, 360, false, color.RGBA{R: 25, G: 110, B: 190, A: 255})
+	b64 := base64.StdEncoding.EncodeToString(jpegBytes)
+
+	mockStream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		// Emit raw JSON matching agent-browser's serde_json format with float metadata and tabs payload.
+		tabsPayload := `{"type":"tabs","tabs":[{"active":false,"url":"https://ignored.example.com"},{"active":true,"url":"https://mail.podgents.com/login"}]}`
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(tabsPayload))
+		framePayload := `{"type":"frame","seq":5115,"data":"` + b64 + `","metadata":{"deviceWidth":1280.0,"deviceHeight":633.5,"offsetTop":0.0,"pageScaleFactor":1.0}}`
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(framePayload))
+
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var decoded map[string]any
+			if json.Unmarshal(msg, &decoded) != nil {
+				continue
+			}
+			if decoded["type"] == "ack" {
+				if seq, ok := decoded["seq"].(float64); ok {
+					ackCh <- int64(seq)
+				}
+			}
+		}
+	}))
+	defer mockStream.Close()
+
+	parsedURL, _ := url.Parse(mockStream.URL)
+	runDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(runDir, "bot-float.stream"), []byte(parsedURL.Port()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "bot-float.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client := newFakeStageClient(&controlplane.BotStageSession{
+		ID: "sess-float", AgentID: "agent-1", SessionName: "bot-float", MaxFPS: 4, MaxWidth: 800, Quality: 72,
+	})
+	worker := New(client, Options{
+		MaxSessions:       1,
+		BrowserRunDirs:    []string{runDir},
+		DiscoveryInterval: 50 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		_ = worker.Run(ctx)
+		close(done)
+	}()
+
+	select {
+	case uploaded := <-client.frameCh:
+		if uploaded.Status != "live" || uploaded.Width != 1280 || uploaded.Height != 634 || uploaded.URL != "https://mail.podgents.com/login" || uploaded.Title != "mail.podgents.com" {
+			t.Fatalf("unexpected uploaded frame: %+v", uploaded)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for relayed frame with float metadata")
+	}
+
+	select {
+	case seq := <-ackCh:
+		if seq != 5115 {
+			t.Fatalf("ack seq = %d, want 5115", seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for frame ack")
+	}
+
+	client.markClosed()
+	cancel()
+	<-done
+}
+
 func TestWorkerScreenshotFallbackSingleShot(t *testing.T) {
 	runDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(runDir, "bot-snap.sock"), nil, 0o600); err != nil {
