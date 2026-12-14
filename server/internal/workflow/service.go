@@ -744,9 +744,12 @@ func (s *Service) Delete(ctx context.Context, workspaceID, workflowID, userID st
 		workspaceID, workflowID); err != nil {
 		return unavailable()
 	}
-	if _, err := tx.Exec(ctx, `UPDATE workflow_run_steps g SET status='skipped',finished_at=now(), output=''
-        FROM workflow_runs r WHERE g.run_id=r.id AND r.workspace_id=$1 AND r.workflow_id=$2
-        AND r.status='cancelled' AND g.status='running' AND g.kind='human_gate'`, workspaceID, workflowID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE workflow_run_steps g
+		SET status = CASE WHEN g.status = 'running' THEN 'skipped' ELSE g.status END,
+		    output = CASE WHEN g.status = 'running' THEN '' ELSE g.output END,
+		    finished_at = r.finished_at
+		FROM workflow_runs r WHERE g.run_id = r.id AND r.workspace_id = $1 AND r.workflow_id = $2
+		  AND r.status = 'cancelled' AND g.finished_at IS NULL AND g.kind = 'human_gate'`, workspaceID, workflowID); err != nil {
 		return unavailable()
 	}
 	// Work the recipe already queued stops with it; otherwise deleting the automation still leaves

@@ -212,6 +212,12 @@ func (s *Service) SubmitInteraction(
 		return SubmitInteractionResult{}, err
 	}
 
+	// A retry on this card was already rejected by the interaction check.
+	// A replay here would attach a different message's receipt to this gate.
+	if gate && replyResult.Replayed {
+		return SubmitInteractionResult{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "client_message_id_reused"})
+	}
+
 	if err := s.addPublicParticipant(ctx, tx, topic, actorUserID); err != nil {
 		return SubmitInteractionResult{}, err
 	}

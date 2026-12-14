@@ -79,10 +79,20 @@ func (s *Service) execute(runID, workflowID, workspaceID string) {
 	}
 	leaseToken := s.newLeaseToken()
 	claimCtx, claimCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	tag, err := s.pool.Exec(claimCtx, `UPDATE workflow_runs
-		SET status = 'running', started_at = coalesce(started_at,now()), detached_at = NULL,
+	// The slot is held now. End the gate's budget pause atomically with the
+	// lease claim so a crash or a competing worker cannot charge it twice.
+	tag, err := s.pool.Exec(claimCtx, `WITH claimed AS (
+		UPDATE workflow_runs
+		SET status = 'running', started_at = coalesce(started_at, now()), detached_at = NULL,
 		    lease_owner = $2, lease_expires_at = now() + make_interval(secs => $3)
-		WHERE id = $1 AND status = 'queued' AND (started_at IS NULL) = $4`, runID, leaseToken, s.opts.LeaseTTL.Seconds(), run.StartedAt == nil)
+		WHERE id = $1 AND status = 'queued' AND (started_at IS NULL) = $4
+		RETURNING id
+	), resumed AS (
+		UPDATE workflow_run_steps g SET finished_at = clock_timestamp()
+		FROM claimed WHERE g.run_id = claimed.id AND g.kind = 'human_gate'
+		  AND g.status = 'succeeded' AND g.finished_at IS NULL
+	)
+	SELECT id FROM claimed`, runID, leaseToken, s.opts.LeaseTTL.Seconds(), run.StartedAt == nil)
 	claimCancel()
 	if err != nil || tag.RowsAffected() == 0 {
 		return
@@ -990,6 +1000,15 @@ func (ex *execution) post(body, mention, recordID string) (topic.Message, error)
 		}, topic.RequestMeta{})
 }
 
+// Limit only the rendered handoff, including its ellipsis. The full previous
+// result stays available to conditions, other steps and the run trace.
+func handoffNote(rendered string) string {
+	if utf8.RuneCountInString(rendered) <= maxHandoffNote {
+		return rendered
+	}
+	return truncateRunes(rendered, maxHandoffNote-1)
+}
+
 // handoffStep evaluates the group's routing rules and waits for the resulting
 // work item, including any further handoffs in the same chain.
 func (ex *execution) handoffStep(step Step, note, recordID string) (string, error) {
@@ -1006,7 +1025,7 @@ func (ex *execution) handoffStep(step Step, note, recordID string) (string, erro
 	result, err := ex.service.topics.Handoff(ex.ctx, ex.workflow.WorkspaceID,
 		topic.UserActor(ex.actorID), topic.HandoffInput{
 			TopicID: ex.topicID, FromAgentID: ex.lastAgent, ToAgentID: step.AgentID,
-			Outcome: step.Outcome, Note: note, SourceRunID: sourceRun,
+			Outcome: step.Outcome, Note: handoffNote(note), SourceRunID: sourceRun,
 			AutomationRunID: ex.run.ID,
 			DedupeKey:       fmt.Sprintf("workflow:%s:%d", ex.run.ID, ex.stepSeq),
 		}, topic.RequestMeta{})

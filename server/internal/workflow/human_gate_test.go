@@ -1,9 +1,11 @@
 package workflow
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/podgents/podgents/server/internal/topic"
 )
@@ -25,6 +27,25 @@ func TestHumanGateValidation(t *testing.T) {
 	}
 	if ok, err := ex.evaluate("gate.decision == cancelled"); !ok || err != nil {
 		t.Fatal("failed exact comparison", err)
+	}
+}
+
+func TestHumanGateHandoffNoteLimit(t *testing.T) {
+	value := strings.Repeat("界", 2000)
+	result := GateResult{Decision: "submitted", Values: map[string]any{"answer": value}}
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := execution{last: string(data), gate: &result}
+	for _, instruction := range []string{"Route", "Review {{previous}}"} {
+		note := handoffNote(ex.renderInstruction(instruction))
+		if !utf8.ValidString(note) || utf8.RuneCountInString(note) != maxHandoffNote || !strings.HasSuffix(note, "…") {
+			t.Fatalf("invalid rendered handoff note: %q", note)
+		}
+	}
+	if handoffNote(value) != value || ex.last != string(data) || ex.gate.Values["answer"] != value {
+		t.Fatal("truncated a valid note or the original decision")
 	}
 }
 
@@ -91,12 +112,17 @@ func TestHumanGateReleasesSlotAndReplaysAfterRestart(t *testing.T) {
 	if err := f.answer(run, first, map[string]any{"decision": "cancelled", "note": "confirmed"}); err != nil {
 		t.Fatal(err)
 	}
+	// Two more hours pass after submission, before a replacement worker
+	// claims the continuation. Neither wait consumes the one-minute budget.
+	f.exec(`UPDATE workflow_runs SET started_at=started_at-interval '2 hours',created_at=created_at-interval '2 hours' WHERE id=$1`, run.ID)
+	f.exec(`UPDATE workflow_run_steps SET started_at=started_at-interval '2 hours',created_at=created_at-interval '2 hours',
+        finished_at=finished_at-interval '2 hours' WHERE run_id=$1`, run.ID)
 	s = New(f.pool, f.topics, nil, opts)
 	defer s.Shutdown(f.ctx)
 	f.topics.SetWorkflowEvents(s)
 	s.reconcileInterrupted(f.ctx)
 	run, second := f.waitGate(s, run, "review")
-	if second.Iteration != 2 || first.MessageID == second.MessageID {
+	if second.Iteration != 2 || first.MessageID == second.MessageID || run.Steps[1].FinishedAt == nil || time.Since(*run.Steps[1].FinishedAt) > time.Minute {
 		t.Fatalf("wrong replay: %+v", run)
 	}
 	s.reconcileInterrupted(f.ctx)
@@ -122,6 +148,39 @@ func TestHumanGateReleasesSlotAndReplaysAfterRestart(t *testing.T) {
 	if count != "1" {
 		t.Fatalf("unexpected work count: %s", count)
 	}
+}
+
+func TestHumanGateCannotReuseAnotherCardsReceipt(t *testing.T) {
+	f := newResumeFixture(t, "workflow_gate_receipts")
+	s := New(f.pool, f.topics, nil, Options{})
+	defer s.Shutdown(f.ctx)
+	f.topics.SetWorkflowEvents(s)
+	id := f.createWorkflow("Reviews", []Step{approval("first"), approval("second")})
+	run, err := s.RunNow(f.ctx, f.workspace, id, f.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, first := f.waitGate(s, run, "first")
+	submit := func(step RunStep, clientID, decision string) (topic.SubmitInteractionResult, error) {
+		return f.topics.SubmitInteraction(f.ctx, f.workspace, run.TopicID, step.MessageID, step.BlockID,
+			topic.UserActor(f.userID), topic.SubmitInteractionInput{ClientMessageID: clientID, Payload: map[string]any{"decision": decision}}, topic.RequestMeta{})
+	}
+	a, err := submit(first, "review-1", "confirmed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, second := f.waitGate(s, run, "second")
+	if _, err := submit(second, "review-1", "cancelled"); err == nil || !strings.Contains(errorText(err), "client_message_id_reused") {
+		t.Fatalf("expected conflicting receipt, got %v", err)
+	}
+	b, err := submit(second, "review-2", "cancelled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Interaction.ReplyMessageID == b.Interaction.ReplyMessageID || b.ReplyMessage.Meta["source_message_id"] != second.MessageID {
+		t.Fatalf("wrong gate receipt: %+v", b)
+	}
+	f.waitForRunStatus(run.ID, StatusSucceeded)
 }
 
 func TestHumanGateDeletedWorkflowCannotResume(t *testing.T) {

@@ -187,7 +187,9 @@ func (s *Service) ResolveGateTx(ctx context.Context, tx pgx.Tx, workspaceID stri
 	if err != nil {
 		return nil, invalid("payload", "invalid_payload")
 	}
-	tag, err := tx.Exec(ctx, `UPDATE workflow_run_steps SET status='succeeded',output=$4,finished_at=clock_timestamp()
+	// The interaction records submission time. The gate's wait ends only when
+	// a worker actually claims the queued continuation with a slot.
+	tag, err := tx.Exec(ctx, `UPDATE workflow_run_steps SET status='succeeded',output=$4
 		WHERE workspace_id=$1 AND run_id=$2 AND id=$3 AND kind='human_gate' AND status='running'
 		AND output::jsonb->>'message_id'=$5 AND output::jsonb->>'block_id'=$6`, workspaceID, runID, stepID, string(data), msg.ID, answer.BlockID)
 	if err != nil {
