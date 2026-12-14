@@ -244,15 +244,56 @@ export interface Environment {
   updated_at?: string;
 }
 
+export interface DNSProviderField {
+  key: string;
+  label: string;
+  secret: boolean;
+  required: boolean;
+}
+
+export interface DNSProviderSpec {
+  id: "cloudflare" | "alidns" | "dnspod";
+  name: string;
+  fields: DNSProviderField[];
+}
+
+export interface DNSCredential {
+  id: string;
+  name: string;
+  provider: "cloudflare" | "alidns" | "dnspod";
+  configured: boolean;
+  bound_certificate_count: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface Certificate {
   id: string;
   name: string;
+  source?: "imported" | "acme";
+  challenge_type?: "" | "dns01";
+  acme_directory?: string;
+  acme_email?: string;
+  dns_credential_id?: string | null;
+  dns_credential_name?: string;
+  dns_provider?: string;
+  auto_renew?: boolean;
+  renew_before_days?: number;
+  renewal_status?: "" | "idle" | "issuing" | "renewing" | "succeeded" | "failed";
+  renewal_error?: string;
+  renewal_attempts?: number;
+  last_renewed_at?: string | null;
+  last_renewal_attempt_at?: string | null;
+  next_renewal_at?: string | null;
+  last_sync_status?: "" | "synced" | "partial" | "failed";
+  last_sync_error?: string;
+  last_synced_at?: string | null;
   subject?: string;
   issuer?: string;
   domains: string[];
-  not_before: string;
-  not_after: string;
-  state: "valid" | "expiring" | "expired" | "not_yet_valid";
+  not_before?: string | null;
+  not_after?: string | null;
+  state: "valid" | "expiring" | "expired" | "not_yet_valid" | "pending" | "failed";
   fingerprint_sha256?: string;
   private_key_configured: boolean;
   bound_route_count?: number;
@@ -892,6 +933,45 @@ export function applyIngress(config: ClientConfig, workspaceId: string, ingressI
   );
 }
 
+// DNS Providers & Credentials
+
+export function listDNSProviders(config: ClientConfig, workspaceId: string, signal?: AbortSignal) {
+  return request<DNSProviderSpec[]>(config, workspacePath(workspaceId, "/dns-providers"), { signal });
+}
+
+export function listDNSCredentials(config: ClientConfig, workspaceId: string, signal?: AbortSignal) {
+  return request<DNSCredential[]>(config, workspacePath(workspaceId, "/dns-credentials"), { signal });
+}
+
+export function createDNSCredential(
+  config: ClientConfig,
+  workspaceId: string,
+  body: { name: string; provider: string; credentials: Record<string, string> },
+) {
+  return request<DNSCredential>(config, workspacePath(workspaceId, "/dns-credentials"), { method: "POST", body });
+}
+
+export function updateDNSCredential(
+  config: ClientConfig,
+  workspaceId: string,
+  credentialId: string,
+  body: { name?: string; credentials?: Record<string, string> },
+) {
+  return request<DNSCredential>(
+    config,
+    workspacePath(workspaceId, `/dns-credentials/${encodeURIComponent(credentialId)}`),
+    { method: "PATCH", body },
+  );
+}
+
+export function deleteDNSCredential(config: ClientConfig, workspaceId: string, credentialId: string) {
+  return request<void>(
+    config,
+    workspacePath(workspaceId, `/dns-credentials/${encodeURIComponent(credentialId)}`),
+    { method: "DELETE" },
+  );
+}
+
 // Certificates
 
 export function listCertificates(config: ClientConfig, workspaceId: string, signal?: AbortSignal) {
@@ -904,6 +984,56 @@ export function importCertificate(
   body: { name: string; certificate_pem: string; private_key_pem: string },
 ) {
   return request<Certificate>(config, workspacePath(workspaceId, "/certificates"), { method: "POST", body });
+}
+
+export function issueCertificate(
+  config: ClientConfig,
+  workspaceId: string,
+  body: {
+    name: string;
+    domains: string[];
+    dns_credential_id: string;
+    acme_directory?: string;
+    acme_email?: string;
+    auto_renew?: boolean;
+    renew_before_days?: number;
+  },
+) {
+  return request<Certificate>(config, workspacePath(workspaceId, "/certificates/issue"), { method: "POST", body });
+}
+
+export function updateCertificate(
+  config: ClientConfig,
+  workspaceId: string,
+  certificateId: string,
+  body: {
+    dns_credential_id?: string;
+    acme_email?: string;
+    auto_renew?: boolean;
+    renew_before_days?: number;
+  },
+) {
+  return request<Certificate>(
+    config,
+    workspacePath(workspaceId, `/certificates/${encodeURIComponent(certificateId)}`),
+    { method: "PATCH", body },
+  );
+}
+
+export function renewCertificate(config: ClientConfig, workspaceId: string, certificateId: string) {
+  return request<Certificate>(
+    config,
+    workspacePath(workspaceId, `/certificates/${encodeURIComponent(certificateId)}/renew`),
+    { method: "POST" },
+  );
+}
+
+export function syncCertificate(config: ClientConfig, workspaceId: string, certificateId: string) {
+  return request<Certificate>(
+    config,
+    workspacePath(workspaceId, `/certificates/${encodeURIComponent(certificateId)}/sync`),
+    { method: "POST" },
+  );
 }
 
 export function deleteCertificate(config: ClientConfig, workspaceId: string, certificateId: string) {

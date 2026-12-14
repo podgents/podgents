@@ -1013,15 +1013,18 @@ func (s *Service) ensureTLSSecret(ctx context.Context, endpoint kubeEndpoint, wo
 	if !certificateCoversHost(certificate.Domains, host) {
 		return fmt.Errorf("证书域名不覆盖入口主机 %s", host)
 	}
-	if state := s.certificateState(certificate.NotBefore, certificate.NotAfter); state == "expired" || state == "not_yet_valid" {
-		if state == "not_yet_valid" {
-			return fmt.Errorf("证书尚未生效，不能下发到网关")
-		}
+	switch state := s.certificateState(certificate.NotBefore, certificate.NotAfter, certificate.RenewalStatus); state {
+	case "pending", "failed":
+		return fmt.Errorf("证书尚未签发完成，不能下发到网关")
+	case "not_yet_valid":
+		return fmt.Errorf("证书尚未生效，不能下发到网关")
+	case "expired":
 		return fmt.Errorf("证书已过期，不能下发到网关")
 	}
-	var certificatePEM, keySecretID string
+	var certificatePEM string
+	var keySecretID *string
 	if err := s.pool.QueryRow(ctx, `
-		SELECT certificate_pem, key_secret_id FROM certificates
+		SELECT certificate_pem, key_secret_id::text FROM certificates
 		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
 		workspaceID, certificateID).Scan(&certificatePEM, &keySecretID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1029,7 +1032,10 @@ func (s *Service) ensureTLSSecret(ctx context.Context, endpoint kubeEndpoint, wo
 		}
 		return fmt.Errorf("读取证书失败")
 	}
-	privateKey, err := s.openSecret(ctx, workspaceID, keySecretID)
+	if strings.TrimSpace(certificatePEM) == "" || keySecretID == nil || *keySecretID == "" {
+		return fmt.Errorf("证书内容或私钥尚未就绪")
+	}
+	privateKey, err := s.openSecret(ctx, workspaceID, *keySecretID)
 	if err != nil {
 		return fmt.Errorf("证书私钥不可用")
 	}
@@ -1047,37 +1053,48 @@ func (s *Service) ensureTLSSecret(ctx context.Context, endpoint kubeEndpoint, wo
 			"tls.key": base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(privateKey))),
 		},
 	}
-	var existing struct {
-		Metadata struct {
-			ResourceVersion string `json:"resourceVersion"`
-		} `json:"metadata"`
-	}
-	status, err := endpoint.do(ctx, http.MethodGet, "/api/v1/namespaces/"+namespace+"/secrets/"+name, nil, &existing)
-	if err != nil {
-		return fmt.Errorf("读取 TLS Secret 失败：%w", err)
-	}
-	switch {
-	case status == http.StatusNotFound:
-		status, err = endpoint.do(ctx, http.MethodPost, "/api/v1/namespaces/"+namespace+"/secrets", body, nil)
+	for attempt := 0; attempt < 2; attempt++ {
+		var existing struct {
+			Metadata struct {
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
+		}
+		status, err := endpoint.do(ctx, http.MethodGet, "/api/v1/namespaces/"+namespace+"/secrets/"+name, nil, &existing)
 		if err != nil {
-			return fmt.Errorf("创建 TLS Secret 失败：%w", err)
+			return fmt.Errorf("读取 TLS Secret 失败：%w", err)
 		}
-		if status < 200 || status >= 300 {
-			return fmt.Errorf("创建 TLS Secret 返回 HTTP %d", status)
+		switch {
+		case status == http.StatusNotFound:
+			delete(body["metadata"].(map[string]any), "resourceVersion")
+			status, err = endpoint.do(ctx, http.MethodPost, "/api/v1/namespaces/"+namespace+"/secrets", body, nil)
+			if err != nil {
+				return fmt.Errorf("创建 TLS Secret 失败：%w", err)
+			}
+			if status == http.StatusConflict && attempt == 0 {
+				continue
+			}
+			if status < 200 || status >= 300 {
+				return fmt.Errorf("创建 TLS Secret 返回 HTTP %d", status)
+			}
+			return nil
+		case status == http.StatusOK:
+			// Updates must carry resourceVersion to avoid overwriting a concurrently written Secret.
+			metadata := body["metadata"].(map[string]any)
+			metadata["resourceVersion"] = existing.Metadata.ResourceVersion
+			status, err = endpoint.do(ctx, http.MethodPut, "/api/v1/namespaces/"+namespace+"/secrets/"+name, body, nil)
+			if err != nil {
+				return fmt.Errorf("更新 TLS Secret 失败：%w", err)
+			}
+			if status == http.StatusConflict && attempt == 0 {
+				continue
+			}
+			if status < 200 || status >= 300 {
+				return fmt.Errorf("更新 TLS Secret 返回 HTTP %d", status)
+			}
+			return nil
+		default:
+			return fmt.Errorf("读取 TLS Secret 返回 HTTP %d", status)
 		}
-	case status == http.StatusOK:
-		// Updates must carry resourceVersion to avoid overwriting a concurrently written Secret.
-		metadata := body["metadata"].(map[string]any)
-		metadata["resourceVersion"] = existing.Metadata.ResourceVersion
-		status, err = endpoint.do(ctx, http.MethodPut, "/api/v1/namespaces/"+namespace+"/secrets/"+name, body, nil)
-		if err != nil {
-			return fmt.Errorf("更新 TLS Secret 失败：%w", err)
-		}
-		if status < 200 || status >= 300 {
-			return fmt.Errorf("更新 TLS Secret 返回 HTTP %d", status)
-		}
-	default:
-		return fmt.Errorf("读取 TLS Secret 返回 HTTP %d", status)
 	}
 	return nil
 }
