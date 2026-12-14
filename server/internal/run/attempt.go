@@ -99,6 +99,9 @@ func (s *Service) Started(ctx context.Context, m machine.Credential, runID strin
 		return v1.RunStartedResponse{}, err
 	}
 	now := s.now()
+	if v1.IsTerminalRun(v1.RunState(run.State)) {
+		return v1.RunStartedResponse{}, leaseLost(run.ID)
+	}
 	if attempt.State != "leased" && attempt.State != "running" {
 		return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
 			"reason": "attempt_not_startable", "state": attempt.State,
@@ -135,29 +138,37 @@ func (s *Service) Started(ctx context.Context, m machine.Credential, runID strin
 		})
 	}
 	sessionRef := strings.TrimSpace(req.SessionRef)
-	if req.SessionReuse == "resumed" {
-		if storedContext.SessionRef == "" || sessionRef != storedContext.SessionRef {
-			return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrSessionUnavailable, map[string]any{
-				"reason": "session_not_recorded", "run_id": run.ID,
-				"detail": "没有可核验的会话记录；请在重建背景后以 session_reuse=rebuilt 并披露 context_gap 重试",
+	// A retry of an already-started attempt with the same session/directory metadata was already validated
+	// on its initial transition to running; re-checking against the run_contexts row it wrote would spuriously fail.
+	alreadyStarted := attempt.State == "running" &&
+		req.SessionReuse == attempt.SessionReuse &&
+		req.DirReuse == attempt.DirReuse &&
+		sessionRef == attempt.SessionRef
+	if !alreadyStarted {
+		if req.SessionReuse == "resumed" {
+			if storedContext.SessionRef == "" || sessionRef != storedContext.SessionRef {
+				return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrSessionUnavailable, map[string]any{
+					"reason": "session_not_recorded", "run_id": run.ID,
+					"detail": "没有可核验的会话记录；请在重建背景后以 session_reuse=rebuilt 并披露 context_gap 重试",
+				})
+			}
+		} else {
+			if storedContext.SessionRef != "" && strings.TrimSpace(req.ContextGap) == "" {
+				return v1.RunStartedResponse{}, invalid("context_gap", "required_when_rebuilding_session")
+			}
+			if req.SessionReuse == "new" && storedContext.SessionRef != "" {
+				return v1.RunStartedResponse{}, invalid("session_reuse", "must_disclose_rebuild")
+			}
+		}
+		if req.DirReuse == "resumed" && (storedContext.DirRef == "" || storedContext.DirRef != dirRef) {
+			return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrWorkspaceDirMissing, map[string]any{
+				"reason": "dir_not_recorded", "dir_ref": dirRef,
+				"detail": "没有可核验的目录记录；请在重建目录后以 dir_reuse=recreated 并披露 context_gap 重试",
 			})
 		}
-	} else {
-		if storedContext.SessionRef != "" && strings.TrimSpace(req.ContextGap) == "" {
-			return v1.RunStartedResponse{}, invalid("context_gap", "required_when_rebuilding_session")
+		if req.DirReuse != "resumed" && storedContext.DirRef != "" && strings.TrimSpace(req.ContextGap) == "" {
+			return v1.RunStartedResponse{}, invalid("context_gap", "required_when_recreating_dir")
 		}
-		if req.SessionReuse == "new" && storedContext.SessionRef != "" {
-			return v1.RunStartedResponse{}, invalid("session_reuse", "must_disclose_rebuild")
-		}
-	}
-	if req.DirReuse == "resumed" && (storedContext.DirRef == "" || storedContext.DirRef != dirRef) {
-		return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrWorkspaceDirMissing, map[string]any{
-			"reason": "dir_not_recorded", "dir_ref": dirRef,
-			"detail": "没有可核验的目录记录；请在重建目录后以 dir_reuse=recreated 并披露 context_gap 重试",
-		})
-	}
-	if req.DirReuse != "resumed" && storedContext.DirRef != "" && strings.TrimSpace(req.ContextGap) == "" {
-		return v1.RunStartedResponse{}, invalid("context_gap", "required_when_recreating_dir")
 	}
 	if len(req.ContextGap) > 2000 || strings.ContainsRune(req.ContextGap, 0) {
 		return v1.RunStartedResponse{}, invalid("context_gap", "too_long")
@@ -167,14 +178,22 @@ func (s *Service) Started(ctx context.Context, m machine.Credential, runID strin
 	if req.StartedAt.IsZero() || startedAt.After(now.Add(time.Minute)) {
 		startedAt = now
 	}
+	// Restore or extend lease_expires_at so a running attempt always carries a valid lease even
+	// after ReapWorkspace or Reconcile cleared lease_expires_at prior to a retry.
+	leaseExpiresAt := now.Add(s.opts.HeartbeatTimeout)
+	if attempt.LeaseExpiresAt != nil && attempt.LeaseExpiresAt.After(leaseExpiresAt) {
+		leaseExpiresAt = *attempt.LeaseExpiresAt
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE run_attempts
 		SET state = 'running', tool_version = $3, model = $4, session_ref = $5,
-		    session_reuse = $6, dir_reuse = $7, context_gap = $8, started_at = $9,
+		    session_reuse = $6, dir_reuse = $7, context_gap = $8,
+		    started_at = coalesce(started_at, $9),
+		    lease_expires_at = $11,
 		    last_heartbeat_at = $10, updated_at = $10
 		WHERE workspace_id = $1 AND id = $2`,
 		m.WorkspaceID, attempt.ID, req.ToolVersion, req.Model, sessionRef,
-		req.SessionReuse, req.DirReuse, strings.TrimSpace(req.ContextGap), startedAt, now); err != nil {
+		req.SessionReuse, req.DirReuse, strings.TrimSpace(req.ContextGap), startedAt, now, leaseExpiresAt); err != nil {
 		return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if _, err := tx.Exec(ctx, `
@@ -204,24 +223,26 @@ func (s *Service) Started(ctx context.Context, m machine.Credential, runID strin
 	if err := tx.Commit(ctx); err != nil {
 		return v1.RunStartedResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
-	s.emit(ctx, v1.EventEnvelope{
-		WorkspaceID: m.WorkspaceID,
-		Type:        v1.EventRunStarted,
-		Source:      v1.EventSource{Kind: v1.SourceKindDaemon, ID: req.DaemonInstance},
-		Subject: v1.Subject{TopicID: run.TopicID, RoundID: run.RoundID, RunID: run.ID,
-			AgentID: run.AgentID, AttemptID: attempt.ID, MachineID: m.MachineID},
-		Causality: v1.Causality{TraceID: uuid.NewString(), CorrelationID: run.CorrelationID,
-			InputWatermark: run.InputWatermark},
-		Versions: v1.Versions{AgentConfigVersion: int64(attempt.ConfigVersion), Tool: req.Tool},
-		Payload: mustPayload(v1.RunStartedPayload{
-			Tool: req.Tool, ToolVersion: req.ToolVersion, Model: req.Model,
-			SessionReuse: req.SessionReuse, DirReuse: req.DirReuse,
-			ContextGap: strings.TrimSpace(req.ContextGap),
-		}),
-	})
+	if attempt.State != "running" {
+		s.emit(ctx, v1.EventEnvelope{
+			WorkspaceID: m.WorkspaceID,
+			Type:        v1.EventRunStarted,
+			Source:      v1.EventSource{Kind: v1.SourceKindDaemon, ID: req.DaemonInstance},
+			Subject: v1.Subject{TopicID: run.TopicID, RoundID: run.RoundID, RunID: run.ID,
+				AgentID: run.AgentID, AttemptID: attempt.ID, MachineID: m.MachineID},
+			Causality: v1.Causality{TraceID: uuid.NewString(), CorrelationID: run.CorrelationID,
+				InputWatermark: run.InputWatermark},
+			Versions: v1.Versions{AgentConfigVersion: int64(attempt.ConfigVersion), Tool: req.Tool},
+			Payload: mustPayload(v1.RunStartedPayload{
+				Tool: req.Tool, ToolVersion: req.ToolVersion, Model: req.Model,
+				SessionReuse: req.SessionReuse, DirReuse: req.DirReuse,
+				ContextGap: strings.TrimSpace(req.ContextGap),
+			}),
+		})
+	}
 	return v1.RunStartedResponse{
 		RunState: string(v1.RunRunning), ConfigVersion: attempt.ConfigVersion,
-		LeaseExpiresAt: *attempt.LeaseExpiresAt,
+		LeaseExpiresAt: leaseExpiresAt,
 	}, nil
 }
 

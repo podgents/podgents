@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -261,7 +262,22 @@ func (s *Server) recoverPanic(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				s.Logger.Error("panic", "request_id", requestID(r.Context()), "trace_id", traceID(r.Context()))
+				if recovered == http.ErrAbortHandler {
+					panic(recovered)
+				}
+				if s.Logger != nil {
+					s.Logger.Error("panic",
+						"panic", recovered,
+						"stack", string(debug.Stack()),
+						"method", r.Method,
+						"path", r.URL.Path,
+						"request_id", requestID(r.Context()),
+						"trace_id", traceID(r.Context()),
+					)
+				}
+				if gw, ok := w.(*gzipWriter); ok && !gw.decided {
+					gw.reset()
+				}
 				s.fail(w, r, codeInternal, nil)
 			}
 		}()
