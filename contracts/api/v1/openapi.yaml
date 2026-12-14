@@ -3415,6 +3415,87 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/TopicResource" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/topics/{topic_id}/decisions:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/TopicID" }
+    get:
+      tags: [topic]
+      operationId: listTopicDecisions
+      summary: 话题决定簿列表
+      description: 返回话题内记录的结构化决定条目（含消息出处与关联 PR/资源），按决定时间倒序；不可见私有子话题出处会自动脱敏。
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, superseded, reverted] }
+      responses:
+        "200":
+          description: 决定列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TopicDecision" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [topic]
+      operationId: createTopicDecision
+      summary: 记录话题决定
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateTopicDecisionInput" }
+      responses:
+        "201":
+          description: 已记录的决定
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TopicDecision" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/topics/{topic_id}/decisions/{decision_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/TopicID" }
+      - { $ref: "#/components/parameters/DecisionID" }
+    get:
+      tags: [topic]
+      operationId: getTopicDecision
+      summary: 读取单条话题决定
+      responses:
+        "200":
+          description: 决定详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TopicDecision" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [topic]
+      operationId: updateTopicDecision
+      summary: 更新话题决定
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateTopicDecisionInput" }
+      responses:
+        "200":
+          description: 更新后的决定
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TopicDecision" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [topic]
+      operationId: deleteTopicDecision
+      summary: 删除话题决定
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: 已删除
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/topics/{topic_id}/rounds/{round_id}/end:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -9005,6 +9086,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    DecisionID:
+      name: decision_id
+      in: path
+      required: true
+      schema: { type: string }
     RoundID:
       name: round_id
       in: path
@@ -10465,6 +10551,73 @@ components:
         url: { type: string }
         title: { type: string, description: 消息里链接的显示文字；没有时为空 }
         message_id: { type: string, description: 最近一次提及它的消息 }
+    TopicDecisionActor:
+      type: object
+      required: [kind, id]
+      properties:
+        kind: { type: string, enum: [user, agent] }
+        id: { type: string }
+        name: { type: string }
+        avatar: { type: string }
+    TopicDecisionReference:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string }
+        title: { type: string }
+        kind: { type: string, enum: [pull_request, issue, commit, link] }
+    TopicDecision:
+      type: object
+      required: [id, workspace_id, topic_id, title, status, decided_by, decided_at, references, created_by, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        topic_id: { type: string }
+        title: { type: string }
+        rationale: { type: string }
+        status: { type: string, enum: [active, superseded, reverted] }
+        decided_by: { $ref: "#/components/schemas/TopicDecisionActor" }
+        decided_at: { type: string, format: date-time }
+        source_topic_id: { type: string }
+        source_topic_title: { type: string }
+        source_message_id: { type: string }
+        source_sequence: { type: integer }
+        source_kind: { type: string, enum: [message, conclusion] }
+        source_excerpt: { type: string }
+        source_restricted: { type: boolean }
+        references:
+          type: array
+          items: { $ref: "#/components/schemas/TopicDecisionReference" }
+        created_by: { $ref: "#/components/schemas/TopicDecisionActor" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreateTopicDecisionInput:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        rationale: { type: string }
+        status: { type: string, enum: [active, superseded, reverted] }
+        decided_by: { $ref: "#/components/schemas/ParticipantInput" }
+        decided_at: { type: string, format: date-time }
+        source_message_id: { type: string }
+        source_excerpt: { type: string }
+        references:
+          type: array
+          items: { $ref: "#/components/schemas/TopicDecisionReference" }
+    UpdateTopicDecisionInput:
+      type: object
+      properties:
+        title: { type: string }
+        rationale: { type: string }
+        status: { type: string, enum: [active, superseded, reverted] }
+        decided_by: { $ref: "#/components/schemas/ParticipantInput" }
+        decided_at: { type: string, format: date-time }
+        source_message_id: { type: string }
+        source_excerpt: { type: string }
+        references:
+          type: array
+          items: { $ref: "#/components/schemas/TopicDecisionReference" }
     Message:
       type: object
       required: [id, topic_id, state, sequence, author_kind, author_id, body_format, created_at]

@@ -213,6 +213,8 @@ interface ConversationActions {
   refreshOperations: () => Promise<void>;
   /** Load an earlier page of messages and update whether more remain. */
   loadEarlier: () => Promise<void>;
+  /** Load earlier pages until a target message sequence is inside the loaded window. */
+  loadUntilSequence: (targetSequence: number) => Promise<boolean>;
 }
 
 interface ConversationView {
@@ -407,6 +409,42 @@ export function useConversation(
       setLoadingEarlier(false);
     }
   }, [config.baseUrl, config.workspaceId, config.token, topicId]);
+
+  const loadUntilSequence = useCallback(
+    async (targetSequence: number): Promise<boolean> => {
+      if (!isReady(config) || !topicId || targetSequence <= 0) return false;
+      const current = messagesRef.current;
+      if (current.some((item) => item.sequence === targetSequence)) return true;
+      if (current.length > 0 && (current[0]?.sequence ?? 0) <= targetSequence) return true;
+      const generation = generationRef.current;
+      loadingEarlierRef.current = true;
+      setLoadingEarlier(true);
+      try {
+        for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex += 1) {
+          const snapshot = messagesRef.current;
+          const oldest = snapshot[0]?.sequence ?? 0;
+          if (oldest <= 1 || oldest <= targetSequence) break;
+          const after = Math.max(0, oldest - 1 - PAGE_SIZE);
+          const page = await listMessages(config, topicId, { afterSequence: after, limit: PAGE_SIZE });
+          if (generation !== generationRef.current) return false;
+          const merged = mergeMessages(messagesRef.current, page.items);
+          messagesRef.current = merged;
+          setMessages(merged);
+          const nextOldest = merged[0]?.sequence ?? 0;
+          setHasEarlier(nextOldest > 1);
+          if (nextOldest <= targetSequence || nextOldest >= oldest) break;
+        }
+        return messagesRef.current.some((item) => item.sequence === targetSequence);
+      } catch (error) {
+        if (generation === generationRef.current) setFailure(toFailure(error));
+        return false;
+      } finally {
+        loadingEarlierRef.current = false;
+        setLoadingEarlier(false);
+      }
+    },
+    [config.baseUrl, config.workspaceId, config.token, topicId],
+  );
 
   /** Eligibility can change with roles/authorization: re-read runs and requests instead of cached `can_decide`. */
   const refreshOperations = useCallback(async () => {
@@ -620,7 +658,7 @@ export function useConversation(
     failure,
     hasEarlier,
     loadingEarlier: loadingEarlierVisible,
-    actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier },
+    actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier, loadUntilSequence },
   };
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, MessageSquare, Monitor, PanelRight, Pencil, Search, Square, X } from "lucide-react";
+import { ArrowLeft, BookmarkCheck, ChevronDown, MessageSquare, Monitor, PanelRight, Pencil, Search, Square, X } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -10,6 +10,9 @@ import { TopbarBotDock } from "@/components/shell/BotDock";
 import { NotificationBell } from "@/components/shell/NotificationCenter";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { Composer } from "@/components/topics/Composer";
+import { DecisionEditorDialog } from "@/components/topics/DecisionEditorDialog";
+import { DecisionLedgerDialog } from "@/components/topics/DecisionLedgerDialog";
+import { draftDecisionFromMessage, type DecisionDraftFromMessage } from "@/components/topics/decisionDisplay";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { ParticipantDialog } from "@/components/topics/ParticipantDialog";
@@ -33,6 +36,7 @@ import { useBelow } from "@/hooks/use-mobile";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import { useConversation } from "@/hooks/useConversation";
 import { useTopicTakeovers } from "@/hooks/useBot";
+import { useTopicDecisions } from "@/hooks/useTopicDecisions";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { useStageDisplayMode, useTopicRemoteStage } from "@/hooks/useTopicStage";
@@ -67,6 +71,7 @@ import {
   type MessageDeliveryMode,
   type ParticipantKind,
   type Topic,
+  type TopicDecision,
   type TopicStatus,
   type TopicUpdate,
   type TopicVisibility,
@@ -188,6 +193,7 @@ export function TopicConversationPane({
   const conversation = useConversation(config, topicId, stream);
   const runHistory = useTopicRunHistory(config, topicId, conversation.runs);
   const attachmentDraft = useAttachmentDraft(config);
+  const topicDecisions = useTopicDecisions(config, topicId);
   const topicResources = useTopicResources(config, topicId, conversation.messages.at(-1)?.id);
 
   const topic = conversation.topic;
@@ -261,6 +267,16 @@ export function TopicConversationPane({
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const dismissedLocalActivityRef = useRef(0);
   const [resourcesOpen, setResourcesOpen] = useState(false);
+  const [decisionsOpen, setDecisionsOpen] = useState(false);
+  const [decisionEditor, setDecisionEditor] = useState<{
+    open: boolean;
+    decision: TopicDecision | null;
+    draft: DecisionDraftFromMessage | null;
+  }>({ open: false, decision: null, draft: null });
+  const [jumpTarget, setJumpTarget] = useState<{ messageId: string; nonce: number } | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const pendingCrossTopicJumpRef = useRef<{ topicId: string; messageId?: string; sequence?: number } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(() => drawerStartsOpen(compactDetail));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
@@ -289,7 +305,147 @@ export function TopicConversationPane({
     dismissedLocalActivityRef.current = 0;
     setSearching(false);
     setQuery("");
+    setDecisionsOpen(false);
+    setDecisionEditor({ open: false, decision: null, draft: null });
+    setJumpTarget(null);
+    setHighlightedMessageId(null);
   }, [embedded, defaultDetailOpen, topicId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  const decisionCountsByMessage = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of topicDecisions.items) {
+      if (!item.source_message_id || item.source_restricted) continue;
+      if (item.source_topic_id && topic && item.source_topic_id !== topic.id) continue;
+      counts.set(item.source_message_id, (counts.get(item.source_message_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [topicDecisions.items, topic]);
+
+  const activeDecisionCount = useMemo(
+    () => topicDecisions.items.filter((item) => item.status === "active").length,
+    [topicDecisions.items],
+  );
+
+  const triggerMessageJump = useCallback((messageId: string) => {
+    setJumpTarget((prev) => ({ messageId, nonce: (prev?.nonce ?? 0) + 1 }));
+    setHighlightedMessageId(messageId);
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId((current) => (current === messageId ? null : current));
+      highlightTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const jumpToLocalMessage = useCallback(
+    async (messageId?: string, sequence?: number) => {
+      if (searching) {
+        setSearching(false);
+        setQuery("");
+      }
+      const existing = conversation.messages.find(
+        (item) => (messageId && item.id === messageId) || (sequence && item.sequence === sequence),
+      );
+      if (existing) {
+        triggerMessageJump(existing.id);
+        return;
+      }
+      if (sequence && sequence > 0) {
+        const found = await conversation.actions.loadUntilSequence(sequence);
+        if (found) {
+          if (messageId) {
+            triggerMessageJump(messageId);
+          } else {
+            pendingCrossTopicJumpRef.current = topic ? { topicId: topic.id, sequence } : null;
+          }
+          return;
+        }
+      }
+      toast({ message: t("decision.sourceMissing") });
+    },
+    [searching, conversation.messages, conversation.actions, triggerMessageJump, topic, toast, t],
+  );
+
+  useEffect(() => {
+    const pending = pendingCrossTopicJumpRef.current;
+    if (!pending || !topic || pending.topicId !== topic.id || conversation.loading) return;
+    const matched = conversation.messages.find(
+      (item) =>
+        (pending.messageId && item.id === pending.messageId) ||
+        (pending.sequence && item.sequence === pending.sequence),
+    );
+    if (matched) {
+      pendingCrossTopicJumpRef.current = null;
+      triggerMessageJump(matched.id);
+      return;
+    }
+    if (pending.sequence && conversation.hasEarlier && !conversation.loadingEarlier) {
+      void conversation.actions.loadUntilSequence(pending.sequence).then((found) => {
+        if (!found) {
+          pendingCrossTopicJumpRef.current = null;
+          toast({ message: t("decision.sourceMissing") });
+        }
+      });
+    } else if (!conversation.hasEarlier) {
+      pendingCrossTopicJumpRef.current = null;
+      toast({ message: t("decision.sourceMissing") });
+    }
+  }, [
+    topic,
+    conversation.loading,
+    conversation.messages,
+    conversation.hasEarlier,
+    conversation.loadingEarlier,
+    conversation.actions,
+    triggerMessageJump,
+    toast,
+    t,
+  ]);
+
+  const handleJumpToDecisionSource = useCallback(
+    (decision: TopicDecision) => {
+      if (decision.source_restricted) return;
+      setDrawerOpen(false);
+      setDecisionsOpen(false);
+      if (decision.source_topic_id && topic && decision.source_topic_id !== topic.id) {
+        pendingCrossTopicJumpRef.current = {
+          topicId: decision.source_topic_id,
+          messageId: decision.source_message_id,
+          sequence: decision.source_sequence,
+        };
+        onSelectTopic(decision.source_topic_id);
+        return;
+      }
+      void jumpToLocalMessage(decision.source_message_id, decision.source_sequence);
+    },
+    [topic, onSelectTopic, jumpToLocalMessage],
+  );
+
+  const openCreateDecision = useCallback(() => {
+    setDecisionsOpen(false);
+    setDecisionEditor({ open: true, decision: null, draft: null });
+  }, []);
+
+  const openRecordDecisionFromMessage = useCallback(
+    (message: Message) => {
+      setDecisionEditor({
+        open: true,
+        decision: null,
+        draft: draftDecisionFromMessage(message, currentUserId),
+      });
+    },
+    [currentUserId],
+  );
+
+  const openEditDecision = useCallback((decision: TopicDecision) => {
+    setDecisionsOpen(false);
+    setDecisionEditor({ open: true, decision, draft: null });
+  }, []);
 
   const canConclude = useMemo(() => {
     if (!topic || !currentUserId) return undefined;
@@ -1514,6 +1670,27 @@ export function TopicConversationPane({
                   {topic ? (
                     <button
                       type="button"
+                      data-slot="header-decisions-button"
+                      className={cn("icon-btn relative", decisionsOpen && "is-on")}
+                      title={t("detail.decisions")}
+                      aria-label={t("detail.decisions")}
+                      aria-pressed={decisionsOpen}
+                      onClick={() => setDecisionsOpen(true)}
+                    >
+                      <BookmarkCheck className="ic" aria-hidden="true" />
+                      {activeDecisionCount > 0 ? (
+                        <span
+                          className="absolute right-1 top-1 min-w-[14px] rounded-full bg-brand-500 px-1 text-center text-[9px] font-semibold leading-[14px] tabular-nums text-white"
+                          aria-hidden="true"
+                        >
+                          {activeDecisionCount > 9 ? "9+" : activeDecisionCount}
+                        </span>
+                      ) : null}
+                    </button>
+                  ) : null}
+                  {topic ? (
+                    <button
+                      type="button"
                       className={cn("icon-btn", searching && "is-on")}
                       title={t("chat.search")}
                       aria-label={t("chat.search")}
@@ -1708,6 +1885,11 @@ export function TopicConversationPane({
                   await conversation.actions.send(text, { mentions });
                   onTopicMutated?.();
                 }}
+                onRecordDecision={openRecordDecisionFromMessage}
+                decisionCountsByMessage={decisionCountsByMessage}
+                onOpenDecisions={() => setDecisionsOpen(true)}
+                jumpTarget={jumpTarget}
+                highlightedMessageId={highlightedMessageId}
               />
               <div className="chat-composer" ref={composerRef}>
                 <Composer
@@ -1782,6 +1964,11 @@ export function TopicConversationPane({
             runHistory={runHistory}
             onOpenRun={(id) => onOpenRun(topic.id, id)}
             projectName={topic.project_id ? projectName(topic.project_id) : undefined}
+            decisions={topicDecisions}
+            onCreateDecision={openCreateDecision}
+            onEditDecision={openEditDecision}
+            onOpenDecisions={() => setDecisionsOpen(true)}
+            onJumpToDecisionSource={handleJumpToDecisionSource}
             resources={topicResources}
             config={config}
             onPreviewAttachment={onPreviewAttachment}
@@ -1911,6 +2098,42 @@ export function TopicConversationPane({
         onDownload={onDownloadAttachment}
       />
 
+      {topic ? (
+        <DecisionLedgerDialog
+          open={decisionsOpen}
+          onClose={() => setDecisionsOpen(false)}
+          state={topicDecisions}
+          directory={directory}
+          onCreate={openCreateDecision}
+          onEdit={openEditDecision}
+          onJumpToSource={handleJumpToDecisionSource}
+        />
+      ) : null}
+
+      {topic ? (
+        <DecisionEditorDialog
+          open={decisionEditor.open}
+          config={config}
+          topicId={topic.id}
+          topicTitle={topic.title}
+          currentUserId={currentUserId}
+          people={people}
+          decision={decisionEditor.decision}
+          draft={decisionEditor.draft}
+          onClose={() => setDecisionEditor({ open: false, decision: null, draft: null })}
+          onSaved={(saved, created) => {
+            topicDecisions.upsert(saved);
+            setDecisionEditor({ open: false, decision: null, draft: null });
+            toast({ message: t(created ? "decision.createdToast" : "decision.updatedToast") });
+          }}
+          onDeleted={(deletedId) => {
+            topicDecisions.remove(deletedId);
+            setDecisionEditor({ open: false, decision: null, draft: null });
+            toast({ message: t("decision.deletedToast") });
+          }}
+        />
+      ) : null}
+
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title={t("chat.detail")}>
         {!showNewStage && topic && !resourcesPending ? (
           <TopicDetail
@@ -1921,6 +2144,20 @@ export function TopicConversationPane({
             runHistory={runHistory}
             onOpenRun={(id) => onOpenRun(topic.id, id)}
             projectName={topic.project_id ? projectName(topic.project_id) : undefined}
+            decisions={topicDecisions}
+            onCreateDecision={() => {
+              setDrawerOpen(false);
+              openCreateDecision();
+            }}
+            onEditDecision={(decision) => {
+              setDrawerOpen(false);
+              openEditDecision(decision);
+            }}
+            onOpenDecisions={() => {
+              setDrawerOpen(false);
+              setDecisionsOpen(true);
+            }}
+            onJumpToDecisionSource={handleJumpToDecisionSource}
             resources={topicResources}
             config={config}
             onPreviewAttachment={onPreviewAttachment}

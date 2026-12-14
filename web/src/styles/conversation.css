@@ -2273,3 +2273,32 @@ a.ppl-chip:focus-visible {
   background: var(--surface-3);
   border-color: var(--line);
 }
+
+/* Provenance jump highlight: brief calm brand ring and wash over the target conversation turn. */
+@keyframes decision-source-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--brand-500) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 34%, transparent);
+  }
+  70% {
+    background-color: color-mix(in srgb, var(--brand-500) 8%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 24%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+
+.decision-source-highlight {
+  border-radius: 12px;
+  animation: decision-source-flash 2.4s var(--ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .decision-source-highlight {
+    animation: none;
+    background-color: color-mix(in srgb, var(--brand-500) 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 28%, transparent);
+  }
+}
