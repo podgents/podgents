@@ -286,6 +286,13 @@ export function TopicConversationPane({
   const [takeoverTarget, setTakeoverTarget] = useState<{ takeoverId: string; sessionName: string } | null>(null);
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const dismissedLocalActivityRef = useRef(0);
+  const explicitStageLockRef = useRef<{ pendingTopic: boolean; activityAt: number }>({
+    pendingTopic: Boolean(stageRequest),
+    activityAt: 0,
+  });
+  const topicLoadedRef = useRef(Boolean(topic));
+  topicLoadedRef.current = Boolean(topic);
+  const latestLocalActivityAtRef = useRef(0);
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [decisionsOpen, setDecisionsOpen] = useState(false);
   const [decisionEditor, setDecisionEditor] = useState<{
@@ -326,6 +333,7 @@ export function TopicConversationPane({
     setTakeoverTarget(null);
     setTakeoverBusyId(null);
     dismissedLocalActivityRef.current = 0;
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: 0 };
     setSearching(false);
     setQuery("");
     setDecisionsOpen(false);
@@ -338,11 +346,19 @@ export function TopicConversationPane({
   // Apply explicit live-stage focus requests (e.g. from the topbar status icon) after topic resets settle.
   useEffect(() => {
     if (!stageRequest) return;
+    explicitStageLockRef.current = {
+      pendingTopic: !topicLoadedRef.current,
+      activityAt: latestLocalActivityAtRef.current,
+    };
     if (stageRequest.agentId) setSelectedStageAgentId(stageRequest.agentId);
     if (stageRequest.surface) setStageSurface(stageRequest.surface);
-    if (stageDisplayMode === "embedded" && !compactDetailRef.current) {
-      setDetailOpen(false);
-      setStageOpen(true);
+    if (stageDisplayMode === "embedded") {
+      if (compactDetailRef.current) {
+        setStageDrawerOpen(true);
+      } else {
+        setDetailOpen(false);
+        setStageOpen(true);
+      }
     }
   }, [stageRequest, stageDisplayMode, topicId]);
 
@@ -997,6 +1013,7 @@ export function TopicConversationPane({
 
   const hasActiveLocalTopicSession = topicLocalSessions.some((s) => s.active);
   const latestLocalActivityAt = topicLocalSessions.reduce((max, item) => Math.max(max, item.updatedAt ?? 0), 0);
+  latestLocalActivityAtRef.current = latestLocalActivityAt;
   const useNativeFloatingStage = Boolean(isLocalDesktopHost && desktopBridge && stageDisplayMode === "window");
 
   const prevStageModeRef = useRef<StageDisplayMode>(stageDisplayMode);
@@ -1016,10 +1033,23 @@ export function TopicConversationPane({
   }, [useNativeFloatingStage]);
 
   // Follow fresh local browser/desktop/vdesktop activity when the embedded topic stage panel is already open,
-  // without popping open a collapsed sidebar or floating overlay automatically.
+  // preserving explicit session picks until genuinely newer activity arrives.
   useEffect(() => {
     if (!topic || stageDisplayMode !== "embedded") return;
-    if (!hasActiveLocalTopicSession || latestLocalActivityAt <= dismissedLocalActivityRef.current) return;
+    if (!hasActiveLocalTopicSession) return;
+    if (explicitStageLockRef.current.pendingTopic) {
+      explicitStageLockRef.current = {
+        pendingTopic: false,
+        activityAt: latestLocalActivityAt,
+      };
+      return;
+    }
+    if (
+      latestLocalActivityAt <= dismissedLocalActivityRef.current ||
+      latestLocalActivityAt <= explicitStageLockRef.current.activityAt
+    ) {
+      return;
+    }
     const newest = topicLocalSessions.find((s) => s.active);
     if (!newest) return;
     if (newest.agentId) setSelectedStageAgentId(newest.agentId);
@@ -1027,6 +1057,16 @@ export function TopicConversationPane({
     else if (newest.kind === "desktop") setStageSurface("desktop");
     else if (newest.kind === "browser") setStageSurface("browser");
   }, [topic, stageDisplayMode, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
+
+  const handleSelectStageAgent = useCallback((agentId: string) => {
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: latestLocalActivityAtRef.current };
+    setSelectedStageAgentId(agentId);
+  }, []);
+
+  const handleSelectStageSurface = useCallback((surface: TopicStageSurface) => {
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: latestLocalActivityAtRef.current };
+    setStageSurface(surface);
+  }, []);
 
   const primaryActiveTakeover = useMemo(() => {
     if (takeoverTarget?.takeoverId) {
@@ -2097,12 +2137,12 @@ export function TopicConversationPane({
           <TopicStagePanel
             agents={stageAgents}
             selectedAgentId={effectiveStageAgent?.id ?? null}
-            onSelectAgent={setSelectedStageAgentId}
+            onSelectAgent={handleSelectStageAgent}
             displayMode={stageDisplayMode}
             onDisplayModeChange={handleStageModeChange}
             surface={resolvedStageSurface}
             surfaces={availableSurfaces}
-            onSurfaceChange={setStageSurface}
+            onSurfaceChange={handleSelectStageSurface}
             remoteStage={remoteStage}
             onExpand={() => setStageExpanded(true)}
             onSaveScreenshot={() => void handleSaveStageScreenshot()}
@@ -2153,10 +2193,10 @@ export function TopicConversationPane({
           topicTitle={topic.title}
           agent={effectiveStageAgent}
           agents={stageAgents}
-          onSelectAgent={setSelectedStageAgentId}
+          onSelectAgent={handleSelectStageAgent}
           surface={resolvedStageSurface}
           surfaces={availableSurfaces}
-          onSurfaceChange={setStageSurface}
+          onSurfaceChange={handleSelectStageSurface}
           remoteStage={remoteStage}
           onDockEmbedded={() => handleStageModeChange("embedded")}
           onToggleExpanded={(next) => {
@@ -2177,12 +2217,12 @@ export function TopicConversationPane({
             className="border-l-0"
             agents={stageAgents}
             selectedAgentId={effectiveStageAgent?.id ?? null}
-            onSelectAgent={setSelectedStageAgentId}
+            onSelectAgent={handleSelectStageAgent}
             displayMode={stageDisplayMode}
             onDisplayModeChange={handleStageModeChange}
             surface={resolvedStageSurface}
             surfaces={availableSurfaces}
-            onSurfaceChange={setStageSurface}
+            onSurfaceChange={handleSelectStageSurface}
             remoteStage={remoteStage}
             onExpand={() => {
               setStageDrawerOpen(false);

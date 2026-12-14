@@ -10,9 +10,10 @@ import {
   TopbarLiveStagePill,
 } from "@/components/shell/DesktopLiveStageHost";
 import { MessageStream } from "@/components/topics/MessageStream";
+import { TopicConversationPane } from "@/components/topics/TopicConversationPane";
 import { buildDirectory } from "@/components/topics/directory";
 import { ToastProvider } from "@/components/ui/toast";
-import type { Agent } from "@/lib/catalog";
+import type { Agent, Machine } from "@/lib/catalog";
 import type { Topic } from "@/lib/conversation";
 import type { DesktopLiveStagePresentation, DesktopLiveStageStatus } from "@/lib/desktop";
 import { I18nProvider } from "@/lib/i18n";
@@ -361,15 +362,30 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
     expect(document.querySelector("[data-live-stage-pill]")).toBeNull();
   });
 
-  it("小窗模式活跃时在顶栏渲染动态胶囊并控制独立小窗显隐", async () => {
+  it("小窗模式活跃时点击图标切换显隐，点击悬停列表行切换对应会话不隐藏窗口", async () => {
     stageStatus = {
       ...stageStatus,
       visible: true,
       mode: "mini",
       presentation: "floating",
-      sessionCount: 1,
+      sessionCount: 2,
       activeSessionTitle: "github.com",
       activeSessionKind: "browser",
+      sessions: [
+        {
+          id: "browser:s1",
+          kind: "browser",
+          title: "github.com",
+          active: true,
+        },
+        {
+          id: "desktop:s2",
+          kind: "desktop",
+          title: "Notes",
+          appName: "Notes",
+          active: true,
+        },
+      ],
     };
 
     render(
@@ -383,8 +399,173 @@ describe("桌面端运行视窗设置与内嵌宿主", () => {
     const pill = await screen.findByRole("button", { name: "github.com" });
     expect(pill).toHaveAttribute("aria-pressed", "true");
 
+    // Hovering and clicking another session row switches to that session without hiding the open floating window.
+    fireEvent.mouseEnter(pill);
+    const notesRow = await screen.findByRole("button", { name: /Notes/ });
+    fireEvent.click(notesRow);
+    await waitFor(() => expect(bridge.liveStage.open).toHaveBeenCalledWith("mini", "desktop:s2"));
+    expect(bridge.liveStage.hide).not.toHaveBeenCalled();
+
+    // Clicking the topbar icon itself toggles the floating window hidden.
     fireEvent.click(pill);
     await waitFor(() => expect(bridge.liveStage.hide).toHaveBeenCalledTimes(1));
+  });
+
+  it("同话题多会话打开侧栏时，显式选中的第二个 Agent 与表面在话题加载后不被首个活跃会话覆盖", async () => {
+    const machine: Machine = {
+      id: "m-1",
+      name: "MacBook Pro",
+      os: "darwin",
+      arch: "arm64",
+      kind: "desktop",
+      owner_user_id: "u-1",
+      daemon_state: "online",
+      tools: [],
+      runtime_skills: [],
+      registrations: [],
+      virtual_desktop: { enabled: true, state: "running" },
+      created_at: "2026-12-01T00:00:00Z",
+      version: 1,
+    };
+    const makeAgent = (id: string, name: string): Agent => ({
+      id,
+      name,
+      description: "",
+      visibility: "public",
+      public: true,
+      enabled: true,
+      can_use: true,
+      config_version: 1,
+      runtime_kind: "machine",
+      machine_id: "m-1",
+      tool: "claude-code",
+      model: "claude-sonnet-4",
+      thinking_level: "",
+      fast_mode: false,
+      launch_args: [],
+      role_prompt: "",
+      work_dir: "",
+      my_permission_points: [],
+      grantable_permission_points: [],
+      skills: [],
+      runtime_skills: [],
+      mcp_servers: [],
+      variables: [],
+      avatar: "",
+      created_by: "u-1",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-10T00:00:00Z",
+      runtime: { machine_state: "online", capabilities: [], blockers: [] },
+    });
+    const agentOne = makeAgent("agent-1", "Alpha Agent");
+    const agentTwo = makeAgent("agent-2", "Beta Agent");
+    const multiSessionTopic: Topic = {
+      id: "topic-multi",
+      workspace_id: "ws-1",
+      title: "多会话回归测试",
+      mode: "free",
+      status: "in_progress",
+      visibility: "public",
+      owner: { kind: "user", id: "u-1" },
+      participants: [
+        { kind: "user", id: "u-1", name: "chenpeman", role: "owner" },
+        { kind: "agent", id: "agent-1", name: "Alpha Agent", role: "member" },
+        { kind: "agent", id: "agent-2", name: "Beta Agent", role: "member" },
+      ],
+      subtopics: [],
+      watermark: 0,
+      pending_work: 0,
+      created_by: "u-1",
+      version: 1,
+      created_at: "2026-12-10T00:00:00Z",
+      updated_at: "2026-12-10T00:00:00Z",
+    };
+
+    stageStatus = {
+      ...stageStatus,
+      presentation: "embedded",
+      sessionCount: 2,
+      sessions: [
+        {
+          id: "browser:topic-topicmul-agent1",
+          kind: "browser",
+          title: "github.com",
+          topicId: "topic-multi",
+          agentId: "agent-1",
+          agentName: "Alpha Agent",
+          active: true,
+          updatedAt: 20_000,
+        },
+        {
+          id: "desktop:s2",
+          kind: "desktop",
+          title: "Notes",
+          appName: "Notes",
+          topicId: "topic-multi",
+          agentId: "agent-2",
+          agentName: "Beta Agent",
+          active: true,
+          updatedAt: 10_000,
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/topics/topic-multi")) {
+        return new Response(JSON.stringify(multiSessionTopic), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/messages")) {
+        return new Response(JSON.stringify({ items: [], has_more: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    render(
+      wrap(
+        <DesktopLiveStageProvider>
+          <TopicConversationPane
+            embedded
+            config={{ baseUrl: "http://localhost", workspaceId: "ws-1", token: "tok" }}
+            topicId="topic-multi"
+            stream={{ events: [], cursor: 0, status: "open", attempts: 0, resetReason: null, retry: vi.fn() }}
+            currentUserId="u-1"
+            agents={[agentOne, agentTwo]}
+            members={[]}
+            machines={[machine]}
+            groups={[]}
+            projects={[]}
+            projectName={() => undefined}
+            canManageTopic={() => true}
+            stageRequest={{ nonce: 1, agentId: "agent-2", surface: "desktop" }}
+            onSelectTopic={vi.fn()}
+            onOpenRun={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onDownloadAttachment={vi.fn()}
+          />
+        </DesktopLiveStageProvider>,
+      ),
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="topic-stage-panel"]')).not.toBeNull();
+    });
+    const stagePanel = document.querySelector('[data-slot="topic-stage-panel"]') as HTMLElement;
+    await waitFor(() => {
+      const betaTab = screen.getByRole("tab", { name: "Beta Agent" });
+      expect(betaTab).toHaveAttribute("aria-selected", "true");
+    });
+    const desktopTab = stagePanel.querySelector('[data-topic-stage-surface="desktop"]');
+    expect(desktopTab).toHaveAttribute("aria-selected", "true");
   });
 
   it("在消息流内渲染前台操作审批卡片并抑制重复全局浮条，离开对应话题时展示兜底浮条", async () => {

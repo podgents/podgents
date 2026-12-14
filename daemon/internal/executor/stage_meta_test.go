@@ -84,7 +84,7 @@ func TestRecordStageRunLifecycleAndPruning(t *testing.T) {
 	if err := json.Unmarshal(raw, &started); err != nil {
 		t.Fatalf("unmarshal live stage meta: %v", err)
 	}
-	if !started.Active || started.TopicTitle != "Live Topic" || started.AgentName != "Gemini Neon" || started.BrowserSession != "topic-394662f9-849c4ce4" {
+	if !started.Active || started.DaemonPID != os.Getpid() || started.TopicTitle != "Live Topic" || started.AgentName != "Gemini Neon" || started.BrowserSession != "topic-394662f9-849c4ce4" {
 		t.Fatalf("unexpected started metadata: %+v", started)
 	}
 

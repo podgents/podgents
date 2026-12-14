@@ -524,18 +524,25 @@ export function TopbarLiveStagePill({
           (primary?.target?.kind === "topic" && topicDrawer?.open && topicDrawer.topicId === primary.target.topicId),
       );
 
-  const activateItem = (item: LiveStageActivityItem | null) => {
+  const handleTriggerClick = () => {
     cancelClose();
     setHoverOpen(false);
     if (isFloating) {
-      if (item?.sessionId && (!status.visible || status.mode === "collapsed")) {
-        void stage.open("mini", item.sessionId);
-      } else {
-        void stage.toggle();
-      }
+      void stage.toggle();
       return;
     }
-    openLiveStageTarget(item?.target ?? null, botDock, topicDrawer);
+    openLiveStageTarget(primary?.target ?? null, botDock, topicDrawer);
+  };
+
+  const handleRowClick = (item: LiveStageActivityItem) => {
+    cancelClose();
+    setHoverOpen(false);
+    if (isFloating) {
+      const targetMode = status.mode === "expanded" ? "expanded" : "mini";
+      void stage.open(targetMode, item.sessionId);
+      return;
+    }
+    openLiveStageTarget(item.target, botDock, topicDrawer);
   };
 
   return (
@@ -548,7 +555,7 @@ export function TopbarLiveStagePill({
           data-attention={isAttention ? "true" : "false"}
           aria-label={label}
           aria-pressed={isOpen}
-          onClick={() => activateItem(primary)}
+          onClick={handleTriggerClick}
           onMouseEnter={() => {
             cancelClose();
             setHoverOpen(true);
@@ -617,7 +624,7 @@ export function TopbarLiveStagePill({
               <button
                 key={item.key}
                 type="button"
-                onClick={() => activateItem(item)}
+                onClick={() => handleRowClick(item)}
                 className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
               >
                 <span

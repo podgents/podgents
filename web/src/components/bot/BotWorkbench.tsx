@@ -211,7 +211,9 @@ export function BotWorkbench({
   const [panelOpen, setPanelOpen] = useState(
     () => !isDrawer || Boolean(matchesInspectorRequest && inspectorRequest?.openInspector && !compactPanel),
   );
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(
+    () => Boolean(isDrawer && matchesInspectorRequest && inspectorRequest?.openInspector && compactPanel),
+  );
   const [panelTab, setPanelTab] = useState<BotPanelTab>(() =>
     matchesInspectorRequest && inspectorRequest?.panelTab ? inspectorRequest.panelTab : "routines",
   );
@@ -289,8 +291,9 @@ export function BotWorkbench({
       setStageTarget(null);
       setStageSurface(inspectorRequest.stageSurface);
     }
-    if (inspectorRequest.openInspector && !compactPanelRef.current) {
-      setPanelOpen(true);
+    if (inspectorRequest.openInspector) {
+      if (compactPanelRef.current) setDrawerOpen(true);
+      else setPanelOpen(true);
     }
   }, [agentId, inspectorRequest]);
 

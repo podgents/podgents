@@ -463,4 +463,113 @@ describe("StageWatcher", () => {
       fs.rmSync(vdesktopDir, { recursive: true, force: true });
     }
   });
+
+  it("does not misattribute pruned named browsers, partial vdesktop matches, or crashed daemon runs", () => {
+    const browserRunDir = makeTempDir("podgents-stage-strict-browser-");
+    const stageRunsDir = makeTempDir("podgents-stage-strict-runs-");
+    const vdesktopDir = makeTempDir("podgents-stage-strict-vdesktop-");
+    const vdesktopStatePath = path.join(vdesktopDir, "state.json");
+    let clock = 1_700_000_900_000;
+
+    // Old named bot browser whose run record has already been pruned (>30m ago).
+    const oldStream = path.join(browserRunDir, "bot-deadbeef.stream");
+    fs.writeFileSync(oldStream, "62420\n");
+    fs.writeFileSync(path.join(browserRunDir, "bot-deadbeef.pid"), "6100\n");
+    const oldTime = new Date(clock - 120_000);
+    fs.utimesSync(oldStream, oldTime, oldTime);
+
+    // Warm virtual desktop whose last owner was (agent-a, topic-a) two minutes ago.
+    fs.writeFileSync(
+      vdesktopStatePath,
+      JSON.stringify({
+        enabled: true,
+        state: "running",
+        backend: "docker",
+        resolution: "1280x800",
+        stream_port: 62520,
+        pid: 6101,
+        last_topic_id: "topic-a",
+        last_agent_id: "agent-a",
+        last_activity_at: new Date(clock - 120_000).toISOString(),
+      }),
+    );
+
+    // An unrelated active run for the SAME agent in a DIFFERENT topic (topic-b).
+    fs.writeFileSync(
+      path.join(stageRunsDir, "run-other.json"),
+      JSON.stringify({
+        run_id: "run-other",
+        topic_id: "topic-b",
+        topic_title: "其他话题",
+        agent_id: "agent-a",
+        agent_name: "Agent A",
+        browser_session: "topic-topicb-agenta",
+        daemon_pid: 6200,
+        active: true,
+        updated_at: new Date(clock).toISOString(),
+      }),
+    );
+
+    // A browser owned by a run whose daemon PID already exited without writing active: false.
+    const crashedStream = path.join(browserRunDir, "bot-c0ffee01.stream");
+    fs.writeFileSync(crashedStream, "62421\n");
+    fs.writeFileSync(path.join(browserRunDir, "bot-c0ffee01.pid"), "6102\n");
+    fs.utimesSync(crashedStream, oldTime, oldTime);
+    fs.writeFileSync(
+      path.join(stageRunsDir, "run-crashed.json"),
+      JSON.stringify({
+        run_id: "run-crashed",
+        topic_id: "topic-c",
+        agent_id: "c0ffee01-0000-0000-0000-000000000001",
+        browser_session: "bot-c0ffee01",
+        daemon_pid: 99999,
+        active: true,
+        updated_at: new Date(clock).toISOString(),
+      }),
+    );
+
+    const alivePids = new Set([6100, 6101, 6102, 6200]);
+    const watcher = new StageWatcher({
+      browserRunDir,
+      virtualDesktopStatePath: vdesktopStatePath,
+      stageRunsDir,
+      isPidAlive: (pid) => alivePids.has(pid),
+      now: () => clock,
+      onChange: () => undefined,
+    });
+
+    try {
+      const snap = watcher.refresh();
+      const oldBrowser = snap.sessions.find((s) => s.id === "browser:bot-deadbeef");
+      const vdesktop = snap.sessions.find((s) => s.id === "virtual:vdesktop");
+      const crashedBrowser = snap.sessions.find((s) => s.id === "browser:bot-c0ffee01");
+
+      expect(oldBrowser?.active).toBe(false);
+      expect(oldBrowser?.topicId).toBeUndefined();
+      expect(oldBrowser?.agentId).toBeUndefined();
+      expect(vdesktop?.active).toBe(false);
+      expect(crashedBrowser?.active).toBe(false);
+      expect(snap.hasActiveSessions).toBe(false);
+
+      // Even a legacy active record without daemon_pid expires once staleRunTtlMs elapses.
+      fs.writeFileSync(
+        path.join(stageRunsDir, "run-legacy.json"),
+        JSON.stringify({
+          run_id: "run-legacy",
+          topic_id: "topic-legacy",
+          agent_id: "deadbeef-0000-0000-0000-000000000001",
+          browser_session: "bot-deadbeef",
+          active: true,
+          updated_at: new Date(clock - 3 * 60 * 60 * 1_000).toISOString(),
+        }),
+      );
+      const staleSnap = watcher.refresh();
+      expect(staleSnap.sessions.find((s) => s.id === "browser:bot-deadbeef")?.active).toBe(false);
+    } finally {
+      watcher.stop();
+      fs.rmSync(browserRunDir, { recursive: true, force: true });
+      fs.rmSync(stageRunsDir, { recursive: true, force: true });
+      fs.rmSync(vdesktopDir, { recursive: true, force: true });
+    }
+  });
 });
