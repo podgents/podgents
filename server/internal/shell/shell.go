@@ -341,6 +341,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Session, error) {
 	}
 	if in.Target.Kind == KindPod {
 		s.startPodSession(session, podCredential)
+	} else {
+		s.hub.publish(claimSignalKey(session.WorkspaceID, machineID))
 	}
 	return session, nil
 }
@@ -385,6 +387,9 @@ func (s *Service) Claim(ctx context.Context, machineID, workspaceID string, wait
 		wait = 25 * time.Second
 	}
 	deadline := time.Now().Add(wait)
+	// Subscribe before querying so a concurrent commit cannot fall between the query and wait.
+	signal, stop := s.hub.subscribe(claimSignalKey(workspaceID, machineID))
+	defer stop()
 	for {
 		now := s.now()
 		var session Session
@@ -439,14 +444,15 @@ func (s *Service) Claim(ctx context.Context, machineID, workspaceID string, wait
 		if remaining <= 0 {
 			return nil, nil
 		}
-		pause := 250 * time.Millisecond
-		if remaining < pause {
-			pause = remaining
-		}
+		// Periodically recheck for sessions created on another control-plane instance.
+		timer := time.NewTimer(min(remaining, 2*time.Second))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil, nil
-		case <-time.After(pause):
+		case <-signal:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }
@@ -535,6 +541,10 @@ func (s *Service) pollInput(ctx context.Context, session Session, after int64, w
 func (s *Service) resubscribe(key string, stop func()) (<-chan struct{}, func()) {
 	stop()
 	return s.hub.subscribe(key)
+}
+
+func claimSignalKey(workspaceID, machineID string) string {
+	return "claim:" + workspaceID + ":" + machineID
 }
 
 func inputSignalKey(sessionID string) string  { return "in:" + sessionID }

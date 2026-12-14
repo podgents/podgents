@@ -403,8 +403,10 @@ func (m *Manager) claimAndReportSkills(ctx context.Context, item registration.Re
 	claim, err := client.ClaimSkillProbe(callCtx)
 	if err != nil {
 		if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
-			m.removeRevokedRegistration(item, err)
-			return ErrRevoked
+			if m.removeRevokedRegistration(item, err) {
+				return ErrRevoked
+			}
+			return nil
 		}
 		return err
 	}
@@ -454,8 +456,10 @@ func (m *Manager) claimAndReportBotWatcher(ctx context.Context, item registratio
 	cancelClaim()
 	if err != nil {
 		if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
-			m.removeRevokedRegistration(item, err)
-			return ErrRevoked
+			if m.removeRevokedRegistration(item, err) {
+				return ErrRevoked
+			}
+			return nil
 		}
 		return err
 	}
@@ -630,18 +634,26 @@ func (m *Manager) repositoryCaches(workspaceID string) []controlplane.Repository
 }
 
 // removeRevokedRegistration deletes a server-revoked local registration and leaves an auditable record.
-func (m *Manager) removeRevokedRegistration(item registration.Registration, err error) {
+func (m *Manager) removeRevokedRegistration(item registration.Registration, err error) bool {
 	reason := "machine_revoked"
 	if controlplane.IsMachineCredentialExpired(err) {
 		reason = "machine_credential_expired"
 	}
-	_ = m.Store.Remove(item.WorkspaceID)
+	removed, removeErr := m.Store.RemoveIfCurrent(item)
+	if removeErr != nil {
+		m.log("warn", "registration_remove_failed", "workspace_id", item.WorkspaceID, "error", removeErr.Error())
+		return false
+	}
+	if !removed {
+		return false
+	}
 	_ = m.Ledger.Append(ledger.Entry{
 		Kind: ledger.KindRegistrationRevoked, WorkspaceID: item.WorkspaceID,
 		MachineID: item.MachineID, State: "removed",
 		Detail: map[string]any{"reason": reason, "note": "本机已删除该空间登记；需管理员重新生成接入指令后 enroll"},
 	})
 	m.log("warn", "registration_removed_locally", "workspace_id", item.WorkspaceID, "reason", reason)
+	return true
 }
 
 // consumeToolProbe runs a re-detection requested by the control plane before the beat, and reports whether this beat's catalog came from it.

@@ -145,6 +145,33 @@ func TestHeartbeatsAreIsolatedPerRegistration(t *testing.T) {
 	}
 }
 
+func TestStaleRevocationCannotRemoveNewEnrollment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"unauthorized","details":{"reason":"machine_revoked"}}}`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	m := &Manager{Store: registration.New(dir), Ledger: ledger.New(dir), Config: testConfig()}
+	old := registration.Registration{WorkspaceID: "ws", ControlPlaneURL: srv.URL, MachineToken: "old"}
+	current := old
+	current.MachineToken = "new"
+	if err := m.Store.Upsert(current); err != nil {
+		t.Fatal(err)
+	}
+	// A late response must not stop a probe that will reload the new binding next tick.
+	if err := m.claimAndReportSkills(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.claimAndReportBotWatcher(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := m.registration("ws")
+	if err != nil || !ok || got.MachineToken != current.MachineToken {
+		t.Fatalf("new enrollment lost: present=%v err=%v", ok, err)
+	}
+}
+
 func TestConvertDetectionsPreservesUnknownAuthentication(t *testing.T) {
 	loggedIn := true
 	detections := []tools.Detection{{

@@ -7,6 +7,7 @@
 package registration
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,11 @@ type Registration struct {
 	LastError                string     `json:"last_error,omitempty"`
 	// State is the locally observed state: active, unreachable, or revoked.
 	State string `json:"state,omitempty"`
+}
+
+// Fingerprint identifies the client binding, excluding mutable heartbeat state.
+func (r Registration) Fingerprint() [32]byte {
+	return sha256.Sum256([]byte(r.MachineID + "\x00" + r.ControlPlaneURL + "\x00" + r.MachineToken))
 }
 
 // Public returns a summary safe to print, without the token.
@@ -120,19 +126,29 @@ func (s *Store) Upsert(registration Registration) error {
 
 // Remove deletes one workspace registration; other registrations are unchanged. A missing entry counts as success.
 func (s *Store) Remove(workspaceID string) error {
+	_, err := s.remove(workspaceID, nil)
+	return err
+}
+
+// RemoveIfCurrent ignores a late revocation response for an older registration.
+func (s *Store) RemoveIfCurrent(expected Registration) (bool, error) {
+	return s.remove(expected.WorkspaceID, &expected)
+}
+
+func (s *Store) remove(workspaceID string, expected *Registration) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	items, err := s.load()
 	if err != nil {
-		return err
+		return false, err
 	}
-	filtered := make([]Registration, 0, len(items))
-	for _, item := range items {
-		if item.WorkspaceID != workspaceID {
-			filtered = append(filtered, item)
+	for i, item := range items {
+		if item.WorkspaceID == workspaceID && (expected == nil || item.Fingerprint() == expected.Fingerprint()) {
+			err := s.save(append(items[:i], items[i+1:]...))
+			return err == nil, err
 		}
 	}
-	return s.save(filtered)
+	return false, nil
 }
 
 // Update mutates the state fields of a single registration; credential fields are left unchanged.

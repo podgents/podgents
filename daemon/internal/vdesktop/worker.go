@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/daemon/internal/controlplane"
@@ -66,27 +67,22 @@ func NewPoolWorker(client PoolControlPlane, opts PoolWorkerOptions) *PoolWorker 
 	return &PoolWorker{client: client, opts: opts}
 }
 
-// Run blocks until ctx is canceled, serving up to MaxConcurrency commands in parallel.
+// Run stops all claim loops on cancellation or a rejected machine credential.
 func (w *PoolWorker) Run(ctx context.Context) error {
 	if w.opts.Manager == nil {
 		return nil
 	}
-	var wg sync.WaitGroup
-	for i := 0; i < w.opts.MaxConcurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w.claimLoop(ctx)
-		}()
+	group, ctx := errgroup.WithContext(ctx)
+	for range w.opts.MaxConcurrency {
+		group.Go(func() error { return w.claimLoop(ctx) })
 	}
-	wg.Wait()
-	return nil
+	return group.Wait()
 }
 
-func (w *PoolWorker) claimLoop(ctx context.Context) {
+func (w *PoolWorker) claimLoop(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if w.opts.Gate != nil && w.opts.Gate.Paused() {
 			sleepContext(ctx, 500*time.Millisecond)
@@ -95,10 +91,10 @@ func (w *PoolWorker) claimLoop(ctx context.Context) {
 		cmd, err := w.client.ClaimVDesktopCommand(ctx, w.opts.ClaimWait)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return nil
 			}
-			if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
-				return
+			if controlplane.IsUnauthorized(err) {
+				return err
 			}
 			w.opts.Logger.Debug("vdesktop_pool_claim_failed", "workspace_id", w.opts.WorkspaceID, "error", err.Error())
 			sleepContext(ctx, 2*time.Second)
