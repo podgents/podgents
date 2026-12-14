@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { getCachedUserShellPath, mergeEnvPath } from "./shell-path";
+import { getCachedUserShellPath, mergeEnvPath, warmUserShellPath } from "./shell-path";
 
 /**
  * Coordinates the optional isolated Linux virtual desktop via the bundled Daemon CLI,
@@ -120,6 +120,8 @@ export class VirtualDesktopController {
   private readonly statePath: string;
   private readonly configPath: string;
   private activeChild: ChildProcess | null = null;
+  private activeActionToken = 0;
+  private preparingAction = false;
   private readonly canceledChildren = new WeakSet<ChildProcess>();
   private lastStatus: VirtualDesktopStatus = {
     enabled: false,
@@ -212,8 +214,11 @@ export class VirtualDesktopController {
 
   /** Cancels any active runtime download or image pull initiated by setup/start/restart. */
   cancelPrepare(): boolean {
+    const wasPreparing = this.preparingAction;
+    this.preparingAction = false;
+    this.activeActionToken += 1;
     const child = this.activeChild;
-    if (!child || child.killed) return false;
+    if (!child || child.killed) return wasPreparing;
     this.activeChild = null;
     this.canceledChildren.add(child);
     child.kill("SIGTERM");
@@ -228,6 +233,12 @@ export class VirtualDesktopController {
     const base = path.basename(this.opts.daemonBinary).toLowerCase();
     const prefix = base === "podgents" || base === "podgents.exe" ? ["daemon", "vdesktop"] : ["vdesktop"];
     return [...prefix, "--config", this.configPath, "--data-dir", this.opts.runtimeDataDir, ...subArgs];
+  }
+
+  private async prepareShellPath(): Promise<void> {
+    const platform = this.opts.platform ?? process.platform;
+    if (platform === "win32" || this.opts.resolveUserShellPath) return;
+    await warmUserShellPath({ platform });
   }
 
   private childEnv(): NodeJS.ProcessEnv {
@@ -252,16 +263,19 @@ export class VirtualDesktopController {
   }
 
   private async runCli(subArgs: string[], timeout: number): Promise<{ stdout: string; stderr: string }> {
+    await this.prepareShellPath();
     const args = this.baseArgs(subArgs);
     const runner = this.opts.exec ?? ((cmd, a, o) => execFileAsync(cmd, a, o));
     return runner(this.opts.daemonBinary, args, { env: this.childEnv(), timeout });
   }
 
-  private runStreamingAction(
+  private async runStreamingAction(
     action: "setup" | "prepare" | "start" | "restart",
     options?: VirtualDesktopActionOptions,
   ): Promise<VirtualDesktopStatus> {
     this.cancelPrepare();
+    const actionToken = this.activeActionToken;
+    this.preparingAction = true;
     const subArgs: string[] = [action];
     if (options?.pull && action !== "setup") {
       subArgs.push("--pull");
@@ -289,11 +303,18 @@ export class VirtualDesktopController {
       this.publish({ ...this.lastStatus, state: "starting", error_reason: undefined });
     }
 
+    await this.prepareShellPath();
+    if (this.activeActionToken !== actionToken) {
+      return this.status().catch(() => this.lastStatus);
+    }
+
+    const env = this.childEnv();
     return new Promise((resolve, reject) => {
       const child = spawn(this.opts.daemonBinary, args, {
-        env: this.childEnv(),
+        env,
         stdio: ["ignore", "pipe", "pipe"],
       });
+      this.preparingAction = false;
       this.activeChild = child;
 
       let buf = "";

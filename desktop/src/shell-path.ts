@@ -28,12 +28,26 @@ export type ShellRunnerSync = (
   timeoutMs: number,
 ) => ShellRunResult;
 
+export type ShellRunnerAsync = (
+  shell: string,
+  args: string[],
+  timeoutMs: number,
+) => Promise<ShellRunResult>;
+
 export interface ReadUserShellPathOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   existsSync?: (target: string) => boolean;
   runShell?: ShellRunnerSync;
+}
+
+export interface WarmUserShellPathOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  existsSync?: (target: string) => boolean;
+  runShellAsync?: ShellRunnerAsync;
 }
 
 export interface MergeEnvPathOptions {
@@ -153,8 +167,14 @@ function runShellAsync(shell: string, args: string[], timeoutMs: number): Promis
     timer.unref?.();
 
     child.stdout?.on("data", (chunk: Buffer | string) => {
-      if (stdout.length >= MAX_SHELL_OUTPUT_BYTES) return;
-      stdout += String(chunk);
+      const text = String(chunk);
+      if (stdout.length + text.length > MAX_SHELL_OUTPUT_BYTES) {
+        stdout += text.slice(0, Math.max(0, MAX_SHELL_OUTPUT_BYTES - stdout.length));
+        terminateGroup();
+        finish({ stdout, status: null, error: new Error("login shell PATH probe output exceeded limit") });
+        return;
+      }
+      stdout += text;
     });
     child.on("error", (error) => {
       finish({ stdout, status: null, error });
@@ -187,12 +207,7 @@ export function readUserShellPath(options?: ReadUserShellPathOptions): string {
 }
 
 /** Asynchronously warms the process-wide cached login shell PATH without blocking the event loop. */
-export function warmUserShellPath(options?: {
-  platform?: NodeJS.Platform;
-  env?: NodeJS.ProcessEnv;
-  timeoutMs?: number;
-  existsSync?: (target: string) => boolean;
-}): Promise<string> {
+export function warmUserShellPath(options?: WarmUserShellPathOptions): Promise<string> {
   const platform = options?.platform ?? process.platform;
   if (platform === "win32") return Promise.resolve("");
   if (cachedShellPath !== null) return Promise.resolve(cachedShellPath);
@@ -200,12 +215,13 @@ export function warmUserShellPath(options?: {
 
   const shell = resolveLoginShell(options);
   const timeoutMs = options?.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
+  const runAsync = options?.runShellAsync ?? runShellAsync;
   const probeCmd = shellPathProbeCommand(shell);
 
   inflightWarmPromise = (async () => {
     try {
       for (const flag of ["-ilc", "-lc"]) {
-        const result = await runShellAsync(shell, [flag, probeCmd], timeoutMs);
+        const result = await runAsync(shell, [flag, probeCmd], timeoutMs);
         const dirs = parseShellPathOutput(result.stdout);
         if (dirs.length > 0) {
           cachedShellPath = dirs.join(":");
@@ -269,6 +285,16 @@ function platformFallbackDirs(platform: NodeJS.Platform, homeDir: string): strin
   return dirs;
 }
 
+function isMinimalUnixPath(entries: string[], prependKeys: Set<string>): boolean {
+  for (const entry of entries) {
+    const normalized = normalizeEntry("darwin", entry);
+    if (!normalized) continue;
+    if (prependKeys.has(normalized.key) || UNIX_BASE_SYSTEM_DIRS.has(normalized.cleaned)) continue;
+    return false;
+  }
+  return true;
+}
+
 /**
  * Merges PodGents runtime directories, current process PATH, login shell PATH, and common
  * platform fallbacks in priority order with deduplication.
@@ -293,20 +319,28 @@ export function mergeEnvPath(options: MergeEnvPathOptions): string {
     return merged.join(delimiter);
   }
 
-  const processCustom: string[] = [];
-  const processSystem: string[] = [];
-  for (const entry of processEntries) {
-    const normalized = normalizeEntry(platform, entry);
-    if (!normalized) continue;
-    if (UNIX_BASE_SYSTEM_DIRS.has(normalized.cleaned)) processSystem.push(normalized.cleaned);
-    else processCustom.push(normalized.cleaned);
+  const prependKeys = new Set<string>();
+  for (const dir of options.prependDirs ?? []) {
+    if (!dir) continue;
+    const normalized = normalizeEntry(platform, dir);
+    if (normalized) prependKeys.add(normalized.key);
   }
 
+  // Treat processPath as a minimal GUI/launchd PATH only when every entry is either a base system
+  // directory or already in prependDirs; otherwise preserve its exact existing order so relative
+  // entries (such as ".") and user-ordered directories are never hoisted and merges stay idempotent.
+  const minimalProcess = isMinimalUnixPath(processEntries, prependKeys);
+
   for (const dir of options.prependDirs ?? []) add(dir);
-  for (const dir of processCustom) add(dir);
-  for (const dir of splitEntries(delimiter, options.shellPath)) add(dir);
-  for (const dir of platformFallbackDirs(platform, options.homeDir ?? os.homedir())) add(dir);
-  for (const dir of processSystem) add(dir);
+  if (minimalProcess) {
+    for (const dir of splitEntries(delimiter, options.shellPath)) add(dir);
+    for (const dir of platformFallbackDirs(platform, options.homeDir ?? os.homedir())) add(dir);
+    for (const dir of processEntries) add(dir);
+  } else {
+    for (const dir of processEntries) add(dir);
+    for (const dir of splitEntries(delimiter, options.shellPath)) add(dir);
+    for (const dir of platformFallbackDirs(platform, options.homeDir ?? os.homedir())) add(dir);
+  }
   for (const dir of ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) add(dir);
   return merged.join(delimiter);
 }

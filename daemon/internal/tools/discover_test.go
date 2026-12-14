@@ -134,9 +134,9 @@ func TestShellPathDirsReadsInteractiveLoginShell(t *testing.T) {
 	home := t.TempDir()
 	custom := filepath.Join(home, "custom-tools")
 	writeTool(t, filepath.Join(custom, "podgents-test-shell-tool"), 0o755)
-	// Fake shell ignores args and prints its PATH, simulating dirs added by the user's rc.
+	// Fake shell exports custom PATH (simulating user rc) and evaluates the probe command.
 	shell := filepath.Join(home, "fake-shell")
-	if err := os.WriteFile(shell, []byte("#!/bin/sh\nprintf %s \""+custom+"\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\nPATH=\""+custom+"\"\neval \"$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", "/usr/bin:/bin")
@@ -282,6 +282,53 @@ func TestShellPathDirsFallsBackFromInteractiveToLogin(t *testing.T) {
 	}
 }
 
+func TestShellPathDirsRejectsUnmarkedAbsolutePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX login shell test")
+	}
+	home := t.TempDir()
+	custom := filepath.Join(home, "real-shell-bin")
+	shell := filepath.Join(home, "early-exit-shell")
+	// Simulates an interactive rc file printing "/tmp" and exiting 0 before running the probe command.
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-ilc\" ]; then\n" +
+		"  printf '/tmp\\n'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"printf '%s%s%s\\n' '" + pathProbeBegin + "' '" + custom + ":/usr/bin' '" + pathProbeEnd + "'\n"
+	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolver := &PathResolver{Home: home, Shell: shell, Timeout: 2 * time.Second}
+	got := resolver.shellPathDirs()
+	want := []string{custom, "/usr/bin"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("shellPathDirs = %v, want %v (must reject unmarked /tmp)", got, want)
+	}
+}
+
+func TestShellPathDirsCapsRunawayStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX login shell test")
+	}
+	home := t.TempDir()
+	shell := filepath.Join(home, "runaway-shell")
+	script := "#!/bin/sh\nyes 'noisy-rc-line-0123456789012345678901234567890123456789'\n"
+	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolver := &PathResolver{Home: home, Shell: shell, Timeout: 3 * time.Second}
+	start := time.Now()
+	got := resolver.shellPathDirs()
+	elapsed := time.Since(start)
+	if len(got) != 0 {
+		t.Fatalf("runaway stdout shell must yield no dirs, got %v", got)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("runaway stdout was not canceled promptly on buffer limit: took %v", elapsed)
+	}
+}
+
 func TestShellPathDirsTimeoutFallsBackCleanly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX login shell test")
@@ -392,7 +439,46 @@ func TestMergePathPriorityAndDeduplication(t *testing.T) {
 		}
 	})
 
-	t.Run("custom process PATH entries remain ahead of login shell PATH", func(t *testing.T) {
+	t.Run("preserves existing order without hoisting relative entries or fallback dirs on repeated merges", func(t *testing.T) {
+		withDot := mergePathForOS(
+			"darwin", ':',
+			"/usr/bin:/bin:.",
+			[]string{"/app/runtime/bin"},
+			[]string{"/opt/homebrew/bin", "/usr/bin", "/bin"},
+			[]string{"/opt/homebrew/bin", "/usr/local/bin"},
+		)
+		dotParts := strings.Split(withDot, ":")
+		if slices.Index(dotParts, ".") <= slices.Index(dotParts, "/usr/bin") ||
+			slices.Index(dotParts, ".") <= slices.Index(dotParts, "/bin") {
+			t.Fatalf("relative entry '.' must never be hoisted ahead of system dirs: %v", dotParts)
+		}
+
+		// Consecutive merges (e.g. Desktop -> Daemon -> Executor) must be idempotent and never
+		// hoist entries that originally came after /usr/bin.
+		first := mergePathForOS(
+			"darwin", ':',
+			"/usr/bin:/bin:/usr/sbin:/sbin",
+			[]string{"/app/runtime/bin"},
+			[]string{"/Users/me/.nvm/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"},
+			[]string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"},
+		)
+		second := mergePathForOS(
+			"darwin", ':',
+			first,
+			nil,
+			[]string{"/Users/me/.nvm/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"},
+			[]string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"},
+		)
+		if second != first {
+			t.Fatalf("consecutive merge was not idempotent:\nfirst:  %s\nsecond: %s", first, second)
+		}
+		secondParts := strings.Split(second, ":")
+		if slices.Index(secondParts, "/opt/homebrew/sbin") <= slices.Index(secondParts, "/usr/bin") {
+			t.Fatalf("fallback dir after /usr/bin must not be hoisted on repeated merge: %v", secondParts)
+		}
+	})
+
+	t.Run("custom process PATH entries preserve their exact order", func(t *testing.T) {
 		got := mergePathForOS(
 			"linux", ':',
 			"/custom/venv/bin:/usr/bin:/bin",
@@ -401,7 +487,7 @@ func TestMergePathPriorityAndDeduplication(t *testing.T) {
 			[]string{"/usr/local/bin"},
 		)
 		parts := strings.Split(got, ":")
-		if parts[0] != "/app/runtime/bin" || parts[1] != "/custom/venv/bin" || parts[2] != "/home/user/.nvm/bin" {
+		if !slices.Equal(parts[:5], []string{"/app/runtime/bin", "/custom/venv/bin", "/usr/bin", "/bin", "/home/user/.nvm/bin"}) {
 			t.Fatalf("unexpected custom override ordering: %v", parts)
 		}
 		if slices.Contains(parts, "/opt/homebrew/bin") {

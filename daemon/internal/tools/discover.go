@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"io/fs"
 	"os"
@@ -15,8 +16,9 @@ import (
 )
 
 const (
-	pathProbeBegin = "__PODGENTS_PATH_BEGIN__"
-	pathProbeEnd   = "__PODGENTS_PATH_END__"
+	pathProbeBegin          = "__PODGENTS_PATH_BEGIN__"
+	pathProbeEnd            = "__PODGENTS_PATH_END__"
+	maxShellPathOutputBytes = 256 * 1024
 )
 
 // PathResolver resolves the real location of tool executables.
@@ -220,20 +222,50 @@ func (r *PathResolver) probeShellPathDirs() []string {
 		cmd := exec.CommandContext(ctx, shell, flag, probeCmd)
 		cmd.Stdin = nil
 		cmd.Stderr = nil
+		stdout := &boundedOutputBuffer{limit: maxShellPathOutputBytes, onOverflow: cancel}
+		cmd.Stdout = stdout
 		configureShellProbe(cmd)
-		output, err := cmd.Output()
+		_ = cmd.Run()
 		cancel()
-		if dirs := parseMarkedPathOutput(string(output)); len(dirs) > 0 {
-			return dirs
-		}
-		if err != nil {
-			continue
-		}
-		if dirs := parsePathOutput(string(output)); len(dirs) > 0 {
+		if dirs := parseMarkedPathOutput(stdout.String()); len(dirs) > 0 {
 			return dirs
 		}
 	}
 	return nil
+}
+
+// boundedOutputBuffer caps captured shell stdout to prevent noisy or runaway rc files from
+// exhausting memory; once the limit is exceeded, onOverflow cancels the probe immediately.
+type boundedOutputBuffer struct {
+	buf        bytes.Buffer
+	limit      int
+	overflow   bool
+	onOverflow func()
+}
+
+func (b *boundedOutputBuffer) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	remaining := b.limit - b.buf.Len()
+	if remaining > 0 {
+		if len(p) <= remaining {
+			_, _ = b.buf.Write(p)
+			return len(p), nil
+		}
+		_, _ = b.buf.Write(p[:remaining])
+	}
+	if !b.overflow {
+		b.overflow = true
+		if b.onOverflow != nil {
+			b.onOverflow()
+		}
+	}
+	return len(p), nil
+}
+
+func (b *boundedOutputBuffer) String() string {
+	return b.buf.String()
 }
 
 // defaultLoginShell chooses the login shell binary from $SHELL or OS defaults.
@@ -429,42 +461,61 @@ func mergePathForOS(goos string, sep rune, currentPath string, prependDirs, shel
 		return strings.Join(result, string(sep))
 	}
 
-	var currentCustom []string
-	var currentSystem []string
-	for _, dir := range currentEntries {
-		_, cleaned := normalizePathEntry(goos, dir)
-		if isUnixBaseSystemDir(cleaned) {
-			currentSystem = append(currentSystem, cleaned)
-		} else {
-			currentCustom = append(currentCustom, cleaned)
+	prependKeys := make(map[string]bool, len(prependDirs))
+	for _, dir := range prependDirs {
+		if key, _ := normalizePathEntry(goos, dir); key != "" {
+			prependKeys[key] = true
 		}
 	}
 
-	// Priority order on Unix:
-	//  1. Explicit PodGents/tool prepend directories (shims, runtime/bin, tool binary dir).
-	//  2. Non-base entries already present in the process PATH (terminal overrides, runtime/bin).
-	//  3. User login shell PATH in the user's own configured order (nvm, volta, homebrew, etc.).
-	//  4. Platform and user install fallback directories (e.g. /opt/homebrew/bin, /usr/local/bin).
-	//  5. Base system entries from the process PATH and POSIX defaults.
+	// Only treat currentPath as a bare GUI/launchd PATH when every entry is either a base system
+	// directory or already covered by prependDirs. Otherwise preserve currentPath's existing order
+	// verbatim so relative entries (such as ".") and user-ordered directories are never hoisted
+	// ahead of system directories, and repeated merges stay idempotent.
+	minimalCurrent := isMinimalUnixPath(goos, currentEntries, prependKeys)
+
 	for _, dir := range prependDirs {
 		add(dir)
 	}
-	for _, dir := range currentCustom {
-		add(dir)
-	}
-	for _, dir := range shellDirs {
-		add(dir)
-	}
-	for _, dir := range fallbackDirs {
-		add(dir)
-	}
-	for _, dir := range currentSystem {
-		add(dir)
+	if minimalCurrent {
+		for _, dir := range shellDirs {
+			add(dir)
+		}
+		for _, dir := range fallbackDirs {
+			add(dir)
+		}
+		for _, dir := range currentEntries {
+			add(dir)
+		}
+	} else {
+		for _, dir := range currentEntries {
+			add(dir)
+		}
+		for _, dir := range shellDirs {
+			add(dir)
+		}
+		for _, dir := range fallbackDirs {
+			add(dir)
+		}
 	}
 	for _, dir := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
 		add(dir)
 	}
 	return strings.Join(result, string(sep))
+}
+
+func isMinimalUnixPath(goos string, entries []string, prependKeys map[string]bool) bool {
+	for _, entry := range entries {
+		key, cleaned := normalizePathEntry(goos, entry)
+		if key == "" {
+			continue
+		}
+		if prependKeys[key] || isUnixBaseSystemDir(cleaned) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func splitPathList(sep rune, raw string) []string {

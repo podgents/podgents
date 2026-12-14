@@ -10,6 +10,7 @@ import {
   resetUserShellPathCache,
   resolveLoginShell,
   shellPathProbeCommand,
+  warmUserShellPath,
 } from "../src/shell-path";
 
 afterEach(() => {
@@ -155,6 +156,70 @@ describe("shell-path", () => {
     expect(parts.indexOf("/usr/local/bin")).toBeLessThan(parts.indexOf("/usr/bin"));
   });
 
+  it("preserves existing order without hoisting relative entries and stays idempotent across merges", () => {
+    const withDot = mergeEnvPath({
+      platform: "darwin",
+      prependDirs: ["/app/runtime/bin"],
+      processPath: "/usr/bin:/bin:.",
+      shellPath: "/opt/homebrew/bin:/usr/bin:/bin",
+      homeDir: "/Users/me",
+    }).split(":");
+    expect(withDot.indexOf(".")).toBeGreaterThan(withDot.indexOf("/usr/bin"));
+    expect(withDot.indexOf(".")).toBeGreaterThan(withDot.indexOf("/bin"));
+
+    const first = mergeEnvPath({
+      platform: "darwin",
+      prependDirs: ["/app/runtime/bin"],
+      processPath: "/usr/bin:/bin:/usr/sbin:/sbin",
+      shellPath: "/Users/me/.nvm/bin:/opt/homebrew/bin:/usr/bin:/bin",
+      homeDir: "/Users/me",
+    });
+    const second = mergeEnvPath({
+      platform: "darwin",
+      prependDirs: [],
+      processPath: first,
+      shellPath: "/Users/me/.nvm/bin:/opt/homebrew/bin:/usr/bin:/bin",
+      homeDir: "/Users/me",
+    });
+    expect(second).toBe(first);
+    const secondParts = second.split(":");
+    expect(secondParts.indexOf("/opt/homebrew/sbin")).toBeGreaterThan(secondParts.indexOf("/usr/bin"));
+  });
+
+  it("coalesces concurrent async warmUserShellPath calls onto one probe", async () => {
+    let release!: (value: { stdout: string; status: number }) => void;
+    const runShellAsync = vi.fn(
+      () =>
+        new Promise<{ stdout: string; status: number }>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const first = warmUserShellPath({
+      platform: "darwin",
+      env: { SHELL: "/bin/zsh" },
+      existsSync: () => true,
+      runShellAsync,
+    });
+    const second = warmUserShellPath({
+      platform: "darwin",
+      env: { SHELL: "/bin/zsh" },
+      existsSync: () => true,
+      runShellAsync,
+    });
+    release({
+      stdout: `${PATH_PROBE_BEGIN}/opt/homebrew/bin:/usr/bin${PATH_PROBE_END}`,
+      status: 0,
+    });
+
+    expect(await Promise.all([first, second])).toEqual([
+      "/opt/homebrew/bin:/usr/bin",
+      "/opt/homebrew/bin:/usr/bin",
+    ]);
+    expect(runShellAsync).toHaveBeenCalledTimes(1);
+    expect(getCachedUserShellPath({ platform: "darwin" })).toBe("/opt/homebrew/bin:/usr/bin");
+  });
+
   it("preserves Linux fallbacks without macOS Homebrew paths and handles Windows case-insensitive dedup", () => {
     const linuxParts = mergeEnvPath({
       platform: "linux",
@@ -163,7 +228,13 @@ describe("shell-path", () => {
       shellPath: "/home/dev/.nvm/bin:/usr/bin",
       homeDir: "/home/dev",
     }).split(":");
-    expect(linuxParts.slice(0, 3)).toEqual(["/opt/podgents/runtime/bin", "/custom/bin", "/home/dev/.nvm/bin"]);
+    expect(linuxParts.slice(0, 5)).toEqual([
+      "/opt/podgents/runtime/bin",
+      "/custom/bin",
+      "/usr/bin",
+      "/bin",
+      "/home/dev/.nvm/bin",
+    ]);
     expect(linuxParts).toContain("/home/dev/.local/bin");
     expect(linuxParts).toContain("/usr/local/bin");
     expect(linuxParts).not.toContain("/opt/homebrew/bin");
