@@ -1,5 +1,72 @@
 # Changelog
 
+## [0.1.0.11] - 2026-12-14 — controlplane
+
+### Added
+
+- Topic decision ledger with message provenance, redaction, and history linking (`0033_topic_decisions`).
+- Post-release health receipts and guarded rollback endpoints with atomic stale-rollback protection.
+- Automation shadow runs for previewing saved and draft workflow paths against recorded run outputs without dispatching work.
+- ACME TLS certificate issuance, automated renewal leases, and atomic ingress gateway synchronization (`0032_certificate_acme`).
+
+### Fixed
+
+- Fenced workflow step dispatch across lease takeovers and rejected expired lease writes before takeover.
+- Tracked runs consuming step work items via `run_inputs` and scoped absorbed run handoffs by input watermark.
+- Closed the topic SSE subscription gap and preserved pending topic syncs during reconnects.
+- Woke idle desktop and shell claims on demand and serialized registration updates.
+- Prevented HTTP panic `200` responses, nil lease dereferences, and idempotency lockouts on run start and completion failures.
+
+## [0.1.0.11] - 2026-12-14 — web
+
+### Added
+
+- Topic decision ledger UI (`TopicDecisions`) with message provenance, history navigation, and scoped editing.
+- Incremental change review panel, tool latency waterfall (`RunToolWaterfall`), and draft message citations in topics.
+- Post-release health receipts and guarded rollback controls in topics and release details.
+- Automation shadow-run preview for comparing draft workflow paths against historical runs.
+- ACME TLS certificate issuance, renewal status, and gateway sync controls in infrastructure certificates.
+
+### Changed
+
+- Compact topbar live-stage indicator, drawer routing, and active run lifecycle handling for browser and desktop stages.
+- Exposed Tailwind RGB alpha channels, polished dark-mode contrast, and aligned switch, markdown checkbox, and accent surfaces to solid tokens.
+- Refined automation step flowchart visual hierarchy, density, lane stems, and dark-mode loop error states.
+- Loaded the prebuilt Mermaid bundle on demand to reduce build memory usage.
+
+### Fixed
+
+- Polished touch interactions, mobile overflow, tablet sidebar rail triggers, header clipping, and stage drag clamping.
+- Closed the topic SSE subscription gap and preserved pending topic syncs.
+
+## [0.1.0.10] - 2026-12-14 — daemon
+
+### Added
+
+- CLI support for ACME TLS certificate management and gateway synchronization.
+
+### Changed
+
+- Inherited user login shell `PATH` for desktop daemon and executors while preserving `PATH` ordering and shell probe guards.
+
+### Fixed
+
+- Preserved long-running active stage metadata for the current daemon PID and hardened stage session attribution.
+- Decoded float screencast metadata and tab URLs from `agent-browser`, and included URL in frame deduplication checks.
+- Reloaded daemon worker bindings, resumed probes after re-enrollment, and woke idle desktop and shell claims.
+- Failed ACP runs cleanly on model initialization or selection errors and hardened fallback checks.
+
+## [0.1.0-10] - 2026-12-14 — desktop
+
+### Changed
+
+- Compact topbar live-stage indicator, drawer routing, and active run lifecycle integration in `stage-watcher` and `stage-window`.
+- Inherited user login shell `PATH` for the local desktop runtime and executors.
+
+### Fixed
+
+- Woke idle desktop claims and resumed probes reliably after daemon re-enrollment.
+
 ## [0.1.0.10] - 2026-12-13 — controlplane
 
 ### Changed
