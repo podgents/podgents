@@ -246,7 +246,8 @@ func (s *Service) markDetached(runID, leaseToken string) {
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE workflow_runs
 		SET detached_at = now(), lease_owner = '', lease_expires_at = NULL
-		WHERE id = $1 AND status = 'running' AND lease_owner = $2`, runID, leaseToken); err != nil {
+		WHERE id = $1 AND status = 'running' AND lease_owner = $2
+		  AND lease_expires_at > clock_timestamp()`, runID, leaseToken); err != nil {
 		s.logger().Error("workflow_run_detach_failed", "run_id", runID, "error", err)
 	}
 }
@@ -307,6 +308,13 @@ func (s *Service) loadWorkflow(ctx context.Context, workspaceID, workflowID stri
 	return item, err
 }
 
+// Both finish statements pass the lease token as $6. Only the sweeper and
+// pre-claim cleanup use an empty token; neither may supersede a live owner.
+const finishLeasePredicate = `(
+	($6 <> '' AND lease_owner = $6 AND lease_expires_at > clock_timestamp()) OR
+	($6 = '' AND (lease_owner = '' OR lease_expires_at <= now()))
+)`
+
 // finishRun records the terminal status. It always writes on its own short-lived context: the
 // execution context can be spent by a long step or cancelled on shutdown, and the run would
 // otherwise stay "running" forever. A zero end time means "now".
@@ -317,7 +325,7 @@ func (s *Service) finishRun(ctx context.Context, runID, leaseToken, status, outp
 		SET status = $2, output = $3, error = $4, finished_at = coalesce($5::timestamptz, now()),
 		    lease_owner = '', lease_expires_at = NULL
 		WHERE id = $1 AND status IN ('queued', 'running')
-		  AND (lease_owner = $6 OR ($6 = '' AND lease_expires_at <= now()))`,
+		  AND `+finishLeasePredicate,
 		runID, status, truncateRunes(output, 20000), message, stamp(endedAt), leaseToken); err != nil {
 		s.logger().Error("workflow_run_finish_failed", "run_id", runID, "error", err)
 	}
@@ -592,7 +600,9 @@ func (ex *execution) setStepOutput(stepID, output string) error {
 	tag, err := ex.service.pool.Exec(ex.ctx, `
 		UPDATE workflow_run_steps SET output = $2
 		WHERE id = $1 AND status = 'running' AND run_id IN (
-			SELECT id FROM workflow_runs WHERE id = $3 AND status = 'running' AND lease_owner = $4 FOR UPDATE
+			SELECT id FROM workflow_runs WHERE id = $3 AND status = 'running'
+			  AND lease_owner = $4 AND lease_expires_at > clock_timestamp()
+			FOR UPDATE
 		)`, stepID, truncateRunes(output, 12000), ex.run.ID, ex.leaseToken)
 	if err != nil {
 		return unavailable()
@@ -614,7 +624,7 @@ func (ex *execution) failStep(recordID, output string, err error) {
 	if errors.Is(err, errDetached) || errors.Is(err, errShutdown) || errors.Is(err, errLostLease) {
 		return
 	}
-	if ex.service.isShuttingDown() {
+	if ex.service.isShuttingDown() || (ex.lostLease != nil && ex.lostLease.Load()) {
 		return
 	}
 	ex.finishStep(recordID, StatusFailed, output, errorText(err))
@@ -633,7 +643,7 @@ func (s *Service) finishStepWithLease(id, status, output, message string, endedA
 		SET status = $2, output = $3, error = $4, finished_at = coalesce($5::timestamptz, now())
 		WHERE id = $1 AND status = 'running' AND EXISTS (
 			SELECT 1 FROM workflow_runs WHERE id = workflow_run_steps.run_id
-			  AND (lease_owner = $6 OR ($6 = '' AND lease_expires_at <= now()))
+			  AND `+finishLeasePredicate+`
 			FOR UPDATE
 		)`,
 		id, status, truncateRunes(output, 12000), message, stamp(endedAt), leaseToken)

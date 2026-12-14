@@ -46,19 +46,17 @@ func (f *resumeFixture) assertDispatchCounts(steps, topics, messages, work int) 
 	}
 }
 
-// The old process is still alive and has not noticed the takeover on its renewal timer.
-func TestTakeoverDuringFirstDispatch(t *testing.T) {
-	f := newResumeFixture(t, "workflow_takeover_first")
+func (f *resumeFixture) pauseFirstDispatch(ttl time.Duration) (*Service, Run, string, func()) {
+	t := f.t
+	t.Helper()
 	step := Step{ID: "build", Kind: StepAgent, AgentID: f.agentID, Instruction: "Build"}
 	workflowID := f.createWorkflow("Build", []Step{step})
 	gate := &pausedUsage{entered: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(gate.release) })
-	opts := Options{PollInterval: 30 * time.Millisecond, LeaseTTL: 3 * time.Minute}
+	opts := Options{PollInterval: 30 * time.Millisecond, LeaseTTL: ttl}
 	old := New(f.pool, topic.New(f.pool, gate, nil, topic.Options{}), nil, opts)
-	defer old.Shutdown(f.ctx)
-	defer release()
-	next := New(f.pool, f.topics, nil, opts)
-	defer next.Shutdown(f.ctx)
+	t.Cleanup(func() { old.Shutdown(f.ctx) })
+	t.Cleanup(release)
 	run, err := old.RunNow(f.ctx, f.workspace, workflowID, f.userID)
 	if err != nil {
 		t.Fatal(err)
@@ -70,21 +68,35 @@ func TestTakeoverDuringFirstDispatch(t *testing.T) {
 	}
 	var token string
 	f.scan(&token, `UPDATE workflow_runs SET lease_expires_at = now() - interval '1 second' WHERE id = $1 RETURNING lease_owner`, run.ID)
+	return old, run, token, release
+}
+
+func waitForOwnerExit(t *testing.T, old *Service, runID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for old.isRunActive(runID) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if old.isRunActive(runID) {
+		t.Fatal("old owner did not exit")
+	}
+}
+
+// The old process is still alive and has not noticed the takeover on its renewal timer.
+func TestTakeoverDuringFirstDispatch(t *testing.T) {
+	f := newResumeFixture(t, "workflow_takeover_first")
+	old, run, token, release := f.pauseFirstDispatch(3 * time.Minute)
+	next := New(f.pool, f.topics, nil, Options{PollInterval: 30 * time.Millisecond})
+	defer next.Shutdown(f.ctx)
 	if old.renewLease(run.ID, token) {
 		t.Fatal("expired lease was revived")
 	}
 	next.reconcileInterrupted(f.ctx)
-	recordID, topicID, workID := f.waitForStepWorkItem(run.ID, step.ID)
+	recordID, topicID, workID := f.waitForStepWorkItem(run.ID, "build")
 	release()
-	deadline := time.Now().Add(5 * time.Second)
-	for old.isRunActive(run.ID) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if old.isRunActive(run.ID) {
-		t.Fatal("stale writer did not roll back its dispatch")
-	}
+	waitForOwnerExit(t, old, run.ID)
 	stale := &execution{service: old, ctx: f.ctx, run: run, leaseToken: token}
-	if _, err := stale.startStep(step, "", 0, step.Instruction); !errors.Is(err, errLostLease) {
+	if _, err := stale.startStep(Step{ID: "build", Kind: StepAgent}, "", 0, "Build"); !errors.Is(err, errLostLease) {
 		t.Fatalf("stale step insert: %v", err)
 	}
 	stale.finishStep(recordID, StatusFailed, "", "stale")
@@ -98,6 +110,44 @@ func TestTakeoverDuringFirstDispatch(t *testing.T) {
 	if status != StatusSucceeded {
 		t.Fatalf("stale owner changed step: %s", status)
 	}
+}
+
+// Renewal cancels the in-flight dispatch before a successor replaces the expired token.
+func TestTakeoverAfterRenewalCancelsDispatch(t *testing.T) {
+	f := newResumeFixture(t, "workflow_takeover_expired")
+	old, run, token, _ := f.pauseFirstDispatch(3 * time.Second)
+	waitForOwnerExit(t, old, run.ID)
+
+	var recordID, status string
+	if err := f.pool.QueryRow(f.ctx, `SELECT s.id::text, s.status
+		FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id
+		WHERE r.id = $1 AND r.lease_owner = $2 AND r.lease_expires_at <= now()`, run.ID, token).Scan(&recordID, &status); err != nil {
+		t.Fatal(err)
+	}
+	if status != StatusRunning {
+		t.Fatalf("step after renewal cancellation = %s, want running", status)
+	}
+	f.assertDispatchCounts(1, 0, 0, 0)
+
+	// Also cover writes that race expiry before the renewal goroutine notices.
+	stale := &execution{service: old, ctx: f.ctx, run: run, leaseToken: token}
+	if err := stale.setStepOutput(recordID, "stale"); !errors.Is(err, errLostLease) {
+		t.Fatalf("expired output write: %v", err)
+	}
+	stale.finishStep(recordID, StatusFailed, "", "stale")
+	old.finishRun(f.ctx, run.ID, token, StatusFailed, "", "stale", time.Time{})
+	old.markDetached(run.ID, token)
+
+	next := New(f.pool, f.topics, nil, Options{PollInterval: 30 * time.Millisecond})
+	defer next.Shutdown(f.ctx)
+	next.reconcileInterrupted(f.ctx)
+	resumedID, topicID, workID := f.waitForStepWorkItem(run.ID, "build")
+	if resumedID != recordID {
+		t.Fatalf("resumed step = %s, want %s", resumedID, recordID)
+	}
+	f.completeWorkItem(topicID, workID, "built")
+	f.waitForRunStatus(run.ID, StatusSucceeded)
+	f.assertDispatchCounts(1, 1, 1, 1)
 }
 
 // Simulate a previous version that committed the topic but never recorded either ID.
