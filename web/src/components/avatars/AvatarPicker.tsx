@@ -244,7 +244,7 @@ export function AvatarPicker({
                       className="h-full w-full object-cover"
                     />
                     {selected ? (
-                      <span className="absolute bottom-0.5 right-0.5 grid h-4 w-4 place-items-center rounded-full bg-terra text-white shadow-sm">
+                      <span className="absolute bottom-0.5 right-0.5 grid h-4 w-4 place-items-center rounded-full bg-terra-solid text-white shadow-sm">
                         <Check className="h-2.5 w-2.5" strokeWidth={3} aria-hidden="true" />
                       </span>
                     ) : null}

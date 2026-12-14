@@ -620,9 +620,9 @@ export function Composer({
                     title={stopLabel}
                     onClick={() => onStop?.()}
                     className={cn(
-                      "size-8 rounded-full border-0 bg-terra text-white shadow-none",
+                      "size-8 rounded-full border-0 bg-terra-solid text-white shadow-none",
                       "transition-[transform,background-color] duration-150 ease-ease",
-                      "hover:bg-terra-600 active:scale-95",
+                      "hover:bg-terra-solid-hover active:scale-95",
                       "disabled:bg-surface-3 disabled:text-ink-4",
                     )}
                   >

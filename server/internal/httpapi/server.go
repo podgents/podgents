@@ -197,10 +197,11 @@ func (s *Server) Routes() http.Handler {
 	router := chi.NewRouter()
 	router.Use(s.withRequestContext)
 	router.Use(s.securityHeaders)
-	router.Use(s.recoverPanic)
 	router.Use(s.logRequests)
-	// Innermost: the access log keeps recording the encoded bytes that actually reach the client.
+	// Wrap compression outside panic recovery so panics become 500 error responses before
+	// gzipWriter commits headers, while the access log still records encoded wire bytes.
 	router.Use(s.compressJSON)
+	router.Use(s.recoverPanic)
 
 	router.Get("/healthz", s.handleHealth)
 	router.Get("/readyz", s.handleReady)

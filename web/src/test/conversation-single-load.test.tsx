@@ -1,5 +1,6 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import type { EventEnvelope } from "@contracts/event-envelope";
 
 import { useConversation } from "@/hooks/useConversation";
 
@@ -75,7 +76,9 @@ function Probe({ stream }: { stream: Parameters<typeof useConversation>[2] }) {
   );
 }
 
-const idleStream = { events: [], cursor: 0, status: "open", attempts: 1, resetReason: null };
+const idleStream: Parameters<typeof useConversation>[2] = {
+  events: [], cursor: 0, status: "open", attempts: 1, resetReason: null,
+};
 
 beforeEach(() => {
   api.getTopic.mockReset().mockResolvedValue(topic);
@@ -139,5 +142,73 @@ describe("话题初次加载", () => {
     expect(api.listMessages).toHaveBeenCalledTimes(2);
     const catchUp = api.listMessages.mock.calls[1]?.[2] as { afterSequence: number } | undefined;
     expect(catchUp?.afterSequence).toBe(3);
+  });
+});
+
+function messageStream(sequence: number, id: string) {
+  const event: EventEnvelope = {
+    sequence,
+    event_id: `event-${sequence}`,
+    type: "message.created",
+    subject: { topic_id: id },
+    workspace_id: "w1",
+    schema_version: "v1",
+    occurred_at: topic.created_at,
+    source: { kind: "user", id: "u1" },
+    causality: { trace_id: "trace" },
+    payload: {},
+    versions: {},
+  };
+  return { ...idleStream, cursor: sequence, events: [event] };
+}
+
+describe("话题事件增量同步", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    api.listMessages.mockResolvedValueOnce({ items: [{ id: "m3", sequence: 3 }], has_more: false });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("其他话题的事件不会取消或推迟当前话题的增量同步", async () => {
+    const { result, rerender } = renderHook((stream) => useConversation(config, topicId, stream), {
+      initialProps: idleStream,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    api.listMessages.mockResolvedValueOnce({ items: [{ id: "m4", sequence: 4 }], has_more: false });
+    rerender(messageStream(1, topicId));
+    await act(() => vi.advanceTimersByTimeAsync(150));
+    rerender(messageStream(2, "topic-2"));
+    await act(() => vi.advanceTimersByTimeAsync(150));
+
+    expect(api.listMessages).toHaveBeenLastCalledWith(config, topicId, { afterSequence: 3, limit: 100 });
+    expect(result.current.messages.map((item) => item.id)).toEqual(["m3", "m4"]);
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(api.listMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("合并同话题突发事件，切换话题或卸载时清理待执行的同步", async () => {
+    const { rerender, unmount } = renderHook(
+      ({ id, stream }) => useConversation(config, id, stream),
+      { initialProps: { id: topicId, stream: idleStream } },
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    rerender({ id: topicId, stream: messageStream(1, topicId) });
+    await act(() => vi.advanceTimersByTimeAsync(150));
+    rerender({ id: topicId, stream: messageStream(2, topicId) });
+    await act(() => vi.advanceTimersByTimeAsync(299));
+    expect(api.listMessages).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(api.listMessages).toHaveBeenCalledTimes(2);
+
+    rerender({ id: topicId, stream: messageStream(3, topicId) });
+    rerender({ id: "topic-2", stream: idleStream });
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(api.listMessages).toHaveBeenCalledTimes(3);
+    rerender({ id: "topic-2", stream: messageStream(4, "topic-2") });
+    unmount();
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(api.listMessages).toHaveBeenCalledTimes(3);
   });
 });
