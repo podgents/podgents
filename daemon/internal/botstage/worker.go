@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/sync/errgroup"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/daemon/internal/controlplane"
@@ -100,25 +101,20 @@ func New(client ControlPlane, opts Options) *Worker {
 	return &Worker{client: client, opts: opts}
 }
 
-// Run blocks until ctx is canceled, maintaining MaxSessions long-poll claim loops.
+// Run stops all claim loops on cancellation or a rejected machine credential.
 func (w *Worker) Run(ctx context.Context) error {
-	var wg sync.WaitGroup
-	for i := 0; i < w.opts.MaxSessions; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w.claimLoop(ctx)
-		}()
+	group, ctx := errgroup.WithContext(ctx)
+	for range w.opts.MaxSessions {
+		group.Go(func() error { return w.claimLoop(ctx) })
 	}
-	wg.Wait()
-	return nil
+	return group.Wait()
 }
 
-func (w *Worker) claimLoop(ctx context.Context) {
+func (w *Worker) claimLoop(ctx context.Context) error {
 	var lastErrLog time.Time
 	for {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if w.opts.Gate != nil && w.opts.Gate.Paused() {
 			w.sleep(ctx, 500*time.Millisecond)
@@ -127,10 +123,10 @@ func (w *Worker) claimLoop(ctx context.Context) {
 		claim, err := w.client.ClaimBotStage(ctx, w.opts.ClaimWait)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return nil
 			}
-			if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
-				return
+			if controlplane.IsUnauthorized(err) {
+				return err
 			}
 			now := w.opts.Now()
 			if lastErrLog.IsZero() || now.Sub(lastErrLog) >= 30*time.Second {
@@ -144,7 +140,9 @@ func (w *Worker) claimLoop(ctx context.Context) {
 		if claim == nil || claim.ID == "" {
 			continue
 		}
-		w.serveSession(ctx, *claim)
+		if err := w.serveSession(ctx, *claim); err != nil {
+			return err
+		}
 	}
 }
 
@@ -274,12 +272,12 @@ func (sr *sessionRuntime) requestFreshFrame() {
 	}
 }
 
-func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStageSession) {
+func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStageSession) error {
 	if !IsValidSessionName(claim.SessionName) {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = w.client.PostBotStageClose(closeCtx, claim.ID, "invalid_session_name", "invalid_session_name", "invalid browser session name")
 		cancel()
-		return
+		return nil
 	}
 
 	w.opts.Logger.Info("bot_stage_session_started",
@@ -311,6 +309,7 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 	}
 
 	// Poll controller input commands, stream parameter updates, screenshot requests, and stop signals.
+	var commandErr error
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -323,7 +322,8 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 				if sessionCtx.Err() != nil {
 					return
 				}
-				if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
+				if controlplane.IsUnauthorized(err) {
+					commandErr = err
 					markRemoteClosed("machine_revoked")
 					return
 				}
@@ -414,6 +414,7 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 		_ = w.client.PostBotStageClose(closeCtx, claim.ID, reason, "", "")
 		closeCancel()
 	}
+	return commandErr
 }
 
 // relayStreamWS attaches to agent-browser's loopback .stream WebSocket, rate-limits and compresses
