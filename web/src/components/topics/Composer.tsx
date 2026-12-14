@@ -13,7 +13,7 @@ import { useTouchSafeMenuPress } from "@/lib/touchMenuPress"
 import type { ClientConfig } from "@/lib/api"
 import type { Agent } from "@/lib/catalog"
 import type { MessageAttachment, MessageDeliveryMode, TopicResource } from "@/lib/conversation"
-import { draftAttachmentsOf, readDraft, writeDraft } from "@/lib/composerDraft"
+import { draftAttachmentsOf, mergeDraftSnippet, readDraft, subscribeDraftFocus, subscribeDraftSnippet, writeDraft } from "@/lib/composerDraft"
 import type { PresenceState } from "@/lib/presence"
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft"
 import { useSlashMenuData } from "@/hooks/useSlashMenuData"
@@ -185,6 +185,26 @@ export function Composer({
     onRestoreAttachments?.(draftAttachmentsOf(body))
     editorRef.current?.setMarkdown(body)
   }, [draftId])
+
+  // Receive source-attributed review citations pushed from run details, topic changes, or diff blocks.
+  useEffect(() => {
+    if (!draftId) return
+    const unsubSnippet = subscribeDraftSnippet(draftId, (snippet) => {
+      const current = editorRef.current?.getMarkdown() ?? readDraft(draftId)
+      const next = mergeDraftSnippet(current, snippet)
+      if (next === current) return
+      editorRef.current?.setMarkdown(next, next.length)
+      change(next)
+      editorRef.current?.focus()
+    })
+    const unsubFocus = subscribeDraftFocus(draftId, () => {
+      editorRef.current?.focus()
+    })
+    return () => {
+      unsubSnippet()
+      unsubFocus()
+    }
+  }, [draftId, change])
 
   const autoMentionAppliedRef = useRef(false)
   useEffect(() => {

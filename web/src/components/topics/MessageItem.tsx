@@ -62,6 +62,7 @@ export interface MessageItemProps {
   onOpenDecisions?: () => void
   /** Briefly highlights this message when jumped to from decision provenance. */
   highlighted?: boolean
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
 }
 
 /**
@@ -95,6 +96,7 @@ export function MessageItem({
   decisionCount = 0,
   onOpenDecisions,
   highlighted = false,
+  onQuoteToDraft,
 }: MessageItemProps) {
   const { t } = useI18n()
   const format = useFormat()
@@ -268,8 +270,10 @@ export function MessageItem({
               isTopicOwner={isTopicOwner}
               compactLayout={compactLayout}
               hideBody={message.body_format === "attachment_only"}
+              authorName={isAgent ? author.name : undefined}
               onSubmitInteraction={onSubmitInteraction}
               onQuickReply={onQuickReply}
+              onQuoteToDraft={onQuoteToDraft}
             />
           ) : (
             <>
@@ -291,8 +295,10 @@ export function MessageItem({
                     isTopicOwner={isTopicOwner}
                     compactLayout={compactLayout}
                     hideBody
+                    authorName={isAgent ? author.name : undefined}
                     onSubmitInteraction={onSubmitInteraction}
                     onQuickReply={onQuickReply}
+                    onQuoteToDraft={onQuoteToDraft}
                   />
                 </div>
               ) : null}

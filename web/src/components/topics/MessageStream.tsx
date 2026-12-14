@@ -93,6 +93,7 @@ export interface MessageStreamProps {
   jumpTarget?: { messageId: string; nonce: number } | null
   /** Message ID currently highlighted after jumping to provenance. */
   highlightedMessageId?: string | null
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
 }
 
 /**
@@ -142,6 +143,7 @@ export function MessageStream({
   onOpenDecisions,
   jumpTarget,
   highlightedMessageId,
+  onQuoteToDraft,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -380,6 +382,7 @@ export function MessageStream({
                           decisionCount={decisionCountsByMessage?.get(message.id) ?? 0}
                           onOpenDecisions={onOpenDecisions}
                           highlighted={highlightedMessageId === message.id}
+                          onQuoteToDraft={onQuoteToDraft}
                         />
                       )}
                     </MessageScrollerItem>
