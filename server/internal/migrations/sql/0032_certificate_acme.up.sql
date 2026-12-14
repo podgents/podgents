@@ -57,9 +57,11 @@ ALTER TABLE certificates
     ADD COLUMN IF NOT EXISTS last_renewed_at timestamptz,
     ADD COLUMN IF NOT EXISTS last_renewal_attempt_at timestamptz,
     ADD COLUMN IF NOT EXISTS next_renewal_at timestamptz,
+    ADD COLUMN IF NOT EXISTS rate_limited_until timestamptz,
     ADD COLUMN IF NOT EXISTS renewal_lease_until timestamptz,
+    ADD COLUMN IF NOT EXISTS renewal_lease_token text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS last_sync_status text NOT NULL DEFAULT ''
-        CHECK (last_sync_status IN ('', 'synced', 'partial', 'failed')),
+        CHECK (last_sync_status IN ('', 'pending', 'synced', 'partial', 'failed')),
     ADD COLUMN IF NOT EXISTS last_sync_error text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS last_synced_at timestamptz;
 
@@ -73,4 +75,4 @@ CREATE INDEX IF NOT EXISTS certificates_dns_credential_idx
 
 CREATE INDEX IF NOT EXISTS certificates_sync_retry_idx
     ON certificates (last_sync_status)
-    WHERE deleted_at IS NULL AND last_sync_status IN ('partial', 'failed');
+    WHERE deleted_at IS NULL AND last_sync_status IN ('pending', 'partial', 'failed');

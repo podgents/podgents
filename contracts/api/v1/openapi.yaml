@@ -12436,7 +12436,7 @@ components:
         last_renewed_at: { type: string, format: date-time }
         last_renewal_attempt_at: { type: string, format: date-time }
         next_renewal_at: { type: string, format: date-time }
-        last_sync_status: { type: string, enum: ["", synced, partial, failed] }
+        last_sync_status: { type: string, enum: ["", pending, synced, partial, failed] }
         last_sync_error: { type: string }
         last_synced_at: { type: string, format: date-time }
         subject: { type: string }

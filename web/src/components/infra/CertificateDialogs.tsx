@@ -101,7 +101,10 @@ export function CertificateRowCard({
 
   const isAcme = certificate.source === "acme";
   const inFlight = certificate.renewal_status === "issuing" || certificate.renewal_status === "renewing";
-  const needsSync = certificate.last_sync_status === "partial" || certificate.last_sync_status === "failed";
+  const needsSync =
+    certificate.last_sync_status === "pending" ||
+    certificate.last_sync_status === "partial" ||
+    certificate.last_sync_status === "failed";
 
   const triggerRenew = async () => {
     if (renewBusy || inFlight) return;
@@ -121,8 +124,17 @@ export function CertificateRowCard({
     if (syncBusy) return;
     setSyncBusy(true);
     try {
-      await syncCertificate(session.config, session.config.workspaceId ?? "", certificate.id);
-      toast({ message: t("infra.env.certSynced") });
+      const updated = await syncCertificate(session.config, session.config.workspaceId ?? "", certificate.id);
+      if (updated.last_sync_status === "synced") {
+        toast({ message: t("infra.env.certSynced") });
+      } else if (updated.last_sync_status === "partial" || updated.last_sync_status === "failed") {
+        toast({
+          message: updated.last_sync_error || t(`infra.env.certSync.${updated.last_sync_status}`),
+          tone: "error",
+        });
+      } else {
+        toast({ message: t("infra.env.certSyncNone") });
+      }
       onChanged();
     } catch (error) {
       toast({ message: error instanceof ApiFailure ? error.message : String(error), tone: "error" });
@@ -207,7 +219,13 @@ export function CertificateRowCard({
         {certificate.last_sync_status ? (
           <Pill
             size="sm"
-            tone={certificate.last_sync_status === "synced" ? "ok" : certificate.last_sync_status === "partial" ? "warn" : "err"}
+            tone={
+              certificate.last_sync_status === "synced"
+                ? "ok"
+                : certificate.last_sync_status === "pending" || certificate.last_sync_status === "partial"
+                  ? "warn"
+                  : "err"
+            }
           >
             {t(`infra.env.certSync.${certificate.last_sync_status}`)}
           </Pill>

@@ -285,7 +285,7 @@ export interface Certificate {
   last_renewed_at?: string | null;
   last_renewal_attempt_at?: string | null;
   next_renewal_at?: string | null;
-  last_sync_status?: "" | "synced" | "partial" | "failed";
+  last_sync_status?: "" | "pending" | "synced" | "partial" | "failed";
   last_sync_error?: string;
   last_synced_at?: string | null;
   subject?: string;

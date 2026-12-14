@@ -403,16 +403,18 @@ func (s *Service) IssueCertificate(ctx context.Context, workspaceID, actorID str
 
 	now := s.now()
 	leaseUntil := now.Add(s.opts.CertRenewalLeaseTTL)
+	leaseToken := s.newID()
 	var certificateID string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO certificates (
 			workspace_id, name, source, challenge_type, acme_directory, acme_email, dns_credential_id,
-			auto_renew, renew_before_days, renewal_status, last_renewal_attempt_at, renewal_lease_until,
+			auto_renew, renew_before_days, renewal_status, last_renewal_attempt_at,
+			renewal_lease_until, renewal_lease_token,
 			san_domains, created_by, updated_at
-		) VALUES ($1,$2,'acme','dns01',$3,$4,$5,$6,$7,'issuing',$8,$9,$10,$11,$8)
+		) VALUES ($1,$2,'acme','dns01',$3,$4,$5,$6,$7,'issuing',$8,$9,$10,$11,$12,$8)
 		RETURNING id::text`,
 		workspaceID, name, directoryURL, email, in.DNSCredentialID,
-		autoRenew, renewBeforeDays, now, leaseUntil, domains, actorID).Scan(&certificateID)
+		autoRenew, renewBeforeDays, now, leaseUntil, leaseToken, domains, actorID).Scan(&certificateID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Certificate{}, errConflict("certificate_name_taken", map[string]any{"name": name})
@@ -439,7 +441,7 @@ func (s *Service) IssueCertificate(ctx context.Context, workspaceID, actorID str
 	if err != nil {
 		return Certificate{}, err
 	}
-	s.launchCertificateOrder(workspaceID, certificateID, true, "user", actorID, meta)
+	s.launchCertificateOrder(workspaceID, certificateID, leaseToken, true, "user", actorID, meta)
 	return cert, nil
 }
 
@@ -459,12 +461,14 @@ func (s *Service) RenewCertificate(ctx context.Context, workspaceID, certificate
 
 	var source, renewalStatus string
 	var dnsCredID *string
-	var leaseUntil, lastRenewedAt, notAfter *time.Time
+	var leaseUntil, lastRenewedAt, notAfter, rateLimitedUntil *time.Time
 	if err := tx.QueryRow(ctx, `
-		SELECT source, renewal_status, dns_credential_id::text, renewal_lease_until, last_renewed_at, not_after
+		SELECT source, renewal_status, dns_credential_id::text, renewal_lease_until,
+		       last_renewed_at, not_after, rate_limited_until
 		FROM certificates
 		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		workspaceID, certificateID).Scan(&source, &renewalStatus, &dnsCredID, &leaseUntil, &lastRenewedAt, &notAfter); err != nil {
+		workspaceID, certificateID).Scan(&source, &renewalStatus, &dnsCredID, &leaseUntil,
+		&lastRenewedAt, &notAfter, &rateLimitedUntil); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Certificate{}, errNotFound()
 		}
@@ -479,6 +483,12 @@ func (s *Service) RenewCertificate(ctx context.Context, workspaceID, certificate
 	if leaseUntil != nil && leaseUntil.After(now) {
 		return Certificate{}, errConflict("certificate_renewal_in_progress", map[string]any{
 			"detail": "证书正在签发或续签中，请稍候",
+		})
+	}
+	if rateLimitedUntil != nil && rateLimitedUntil.After(now) {
+		return Certificate{}, errConflict("certificate_rate_limited", map[string]any{
+			"retry_after": rateLimitedUntil.UTC(),
+			"detail":      "ACME 签发机构限流中，请在限流窗口结束后重试",
 		})
 	}
 	if renewalStatus == "succeeded" && lastRenewedAt != nil && now.Sub(*lastRenewedAt) < s.opts.CertManualRenewCooldown {
@@ -508,11 +518,13 @@ func (s *Service) RenewCertificate(ctx context.Context, workspaceID, certificate
 		nextStatus = "issuing"
 	}
 	nextLease := now.Add(s.opts.CertRenewalLeaseTTL)
+	leaseToken := s.newID()
 	if _, err := tx.Exec(ctx, `
 		UPDATE certificates
-		SET renewal_status = $3, renewal_lease_until = $4, last_renewal_attempt_at = $5, updated_at = $5
+		SET renewal_status = $3, renewal_lease_until = $4, renewal_lease_token = $5,
+		    last_renewal_attempt_at = $6, updated_at = $6
 		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, certificateID, nextStatus, nextLease, now); err != nil {
+		workspaceID, certificateID, nextStatus, nextLease, leaseToken, now); err != nil {
 		return Certificate{}, errUnavailable("")
 	}
 	if err := audit.Write(ctx, tx, audit.Entry{
@@ -530,7 +542,7 @@ func (s *Service) RenewCertificate(ctx context.Context, workspaceID, certificate
 	if err != nil {
 		return Certificate{}, err
 	}
-	s.launchCertificateOrder(workspaceID, certificateID, initialIssue, "user", actorID, meta)
+	s.launchCertificateOrder(workspaceID, certificateID, leaseToken, initialIssue, "user", actorID, meta)
 	return cert, nil
 }
 
@@ -639,17 +651,17 @@ func (s *Service) SyncCertificate(ctx context.Context, workspaceID, certificateI
 	return s.GetCertificate(ctx, workspaceID, certificateID)
 }
 
-func (s *Service) launchCertificateOrder(workspaceID, certificateID string, initialIssue bool, actorKind, actorID string, meta RequestMeta) {
+func (s *Service) launchCertificateOrder(workspaceID, certificateID, leaseToken string, initialIssue bool, actorKind, actorID string, meta RequestMeta) {
 	s.certJobs.Add(1)
 	go func() {
 		defer s.certJobs.Done()
 		jobCtx, cancel := context.WithTimeout(context.Background(), s.opts.CertRenewalLeaseTTL)
 		defer cancel()
-		s.executeCertificateOrder(jobCtx, workspaceID, certificateID, initialIssue, actorKind, actorID, meta)
+		s.executeCertificateOrder(jobCtx, workspaceID, certificateID, leaseToken, initialIssue, actorKind, actorID, meta)
 	}()
 }
 
-func (s *Service) executeCertificateOrder(ctx context.Context, workspaceID, certificateID string, initialIssue bool, actorKind, actorID string, meta RequestMeta) {
+func (s *Service) executeCertificateOrder(ctx context.Context, workspaceID, certificateID, leaseToken string, initialIssue bool, actorKind, actorID string, meta RequestMeta) {
 	var directoryURL, email string
 	var dnsCredID *string
 	var domains []string
@@ -669,23 +681,40 @@ func (s *Service) executeCertificateOrder(ctx context.Context, workspaceID, cert
 		now := s.now()
 		nextRetry := now.Add(backoff)
 		sanitized := sanitizeRenewalError(cause)
+		var rateLimitedUntil *time.Time
+		var rateLimited *acmeRateLimitError
+		if errors.As(cause, &rateLimited) && rateLimited.retryAfter > 0 {
+			d := rateLimited.retryAfter
+			if d > 7*24*time.Hour {
+				d = 7 * 24 * time.Hour
+			}
+			until := now.Add(d)
+			rateLimitedUntil = &until
+		}
 
-		tx, txErr := s.pool.Begin(context.Background())
+		failCtx, cancelFail := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancelFail()
+		tx, txErr := s.pool.Begin(failCtx)
 		if txErr != nil {
 			return
 		}
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		_, _ = tx.Exec(context.Background(), `
+		defer func() { _ = tx.Rollback(failCtx) }()
+		tag, err := tx.Exec(failCtx, `
 			UPDATE certificates
 			SET renewal_status = 'failed', renewal_error = $3, renewal_attempts = $4,
-			    next_renewal_at = $5, renewal_lease_until = NULL, updated_at = $6
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
-			workspaceID, certificateID, sanitized, attempts, nextRetry, now)
+			    next_renewal_at = $5, rate_limited_until = $6,
+			    renewal_lease_until = NULL, renewal_lease_token = '', updated_at = $7
+			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+			  AND renewal_lease_token = $8`,
+			workspaceID, certificateID, sanitized, attempts, nextRetry, rateLimitedUntil, now, leaseToken)
+		if err != nil || tag.RowsAffected() == 0 {
+			return
+		}
 		action := "infra.certificate.renew.failed"
 		if initialIssue {
 			action = "infra.certificate.issue.failed"
 		}
-		_ = audit.Write(context.Background(), tx, audit.Entry{
+		_ = audit.Write(failCtx, tx, audit.Entry{
 			WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
 			Action: action, TargetKind: "certificate", TargetID: certificateID,
 			RequestID: meta.RequestID, TraceID: meta.TraceID,
@@ -693,7 +722,7 @@ func (s *Service) executeCertificateOrder(ctx context.Context, workspaceID, cert
 				"attempts": attempts, "next_renewal_at": nextRetry, "error": sanitized,
 			},
 		})
-		_ = tx.Commit(context.Background())
+		_ = tx.Commit(failCtx)
 	}
 
 	if dnsCredID == nil || *dnsCredID == "" {
@@ -732,12 +761,34 @@ func (s *Service) executeCertificateOrder(ctx context.Context, workspaceID, cert
 	defer func() { _ = tx.Rollback(persistCtx) }()
 
 	var oldKeySecretID *string
+	var currentLeaseToken string
 	if err := tx.QueryRow(persistCtx, `
-		SELECT key_secret_id::text FROM certificates
+		SELECT key_secret_id::text, renewal_lease_token FROM certificates
 		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		workspaceID, certificateID).Scan(&oldKeySecretID); err != nil {
+		workspaceID, certificateID).Scan(&oldKeySecretID, &currentLeaseToken); err != nil {
 		return
 	}
+	// Abort if another worker reclaimed the lease after expiry so we never clobber a newer renewal.
+	if currentLeaseToken != leaseToken {
+		return
+	}
+	var hasDeployedRoutes bool
+	if err := tx.QueryRow(persistCtx, `
+		SELECT EXISTS(
+			SELECT 1 FROM ingress_routes
+			WHERE workspace_id = $1 AND certificate_id = $2 AND tls = true
+			  AND (jsonb_array_length(deployed_targets) > 0
+			       OR (jsonb_typeof(observations->'gateway_targets') = 'array'
+			           AND jsonb_array_length(observations->'gateway_targets') > 0))
+		)`, workspaceID, certificateID).Scan(&hasDeployedRoutes); err != nil {
+		failOrder(fmt.Errorf("check bound deployed routes: %w", err))
+		return
+	}
+	nextSyncStatus := ""
+	if hasDeployedRoutes {
+		nextSyncStatus = "pending"
+	}
+
 	newSecretID, err := s.storeSecretTx(persistCtx, tx, workspaceID, "infra.certificate_key", parsed.Fingerprint[:16], issued.PrivateKeyPEM)
 	if err != nil {
 		failOrder(fmt.Errorf("store issued private key: %w", err))
@@ -749,10 +800,12 @@ func (s *Service) executeCertificateOrder(ctx context.Context, workspaceID, cert
 		SET certificate_pem = $3, key_secret_id = $4, subject = $5, issuer = $6, san_domains = $7,
 		    not_before = $8, not_after = $9, fingerprint_sha256 = $10,
 		    renewal_status = 'succeeded', renewal_error = '', renewal_attempts = 0,
-		    last_renewed_at = $11, next_renewal_at = NULL, renewal_lease_until = NULL, updated_at = $11
+		    last_renewed_at = $11, next_renewal_at = NULL, rate_limited_until = NULL,
+		    renewal_lease_until = NULL, renewal_lease_token = '',
+		    last_sync_status = $12, last_sync_error = '', updated_at = $11
 		WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, certificateID, parsed.CertificatePEM, newSecretID, parsed.Subject, parsed.Issuer,
-		parsed.Domains, parsed.NotBefore, parsed.NotAfter, parsed.Fingerprint, now); err != nil {
+		parsed.Domains, parsed.NotBefore, parsed.NotAfter, parsed.Fingerprint, now, nextSyncStatus); err != nil {
 		failOrder(fmt.Errorf("save issued certificate: %w", err))
 		return
 	}
@@ -783,7 +836,13 @@ func (s *Service) executeCertificateOrder(ctx context.Context, workspaceID, cert
 	}
 
 	// Automatically synchronize updated TLS Secret to all bound deployed Ingress routes.
-	_ = s.syncCertificateToGateways(persistCtx, workspaceID, certificateID, actorKind, actorID, meta)
+	// If the caller context is already cancelled (e.g. shutdown), last_sync_status stays 'pending'
+	// so the next background sweep completes synchronization without re-issuing.
+	if hasDeployedRoutes && ctx.Err() == nil {
+		syncCtx, cancelSync := context.WithTimeout(ctx, s.opts.GatewayTimeout*4)
+		defer cancelSync()
+		_ = s.syncCertificateToGateways(syncCtx, workspaceID, certificateID, actorKind, actorID, meta)
+	}
 }
 
 func certificateBackoff(attempts int, cause error) time.Duration {
@@ -812,6 +871,23 @@ func certificateBackoff(attempts int, cause error) time.Duration {
 // syncCertificateToGateways pushes the latest TLS certificate & key to every deployed cluster Secret
 // referenced by ingress routes bound to this certificate.
 func (s *Service) syncCertificateToGateways(ctx context.Context, workspaceID, certificateID, actorKind, actorID string, meta RequestMeta) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var expectedFingerprint string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT fingerprint_sha256 FROM certificates
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
+		workspaceID, certificateID).Scan(&expectedFingerprint); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound()
+		}
+		return errUnavailable("")
+	}
+	if expectedFingerprint == "" {
+		return nil
+	}
+
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, host
 		FROM ingress_routes
@@ -838,6 +914,9 @@ func (s *Service) syncCertificateToGateways(ctx context.Context, workspaceID, ce
 	failures := make([]string, 0)
 
 	for _, route := range routes {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		targets, err := s.loadDeployedTargets(ctx, workspaceID, route.id)
 		if err != nil || len(targets) == 0 {
 			continue
@@ -846,6 +925,9 @@ func (s *Service) syncCertificateToGateways(ctx context.Context, workspaceID, ce
 			if target.ClusterID == "" || target.Namespace == "" || target.Name == "" {
 				continue
 			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			total++
 			endpoint, err := s.kubeEndpointFor(ctx, workspaceID, target.ClusterID)
 			if err != nil {
@@ -853,8 +935,18 @@ func (s *Service) syncCertificateToGateways(ctx context.Context, workspaceID, ce
 				continue
 			}
 			stepCtx, cancel := context.WithTimeout(ctx, s.opts.GatewayTimeout)
-			err = s.ensureTLSSecret(stepCtx, endpoint, workspaceID, target.Namespace, gatewayTLSSecretName(target.Name), certificateID, route.host)
+			err = s.ensureTLSSecretChecked(stepCtx, endpoint, workspaceID, target.Namespace,
+				gatewayTLSSecretName(target.Name), route.id, certificateID, route.host, expectedFingerprint)
 			cancel()
+			if errors.Is(err, errStaleCertificateSync) {
+				// A newer certificate version superseded this sync; stop without overwriting its pending state.
+				return nil
+			}
+			if errors.Is(err, errStaleRouteBinding) {
+				// Route was unbound or switched to another certificate mid-sync; ignore it.
+				total--
+				continue
+			}
 			if err != nil {
 				failures = append(failures, fmt.Sprintf("%s/%s: %s", route.host, target.Namespace, sanitizeRenewalError(err)))
 				continue
@@ -881,32 +973,40 @@ func (s *Service) syncCertificateToGateways(ctx context.Context, workspaceID, ce
 		}
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	writeCtx, cancelWrite := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelWrite()
+	tx, err := s.pool.Begin(writeCtx)
 	if err != nil {
 		return errUnavailable("")
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `
+	defer func() { _ = tx.Rollback(writeCtx) }()
+	// Guard with expectedFingerprint so a stale sync never marks a newer certificate version as synced.
+	tag, err := tx.Exec(writeCtx, `
 		UPDATE certificates
 		SET last_sync_status = $3, last_sync_error = $4, last_synced_at = $5, updated_at = $6
-		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
-		workspaceID, certificateID, syncStatus, syncError, syncedAt, now); err != nil {
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL AND fingerprint_sha256 = $7`,
+		workspaceID, certificateID, syncStatus, syncError, syncedAt, now, expectedFingerprint)
+	if err != nil {
 		return errUnavailable("")
 	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
 	if total > 0 {
-		if err := audit.Write(ctx, tx, audit.Entry{
+		if err := audit.Write(writeCtx, tx, audit.Entry{
 			WorkspaceID: workspaceID, ActorKind: actorKind, ActorID: actorID,
 			Action: "infra.certificate.sync", TargetKind: "certificate", TargetID: certificateID,
 			RequestID: meta.RequestID, TraceID: meta.TraceID,
 			Details: map[string]any{
-				"status": syncStatus, "total_targets": total, "succeeded_targets": succeeded,
+				"status": syncStatus, "fingerprint_sha256": expectedFingerprint,
+				"total_targets": total, "succeeded_targets": succeeded,
 				"failed_targets": len(failures), "error": syncError,
 			},
 		}); err != nil {
 			return errUnavailable("")
 		}
 	}
-	return tx.Commit(ctx)
+	return tx.Commit(writeCtx)
 }
 
 func truncateSyncError(msg string) string {
@@ -922,29 +1022,39 @@ func (s *Service) RenewDueCertificates(ctx context.Context) {
 	if s.pool == nil || s.vault == nil {
 		return
 	}
-	now := s.now()
+	scanNow := s.now()
 	rows, err := s.pool.Query(ctx, `
-		SELECT workspace_id::text, id::text, (not_after IS NULL) AS initial_issue
+		SELECT workspace_id::text, id::text
 		FROM certificates
 		WHERE deleted_at IS NULL
 		  AND source = 'acme'
 		  AND auto_renew = true
 		  AND dns_credential_id IS NOT NULL
-		  AND (not_after IS NULL OR not_after <= ($1::timestamptz + make_interval(days => renew_before_days)))
+		  AND (
+		    not_after IS NULL
+		    OR (
+		      not_after <= ($1::timestamptz + make_interval(days => renew_before_days))
+		      AND (
+		        not_before IS NULL
+		        OR not_after <= not_before
+		        OR $1::timestamptz >= not_after - ((not_after - not_before) / 3.0)
+		      )
+		    )
+		  )
 		  AND (next_renewal_at IS NULL OR next_renewal_at <= $1::timestamptz)
+		  AND (rate_limited_until IS NULL OR rate_limited_until <= $1::timestamptz)
 		  AND (renewal_lease_until IS NULL OR renewal_lease_until <= $1::timestamptz)
 		ORDER BY not_after ASC NULLS FIRST
-		LIMIT 20`, now)
+		LIMIT 20`, scanNow)
 	if err == nil {
 		type candidate struct {
-			workspaceID  string
-			id           string
-			initialIssue bool
+			workspaceID string
+			id          string
 		}
 		due := make([]candidate, 0)
 		for rows.Next() {
 			var c candidate
-			if rows.Scan(&c.workspaceID, &c.id, &c.initialIssue) == nil {
+			if rows.Scan(&c.workspaceID, &c.id) == nil {
 				due = append(due, c)
 			}
 		}
@@ -952,49 +1062,74 @@ func (s *Service) RenewDueCertificates(ctx context.Context) {
 
 		sem := make(chan struct{}, 3)
 		var wg sync.WaitGroup
+	scanLoop:
 		for _, item := range due {
 			if ctx.Err() != nil {
-				break
+				break scanLoop
 			}
-			status := "renewing"
-			if item.initialIssue {
-				status = "issuing"
+			select {
+			case <-ctx.Done():
+				break scanLoop
+			case sem <- struct{}{}:
 			}
-			leaseUntil := now.Add(s.opts.CertRenewalLeaseTTL)
-			tag, claimErr := s.pool.Exec(ctx, `
-				UPDATE certificates
-				SET renewal_status = $3, renewal_lease_until = $4, last_renewal_attempt_at = $5, updated_at = $5
-				WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
-				  AND (renewal_lease_until IS NULL OR renewal_lease_until <= $5)`,
-				item.workspaceID, item.id, status, leaseUntil, now)
-			if claimErr != nil || tag.RowsAffected() == 0 {
-				continue
-			}
-			sem <- struct{}{}
 			wg.Add(1)
 			go func(c candidate) {
 				defer wg.Done()
 				defer func() { <-sem }()
+
+				// Re-verify eligibility with a fresh timestamp after acquiring the concurrency slot,
+				// preventing stale leases and cross-replica duplicate issuance.
+				claimNow := s.now()
+				leaseUntil := claimNow.Add(s.opts.CertRenewalLeaseTTL)
+				leaseToken := s.newID()
+				var initialIssue bool
+				claimErr := s.pool.QueryRow(ctx, `
+					UPDATE certificates
+					SET renewal_status = CASE WHEN not_after IS NULL THEN 'issuing' ELSE 'renewing' END,
+					    renewal_lease_until = $4, renewal_lease_token = $5,
+					    last_renewal_attempt_at = $3, updated_at = $3
+					WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+					  AND source = 'acme' AND auto_renew = true AND dns_credential_id IS NOT NULL
+					  AND (
+					    not_after IS NULL
+					    OR (
+					      not_after <= ($3::timestamptz + make_interval(days => renew_before_days))
+					      AND (
+					        not_before IS NULL
+					        OR not_after <= not_before
+					        OR $3::timestamptz >= not_after - ((not_after - not_before) / 3.0)
+					      )
+					    )
+					  )
+					  AND (next_renewal_at IS NULL OR next_renewal_at <= $3::timestamptz)
+					  AND (rate_limited_until IS NULL OR rate_limited_until <= $3::timestamptz)
+					  AND (renewal_lease_until IS NULL OR renewal_lease_until <= $3::timestamptz)
+					RETURNING (not_after IS NULL)`,
+					c.workspaceID, c.id, claimNow, leaseUntil, leaseToken).Scan(&initialIssue)
+				if claimErr != nil {
+					return
+				}
 				orderCtx, cancel := context.WithTimeout(ctx, s.opts.CertRenewalLeaseTTL)
 				defer cancel()
-				s.executeCertificateOrder(orderCtx, c.workspaceID, c.id, c.initialIssue, "system", "", RequestMeta{})
+				s.executeCertificateOrder(orderCtx, c.workspaceID, c.id, leaseToken, initialIssue, "system", "", RequestMeta{})
 			}(item)
 		}
 		wg.Wait()
 	}
 
-	// Retry failed/partial gateway TLS Secret syncs without re-issuing certificates.
+	// Retry pending/partial/failed gateway TLS Secret syncs without re-issuing certificates.
 	if ctx.Err() != nil {
 		return
 	}
+	syncNow := s.now()
 	syncRows, err := s.pool.Query(ctx, `
 		SELECT workspace_id::text, id::text
 		FROM certificates
 		WHERE deleted_at IS NULL
-		  AND last_sync_status IN ('partial', 'failed')
+		  AND last_sync_status IN ('pending', 'partial', 'failed')
 		  AND not_after IS NOT NULL
-		  AND not_after > $1
-		LIMIT 20`, now)
+		  AND not_after > $1::timestamptz
+		LIMIT 20`, syncNow)
 	if err != nil {
 		return
 	}

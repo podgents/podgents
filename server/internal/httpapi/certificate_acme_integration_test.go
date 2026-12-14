@@ -277,36 +277,133 @@ func TestACMECertificateLifecycleAutoRenewalAndGatewaySync(t *testing.T) {
 		t.Fatalf("backoff must prevent immediate retry, calls=%d", issuer.callCount())
 	}
 
-	// 10. Sync-only recovery: renew succeeds while K8s cluster fails, then cluster recovers -> sync retries without re-issuing!
+	// 10. Post-commit interruption recovery: cancel caller context as ACME finishes so the
+	// renewed cert commits atomically with last_sync_status='pending', leaving the gateway
+	// Secret stale until the next scheduler sweep recovers sync WITHOUT re-issuing.
 	issuer.setFailure(nil)
 	advanceClock(10 * time.Minute)
-	var blockSecrets atomic.Bool
-	origSecret := fake.secrets[secretKey]["tls.crt"]
-	// Temporarily break cluster secret updates by revoking the secret write via bad cluster status?
-	// Even cleaner: remove cluster credentials temporarily or test manual sync after forcing last_sync_status='failed'.
-	_ = blockSecrets
-	_ = origSecret
-
-	env.infra.RenewDueCertificates(context.Background())
-	callsAfterV3 := issuer.callCount()
-	// Simulate partial sync failure recorded on certificate, then run RenewDueCertificates to prove sync retries WITHOUT calling ACME!
-	if _, err := env.pool.Exec(context.Background(), `
-		UPDATE certificates SET last_sync_status = 'failed', last_sync_error = 'cluster unreachable'
-		WHERE id = $1`, certID); err != nil {
-		t.Fatalf("force failed sync status: %v", err)
+	interruptCtx, cancelInterrupt := context.WithCancel(context.Background())
+	fake.mu.Lock()
+	crtBeforeInterrupt := fake.secrets[secretKey]["tls.crt"]
+	fake.mu.Unlock()
+	origIssuedFn := issuer.issued
+	issuer.mu.Lock()
+	issuer.issued = func(call int, req infra.ACMEIssueRequest) (string, string) {
+		certPEM, keyPEM := origIssuedFn(call, req)
+		cancelInterrupt()
+		return certPEM, keyPEM
 	}
+	issuer.mu.Unlock()
+
+	env.infra.RenewDueCertificates(interruptCtx)
+	issuer.mu.Lock()
+	issuer.issued = origIssuedFn
+	issuer.mu.Unlock()
+	callsAfterInterrupt := issuer.callCount()
+
+	certPendingSync := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/certificates/"+certID, token, nil)
+	expectStatus(t, certPendingSync, http.StatusOK, "get certificate after post-commit interruption")
+	fpV3 := str(certPendingSync.body, "fingerprint_sha256")
+	if fpV3 == "" || fpV3 == fpV2 {
+		t.Fatalf("expected renewed certificate committed before interruption: v2=%s v3=%s", fpV2, fpV3)
+	}
+	if str(certPendingSync.body, "last_sync_status") != "pending" {
+		t.Fatalf("expected atomic pending sync status after interrupted post-commit sync: %s", certPendingSync.raw)
+	}
+	fake.mu.Lock()
+	if fake.secrets[secretKey]["tls.crt"] != crtBeforeInterrupt {
+		fake.mu.Unlock()
+		t.Fatal("expected gateway TLS Secret still stale before recovery sweep")
+	}
+	fake.mu.Unlock()
+
+	// Next sweep must complete the pending gateway sync WITHOUT re-issuing ACME.
 	env.infra.RenewDueCertificates(context.Background())
-	if issuer.callCount() != callsAfterV3 {
-		t.Fatalf("sync retry must not re-issue ACME certificate: before=%d after=%d", callsAfterV3, issuer.callCount())
+	if issuer.callCount() != callsAfterInterrupt {
+		t.Fatalf("pending sync recovery must not re-issue ACME certificate: before=%d after=%d", callsAfterInterrupt, issuer.callCount())
 	}
 	certResynced := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/certificates/"+certID, token, nil)
-	expectStatus(t, certResynced, http.StatusOK, "get certificate after sync recovery")
+	expectStatus(t, certResynced, http.StatusOK, "get certificate after pending sync recovery")
 	if str(certResynced.body, "last_sync_status") != "synced" {
 		t.Fatalf("expected sync status recovered to synced: %s", certResynced.raw)
 	}
+	fake.mu.Lock()
+	crtAfterRecovery := fake.secrets[secretKey]["tls.crt"]
+	fake.mu.Unlock()
+	if crtAfterRecovery == crtBeforeInterrupt {
+		t.Fatal("expected gateway TLS Secret updated after pending sync recovery")
+	}
 
-	// 11. Concurrency lock: hold renewal in flight and verify concurrent renew & delete are rejected.
-	advanceClock(2 * time.Minute)
+	// 11. 409 Conflict retry must abort instead of overwriting a newer certificate version.
+	var conflictTriggered atomic.Bool
+	fake.mu.Lock()
+	fake.secrets[secretKey]["tls.crt"] = "newer-cert-already-pushed"
+	fake.onSecretPut = func(k string) int {
+		if k == secretKey && conflictTriggered.CompareAndSwap(false, true) {
+			// Simulate a newer certificate version committing while this sync was in flight.
+			_, _ = env.pool.Exec(context.Background(), `
+				UPDATE certificates SET fingerprint_sha256 = 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'
+				WHERE id = $1`, certID)
+			return http.StatusConflict
+		}
+		return 0
+	}
+	fake.mu.Unlock()
+	staleSyncResp := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/certificates/"+certID+"/sync", token, nil)
+	expectStatus(t, staleSyncResp, http.StatusOK, "stale sync returns cleanly without clobbering")
+	fake.mu.Lock()
+	fake.onSecretPut = nil
+	afterConflictCrt := fake.secrets[secretKey]["tls.crt"]
+	fake.mu.Unlock()
+	if !conflictTriggered.Load() {
+		t.Fatal("expected 409 conflict hook to trigger")
+	}
+	if afterConflictCrt != "newer-cert-already-pushed" {
+		t.Fatalf("409 retry must not overwrite newer certificate secret: got %q", afterConflictCrt)
+	}
+	// Restore real fingerprint for subsequent checks.
+	if _, err := env.pool.Exec(context.Background(), `UPDATE certificates SET fingerprint_sha256 = $2 WHERE id = $1`, certID, fpV3); err != nil {
+		t.Fatalf("restore fingerprint: %v", err)
+	}
+
+	// 12. Dual-replica concurrent RenewDueCertificates: only one worker claims and issues.
+	advanceClock(75 * 24 * time.Hour)
+	callsBeforeDual := issuer.callCount()
+	dualGate := make(chan struct{})
+	issuer.mu.Lock()
+	issuer.gate = dualGate
+	issuer.mu.Unlock()
+
+	var dualWg sync.WaitGroup
+	dualWg.Add(2)
+	go func() {
+		defer dualWg.Done()
+		env.infra.RenewDueCertificates(context.Background())
+	}()
+	go func() {
+		defer dualWg.Done()
+		env.infra.RenewDueCertificates(context.Background())
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(dualGate)
+	dualWg.Wait()
+	issuer.mu.Lock()
+	issuer.gate = nil
+	issuer.mu.Unlock()
+	if got := issuer.callCount() - callsBeforeDual; got != 1 {
+		t.Fatalf("dual-replica concurrent sweep must issue exactly once, got %d", got)
+	}
+
+	// 13. Manual renew respects CA Retry-After rate limit window.
+	advanceClock(75 * 24 * time.Hour)
+	issuer.setFailure(infra.NewACMERateLimitError(errors.New("429 too many requests"), 2*time.Hour))
+	env.infra.RenewDueCertificates(context.Background())
+	rateLimitedManual := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/certificates/"+certID+"/renew", token, nil)
+	expectCode(t, rateLimitedManual, "conflict", "manual renew blocked during CA Retry-After")
+	issuer.setFailure(nil)
+	advanceClock(2*time.Hour + time.Minute)
+
+	// 14. Concurrency lock: hold manual renewal in flight and verify concurrent renew is rejected.
 	gate := make(chan struct{})
 	issuer.mu.Lock()
 	issuer.gate = gate
@@ -324,7 +421,47 @@ func TestACMECertificateLifecycleAutoRenewalAndGatewaySync(t *testing.T) {
 	issuer.gate = nil
 	issuer.mu.Unlock()
 
-	// 12. Imported certificates must reject ACME renewal.
+	// 15. Short-lived certificate (6-day lifetime with renew_before_days=30) must NOT loop on consecutive sweeps.
+	issuer.mu.Lock()
+	issuer.issued = func(call int, req infra.ACMEIssueRequest) (string, string) {
+		clockMu.Lock()
+		base := currentTime
+		clockMu.Unlock()
+		return selfSignedCertificate(t, req.Domains, base, base.Add(6*24*time.Hour))
+	}
+	issuer.mu.Unlock()
+	shortCert := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/certificates/issue", token, map[string]any{
+		"name":              "short-lived-cert",
+		"domains":           []string{"short.example.test"},
+		"dns_credential_id": dnsCredID,
+		"acme_directory":    "letsencrypt_staging",
+		"auto_renew":        true,
+		"renew_before_days": 30,
+	})
+	expectStatus(t, shortCert, http.StatusAccepted, "issue short-lived certificate")
+	env.infra.WaitCertificateJobs()
+
+	callsAfterShortIssue := issuer.callCount()
+	// Immediate sweep and +3d (50% lifetime) must NOT renew a 6-day certificate.
+	env.infra.RenewDueCertificates(context.Background())
+	advanceClock(3 * 24 * time.Hour)
+	env.infra.RenewDueCertificates(context.Background())
+	if issuer.callCount() != callsAfterShortIssue {
+		t.Fatalf("short-lived cert must not renew before 2/3 lifetime elapsed: before=%d after=%d",
+			callsAfterShortIssue, issuer.callCount())
+	}
+	// At +4.5d (> 2/3 lifetime, <= 2 days left), exactly one renewal occurs, and immediate next sweep does NOT loop.
+	advanceClock(36 * time.Hour)
+	env.infra.RenewDueCertificates(context.Background())
+	if issuer.callCount() != callsAfterShortIssue+1 {
+		t.Fatalf("expected 1 renewal for short-lived cert past 2/3 lifetime: got %d", issuer.callCount()-callsAfterShortIssue)
+	}
+	env.infra.RenewDueCertificates(context.Background())
+	if issuer.callCount() != callsAfterShortIssue+1 {
+		t.Fatalf("short-lived cert must not re-renew on immediate follow-up sweep: got %d", issuer.callCount()-callsAfterShortIssue)
+	}
+
+	// 16. Imported certificates must reject ACME renewal.
 	impPEM, impKey := selfSignedCertificate(t, []string{"manual.test"}, currentTime.Add(-time.Hour), currentTime.Add(30*24*time.Hour))
 	imported := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/certificates", token, map[string]any{
 		"name": "manual-cert", "certificate_pem": impPEM, "private_key_pem": impKey,

@@ -138,8 +138,9 @@ func (s *Service) ApplyIngress(ctx context.Context, workspaceID, ingressID, acto
 	for _, target := range targets {
 		params := map[string]any{
 			"cluster_id": target.ClusterID, "cluster": target.ClusterName,
-			"namespace": target.Namespace, "ingress_name": gatewayIngressName(route.ID),
-			"host": route.Host, "path": route.Path, "path_type": route.PathType,
+			"namespace": target.Namespace, "ingress_id": route.ID,
+			"ingress_name": gatewayIngressName(route.ID),
+			"host":         route.Host, "path": route.Path, "path_type": route.PathType,
 			"service_name": backend.ServiceName, "service_port": backend.ServicePort,
 			"tls": route.TLS, "priority": route.Priority, "ingress_class": target.IngressClass,
 		}
@@ -410,6 +411,7 @@ func (s *Service) applyGatewayStep(ctx context.Context, workspaceID string, endp
 	tlsEnabled, _ := params["tls"].(bool)
 	priority, _ := toInt(params["priority"])
 	ingressClass, _ := params["ingress_class"].(string)
+	ingressID, _ := params["ingress_id"].(string)
 	certificateID, _ := params["certificate_id"].(string)
 
 	if namespace == "" || ingressName == "" || host == "" || serviceName == "" {
@@ -421,7 +423,7 @@ func (s *Service) applyGatewayStep(ctx context.Context, workspaceID string, endp
 	secretName := ""
 	if tlsEnabled {
 		secretName = gatewayTLSSecretName(ingressName)
-		if err := s.ensureTLSSecret(ctx, endpoint, workspaceID, namespace, secretName, certificateID, host); err != nil {
+		if err := s.ensureTLSSecretChecked(ctx, endpoint, workspaceID, namespace, secretName, ingressID, certificateID, host, ""); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1002,58 +1004,95 @@ func ensureNamespace(ctx context.Context, endpoint kubeEndpoint, namespace, work
 	return nil
 }
 
+var (
+	// errStaleCertificateSync indicates a newer certificate version superseded an in-flight gateway sync.
+	errStaleCertificateSync = errors.New("stale certificate sync")
+	// errStaleRouteBinding indicates the ingress route was unbound or reassigned to another certificate.
+	errStaleRouteBinding = errors.New("stale route certificate binding")
+)
+
 func (s *Service) ensureTLSSecret(ctx context.Context, endpoint kubeEndpoint, workspaceID, namespace, name, certificateID, host string) error {
+	return s.ensureTLSSecretChecked(ctx, endpoint, workspaceID, namespace, name, "", certificateID, host, "")
+}
+
+func (s *Service) ensureTLSSecretChecked(ctx context.Context, endpoint kubeEndpoint, workspaceID, namespace, name, routeID, certificateID, host, expectedFingerprint string) error {
 	if certificateID == "" {
 		return fmt.Errorf("启用 HTTPS 但入口没有绑定证书")
 	}
-	certificate, err := s.GetCertificate(ctx, workspaceID, certificateID)
-	if err != nil {
-		return fmt.Errorf("读取证书失败：%s", apiReason(err))
-	}
-	if !certificateCoversHost(certificate.Domains, host) {
-		return fmt.Errorf("证书域名不覆盖入口主机 %s", host)
-	}
-	switch state := s.certificateState(certificate.NotBefore, certificate.NotAfter, certificate.RenewalStatus); state {
-	case "pending", "failed":
-		return fmt.Errorf("证书尚未签发完成，不能下发到网关")
-	case "not_yet_valid":
-		return fmt.Errorf("证书尚未生效，不能下发到网关")
-	case "expired":
-		return fmt.Errorf("证书已过期，不能下发到网关")
-	}
-	var certificatePEM string
-	var keySecretID *string
-	if err := s.pool.QueryRow(ctx, `
-		SELECT certificate_pem, key_secret_id::text FROM certificates
-		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
-		workspaceID, certificateID).Scan(&certificatePEM, &keySecretID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("证书不存在")
-		}
-		return fmt.Errorf("读取证书失败")
-	}
-	if strings.TrimSpace(certificatePEM) == "" || keySecretID == nil || *keySecretID == "" {
-		return fmt.Errorf("证书内容或私钥尚未就绪")
-	}
-	privateKey, err := s.openSecret(ctx, workspaceID, *keySecretID)
-	if err != nil {
-		return fmt.Errorf("证书私钥不可用")
-	}
-	body := map[string]any{
-		"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/tls",
-		"metadata": map[string]any{
-			"name": name, "namespace": namespace,
-			"labels": map[string]string{
-				gatewayManagedLabel:   gatewayManagedValue,
-				gatewayWorkspaceLabel: workspaceID,
-			},
-		},
-		"data": map[string]string{
-			"tls.crt": base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(certificatePEM))),
-			"tls.key": base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(privateKey))),
-		},
-	}
 	for attempt := 0; attempt < 2; attempt++ {
+		// Re-verify route binding and certificate fingerprint on every attempt (including 409 retries)
+		// so a delayed sync never rolls back a newer certificate or writes to an unbound route.
+		if routeID != "" {
+			var boundTLS bool
+			var boundCertID *string
+			if err := s.pool.QueryRow(ctx, `
+				SELECT tls, certificate_id::text FROM ingress_routes
+				WHERE workspace_id = $1 AND id = $2`,
+				workspaceID, routeID).Scan(&boundTLS, &boundCertID); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errStaleRouteBinding
+				}
+				return fmt.Errorf("校验入口证书绑定失败")
+			}
+			if !boundTLS || boundCertID == nil || *boundCertID != certificateID {
+				return errStaleRouteBinding
+			}
+		}
+
+		certificate, err := s.GetCertificate(ctx, workspaceID, certificateID)
+		if err != nil {
+			return fmt.Errorf("读取证书失败：%s", apiReason(err))
+		}
+		if expectedFingerprint != "" && certificate.FingerprintSHA256 != expectedFingerprint {
+			return errStaleCertificateSync
+		}
+		if !certificateCoversHost(certificate.Domains, host) {
+			return fmt.Errorf("证书域名不覆盖入口主机 %s", host)
+		}
+		switch state := s.certificateState(certificate.NotBefore, certificate.NotAfter, certificate.RenewalStatus); state {
+		case "pending", "failed":
+			return fmt.Errorf("证书尚未签发完成，不能下发到网关")
+		case "not_yet_valid":
+			return fmt.Errorf("证书尚未生效，不能下发到网关")
+		case "expired":
+			return fmt.Errorf("证书已过期，不能下发到网关")
+		}
+		var certificatePEM, fingerprint string
+		var keySecretID *string
+		if err := s.pool.QueryRow(ctx, `
+			SELECT certificate_pem, key_secret_id::text, fingerprint_sha256 FROM certificates
+			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
+			workspaceID, certificateID).Scan(&certificatePEM, &keySecretID, &fingerprint); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("证书不存在")
+			}
+			return fmt.Errorf("读取证书失败")
+		}
+		if expectedFingerprint != "" && fingerprint != expectedFingerprint {
+			return errStaleCertificateSync
+		}
+		if strings.TrimSpace(certificatePEM) == "" || keySecretID == nil || *keySecretID == "" {
+			return fmt.Errorf("证书内容或私钥尚未就绪")
+		}
+		privateKey, err := s.openSecret(ctx, workspaceID, *keySecretID)
+		if err != nil {
+			return fmt.Errorf("证书私钥不可用")
+		}
+		body := map[string]any{
+			"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/tls",
+			"metadata": map[string]any{
+				"name": name, "namespace": namespace,
+				"labels": map[string]string{
+					gatewayManagedLabel:   gatewayManagedValue,
+					gatewayWorkspaceLabel: workspaceID,
+				},
+			},
+			"data": map[string]string{
+				"tls.crt": base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(certificatePEM))),
+				"tls.key": base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(privateKey))),
+			},
+		}
+
 		var existing struct {
 			Metadata struct {
 				ResourceVersion string `json:"resourceVersion"`

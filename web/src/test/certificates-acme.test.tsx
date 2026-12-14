@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { toast as sonnerToast } from "sonner";
 
 import { CertificateDialog, CertificateRowCard, DnsCredentialsDialog } from "@/components/infra/CertificateDialogs";
 import { ToastProvider } from "@/components/ui/toast";
@@ -57,6 +58,11 @@ function wrap(ui: React.ReactNode) {
 }
 
 describe("ACME certificates and DNS credentials UI", () => {
+  afterEach(() => {
+    sonnerToast.dismiss();
+    cleanup();
+    vi.clearAllMocks();
+  });
   it("renders ACME metadata, triggers one-click renew and gateway sync", async () => {
     mockApi.renewCertificate.mockResolvedValue({ id: "cert-1", renewal_status: "renewing" });
     mockApi.syncCertificate.mockResolvedValue({ id: "cert-1", last_sync_status: "synced" });
@@ -118,6 +124,43 @@ describe("ACME certificates and DNS credentials UI", () => {
         "cert-1",
       );
     });
+    expect(await screen.findByText("已同步到集群网关")).toBeInTheDocument();
+  });
+
+  it("shows error toast instead of synced when sync returns failed status", async () => {
+    mockApi.syncCertificate.mockResolvedValue({
+      id: "cert-2",
+      last_sync_status: "failed",
+      last_sync_error: "hk-cluster: connection refused",
+    });
+
+    const cert: Certificate = {
+      id: "cert-2",
+      name: "failed-sync-cert",
+      source: "acme",
+      last_sync_status: "pending",
+      domains: ["app.example.com"],
+      not_after: "2027-03-10T00:00:00Z",
+      state: "valid",
+      private_key_configured: true,
+      bound_route_count: 1,
+    };
+
+    render(
+      wrap(
+        <CertificateRowCard
+          certificate={cert}
+          canManage
+          onChanged={vi.fn()}
+          onDelete={vi.fn()}
+        />,
+      ),
+    );
+
+    expect(screen.getByText("待同步")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "同步网关" }));
+    expect(await screen.findByText("hk-cluster: connection refused")).toBeInTheDocument();
+    expect(screen.queryByText("已同步到集群网关")).not.toBeInTheDocument();
   });
 
   it("submits ACME issuance from CertificateDialog", async () => {

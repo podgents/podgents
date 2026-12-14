@@ -57,6 +57,11 @@ type acmeRateLimitError struct {
 	retryAfter time.Duration
 }
 
+// NewACMERateLimitError wraps err with a CA Retry-After duration.
+func NewACMERateLimitError(err error, retryAfter time.Duration) error {
+	return &acmeRateLimitError{err: err, retryAfter: retryAfter}
+}
+
 func (e *acmeRateLimitError) Error() string { return e.err.Error() }
 func (e *acmeRateLimitError) Unwrap() error { return e.err }
 
