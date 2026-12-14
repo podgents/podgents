@@ -10,6 +10,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import type { Agent } from "@/lib/catalog";
 import type { Run, Topic } from "@/lib/conversation";
 import { I18nProvider } from "@/lib/i18n";
+import { subscribeDraftFocus } from "@/lib/composerDraft";
 import { reviewCheckpointScope, writeReviewCheckpoint } from "@/lib/reviewDelta";
 import { PreferencesProvider } from "@/providers/preferences";
 
@@ -477,5 +478,43 @@ describe("incremental review and waterfall UI", () => {
     await waitFor(() => expect(dialogMocks.listTopicRuns).toHaveBeenCalledTimes(2));
     expect(dialogMocks.listTopicRuns).toHaveBeenNthCalledWith(2, CONFIG, "topic-1", 30, expect.anything(), "run-mid-29");
     expect(screen.queryByText(/已审基线超出已加载范围/)).toBeNull();
+  });
+
+  it("focuses the draft composer instead of returning focus to the opener when closing via quote", async () => {
+    const opener = document.createElement("button");
+    opener.textContent = "Open run";
+    document.body.appendChild(opener);
+    opener.focus();
+    const openerFocusSpy = vi.spyOn(opener, "focus");
+    const draftFocus = vi.fn();
+    const unsub = subscribeDraftFocus("topic-1", draftFocus);
+
+    dialogMocks.run = RUN_2;
+    dialogMocks.listTopicRuns.mockReset();
+    dialogMocks.listTopicRuns.mockResolvedValue([RUN_2, RUN_1]);
+
+    const onClose = vi.fn();
+    render(
+      wrap(
+        <RunDetailDialog
+          topicId="topic-1"
+          runId={RUN_2.id}
+          config={CONFIG}
+          initialTab="changes"
+          onClose={onClose}
+        />,
+      ),
+    );
+
+    const quoteBtn = await screen.findByRole("button", { name: "引用 web/Review.tsx" });
+    fireEvent.click(quoteBtn);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(draftFocus).toHaveBeenCalled());
+    expect(openerFocusSpy).not.toHaveBeenCalled();
+
+    unsub();
+    openerFocusSpy.mockRestore();
+    opener.remove();
   });
 });

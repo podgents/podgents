@@ -131,12 +131,14 @@ export function TopicChanges({
   const priorRounds = rounds.slice(0, -1);
   const baselineMatchesCheckpoint = Boolean(checkpoint && summary.baselineRound?.run.id === checkpoint.runId);
   const selectedEntries = files.filter((file) => selectedPaths.has(file.path));
-  // Mark reviewed is disabled only when every loaded round is already covered by the saved checkpoint.
-  const allLoadedReviewed = Boolean(
+  // Mark reviewed is disabled only when every round currently in view is already covered by the checkpoint.
+  const reviewedSet = new Set<string>(checkpoint?.reviewedRunIds ?? []);
+  if (checkpoint?.runId) reviewedSet.add(checkpoint.runId);
+  const allShownReviewed = Boolean(
     checkpoint &&
-      rounds.every((round) =>
+      summary.includedRounds.every((round) =>
         checkpoint.reviewedRunIds && checkpoint.reviewedRunIds.length > 0
-          ? checkpoint.reviewedRunIds.includes(round.run.id) || checkpoint.runId === round.run.id
+          ? reviewedSet.has(round.run.id)
           : round.run.id === checkpoint.runId || rounds.findIndex((item) => item.run.id === checkpoint.runId) >= round.index - 1,
       ),
   );
@@ -164,7 +166,7 @@ export function TopicChanges({
   const markReviewed = () => {
     writeReviewCheckpoint(
       scope,
-      createReviewCheckpoint(rounds, latestRound.run.id, checkpoint, latestRound.changes.base),
+      createReviewCheckpoint(summary.includedRounds, latestRound.run.id, checkpoint, latestRound.changes.base, rounds),
     );
     setCustomBaselineId(undefined);
     onReviewed?.();
@@ -183,17 +185,17 @@ export function TopicChanges({
         <span className="right flex items-center gap-1">
           <button
             type="button"
-            className={cn("detail-link", allLoadedReviewed && "text-ok")}
+            className={cn("detail-link", allShownReviewed && "text-ok")}
             onClick={markReviewed}
-            disabled={allLoadedReviewed}
-            title={allLoadedReviewed ? t("run.changes.reviewed") : t("run.changes.markReviewed")}
+            disabled={allShownReviewed}
+            title={allShownReviewed ? t("run.changes.reviewed") : t("run.changes.markReviewed")}
           >
-            {allLoadedReviewed ? (
+            {allShownReviewed ? (
               <CheckCheck className="size-3" aria-hidden="true" />
             ) : (
               <Check className="size-3" aria-hidden="true" />
             )}
-            <span>{allLoadedReviewed ? t("run.changes.reviewed") : t("run.changes.markReviewed")}</span>
+            <span>{allShownReviewed ? t("run.changes.reviewed") : t("run.changes.markReviewed")}</span>
           </button>
         </span>
       </h4>

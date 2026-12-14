@@ -181,23 +181,33 @@ export function subscribeReviewCheckpoint(scope: string, listener: () => void): 
   };
 }
 
-/** Creates a checkpoint snapshot covering every round up to `targetRunId`, merging any previously reviewed IDs. */
+/**
+ * Creates a checkpoint snapshot:
+ * - On the first checkpoint (no `previous`), establishes the baseline through `targetRunId`.
+ * - On subsequent checkpoints, merges only the exact `includedRounds` shown to the reviewer so
+ *   skipped intermediate rounds remain unreviewed.
+ */
 export function createReviewCheckpoint(
-  rounds: readonly ReviewRound[],
+  includedRounds: readonly ReviewRound[],
   targetRunId: string,
   previous?: ReviewCheckpoint | null,
   base?: string,
+  allRounds?: readonly ReviewRound[],
 ): ReviewCheckpoint {
-  const targetIdx = rounds.findIndex((round) => round.run.id === targetRunId);
   const reviewed = new Set<string>(previous?.reviewedRunIds ?? []);
   if (previous?.runId) reviewed.add(previous.runId);
-  if (targetIdx >= 0) {
-    for (let i = 0; i <= targetIdx; i += 1) {
-      reviewed.add(rounds[i]!.run.id);
+  if (!previous && allRounds && allRounds.length > 0) {
+    const targetIdx = allRounds.findIndex((round) => round.run.id === targetRunId);
+    const end = targetIdx >= 0 ? targetIdx : allRounds.length - 1;
+    for (let i = 0; i <= end; i += 1) {
+      reviewed.add(allRounds[i]!.run.id);
     }
   } else {
-    reviewed.add(targetRunId);
+    for (const round of includedRounds) {
+      reviewed.add(round.run.id);
+    }
   }
+  reviewed.add(targetRunId);
   return {
     runId: targetRunId,
     reviewedAt: new Date().toISOString(),
@@ -502,9 +512,14 @@ export function computeIncrementalReview(
 
 function normalizeWaterfallStatus(raw: string | undefined, failed?: boolean, running?: boolean): WaterfallStatus {
   const normalized = (raw ?? "").trim().toLowerCase();
-  if (DENIED_STATUSES.has(normalized)) return "denied";
-  if (failed || FAILURE_STATUSES.has(normalized)) return "error";
-  if (running || RUNNING_STATUSES.has(normalized)) return "running";
+  if (normalized) {
+    if (DENIED_STATUSES.has(normalized)) return "denied";
+    if (FAILURE_STATUSES.has(normalized)) return "error";
+    if (RUNNING_STATUSES.has(normalized)) return "running";
+    return "ok";
+  }
+  if (failed) return "error";
+  if (running) return "running";
   return "ok";
 }
 
@@ -513,12 +528,33 @@ function normalizeToolKey(name: string | undefined): string {
 }
 
 /**
+ * Checks whether same-named tool log steps overlap in time or have missing end timestamps.
+ * Overlapping same-named calls cannot be paired reliably via FIFO log order.
+ */
+function hasOverlappingSteps(steps: readonly RunLogStep[]): boolean {
+  if (steps.length <= 1) return false;
+  let lastEndMs = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i]!;
+    const startMs = new Date(step.at).getTime();
+    if (Number.isNaN(startMs)) return true;
+    if (i > 0 && startMs < lastEndMs) return true;
+    const endMs = step.endAt ? new Date(step.endAt).getTime() : Number.NaN;
+    if (i < steps.length - 1 && Number.isNaN(endMs)) return true;
+    lastEndMs = Number.isNaN(endMs) ? startMs : Math.max(lastEndMs, endMs);
+  }
+  return false;
+}
+
+/**
  * Builds a tool latency waterfall by combining structured `attempt.tool_calls` with
  * timestamped tool steps parsed from run logs.
  *
- * - When matching log timestamps exist, real start offsets and durations are preserved
- *   (filling in missing `duration_ms` from adapters that omit it and plotting parallel calls accurately).
- * - When only structured durations are available without start timestamps, bars are plotted
+ * - Structured terminal status always takes precedence over log heuristics.
+ * - Same-named log steps are merged only when they are strictly non-overlapping and match
+ *   the structured call count for that tool name; otherwise log timing/output is skipped to
+ *   avoid swapping concurrent results.
+ * - When only structured durations are available without reliable timestamps, bars are plotted
  *   from 0% (`timingMode: "duration"`) instead of fabricating a serial timeline.
  */
 export function buildToolWaterfall(
@@ -537,6 +573,19 @@ export function buildToolWaterfall(
       stepsByName.set(key, bucket);
     }
 
+    const structuredCountByName = new Map<string, number>();
+    for (const call of toolCalls) {
+      const key = normalizeToolKey(call.name?.trim() || "Tool");
+      structuredCountByName.set(key, (structuredCountByName.get(key) ?? 0) + 1);
+    }
+
+    const ambiguousTools = new Set<string>();
+    for (const [key, bucket] of stepsByName.entries()) {
+      if (bucket.length !== (structuredCountByName.get(key) ?? 0) || hasOverlappingSteps(bucket)) {
+        ambiguousTools.add(key);
+      }
+    }
+
     const parsedStart = runStartedAt ? new Date(runStartedAt).getTime() : Number.NaN;
     const firstStepAt = toolSteps[0] ? new Date(toolSteps[0].at).getTime() : Number.NaN;
     const originMs = !Number.isNaN(parsedStart) ? parsedStart : !Number.isNaN(firstStepAt) ? firstStepAt : 0;
@@ -549,7 +598,8 @@ export function buildToolWaterfall(
 
     const rawItems = toolCalls.map((call, index) => {
       const name = call.name?.trim() || "Tool";
-      const bucket = stepsByName.get(normalizeToolKey(name));
+      const toolKey = normalizeToolKey(name);
+      const bucket = !ambiguousTools.has(toolKey) ? stepsByName.get(toolKey) : undefined;
       const matchedStep = bucket && bucket.length > 0 ? bucket.shift() : undefined;
 
       const structuredDuration = Math.max(0, call.duration_ms ?? 0);

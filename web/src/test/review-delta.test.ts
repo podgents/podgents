@@ -247,6 +247,85 @@ describe("reviewDelta core", () => {
     expect(durationOnly.items[1]?.isSlow).toBe(true);
   });
 
+  it("keeps skipped intermediate rounds unreviewed when marking a narrowed baseline slice reviewed", () => {
+    const r1 = makeRun("run-1", "2026-12-14T10:00:00Z", [{ path: "a.ts", added: 1, removed: 0 }]);
+    const r2 = makeRun("run-2", "2026-12-14T10:10:00Z", [{ path: "b.ts", added: 2, removed: 0 }]);
+    const r3 = makeRun("run-3", "2026-12-14T10:20:00Z", [{ path: "c.ts", added: 3, removed: 0 }]);
+    const rounds = buildReviewRounds([r1, r2, r3]);
+
+    const cp1 = createReviewCheckpoint([rounds[0]!], "run-1");
+    // Reviewer manually picks "since #2" and inspects only #3, then clicks mark reviewed.
+    const narrowed = computeIncrementalReview(rounds, {
+      mode: "incremental",
+      targetRunId: "run-3",
+      baselineRunId: "run-2",
+    });
+    expect(narrowed.includedRounds.map((r) => r.run.id)).toEqual(["run-3"]);
+
+    const cpAfter3 = createReviewCheckpoint(narrowed.includedRounds, "run-3", cp1);
+    expect(cpAfter3.reviewedRunIds).toEqual(["run-1", "run-3"]);
+
+    // Returning to default checkpoint-based incremental view must still surface #2 as unreviewed.
+    const remaining = computeIncrementalReview(rounds, {
+      mode: "incremental",
+      targetRunId: "run-3",
+      checkpoint: cpAfter3,
+      useCheckpoint: true,
+    });
+    expect(remaining.upToDate).toBe(false);
+    expect(remaining.includedRounds.map((r) => r.run.id)).toEqual(["run-2"]);
+    expect(remaining.files.map((f) => f.path)).toEqual(["b.ts"]);
+  });
+
+  it("trusts structured terminal status and refuses log pairing when same-named tool calls overlap", () => {
+    // Two concurrent Bash calls: second fails at 10:00:02 while first succeeds at 10:00:04.
+    // FIFO log pairing attached the failure output to the first log step; waterfall must not swap status/output/timing.
+    const overlappingLogs: RunLogStep[] = [
+      {
+        key: "c1",
+        kind: "tool",
+        at: "2026-12-14T10:00:01.000Z",
+        endAt: "2026-12-14T10:00:02.000Z",
+        text: "Bash: cmd-1",
+        tool: "Bash",
+        status: "failed",
+        result: "error from cmd-2",
+        failed: true,
+        lines: 2,
+      },
+      {
+        key: "c2",
+        kind: "tool",
+        at: "2026-12-14T10:00:01.200Z",
+        endAt: "2026-12-14T10:00:04.000Z",
+        text: "Bash: cmd-2",
+        tool: "Bash",
+        status: "succeeded",
+        result: "ok from cmd-1",
+        failed: false,
+        lines: 2,
+      },
+    ];
+
+    const waterfall = buildToolWaterfall(
+      [
+        { id: "b1", name: "Bash", status: "succeeded", duration_ms: 3000, summary: "cmd-1" },
+        { id: "b2", name: "Bash", status: "failed", duration_ms: 800, summary: "cmd-2" },
+      ],
+      overlappingLogs,
+      "2026-12-14T10:00:00.000Z",
+    );
+
+    expect(waterfall.failedCount).toBe(1);
+    expect(waterfall.items[0]?.status).toBe("ok");
+    expect(waterfall.items[1]?.status).toBe("error");
+    expect(waterfall.items[0]?.output).toBeUndefined();
+    expect(waterfall.items[1]?.output).toBeUndefined();
+    expect(waterfall.items[0]?.durationMs).toBe(3000);
+    expect(waterfall.items[1]?.durationMs).toBe(800);
+    expect(waterfall.timingMode).toBe("duration");
+  });
+
   it("attributes each cited file to its own rounds and suppresses single-agent @mention on mixed-author selections", () => {
     const resolveName = (id: string) => (id === "agent-a" ? "Alpha" : id === "agent-b" ? "Beta" : undefined);
     const mixedFiles = [

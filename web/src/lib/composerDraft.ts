@@ -26,6 +26,7 @@ export interface DraftSnippetRequest {
 
 type DraftSnippetListener = (snippet: DraftSnippetRequest) => void;
 const snippetListeners = new Map<string, Set<DraftSnippetListener>>();
+const focusListeners = new Map<string, Set<() => void>>();
 
 function keyOf(draft: string): string {
   return `${PREFIX}${draft}`;
@@ -94,6 +95,29 @@ export function subscribeDraftSnippet(draft: string, listener: DraftSnippetListe
     if (!current) return;
     current.delete(listener);
     if (current.size === 0) snippetListeners.delete(draft);
+  };
+}
+
+/** Focuses a mounted composer for `draft` after an overlay closes. */
+export function focusDraftComposer(draft: string): void {
+  const listeners = focusListeners.get(draft);
+  if (!listeners) return;
+  for (const listener of listeners) listener();
+}
+
+/** Subscribes a mounted composer to focus requests for `draft`. */
+export function subscribeDraftFocus(draft: string, listener: () => void): () => void {
+  let set = focusListeners.get(draft);
+  if (!set) {
+    set = new Set();
+    focusListeners.set(draft, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = focusListeners.get(draft);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) focusListeners.delete(draft);
   };
 }
 

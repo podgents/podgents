@@ -124,10 +124,14 @@ export function RunChangesPanel({
     [resolveAgentName, run.agent_id, agentName],
   );
 
+  const reviewedSet = useMemo(() => {
+    const set = new Set<string>(checkpoint?.reviewedRunIds ?? []);
+    if (checkpoint?.runId) set.add(checkpoint.runId);
+    return set;
+  }, [checkpoint]);
   const isCurrentReviewed = Boolean(
     checkpoint &&
-      (checkpoint.runId === run.id || (checkpoint.reviewedRunIds?.includes(run.id) ?? false)) &&
-      (!summary || summary.upToDate || summary.mode === "all"),
+      (summary ? summary.includedRounds.every((item) => reviewedSet.has(item.run.id)) : reviewedSet.has(run.id)),
   );
   const baselineMatchesCheckpoint = Boolean(checkpoint && summary?.baselineRound?.run.id === checkpoint.runId);
   const isTruncated = Boolean(summary?.truncated || currentChanges?.truncated);
@@ -150,7 +154,8 @@ export function RunChangesPanel({
   };
 
   const markReviewed = () => {
-    writeReviewCheckpoint(scope, createReviewCheckpoint(rounds, run.id, checkpoint, currentChanges?.base));
+    const reviewedSlice = summary?.includedRounds ?? (targetRound ? [targetRound] : []);
+    writeReviewCheckpoint(scope, createReviewCheckpoint(reviewedSlice, run.id, checkpoint, currentChanges?.base, rounds));
     setCustomBaselineId(undefined);
     onReviewed?.();
   };

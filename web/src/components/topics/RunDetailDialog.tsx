@@ -7,7 +7,7 @@ import { useToast } from "@/components/ui/toast"
 import { useAgents, useMachines } from "@/hooks/useCatalog"
 import { useTopicRun } from "@/hooks/useRunDetail"
 import type { ClientConfig } from "@/lib/api"
-import { enqueueDraftSnippet } from "@/lib/composerDraft"
+import { enqueueDraftSnippet, focusDraftComposer } from "@/lib/composerDraft"
 import { cancelRun, listTopicRuns, type Run, type TopicParticipant } from "@/lib/conversation"
 import { ApiFailure } from "@/lib/errors"
 import { errorReasonKey } from "@/lib/messages"
@@ -36,6 +36,7 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
   const agents = useAgents(config)
   const machines = useMachines(config)
   const returnFocus = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  const closingForQuote = useRef(false)
   const contentRef = useRef<HTMLDivElement>(null)
   const run = view.run
   const resolveAgentName = useCallback(
@@ -94,9 +95,12 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
 
   const quoteToDraft = useCallback(
     (snippet: { text: string; mentionName?: string }) => {
+      closingForQuote.current = true
       enqueueDraftSnippet(topicId, snippet)
       toast({ message: t("run.changes.quotedToast") })
       onClose()
+      // Re-focus the composer after dialog teardown completes if Radix unmounts before onCloseAutoFocus fires.
+      window.setTimeout(() => focusDraftComposer(topicId), 0)
     },
     [topicId, toast, t, onClose],
   )
@@ -125,7 +129,15 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent ref={contentRef} showClose={false} aria-describedby={undefined}
         onOpenAutoFocus={(event) => { event.preventDefault(); contentRef.current?.focus() }}
-        onCloseAutoFocus={(event) => { event.preventDefault(); returnFocus.current?.focus() }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          if (closingForQuote.current) {
+            closingForQuote.current = false
+            focusDraftComposer(topicId)
+            return
+          }
+          returnFocus.current?.focus()
+        }}
         className="flex h-[calc(100dvh-24px)] w-full max-w-[860px] flex-col gap-0 overflow-hidden rounded-xl p-0 desk:h-[min(620px,calc(100dvh-48px))]">
         <DialogTitle className="sr-only">{t("chat.run.debugTitle", { name: agentName })}</DialogTitle>
         {run ? (
