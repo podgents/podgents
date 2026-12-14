@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react"
-import { ChevronDown, MessageSquare } from "lucide-react"
+import { BookmarkPlus, ChevronDown, MessageSquare } from "lucide-react"
 
 import { TopicHealthReceipt } from "@/components/apps/ReleaseHealthCard"
 import { EmptyState } from "@/components/EmptyState"
@@ -23,6 +23,7 @@ import type { ClientConfig } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { failureReasonKey } from "@/lib/messages"
 import { useFormat } from "@/lib/useFormat"
+import { useReducedMotion } from "@/providers/preferences"
 import { isActiveRun, type Message, type MessageAttachment, type Operation, type Run, type Topic } from "@/lib/conversation"
 import type { WorkProgress } from "@/lib/workQueue"
 import type { Directory } from "./directory"
@@ -82,6 +83,17 @@ export interface MessageStreamProps {
   interruptingRuns?: boolean
   onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>
   onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void
+  /** Quick-excerpt a message or subtopic conclusion into the decision ledger. */
+  onRecordDecision?: (message: Message) => void
+  /** Count of decisions anchored to each message ID. */
+  decisionCountsByMessage?: Map<string, number>
+  /** Open the decision ledger dialog. */
+  onOpenDecisions?: () => void
+  /** Request to scroll to a specific message ID (e.g. from decision provenance). */
+  jumpTarget?: { messageId: string; nonce: number } | null
+  /** Message ID currently highlighted after jumping to provenance. */
+  highlightedMessageId?: string | null
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
 }
 
 /**
@@ -126,6 +138,12 @@ export function MessageStream({
   interruptingRuns = false,
   onSubmitInteraction,
   onQuickReply,
+  onRecordDecision,
+  decisionCountsByMessage,
+  onOpenDecisions,
+  jumpTarget,
+  highlightedMessageId,
+  onQuoteToDraft,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -268,6 +286,7 @@ export function MessageStream({
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1" aria-label={streamLabel}>
         <FollowOwnMessage messages={messages} currentUserId={currentUserId} />
+        <JumpToMessage target={jumpTarget} viewport={viewport} />
         <MessageScrollerViewport
           ref={viewport}
           id={resolvedViewportId}
@@ -333,6 +352,8 @@ export function MessageStream({
                             directory={directory}
                             topic={topic}
                             onOpenSubtopic={onOpenSubtopic}
+                            onRecordDecision={onRecordDecision}
+                            highlighted={highlightedMessageId === message.id}
                           />
                         )
                       ) : (
@@ -357,6 +378,11 @@ export function MessageStream({
                           compactLayout={compact}
                           onSubmitInteraction={onSubmitInteraction}
                           onQuickReply={onQuickReply}
+                          onRecordDecision={onRecordDecision}
+                          decisionCount={decisionCountsByMessage?.get(message.id) ?? 0}
+                          onOpenDecisions={onOpenDecisions}
+                          highlighted={highlightedMessageId === message.id}
+                          onQuoteToDraft={onQuoteToDraft}
                         />
                       )}
                     </MessageScrollerItem>
@@ -481,6 +507,38 @@ function FollowOwnMessage({ messages, currentUserId }: { messages: Message[]; cu
   return null
 }
 
+/** Scrolls the viewport to a requested provenance message once it is rendered in the DOM. */
+function JumpToMessage({
+  target,
+  viewport,
+}: {
+  target?: { messageId: string; nonce: number } | null
+  viewport: React.RefObject<HTMLDivElement | null>
+}) {
+  const { scrollToMessage } = useMessageScroller()
+  const reducedMotion = useReducedMotion()
+
+  useEffect(() => {
+    if (!target?.messageId) return
+    const behavior = reducedMotion ? "auto" : "smooth"
+    const frame = window.requestAnimationFrame(() => {
+      scrollToMessage(target.messageId, { align: "center", behavior })
+      const root = viewport.current
+      if (!root) return
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(target.messageId)
+        : target.messageId.replace(/"/g, '\\"')
+      const node = root.querySelector<HTMLElement>(`[data-message="${escaped}"]`)
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ block: "center", behavior })
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [target?.messageId, target?.nonce, scrollToMessage, reducedMotion, viewport])
+
+  return null
+}
+
 /** Thin divider placed where a subtopic discussion was explicitly started. */
 function StartMarker() {
   const { t } = useI18n()
@@ -499,11 +557,15 @@ function SystemNote({
   directory,
   topic,
   onOpenSubtopic,
+  onRecordDecision,
+  highlighted = false,
 }: {
   message: Message
   directory: Directory
   topic: Topic
   onOpenSubtopic: (id: string) => void
+  onRecordDecision?: (message: Message) => void
+  highlighted?: boolean
 }) {
   const { t } = useI18n()
   const format = useFormat()
@@ -547,8 +609,13 @@ function SystemNote({
   return (
     <div className="mx-4 my-2 desk:mx-6">
     <Marker
-      className="items-start gap-2.5 rounded-xl border border-line-soft bg-surface-2/70 px-3.5 py-2 text-mini text-ink-2"
+      className={cn(
+        "items-start gap-2.5 rounded-xl border border-line-soft bg-surface-2/70 px-3.5 py-2 text-mini text-ink-2",
+        highlighted && "decision-source-highlight",
+      )}
       data-message={message.id}
+      data-sequence={message.sequence}
+      data-highlighted={highlighted ? "true" : undefined}
     >
       <MarkerIcon className={cn("mt-0.5", reason === "failed" ? "text-err" : reason === "done" ? "text-ok" : "text-brand-500")}>
         <MessageSquare aria-hidden="true" />
@@ -590,9 +657,23 @@ function SystemNote({
           </button>
         ) : null}
       </MarkerContent>
-      <time className="ms-auto flex-none font-mono text-micro text-ink-4" dateTime={message.created_at}>
-        {format.time(message.created_at)}
-      </time>
+      <div className="ms-auto flex flex-none items-center gap-1.5 pe-0.5">
+        {type === "conclusion" && onRecordDecision ? (
+          <button
+            type="button"
+            data-slot="conclusion-record-decision"
+            onClick={() => onRecordDecision(message)}
+            aria-label={t("decision.record")}
+            title={t("decision.record")}
+            className="inline-grid size-6 place-items-center rounded-md border-0 bg-transparent text-ink-4 transition-colors hover:bg-surface-3 hover:text-ink"
+          >
+            <BookmarkPlus className="size-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+        <time className="flex-none font-mono text-micro text-ink-4" dateTime={message.created_at}>
+          {format.time(message.created_at)}
+        </time>
+      </div>
     </Marker>
     </div>
   )

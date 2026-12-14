@@ -55,7 +55,7 @@ import { agentWho } from "@/lib/agentIdentity";
 import type { ClientConfig } from "@/lib/api";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import { readDraft } from "@/lib/composerDraft";
+import { enqueueDraftSnippet, readDraft } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -1320,6 +1320,11 @@ export const TopicCard = memo(function TopicCard({
                     : undefined;
                 await conversation.actions.send(text, { mentions });
                 onTopicUpdated();
+              }}
+              onQuoteToDraft={(snippet) => {
+                enqueueDraftSnippet(topic.id, snippet);
+                setComposerActive(true);
+                toast({ message: t("run.changes.quotedToast") });
               }}
             />
           )}
