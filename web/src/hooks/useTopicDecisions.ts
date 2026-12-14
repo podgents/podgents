@@ -10,8 +10,9 @@ export interface TopicDecisionsState {
   failed: boolean;
   settled: boolean;
   reload: () => void;
-  upsert: (decision: TopicDecision) => void;
-  remove: (decisionId: string) => void;
+  upsert: (decision: TopicDecision, expectedScope?: string) => void;
+  remove: (decisionId: string, expectedScope?: string) => void;
+  scope: string;
 }
 
 function sortDecisions(items: TopicDecision[]): TopicDecision[] {
@@ -78,18 +79,22 @@ export function useTopicDecisions(config: ClientConfig, topicId: string | null):
 
   const reload = useCallback(() => setNonce((current) => current + 1), []);
 
-  const upsert = useCallback((decision: TopicDecision) => {
+  const upsert = useCallback((decision: TopicDecision, expectedScope?: string) => {
     const activeScope = scopeRef.current;
+    if (expectedScope && expectedScope !== activeScope) return;
+    const expected = `${config.baseUrl}|${decision.workspace_id}|${config.token}|${decision.topic_id}`;
+    if (expected !== activeScope) return;
     setState((current) => {
       const base = current.scope === activeScope ? current.items : [];
       const next = base.filter((item) => item.id !== decision.id);
       next.push(decision);
       return { scope: activeScope, items: sortDecisions(next) };
     });
-  }, []);
+  }, [config.baseUrl, config.token]);
 
-  const remove = useCallback((decisionId: string) => {
+  const remove = useCallback((decisionId: string, expectedScope?: string) => {
     const activeScope = scopeRef.current;
+    if (expectedScope && expectedScope !== activeScope) return;
     setState((current) => {
       if (current.scope !== activeScope) return current;
       return { scope: activeScope, items: current.items.filter((item) => item.id !== decisionId) };
@@ -105,5 +110,6 @@ export function useTopicDecisions(config: ClientConfig, topicId: string | null):
     reload,
     upsert,
     remove,
+    scope,
   };
 }

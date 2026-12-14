@@ -277,6 +277,9 @@ export function TopicConversationPane({
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const pendingCrossTopicJumpRef = useRef<{ topicId: string; messageId?: string; sequence?: number } | null>(null);
+  const decisionWithdrawCursorRef = useRef(0);
+  const decisionScopeRef = useRef(topicDecisions.scope);
+  decisionScopeRef.current = topicDecisions.scope;
   const [drawerOpen, setDrawerOpen] = useState(() => drawerStartsOpen(compactDetail));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
@@ -309,7 +312,23 @@ export function TopicConversationPane({
     setDecisionEditor({ open: false, decision: null, draft: null });
     setJumpTarget(null);
     setHighlightedMessageId(null);
+    decisionWithdrawCursorRef.current = stream.cursor;
   }, [embedded, defaultDetailOpen, topicId]);
+
+  useEffect(() => {
+    if (stream.cursor <= decisionWithdrawCursorRef.current) return;
+    const fresh = stream.events.filter((event) => event.sequence > decisionWithdrawCursorRef.current);
+    decisionWithdrawCursorRef.current = stream.cursor;
+    if (!topicId) return;
+    const subtopicIds = new Set(topic?.subtopics.map((item) => item.id) ?? []);
+    const affected = fresh.some(
+      (event) =>
+        event.type === "message.withdrawn" &&
+        event.subject?.topic_id &&
+        (event.subject.topic_id === topicId || subtopicIds.has(event.subject.topic_id)),
+    );
+    if (affected) topicDecisions.reload();
+  }, [stream.events, stream.cursor, topicId, topic, topicDecisions.reload]);
 
   useEffect(() => {
     return () => {
@@ -519,6 +538,7 @@ export function TopicConversationPane({
     setWithdrawingMessageId(message.id);
     try {
       await conversation.actions.withdraw(message.id);
+      topicDecisions.reload();
       if (message.body?.trim()) {
         setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
       }
@@ -2121,13 +2141,15 @@ export function TopicConversationPane({
           decision={decisionEditor.decision}
           draft={decisionEditor.draft}
           onClose={() => setDecisionEditor({ open: false, decision: null, draft: null })}
-          onSaved={(saved, created) => {
-            topicDecisions.upsert(saved);
+          onSaved={(saved, created, requestScope) => {
+            if (requestScope !== decisionScopeRef.current) return;
+            topicDecisions.upsert(saved, requestScope);
             setDecisionEditor({ open: false, decision: null, draft: null });
             toast({ message: t(created ? "decision.createdToast" : "decision.updatedToast") });
           }}
-          onDeleted={(deletedId) => {
-            topicDecisions.remove(deletedId);
+          onDeleted={(deletedId, requestScope) => {
+            if (requestScope !== decisionScopeRef.current) return;
+            topicDecisions.remove(deletedId, requestScope);
             setDecisionEditor({ open: false, decision: null, draft: null });
             toast({ message: t("decision.deletedToast") });
           }}

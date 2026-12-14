@@ -72,6 +72,7 @@ function makeState(overrides: Partial<TopicDecisionsState> = {}): TopicDecisions
     reload: noop,
     upsert: noop,
     remove: noop,
+    scope: "|ws-1|tok-1|topic-1",
     ...overrides,
   };
 }
@@ -283,6 +284,67 @@ describe("DecisionLedgerDialog & DecisionEditorDialog", () => {
         decided_by: { kind: "user", id: "u-1" },
       }),
     );
-    expect(onSaved).toHaveBeenCalledWith(saved, true);
+    expect(onSaved).toHaveBeenCalledWith(saved, true, "|ws-1|tok-1|topic-1");
+  });
+
+  it("discards stale save responses if topic changes while request is in flight", async () => {
+    const deferred: { resolve?: (value: TopicDecision) => void } = {};
+    createTopicDecisionMock.mockImplementationOnce(
+      () =>
+        new Promise<TopicDecision>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    const onSaved = vi.fn();
+
+    const { rerender } = render(
+      wrap(
+        <DecisionEditorDialog
+          open
+          config={CONFIG}
+          topicId="topic-1"
+          topicTitle="话题 A"
+          currentUserId="u-1"
+          people={[{ kind: "user", id: "u-1", name: "林澈" }]}
+          decision={null}
+          draft={{
+            title: "旧话题决定",
+            sourceMessageId: "msg-1",
+            sourceSequence: 1,
+            sourceExcerpt: "旧话题原话",
+            decidedBy: { kind: "user", id: "u-1" },
+            references: [],
+          }}
+          onClose={noop}
+          onSaved={onSaved}
+          onDeleted={noop}
+        />,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    // Switch to another topic before the in-flight request resolves.
+    rerender(
+      wrap(
+        <DecisionEditorDialog
+          open
+          config={CONFIG}
+          topicId="topic-2"
+          topicTitle="话题 B"
+          currentUserId="u-1"
+          people={[{ kind: "user", id: "u-1", name: "林澈" }]}
+          decision={null}
+          draft={null}
+          onClose={noop}
+          onSaved={onSaved}
+          onDeleted={noop}
+        />,
+      ),
+    );
+
+    deferred.resolve?.(makeDecision({ id: "dec-stale", topic_id: "topic-1", title: "旧话题决定" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onSaved).not.toHaveBeenCalled();
   });
 });

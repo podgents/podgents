@@ -72,25 +72,26 @@ type DecisionReference struct {
 
 // Decision is one recorded entry in a topic's decision ledger, optionally bound to its source message.
 type Decision struct {
-	ID               string              `json:"id"`
-	WorkspaceID      string              `json:"workspace_id"`
-	TopicID          string              `json:"topic_id"`
-	Title            string              `json:"title"`
-	Rationale        string              `json:"rationale,omitempty"`
-	Status           string              `json:"status"`
-	DecidedBy        DecisionActor       `json:"decided_by"`
-	DecidedAt        time.Time           `json:"decided_at"`
-	SourceTopicID    string              `json:"source_topic_id,omitempty"`
-	SourceTopicTitle string              `json:"source_topic_title,omitempty"`
-	SourceMessageID  string              `json:"source_message_id,omitempty"`
-	SourceSequence   *int64              `json:"source_sequence,omitempty"`
-	SourceKind       string              `json:"source_kind,omitempty"`
-	SourceExcerpt    string              `json:"source_excerpt,omitempty"`
-	SourceRestricted bool                `json:"source_restricted,omitempty"`
-	References       []DecisionReference `json:"references"`
-	CreatedBy        DecisionActor       `json:"created_by"`
-	CreatedAt        time.Time           `json:"created_at"`
-	UpdatedAt        time.Time           `json:"updated_at"`
+	ID                string              `json:"id"`
+	WorkspaceID       string              `json:"workspace_id"`
+	TopicID           string              `json:"topic_id"`
+	Title             string              `json:"title"`
+	Rationale         string              `json:"rationale,omitempty"`
+	Status            string              `json:"status"`
+	DecidedBy         DecisionActor       `json:"decided_by"`
+	DecidedAt         time.Time           `json:"decided_at"`
+	SourceTopicID     string              `json:"source_topic_id,omitempty"`
+	SourceTopicTitle  string              `json:"source_topic_title,omitempty"`
+	SourceMessageID   string              `json:"source_message_id,omitempty"`
+	SourceSequence    *int64              `json:"source_sequence,omitempty"`
+	SourceKind        string              `json:"source_kind,omitempty"`
+	SourceExcerpt     string              `json:"source_excerpt,omitempty"`
+	SourceRestricted  bool                `json:"source_restricted,omitempty"`
+	References        []DecisionReference `json:"references"`
+	CreatedBy         DecisionActor       `json:"created_by"`
+	CreatedAt         time.Time           `json:"created_at"`
+	UpdatedAt         time.Time           `json:"updated_at"`
+	sourceUnavailable bool
 }
 
 // ListDecisionsOptions filters topic decision queries.
@@ -146,6 +147,8 @@ const decisionSelectColumns = `
 	coalesce(d.source_message_id::text, ''),
 	d.source_sequence,
 	coalesce(sm.meta->>'type', ''),
+	((d.source_message_id IS NOT NULL OR d.source_sequence IS NOT NULL)
+	  AND (sm.id IS NULL OR sm.withdrawn_at IS NOT NULL)),
 	d.source_excerpt,
 	d.references_json,
 	d.created_by_kind, d.created_by_id::text,
@@ -457,32 +460,43 @@ func (s *Service) UpdateDecision(ctx context.Context, workspaceID, topicID, deci
 		sourceSequence = &v
 	}
 	excerpt := current.SourceExcerpt
-	if in.SourceExcerpt != nil {
-		excerpt, err = validateDecisionExcerpt(*in.SourceExcerpt)
-		if err != nil {
-			return Decision{}, err
-		}
-	}
 	if in.SourceMessageID != nil {
 		trimmed := strings.TrimSpace(*in.SourceMessageID)
 		if trimmed == "" {
 			sourceTopicID = nil
 			sourceMessageID = nil
 			sourceSequence = nil
-			if in.SourceExcerpt == nil {
-				excerpt = ""
-			}
+			excerpt = ""
 		} else {
 			resolved, err := s.resolveDecisionSource(ctx, tx, workspaceID, topicID, trimmed, actor, actorUserID)
 			if err != nil {
 				return Decision{}, err
 			}
+			rebinding := trimmed != current.SourceMessageID
 			sourceTopicID = &resolved.TopicID
 			sourceMessageID = &resolved.MessageID
 			seq := resolved.Sequence
 			sourceSequence = &seq
-			if in.SourceExcerpt == nil && excerpt == "" {
+			if in.SourceExcerpt != nil {
+				excerpt, err = validateDecisionExcerpt(*in.SourceExcerpt)
+				if err != nil {
+					return Decision{}, err
+				}
+				if rebinding && excerpt == "" {
+					excerpt = deriveDecisionExcerpt(resolved.Body)
+				}
+			} else if rebinding {
+				// Discard any previous excerpt when rebinding to prevent cross-visibility text carryover.
 				excerpt = deriveDecisionExcerpt(resolved.Body)
+			}
+		}
+	} else if in.SourceExcerpt != nil {
+		if sourceMessageID == nil {
+			excerpt = ""
+		} else {
+			excerpt, err = validateDecisionExcerpt(*in.SourceExcerpt)
+			if err != nil {
+				return Decision{}, err
 			}
 		}
 	}
@@ -616,7 +630,7 @@ func scanDecision(row pgx.Row) (Decision, error) {
 		&item.Title, &item.Rationale, &item.Status,
 		&item.DecidedBy.Kind, &item.DecidedBy.ID, &item.DecidedBy.Name, &item.DecidedBy.Avatar,
 		&item.DecidedAt,
-		&item.SourceTopicID, &item.SourceTopicTitle, &item.SourceMessageID, &item.SourceSequence, &sourceType, &item.SourceExcerpt,
+		&item.SourceTopicID, &item.SourceTopicTitle, &item.SourceMessageID, &item.SourceSequence, &sourceType, &item.sourceUnavailable, &item.SourceExcerpt,
 		&refsRaw,
 		&item.CreatedBy.Kind, &item.CreatedBy.ID, &item.CreatedBy.Name, &item.CreatedBy.Avatar,
 		&item.CreatedAt, &item.UpdatedAt,
@@ -699,10 +713,21 @@ func (s *Service) resolveDecisionSource(ctx context.Context, q rowQuerier, works
 	return info, nil
 }
 
-// redactRestrictedSources hides provenance details when a decision cites a subtopic the viewer cannot access.
+// redactRestrictedSources hides provenance details when the source message was withdrawn or deleted,
+// or when a decision cites a subtopic the viewer cannot access.
 func (s *Service) redactRestrictedSources(ctx context.Context, q rowQuerier, workspaceID, topicID string, actor Actor, actorUserID string, items []Decision) error {
 	visibleCache := map[string]bool{topicID: true}
 	for i := range items {
+		if items[i].sourceUnavailable {
+			items[i].SourceTopicID = ""
+			items[i].SourceTopicTitle = ""
+			items[i].SourceMessageID = ""
+			items[i].SourceSequence = nil
+			items[i].SourceKind = ""
+			items[i].SourceExcerpt = ""
+			items[i].SourceRestricted = false
+			continue
+		}
 		srcTopicID := items[i].SourceTopicID
 		if srcTopicID == "" || srcTopicID == topicID {
 			continue

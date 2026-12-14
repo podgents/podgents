@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CornerUpLeft, Plus, Trash2, X } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -47,8 +47,8 @@ export interface DecisionEditorDialogProps {
   /** Prefilled provenance draft when recording from a message or subtopic conclusion. */
   draft: DecisionDraftFromMessage | null;
   onClose: () => void;
-  onSaved: (saved: TopicDecision, created: boolean) => void;
-  onDeleted: (decisionId: string) => void;
+  onSaved: (saved: TopicDecision, created: boolean, scope: string) => void;
+  onDeleted: (decisionId: string, scope: string) => void;
 }
 
 const STATUS_OPTIONS: TopicDecisionStatus[] = ["active", "superseded", "reverted"];
@@ -91,6 +91,10 @@ export function DecisionEditorDialog({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const scope = `${config.baseUrl}|${config.workspaceId}|${config.token}|${topicId}`;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const sessionRef = useRef(0);
 
   const actorOptions = useMemo(() => {
     const map = new Map<string, DecisionPersonOption>();
@@ -112,6 +116,7 @@ export function DecisionEditorDialog({
   }, [people, decision]);
 
   useEffect(() => {
+    sessionRef.current += 1;
     if (!open) return;
     setFailure(null);
     setMissingTitle(false);
@@ -150,7 +155,7 @@ export function DecisionEditorDialog({
     setSourceTopicTitle("");
     setSourceExcerpt(draft?.sourceExcerpt ?? "");
     setReferences(draft?.references ?? []);
-  }, [open, decision, draft, currentUserId, actorOptions]);
+  }, [open, scope, decision, draft, currentUserId, actorOptions]);
 
   const addReference = () => {
     const parsed = parseDecisionReferenceUrl(refInput);
@@ -196,6 +201,8 @@ export function DecisionEditorDialog({
       }
     }
 
+    const requestScope = scopeRef.current;
+    const requestSession = sessionRef.current;
     setSaving(true);
     setFailure(null);
     try {
@@ -213,7 +220,8 @@ export function DecisionEditorDialog({
               : {}),
           references: finalRefs,
         });
-        onSaved(updated, false);
+        if (requestScope !== scopeRef.current || requestSession !== sessionRef.current) return;
+        onSaved(updated, false, requestScope);
       } else {
         const created = await createTopicDecision(config, topicId, {
           title: trimmedTitle,
@@ -224,26 +232,36 @@ export function DecisionEditorDialog({
           source_excerpt: !sourceCleared && sourceMessageId ? sourceExcerpt.trim() || undefined : undefined,
           references: finalRefs,
         });
-        onSaved(created, true);
+        if (requestScope !== scopeRef.current || requestSession !== sessionRef.current) return;
+        onSaved(created, true, requestScope);
       }
     } catch (error) {
+      if (requestScope !== scopeRef.current || requestSession !== sessionRef.current) return;
       setFailure(error instanceof ApiFailure ? error : null);
     } finally {
-      setSaving(false);
+      if (requestScope === scopeRef.current && requestSession === sessionRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleDelete = async () => {
     if (!decision || saving || deleting) return;
+    const requestScope = scopeRef.current;
+    const requestSession = sessionRef.current;
     setDeleting(true);
     setFailure(null);
     try {
       await deleteTopicDecision(config, topicId, decision.id);
-      onDeleted(decision.id);
+      if (requestScope !== scopeRef.current || requestSession !== sessionRef.current) return;
+      onDeleted(decision.id, requestScope);
     } catch (error) {
+      if (requestScope !== scopeRef.current || requestSession !== sessionRef.current) return;
       setFailure(error instanceof ApiFailure ? error : null);
     } finally {
-      setDeleting(false);
+      if (requestScope === scopeRef.current && requestSession === sessionRef.current) {
+        setDeleting(false);
+      }
     }
   };
 

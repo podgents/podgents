@@ -10598,7 +10598,7 @@ components:
         title: { type: string }
         rationale: { type: string }
         status: { type: string, enum: [active, superseded, reverted] }
-        decided_by: { $ref: "#/components/schemas/ParticipantInput" }
+        decided_by: { $ref: "#/components/schemas/TopicParticipantWrite" }
         decided_at: { type: string, format: date-time }
         source_message_id: { type: string }
         source_excerpt: { type: string }
@@ -10611,7 +10611,7 @@ components:
         title: { type: string }
         rationale: { type: string }
         status: { type: string, enum: [active, superseded, reverted] }
-        decided_by: { $ref: "#/components/schemas/ParticipantInput" }
+        decided_by: { $ref: "#/components/schemas/TopicParticipantWrite" }
         decided_at: { type: string, format: date-time }
         source_message_id: { type: string }
         source_excerpt: { type: string }

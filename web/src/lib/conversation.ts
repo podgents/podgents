@@ -559,11 +559,12 @@ export function updateTopic(config: ClientConfig, topicId: string, body: TopicUp
 export function listMessages(
   config: ClientConfig,
   topicId: string,
-  options: { afterSequence?: number; limit?: number } = {},
+  options: { afterSequence?: number; toSequence?: number; limit?: number } = {},
   signal?: AbortSignal,
 ) {
   const params = new URLSearchParams();
   if (options.afterSequence !== undefined) params.set("after_sequence", String(options.afterSequence));
+  if (options.toSequence !== undefined) params.set("to_sequence", String(options.toSequence));
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   const suffix = params.toString() ? `?${params.toString()}` : "";
   return request<MessageList>(

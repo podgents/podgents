@@ -415,24 +415,34 @@ export function useConversation(
       if (!isReady(config) || !topicId || targetSequence <= 0) return false;
       const current = messagesRef.current;
       if (current.some((item) => item.sequence === targetSequence)) return true;
-      if (current.length > 0 && (current[0]?.sequence ?? 0) <= targetSequence) return true;
+      if (current.length > 0 && (current[0]?.sequence ?? 0) <= targetSequence) return false;
       const generation = generationRef.current;
+      const batchSize = 200;
       loadingEarlierRef.current = true;
       setLoadingEarlier(true);
       try {
-        for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex += 1) {
-          const snapshot = messagesRef.current;
-          const oldest = snapshot[0]?.sequence ?? 0;
-          if (oldest <= 1 || oldest <= targetSequence) break;
-          const after = Math.max(0, oldest - 1 - PAGE_SIZE);
-          const page = await listMessages(config, topicId, { afterSequence: after, limit: PAGE_SIZE });
+        let cursor = (messagesRef.current[0]?.sequence ?? 0) - 1;
+        while (cursor >= targetSequence) {
+          const after = Math.max(targetSequence - 1, cursor - batchSize);
+          const page = await listMessages(config, topicId, {
+            afterSequence: after,
+            toSequence: cursor,
+            limit: batchSize,
+          });
           if (generation !== generationRef.current) return false;
-          const merged = mergeMessages(messagesRef.current, page.items);
-          messagesRef.current = merged;
-          setMessages(merged);
-          const nextOldest = merged[0]?.sequence ?? 0;
-          setHasEarlier(nextOldest > 1);
-          if (nextOldest <= targetSequence || nextOldest >= oldest) break;
+          if (page.items.length > 0) {
+            const merged = mergeMessages(messagesRef.current, page.items);
+            messagesRef.current = merged;
+            setMessages(merged);
+            setHasEarlier(after > 0 && (merged[0]?.sequence ?? 0) > 1);
+          } else if (after === 0) {
+            setHasEarlier(false);
+          }
+          if (messagesRef.current.some((item) => item.sequence === targetSequence)) {
+            return true;
+          }
+          if (after <= targetSequence - 1 || after <= 0) break;
+          cursor = after;
         }
         return messagesRef.current.some((item) => item.sequence === targetSequence);
       } catch (error) {

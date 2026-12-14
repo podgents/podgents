@@ -159,6 +159,26 @@ func TestTopicDecisionsCRUDAndProvenance(t *testing.T) {
 		}
 	}
 
+	// 4b. Rebinding a decision from a private subtopic message to a parent message must discard the old excerpt.
+	rebound := env.request(http.MethodPatch, decisionsPath+"/"+subCitedID, memberToken, map[string]any{
+		"source_message_id": firstMsgID,
+	})
+	expectStatus(t, rebound, http.StatusOK, "rebind decision from private subtopic to parent message")
+	if str(rebound.body, "source_message_id") != firstMsgID {
+		t.Fatalf("rebound source_message_id = %q, want %q", str(rebound.body, "source_message_id"), firstMsgID)
+	}
+	if excerpt := str(rebound.body, "source_excerpt"); excerpt == "" || excerpt == "子话题内部敏感讨论：确认保留旧表兼容一周" {
+		t.Fatalf("rebound source_excerpt leaked or empty: %q", excerpt)
+	}
+	unbound := env.request(http.MethodPatch, decisionsPath+"/"+subCitedID, memberToken, map[string]any{
+		"source_message_id": "",
+		"source_excerpt":    "should be cleared on unbind",
+	})
+	expectStatus(t, unbound, http.StatusOK, "unbind decision provenance")
+	if got := str(unbound.body, "source_excerpt"); got != "" {
+		t.Fatalf("expected source_excerpt cleared on unbind, got %q", got)
+	}
+
 	// 5. Post a subtopic conclusion to parent topic, and record a decision citing that conclusion message.
 	conclusion := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/topics/"+subID+"/conclusions", ownerToken, map[string]any{
 		"body": "子话题结论：灰度窗口定为 7 天",
@@ -178,15 +198,53 @@ func TestTopicDecisionsCRUDAndProvenance(t *testing.T) {
 		t.Fatalf("conclusion posted to parent must not be restricted for parent member")
 	}
 
-	// 5b. Reject linking a withdrawn message.
+	// 5b. Record a decision on a message that is later withdrawn: read and update must hide withdrawn provenance,
+	// and new decisions must reject linking the withdrawn message.
 	posted := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages", memberToken, map[string]any{
 		"body_format": "markdown",
-		"body":        "这条消息稍后撤回",
+		"body":        "这条消息稍后撤回，不应继续暴露摘录",
 		"mentions":    []string{agentID},
 	})
 	expectStatus(t, posted, http.StatusOK, "post message to withdraw")
 	withdrawnMsgID := str(posted.body, "id")
+
+	recordedBeforeWithdraw := env.request(http.MethodPost, decisionsPath, memberToken, map[string]any{
+		"title":             "先记决定后撤回原话",
+		"source_message_id": withdrawnMsgID,
+	})
+	expectStatus(t, recordedBeforeWithdraw, http.StatusCreated, "create decision before message withdraw")
+	withdrawnDecisionID := str(recordedBeforeWithdraw.body, "id")
+
 	expectStatus(t, env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages/"+withdrawnMsgID+"/withdraw", memberToken, nil), http.StatusOK, "withdraw message")
+
+	for label, resp := range map[string]response{
+		"get after withdraw":   env.request(http.MethodGet, decisionsPath+"/"+withdrawnDecisionID, ownerToken, nil),
+		"patch after withdraw": env.request(http.MethodPatch, decisionsPath+"/"+withdrawnDecisionID, ownerToken, map[string]any{"rationale": "更新说明"}),
+	} {
+		expectStatus(t, resp, http.StatusOK, label)
+		for _, field := range []string{"source_topic_id", "source_message_id", "source_sequence", "source_kind", "source_excerpt"} {
+			if val, exists := resp.body[field]; exists && val != "" && val != nil {
+				t.Fatalf("%s: expected %s hidden after withdraw, got %v", label, field, val)
+			}
+		}
+	}
+	listAfterWithdraw := env.request(http.MethodGet, decisionsPath, ownerToken, nil)
+	expectStatus(t, listAfterWithdraw, http.StatusOK, "list decisions after withdraw")
+	var listedAfterWithdraw []map[string]any
+	if err := json.Unmarshal(listAfterWithdraw.raw, &listedAfterWithdraw); err != nil {
+		t.Fatalf("decode list after withdraw: %v", err)
+	}
+	for _, item := range listedAfterWithdraw {
+		if str(item, "id") != withdrawnDecisionID {
+			continue
+		}
+		for _, field := range []string{"source_topic_id", "source_message_id", "source_sequence", "source_kind", "source_excerpt"} {
+			if val, exists := item[field]; exists && val != "" && val != nil {
+				t.Fatalf("list after withdraw: expected %s hidden, got %v", field, val)
+			}
+		}
+	}
+
 	withdrawnRef := env.request(http.MethodPost, decisionsPath, ownerToken, map[string]any{
 		"title":             "引用已撤回消息",
 		"source_message_id": withdrawnMsgID,
