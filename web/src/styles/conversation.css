@@ -612,7 +612,11 @@ body.col-resizing * {
 }
 
 @media (min-width: 761px) {
-  .chat-head-minimal {
+  .chat-head-minimal:not([data-compact-rail="true"]) {
+    display: none;
+  }
+
+  .chat-head-minimal[data-compact-rail="true"] .right {
     display: none;
   }
 }

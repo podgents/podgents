@@ -1315,11 +1315,14 @@ export function TopicConversationPane({
 
         <section className="chat" aria-label={showNewStage ? t("topics.new") : (topic?.title ?? t("nav.topics"))}>
           {showNewStage ? (
-            <div className="chat-head chat-head-minimal desk:hidden">
+            <div
+              data-compact-rail={compactRail ? "true" : undefined}
+              className={cn("chat-head chat-head-minimal", !compactRail && "desk:hidden")}
+            >
               <div className="chat-title">
                 <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} />
                 {onOpenRail ? (
-                  <span className="desk:hidden">
+                  <span className={cn(!compactRail && "desk:hidden")}>
                     <button
                       type="button"
                       className="icon-btn"
@@ -1331,7 +1334,7 @@ export function TopicConversationPane({
                     </button>
                   </span>
                 ) : null}
-                <div className="right">
+                <div className="right desk:hidden">
                   <TopbarBotDock compact />
                   <NotificationBell />
                 </div>

@@ -4,10 +4,12 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { BotFloatingStageWindow } from "@/components/bot/BotFloatingStageWindow";
 import { Composer } from "@/components/topics/Composer";
 import { PreviewModal } from "@/components/topics/PreviewModal";
+import { TopicConversationPane } from "@/components/topics/TopicConversationPane";
 import { TopicStageWindow } from "@/components/topics/TopicStageWindow";
 import { ConfirmBlockCard } from "@/components/topics/blocks/ConfirmAndActionsBlocks";
 import { buildDirectory } from "@/components/topics/directory";
 import { Sidebar, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuLabel, SidebarProvider } from "@/components/ui/sidebar";
+import { ToastProvider } from "@/components/ui/toast";
 import type { RemoteStageController } from "@/hooks/useBot";
 import type { Agent } from "@/lib/catalog";
 import type { MessageAttachment, Topic, TopicResource } from "@/lib/conversation";
@@ -487,6 +489,68 @@ describe("Touch and mobile UX polish", () => {
     } finally {
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
       Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: originalHeight });
+    }
+  });
+
+  it("keeps the topics rail trigger visible on the new-topic stage in compact tablet rail mode", () => {
+    const originalMatchMedia = window.matchMedia;
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 820 });
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("hover: none") || query.includes("960px"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+
+    try {
+      const onOpenRail = vi.fn();
+      const { container } = render(
+        <PreferencesProvider>
+          <I18nProvider available={["zh-CN"]} preferred="zh-CN">
+            <ToastProvider>
+              <SidebarProvider hoverExpand>
+                <TopicConversationPane
+                  config={{ baseUrl: "", workspaceId: "ws-1", token: "" }}
+                  topicId={null}
+                  creating
+                  stream={{ events: [], cursor: 0, status: "open", attempts: 0, resetReason: null, retry: () => {} }}
+                  currentUserId="u-1"
+                  agents={[AGENT]}
+                  members={[]}
+                  machines={[]}
+                  groups={[]}
+                  projects={[]}
+                  projectName={() => undefined}
+                  canManageTopic={() => true}
+                  onOpenRail={onOpenRail}
+                  onSelectTopic={vi.fn()}
+                  onOpenRun={vi.fn()}
+                  onPreviewAttachment={vi.fn()}
+                  onDownloadAttachment={vi.fn()}
+                />
+              </SidebarProvider>
+            </ToastProvider>
+          </I18nProvider>
+        </PreferencesProvider>,
+      );
+
+      const minimalHead = container.querySelector<HTMLElement>(".chat-head-minimal");
+      expect(minimalHead).toBeTruthy();
+      expect(minimalHead?.getAttribute("data-compact-rail")).toBe("true");
+      expect(minimalHead?.className).not.toContain("desk:hidden");
+
+      const topicsBtn = within(minimalHead!).getByRole("button", { name: "话题" });
+      expect(topicsBtn.parentElement?.className).not.toContain("desk:hidden");
+      fireEvent.click(topicsBtn);
+      expect(onOpenRail).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalInnerWidth });
+      window.matchMedia = originalMatchMedia;
     }
   });
 });
