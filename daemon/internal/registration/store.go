@@ -7,6 +7,7 @@
 package registration
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // Registration is the local enrollment for one workspace.
@@ -30,6 +33,11 @@ type Registration struct {
 	LastError                string     `json:"last_error,omitempty"`
 	// State is the locally observed state: active, unreachable, or revoked.
 	State string `json:"state,omitempty"`
+}
+
+// Fingerprint identifies the client binding, excluding mutable heartbeat state.
+func (r Registration) Fingerprint() [32]byte {
+	return sha256.Sum256([]byte(r.MachineID + "\x00" + r.ControlPlaneURL + "\x00" + r.MachineToken))
 }
 
 // Public returns a summary safe to print, without the token.
@@ -96,69 +104,95 @@ func (s *Store) load() ([]Registration, error) {
 	return items, nil
 }
 
-// Upsert adds or replaces one workspace registration. Re-enrolling the same workspace replaces it without touching other workspaces.
+// change serializes the entire read-modify-rename across daemon and CLI processes.
+// The sidecar stays in place when the JSON file is atomically replaced.
+func (s *Store) change(apply func([]Registration) ([]Registration, bool)) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, fmt.Errorf("create registration dir: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return false, fmt.Errorf("chmod registration dir: %w", err)
+	}
+	lock := flock.New(s.path + ".lock")
+	if err := lock.Lock(); err != nil {
+		return false, fmt.Errorf("lock registrations: %w", err)
+	}
+	defer func() { _ = lock.Unlock() }()
+	items, err := s.load()
+	if err != nil {
+		return false, err
+	}
+	items, changed := apply(items)
+	if !changed {
+		return false, nil
+	}
+	err = s.save(items)
+	return err == nil, err
+}
+
+// Upsert adds or replaces one workspace registration.
 func (s *Store) Upsert(registration Registration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	items, err := s.load()
-	if err != nil {
-		return err
-	}
-	replaced := false
-	for index := range items {
-		if items[index].WorkspaceID == registration.WorkspaceID {
-			items[index] = registration
-			replaced = true
-			break
+	_, err := s.change(func(items []Registration) ([]Registration, bool) {
+		for i := range items {
+			if items[i].WorkspaceID == registration.WorkspaceID {
+				items[i] = registration
+				return items, true
+			}
 		}
-	}
-	if !replaced {
-		items = append(items, registration)
-	}
-	return s.save(items)
+		return append(items, registration), true
+	})
+	return err
 }
 
-// Remove deletes one workspace registration; other registrations are unchanged. A missing entry counts as success.
+// Remove deletes one workspace registration; a missing entry counts as success.
 func (s *Store) Remove(workspaceID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	items, err := s.load()
-	if err != nil {
-		return err
-	}
-	filtered := make([]Registration, 0, len(items))
-	for _, item := range items {
-		if item.WorkspaceID != workspaceID {
-			filtered = append(filtered, item)
-		}
-	}
-	return s.save(filtered)
+	_, err := s.remove(workspaceID, nil)
+	return err
 }
 
-// Update mutates the state fields of a single registration; credential fields are left unchanged.
-func (s *Store) Update(workspaceID string, mutate func(*Registration)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	items, err := s.load()
-	if err != nil {
-		return err
-	}
-	for index := range items {
-		if items[index].WorkspaceID == workspaceID && mutate != nil {
-			mutate(&items[index])
-			return s.save(items)
+// RemoveIfCurrent ignores a late revocation response for an older registration.
+func (s *Store) RemoveIfCurrent(expected Registration) (bool, error) {
+	return s.remove(expected.WorkspaceID, &expected)
+}
+
+func (s *Store) remove(workspaceID string, expected *Registration) (bool, error) {
+	return s.change(func(items []Registration) ([]Registration, bool) {
+		for i, item := range items {
+			if item.WorkspaceID == workspaceID && (expected == nil || item.Fingerprint() == expected.Fingerprint()) {
+				return append(items[:i], items[i+1:]...), true
+			}
 		}
-	}
-	return nil
+		return items, false
+	})
+}
+
+// Update mutates the state fields of a single registration.
+func (s *Store) Update(workspaceID string, mutate func(*Registration)) error {
+	return s.update(workspaceID, nil, mutate)
+}
+
+// UpdateIfCurrent discards heartbeat state from a superseded client.
+func (s *Store) UpdateIfCurrent(expected Registration, mutate func(*Registration)) error {
+	return s.update(expected.WorkspaceID, &expected, mutate)
+}
+
+func (s *Store) update(workspaceID string, expected *Registration, mutate func(*Registration)) error {
+	_, err := s.change(func(items []Registration) ([]Registration, bool) {
+		for i, item := range items {
+			if item.WorkspaceID == workspaceID && mutate != nil && (expected == nil || item.Fingerprint() == expected.Fingerprint()) {
+				mutate(&items[i])
+				return items, true
+			}
+		}
+		return items, false
+	})
+	return err
 }
 
 func (s *Store) save(items []Registration) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("create registration dir: %w", err)
-	}
-	if err := os.Chmod(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("chmod registration dir: %w", err)
-	}
 	payload := fileFormat{Version: 1, Registrations: items}
 	if payload.Registrations == nil {
 		payload.Registrations = []Registration{}

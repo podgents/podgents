@@ -40,6 +40,7 @@ type execution struct {
 	actorID      string
 	topicID      string
 	lastAgent    string
+	leaseToken   string
 	stepSeq      int
 	last         string
 	outputs      []string
@@ -70,7 +71,7 @@ func (s *Service) execute(runID, workflowID, workspaceID string) {
 	workflow, err := s.workflowForRun(initCtx, workspaceID, workflowID, run)
 	initCancel()
 	if err != nil {
-		s.finishRun(context.Background(), runID, StatusFailed, "", "workflow_not_found", time.Time{})
+		s.finishRun(context.Background(), runID, "", StatusFailed, "", "workflow_not_found", time.Time{})
 		return
 	}
 	leaseToken := s.newLeaseToken()
@@ -113,7 +114,7 @@ func (s *Service) resumeWithSlot(runID, workflowID, workspaceID, leaseToken stri
 	workflow, err := s.workflowForRun(initCtx, workspaceID, workflowID, run)
 	initCancel()
 	if err != nil {
-		s.finishRun(context.Background(), runID, StatusFailed, "", "workflow_not_found", time.Time{})
+		s.finishRun(context.Background(), runID, leaseToken, StatusFailed, "", "workflow_not_found", time.Time{})
 		return
 	}
 	histCtx, histCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -178,7 +179,7 @@ func (s *Service) runExecution(run Run, workflow Workflow, leaseToken string, bu
 	}
 	ex := &execution{
 		service: s, ctx: execCtx, workflow: workflow, run: run,
-		actorID: actorID, topicID: run.TopicID, history: history,
+		actorID: actorID, topicID: run.TopicID, history: history, leaseToken: leaseToken,
 		shuttingDown: &shuttingDown, lostLease: &lostLease,
 	}
 	err := ex.executeSteps(workflow.Steps, "", 0)
@@ -186,7 +187,7 @@ func (s *Service) runExecution(run Run, workflow Workflow, leaseToken string, bu
 	close(stopLease)
 	<-leaseDone
 
-	if shuttingDown.Load() || errors.Is(err, errShutdown) {
+	if shuttingDown.Load() || s.isShuttingDown() || errors.Is(err, errShutdown) {
 		s.releaseLease(run.ID, leaseToken)
 		s.logger().Info("workflow_run_yielded_for_shutdown", "run_id", run.ID, "workflow_id", workflow.ID)
 		return
@@ -196,17 +197,17 @@ func (s *Service) runExecution(run Run, workflow Workflow, leaseToken string, bu
 		return
 	}
 	if errors.Is(err, errDetached) {
-		s.markDetached(run.ID)
+		s.markDetached(run.ID, leaseToken)
 		s.logger().Info("workflow_run_detached", "run_id", run.ID, "workflow_id", workflow.ID)
 		return
 	}
 	if err != nil {
 		message := errorText(err)
-		s.finishRun(execCtx, run.ID, StatusFailed, ex.last, message, time.Time{})
+		s.finishRun(execCtx, run.ID, leaseToken, StatusFailed, ex.last, message, time.Time{})
 		s.logger().Info("workflow_run_failed", "run_id", run.ID, "workflow_id", workflow.ID, "reason", message)
 		return
 	}
-	s.finishRun(execCtx, run.ID, StatusSucceeded, ex.last, "", time.Time{})
+	s.finishRun(execCtx, run.ID, leaseToken, StatusSucceeded, ex.last, "", time.Time{})
 }
 
 func (s *Service) renewLease(runID, leaseToken string) bool {
@@ -215,7 +216,7 @@ func (s *Service) renewLease(runID, leaseToken string) bool {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE workflow_runs
 		SET lease_expires_at = now() + make_interval(secs => $3)
-		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
+		WHERE id = $1 AND status = 'running' AND lease_owner = $2 AND lease_expires_at > clock_timestamp()`,
 		runID, leaseToken, s.opts.LeaseTTL.Seconds())
 	if err != nil {
 		// Transient DB errors keep the current execution alive until the lease actually expires.
@@ -239,13 +240,14 @@ func (s *Service) releaseLease(runID, leaseToken string) {
 
 // markDetached records that the execution let go of the run while an agent kept working,
 // so the sweep can tell a spent budget from a lost process.
-func (s *Service) markDetached(runID string) {
+func (s *Service) markDetached(runID, leaseToken string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE workflow_runs
 		SET detached_at = now(), lease_owner = '', lease_expires_at = NULL
-		WHERE id = $1 AND status = 'running'`, runID); err != nil {
+		WHERE id = $1 AND status = 'running' AND lease_owner = $2
+		  AND lease_expires_at > clock_timestamp()`, runID, leaseToken); err != nil {
 		s.logger().Error("workflow_run_detach_failed", "run_id", runID, "error", err)
 	}
 }
@@ -306,17 +308,25 @@ func (s *Service) loadWorkflow(ctx context.Context, workspaceID, workflowID stri
 	return item, err
 }
 
+// Both finish statements pass the lease token as $6. Only the sweeper and
+// pre-claim cleanup use an empty token; neither may supersede a live owner.
+const finishLeasePredicate = `(
+	($6 <> '' AND lease_owner = $6 AND lease_expires_at > clock_timestamp()) OR
+	($6 = '' AND (lease_owner = '' OR lease_expires_at <= now()))
+)`
+
 // finishRun records the terminal status. It always writes on its own short-lived context: the
 // execution context can be spent by a long step or cancelled on shutdown, and the run would
 // otherwise stay "running" forever. A zero end time means "now".
-func (s *Service) finishRun(ctx context.Context, runID, status, output, message string, endedAt time.Time) {
+func (s *Service) finishRun(ctx context.Context, runID, leaseToken, status, output, message string, endedAt time.Time) {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if _, err := s.pool.Exec(writeCtx, `UPDATE workflow_runs
 		SET status = $2, output = $3, error = $4, finished_at = coalesce($5::timestamptz, now()),
 		    lease_owner = '', lease_expires_at = NULL
-		WHERE id = $1 AND status IN ('queued', 'running')`,
-		runID, status, truncateRunes(output, 20000), message, stamp(endedAt)); err != nil {
+		WHERE id = $1 AND status IN ('queued', 'running')
+		  AND `+finishLeasePredicate,
+		runID, status, truncateRunes(output, 20000), message, stamp(endedAt), leaseToken); err != nil {
 		s.logger().Error("workflow_run_finish_failed", "run_id", runID, "error", err)
 	}
 }
@@ -343,10 +353,8 @@ func (ex *execution) executeSteps(steps []Step, parentID string, iteration int) 
 
 func (ex *execution) executeStep(step Step, parentID string, iteration int) error {
 	switch step.Kind {
-	case StepAgent:
-		return ex.executeAgentStep(step, parentID, iteration)
-	case StepHandoff:
-		return ex.executeHandoffStep(step, parentID, iteration)
+	case StepAgent, StepHandoff:
+		return ex.executeDispatchStep(step, parentID, iteration)
 	case StepCondition:
 		return ex.executeConditionStep(step, parentID, iteration)
 	case StepLoop:
@@ -367,7 +375,8 @@ func (ex *execution) executeStep(step Step, parentID string, iteration int) erro
 	}
 }
 
-func (ex *execution) executeAgentStep(step Step, parentID string, iteration int) error {
+func (ex *execution) executeDispatchStep(step Step, parentID string, iteration int) error {
+	var recordID string
 	if rec, ok := ex.history.pop(step.ID, parentID, iteration); ok {
 		ex.stepSeq++
 		switch rec.status {
@@ -376,43 +385,31 @@ func (ex *execution) executeAgentStep(step Step, parentID string, iteration int)
 			ex.lastAgent = ex.resolveWorkItemAgent(rec.workItemID, step.AgentID)
 			return nil
 		case StatusRunning:
-			return ex.resumeAgentStep(step, rec)
+			if handled, err := ex.resumeDispatch(step, rec); handled || err != nil {
+				return err
+			}
+			recordID = rec.id
 		default:
 			return stepFailure(rec)
 		}
-	}
-	recordID, err := ex.startStep(step, parentID, iteration, step.Instruction)
-	if err != nil {
-		return err
-	}
-	output, err := ex.runAgentStep(step, recordID)
-	if err != nil {
-		ex.failStep(recordID, output, err)
-		return err
-	}
-	ex.finishStep(recordID, StatusSucceeded, output, "")
-	return nil
-}
-
-func (ex *execution) executeHandoffStep(step Step, parentID string, iteration int) error {
-	if rec, ok := ex.history.pop(step.ID, parentID, iteration); ok {
-		ex.stepSeq++
-		switch rec.status {
-		case StatusSucceeded:
-			ex.keep(rec.output)
-			ex.lastAgent = ex.resolveWorkItemAgent(rec.workItemID, step.AgentID)
-			return nil
-		case StatusRunning:
-			return ex.resumeHandoffStep(step, rec)
-		default:
-			return stepFailure(rec)
+	} else {
+		var err error
+		input := step.Instruction
+		if step.Kind == StepHandoff {
+			input = step.Note
+		}
+		recordID, err = ex.startStep(step, parentID, iteration, input)
+		if err != nil {
+			return err
 		}
 	}
-	recordID, err := ex.startStep(step, parentID, iteration, step.Note)
-	if err != nil {
-		return err
+	var output string
+	var err error
+	if step.Kind == StepHandoff {
+		output, err = ex.handoffStep(step, ex.renderInstruction(step.Note), recordID)
+	} else {
+		output, err = ex.runAgentStep(step, recordID)
 	}
-	output, err := ex.handoffStep(step, ex.renderInstruction(step.Note), recordID)
 	if err != nil {
 		ex.failStep(recordID, output, err)
 		return err
@@ -458,7 +455,9 @@ func (ex *execution) executeConditionStep(step Step, parentID string, iteration 
 					} else {
 						branch = step.FalseSteps
 					}
-					ex.setStepOutput(recordID, label)
+					if err := ex.setStepOutput(recordID, label); err != nil {
+						return err
+					}
 				}
 			}
 		default:
@@ -483,7 +482,9 @@ func (ex *execution) executeConditionStep(step Step, parentID string, iteration 
 			branch = step.TrueSteps
 			label = "true"
 		}
-		ex.setStepOutput(recordID, label)
+		if err := ex.setStepOutput(recordID, label); err != nil {
+			return err
+		}
 	}
 	err := ex.executeSteps(branch, step.ID, iteration)
 	if errors.Is(err, errBreak) {
@@ -570,41 +571,50 @@ func (ex *execution) runLoop(step Step, parentID string, iteration int) error {
 	return nil
 }
 
+// startStep serializes the insert with takeover. Either the successor observes the
+// new row in its history or the former owner can no longer create it.
 func (ex *execution) startStep(step Step, parentID string, iteration int, input string) (string, error) {
 	ex.stepSeq++
 	var id string
 	err := ex.service.pool.QueryRow(ex.ctx, `
 		INSERT INTO workflow_run_steps (
 			workspace_id, run_id, step_id, parent_step_id, kind, status, iteration, input, started_at
-		) VALUES ($1, $2, $3, $4, $5, 'running', $6, $7, now())
+		) SELECT workspace_id, id, $3, $4, $5, 'running', $6, $7, now()
+		  FROM workflow_runs
+		  WHERE workspace_id = $1 AND id = $2 AND status = 'running'
+		    AND lease_owner = $8 AND lease_expires_at > clock_timestamp()
+		  FOR UPDATE
 		RETURNING id::text`,
 		ex.run.WorkspaceID, ex.run.ID, step.ID, parentID, step.Kind, iteration,
-		truncateRunes(input, 4000)).Scan(&id)
+		truncateRunes(input, 4000), ex.leaseToken).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errLostLease
+	}
 	if err != nil {
 		return "", unavailable()
 	}
 	return id, nil
 }
 
-func (ex *execution) setStepDecision(stepID, decisionID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, _ = ex.service.pool.Exec(ctx, `UPDATE workflow_run_steps SET decision_id = $2 WHERE id = $1`, stepID, decisionID)
-}
-
-func (ex *execution) setStepOutput(stepID, output string) {
-	if stepID == "" {
-		return
+func (ex *execution) setStepOutput(stepID, output string) error {
+	tag, err := ex.service.pool.Exec(ex.ctx, `
+		UPDATE workflow_run_steps SET output = $2
+		WHERE id = $1 AND status = 'running' AND run_id IN (
+			SELECT id FROM workflow_runs WHERE id = $3 AND status = 'running'
+			  AND lease_owner = $4 AND lease_expires_at > clock_timestamp()
+			FOR UPDATE
+		)`, stepID, truncateRunes(output, 12000), ex.run.ID, ex.leaseToken)
+	if err != nil {
+		return unavailable()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, _ = ex.service.pool.Exec(ctx,
-		`UPDATE workflow_run_steps SET output = $2 WHERE id = $1 AND status = 'running'`,
-		stepID, truncateRunes(output, 12000))
+	if tag.RowsAffected() != 1 {
+		return errLostLease
+	}
+	return nil
 }
 
 func (ex *execution) finishStep(id, status, output, message string) {
-	ex.service.finishStep(id, status, output, message, time.Time{})
+	ex.service.finishStepWithLease(id, status, output, message, time.Time{}, ex.leaseToken)
 }
 
 // failStep closes a step on its way out, except when the execution is letting go of a run
@@ -614,30 +624,29 @@ func (ex *execution) failStep(recordID, output string, err error) {
 	if errors.Is(err, errDetached) || errors.Is(err, errShutdown) || errors.Is(err, errLostLease) {
 		return
 	}
+	if ex.service.isShuttingDown() || (ex.lostLease != nil && ex.lostLease.Load()) {
+		return
+	}
 	ex.finishStep(recordID, StatusFailed, output, errorText(err))
 }
 
 // finishStep closes a step record. It keeps its own short context so the trace is
 // written even when the recipe's context is already spent.
 func (s *Service) finishStep(id, status, output, message string, endedAt time.Time) {
+	s.finishStepWithLease(id, status, output, message, endedAt, "")
+}
+
+func (s *Service) finishStepWithLease(id, status, output, message string, endedAt time.Time, leaseToken string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_, _ = s.pool.Exec(ctx, `UPDATE workflow_run_steps
 		SET status = $2, output = $3, error = $4, finished_at = coalesce($5::timestamptz, now())
-		WHERE id = $1 AND status = 'running'`,
-		id, status, truncateRunes(output, 12000), message, stamp(endedAt))
-}
-
-// linkStep records the work item a step is waiting on, so a run whose process
-// disappears can still be concluded from the agent's own outcome.
-func (ex *execution) linkStep(recordID, workItemID string) {
-	if recordID == "" || workItemID == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, _ = ex.service.pool.Exec(ctx,
-		`UPDATE workflow_run_steps SET work_item_id = $2 WHERE id = $1`, recordID, workItemID)
+		WHERE id = $1 AND status = 'running' AND EXISTS (
+			SELECT 1 FROM workflow_runs WHERE id = workflow_run_steps.run_id
+			  AND `+finishLeasePredicate+`
+			FOR UPDATE
+		)`,
+		id, status, truncateRunes(output, 12000), message, stamp(endedAt), leaseToken)
 }
 
 // runAgentStep posts a message into the recipe's private topic and waits for the
@@ -645,16 +654,12 @@ func (ex *execution) linkStep(recordID, workItemID string) {
 // a fixed member, or the group's routing rules; the last option is evaluated by
 // the topic service so a recipe and a live handoff use the same decision path.
 func (ex *execution) runAgentStep(step Step, recordID string) (string, error) {
-	created, err := ex.ensureTopic(step, recordID)
+	workID, err := ex.ensureTopic(step, recordID)
 	if err != nil {
 		return "", err
 	}
-	if created.ID != "" {
-		output, err := ex.waitForMessage(created, ex.lastAgent, recordID)
-		if err != nil {
-			return "", err
-		}
-		return ex.keep(output), nil
+	if workID != "" {
+		return ex.waitForWorkItem(workID)
 	}
 
 	prompt := ex.renderInstruction(step.Instruction)
@@ -669,11 +674,7 @@ func (ex *execution) runAgentStep(step Step, recordID string) (string, error) {
 	}
 	switch mode {
 	case TargetRule:
-		output, err := ex.handoffStep(step, prompt, recordID)
-		if err != nil {
-			return "", err
-		}
-		return ex.keep(output), nil
+		return ex.handoffStep(step, prompt, recordID)
 	case TargetFirst:
 		target, err := ex.firstTarget()
 		if err != nil {
@@ -693,38 +694,27 @@ func (ex *execution) runAgentStep(step Step, recordID string) (string, error) {
 // postAndWait queues a work item on the topic (silently for bot routines with silent_on_no_reply)
 // and waits for its causal run chain to settle.
 func (ex *execution) postAndWait(prompt, target, recordID string) (string, error) {
+	var workID string
+	link := ex.linkDispatch(recordID, &workID)
 	if ex.workflow.TargetTopicID != "" && ex.workflow.BotAgentID != "" && target == ex.workflow.BotAgentID && ex.workflow.SilentOnNoReply {
-		sourceKey := fmt.Sprintf("automation_run:%s:step:%s", ex.run.ID, recordID)
-		work, err := ex.enqueueSilentRoutine(target, prompt, sourceKey)
-		if err != nil {
+		if _, err := ex.enqueueSilentRoutine(target, prompt, ex.dispatchKey(recordID), link); err != nil {
 			return "", err
 		}
-		output, err := ex.waitForWorkItem(work.ID, recordID)
-		if err != nil {
+	} else {
+		if _, err := ex.service.topics.PostMessage(ex.ctx, ex.workflow.WorkspaceID, ex.topicID, topic.UserActor(ex.actorID),
+			ex.stepMessage(prompt, target, recordID, link), topic.RequestMeta{}); err != nil {
 			return "", err
 		}
-		ex.lastAgent = target
-		return ex.keep(output), nil
-	}
-	message, err := ex.post(prompt, target, recordID)
-	if err != nil {
-		return "", err
-	}
-	if ex.workflow.BotAgentID != "" && target == ex.workflow.BotAgentID {
-		var workID string
-		if qErr := ex.service.pool.QueryRow(ex.ctx, `
-			SELECT id::text FROM topic_work_items
-			WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND source_event_key = $4`,
-			ex.workflow.WorkspaceID, ex.topicID, target, "message:"+message.ID).Scan(&workID); qErr == nil && workID != "" {
+		if ex.workflow.BotAgentID != "" && target == ex.workflow.BotAgentID {
 			ex.recordBotRoutineWakeup(target, prompt, workID)
 		}
 	}
-	output, err := ex.waitForMessage(message, target, recordID)
+	output, err := ex.waitForWorkItem(workID)
 	if err != nil {
 		return "", err
 	}
 	ex.lastAgent = target
-	return ex.keep(output), nil
+	return output, nil
 }
 
 func (ex *execution) effectiveSlotID(target string) string {
@@ -746,10 +736,10 @@ func (ex *execution) messageMeta(target, recordID string) map[string]any {
 	return meta
 }
 
-func (ex *execution) enqueueSilentRoutine(agentID, prompt, sourceKey string) (topic.WorkItem, error) {
+func (ex *execution) enqueueSilentRoutine(agentID, prompt, sourceKey string, link topic.AutomationLink) (topic.WorkItem, error) {
 	if ex.service.botHook != nil {
 		return ex.service.botHook.EnqueueSilentRoutineWork(ex.ctx, ex.workflow.WorkspaceID, ex.topicID,
-			agentID, ex.actorID, sourceKey, ex.workflow.ID, prompt, ex.workflow.SlotID)
+			agentID, ex.actorID, sourceKey, ex.workflow.ID, prompt, ex.workflow.SlotID, link)
 	}
 	tx, err := ex.service.pool.Begin(ex.ctx)
 	if err != nil {
@@ -759,6 +749,9 @@ func (ex *execution) enqueueSilentRoutine(agentID, prompt, sourceKey string) (to
 	work, err := ex.service.topics.EnqueueSilentWorkTx(ex.ctx, tx, ex.workflow.WorkspaceID, ex.topicID,
 		agentID, ex.actorID, sourceKey, []string{topic.TriggerAutomation})
 	if err != nil {
+		return topic.WorkItem{}, err
+	}
+	if err := link(tx, ex.topicID, work.ID, ""); err != nil {
 		return topic.WorkItem{}, err
 	}
 	effectiveSlot := strings.TrimSpace(ex.workflow.SlotID)
@@ -805,17 +798,16 @@ func (ex *execution) recordBotRoutineWakeup(agentID, prompt, workItemID string) 
 		strings.TrimSpace(prompt), strings.TrimSpace(ex.workflow.SlotID), ex.service.now().UTC(), workItemID)
 }
 
-func (ex *execution) keep(output string) string {
+func (ex *execution) keep(output string) {
 	if output != "" {
 		ex.last = output
 		ex.outputs = append(ex.outputs, output)
 	}
-	return output
 }
 
-func (ex *execution) ensureTopic(step Step, recordID string) (topic.Message, error) {
+func (ex *execution) ensureTopic(step Step, recordID string) (string, error) {
 	if ex.topicID != "" {
-		return topic.Message{}, nil
+		return "", nil
 	}
 	if ex.workflow.TargetTopicID != "" {
 		var alive bool
@@ -823,34 +815,29 @@ func (ex *execution) ensureTopic(step Step, recordID string) (topic.Message, err
 			SELECT EXISTS (
 				SELECT 1 FROM topics WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
 			)`, ex.workflow.WorkspaceID, ex.workflow.TargetTopicID).Scan(&alive); err != nil {
-			return topic.Message{}, unavailable()
+			return "", unavailable()
 		}
 		if !alive {
-			return topic.Message{}, fmt.Errorf("workflow: target topic unavailable")
+			return "", fmt.Errorf("workflow: target topic unavailable")
 		}
 		ex.topicID = ex.workflow.TargetTopicID
-		if _, err := ex.service.pool.Exec(ex.ctx,
-			`UPDATE workflow_runs SET topic_id = $2 WHERE workspace_id = $1 AND id = $3`,
-			ex.workflow.WorkspaceID, ex.topicID, ex.run.ID); err != nil {
-			return topic.Message{}, unavailable()
-		}
-		return topic.Message{}, nil
+		return "", nil
 	}
 	owner := ex.actorID
 	if owner == "" {
-		return topic.Message{}, fmt.Errorf("workflow: creator missing")
+		return "", fmt.Errorf("workflow: creator missing")
 	}
 	if ex.workflow.WorkGroupID != "" && step.Target == TargetRule {
-		return topic.Message{}, fmt.Errorf("workflow: rule target needs a previous agent")
+		return "", fmt.Errorf("workflow: rule target needs a previous agent")
 	}
 	target := step.AgentID
 	if ex.workflow.WorkGroupID != "" {
 		first, roster, err := ex.loadGroupRoster()
 		if err != nil {
-			return topic.Message{}, err
+			return "", err
 		}
 		if len(roster) == 0 {
-			return topic.Message{}, fmt.Errorf("workflow: work group has no agents")
+			return "", fmt.Errorf("workflow: work group has no agents")
 		}
 		target = first
 		if target == "" {
@@ -861,7 +848,7 @@ func (ex *execution) ensureTopic(step Step, recordID string) (topic.Message, err
 		}
 	}
 	if target == "" {
-		return topic.Message{}, fmt.Errorf("workflow: agent step has no agent")
+		return "", fmt.Errorf("workflow: agent step has no agent")
 	}
 	input := topic.CreateInput{
 		Title:                  truncateRunes("自动化 · "+ex.workflow.Name, 80),
@@ -873,49 +860,23 @@ func (ex *execution) ensureTopic(step Step, recordID string) (topic.Message, err
 	}
 	if ex.workflow.WorkGroupID != "" {
 		input.GroupID = ex.workflow.WorkGroupID
-		input.FirstMessage = topic.MessageInput{
-			BodyFormat: "markdown", Body: ex.renderInstruction(step.Instruction),
-			Mentions: []string{target},
-			Meta:     ex.messageMeta(target, recordID),
-		}
 	} else {
 		// Every agent used by the recipe joins the run topic once, so later steps can mention
 		// a different agent without a second topic or a participant update mid-run.
 		for _, agentID := range recipeAgentIDs(ex.workflow.Steps) {
 			input.Participants = append(input.Participants, topic.ParticipantInput{Kind: "agent", ID: agentID})
 		}
-		input.FirstMessage = topic.MessageInput{
-			BodyFormat: "markdown", Body: ex.renderInstruction(step.Instruction),
-			Mentions: []string{target},
-			Meta:     ex.messageMeta(target, recordID),
-		}
 	}
+	var workID string
+	input.FirstMessage = ex.stepMessage(ex.renderInstruction(step.Instruction), target, recordID, ex.linkDispatch(recordID, &workID))
 	created, err := ex.service.topics.CreateWithActor(ex.ctx, ex.workflow.WorkspaceID,
 		topic.UserActor(owner), input, topic.RequestMeta{})
 	if err != nil {
-		return topic.Message{}, err
+		return "", err
 	}
 	ex.topicID = created.ID
 	ex.lastAgent = target
-	if _, err := ex.service.pool.Exec(ex.ctx,
-		`UPDATE workflow_runs SET topic_id = $2 WHERE workspace_id = $1 AND id = $3`,
-		ex.workflow.WorkspaceID, ex.topicID, ex.run.ID); err != nil {
-		return topic.Message{}, unavailable()
-	}
-	var message topic.Message
-	if err := ex.service.pool.QueryRow(ex.ctx, `
-		SELECT id::text, topic_id::text, sequence, author_kind, author_id, body_format, body,
-		       coalesce(mentions::text[], '{}'::text[]), state, created_at
-		FROM topic_messages
-		WHERE workspace_id = $1 AND topic_id = $2
-		ORDER BY sequence LIMIT 1`,
-		ex.workflow.WorkspaceID, ex.topicID).Scan(&message.ID, &message.TopicID, &message.Sequence,
-		&message.AuthorKind, &message.AuthorID, &message.BodyFormat, &message.Body,
-		&message.Mentions, &message.State, &message.CreatedAt); err != nil {
-		return topic.Message{}, unavailable()
-	}
-	message.CreatedAt = message.CreatedAt.UTC()
-	return message, nil
+	return workID, nil
 }
 
 func recipeAgentIDs(steps []Step) []string {
@@ -966,17 +927,13 @@ func (ex *execution) loadGroupRoster() (string, []string, error) {
 	return first, roster, nil
 }
 
-func (ex *execution) post(body, mention, recordID string) (topic.Message, error) {
-	owner := ex.actorID
-	if ex.topicID == "" {
-		return topic.Message{}, fmt.Errorf("workflow: topic missing")
+func (ex *execution) stepMessage(body, target, recordID string, link topic.AutomationLink) topic.MessageInput {
+	return topic.MessageInput{
+		BodyFormat: "markdown", Body: body, Mentions: []string{target},
+		ClientMessageID: ex.dispatchKey(recordID),
+		Meta:            ex.messageMeta(target, recordID),
+		LinkAutomation:  link,
 	}
-	return ex.service.topics.PostMessage(ex.ctx, ex.workflow.WorkspaceID, ex.topicID,
-		topic.UserActor(owner), topic.MessageInput{
-			BodyFormat: "markdown", Body: body, Mentions: []string{mention},
-			ClientMessageID: uuid.NewString(),
-			Meta:            ex.messageMeta(mention, recordID),
-		}, topic.RequestMeta{})
 }
 
 // handoffStep evaluates the group's routing rules and waits for the resulting
@@ -997,13 +954,11 @@ func (ex *execution) handoffStep(step Step, note, recordID string) (string, erro
 			TopicID: ex.topicID, FromAgentID: ex.lastAgent, ToAgentID: step.AgentID,
 			Outcome: step.Outcome, Note: note, SourceRunID: sourceRun,
 			AutomationRunID: ex.run.ID,
-			DedupeKey:       fmt.Sprintf("workflow:%s:%d", ex.run.ID, ex.stepSeq),
+			DedupeKey:       ex.dispatchKey(recordID),
+			LinkAutomation:  ex.linkDispatch(recordID, nil),
 		}, topic.RequestMeta{})
 	if err != nil {
 		return "", err
-	}
-	if recordID != "" {
-		ex.setStepDecision(recordID, result.Decision.ID)
 	}
 	if result.WorkItem == nil {
 		return "", nil
@@ -1012,7 +967,7 @@ func (ex *execution) handoffStep(step Step, note, recordID string) (string, erro
 	if len(result.Decision.TargetAgentIDs) == 1 {
 		target = result.Decision.TargetAgentIDs[0]
 	}
-	output, err := ex.waitForWorkItem(result.WorkItem.ID, recordID)
+	output, err := ex.waitForWorkItem(result.WorkItem.ID)
 	if err != nil {
 		return "", err
 	}
@@ -1054,25 +1009,11 @@ func (ex *execution) firstTarget() (string, error) {
 	return roster[0], nil
 }
 
-// waitForMessage resolves the work item created by one message and waits for
-// that work item's causal chain, not unrelated work in the topic.
-func (ex *execution) waitForMessage(message topic.Message, target, recordID string) (string, error) {
-	var workID string
-	if err := ex.service.pool.QueryRow(ex.ctx, `
-		SELECT id::text FROM topic_work_items
-		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3 AND source_event_key = $4`,
-		ex.workflow.WorkspaceID, ex.topicID, target, "message:"+message.ID).Scan(&workID); err != nil {
-		return "", fmt.Errorf("workflow: no agent was triggered")
-	}
-	return ex.waitForWorkItem(workID, recordID)
-}
-
 // waitForWorkItem waits for one work item and every handoff it caused to settle.
 // Runs are collected from the same chain, so concurrent human messages in a live
 // topic cannot extend a step. The recipe's own budget is the only clock: an agent
 // that is still working is not a failure, so the step waits for its real outcome.
-func (ex *execution) waitForWorkItem(workID, recordID string) (string, error) {
-	ex.linkStep(recordID, workID)
+func (ex *execution) waitForWorkItem(workID string) (string, error) {
 	for {
 		pending, active, runs, err := ex.service.chainState(ex.ctx, ex.workflow.WorkspaceID, workID)
 		if err != nil {

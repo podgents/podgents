@@ -56,7 +56,7 @@ const (
 type BotHook interface {
 	BeforeScheduledRoutine(ctx context.Context, workspaceID, workflowID, agentID, originUserID, prompt string, now time.Time) (effectiveUserID string, allowed bool, deferUntil *time.Time, err error)
 	ResolveRoutineSlot(ctx context.Context, workspaceID, agentID, workflowSlotID string) string
-	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string) (topic.WorkItem, error)
+	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string, link topic.AutomationLink) (topic.WorkItem, error)
 	RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, originUserID, workflowID, prompt, slotID, workItemID string) error
 }
 
@@ -1216,7 +1216,7 @@ func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID stri
 	}
 	if runs == 0 {
 		s.finishStep(step.id, StatusFailed, "", "workflow: no agent was triggered", time.Time{})
-		s.finishRun(ctx, runID, StatusFailed, "", "workflow: no agent was triggered", time.Time{})
+		s.finishRun(ctx, runID, "", StatusFailed, "", "workflow: no agent was triggered", time.Time{})
 		return
 	}
 	// The run ended when the agent stopped working, not when this sweep found it.
@@ -1224,11 +1224,11 @@ func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID stri
 	output, failure := s.collectRuns(ctx, workspaceID, step.workItemID)
 	if failure != nil {
 		s.finishStep(step.id, StatusFailed, "", errorText(failure), endedAt)
-		s.finishRun(ctx, runID, StatusFailed, "", errorText(failure), endedAt)
+		s.finishRun(ctx, runID, "", StatusFailed, "", errorText(failure), endedAt)
 		return
 	}
 	s.finishStep(step.id, StatusSucceeded, output, "", endedAt)
-	s.finishRun(ctx, runID, StatusSucceeded, output, "", endedAt)
+	s.finishRun(ctx, runID, "", StatusSucceeded, output, "", endedAt)
 }
 
 // interruptRun closes a run whose work cannot be identified: the process died between
@@ -1237,7 +1237,7 @@ func (s *Service) interruptRun(ctx context.Context, runID string, steps []openSt
 	for _, step := range steps {
 		s.finishStep(step.id, StatusFailed, "", reason, time.Time{})
 	}
-	s.finishRun(ctx, runID, StatusFailed, "", reason, time.Time{})
+	s.finishRun(ctx, runID, "", StatusFailed, "", reason, time.Time{})
 	s.logger().Info("workflow_run_interrupted", "run_id", runID, "reason", reason)
 }
 

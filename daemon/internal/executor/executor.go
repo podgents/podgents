@@ -141,11 +141,12 @@ type Options struct {
 // Executor drives execution for all workspaces on this machine
 // (one instance per workspace, each with its own machine credentials).
 type Executor struct {
-	client ControlPlane
-	engine Engine
-	store  *Store
-	layout workspace.Layout
-	opts   Options
+	workspaceID string
+	client      ControlPlane
+	engine      Engine
+	store       *Store
+	layout      workspace.Layout
+	opts        Options
 	// belowMinWarnedAt throttles the below-minimum-version log (unix seconds).
 	belowMinWarnedAt atomic.Int64
 	// desktopCursor guards the agent cursor overlay: it is switched on once the CLI reports a draw.
@@ -326,6 +327,9 @@ func (e *Executor) warnBelowMinVersion() {
 // neither faked as success nor rerun in parallel.
 func (e *Executor) recoverLocalAttempts(ctx context.Context) {
 	for _, record := range e.store.RunningAttempts() {
+		if e.workspaceID != "" && record.WorkspaceID != "" && record.WorkspaceID != e.workspaceID {
+			continue
+		}
 		if record.Finished && record.Result != nil {
 			continue
 		}
@@ -400,6 +404,9 @@ func (e *Executor) queueResult(record AttemptRecord, result v1.RunResultRequest)
 func (e *Executor) submitPending(ctx context.Context) {
 	now := time.Now().UTC()
 	for _, record := range e.store.PendingAttempts() {
+		if e.workspaceID != "" && record.WorkspaceID != "" && record.WorkspaceID != e.workspaceID {
+			continue
+		}
 		if record.Result == nil || record.Submitted {
 			continue
 		}

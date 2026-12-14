@@ -3,7 +3,6 @@ package executor
 import (
 	"context"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/podgents/podgents/daemon/internal/registration"
@@ -34,14 +33,12 @@ type TerminalFactory func(workspaceID, baseURL, machineToken string) Runner
 // BotStageFactory builds the on-demand remote browser/desktop relay loop for a workspace registration.
 type BotStageFactory func(workspaceID, baseURL, machineToken string) Runner
 
-// Supervisor maintains one executor loop per workspace from the registration file: adding or
-// removing registrations takes effect while running, and disconnecting or unregistering one
-// workspace does not affect the others.
+// Supervisor reloads workspace bindings independently when registrations change.
 type Supervisor struct {
 	Registrations *registration.Store
 	ClientFactory ClientFactory
 	// NewExecutor is injected by the caller with the engine, directory layout and parameters;
-	// workspaceID is only used for logging and naming.
+	// workspaceID scopes recovery and result submission in the shared attempt ledger.
 	NewExecutor func(workspaceID string, client ControlPlane) *Executor
 	// NewInfra is optional: builds the infrastructure step execution loop.
 	NewInfra InfraFactory
@@ -57,8 +54,16 @@ type Supervisor struct {
 	// ReloadInterval is the interval for re-reading the registration file.
 	ReloadInterval time.Duration
 
-	mu    sync.Mutex
-	loops map[string]context.CancelFunc
+	// Only the reload loop writes these maps. Workers signal completion to their own generation.
+	loops map[string]*workspaceLoop
+}
+
+type workspaceLoop struct {
+	fingerprint [32]byte
+	ctx         context.Context
+	cancel      context.CancelFunc
+	done        chan struct{}
+	workers     map[string]<-chan struct{}
 }
 
 // Run blocks until ctx is canceled.
@@ -75,9 +80,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	if s.Logger == nil {
 		s.Logger = slog.Default()
 	}
-	s.mu.Lock()
-	s.loops = map[string]context.CancelFunc{}
-	s.mu.Unlock()
+	s.loops = make(map[string]*workspaceLoop)
 	defer s.stopAll()
 
 	ticker := time.NewTicker(s.ReloadInterval)
@@ -103,107 +106,101 @@ func (s *Supervisor) sync(ctx context.Context) {
 		if item.WorkspaceID == "" || item.MachineToken == "" || item.ControlPlaneURL == "" {
 			continue
 		}
-		seen[item.WorkspaceID] = true
-		s.mu.Lock()
-		_, running := s.loops[item.WorkspaceID]
-		s.mu.Unlock()
-		if running {
-			continue
-		}
-		client := s.ClientFactory(item.ControlPlaneURL, item.MachineToken)
-		executor := s.NewExecutor(item.WorkspaceID, client)
-		if executor == nil {
-			continue
-		}
-		loopCtx, cancel := context.WithCancel(ctx)
-		s.mu.Lock()
-		s.loops[item.WorkspaceID] = cancel
-		s.mu.Unlock()
-		go func(workspaceID string) {
-			s.Logger.Info("executor_started", "workspace_id", workspaceID)
-			if err := executor.Run(loopCtx); err != nil {
-				s.Logger.Error("executor_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
+		id := item.WorkspaceID
+		seen[id] = true
+		loop := s.loops[id]
+		fingerprint := item.Fingerprint()
+		if loop == nil || loop.ctx.Err() != nil || loop.fingerprint != fingerprint {
+			var previous <-chan struct{}
+			if loop != nil {
+				loop.cancel()
+				previous = loop.done
 			}
-			s.mu.Lock()
-			delete(s.loops, workspaceID)
-			s.mu.Unlock()
-			cancel()
-		}(item.WorkspaceID)
-		if s.NewInfra != nil {
-			infra := s.NewInfra(item.WorkspaceID, item.ControlPlaneURL, item.MachineToken)
-			if infra != nil {
-				go func(workspaceID string) {
-					s.Logger.Info("infra_executor_started", "workspace_id", workspaceID)
-					if err := infra.Run(loopCtx); err != nil {
-						s.Logger.Error("infra_executor_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
-					}
-				}(item.WorkspaceID)
+			client := s.ClientFactory(item.ControlPlaneURL, item.MachineToken)
+			executor := s.NewExecutor(id, client)
+			if executor == nil {
+				continue
 			}
-		}
-		if s.NewBuild != nil {
-			build := s.NewBuild(item.WorkspaceID, item.ControlPlaneURL, item.MachineToken)
-			if build != nil {
-				go func(workspaceID string) {
-					s.Logger.Info("build_executor_started", "workspace_id", workspaceID)
-					if err := build.Run(loopCtx); err != nil {
-						s.Logger.Error("build_executor_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
-					}
-				}(item.WorkspaceID)
+			executor.workspaceID = id
+			loopCtx, cancel := context.WithCancel(ctx)
+			loop = &workspaceLoop{
+				fingerprint: fingerprint, ctx: loopCtx, cancel: cancel,
+				done: make(chan struct{}), workers: make(map[string]<-chan struct{}),
 			}
+			s.loops[id] = loop
+			go func() {
+				defer close(loop.done)
+				defer cancel()
+				// Startup reconciles the local attempt ledger. Let the previous executor
+				// finish its runs first, without blocking other workspaces or relays.
+				if previous != nil {
+					<-previous
+				}
+				if loopCtx.Err() != nil {
+					return
+				}
+				s.Logger.Info("executor_started", "workspace_id", id)
+				if err := executor.Run(loopCtx); err != nil {
+					s.Logger.Error("executor_stopped_with_error", "workspace_id", id, "error", err.Error())
+				}
+			}()
 		}
-		if s.NewTerminal != nil {
-			terminalLoop := s.NewTerminal(item.WorkspaceID, item.ControlPlaneURL, item.MachineToken)
-			if terminalLoop != nil {
-				go func(workspaceID string) {
-					s.Logger.Info("terminal_executor_started", "workspace_id", workspaceID)
-					if err := terminalLoop.Run(loopCtx); err != nil {
-						s.Logger.Error("terminal_executor_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
-					}
-				}(item.WorkspaceID)
+		s.ensureWorker(loop, item, "infra_executor", s.NewInfra)
+		s.ensureWorker(loop, item, "build_executor", s.NewBuild)
+		s.ensureWorker(loop, item, "terminal_executor", s.NewTerminal)
+		s.ensureWorker(loop, item, "bot_stage_executor", s.NewBotStage)
+		s.ensureWorker(loop, item, "vdesktop_pool_worker", s.NewVDesktopPool)
+	}
+	for id, loop := range s.loops {
+		if !seen[id] {
+			if loop.ctx.Err() == nil {
+				loop.cancel()
+				s.Logger.Info("executor_stopped", "workspace_id", id)
 			}
-		}
-		if s.NewBotStage != nil {
-			stageLoop := s.NewBotStage(item.WorkspaceID, item.ControlPlaneURL, item.MachineToken)
-			if stageLoop != nil {
-				go func(workspaceID string) {
-					s.Logger.Info("bot_stage_executor_started", "workspace_id", workspaceID)
-					if err := stageLoop.Run(loopCtx); err != nil {
-						s.Logger.Error("bot_stage_executor_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
-					}
-				}(item.WorkspaceID)
-			}
-		}
-		if s.NewVDesktopPool != nil {
-			poolLoop := s.NewVDesktopPool(item.WorkspaceID, item.ControlPlaneURL, item.MachineToken)
-			if poolLoop != nil {
-				go func(workspaceID string) {
-					s.Logger.Info("vdesktop_pool_worker_started", "workspace_id", workspaceID)
-					if err := poolLoop.Run(loopCtx); err != nil {
-						s.Logger.Error("vdesktop_pool_worker_stopped_with_error", "workspace_id", workspaceID, "error", err.Error())
-					}
-				}(item.WorkspaceID)
+			select {
+			case <-loop.done:
+				delete(s.loops, id)
+			default:
 			}
 		}
 	}
-	s.mu.Lock()
-	for workspaceID, cancel := range s.loops {
-		if !seen[workspaceID] {
-			// Unregistering only stops this workspace's execution loop; other registrations are unaffected.
-			cancel()
-			delete(s.loops, workspaceID)
-			s.Logger.Info("executor_stopped", "workspace_id", workspaceID)
+}
+
+// A worker exit is retried on the next registration reload, not in a tight loop
+// with a rejected credential. Other workers and active runs stay independent.
+func (s *Supervisor) ensureWorker(loop *workspaceLoop, item registration.Registration, name string, factory func(string, string, string) Runner) {
+	if factory == nil {
+		return
+	}
+	if done, ok := loop.workers[name]; ok {
+		select {
+		case <-done:
+		default:
+			return
 		}
 	}
-	s.mu.Unlock()
+	id := item.WorkspaceID
+	worker := factory(id, item.ControlPlaneURL, item.MachineToken)
+	if worker == nil {
+		loop.workers[name] = nil // Disabled for this registration.
+		return
+	}
+	done := make(chan struct{})
+	loop.workers[name] = done
+	go func() {
+		defer close(done)
+		s.Logger.Info(name+"_started", "workspace_id", id)
+		if err := worker.Run(loop.ctx); err != nil {
+			s.Logger.Error(name+"_stopped_with_error", "workspace_id", id, "error", err.Error())
+		}
+	}()
 }
 
 func (s *Supervisor) stopAll() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, cancel := range s.loops {
-		cancel()
+	for _, loop := range s.loops {
+		loop.cancel()
 	}
-	s.loops = map[string]context.CancelFunc{}
+	s.loops = nil
 }
 
 var (
