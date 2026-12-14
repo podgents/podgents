@@ -3831,6 +3831,48 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AutomationRun" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/automations/{workflow_id}/runs/{run_id}/shadow:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [automation]
+      operationId: shadowAutomationRun
+      summary: 对照历史运行与草稿或当前流程的执行路径
+      description: 只读试跑。复用已完成运行的输出及相同上下文的判定，其他条件只使用本地规则；缺少样本或无法判定时返回已知路径。
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                draft:
+                  type: object
+                  required: [steps]
+                  properties:
+                    work_group_id: { type: string }
+                    steps: { type: array, items: { $ref: "#/components/schemas/AutomationStep" } }
+      responses:
+        "200":
+          description: 逐步路径、判定证据和首个变化位置（从 1 开始）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id, definition_version, current_version, before, after]
+                properties:
+                  run_id: { type: string }
+                  definition_version: { type: integer }
+                  current_version: { type: integer }
+                  before: { type: array, items: { $ref: "#/components/schemas/AutomationShadowStep" } }
+                  after: { type: array, items: { $ref: "#/components/schemas/AutomationShadowStep" } }
+                  first_change: { type: integer, minimum: 1 }
+                  first_divergence: { type: integer, minimum: 1 }
+                  stopped: { type: string, enum: [missing_sample, unknown_condition, shadow_limit] }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/links:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -10848,6 +10890,25 @@ components:
         hide_topic: { type: boolean, description: 运行时创建的运行话题不出现在话题列表，仍可从运行记录打开 }
         trigger: { $ref: "#/components/schemas/AutomationTrigger" }
         steps: { type: array, items: { $ref: "#/components/schemas/AutomationStep" } }
+    AutomationShadowStep:
+      type: object
+      required: [step_id, kind, source]
+      properties:
+        step_id: { type: string }
+        kind: { type: string, enum: [agent, handoff, condition, loop, break] }
+        rounds: { type: array, items: { type: integer } }
+        input: { type: string }
+        target: { type: string }
+        agent_id: { type: string }
+        outcome: { type: string }
+        max_iterations: { type: integer }
+        decision: { type: boolean }
+        source: { type: string, enum: [recorded, sample, local, fixed, unknown] }
+        excerpt: { type: string }
+        match: { type: string }
+        evidence_step: { type: integer, minimum: 1 }
+        no_match: { type: boolean }
+        changed: { type: boolean }
     AutomationRunStep:
       type: object
       required: [id, step_id, kind, status, created_at]
