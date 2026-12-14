@@ -39,6 +39,8 @@ type QuotaDetector struct {
 
 	// RunUsageCommand runs a tool's non-interactive usage report; injectable for tests.
 	RunUsageCommand func(ctx context.Context, binary string, args ...string) (string, error)
+	// PathResolver supplies the enriched PATH for usage probe subprocesses; defaults to DefaultPathResolver.
+	PathResolver *PathResolver
 	// UsageCacheTTL is how long a CLI usage report is reused; negative disables the cache.
 	UsageCacheTTL time.Duration
 	// CommandTimeout bounds one CLI usage report; zero falls back to the default.

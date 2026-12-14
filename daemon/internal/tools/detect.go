@@ -148,7 +148,9 @@ type Detector struct {
 	MinVersions map[string]string
 	// LookPath resolves the executable location; by default it checks process PATH → login shell PATH → common install directories.
 	LookPath func(string) (string, error)
-	Run      func(ctx context.Context, binary string, args ...string) (string, error)
+	// PathResolver supplies the enriched PATH for probe subprocesses; defaults to DefaultPathResolver.
+	PathResolver *PathResolver
+	Run          func(ctx context.Context, binary string, args ...string) (string, error)
 	// RunRPC runs one interactive protocol probe: writes requests line by line to stdin and finishes
 	// once every response id in waitFor has been seen, returning captured output. Data a one-shot
 	// command cannot read (such as per-model thinking levels) must be asked of the tool this way.
@@ -160,10 +162,17 @@ type Detector struct {
 	Only []Tool
 }
 
-// probeEnv builds the environment for one probe: the tool's own directory first in PATH, then the
-// detector's extra variables.
+func (d *Detector) pathResolver() *PathResolver {
+	if d != nil && d.PathResolver != nil {
+		return d.PathResolver
+	}
+	return DefaultPathResolver()
+}
+
+// probeEnv builds the environment for one probe: the tool's own directory first in the
+// enriched PATH, followed by the detector's extra variables.
 func (d *Detector) probeEnv(binary string) []string {
-	return append(EnvWithBinaryPath(binary), d.Env...)
+	return append(EnvWithResolvedPath(d.pathResolver(), binary), d.Env...)
 }
 
 // New constructs a Detector.
@@ -172,14 +181,16 @@ func New(paths map[Tool]string, minVersions map[string]string, timeout time.Dura
 		timeout = 30 * time.Second
 	}
 	detector := &Detector{
-		Paths:       paths,
-		Timeout:     timeout,
-		MinVersions: minVersions,
-		LookPath:    DefaultPathResolver().LookPath,
+		Paths:        paths,
+		Timeout:      timeout,
+		MinVersions:  minVersions,
+		LookPath:     DefaultPathResolver().LookPath,
+		PathResolver: DefaultPathResolver(),
 	}
 	detector.Run = func(ctx context.Context, binary string, args ...string) (string, error) {
 		command := exec.CommandContext(ctx, binary, args...)
-		// Probes also use a PATH with the tool directory first: npm-installed scripts rely on node in the same directory.
+		// Probes also use an enriched PATH with the tool directory first so scripts and plugins
+		// can locate node and other user toolchains.
 		command.Env = detector.probeEnv(binary)
 		if err := PrepareLaunch(command, append([]string{binary}, args...)); err != nil {
 			return "", err
@@ -193,7 +204,7 @@ func New(paths map[Tool]string, minVersions map[string]string, timeout time.Dura
 		return output.buf.String(), err
 	}
 	detector.RunRPC = func(ctx context.Context, binary string, args, requests, waitFor []string) (string, error) {
-		return runRPCProbe(ctx, binary, args, requests, waitFor, detector.Env)
+		return runRPCProbe(ctx, binary, args, requests, waitFor, detector.probeEnv(binary))
 	}
 	return detector
 }
@@ -233,10 +244,10 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 
 // runRPCProbe is the default interactive protocol probe: keeps stdin open and asks line by line,
 // then ends the process as soon as waitFor is complete so the probe does not hang until timeout.
-func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []string, extraEnv []string) (string, error) {
+func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []string, env []string) (string, error) {
 	probeCtx, cancel := context.WithCancel(ctx)
 	command := exec.CommandContext(probeCtx, binary, args...)
-	command.Env = append(EnvWithBinaryPath(binary), extraEnv...)
+	command.Env = env
 	if err := PrepareLaunch(command, append([]string{binary}, args...)); err != nil {
 		cancel()
 		return "", err

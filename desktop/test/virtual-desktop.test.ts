@@ -5,6 +5,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { StageWatcher } from "../src/stage-watcher";
 import {
+  PATH_PROBE_BEGIN,
+  PATH_PROBE_END,
+  resetUserShellPathCache,
+  warmUserShellPath,
+} from "../src/shell-path";
+import {
   DOCKER_DESKTOP_DOWNLOAD_URL,
   readVirtualDesktopStreamAuth,
   VIRTUAL_DESKTOP_SESSION_ID,
@@ -241,5 +247,78 @@ describe("virtual desktop shell integration", () => {
       state: "running",
       running_image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
     });
+  });
+
+  it("awaits an in-flight shell PATH warm-up for both plain and streaming actions", async () => {
+    if (process.platform === "win32") return;
+    resetUserShellPathCache();
+    const previousPath = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    try {
+      let releaseWarm!: (value: { stdout: string; status: number }) => void;
+      const runShellAsync = vi.fn(
+        () =>
+          new Promise<{ stdout: string; status: number }>((resolve) => {
+            releaseWarm = resolve;
+          }),
+      );
+      const warmPromise = warmUserShellPath({
+        platform: process.platform,
+        env: { SHELL: "/bin/zsh" },
+        existsSync: () => true,
+        runShellAsync,
+      });
+
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-warm-"));
+      const capturedPathFile = path.join(dir, "stream-path.txt");
+      const fakeBin = path.join(dir, "podgents");
+      fs.writeFileSync(
+        fakeBin,
+        [
+          "#!/bin/sh",
+          `printf '%s' "$PATH" > '${capturedPathFile}'`,
+          'echo \'{"event":"status","status":{"enabled":true,"state":"running"}}\'',
+          "exit 0",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+
+      let cliEnvPath = "";
+      const plainController = new VirtualDesktopController({
+        daemonBinary: "/app/runtime/bin/podgents",
+        runtimeDataDir: dir,
+        platform: process.platform,
+        exec: async (_cmd, _args, options) => {
+          cliEnvPath = options.env.PATH ?? "";
+          return { stdout: JSON.stringify({ enabled: true, state: "sleeping" }), stderr: "" };
+        },
+      });
+      const streamController = new VirtualDesktopController({
+        daemonBinary: fakeBin,
+        runtimeDataDir: dir,
+        platform: process.platform,
+      });
+
+      const plainCall = plainController.updateConfig({ enabled: true });
+      const streamCall = streamController.start();
+
+      // Neither call should have spawned before the in-flight warm-up resolves.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(cliEnvPath).toBe("");
+      expect(fs.existsSync(capturedPathFile)).toBe(false);
+
+      releaseWarm({
+        stdout: `${PATH_PROBE_BEGIN}/opt/warmed-toolchain/bin:/usr/bin:/bin${PATH_PROBE_END}`,
+        status: 0,
+      });
+      await Promise.all([warmPromise, plainCall, streamCall]);
+
+      expect(runShellAsync).toHaveBeenCalledTimes(1);
+      expect(cliEnvPath.split(":")).toContain("/opt/warmed-toolchain/bin");
+      expect(fs.readFileSync(capturedPathFile, "utf8").split(":")).toContain("/opt/warmed-toolchain/bin");
+    } finally {
+      process.env.PATH = previousPath;
+      resetUserShellPathCache();
+    }
   });
 });
