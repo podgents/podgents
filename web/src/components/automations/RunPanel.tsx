@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRightLeft,
   ChevronRight,
@@ -99,25 +99,48 @@ export function RunPanel({
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState(false);
   const workspaceId = config.workspaceId ?? "";
+  const listReqRef = useRef<{ seq: number; controller: AbortController | null }>({ seq: 0, controller: null });
 
   const refresh = () => {
     if (!workspaceId || !workflowId) return;
+    listReqRef.current.controller?.abort();
+    const controller = new AbortController();
+    const seq = ++listReqRef.current.seq;
+    listReqRef.current.controller = controller;
     setLoading(true);
-    listWorkflowRuns(config, workspaceId, workflowId)
+    listWorkflowRuns(config, workspaceId, workflowId, controller.signal)
       .then((items) => {
+        if (listReqRef.current.seq !== seq) return;
         setRuns(items);
         setFailure(false);
         setSelectedId((current) => current ?? items[0]?.id ?? null);
       })
-      .catch(() => setFailure(true))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (listReqRef.current.seq !== seq || controller.signal.aborted) return;
+        setFailure(true);
+      })
+      .finally(() => {
+        if (listReqRef.current.seq === seq) setLoading(false);
+      });
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      listReqRef.current.seq += 1;
+      listReqRef.current.controller?.abort();
+      listReqRef.current.controller = null;
+      return;
+    }
+    setRuns([]);
     setSelectedId(null);
     setDetail(null);
+    setFailure(false);
     refresh();
+    return () => {
+      listReqRef.current.seq += 1;
+      listReqRef.current.controller?.abort();
+      listReqRef.current.controller = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, workspaceId, workflowId]);
 

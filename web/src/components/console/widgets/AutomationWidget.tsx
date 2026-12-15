@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { ArchiveRestore, Boxes, Copy, History, Pencil, Play, Sparkles } from "lucide-react";
+import { ArchiveRestore, Boxes, Copy, History, Pencil, Play } from "lucide-react";
 
 import { WorkflowMark } from "@/components/automations/AutomationMark";
 import { RecipeBeads } from "@/components/automations/RecipeBeads";
-import { triggerLabel } from "@/components/automations/TriggerPopover";
+import { RunPanel } from "@/components/automations/RunPanel";
+import { triggerIcon, triggerLabel } from "@/components/automations/TriggerPopover";
 import { useConsoleData } from "@/components/console/ConsoleDataContext";
-import { ModuleCard } from "@/components/shell/ModulePage";
+import { ModuleCard, useModuleViewMode } from "@/components/shell/ModulePage";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { EntityLink } from "@/components/ui/entity-link";
@@ -38,8 +39,8 @@ export const RUN_TONE: Record<WorkflowRunStatus, "ok" | "err" | "run" | "warn" |
 };
 
 function TriggerGlyph({ trigger }: { trigger: WorkflowTrigger }) {
-  if (trigger.kind === "schedule") return <History className="ic h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />;
-  return <Sparkles className="ic h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />;
+  const Icon = triggerIcon(trigger);
+  return <Icon className="ic h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />;
 }
 
 /**
@@ -166,6 +167,7 @@ export function AutomationCard({
   onEdit,
   onDuplicate,
   onRestore,
+  onOpenHistory,
   onReload,
 }: {
   workflow: Workflow;
@@ -178,12 +180,28 @@ export function AutomationCard({
   onEdit?: () => void;
   onDuplicate?: () => void;
   onRestore?: () => void;
+  onOpenHistory?: () => void;
   onReload: () => void;
 }) {
   const { t } = useI18n();
   const format = useFormat();
+  const view = useModuleViewMode();
   useNow(Boolean(workflow.next_run_at), 60_000);
   const archived = Boolean(workflow.archived_at);
+  const isListRow = !embedded && view === "list";
+  const showNarrowListHistory = isListRow && Boolean(onOpenHistory);
+
+  const runSummary = workflow.last_run_status ? (
+    <>
+      <StatusDot tone={RUN_TONE[workflow.last_run_status]} />
+      <span className="truncate">
+        {t(`automation.run.status.${workflow.last_run_status}`)}
+        {workflow.last_run_at ? <span className="text-ink-4"> · {format.relative(workflow.last_run_at)}</span> : null}
+      </span>
+    </>
+  ) : (
+    <span className="truncate text-ink-4">{t("automation.neverRun")}</span>
+  );
 
   return (
     <ModuleCard
@@ -192,9 +210,24 @@ export function AutomationCard({
       overlay
       embedded={embedded}
       actions={
-        !archived && ((canManage && onEdit) || (canCopy && onDuplicate)) ? (
+        showNarrowListHistory || (!archived && ((canManage && onEdit) || (canCopy && onDuplicate))) ? (
           <>
-            {canManage && onEdit ? (
+            {showNarrowListHistory && onOpenHistory ? (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className="console-icon-pill size-7 rounded-full desk:hidden"
+                aria-label={t("automation.run.history")}
+                title={t("automation.run.history")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenHistory();
+                }}
+              >
+                <History className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            ) : null}
+            {!archived && canManage && onEdit ? (
               <Button
                 size="icon-xs"
                 variant="ghost"
@@ -206,7 +239,7 @@ export function AutomationCard({
                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             ) : null}
-            {canCopy && onDuplicate ? (
+            {!archived && canCopy && onDuplicate ? (
               <Button
                 size="icon-xs"
                 variant="ghost"
@@ -262,19 +295,29 @@ export function AutomationCard({
         </>
       }
       footer={
-        <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
-          {workflow.last_run_status ? (
-            <>
-              <StatusDot tone={RUN_TONE[workflow.last_run_status]} />
-              <span className="truncate">
-                {t(`automation.run.status.${workflow.last_run_status}`)}
-                {workflow.last_run_at ? <span className="text-ink-4"> · {format.relative(workflow.last_run_at)}</span> : null}
-              </span>
-            </>
-          ) : (
-            <span className="text-ink-4">{t("automation.neverRun")}</span>
-          )}
-        </span>
+        onOpenHistory ? (
+          <button
+            type="button"
+            aria-label={t("automation.run.history")}
+            title={t("automation.run.history")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenHistory();
+            }}
+            className={cn(
+              "group/history inline-flex h-7 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-pill border border-line-soft bg-surface-2/70 px-2.5 text-left text-micro text-ink-2 transition-colors duration-150 hover:border-line hover:bg-surface-2 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring",
+              !isListRow && "-ml-1",
+            )}
+          >
+            {runSummary}
+            <History
+              className="h-3.5 w-3.5 flex-none text-ink-3 transition-colors duration-150 group-hover/history:text-ink"
+              aria-hidden="true"
+            />
+          </button>
+        ) : (
+          <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">{runSummary}</span>
+        )
       }
       footerActions={
         archived ? (
@@ -312,6 +355,7 @@ export function AutomationWidget({ workflow, size }: { workflow: Workflow; size:
   const session = useSession();
   const format = useFormat();
   const { workflowsState, groupsById } = useConsoleData();
+  const [historyOpen, setHistoryOpen] = useState(false);
   useNow(Boolean(workflow.next_run_at), 60_000);
 
   const canRun = session.can("collab.automation.manage") || workflow.created_by === session.user?.id;
@@ -369,12 +413,26 @@ export function AutomationWidget({ workflow, size }: { workflow: Workflow; size:
   }
 
   return (
-    <AutomationCard
-      workflow={workflow}
-      groupName={groupName}
-      canManage={canRun}
-      embedded
-      onReload={workflowsState.reload}
-    />
+    <>
+      <AutomationCard
+        workflow={workflow}
+        groupName={groupName}
+        canManage={canRun}
+        embedded
+        onOpenHistory={() => setHistoryOpen(true)}
+        onReload={workflowsState.reload}
+      />
+      <RunPanel
+        open={historyOpen}
+        onClose={() => {
+          setHistoryOpen(false);
+          workflowsState.reload();
+        }}
+        config={session.config}
+        workflowId={workflow.id}
+        canManage={canRun}
+        workflowName={workflow.name || t("automation.title")}
+      />
+    </>
   );
 }
