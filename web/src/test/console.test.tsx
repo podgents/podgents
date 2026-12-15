@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { toast as sonnerToast } from "sonner";
 
 import { ConsolePage } from "@/pages/ConsolePage";
+import { TopicDrawer } from "@/components/shell/TopicDrawer";
 import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import {
@@ -30,6 +31,7 @@ import {
 import { resolvePresetZoneWidgets } from "@/lib/consolePresets";
 import { parseRoute } from "@/lib/router";
 import { PreferencesProvider } from "@/providers/preferences";
+import { TopicDrawerProvider } from "@/providers/topicDrawer";
 
 const fixtures = vi.hoisted(() => {
   const now = "2026-11-12T09:00:00Z";
@@ -341,7 +343,19 @@ const sessionMock = vi.hoisted(() => ({
   can: () => true,
 }));
 
-const postMessageMock = vi.hoisted(() => vi.fn(async () => ({})));
+const postMessageMock = vi.hoisted(() =>
+  vi.fn(async (_config: unknown, topicId: string, body: { body?: string }) => ({
+    id: "m-new",
+    topic_id: topicId,
+    state: "delivered" as const,
+    sequence: 3,
+    author_kind: "user" as const,
+    author_id: "u1",
+    body_format: "markdown" as const,
+    body: body?.body ?? "",
+    created_at: "2026-11-12T09:05:00Z",
+  })),
+);
 const updateTopicMock = vi.hoisted(() => vi.fn(async () => ({})));
 const runWorkflowMock = vi.hoisted(() => vi.fn(async () => ({})));
 const updateWorkflowMock = vi.hoisted(() => vi.fn(async () => ({})));
@@ -355,7 +369,17 @@ vi.mock("@/lib/session", async (importOriginal) => {
 
 vi.mock("@/lib/conversation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/conversation")>();
-  return { ...actual, postMessage: postMessageMock, updateTopic: updateTopicMock };
+  return {
+    ...actual,
+    getTopic: vi.fn(async (_cfg: unknown, id: string) => fixtures.topics.find((item) => item.id === id) ?? fixtures.topics[0]),
+    listMessages: vi.fn(async () => ({ items: [], has_more: false })),
+    listTopicWorkItems: vi.fn(async () => []),
+    listTopicRuns: vi.fn(async () => []),
+    listTopicResources: vi.fn(async () => []),
+    listOperations: vi.fn(async () => []),
+    postMessage: postMessageMock,
+    updateTopic: updateTopicMock,
+  };
 });
 
 vi.mock("@/lib/workflows", async (importOriginal) => {
@@ -449,7 +473,12 @@ function wrap(node: React.ReactNode) {
   return render(
     <PreferencesProvider>
       <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
-        <ToastProvider>{node}</ToastProvider>
+        <ToastProvider>
+          <TopicDrawerProvider scope="w1|u1">
+            {node}
+            <TopicDrawer />
+          </TopicDrawerProvider>
+        </ToastProvider>
       </I18nProvider>
     </PreferencesProvider>,
   );
@@ -802,5 +831,13 @@ describe("控制台桌面与组件引擎", () => {
     const undoButton = await screen.findByRole("button", { name: "撤销" });
     fireEvent.click(undoButton);
     await waitFor(() => expect(within(customZone).getByText("沙箱对账差异定位")).toBeTruthy());
+
+    // Opening topic detail from a console card uses the unified global TopicDrawer.
+    fireEvent.click(within(leadTopicWidget).getByRole("button", { name: "详情" }));
+    const drawer = await screen.findByRole("dialog");
+    expect(drawer).toHaveAttribute("data-topic-drawer", "");
+    expect(drawer).toHaveAttribute("data-expanded", "true");
+    expect(await within(drawer).findByRole("heading", { name: "沙箱对账差异定位", level: 1 })).toBeTruthy();
+    expect(drawer.querySelector("[data-slot='topic-detail']")).toBeTruthy();
   });
 });

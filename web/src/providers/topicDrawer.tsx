@@ -18,6 +18,7 @@ export interface TopicDrawerStageRequest {
 }
 
 export interface OpenTopicOptions {
+  detailOpen?: boolean;
   openStage?: boolean;
   agentId?: string;
   surface?: TopicStageSurface;
@@ -26,10 +27,13 @@ export interface OpenTopicOptions {
 export interface TopicDrawerValue {
   open: boolean;
   topicId: string | null;
+  defaultDetailOpen: boolean;
   stageRequest: TopicDrawerStageRequest | null;
   openTopic: (topicId: string, options?: OpenTopicOptions) => void;
   selectTopic: (topicId: string) => void;
   closeTopic: () => void;
+  notifyTopicMutated: (topicId: string) => void;
+  subscribeTopicMutated: (listener: (topicId: string) => void) => () => void;
 }
 
 const TopicDrawerContext = createContext<TopicDrawerValue | null>(null);
@@ -47,9 +51,11 @@ export function TopicDrawerProvider({
 }) {
   const [open, setOpen] = useState(false);
   const [topicId, setTopicId] = useState<string | null>(null);
+  const [defaultDetailOpen, setDefaultDetailOpen] = useState(false);
   const [stageRequest, setStageRequest] = useState<TopicDrawerStageRequest | null>(null);
   const scopeRef = useRef(scope);
   const nonceRef = useRef(0);
+  const mutationListenersRef = useRef(new Set<(topicId: string) => void>());
 
   // Reset drawer state when switching workspace or signed-in user.
   useEffect(() => {
@@ -57,6 +63,7 @@ export function TopicDrawerProvider({
     scopeRef.current = scope;
     setOpen(false);
     setTopicId(null);
+    setDefaultDetailOpen(false);
     setStageRequest(null);
   }, [scope]);
 
@@ -71,8 +78,10 @@ export function TopicDrawerProvider({
         ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.surface ? { surface: options.surface } : {}),
       });
+      setDefaultDetailOpen(false);
     } else {
       setStageRequest(null);
+      setDefaultDetailOpen(Boolean(options?.detailOpen));
     }
     setOpen(true);
   }, []);
@@ -87,19 +96,36 @@ export function TopicDrawerProvider({
 
   const closeTopic = useCallback(() => {
     setOpen(false);
+    setDefaultDetailOpen(false);
     setStageRequest(null);
+  }, []);
+
+  const notifyTopicMutated = useCallback((mutatedTopicId: string) => {
+    for (const listener of mutationListenersRef.current) {
+      listener(mutatedTopicId);
+    }
+  }, []);
+
+  const subscribeTopicMutated = useCallback((listener: (mutatedTopicId: string) => void) => {
+    mutationListenersRef.current.add(listener);
+    return () => {
+      mutationListenersRef.current.delete(listener);
+    };
   }, []);
 
   const value = useMemo<TopicDrawerValue>(
     () => ({
       open,
       topicId,
+      defaultDetailOpen,
       stageRequest,
       openTopic,
       selectTopic,
       closeTopic,
+      notifyTopicMutated,
+      subscribeTopicMutated,
     }),
-    [open, topicId, stageRequest, openTopic, selectTopic, closeTopic],
+    [open, topicId, defaultDetailOpen, stageRequest, openTopic, selectTopic, closeTopic, notifyTopicMutated, subscribeTopicMutated],
   );
 
   return <TopicDrawerContext.Provider value={value}>{children}</TopicDrawerContext.Provider>;

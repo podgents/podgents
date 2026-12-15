@@ -15,7 +15,6 @@ import { TopbarBotDock } from "@/components/shell/BotDock";
 import { NotificationBell } from "@/components/shell/NotificationCenter";
 import { QuickFilters } from "@/components/topics/QuickFilters";
 import { TopicCard, type CardResizeEdge } from "@/components/topics/TopicCard";
-import { TopicConversationPane } from "@/components/topics/TopicConversationPane";
 import {
   TopicFilterMenu,
   countTopicFilters,
@@ -27,7 +26,6 @@ import { SubtopicDialog } from "@/components/topics/SubtopicDialog";
 import { NewTopicDialog } from "@/components/topics/NewTopicDialog";
 import { AutoLoadMore } from "@/components/ui/auto-load-more";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { StatePanel } from "@/components/ui/state-panel";
 import type { ClientConfig } from "@/lib/api";
@@ -68,6 +66,7 @@ import {
   type TopicLayoutMode,
 } from "@/lib/topicLayout";
 import type { describeWorkItems } from "@/lib/workQueue";
+import { useOptionalTopicDrawer } from "@/providers/topicDrawer";
 import { useUnread } from "@/providers/unread";
 import type { EventEnvelope } from "@contracts/event-envelope";
 
@@ -230,7 +229,6 @@ export interface TopicCardsViewProps {
     retry: () => void;
   };
   currentUserId: string | null;
-  currentUserName?: string | null;
   agents: Agent[];
   members: Member[];
   machines: Parameters<typeof describeWorkItems>[3];
@@ -248,7 +246,6 @@ export interface TopicCardsViewProps {
   onCloseNew: () => void;
   onCreatedTopic: (topic: Topic) => void;
   onOpenRun: (topicId: string, runId: string) => void;
-  onReloadMachines?: () => void;
   onSetPinned: (topic: Topic, pinned: boolean) => Promise<void>;
   onSetArchived: (topic: Topic, archived: boolean) => Promise<void>;
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
@@ -274,7 +271,6 @@ export function TopicCardsView({
   config,
   stream,
   currentUserId,
-  currentUserName = null,
   agents,
   members,
   machines,
@@ -292,7 +288,6 @@ export function TopicCardsView({
   onCloseNew,
   onCreatedTopic,
   onOpenRun,
-  onReloadMachines,
   onSetPinned,
   onSetArchived,
   onPreviewAttachment,
@@ -302,6 +297,8 @@ export function TopicCardsView({
 }: TopicCardsViewProps) {
   const { t } = useI18n();
   const { markRead } = useUnread();
+  const topicDrawer = useOptionalTopicDrawer();
+  const activeDrawerTopicId = topicDrawer?.open ? topicDrawer.topicId : null;
   const [query, setQuery] = useState("");
   const [gridPrefs, setGridPrefs] = useState<TopicGridPreferences>(() => readGridPreferences(sizeScope));
   const [expandedParents, setExpandedParents] = useState<string[]>([]);
@@ -375,7 +372,6 @@ export function TopicCardsView({
   }, []);
 
   const [subtopicTarget, setSubtopicTarget] = useState<Topic | null>(null);
-  const [sheetTopic, setSheetTopic] = useState<{ id: string; detailOpen: boolean } | null>(null);
   const seenSnapshotRef = useRef<Map<string, { watermark: number; lastSeq: number }> | null>(null);
   const lastFilterSigRef = useRef("");
   const lastScrolledHighlightRef = useRef<string | null>(null);
@@ -695,7 +691,7 @@ export function TopicCardsView({
       const grew = topic.watermark > prev.watermark || lastSeq > prev.lastSeq;
       if (!grew) continue;
       if (topic.last_message?.author_id === currentUserId) continue;
-      if (sheetTopic?.id === topic.id) continue;
+      if (activeDrawerTopicId === topic.id) continue;
       const rect = gridLayout.rects[topic.id];
       const outOfView =
         !rect ||
@@ -712,7 +708,7 @@ export function TopicCardsView({
         return [...fresh, ...current.filter((item) => !seen.has(item.id))];
       });
     }
-  }, [topics, visibleRootTopics, loading, filterSig, currentUserId, sheetTopic?.id, gridLayout.rects]);
+  }, [topics, visibleRootTopics, loading, filterSig, currentUserId, activeDrawerTopicId, gridLayout.rects]);
 
   const handleCanvasScroll = useCallback(() => {
     if (pendingUpdates.length === 0) return;
@@ -738,10 +734,10 @@ export function TopicCardsView({
     (topicId: string, detailOpen: boolean) => {
       const target = visibleTopics.find((item) => item.id === topicId) ?? topics.find((item) => item.id === topicId);
       if (target) markRead(target.id, target.watermark);
-      setSheetTopic({ id: topicId, detailOpen });
+      topicDrawer?.openTopic(topicId, { detailOpen });
       setPendingUpdates((current) => current.filter((item) => item.id !== topicId));
     },
-    [visibleTopics, topics, markRead],
+    [visibleTopics, topics, markRead, topicDrawer],
   );
 
   const spotlightTopic = useCallback(
@@ -1537,6 +1533,11 @@ export function TopicCardsView({
     }
   }, [onReload, activeSubtopicParentIds, fetchSubtopicsForParent]);
 
+  useEffect(
+    () => topicDrawer?.subscribeTopicMutated(() => handleCardTopicUpdated()),
+    [topicDrawer, handleCardTopicUpdated],
+  );
+
   const interacting = activeInteraction !== null;
   const draggingId = activeInteraction?.mode === "drag" ? activeInteraction.id : null;
   const resizingId = activeInteraction?.mode === "resize" ? activeInteraction.id : null;
@@ -1823,7 +1824,7 @@ export function TopicCardsView({
                       canManage={canManage(topic)}
                       highlighted={highlightedTopicId === topic.id}
                       arrived={arrivedTopicId === topic.id}
-                      detailOpen={sheetTopic?.id === topic.id}
+                      detailOpen={activeDrawerTopicId === topic.id}
                       rect={rect}
                       canSpanWide={canSpanWide}
                       canResizeLeft={canResizeLeft}
@@ -1913,48 +1914,6 @@ export function TopicCardsView({
           }}
         />
       ) : null}
-
-      <Sheet open={Boolean(sheetTopic)} onOpenChange={(open) => { if (!open) setSheetTopic(null); }}>
-        <SheetContent
-          side="right"
-          showClose={false}
-          className="tc-sheet-content flex w-full max-w-none flex-col gap-0 overflow-hidden border-l border-line bg-surface p-0 desk:w-[min(95vw,1120px)]"
-        >
-          <SheetHeader className="sr-only">
-            <SheetTitle>
-              {visibleTopics.find((item) => item.id === sheetTopic?.id)?.title ?? t("chat.detail")}
-            </SheetTitle>
-            <SheetDescription>{t("topics.rail.description")}</SheetDescription>
-          </SheetHeader>
-          {sheetTopic ? (
-            <TopicConversationPane
-              embedded
-              config={config}
-              topicId={sheetTopic.id}
-              stream={stream}
-              currentUserId={currentUserId}
-              currentUserName={currentUserName}
-              agents={agents}
-              members={members}
-              machines={machines}
-              groups={groups}
-              projects={projects}
-              projectName={projectName}
-              canManageTopic={canManage}
-              defaultDetailOpen={sheetTopic.detailOpen}
-              onClose={() => setSheetTopic(null)}
-              onSelectTopic={(nextId) =>
-                setSheetTopic((current) => (current ? { ...current, id: nextId } : { id: nextId, detailOpen: false }))
-              }
-              onOpenRun={onOpenRun}
-              onPreviewAttachment={onPreviewAttachment}
-              onDownloadAttachment={onDownloadAttachment}
-              onReloadMachines={onReloadMachines}
-              onTopicMutated={handleCardTopicUpdated}
-            />
-          ) : null}
-        </SheetContent>
-      </Sheet>
     </div>
   );
 }

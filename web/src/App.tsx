@@ -407,11 +407,11 @@ function renderPage(route: Route, plane: Plane): ReactNode {
     case "home":
       return <ConversationPage topicId={null} />;
     case "topics":
-      return <ConversationPage topicId={route.id} creating={Boolean(route.creating)} />;
+      return <ConversationPage topicId={route.id} creating={Boolean(route.creating)} forcedLayout={route.layout} />;
     case "topic-plaza":
       return <TopicPlazaPage />;
     case "run":
-      return <ConversationPage topicId={route.topicId} runId={route.runId} />;
+      return <ConversationPage topicId={route.topicId} runId={route.runId} forcedLayout={route.layout} />;
     default:
       return <NotFoundPage path="/" />;
   }

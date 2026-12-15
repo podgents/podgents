@@ -369,6 +369,7 @@ describe("运行详情弹窗", () => {
 
   it("运行详情保留可分享路由，诊断信息在独立页签", () => {
     expect(parseRoute("#/topics/t1/runs/r1")).toEqual({ name: "run", topicId: "t1", runId: "r1" });
+    expect(parseRoute("#/topics/t1/runs/r1?view=split")).toEqual({ name: "run", topicId: "t1", runId: "r1", layout: "split" });
     // The topic route still resolves to the topics page and is not captured by the run route.
     expect(parseRoute("#/topics/t1")).toEqual({ name: "topics", id: "t1" });
 

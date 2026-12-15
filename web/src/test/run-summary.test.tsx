@@ -204,6 +204,7 @@ describe("话题信息可就地修改", () => {
 
   it("没有管理权限时不提供修改入口", () => {
     render(wrap(<TopicDetail {...baseProps} canManage={false} onVisibilityChange={noop} onOwnerChange={noop} />));
+    expect(screen.queryByRole("button", { name: /^状态/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^可见性/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^负责人/ })).toBeNull();
     // Values are still shown, but are not clickable editors.
