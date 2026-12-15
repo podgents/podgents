@@ -104,8 +104,8 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 				models = parseDSHModelList(output)
 			}
 		}
-	case QwenPaw, MiniMaxCode, ZeroClaw:
-		// These ACP runtimes do not support session/set_model model switching.
+	case QwenPaw, MiniMaxCode, ZeroClaw, MistralVibe:
+		// These ACP runtimes do not support isolated per-session model switching.
 		return nil
 	case CommandCode:
 		if descriptor, ok := Describe(tool); ok && len(descriptor.LaunchArgs) > 0 {

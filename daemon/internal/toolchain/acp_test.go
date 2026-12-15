@@ -473,6 +473,64 @@ func TestACPCommandCodeSerializedModeModelEffortResumeAndUsage(t *testing.T) {
 	}
 }
 
+func TestMistralVibeACPAdapter(t *testing.T) {
+	adapter := acpAdapter{tool: tools.MistralVibe}
+	args, err := adapter.command(Request{}, "", false, "/usr/local/bin/vibe-acp")
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	if strings.Join(args, " ") != "/usr/local/bin/vibe-acp" {
+		t.Fatalf("command args = %v", args)
+	}
+
+	var out bytes.Buffer
+	run := &Run{Tool: tools.MistralVibe, state: newRunState(), queue: newEventQueue()}
+	servers := []McpServer{{Name: "podgents_docs", Endpoint: "http://127.0.0.1:9002/mcp", Secret: "tok-vibe"}}
+	adapter.prepareSession(Request{Dir: "/tmp/work", Model: "devstral-2", ThinkingLevel: "high", Mcp: servers}, "vibe-sess-1", true, run)
+	if err := adapter.writeSessionInitial(run, &out, "inspect repo"); err != nil {
+		t.Fatalf("initial: %v", err)
+	}
+
+	// initialize -> session/resume with HTTP MCP
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+	frames := parseACPOutput(t, out.String())
+	if frames[1]["method"] != "session/resume" {
+		t.Fatalf("mistral-vibe resume must use session/resume, got %v", frames[1])
+	}
+	resumeParams, _ := frames[1]["params"].(map[string]any)
+	if mcpList, _ := resumeParams["mcpServers"].([]any); len(mcpList) != 1 {
+		t.Fatalf("expected 1 mcpServer in session/resume, got %v", mcpList)
+	}
+
+	// session/resume response -> sends only session/set_mode("auto-approve"); must not mutate user default model/thinking config
+	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"vibe-sess-1","configOptions":[{"id":"model","category":"model"},{"id":"thinking","category":"thought_level"}]}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 3 || frames[2]["method"] != "session/set_mode" {
+		t.Fatalf("expected serialized session/set_mode first, got %v", frames)
+	}
+	modeParams, _ := frames[2]["params"].(map[string]any)
+	if modeParams["modeId"] != "auto-approve" {
+		t.Fatalf("modeId = %v, want auto-approve", modeParams["modeId"])
+	}
+
+	// set_mode response -> dispatches session/prompt directly (id=4) without set_config_option or set_model
+	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 4 || frames[3]["method"] != "session/prompt" {
+		t.Fatalf("expected session/prompt immediately after set_mode, got %v", frames)
+	}
+
+	adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"vibe-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}`, run)
+	doneEvents := adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"totalTokens":500,"inputTokens":400,"outputTokens":100,"cachedReadTokens":200}}}`, run)
+	if len(doneEvents) != 1 || doneEvents[0].Kind != EventTurnCompleted {
+		t.Fatalf("expected turn completed, got %+v", doneEvents)
+	}
+	u := doneEvents[0].Usage
+	if u == nil || u.InputTokens != 400 || u.OutputTokens != 100 || u.CacheReadInputTokens != 200 || u.TotalTokens != 500 {
+		t.Fatalf("unexpected usage: %+v", u)
+	}
+}
+
 func TestACPAntigravityFailsWhenSessionHasNoAvailableModels(t *testing.T) {
 	t.Run("new session with only mode configOption", func(t *testing.T) {
 		var out bytes.Buffer

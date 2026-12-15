@@ -461,7 +461,7 @@ func selectACPPermissionOption(params json.RawMessage) string {
 
 func acpResumeMethod(tool tools.Tool) string {
 	switch tool {
-	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode:
+	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode, tools.MistralVibe:
 		return "session/resume"
 	default:
 		return "session/load"
@@ -700,6 +700,16 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 				"modeId":    "bypass",
 			},
 		})
+	} else if a.tool == tools.MistralVibe && session.sessionID != "" {
+		// Mistral Vibe ACP defaults to interactive approval; switch to "auto-approve" for unattended runs.
+		configCalls = append(configCalls, acpConfigCall{
+			method: "session/set_mode",
+			kind:   acpConfigKindMode,
+			params: map[string]any{
+				"sessionId": session.sessionID,
+				"modeId":    "auto-approve",
+			},
+		})
 	}
 	if session.model != "" && a.supportsSetModel() {
 		if modelConfigID != "" {
@@ -722,7 +732,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			})
 		}
 	}
-	if session.thinkingLevel != "" && a.tool != tools.Grok {
+	if session.thinkingLevel != "" && a.tool != tools.Grok && a.tool != tools.MistralVibe {
 		configID := ""
 		for _, opt := range payload.ConfigOptions {
 			id := strings.ToLower(strings.TrimSpace(opt.ID))
@@ -760,10 +770,11 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			})
 		}
 	}
-	// Antigravity and Command Code reject overlapping config updates while settling, and any
-	// session with a model selection call must finish model setup before sending session/prompt
-	// so a rejected model cannot execute the prompt or cause duplicate side effects on retry.
-	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || hasACPModelConfigCall(configCalls)) && len(configCalls) > 0 {
+	// Antigravity, Command Code, and Mistral Vibe serialize config updates so mode/config changes
+	// settle before the first prompt, and any session with a model selection call must finish
+	// model setup before sending session/prompt so a rejected model cannot execute the prompt
+	// or cause duplicate side effects on retry.
+	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || a.tool == tools.MistralVibe || hasACPModelConfigCall(configCalls)) && len(configCalls) > 0 {
 		session.awaitingConfig = true
 		session.pendingConfigs = configCalls[1:]
 		first := configCalls[0]
@@ -843,7 +854,7 @@ func (a acpAdapter) flushQueuedPromptsLocked(session *acpSession) error {
 
 func (a acpAdapter) supportsSetModel() bool {
 	switch a.tool {
-	case tools.QwenPaw, tools.MiniMaxCode, tools.ZeroClaw:
+	case tools.QwenPaw, tools.MiniMaxCode, tools.ZeroClaw, tools.MistralVibe:
 		return false
 	default:
 		return true

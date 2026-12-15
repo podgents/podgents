@@ -46,6 +46,7 @@ export const SUPPORTED_RUNTIMES: RuntimeItem[] = [
   { tool: "kilo", name: "Kilo Code CLI", protocol: "ACP v1", group: "acp" },
   { tool: "goose", name: "Goose", protocol: "ACP v1", group: "acp" },
   { tool: "command-code", name: "Command Code", protocol: "ACP v1", group: "acp" },
+  { tool: "mistral-vibe", name: "Mistral Vibe", protocol: "ACP v1", group: "acp" },
   { tool: "dsh", name: "DSH", protocol: "native", group: "native" },
 ];
 

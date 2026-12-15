@@ -195,6 +195,10 @@ var descriptors = []Descriptor{
 		DisplayName: "Command Code", Protocol: ProtocolACP, LaunchArgs: []string{"acp"},
 		ProjectSkills: []string{".commandcode", "skills"}, UserSkills: []string{".commandcode", "skills"},
 	},
+	{
+		Tool: MistralVibe, Binary: "vibe-acp", DisplayName: "Mistral Vibe", Protocol: ProtocolACP,
+		ProjectSkills: []string{".vibe", "skills"}, UserSkills: []string{".vibe", "skills"},
+	},
 }
 
 // Descriptors returns all tool descriptors (read-only copy; callers must not modify it).

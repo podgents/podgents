@@ -34,6 +34,7 @@ const mockListTopicRuns = vi.fn();
 const mockUpdateTopic = vi.fn();
 const mockPostMessage = vi.fn();
 const mockStartSubtopic = vi.fn();
+const mockFetchFileBlob = vi.fn();
 
 function makeTopic(overrides: Partial<Topic> & { id: string; title: string }): Topic {
   return {
@@ -166,6 +167,7 @@ vi.mock("@/lib/conversation", async (importOriginal) => {
     updateTopic: (...args: unknown[]) => mockUpdateTopic(...args),
     postMessage: (...args: unknown[]) => mockPostMessage(...args),
     startSubtopic: (...args: unknown[]) => mockStartSubtopic(...args),
+    fetchFileBlob: (...args: unknown[]) => mockFetchFileBlob(...args),
     listTopicResources: vi.fn(async () => []),
     listOperations: vi.fn(async () => []),
   };
@@ -247,6 +249,12 @@ beforeEach(() => {
   mockUpdateTopic.mockReset();
   mockPostMessage.mockReset();
   mockStartSubtopic.mockReset();
+  mockFetchFileBlob.mockReset();
+  mockFetchFileBlob.mockResolvedValue(new Blob(["x"], { type: "image/png" }));
+  Object.assign(URL, {
+    createObjectURL: vi.fn(() => "blob:topic-preview"),
+    revokeObjectURL: vi.fn(),
+  });
 
   mockListTopics.mockResolvedValue({ items: SAMPLE_TOPICS, has_more: false });
   mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
@@ -1113,5 +1121,111 @@ describe("话题页离散网格视图与交互", () => {
         Reflect.deleteProperty(document, "startViewTransition");
       }
     }
+  });
+
+  it("平铺视图打开话题侧栏进入子话题并预览图片后，关闭图片或按 Escape 不会连带关闭话题侧栏", async () => {
+    const subtopic = makeTopic({
+      id: "t1-sub",
+      parent_topic_id: "t1",
+      title: "子话题：排查截图",
+      status: "in_progress",
+      started_at: "2026-11-28T09:05:00Z",
+    });
+    const parentWithSub = makeTopic({
+      ...SAMPLE_TOPICS[0]!,
+      subtopic_progress: { total: 1, done: 0, in_progress: 1, awaiting_feedback: 0, todo: 0, cancelled: 0 },
+      subtopics: [
+        {
+          id: subtopic.id,
+          title: subtopic.title,
+          visibility: subtopic.visibility,
+          status: subtopic.status,
+          mode: subtopic.mode,
+          owner: subtopic.owner,
+          started_at: subtopic.started_at,
+          created_at: subtopic.created_at,
+        },
+      ],
+    });
+    const subtopicMessages: Message[] = [
+      {
+        id: "m-sub-img",
+        topic_id: subtopic.id,
+        sequence: 1,
+        author_kind: "agent",
+        author_id: "a1",
+        body_format: "markdown",
+        body: "这是问题现场截图",
+        mentions: [],
+        attachments: [
+          {
+            file_id: "file-sub-shot",
+            name: "subtopic-shot.png",
+            content_type: "image/png",
+            size_bytes: 12_345,
+            status: "attached",
+          },
+        ],
+        state: "processed",
+        created_at: "2026-11-28T09:06:00Z",
+      },
+    ];
+
+    mockListTopics.mockImplementation(async (_cfg: unknown, query?: { parent_topic_id?: string }) => {
+      if (query?.parent_topic_id === parentWithSub.id) return { items: [subtopic], has_more: false };
+      return { items: [parentWithSub, SAMPLE_TOPICS[1]!], has_more: false };
+    });
+    mockGetTopic.mockImplementation(async (_cfg: unknown, id: string) => {
+      if (id === subtopic.id) return subtopic;
+      if (id === parentWithSub.id) return parentWithSub;
+      return SAMPLE_TOPICS.find((item) => item.id === id) ?? parentWithSub;
+    });
+    mockListMessages.mockImplementation(async (_cfg: unknown, id: string) => ({
+      items: id === subtopic.id ? subtopicMessages : (SAMPLE_MESSAGES[id] ?? []),
+      has_more: false,
+    }));
+
+    render(<Harness />);
+    const card = await screen.findByRole("article", { name: "集群网关限流改造" });
+
+    // Open the topic sheet with detail panel visible and navigate into its subtopic.
+    fireEvent.click(within(card).getByRole("button", { name: "详情" }));
+    const sheet = await screen.findByRole("dialog", { name: "集群网关限流改造" });
+    const subtopicBtn = await within(sheet).findByRole("button", { name: /子话题：排查截图/ });
+    fireEvent.click(subtopicBtn);
+    expect(await within(sheet).findByRole("heading", { name: "子话题：排查截图", level: 1 })).toBeInTheDocument();
+
+    // Open the image attachment lightbox from the subtopic stream.
+    const thumb = await within(sheet).findByRole("button", { name: /预览 subtopic-shot\.png/ });
+    fireEvent.click(thumb);
+    await screen.findByAltText("subtopic-shot.png");
+    const lightbox = screen.getByRole("dialog", { name: "图片预览" });
+
+    // Closing the image via pointerDown + click must keep the underlying topic sheet open on the subtopic.
+    const closeBtn = within(lightbox).getByRole("button", { name: "关闭" });
+    fireEvent.pointerDown(closeBtn, { button: 0 });
+    fireEvent.click(closeBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "图片预览" })).not.toBeInTheDocument();
+    });
+    expect(document.body.querySelector("[data-slot='sheet-content']")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "子话题：排查截图", level: 1 })).toBeInTheDocument();
+
+    // Reopen the image and press Escape: only the image preview should close.
+    fireEvent.click(screen.getByRole("button", { name: /预览 subtopic-shot\.png/ }));
+    await screen.findByAltText("subtopic-shot.png");
+    const reopenedLightbox = screen.getByRole("dialog", { name: "图片预览" });
+    fireEvent.keyDown(reopenedLightbox, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "图片预览" })).not.toBeInTheDocument();
+    });
+    expect(document.body.querySelector("[data-slot='sheet-content']")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "子话题：排查截图", level: 1 })).toBeInTheDocument();
+
+    // Pressing Escape again once the lightbox is gone closes the topic sheet normally.
+    fireEvent.keyDown(document.body.querySelector("[data-slot='sheet-content']")!, { key: "Escape" });
+    await waitFor(() => {
+      expect(document.body.querySelector("[data-slot='sheet-content']")).not.toBeInTheDocument();
+    });
   });
 });

@@ -407,3 +407,84 @@ func TestCommandCodeDetectionAuthFallbackAndCapabilities(t *testing.T) {
 		t.Fatalf("legacy command-code without acp must report unsupported, got %q", status)
 	}
 }
+
+func TestMistralVibeDetectionAndAuth(t *testing.T) {
+	help := "usage: vibe-acp [-h] [-v] [--setup]\n\nRun Mistral Vibe in ACP mode\n\noptions:\n  -h, --help     show this help message and exit\n  -v, --version  show program's version number and exit\n  --setup        Sign in to Mistral or register an API key, then exit\n"
+	detector := New(nil, nil, 0)
+	detector.LookPath = func(name string) (string, error) {
+		if name == "vibe-acp" {
+			return "/usr/local/bin/vibe-acp", nil
+		}
+		return "", os.ErrNotExist
+	}
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch strings.Join(args, " ") {
+		case "--version":
+			return "vibe-acp 3.2.3\n", nil
+		case "--help":
+			return help, nil
+		default:
+			return "", nil
+		}
+	}
+	var rpcArgs []string
+	var rpcReqs []string
+	detector.RunRPC = func(_ context.Context, _ string, args, reqs, _ []string) (string, error) {
+		rpcArgs = append([]string(nil), args...)
+		rpcReqs = append([]string(nil), reqs...)
+		return strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`,
+			`{"jsonrpc":"2.0","id":2,"result":{"authenticated":true,"authState":"ready"}}`,
+		}, "\n"), nil
+	}
+
+	detection := detector.Detect(context.Background(), MistralVibe)
+	if !detection.Installed || detection.Binary != "/usr/local/bin/vibe-acp" || detection.Version != "3.2.3" {
+		t.Fatalf("unexpected detection: %+v", detection)
+	}
+	if len(rpcArgs) != 0 {
+		t.Fatalf("vibe-acp RunRPC args = %v, want empty", rpcArgs)
+	}
+	if len(rpcReqs) != 2 || !strings.Contains(rpcReqs[1], `"_auth/status"`) {
+		t.Fatalf("vibe-acp auth probe requests = %v, want initialize + _auth/status", rpcReqs)
+	}
+	if detection.Authenticated == nil || !*detection.Authenticated || detection.AuthNote != "" {
+		t.Fatalf("authenticated = (%v, %q), want (true, \"\")", detection.Authenticated, detection.AuthNote)
+	}
+	for _, capName := range []CapabilityName{
+		CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityMCP, CapabilitySkills,
+	} {
+		if status := capabilityStatus(detection, capName); status != StatusSupported {
+			t.Fatalf("mistral-vibe capability %s = %q, want supported", capName, status)
+		}
+	}
+	for _, capName := range []CapabilityName{CapabilityAppendInput, CapabilityModelSelect} {
+		if status := capabilityStatus(detection, capName); status != StatusUnsupported {
+			t.Fatalf("mistral-vibe capability %s = %q, want unsupported", capName, status)
+		}
+	}
+	if len(detection.Models) != 0 {
+		t.Fatalf("mistral-vibe models must stay empty while model switching is disabled, got %+v", detection.Models)
+	}
+
+	// Unauthenticated _auth/status returns false with empty note.
+	auth, note := parseMistralVibeAuth(`{"jsonrpc":"2.0","id":2,"result":{"authenticated":false,"authState":"unauthenticated"}}`, nil)
+	if auth == nil || *auth || note != "" {
+		t.Fatalf("unauthenticated auth = (%v, %q), want (false, \"\")", auth, note)
+	}
+	// Config error stays unknown rather than falsely reporting logged out.
+	auth, note = parseMistralVibeAuth(`{"jsonrpc":"2.0","id":2,"result":{"authenticated":false,"configError":"invalid config.toml"}}`, nil)
+	if auth != nil || note != "auth_status_unreadable" {
+		t.Fatalf("config-errored auth = (%v, %q), want (nil, auth_status_unreadable)", auth, note)
+	}
+	// JSON-RPC error returns unreadable.
+	auth, note = parseMistralVibeAuth(`{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found"}}`, nil)
+	if auth != nil || note != "auth_status_unreadable" {
+		t.Fatalf("rpc-errored auth = (%v, %q), want (nil, auth_status_unreadable)", auth, note)
+	}
+	// Empty output with transport error returns unavailable.
+	auth, note = parseMistralVibeAuth("", os.ErrPermission)
+	if auth != nil || note != "auth_status_unavailable" {
+		t.Fatalf("unavailable auth = (%v, %q), want (nil, auth_status_unavailable)", auth, note)
+	}
+}

@@ -25,7 +25,7 @@
 | OpenCode | `opencode` | OpenCode NDJSON | 已验证 | — | — | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
-| Antigravity | `agy` | ACP v1 | 已验证 | 1.5.29 | 2026-12-12 | 厂商 CLI |
+| Antigravity | `agy` | ACP v1 | 已验证 | 1.5.30 | 2026-12-13 | 厂商 CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | 已验证 | — | — | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | 已验证 | — | — | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | 已验证 | — | — | `@moonshot-ai/kimi-code` |
@@ -44,6 +44,7 @@
 | Kilo Code CLI | `kilo` | ACP v1 | 已验证 | — | — | `@kilocode/cli` |
 | Goose | `goose` | ACP v1 | 已验证 | — | — | `aaif-goose/goose` |
 | Command Code | `command-code` | ACP v1 | 已验证 | — | — | `command-code` |
+| Mistral Vibe | `vibe-acp` | ACP v1 | 已验证 | — | — | `mistralai/mistral-vibe` |
 
 “已核验版本”是最近一次在本机真实运行确认过的版本号；最低支持版本是兼容下界，由
 `daemon/configs/daemon.example.yaml` 的 `min_versions` 固化，当前对四个工具设门
@@ -148,15 +149,15 @@
 - 非交互授权：`session/request_permission` 由客户端自动选 allow 选项（优先会话级 allow，
   否则 `allow_once` / `allow*`，最后回退首个选项），因此不需要人工批准；Gemini、TRAE、
   Kiro、Grok、Antigravity 另外在启动参数里直接关掉审批；Cline 传 `--acp --auto-approve true`；
-  Command Code 在首轮前通过 `session/set_mode` 切换到 `bypass`。
+  Command Code 在首轮前通过 `session/set_mode` 切换到 `bypass`，Mistral Vibe 切换到 `auto-approve`。
 - 运行中追加与续接：基础 ACP 无运行中追加入口，Kiro（`_session/steer`）、Grok（`_x.ai/interject`）
   与 Antigravity（并发 `session/prompt`）支持运行中追加；续接默认先试 `session/load`，失败回退
-  `session/resume`（Kimi / Hermes / Reasonix / ZeroClaw / Antigravity / Command Code 优先走 `session/resume`）。
+  `session/resume`（Kimi / Hermes / Reasonix / ZeroClaw / Antigravity / Command Code / Mistral Vibe 优先走 `session/resume`）。
 - 模型目录与切换：同时解析 `models.availableModels` 与 `configOptions`（`category: "model"` /
   `"thought_level"`）。会话建立后若 `session/new` 返回了 `model` 配置项，则优先用
   `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo / Antigravity / Command Code），否则走
-  `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw
-  不支持动态切模型，故不探测模型表）。
+  `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw / Mistral Vibe
+  不支持会话隔离的动态切模型，故不探测模型表）。
 - Antigravity：`agy acp --dangerously-skip-permissions`（并附 `--add-dir <cwd>`），支持
   `session/resume`、并发 `session/prompt` 运行中追加、HTTP `mcpServers` 注入、
   `session/set_config_option`（`model` / `thought_level`）、`PromptResponse.usage` + `usage_update`，
@@ -178,12 +179,16 @@
   （`model` / `effort`）、HTTP `mcpServers` 注入、`PromptResponse.usage` + `usage_update`、
   `~/.commandcode/mcp.json` 本机 MCP 发现以及 `.commandcode/skills` / `~/.commandcode/skills`
   技能目录；登录态走 `status --json`，模型目录优先走 ACP `session/new` 并回退 `--no-auto-update --list-models`。
+- Mistral Vibe：独立 `vibe-acp` ACP v1 stdio 二进制，支持 `session/resume`（失败回退 `session/load`）、
+  串行 `session/set_mode`（`auto-approve`）、HTTP `mcpServers` 注入、`PromptResponse.usage` +
+  `usage_update` 以及 `.vibe/skills` / `~/.vibe/skills` 技能目录；登录态通过 ACP `_auth/status` 探测；
+  因上游 `session/set_config_option` 会改写用户全局默认配置，暂不开放动态模型与思考档位切换。
 
 ### 探测命令
 
 - 所有工具：`--version` 取版本。
 - Claude Code：`auth status`；Codex：`login status`；Pi：`auth check --provider <p> --json --no-refresh`；
-  Qoder：`--list-models`；Cursor：`status`；Command Code：`status --json`。
+  Qoder：`--list-models`；Cursor：`status`；Command Code：`status --json`；Mistral Vibe：ACP `_auth/status`。
 - 能力矩阵只读 `--help` 中真实存在的参数；无法读取帮助或无法确认机制时标为不支持。
 
 ## 3. 变更落点
@@ -214,9 +219,8 @@
 
 | 候选工具 | 上游仓库 / 包 | 当前结论 | 主要缺口 / 备注 |
 | --- | --- | --- | --- |
-| Mistral Vibe | `mistralai/mistral-vibe` (`v3.2.3`) | 候选 | 提供 `vibe-acp` ACP v1 入口，待核验实机帧输出与安装路径 |
 | Continue CLI | `continuedev/continue` (`@continuedev/cli`) | 候选 | 具备 `--headless --format json --resume --auto`，待核验 JSON 事件结构 |
-| OpenHands | `OpenHands/OpenHands` | 候选 | 尚未完整核验无头 CLI 协议形态与本地轻量分发方式 |
+| OpenHands | `OpenHands/OpenHands` (`v1.54.0`) | 候选 | 具备 `--headless --json` 与 `openhands acp`，待核验 ACP 帧结构与本地轻量分发方式 |
 | Crush | `charmbracelet/crush` (`v1.0.0`) | 暂不接入 | `run` 非交互模式仅输出纯文本 stdout，无结构化 JSON / ACP 事件流 |
 | Aider | `Aider-AI/aider` | 暂不接入 | 无结构化 JSON / ACP 工具调用事件协议 |
 | Factory Droid / Auggie / Amp | 闭源商业 CLI | 暂不接入 | 缺少本机运行时或公开可核验的结构化协议细节 |
