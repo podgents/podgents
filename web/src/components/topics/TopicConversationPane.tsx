@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, MessageSquare, Monitor, PanelRight, Pencil, Search, Square, X } from "lucide-react";
+import { ArrowLeft, BookmarkCheck, ChevronDown, Maximize2, MessageSquare, Monitor, MoreHorizontal, PanelRight, Pencil, Search, Square, X } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
@@ -10,6 +10,9 @@ import { TopbarBotDock } from "@/components/shell/BotDock";
 import { NotificationBell } from "@/components/shell/NotificationCenter";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { Composer } from "@/components/topics/Composer";
+import { DecisionEditorDialog } from "@/components/topics/DecisionEditorDialog";
+import { DecisionLedgerDialog } from "@/components/topics/DecisionLedgerDialog";
+import { draftDecisionFromMessage, type DecisionDraftFromMessage } from "@/components/topics/decisionDisplay";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { ParticipantDialog } from "@/components/topics/ParticipantDialog";
@@ -26,13 +29,15 @@ import { deriveMessageDeliveries, interruptibleActiveRuns } from "@/components/t
 import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { Menu, MenuItem } from "@/components/ui/menu";
+import { SidebarTrigger, useOptionalSidebar } from "@/components/ui/sidebar";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
 import { useBelow } from "@/hooks/use-mobile";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import { useConversation } from "@/hooks/useConversation";
 import { useTopicTakeovers } from "@/hooks/useBot";
+import { useTopicDecisions } from "@/hooks/useTopicDecisions";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { useStageDisplayMode, useTopicRemoteStage } from "@/hooks/useTopicStage";
@@ -55,6 +60,7 @@ import { entityHref } from "@/lib/entityRoutes";
 import type { ClientConfig } from "@/lib/api";
 import type { Agent, Machine, Project, WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import { enqueueDraftSnippet } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -67,6 +73,7 @@ import {
   type MessageDeliveryMode,
   type ParticipantKind,
   type Topic,
+  type TopicDecision,
   type TopicStatus,
   type TopicUpdate,
   type TopicVisibility,
@@ -80,6 +87,7 @@ import type { PresenceState } from "@/lib/presence";
 import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
 import { applyWorkStates, describeWorkItems, type WorkProgress } from "@/lib/workQueue";
 import { useOptionalNotifications } from "@/providers/notifications";
+import type { TopicDrawerStageRequest } from "@/providers/topicDrawer";
 import { useUnread } from "@/providers/unread";
 import type { EventEnvelope } from "@contracts/event-envelope";
 
@@ -121,6 +129,12 @@ export interface TopicConversationPaneProps {
   embedded?: boolean;
   /** Initial open state for the right-hand TopicDetail column. */
   defaultDetailOpen?: boolean;
+  /** Optional imperative request to open the embedded live stage panel on a specific agent or surface. */
+  stageRequest?: TopicDrawerStageRequest | null;
+  /** Reports when either the embedded stage or detail side column is visible so a drawer host can resize. */
+  onSidePanelChange?: (open: boolean) => void;
+  /** Optional expand button placed in the header action row when embedded in a global drawer. */
+  onExpandFullPage?: (topicId: string) => void;
   /** Parent list loading/failure passed from split view. */
   listLoading?: boolean;
   listFailure?: ApiFailure | null;
@@ -166,6 +180,9 @@ export function TopicConversationPane({
   allowEmptyNewStage = false,
   embedded = false,
   defaultDetailOpen = false,
+  stageRequest = null,
+  onSidePanelChange,
+  onExpandFullPage,
   listLoading = false,
   listFailure = null,
   keepUnselected = false,
@@ -188,6 +205,7 @@ export function TopicConversationPane({
   const conversation = useConversation(config, topicId, stream);
   const runHistory = useTopicRunHistory(config, topicId, conversation.runs);
   const attachmentDraft = useAttachmentDraft(config);
+  const topicDecisions = useTopicDecisions(config, topicId);
   const topicResources = useTopicResources(config, topicId, conversation.messages.at(-1)?.id);
 
   const topic = conversation.topic;
@@ -245,22 +263,50 @@ export function TopicConversationPane({
   const [startingSubtopic, setStartingSubtopic] = useState(false);
   const [participantOpen, setParticipantOpen] = useState(false);
   const [conclusionOpen, setConclusionOpen] = useState(false);
+  const sidebar = useOptionalSidebar();
+  const touchExpandedSidebar = Boolean(sidebar?.fixedExpanded);
+  // Wide hoverless tablets keep the 232px sidebar expanded; collapse the split rail into a sheet below 960px
+  // so the conversation pane retains readable width instead of being squeezed to ~250-300px.
+  const narrowTouchTablet = useBelow(960);
+  const compactRail = !embedded && touchExpandedSidebar && narrowTouchTablet;
   // Embedded sheets omit the left topic rail, so side-by-side detail fits down to 860px.
-  const compactDetail = useBelow(embedded ? 860 : 1100);
+  const compactDetail = useBelow(embedded ? 860 : touchExpandedSidebar ? 1240 : 1100);
   const compactDetailRef = useRef(compactDetail);
   compactDetailRef.current = compactDetail;
   // A narrow embedded pane cannot show the detail column, so an initial detail request opens the drawer instead.
   const drawerStartsOpen = (compact: boolean) => embedded && defaultDetailOpen && compact;
   const [detailOpen, setDetailOpen] = useState(defaultDetailOpen);
-  const [stageOpen, setStageOpen] = useState(false);
+  const [stageOpen, setStageOpen] = useState(() => Boolean(stageRequest && !compactDetail));
   const [stageExpanded, setStageExpanded] = useState(false);
   const [stageDrawerOpen, setStageDrawerOpen] = useState(false);
-  const [selectedStageAgentId, setSelectedStageAgentId] = useState<string | null>(null);
-  const [stageSurface, setStageSurface] = useState<TopicStageSurface>("browser");
+  const [selectedStageAgentId, setSelectedStageAgentId] = useState<string | null>(
+    () => stageRequest?.agentId ?? null,
+  );
+  const [stageSurface, setStageSurface] = useState<TopicStageSurface>(() => stageRequest?.surface ?? "browser");
   const [takeoverTarget, setTakeoverTarget] = useState<{ takeoverId: string; sessionName: string } | null>(null);
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const dismissedLocalActivityRef = useRef(0);
+  const explicitStageLockRef = useRef<{ pendingTopic: boolean; activityAt: number }>({
+    pendingTopic: Boolean(stageRequest),
+    activityAt: 0,
+  });
+  const topicLoadedRef = useRef(Boolean(topic));
+  topicLoadedRef.current = Boolean(topic);
+  const latestLocalActivityAtRef = useRef(0);
   const [resourcesOpen, setResourcesOpen] = useState(false);
+  const [decisionsOpen, setDecisionsOpen] = useState(false);
+  const [decisionEditor, setDecisionEditor] = useState<{
+    open: boolean;
+    decision: TopicDecision | null;
+    draft: DecisionDraftFromMessage | null;
+  }>({ open: false, decision: null, draft: null });
+  const [jumpTarget, setJumpTarget] = useState<{ messageId: string; nonce: number } | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const pendingCrossTopicJumpRef = useRef<{ topicId: string; messageId?: string; sequence?: number } | null>(null);
+  const decisionWithdrawCursorRef = useRef(0);
+  const decisionScopeRef = useRef(topicDecisions.scope);
+  decisionScopeRef.current = topicDecisions.scope;
   const [drawerOpen, setDrawerOpen] = useState(() => drawerStartsOpen(compactDetail));
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
@@ -287,9 +333,185 @@ export function TopicConversationPane({
     setTakeoverTarget(null);
     setTakeoverBusyId(null);
     dismissedLocalActivityRef.current = 0;
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: 0 };
     setSearching(false);
     setQuery("");
+    setDecisionsOpen(false);
+    setDecisionEditor({ open: false, decision: null, draft: null });
+    setJumpTarget(null);
+    setHighlightedMessageId(null);
+    decisionWithdrawCursorRef.current = stream.cursor;
   }, [embedded, defaultDetailOpen, topicId]);
+
+  // Apply explicit live-stage focus requests (e.g. from the topbar status icon) after topic resets settle.
+  useEffect(() => {
+    if (!stageRequest) return;
+    explicitStageLockRef.current = {
+      pendingTopic: !topicLoadedRef.current,
+      activityAt: latestLocalActivityAtRef.current,
+    };
+    if (stageRequest.agentId) setSelectedStageAgentId(stageRequest.agentId);
+    if (stageRequest.surface) setStageSurface(stageRequest.surface);
+    if (stageDisplayMode === "embedded") {
+      if (compactDetailRef.current) {
+        setStageDrawerOpen(true);
+      } else {
+        setDetailOpen(false);
+        setStageOpen(true);
+      }
+    }
+  }, [stageRequest, stageDisplayMode, topicId]);
+
+  useEffect(() => {
+    if (stream.cursor <= decisionWithdrawCursorRef.current) return;
+    const fresh = stream.events.filter((event) => event.sequence > decisionWithdrawCursorRef.current);
+    decisionWithdrawCursorRef.current = stream.cursor;
+    if (!topicId) return;
+    const subtopicIds = new Set(topic?.subtopics.map((item) => item.id) ?? []);
+    const affected = fresh.some(
+      (event) =>
+        event.type === "message.withdrawn" &&
+        event.subject?.topic_id &&
+        (event.subject.topic_id === topicId || subtopicIds.has(event.subject.topic_id)),
+    );
+    if (affected) topicDecisions.reload();
+  }, [stream.events, stream.cursor, topicId, topic, topicDecisions.reload]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  const decisionCountsByMessage = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of topicDecisions.items) {
+      if (!item.source_message_id || item.source_restricted) continue;
+      if (item.source_topic_id && topic && item.source_topic_id !== topic.id) continue;
+      counts.set(item.source_message_id, (counts.get(item.source_message_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [topicDecisions.items, topic]);
+
+  const activeDecisionCount = useMemo(
+    () => topicDecisions.items.filter((item) => item.status === "active").length,
+    [topicDecisions.items],
+  );
+
+  const triggerMessageJump = useCallback((messageId: string) => {
+    setJumpTarget((prev) => ({ messageId, nonce: (prev?.nonce ?? 0) + 1 }));
+    setHighlightedMessageId(messageId);
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId((current) => (current === messageId ? null : current));
+      highlightTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const jumpToLocalMessage = useCallback(
+    async (messageId?: string, sequence?: number) => {
+      if (searching) {
+        setSearching(false);
+        setQuery("");
+      }
+      const existing = conversation.messages.find(
+        (item) => (messageId && item.id === messageId) || (sequence && item.sequence === sequence),
+      );
+      if (existing) {
+        triggerMessageJump(existing.id);
+        return;
+      }
+      if (sequence && sequence > 0) {
+        const found = await conversation.actions.loadUntilSequence(sequence);
+        if (found) {
+          if (messageId) {
+            triggerMessageJump(messageId);
+          } else {
+            pendingCrossTopicJumpRef.current = topic ? { topicId: topic.id, sequence } : null;
+          }
+          return;
+        }
+      }
+      toast({ message: t("decision.sourceMissing") });
+    },
+    [searching, conversation.messages, conversation.actions, triggerMessageJump, topic, toast, t],
+  );
+
+  useEffect(() => {
+    const pending = pendingCrossTopicJumpRef.current;
+    if (!pending || !topic || pending.topicId !== topic.id || conversation.loading) return;
+    const matched = conversation.messages.find(
+      (item) =>
+        (pending.messageId && item.id === pending.messageId) ||
+        (pending.sequence && item.sequence === pending.sequence),
+    );
+    if (matched) {
+      pendingCrossTopicJumpRef.current = null;
+      triggerMessageJump(matched.id);
+      return;
+    }
+    if (pending.sequence && conversation.hasEarlier && !conversation.loadingEarlier) {
+      void conversation.actions.loadUntilSequence(pending.sequence).then((found) => {
+        if (!found) {
+          pendingCrossTopicJumpRef.current = null;
+          toast({ message: t("decision.sourceMissing") });
+        }
+      });
+    } else if (!conversation.hasEarlier) {
+      pendingCrossTopicJumpRef.current = null;
+      toast({ message: t("decision.sourceMissing") });
+    }
+  }, [
+    topic,
+    conversation.loading,
+    conversation.messages,
+    conversation.hasEarlier,
+    conversation.loadingEarlier,
+    conversation.actions,
+    triggerMessageJump,
+    toast,
+    t,
+  ]);
+
+  const handleJumpToDecisionSource = useCallback(
+    (decision: TopicDecision) => {
+      if (decision.source_restricted) return;
+      setDrawerOpen(false);
+      setDecisionsOpen(false);
+      if (decision.source_topic_id && topic && decision.source_topic_id !== topic.id) {
+        pendingCrossTopicJumpRef.current = {
+          topicId: decision.source_topic_id,
+          messageId: decision.source_message_id,
+          sequence: decision.source_sequence,
+        };
+        onSelectTopic(decision.source_topic_id);
+        return;
+      }
+      void jumpToLocalMessage(decision.source_message_id, decision.source_sequence);
+    },
+    [topic, onSelectTopic, jumpToLocalMessage],
+  );
+
+  const openCreateDecision = useCallback(() => {
+    setDecisionsOpen(false);
+    setDecisionEditor({ open: true, decision: null, draft: null });
+  }, []);
+
+  const openRecordDecisionFromMessage = useCallback(
+    (message: Message) => {
+      setDecisionEditor({
+        open: true,
+        decision: null,
+        draft: draftDecisionFromMessage(message, currentUserId),
+      });
+    },
+    [currentUserId],
+  );
+
+  const openEditDecision = useCallback((decision: TopicDecision) => {
+    setDecisionsOpen(false);
+    setDecisionEditor({ open: true, decision, draft: null });
+  }, []);
 
   const canConclude = useMemo(() => {
     if (!topic || !currentUserId) return undefined;
@@ -363,6 +585,7 @@ export function TopicConversationPane({
     setWithdrawingMessageId(message.id);
     try {
       await conversation.actions.withdraw(message.id);
+      topicDecisions.reload();
       if (message.body?.trim()) {
         setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
       }
@@ -790,6 +1013,7 @@ export function TopicConversationPane({
 
   const hasActiveLocalTopicSession = topicLocalSessions.some((s) => s.active);
   const latestLocalActivityAt = topicLocalSessions.reduce((max, item) => Math.max(max, item.updatedAt ?? 0), 0);
+  latestLocalActivityAtRef.current = latestLocalActivityAt;
   const useNativeFloatingStage = Boolean(isLocalDesktopHost && desktopBridge && stageDisplayMode === "window");
 
   const prevStageModeRef = useRef<StageDisplayMode>(stageDisplayMode);
@@ -809,10 +1033,23 @@ export function TopicConversationPane({
   }, [useNativeFloatingStage]);
 
   // Follow fresh local browser/desktop/vdesktop activity when the embedded topic stage panel is already open,
-  // without popping open a collapsed sidebar or floating overlay automatically.
+  // preserving explicit session picks until genuinely newer activity arrives.
   useEffect(() => {
     if (!topic || stageDisplayMode !== "embedded") return;
-    if (!hasActiveLocalTopicSession || latestLocalActivityAt <= dismissedLocalActivityRef.current) return;
+    if (!hasActiveLocalTopicSession) return;
+    if (explicitStageLockRef.current.pendingTopic) {
+      explicitStageLockRef.current = {
+        pendingTopic: false,
+        activityAt: latestLocalActivityAt,
+      };
+      return;
+    }
+    if (
+      latestLocalActivityAt <= dismissedLocalActivityRef.current ||
+      latestLocalActivityAt <= explicitStageLockRef.current.activityAt
+    ) {
+      return;
+    }
     const newest = topicLocalSessions.find((s) => s.active);
     if (!newest) return;
     if (newest.agentId) setSelectedStageAgentId(newest.agentId);
@@ -820,6 +1057,16 @@ export function TopicConversationPane({
     else if (newest.kind === "desktop") setStageSurface("desktop");
     else if (newest.kind === "browser") setStageSurface("browser");
   }, [topic, stageDisplayMode, hasActiveLocalTopicSession, latestLocalActivityAt, topicLocalSessions]);
+
+  const handleSelectStageAgent = useCallback((agentId: string) => {
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: latestLocalActivityAtRef.current };
+    setSelectedStageAgentId(agentId);
+  }, []);
+
+  const handleSelectStageSurface = useCallback((surface: TopicStageSurface) => {
+    explicitStageLockRef.current = { pendingTopic: false, activityAt: latestLocalActivityAtRef.current };
+    setStageSurface(surface);
+  }, []);
 
   const primaryActiveTakeover = useMemo(() => {
     if (takeoverTarget?.takeoverId) {
@@ -1284,10 +1531,26 @@ export function TopicConversationPane({
     hasActiveLocalTopicSession || remoteStage.youAreController || remoteStage.streamState === "live" || stageHasPendingTakeover;
 
   const failure = conversation.failure ?? listFailure;
+  const quoteToDraft = useCallback(
+    (snippet: { text: string; mentionName?: string }, closeDrawer = false) => {
+      if (!topic) return;
+      enqueueDraftSnippet(topic.id, snippet);
+      toast({ message: t("run.changes.quotedToast") });
+      if (closeDrawer) setDrawerOpen(false);
+    },
+    [topic, toast, t],
+  );
+  const handleReviewed = useCallback(() => {
+    toast({ message: t("run.changes.reviewedToast") });
+  }, [toast, t]);
   const detailVisible = detailOpen && !compactDetail && !showEmbeddedStageColumn;
   const resourcesPending = Boolean(topic) && !topicResources.settled;
   const detailPending = detailVisible && Boolean(topicId) && !conversation.failure && (!topic || resourcesPending);
   const showDetailColumn = !isCreating && detailVisible && Boolean(topicId) && (Boolean(topic) || detailPending);
+
+  useEffect(() => {
+    onSidePanelChange?.(showEmbeddedStageColumn || showDetailColumn);
+  }, [onSidePanelChange, showEmbeddedStageColumn, showDetailColumn]);
   const showNewStage =
     isCreating || (allowEmptyNewStage && !topicId && !keepUnselected && !failure && !conversation.loading && !listLoading);
 
@@ -1297,6 +1560,7 @@ export function TopicConversationPane({
         className={cn(
           "chat-layout",
           embedded && "no-rail",
+          compactRail && "is-compact-rail",
           showEmbeddedStageColumn ? "has-stage" : !showDetailColumn && "no-detail",
         )}
         data-stream-status={stream.status}
@@ -1307,11 +1571,14 @@ export function TopicConversationPane({
 
         <section className="chat" aria-label={showNewStage ? t("topics.new") : (topic?.title ?? t("nav.topics"))}>
           {showNewStage ? (
-            <div className="chat-head chat-head-minimal desk:hidden">
+            <div
+              data-compact-rail={compactRail ? "true" : undefined}
+              className={cn("chat-head chat-head-minimal", !compactRail && "desk:hidden")}
+            >
               <div className="chat-title">
                 <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} />
                 {onOpenRail ? (
-                  <span className="desk:hidden">
+                  <span className={cn(!compactRail && "desk:hidden")}>
                     <button
                       type="button"
                       className="icon-btn"
@@ -1323,7 +1590,7 @@ export function TopicConversationPane({
                     </button>
                   </span>
                 ) : null}
-                <div className="right">
+                <div className="right desk:hidden">
                   <TopbarBotDock compact />
                   <NotificationBell />
                 </div>
@@ -1332,11 +1599,11 @@ export function TopicConversationPane({
           ) : (
             <div className="chat-head">
               <div className="chat-title">
-                {!embedded ? <SidebarTrigger className="desk:hidden" aria-label={t("nav.workspace")} /> : null}
+                {!embedded ? <SidebarTrigger className="chat-nav-btn desk:hidden" aria-label={t("nav.workspace")} /> : null}
                 {parentTopicId ? (
                   <button
                     type="button"
-                    className="icon-btn"
+                    className="icon-btn chat-nav-btn"
                     aria-label={t("chat.back")}
                     title={t("chat.back")}
                     onClick={() => onSelectTopic(parentTopicId)}
@@ -1345,7 +1612,7 @@ export function TopicConversationPane({
                   </button>
                 ) : null}
                 {onOpenRail ? (
-                  <span className="desk:hidden">
+                  <span className={cn("chat-nav-btn", !compactRail && "desk:hidden", parentTopicId && !compactRail && "hidden")}>
                     <button
                       type="button"
                       className="icon-btn"
@@ -1393,6 +1660,7 @@ export function TopicConversationPane({
                     ) : null}
                   </div>
                 )}
+                {topic || !embedded ? <span aria-hidden="true" className="chat-row-break" /> : null}
                 {topic ? (
                   <TopicStatusMenu
                     status={topic.status}
@@ -1483,38 +1751,69 @@ export function TopicConversationPane({
                     )}
                   </button>
                 ) : null}
+                {!embedded || (topic && stageAgents.length > 0) ? (
+                  <div
+                    data-has-stage={topic && stageAgents.length > 0 ? "true" : undefined}
+                    className={cn(
+                      "chat-secondary-actions flex items-center",
+                      !(topic && stageAgents.length > 0) && "desk:hidden",
+                    )}
+                  >
+                    {!embedded ? (
+                      <span className="inline-flex items-center gap-0.5 desk:hidden">
+                        <TopbarBotDock compact />
+                        <NotificationBell />
+                      </span>
+                    ) : null}
+                    {topic && stageAgents.length > 0 ? (
+                      <button
+                        type="button"
+                        className={cn("icon-btn relative", stageButtonPressed && "is-on")}
+                        title={t("chat.stage.title")}
+                        aria-label={t("chat.stage.title")}
+                        aria-pressed={stageButtonPressed}
+                        onClick={handleToggleStageButton}
+                      >
+                        <Monitor className="ic" aria-hidden="true" />
+                        {stageHasLiveDot ? (
+                          <span
+                            className={cn(
+                              "absolute right-1.5 top-1.5 size-1.5 rounded-full",
+                              stageHasPendingTakeover ? "bg-warn" : "bg-brand-500",
+                            )}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="right">
-                  {!embedded ? (
-                    <span className="inline-flex items-center gap-1 desk:hidden">
-                      <TopbarBotDock compact />
-                      <NotificationBell />
-                    </span>
-                  ) : null}
-                  {topic && stageAgents.length > 0 ? (
+                  {topic ? (
                     <button
                       type="button"
-                      className={cn("icon-btn relative", stageButtonPressed && "is-on")}
-                      title={t("chat.stage.title")}
-                      aria-label={t("chat.stage.title")}
-                      aria-pressed={stageButtonPressed}
-                      onClick={handleToggleStageButton}
+                      data-slot="header-decisions-button"
+                      className={cn("icon-btn relative", decisionsOpen && "is-on")}
+                      title={t("detail.decisions")}
+                      aria-label={t("detail.decisions")}
+                      aria-pressed={decisionsOpen}
+                      onClick={() => setDecisionsOpen(true)}
                     >
-                      <Monitor className="ic" aria-hidden="true" />
-                      {stageHasLiveDot ? (
+                      <BookmarkCheck className="ic" aria-hidden="true" />
+                      {activeDecisionCount > 0 ? (
                         <span
-                          className={cn(
-                            "absolute right-1.5 top-1.5 size-1.5 rounded-full",
-                            stageHasPendingTakeover ? "bg-warn" : "bg-brand-500",
-                          )}
+                          className="absolute right-1 top-1 min-w-[14px] rounded-full bg-brand-500 px-1 text-center text-[9px] font-semibold leading-[14px] tabular-nums text-white"
                           aria-hidden="true"
-                        />
+                        >
+                          {activeDecisionCount > 9 ? "9+" : activeDecisionCount}
+                        </span>
                       ) : null}
                     </button>
                   ) : null}
                   {topic ? (
                     <button
                       type="button"
-                      className={cn("icon-btn", searching && "is-on")}
+                      className={cn("icon-btn chat-search-desktop", searching && "is-on")}
                       title={t("chat.search")}
                       aria-label={t("chat.search")}
                       aria-pressed={searching}
@@ -1546,6 +1845,76 @@ export function TopicConversationPane({
                   >
                     <PanelRight className="ic" aria-hidden="true" />
                   </button>
+                  {topic || (onOpenRail && parentTopicId) ? (
+                    <span className="inline-flex desk:hidden">
+                      <Menu
+                        align="end"
+                        panelClassName="min-w-[180px]"
+                        trigger={({ open }) => (
+                          <button
+                            type="button"
+                            className={cn("icon-btn", (open || searching) && "is-on")}
+                            title={t("common.more")}
+                            aria-label={t("common.more")}
+                            aria-expanded={open}
+                          >
+                            <MoreHorizontal className="ic" aria-hidden="true" />
+                          </button>
+                        )}
+                      >
+                        {({ close }) => (
+                          <>
+                            {topic ? (
+                              <MenuItem
+                                icon={<Search className="ic" aria-hidden="true" />}
+                                active={searching}
+                                onSelect={() => {
+                                  close();
+                                  setSearching((value) => !value);
+                                  setQuery("");
+                                }}
+                              >
+                                {t("chat.search")}
+                              </MenuItem>
+                            ) : null}
+                            {topic && canManage ? (
+                              <MenuItem
+                                icon={<Pencil className="ic" aria-hidden="true" />}
+                                onSelect={() => {
+                                  close();
+                                  startRename();
+                                }}
+                              >
+                                {t("topic.rename")}
+                              </MenuItem>
+                            ) : null}
+                            {onOpenRail && parentTopicId ? (
+                              <MenuItem
+                                icon={<MessageSquare className="ic" aria-hidden="true" />}
+                                onSelect={() => {
+                                  close();
+                                  onOpenRail();
+                                }}
+                              >
+                                {t("nav.topics")}
+                              </MenuItem>
+                            ) : null}
+                          </>
+                        )}
+                      </Menu>
+                    </span>
+                  ) : null}
+                  {embedded && onExpandFullPage && topic ? (
+                    <button
+                      type="button"
+                      className="icon-btn hidden desk:inline-flex"
+                      title={t("topics.drawer.expandPage")}
+                      aria-label={t("topics.drawer.expandPage")}
+                      onClick={() => onExpandFullPage(topic.id)}
+                    >
+                      <Maximize2 className="ic" aria-hidden="true" />
+                    </button>
+                  ) : null}
                   {onClose ? (
                     <button
                       type="button"
@@ -1708,6 +2077,12 @@ export function TopicConversationPane({
                   await conversation.actions.send(text, { mentions });
                   onTopicMutated?.();
                 }}
+                onRecordDecision={openRecordDecisionFromMessage}
+                decisionCountsByMessage={decisionCountsByMessage}
+                onOpenDecisions={() => setDecisionsOpen(true)}
+                jumpTarget={jumpTarget}
+                highlightedMessageId={highlightedMessageId}
+                onQuoteToDraft={(snippet) => quoteToDraft(snippet)}
               />
               <div className="chat-composer" ref={composerRef}>
                 <Composer
@@ -1762,12 +2137,12 @@ export function TopicConversationPane({
           <TopicStagePanel
             agents={stageAgents}
             selectedAgentId={effectiveStageAgent?.id ?? null}
-            onSelectAgent={setSelectedStageAgentId}
+            onSelectAgent={handleSelectStageAgent}
             displayMode={stageDisplayMode}
             onDisplayModeChange={handleStageModeChange}
             surface={resolvedStageSurface}
             surfaces={availableSurfaces}
-            onSurfaceChange={setStageSurface}
+            onSurfaceChange={handleSelectStageSurface}
             remoteStage={remoteStage}
             onExpand={() => setStageExpanded(true)}
             onSaveScreenshot={() => void handleSaveStageScreenshot()}
@@ -1782,6 +2157,11 @@ export function TopicConversationPane({
             runHistory={runHistory}
             onOpenRun={(id) => onOpenRun(topic.id, id)}
             projectName={topic.project_id ? projectName(topic.project_id) : undefined}
+            decisions={topicDecisions}
+            onCreateDecision={openCreateDecision}
+            onEditDecision={openEditDecision}
+            onOpenDecisions={() => setDecisionsOpen(true)}
+            onJumpToDecisionSource={handleJumpToDecisionSource}
             resources={topicResources}
             config={config}
             onPreviewAttachment={onPreviewAttachment}
@@ -1799,6 +2179,8 @@ export function TopicConversationPane({
             onOpenSubtopic={onSelectTopic}
             onInvite={() => setParticipantOpen(true)}
             onConclusion={() => setConclusionOpen(true)}
+            onQuoteToDraft={(snippet) => quoteToDraft(snippet)}
+            onReviewed={handleReviewed}
           />
         ) : detailPending ? (
           <TopicDetailSkeleton />
@@ -1811,10 +2193,10 @@ export function TopicConversationPane({
           topicTitle={topic.title}
           agent={effectiveStageAgent}
           agents={stageAgents}
-          onSelectAgent={setSelectedStageAgentId}
+          onSelectAgent={handleSelectStageAgent}
           surface={resolvedStageSurface}
           surfaces={availableSurfaces}
-          onSurfaceChange={setStageSurface}
+          onSurfaceChange={handleSelectStageSurface}
           remoteStage={remoteStage}
           onDockEmbedded={() => handleStageModeChange("embedded")}
           onToggleExpanded={(next) => {
@@ -1835,12 +2217,12 @@ export function TopicConversationPane({
             className="border-l-0"
             agents={stageAgents}
             selectedAgentId={effectiveStageAgent?.id ?? null}
-            onSelectAgent={setSelectedStageAgentId}
+            onSelectAgent={handleSelectStageAgent}
             displayMode={stageDisplayMode}
             onDisplayModeChange={handleStageModeChange}
             surface={resolvedStageSurface}
             surfaces={availableSurfaces}
-            onSurfaceChange={setStageSurface}
+            onSurfaceChange={handleSelectStageSurface}
             remoteStage={remoteStage}
             onExpand={() => {
               setStageDrawerOpen(false);
@@ -1911,6 +2293,44 @@ export function TopicConversationPane({
         onDownload={onDownloadAttachment}
       />
 
+      {topic ? (
+        <DecisionLedgerDialog
+          open={decisionsOpen}
+          onClose={() => setDecisionsOpen(false)}
+          state={topicDecisions}
+          directory={directory}
+          onCreate={openCreateDecision}
+          onEdit={openEditDecision}
+          onJumpToSource={handleJumpToDecisionSource}
+        />
+      ) : null}
+
+      {topic ? (
+        <DecisionEditorDialog
+          open={decisionEditor.open}
+          config={config}
+          topicId={topic.id}
+          topicTitle={topic.title}
+          currentUserId={currentUserId}
+          people={people}
+          decision={decisionEditor.decision}
+          draft={decisionEditor.draft}
+          onClose={() => setDecisionEditor({ open: false, decision: null, draft: null })}
+          onSaved={(saved, created, requestScope) => {
+            if (requestScope !== decisionScopeRef.current) return;
+            topicDecisions.upsert(saved, requestScope);
+            setDecisionEditor({ open: false, decision: null, draft: null });
+            toast({ message: t(created ? "decision.createdToast" : "decision.updatedToast") });
+          }}
+          onDeleted={(deletedId, requestScope) => {
+            if (requestScope !== decisionScopeRef.current) return;
+            topicDecisions.remove(deletedId, requestScope);
+            setDecisionEditor({ open: false, decision: null, draft: null });
+            toast({ message: t("decision.deletedToast") });
+          }}
+        />
+      ) : null}
+
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title={t("chat.detail")}>
         {!showNewStage && topic && !resourcesPending ? (
           <TopicDetail
@@ -1921,6 +2341,20 @@ export function TopicConversationPane({
             runHistory={runHistory}
             onOpenRun={(id) => onOpenRun(topic.id, id)}
             projectName={topic.project_id ? projectName(topic.project_id) : undefined}
+            decisions={topicDecisions}
+            onCreateDecision={() => {
+              setDrawerOpen(false);
+              openCreateDecision();
+            }}
+            onEditDecision={(decision) => {
+              setDrawerOpen(false);
+              openEditDecision(decision);
+            }}
+            onOpenDecisions={() => {
+              setDrawerOpen(false);
+              setDecisionsOpen(true);
+            }}
+            onJumpToDecisionSource={handleJumpToDecisionSource}
             resources={topicResources}
             config={config}
             onPreviewAttachment={onPreviewAttachment}
@@ -1950,6 +2384,8 @@ export function TopicConversationPane({
               setDrawerOpen(false);
               setConclusionOpen(true);
             }}
+            onQuoteToDraft={(snippet) => quoteToDraft(snippet, true)}
+            onReviewed={handleReviewed}
           />
         ) : topic ? (
           <TopicDetailSkeleton className="is-inline" />

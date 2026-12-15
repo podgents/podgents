@@ -197,10 +197,11 @@ func (s *Server) Routes() http.Handler {
 	router := chi.NewRouter()
 	router.Use(s.withRequestContext)
 	router.Use(s.securityHeaders)
-	router.Use(s.recoverPanic)
 	router.Use(s.logRequests)
-	// Innermost: the access log keeps recording the encoded bytes that actually reach the client.
+	// Wrap compression outside panic recovery so panics become 500 error responses before
+	// gzipWriter commits headers, while the access log still records encoded wire bytes.
 	router.Use(s.compressJSON)
+	router.Use(s.recoverPanic)
 
 	router.Get("/healthz", s.handleHealth)
 	router.Get("/readyz", s.handleReady)
@@ -357,6 +358,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/files/{file_id}/content", point(v1.PermFileDownload), s.handleDownloadFile)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/search", point(v1.PermTopicMessage), s.handleWorkspaceSearch)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/triage", human(), s.handleListTriage)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/repos", point(v1.PermRepoRead), s.handleListRepositories)
 
@@ -500,6 +502,11 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}", point(v1.PermTopicMessage), s.handleGetMessage)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/attachments", point(v1.PermTopicMessage), s.handleListTopicAttachments)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/resources", point(v1.PermTopicMessage), s.handleListTopicResources)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/decisions", point(v1.PermTopicMessage), s.handleListTopicDecisions)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/decisions", point(v1.PermTopicMessage), s.handleCreateTopicDecision)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/decisions/{decision_id}", point(v1.PermTopicMessage), s.handleGetTopicDecision)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/topics/{topic_id}/decisions/{decision_id}", point(v1.PermTopicMessage), s.handleUpdateTopicDecision)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/topics/{topic_id}/decisions/{decision_id}", point(v1.PermTopicMessage), s.handleDeleteTopicDecision)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/messages", point(v1.PermTopicMessage), s.handlePostMessage)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/withdraw", point(v1.PermTopicMessage), s.handleWithdrawMessage)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/interactions/{block_id}/submit", point(v1.PermTopicMessage), s.handleSubmitMessageInteraction)
@@ -535,6 +542,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", noExternal(v1.PermAutomationManage), s.handleRunWorkflow)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", point(v1.PermAutomationManage), s.handleListWorkflowRuns)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}/runs/{run_id}", point(v1.PermAutomationManage), s.handleGetWorkflowRun)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/runs/{run_id}/shadow", noExternal(v1.PermAutomationManage), s.handleShadowRun)
 
 			// Workspace-level public link candidates: picked directly in the project form and recorded automatically on save.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/links", point(v1.PermProjectRead), s.handleListWorkspaceLinks)
@@ -641,9 +649,20 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ingresses/{ingress_id}/verify", point(v1.PermIngressManage), s.handleVerifyIngress)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ingresses/{ingress_id}/apply", point(v1.PermIngressManage), s.handleApplyIngress)
 
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-providers", point(v1.PermInfraRead), s.handleListDNSProviders)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-credentials", point(v1.PermInfraRead), s.handleListDNSCredentials)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/dns-credentials", point(v1.PermCertManage), s.handleCreateDNSCredential)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermInfraRead), s.handleGetDNSCredential)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermCertManage), s.handleUpdateDNSCredential)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermCertManage), s.handleDeleteDNSCredential)
+
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/certificates", point(v1.PermInfraRead), s.handleListCertificates)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates", point(v1.PermCertManage), s.handleImportCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/issue", point(v1.PermCertManage), s.handleIssueCertificate)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermInfraRead), s.handleGetCertificate)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermCertManage), s.handleUpdateCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/{certificate_id}/renew", point(v1.PermCertManage), s.handleRenewCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/{certificate_id}/sync", point(v1.PermCertManage), s.handleSyncCertificate)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermCertManage), s.handleDeleteCertificate)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps", point(v1.PermAppRead), s.handleListApps)

@@ -1,4 +1,4 @@
-import { ArrowRightLeft, CircleStop, GitBranch, Repeat2, Sparkles, type LucideIcon } from "lucide-react";
+import { ArrowRightLeft, CircleStop, UserCheck, GitBranch, Repeat2, Sparkles, type LucideIcon } from "lucide-react";
 
 import type { WorkflowStep } from "@/lib/workflows";
 import { cn } from "@/lib/cn";
@@ -8,6 +8,7 @@ const BEAD_TONES: Record<string, { icon: LucideIcon; color: string }> = {
   condition: { icon: GitBranch, color: "var(--sky)" },
   loop: { icon: Repeat2, color: "var(--plum)" },
   break: { icon: CircleStop, color: "var(--amber)" },
+  human_gate: { icon: UserCheck, color: "var(--amber)" },
   handoff: { icon: ArrowRightLeft, color: "var(--jade)" },
 };
 

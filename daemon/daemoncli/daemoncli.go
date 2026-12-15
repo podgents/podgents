@@ -222,19 +222,20 @@ func newDetector(cfg config.Config) *tools.Detector {
 	}
 	paths[tools.Pi] = ""
 	detector := tools.New(paths, cfg.MinVersions, cfg.ToolTimeout)
-	detector.LookPath = desktopUserResolver(cfg).LookPath
+	resolver := desktopUserResolver(cfg)
+	detector.LookPath = resolver.LookPath
+	detector.PathResolver = resolver
 	return detector
 }
 
 // desktopUserResolver keeps the app's own launcher directory out of lookups: the app puts it on
 // PATH, and it must not stand in for a copy the user installed.
 func desktopUserResolver(cfg config.Config) *tools.PathResolver {
-	resolver := tools.NewPathResolver()
-	resolver.LookPathDirect = nil
+	var skipDirs []string
 	if bundled := strings.TrimSpace(cfg.Tools.Pi); bundled != "" {
-		resolver.SkipDirs = []string{filepath.Dir(bundled)}
+		skipDirs = []string{filepath.Dir(bundled)}
 	}
-	return resolver
+	return tools.DefaultPathResolver().CloneWithSkipDirs(skipDirs...)
 }
 
 // newRegistry resolves tool executables for runs. Inside the desktop app the app's own launcher
@@ -250,7 +251,9 @@ func newRegistry(cfg config.Config) *toolchain.Registry {
 	}
 	paths[tools.Pi] = ""
 	registry := toolchain.NewRegistry(paths)
-	registry.SetLookPath(desktopUserResolver(cfg).LookPath)
+	resolver := desktopUserResolver(cfg)
+	registry.SetLookPath(resolver.LookPath)
+	registry.SetPathResolver(resolver)
 	return registry
 }
 
@@ -365,6 +368,7 @@ func runTools(args []string) error {
 	if err != nil {
 		return err
 	}
+	tools.DefaultPathResolver().InheritProcessPath()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	detector := newDetector(cfg)
@@ -612,6 +616,10 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		return err
 	}
 	defer closeLog()
+	// Enrich the daemon's own PATH from the user's login shell and platform fallbacks once at
+	// startup so git, Docker, tool probes, and all agent subprocesses inherit user toolchains
+	// even when launched from launchd, systemd, or a GUI app bundle.
+	tools.DefaultPathResolver().InheritProcessPath()
 	// Workspace repo cache: put a git entry point first on the tool process PATH.
 	// Agents still run `git clone` normally; the platform uses it to reuse bare
 	// mirrors and materialize worktrees; without the shim it degrades to a plain clone.
@@ -1098,6 +1106,7 @@ func runInfra(args []string) error {
 	if err != nil {
 		return err
 	}
+	tools.DefaultPathResolver().InheritProcessPath()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 

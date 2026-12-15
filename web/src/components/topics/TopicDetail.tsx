@@ -12,12 +12,15 @@ import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { agentWho } from "@/lib/agentIdentity";
 import { formatTokens, usageShares, usageTotal } from "@/lib/conversationFormat";
-import type { ParticipantKind, Run, Topic, TopicMode, TopicStatus, TopicVisibility } from "@/lib/conversation";
+import type { ParticipantKind, Run, Topic, TopicDecision, TopicMode, TopicStatus, TopicVisibility } from "@/lib/conversation";
 import type { MessageAttachment } from "@/lib/conversation";
 import type { ClientConfig } from "@/lib/api";
+import type { TopicDecisionsState } from "@/hooks/useTopicDecisions";
 import type { TopicResourcesState } from "@/hooks/useTopicResources";
 import { cn } from "@/lib/cn";
 import type { TopicRunHistory as RunHistoryState } from "@/hooks/useTopicRunHistory";
+import { TopicChanges } from "./TopicChanges";
+import { TopicDecisions } from "./TopicDecisions";
 import { TopicRunHistory } from "./TopicRunHistory";
 import { TopicResources } from "./TopicResources";
 import { TopicStatusMenu } from "./TopicStatusMenu";
@@ -52,6 +55,12 @@ export interface TopicDetailProps {
   projects?: Array<{ id: string; name: string }>;
   onStatusChange: (status: TopicStatus) => void;
   onOwnerChange?: (owner: { kind: ParticipantKind; id: string }) => void;
+  /** Recorded decisions in this topic's ledger; when omitted, no decisions section. */
+  decisions?: TopicDecisionsState;
+  onCreateDecision?: () => void;
+  onEditDecision?: (decision: TopicDecision) => void;
+  onOpenDecisions?: () => void;
+  onJumpToDecisionSource?: (decision: TopicDecision) => void;
   /** Files and links the topic produced; when omitted, no resources section. */
   resources?: TopicResourcesState;
   config?: ClientConfig;
@@ -65,6 +74,8 @@ export interface TopicDetailProps {
   onOpenSubtopic: (topicId: string) => void;
   onInvite: () => void;
   onConclusion: () => void;
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void;
+  onReviewed?: () => void;
   className?: string;
 }
 
@@ -92,6 +103,11 @@ export function TopicDetail({
   projects,
   onStatusChange,
   onOwnerChange,
+  decisions,
+  onCreateDecision,
+  onEditDecision,
+  onOpenDecisions,
+  onJumpToDecisionSource,
   resources,
   config,
   onPreviewAttachment,
@@ -103,6 +119,8 @@ export function TopicDetail({
   onOpenSubtopic,
   onInvite,
   onConclusion,
+  onQuoteToDraft,
+  onReviewed,
   className,
 }: TopicDetailProps) {
   const { t } = useI18n();
@@ -283,7 +301,7 @@ export function TopicDetail({
                 )}
               </Menu>
             ) : topic.project_id && projectName ? (
-              <EntityLink kind="project" id={topic.project_id} name={projectName} variant="plain" className="detail-meta-item hover:text-brand-soft-ink">
+              <EntityLink kind="project" id={topic.project_id} name={projectName} variant="plain" className="detail-meta-item hover:text-brand-soft">
                 <Folder className="meta-ic" aria-hidden="true" />
                 <span className="truncate">{projectName}</span>
               </EntityLink>
@@ -475,6 +493,17 @@ export function TopicDetail({
         </div>
       </section>
 
+      {decisions ? (
+        <TopicDecisions
+          state={decisions}
+          directory={directory}
+          onCreate={onCreateDecision}
+          onEdit={onEditDecision}
+          onOpenAll={onOpenDecisions}
+          onJumpToSource={onJumpToDecisionSource}
+        />
+      ) : null}
+
       <section className="detail-sec">
         <h4>
           {t("detail.subtopics")}
@@ -576,6 +605,19 @@ export function TopicDetail({
           </dl>
         </section>
       ) : null}
+
+      <TopicChanges
+        topicId={topic.id}
+        workspaceId={config?.workspaceId}
+        runs={runs}
+        directory={directory}
+        hasMoreHistory={runHistory.hasMore}
+        loadingMoreHistory={runHistory.loading}
+        onLoadMoreHistory={() => void runHistory.loadMore()}
+        onOpenRun={onOpenRun}
+        onQuoteToDraft={onQuoteToDraft}
+        onReviewed={onReviewed}
+      />
 
       <TopicRunHistory history={runHistory} directory={directory} onOpenRun={onOpenRun} />
     </aside>

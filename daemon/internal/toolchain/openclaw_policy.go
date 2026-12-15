@@ -103,7 +103,9 @@ func (openclawAdapter) guardLaunch(ctx context.Context, binary string) error {
 func probeOpenClawExecPolicy(ctx context.Context, binary string) error {
 	probeCtx, cancel := context.WithTimeout(ctx, openclawPolicyProbeTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, binary, "exec-policy", "show", "--json").Output()
+	cmd := exec.CommandContext(probeCtx, binary, "exec-policy", "show", "--json")
+	cmd.Env = tools.EnvWithResolvedPath(nil, binary)
+	out, err := cmd.Output()
 	if err != nil {
 		return nil
 	}

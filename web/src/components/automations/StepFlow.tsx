@@ -15,11 +15,11 @@ import {
   Sparkles,
   Trash2,
   UserRound,
+  UserCheck,
   type LucideIcon,
 } from "lucide-react";
 
 import { AgentMark } from "@/components/agents/AgentMark";
-import { WORKFLOW_COLOR_VARS } from "@/components/automations/AutomationMark";
 import { triggerIcon, triggerLabel, triggerMode } from "@/components/automations/TriggerPopover";
 import { EmptyHint } from "@/components/ui/empty";
 import { EntityLink } from "@/components/ui/entity-link";
@@ -39,11 +39,12 @@ import {
 } from "@/lib/workflows";
 
 export const STEP_TONES: Record<WorkflowStepKind, { color: string; icon: LucideIcon }> = {
-  agent: { color: "var(--terra)", icon: Sparkles },
-  condition: { color: "var(--sky)", icon: GitBranch },
-  loop: { color: "var(--plum)", icon: Repeat2 },
-  break: { color: "var(--amber)", icon: CircleStop },
-  handoff: { color: "var(--jade)", icon: ArrowRightLeft },
+  agent: { color: "var(--ink-2)", icon: Sparkles },
+  condition: { color: "var(--ink-2)", icon: GitBranch },
+  loop: { color: "var(--ink-2)", icon: Repeat2 },
+  break: { color: "var(--ink-2)", icon: CircleStop },
+  human_gate: { color: "var(--amber)", icon: UserCheck },
+  handoff: { color: "var(--ink-2)", icon: ArrowRightLeft },
 };
 
 const LONG_TEXT_THRESHOLD = 110;
@@ -93,7 +94,7 @@ export function stepSummaryText(text: string | undefined): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** Renders text with `{{previous}}` data-flow tokens highlighted as subtle inline chips. */
+/** Renders text with `{{previous}}` data-flow tokens highlighted as compact monospace chips. */
 function TokenizedText({ text }: { text: string }) {
   const parts = text.split(PREVIOUS_TOKEN_RE);
   if (parts.length === 1) return <>{text}</>;
@@ -103,7 +104,7 @@ function TokenizedText({ text }: { text: string }) {
         part === "{{previous}}" ? (
           <code
             key={index}
-            className="mx-0.5 inline-flex items-center rounded-[5px] border border-sage-200 bg-sage-50 px-1 py-0 align-baseline font-mono text-[10.5px] font-medium text-brand-soft"
+            className="mx-0.5 inline-flex items-center rounded-[4px] border border-line bg-surface-2 px-1 py-0 align-baseline font-mono text-[10.5px] font-medium text-ink-2"
           >
             {part}
           </code>
@@ -159,8 +160,6 @@ interface InternalFlowContext {
   groupName: string;
   groupScoped: boolean;
   readOnly: boolean;
-  live: boolean;
-  accentColor: string;
   selectedId: string | null;
   errors?: Map<string, string>;
   collapsedIds: Set<string>;
@@ -192,10 +191,10 @@ function shortAria(text: string): string {
 }
 
 /**
- * Structured visual flowchart for automations.
+ * Structured flowchart for automations.
  *
- * Auto-lays out triggers, agent tasks, side-by-side condition forks, framed loop cycles,
- * and break exits along a centered vertical spine with inline insertion points and drag reordering.
+ * Renders triggers, agent tasks, condition forks, loop containers, and break exits
+ * along a clean vertical spine with inline insertion points and drag reordering.
  */
 export function StepFlow(props: StepFlowProps) {
   const { t } = useI18n();
@@ -236,7 +235,6 @@ export function StepFlow(props: StepFlowProps) {
   const agentsById = new Map(props.agents.map((agent) => [agent.id, agent]));
   const readOnly = Boolean(props.readOnly);
   const live = props.enabled !== false;
-  const accentColor = props.workflowColor ? WORKFLOW_COLOR_VARS[props.workflowColor] : "var(--brand-500)";
 
   const ctx: InternalFlowContext = {
     rootSteps: props.steps,
@@ -244,8 +242,6 @@ export function StepFlow(props: StepFlowProps) {
     groupName: props.groupName,
     groupScoped: props.groupScoped,
     readOnly,
-    live,
-    accentColor,
     selectedId: props.selectedId ?? null,
     errors: props.errors,
     collapsedIds,
@@ -263,13 +259,13 @@ export function StepFlow(props: StepFlowProps) {
     setDropTarget,
   };
 
-  const starterKinds: WorkflowStepKind[] = ["agent", "condition", "loop"];
+  const starterKinds: WorkflowStepKind[] = ["agent", "human_gate", "condition", "loop"];
 
   return (
     <div
       className={cn(
-        "automation-flow-stage flex min-w-0 flex-col items-center px-4 py-6 desk:px-6 desk:py-7",
-        readOnly ? "rounded-[14px]" : "min-h-full",
+        "automation-flow-stage flex min-w-0 flex-col items-center px-4 py-4 desk:px-6 desk:py-5",
+        !readOnly && "min-h-full",
         props.className,
       )}
       onDragEnd={() => {
@@ -277,12 +273,11 @@ export function StepFlow(props: StepFlowProps) {
         setDropTarget(null);
       }}
     >
-      <div className="flex w-full max-w-[740px] flex-col items-center">
+      <div className="flex w-full max-w-[760px] flex-col items-center">
         {props.trigger ? (
           <TriggerNode
             trigger={props.trigger}
             nextRunAt={props.nextRunAt}
-            accentColor={accentColor}
             enabled={live}
             selected={Boolean(!readOnly && props.triggerSelected)}
             errorKey={!readOnly ? props.triggerError : undefined}
@@ -293,51 +288,38 @@ export function StepFlow(props: StepFlowProps) {
 
         {props.steps.length === 0 ? (
           <>
-            {props.trigger ? (
-              <FlowStem
-                ctx={ctx}
-                heightClass="h-8"
-                arrow
-                beamDelay="0s"
-              />
-            ) : null}
+            {props.trigger ? <FlowStem ctx={ctx} heightClass="h-5" arrow /> : null}
 
             {readOnly ? (
-              <div className="flow-node-card w-full max-w-[360px] rounded-[16px] border-dashed px-4 py-7">
+              <div className="flow-node-card w-full max-w-[400px] rounded-[8px] border-dashed px-4 py-6">
                 <EmptyHint className="py-0" title={t("automation.step.none")} />
               </div>
             ) : (
-              <div className="flow-node-card flow-node-enter w-full max-w-[404px] rounded-[16px] p-3.5">
-                <div className="flex flex-col gap-2">
+              <div className="flow-node-card flow-node-enter w-full max-w-[440px] rounded-[8px] p-2.5">
+                <div className="flex flex-col gap-1.5">
                   {starterKinds.map((kind) => {
-                    const tone = STEP_TONES[kind];
-                    const Icon = tone.icon;
+                    const Icon = STEP_TONES[kind].icon;
                     return (
                       <button
                         key={kind}
                         type="button"
                         onClick={() => props.onInsert?.(null, "root", 0, kind)}
-                        className="group flex items-center gap-3 rounded-[12px] border border-line bg-surface-2 px-3 py-2.5 text-left transition-all duration-150 hover:border-line-2 hover:bg-surface hover:shadow-xs focus-visible:outline-none focus-visible:shadow-ring"
+                        className="group flex items-center gap-2.5 rounded-[7px] border border-line bg-surface-2 px-2.5 py-2 text-left transition-colors duration-150 hover:border-line-2 hover:bg-surface focus-visible:outline-none focus-visible:shadow-ring"
                       >
                         <span
-                          className="grid size-8 flex-none place-items-center rounded-[9px] border transition-transform duration-200 group-hover:scale-105"
-                          style={{
-                            color: tone.color,
-                            borderColor: `color-mix(in srgb, ${tone.color} 26%, var(--line))`,
-                            background: `color-mix(in srgb, ${tone.color} 10%, var(--surface))`,
-                          }}
+                          className="grid size-7 flex-none place-items-center rounded-[6px] border border-line bg-surface text-ink-2"
                           aria-hidden="true"
                         >
-                          <Icon className="h-4 w-4" strokeWidth={1.9} />
+                          <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
                         </span>
                         <span className="min-w-0 flex-1">
-                          <b className="block text-body font-semibold text-ink">{t(`automation.step.${kind}`)}</b>
+                          <b className="block text-body font-medium text-ink">{t(`automation.step.${kind}`)}</b>
                           <span className="block truncate text-micro text-ink-3">
                             {t(`automation.step.${kind}Hint`)}
                           </span>
                         </span>
                         <Plus
-                          className="h-3.5 w-3.5 flex-none text-ink-4 transition-transform duration-150 group-hover:scale-110 group-hover:text-ink"
+                          className="h-3.5 w-3.5 flex-none text-ink-4 transition-colors duration-150 group-hover:text-ink"
                           aria-hidden="true"
                         />
                       </button>
@@ -352,9 +334,8 @@ export function StepFlow(props: StepFlowProps) {
             {props.trigger ? (
               <FlowStem
                 ctx={ctx}
-                heightClass={readOnly ? "h-7" : "h-9"}
+                heightClass={readOnly ? "h-4" : "h-7"}
                 arrow
-                beamDelay="0s"
                 insertTarget={
                   !readOnly
                     ? { parentId: null, container: "root", index: 0, allowBreak: false, allowHandoff: false }
@@ -374,8 +355,7 @@ export function StepFlow(props: StepFlowProps) {
 
             <FlowStem
               ctx={ctx}
-              heightClass={readOnly ? "h-6" : "h-7"}
-              beamDelay="1.2s"
+              heightClass={readOnly ? "h-3.5" : "h-5"}
               insertTarget={
                 !readOnly && ctx.draggingId
                   ? {
@@ -390,12 +370,7 @@ export function StepFlow(props: StepFlowProps) {
             />
 
             {readOnly ? (
-              <span
-                className="grid size-4 place-items-center rounded-full border border-line-2 bg-surface"
-                aria-hidden="true"
-              >
-                <span className="size-1.5 rounded-full bg-ink-4" />
-              </span>
+              <span className="size-2 rounded-full bg-line-2" aria-hidden="true" />
             ) : (
               <AddStepMenu
                 align="center"
@@ -406,9 +381,9 @@ export function StepFlow(props: StepFlowProps) {
                 trigger={
                   <button
                     type="button"
-                    className="group inline-flex h-8 items-center gap-1.5 rounded-full border border-dashed border-line-2 bg-surface px-3.5 text-small font-medium text-ink-2 shadow-[0_1px_2px_rgba(20,32,27,0.03)] transition-all duration-150 hover:-translate-y-px hover:border-brand-400 hover:bg-sage-50 hover:text-brand-soft focus-visible:outline-none focus-visible:shadow-ring"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-dashed border-line-2 bg-surface px-3 text-small font-medium text-ink-2 transition-colors duration-150 hover:border-brand-500 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
                   >
-                    <Plus className="h-3.5 w-3.5 transition-transform duration-150 group-hover:rotate-90" aria-hidden="true" />
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     {t("automation.step.add")}
                   </button>
                 }
@@ -421,11 +396,10 @@ export function StepFlow(props: StepFlowProps) {
   );
 }
 
-/** Head trigger node anchored at the start of the visual flow. */
+/** Head trigger node anchored at the start of the flowchart. */
 function TriggerNode({
   trigger,
   nextRunAt,
-  accentColor,
   enabled,
   selected,
   errorKey,
@@ -434,7 +408,6 @@ function TriggerNode({
 }: {
   trigger: WorkflowTrigger;
   nextRunAt?: string;
-  accentColor: string;
   enabled: boolean;
   selected: boolean;
   errorKey?: string;
@@ -458,27 +431,29 @@ function TriggerNode({
   const metaText = metaParts.join(" · ");
 
   const content = (
-    <div className="flex min-w-0 items-center gap-3">
+    <div className="flex min-w-0 items-center gap-2.5">
       <span
-        className="relative grid size-9 flex-none place-items-center rounded-[11px] border"
-        style={{
-          color: accentColor,
-          borderColor: `color-mix(in srgb, ${accentColor} 28%, var(--line))`,
-          background: `color-mix(in srgb, ${accentColor} 11%, var(--surface))`,
-        }}
+        className="grid size-7 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
         aria-hidden="true"
       >
-        <Icon className="h-4 w-4" strokeWidth={1.9} />
-        <span
-          className={cn(
-            "absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-surface",
-            enabled ? "bg-ok animate-pulse-dot" : "bg-ink-4",
-          )}
-        />
+        <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
       </span>
       <span className="min-w-0 flex-1">
-        <b className="block truncate text-body font-semibold text-ink">{label}</b>
-        {metaText ? <span className="mt-0.5 block truncate text-micro text-ink-3">{metaText}</span> : null}
+        <span className="flex min-w-0 items-center gap-2">
+          <b className="truncate text-body font-semibold text-ink">{label}</b>
+          <span
+            className={cn(
+              "size-1.5 flex-none rounded-full",
+              enabled ? "bg-ok" : "bg-ink-4",
+            )}
+            aria-hidden="true"
+          />
+        </span>
+        {metaText ? (
+          <span className="mt-0.5 block truncate font-mono text-micro tabular-nums text-ink-3">
+            {metaText}
+          </span>
+        ) : null}
       </span>
       {errorKey ? (
         <span className="size-2 flex-none rounded-full bg-err" title={t(errorKey)} aria-label={t(errorKey)} />
@@ -486,19 +461,14 @@ function TriggerNode({
       {interactive ? (
         <ChevronRight
           className={cn(
-            "h-3.5 w-3.5 flex-none transition-transform duration-150",
-            selected ? "translate-x-0.5 text-ink-2" : "text-ink-4",
+            "h-3.5 w-3.5 flex-none transition-colors duration-150",
+            selected ? "text-ink-2" : "text-ink-4",
           )}
           aria-hidden="true"
         />
       ) : null}
     </div>
   );
-
-  const style = {
-    "--trigger-tone": accentColor,
-    "--node-tone": errorKey ? "var(--err)" : accentColor,
-  } as React.CSSProperties;
 
   if (interactive) {
     return (
@@ -511,8 +481,7 @@ function TriggerNode({
         aria-current={selected ? "true" : undefined}
         aria-label={`${t("automation.trigger")} · ${label}`}
         onClick={onSelect}
-        style={style}
-        className="flow-node-card flow-trigger-card w-full max-w-[388px] rounded-[16px] px-3.5 py-2.5 text-left focus-visible:outline-none focus-visible:shadow-ring"
+        className="flow-node-card w-full max-w-[460px] rounded-[8px] px-3 py-2 text-left focus-visible:outline-none focus-visible:shadow-ring"
       >
         {content}
       </button>
@@ -522,8 +491,7 @@ function TriggerNode({
   return (
     <div
       data-flow-node="trigger"
-      style={style}
-      className="flow-node-card flow-trigger-card w-full max-w-[388px] rounded-[16px] px-3.5 py-2.5"
+      className="flow-node-card w-full max-w-[460px] rounded-[8px] px-3 py-2"
     >
       {content}
     </div>
@@ -540,23 +508,19 @@ interface InsertSpec {
 
 /**
  * Directional vertical connector stem between sequential flowchart nodes.
- * Hosts an unobtrusive inline `+` insertion button and doubles as a drag-and-drop landing slot.
+ * Hosts an inline `+` insertion trigger in edit mode and serves as a drag-and-drop landing slot.
  */
 function FlowStem({
   ctx,
-  heightClass = "h-8",
-  railColor = "var(--line-2)",
-  beamTone,
-  beamDelay = "0s",
+  heightClass = "h-5",
   arrow = false,
+  inlineAlign = false,
   insertTarget,
 }: {
   ctx: InternalFlowContext;
   heightClass?: string;
-  railColor?: string;
-  beamTone?: string;
-  beamDelay?: string;
   arrow?: boolean;
+  inlineAlign?: boolean;
   insertTarget?: InsertSpec;
 }) {
   const { t } = useI18n();
@@ -589,13 +553,13 @@ function FlowStem({
           ctx.setDropTarget(null);
           if (dragged) ctx.onRelocate?.(dragged, dropSpec.parentId, dropSpec.container, dropSpec.index);
         }}
-        className="relative flex h-9 w-full max-w-[340px] items-center justify-center py-1"
+        className="relative flex h-8 w-full max-w-[420px] items-center justify-center py-1"
       >
         <div
           className={cn(
-            "flex h-6 w-full items-center justify-center rounded-full border border-dashed transition-all duration-150",
+            "flex h-5 w-full items-center justify-center rounded-[6px] border border-dashed transition-colors duration-150",
             activeDrop
-              ? "border-brand-500 bg-sage-50 shadow-[0_0_0_3px_color-mix(in_srgb,var(--brand-400)_16%,transparent)]"
+              ? "border-brand-500 bg-sage-50"
               : "border-line-2 bg-surface/60",
           )}
         >
@@ -609,76 +573,61 @@ function FlowStem({
     <div
       className={cn(
         "group/stem relative flex w-full flex-none items-center justify-center",
+        inlineAlign && "flow-stem-inline",
         heightClass,
         menuOpen && "z-30",
       )}
     >
-      <span
-        className="relative h-full w-[1.5px] overflow-hidden rounded-full"
-        style={{ backgroundColor: railColor }}
-        aria-hidden="true"
-      >
-        {ctx.live && !ctx.draggingId ? (
-          <span
-            className="flow-stem-beam"
-            style={
-              {
-                "--stem-tone": beamTone ?? ctx.accentColor,
-                animationDelay: beamDelay,
-              } as React.CSSProperties
+      <span className="relative flex h-full flex-col items-center">
+        <span className="h-full w-px bg-line-2" aria-hidden="true" />
+        {arrow ? (
+          <svg
+            width="7"
+            height="5"
+            viewBox="0 0 7 5"
+            className="pointer-events-none absolute -bottom-px left-1/2 -translate-x-1/2 text-ink-4"
+            aria-hidden="true"
+          >
+            <path
+              d="M0.75 0.75L3.5 3.75L6.25 0.75"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        ) : null}
+
+        {!ctx.readOnly && insertTarget && !ctx.draggingId ? (
+          <AddStepMenu
+            align="center"
+            allowBreak={insertTarget.allowBreak}
+            allowHandoff={insertTarget.allowHandoff}
+            groupScoped={ctx.groupScoped}
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            onAdd={(kind) =>
+              ctx.onInsert?.(insertTarget.parentId, insertTarget.container, insertTarget.index, kind)
+            }
+            trigger={
+              <button
+                type="button"
+                aria-label={t("automation.step.insertHere")}
+                title={t("automation.step.insertHere")}
+                className={cn(
+                  "absolute left-1/2 top-1/2 z-10 grid size-4 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-ring",
+                  menuOpen
+                    ? "border-brand-500 bg-brand-solid text-on-brand"
+                    : "border-line-2 bg-surface text-ink-4 hover:border-brand-500 hover:bg-brand-solid hover:text-on-brand",
+                )}
+              >
+                <Plus className="h-2.5 w-2.5" strokeWidth={2.4} aria-hidden="true" />
+              </button>
             }
           />
         ) : null}
       </span>
-
-      {arrow ? (
-        <svg
-          width="9"
-          height="6"
-          viewBox="0 0 9 6"
-          className="pointer-events-none absolute -bottom-[1px] left-1/2 -translate-x-1/2"
-          style={{ color: railColor }}
-          aria-hidden="true"
-        >
-          <path
-            d="M1 1L4.5 4.8L8 1"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      ) : null}
-
-      {!ctx.readOnly && insertTarget && !ctx.draggingId ? (
-        <AddStepMenu
-          align="center"
-          allowBreak={insertTarget.allowBreak}
-          allowHandoff={insertTarget.allowHandoff}
-          groupScoped={ctx.groupScoped}
-          open={menuOpen}
-          onOpenChange={setMenuOpen}
-          onAdd={(kind) =>
-            ctx.onInsert?.(insertTarget.parentId, insertTarget.container, insertTarget.index, kind)
-          }
-          trigger={
-            <button
-              type="button"
-              aria-label={t("automation.step.insertHere")}
-              title={t("automation.step.insertHere")}
-              className={cn(
-                "absolute left-1/2 top-1/2 z-10 grid -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border transition-all duration-150 focus-visible:outline-none focus-visible:shadow-ring",
-                menuOpen
-                  ? "size-5.5 scale-100 border-brand-500 bg-brand-solid text-on-brand shadow-xs"
-                  : "size-4.5 border-line-2 bg-surface text-ink-3 hover:size-5.5 hover:border-brand-400 hover:bg-brand-solid hover:text-on-brand hover:shadow-xs",
-              )}
-            >
-              <Plus className="h-2.5 w-2.5" strokeWidth={2.5} aria-hidden="true" />
-            </button>
-          }
-        />
-      ) : null}
     </div>
   );
 }
@@ -690,7 +639,6 @@ function StepSequence({
   container,
   inLoop,
   depth,
-  railColor,
 }: {
   ctx: InternalFlowContext;
   steps: WorkflowStep[];
@@ -698,22 +646,21 @@ function StepSequence({
   container: StepContainer;
   inLoop: boolean;
   depth: number;
-  railColor?: string;
 }) {
   const isRoot = depth === 0;
+  const isBranchLane = container === "true" || container === "false";
   const allowHandoffAt = (index: number) => !(isRoot && index === 0);
 
   return (
-    <div className="flex w-full min-w-0 flex-col items-center">
+    <div className="flow-sequence flex w-full min-w-0 flex-col items-center">
       {steps.map((step, index) => (
         <Fragment key={step.id}>
           {index > 0 ? (
             <FlowStem
               ctx={ctx}
-              heightClass={ctx.readOnly ? (isRoot ? "h-7" : "h-5") : isRoot ? "h-9" : "h-7"}
-              railColor={railColor}
+              heightClass={ctx.readOnly ? (isRoot ? "h-4" : "h-3.5") : isRoot ? "h-7" : "h-6"}
               arrow
-              beamDelay={`${(index % 4) * 0.45}s`}
+              inlineAlign={isBranchLane}
               insertTarget={
                 !ctx.readOnly
                   ? {
@@ -763,8 +710,7 @@ function FlowStepNode({
   depth: number;
 }) {
   const { t } = useI18n();
-  const tone = STEP_TONES[step.kind];
-  const Icon = tone.icon;
+  const Icon = STEP_TONES[step.kind].icon;
   const isContainer = step.kind === "condition" || step.kind === "loop";
   const collapsed = isContainer && ctx.collapsedIds.has(step.id);
   const selected = !ctx.readOnly && ctx.selectedId === step.id;
@@ -839,17 +785,17 @@ function FlowStepNode({
         ? step.condition?.trim() || t("automation.step.condition")
         : step.kind === "loop"
           ? step.condition?.trim() || t("automation.step.loop")
-          : step.kind === "handoff"
-            ? t("automation.step.handoff")
-            : t("automation.step.break"),
+          : step.kind === "human_gate"
+            ? step.gate?.title.trim() || t("automation.step.human_gate")
+            : t(`automation.step.${step.kind}`),
   );
 
   const hoverToolbar = !ctx.readOnly ? (
     <div
       className={cn(
-        "pointer-events-none absolute top-2 z-20 flex items-center gap-0.5 rounded-[8px] border border-line bg-surface/95 px-0.5 py-0.5 shadow-xs backdrop-blur-sm transition-opacity duration-150",
+        "pointer-events-none absolute top-1.5 z-20 flex items-center gap-0.5 rounded-[6px] border border-line bg-surface px-0.5 py-0.5 transition-opacity duration-150",
         "opacity-0 group-hover/node:pointer-events-auto group-hover/node:opacity-100 group-focus-within/node:pointer-events-auto group-focus-within/node:opacity-100",
-        isContainer ? "right-9" : "right-2",
+        isContainer ? "right-8" : "right-1.5",
       )}
     >
       {canMoveUp ? (
@@ -895,7 +841,7 @@ function FlowStepNode({
     </div>
   ) : null;
 
-  /* ---- Break pill node ---- */
+  /* ---- Break node ---- */
   if (step.kind === "break") {
     return (
       <div
@@ -907,9 +853,8 @@ function FlowStepNode({
         data-interactive={!ctx.readOnly ? "true" : undefined}
         data-selected={selected ? "true" : undefined}
         data-error={errorKey ? "true" : undefined}
-        style={{ "--node-tone": tone.color } as React.CSSProperties}
         className={cn(
-          "flow-node-card group/node relative inline-flex max-w-full items-center gap-2 rounded-full px-3.5 py-1.5",
+          "flow-node-card flow-break-node group/node relative inline-flex max-w-full items-center gap-1.5 rounded-[6px] px-2.5 py-1",
           isDragging && "opacity-40",
         )}
       >
@@ -920,20 +865,11 @@ function FlowStepNode({
             aria-label={ariaLabel}
             onClick={() => ctx.onSelect?.(step.id)}
             onKeyDown={handleKeyDown}
-            className="absolute inset-0 rounded-full focus-visible:outline-none focus-visible:shadow-ring"
+            className="absolute inset-0 rounded-[6px] focus-visible:outline-none focus-visible:shadow-ring"
           />
         ) : null}
-        <span
-          className="grid size-5 flex-none place-items-center rounded-full"
-          style={{
-            color: tone.color,
-            background: `color-mix(in srgb, ${tone.color} 14%, var(--surface))`,
-          }}
-          aria-hidden="true"
-        >
-          <CircleStop className="h-3 w-3" strokeWidth={2} />
-        </span>
-        <span className="text-small font-medium text-ink">{t("automation.step.break")}</span>
+        <CircleStop className="h-3.5 w-3.5 flex-none text-ink-3" strokeWidth={1.8} aria-hidden="true" />
+        <span className="text-small font-medium text-ink-2">{t("automation.step.break")}</span>
         <CornerUpRight className="h-3 w-3 flex-none text-ink-4" aria-hidden="true" />
         {!ctx.readOnly ? (
           <button
@@ -944,7 +880,7 @@ function FlowStepNode({
             }}
             aria-label={t("automation.step.remove")}
             title={t("automation.step.remove")}
-            className="relative z-10 -mr-1 grid size-5 place-items-center rounded-full text-ink-4 opacity-0 transition-all hover:bg-err-bg hover:text-err group-hover/node:opacity-100 group-focus-within/node:opacity-100 focus-visible:outline-none focus-visible:shadow-ring"
+            className="relative z-10 -mr-1 grid size-4 place-items-center rounded-[4px] text-ink-4 opacity-0 transition-opacity hover:bg-err-bg hover:text-err group-hover/node:opacity-100 group-focus-within/node:opacity-100 focus-visible:outline-none focus-visible:shadow-ring"
           >
             <Trash2 className="h-2.5 w-2.5" aria-hidden="true" />
           </button>
@@ -953,32 +889,31 @@ function FlowStepNode({
     );
   }
 
-  /* ---- Loop enclosure frame ---- */
+  /* ---- Loop container ---- */
   if (step.kind === "loop") {
     const bodySteps = step.body ?? [];
     const text = step.condition?.trim();
     const showBody = !collapsed && (!ctx.readOnly || bodySteps.length > 0);
-    const loopRail = "color-mix(in srgb, var(--plum) 36%, var(--line-2))";
 
     return (
       <div
         data-step-id={step.id}
         data-selected={selected ? "true" : undefined}
+        data-error={errorKey ? "true" : undefined}
         className={cn(
           "flow-loop-frame w-full min-w-0",
-          isRoot ? "max-w-[468px]" : "max-w-full",
+          isRoot ? "max-w-[508px]" : "max-w-full",
           isDragging && "opacity-40",
         )}
       >
-        {/* Loop header */}
         <div
           draggable={!ctx.readOnly}
           onDragStart={!ctx.readOnly ? handleDragStart : undefined}
           onDragOver={!ctx.readOnly ? handleDragOver : undefined}
           onDrop={!ctx.readOnly ? handleDrop : undefined}
           className={cn(
-            "group/node relative flex items-center gap-2.5 px-3.5 py-2.5",
-            showBody && "border-b border-[color-mix(in_srgb,var(--plum)_18%,var(--line-soft))]",
+            "group/node relative flex items-center gap-2.5 bg-surface px-3 py-2",
+            showBody ? "rounded-t-[9px] border-b border-line" : "rounded-[9px]",
           )}
         >
           {!ctx.readOnly ? (
@@ -986,7 +921,7 @@ function FlowStepNode({
               className="pointer-events-none absolute left-1 top-1/2 hidden -translate-y-1/2 text-ink-4 opacity-0 transition-opacity duration-150 group-hover/node:opacity-100 desk:block"
               aria-hidden="true"
             >
-              <GripVertical className="h-3.5 w-3.5" />
+              <GripVertical className="h-3 w-3" />
             </span>
           ) : null}
 
@@ -997,34 +932,25 @@ function FlowStepNode({
               aria-label={ariaLabel}
               onClick={() => ctx.onSelect?.(step.id)}
               onKeyDown={handleKeyDown}
-              className="absolute inset-0 rounded-t-[16px] focus-visible:outline-none focus-visible:shadow-ring"
+              className={cn(
+                "absolute inset-0 focus-visible:outline-none focus-visible:shadow-ring",
+                showBody ? "rounded-t-[9px]" : "rounded-[9px]",
+              )}
             />
           ) : null}
 
           <span
-            className="grid size-7 flex-none place-items-center rounded-[9px] border"
-            style={{
-              color: tone.color,
-              borderColor: `color-mix(in srgb, ${tone.color} 28%, var(--line))`,
-              background: `color-mix(in srgb, ${tone.color} 12%, var(--surface))`,
-            }}
+            className="grid size-6 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
             aria-hidden="true"
           >
-            <Repeat2 className="h-3.5 w-3.5" strokeWidth={2} />
+            <Repeat2 className="h-3.5 w-3.5" strokeWidth={1.8} />
           </span>
 
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className={cn("min-w-0 truncate text-body font-semibold", text ? "text-ink" : "text-ink-2")}>
+            <span className={cn("min-w-0 truncate text-body font-medium", text ? "text-ink" : "text-ink-2")}>
               {text || t("automation.step.loopFixed")}
             </span>
-            <span
-              className="flex-none rounded-pill border px-2 py-px text-micro font-medium tabular-nums"
-              style={{
-                color: tone.color,
-                borderColor: `color-mix(in srgb, ${tone.color} 24%, var(--line))`,
-                background: `color-mix(in srgb, ${tone.color} 8%, var(--surface))`,
-              }}
-            >
+            <span className="flex-none rounded-[5px] border border-line bg-surface-2 px-1.5 py-px font-mono text-micro tabular-nums text-ink-3">
               {t("automation.step.iterations", { count: step.max_iterations ?? 5 })}
             </span>
           </div>
@@ -1036,7 +962,7 @@ function FlowStepNode({
               <span className="size-2 rounded-full bg-err" title={t(errorKey)} aria-label={t(errorKey)} />
             ) : null}
             {collapsed && childCount > 0 ? (
-              <span className="rounded-pill bg-surface px-1.5 py-px text-micro tabular-nums text-ink-3 ring-1 ring-line">
+              <span className="rounded-[5px] border border-line bg-surface-2 px-1.5 py-px font-mono text-micro tabular-nums text-ink-3">
                 {t("automation.step.count", { count: childCount })}
               </span>
             ) : null}
@@ -1049,7 +975,7 @@ function FlowStepNode({
                   event.stopPropagation();
                   ctx.toggleCollapse(step.id);
                 }}
-                className="grid size-6 place-items-center rounded-[7px] text-ink-4 transition-colors hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
+                className="grid size-6 place-items-center rounded-[6px] text-ink-4 transition-colors hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
               >
                 <ChevronRight
                   className={cn("h-3.5 w-3.5 transition-transform duration-150", !collapsed && "rotate-90")}
@@ -1060,54 +986,21 @@ function FlowStepNode({
           </div>
         </div>
 
-        {/* Loop inner body + return bracket */}
         {showBody ? (
-          <div className="relative flex flex-col items-center pb-3.5 pl-3.5 pr-8 pt-0">
-            {/* Subtle return loop bracket curving back up toward the loop start */}
-            <div
-              className="pointer-events-none absolute bottom-5 right-3 top-2.5 w-3.5"
-              aria-hidden="true"
-            >
-              <span
-                className="absolute inset-0 rounded-r-[10px] border-b-[1.5px] border-r-[1.5px] border-t-[1.5px] border-dashed"
-                style={{ borderColor: "color-mix(in srgb, var(--plum) 46%, var(--line-2))" }}
+          <div className="flex flex-col items-center px-3 py-2.5">
+            {!ctx.readOnly && ctx.draggingId ? (
+              <FlowStem
+                ctx={ctx}
+                heightClass="h-4"
+                insertTarget={{
+                  parentId: step.id,
+                  container: "body",
+                  index: 0,
+                  allowBreak: true,
+                  allowHandoff: true,
+                }}
               />
-              <svg
-                width="7"
-                height="9"
-                viewBox="0 0 7 9"
-                className="absolute -left-[2px] -top-[3.75px]"
-                style={{ color: "color-mix(in srgb, var(--plum) 68%, var(--line-2))" }}
-              >
-                <path
-                  d="M5.5 1.2L1.5 4.5L5.5 7.8"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-
-            <FlowStem
-              ctx={ctx}
-              heightClass={bodySteps.length > 0 ? "h-4" : "h-3.5"}
-              railColor={loopRail}
-              beamTone="var(--plum)"
-              arrow={bodySteps.length > 0}
-              insertTarget={
-                !ctx.readOnly && ctx.draggingId
-                  ? {
-                      parentId: step.id,
-                      container: "body",
-                      index: 0,
-                      allowBreak: true,
-                      allowHandoff: true,
-                    }
-                  : undefined
-              }
-            />
+            ) : null}
 
             {bodySteps.length > 0 ? (
               <StepSequence
@@ -1117,7 +1010,6 @@ function FlowStepNode({
                 container="body"
                 inLoop
                 depth={depth + 1}
-                railColor={loopRail}
               />
             ) : null}
 
@@ -1126,9 +1018,7 @@ function FlowStepNode({
                 {bodySteps.length > 0 ? (
                   <FlowStem
                     ctx={ctx}
-                    heightClass="h-5"
-                    railColor={loopRail}
-                    beamTone="var(--plum)"
+                    heightClass="h-4"
                     insertTarget={
                       ctx.draggingId
                         ? {
@@ -1159,14 +1049,12 @@ function FlowStepNode({
     );
   }
 
-  /* ---- Condition decision node + side-by-side fork ---- */
+  /* ---- Condition decision node + branches ---- */
   if (step.kind === "condition") {
     const trueSteps = step.true_steps ?? [];
     const falseSteps = step.false_steps ?? [];
     const text = step.condition?.trim();
     const showBranches = !collapsed && (!ctx.readOnly || trueSteps.length > 0 || falseSteps.length > 0);
-    const trueRail = "color-mix(in srgb, var(--ok) 44%, var(--line-2))";
-    const falseRail = "var(--line-2)";
     const singleBypassReadOnly = ctx.readOnly && falseSteps.length === 0 && trueSteps.length > 0;
 
     return (
@@ -1177,7 +1065,6 @@ function FlowStepNode({
           isDragging && "opacity-40",
         )}
       >
-        {/* Decision card */}
         <div
           draggable={!ctx.readOnly}
           onDragStart={!ctx.readOnly ? handleDragStart : undefined}
@@ -1186,10 +1073,9 @@ function FlowStepNode({
           data-interactive={!ctx.readOnly ? "true" : undefined}
           data-selected={selected ? "true" : undefined}
           data-error={errorKey ? "true" : undefined}
-          style={{ "--node-tone": errorKey ? "var(--err)" : tone.color } as React.CSSProperties}
           className={cn(
-            "flow-node-card flow-condition-card group/node relative flex w-full items-center gap-3 rounded-[14px] px-3.5 py-2.5",
-            isRoot ? "max-w-[388px]" : "max-w-full",
+            "flow-node-card group/node relative flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2",
+            isRoot ? "max-w-[460px]" : "max-w-full",
           )}
         >
           {!ctx.readOnly ? (
@@ -1197,7 +1083,7 @@ function FlowStepNode({
               className="pointer-events-none absolute left-1 top-1/2 hidden -translate-y-1/2 text-ink-4 opacity-0 transition-opacity duration-150 group-hover/node:opacity-100 desk:block"
               aria-hidden="true"
             >
-              <GripVertical className="h-3.5 w-3.5" />
+              <GripVertical className="h-3 w-3" />
             </span>
           ) : null}
 
@@ -1208,33 +1094,25 @@ function FlowStepNode({
               aria-label={ariaLabel}
               onClick={() => ctx.onSelect?.(step.id)}
               onKeyDown={handleKeyDown}
-              className="absolute inset-0 rounded-[14px] focus-visible:outline-none focus-visible:shadow-ring"
+              className="absolute inset-0 rounded-[8px] focus-visible:outline-none focus-visible:shadow-ring"
             />
           ) : null}
 
-          {/* Diamond-rotated decision badge */}
-          <span className="grid size-8 flex-none place-items-center" aria-hidden="true">
-            <span
-              className="grid size-6 rotate-45 place-items-center rounded-[6px] border"
-              style={{
-                color: tone.color,
-                borderColor: `color-mix(in srgb, ${tone.color} 32%, var(--line))`,
-                background: `color-mix(in srgb, ${tone.color} 12%, var(--surface))`,
-              }}
-            >
-              <GitBranch className="h-3.5 w-3.5 -rotate-45" strokeWidth={2} />
-            </span>
+          <span
+            className="grid size-6 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
+            aria-hidden="true"
+          >
+            <GitBranch className="h-3.5 w-3.5" strokeWidth={1.8} />
           </span>
 
-          <div className="min-w-0 flex-1 py-0.5">
+          <div className="min-w-0 flex-1">
             <p
               className={cn(
-                "m-0 text-body leading-snug",
+                "m-0 line-clamp-2 text-body leading-snug",
                 text ? "font-medium text-ink" : "text-ink-4",
-                ctx.readOnly ? "line-clamp-2" : "line-clamp-2",
               )}
             >
-              {text || t("automation.step.condition")}
+              {text === "gate.approved" ? t("automation.gate.approved") : text || t("automation.step.condition")}
             </p>
           </div>
 
@@ -1245,7 +1123,7 @@ function FlowStepNode({
               <span className="size-2 rounded-full bg-err" title={t(errorKey)} aria-label={t(errorKey)} />
             ) : null}
             {collapsed && childCount > 0 ? (
-              <span className="rounded-pill bg-surface-3 px-1.5 py-px text-micro tabular-nums text-ink-3">
+              <span className="rounded-[5px] border border-line bg-surface-2 px-1.5 py-px font-mono text-micro tabular-nums text-ink-3">
                 {t("automation.step.count", { count: childCount })}
               </span>
             ) : null}
@@ -1258,7 +1136,7 @@ function FlowStepNode({
                   event.stopPropagation();
                   ctx.toggleCollapse(step.id);
                 }}
-                className="grid size-6 place-items-center rounded-[7px] text-ink-4 transition-colors hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
+                className="grid size-6 place-items-center rounded-[6px] text-ink-4 transition-colors hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
               >
                 <ChevronRight
                   className={cn("h-3.5 w-3.5 transition-transform duration-150", !collapsed && "rotate-90")}
@@ -1269,57 +1147,80 @@ function FlowStepNode({
           </div>
         </div>
 
-        {/* Branches */}
         {showBranches ? (
           singleBypassReadOnly ? (
-            /* Read-only with empty else: keep true steps centered with a dashed bypass arc from spine to spine */
-            <div className="flex w-full flex-col items-center">
-              <span className="h-3.5 w-[1.5px] bg-line-2" aria-hidden="true" />
-              <div className={cn("relative flex w-full flex-col items-center", isRoot && "max-w-[484px]")}>
-                <span
-                  className="pointer-events-none absolute bottom-0 left-1/2 right-1.5 top-0 hidden rounded-r-[16px] border-b-[1.5px] border-r-[1.5px] border-t-[1.5px] border-dashed border-line-2 sm:block"
-                  aria-hidden="true"
-                />
-                <span className="relative z-10 h-3 w-[1.5px]" style={{ backgroundColor: trueRail }} aria-hidden="true" />
-                <span className="relative z-10 inline-flex items-center gap-1.5 rounded-full border border-ok-line bg-ok-bg px-2.5 py-0.5 text-micro font-medium text-ok">
-                  <span className="size-1.5 rounded-full bg-ok" aria-hidden="true" />
-                  {t("automation.step.then")}
-                </span>
-                <FlowStem ctx={ctx} heightClass="h-4" railColor={trueRail} beamTone="var(--ok)" arrow />
-                <div className="relative z-10 w-full px-0 sm:px-10">
-                  <StepSequence
-                    ctx={ctx}
-                    steps={trueSteps}
-                    parentId={step.id}
-                    container="true"
-                    inLoop={inLoop}
-                    depth={depth + 1}
-                    railColor={trueRail}
-                  />
+            depth >= 1 ? (
+              /* Nested read-only single branch: align cleanly along an indented left rail */
+              <div className="mt-2 flex w-full flex-col">
+                <div className="ml-[23px] flex flex-col gap-1.5 border-l border-line-2 pl-3">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2 py-0.5 text-micro font-medium text-ink-2">
+                      <span className="size-1.5 rounded-full bg-ok" aria-hidden="true" />
+                      {t("automation.step.then")}
+                    </span>
+                  </div>
+                  <div className="flow-compact-lane flex w-full flex-col items-start">
+                    <StepSequence
+                      ctx={ctx}
+                      steps={trueSteps}
+                      parentId={step.id}
+                      container="true"
+                      inLoop={inLoop}
+                      depth={depth + 1}
+                    />
+                  </div>
                 </div>
-                <span className="relative z-10 h-3.5 w-[1.5px]" style={{ backgroundColor: trueRail }} aria-hidden="true" />
               </div>
-            </div>
+            ) : (
+              /* Root read-only single branch: keep true steps centered with a quiet dashed bypass */
+              <div className="flex w-full flex-col items-center">
+                <span className="h-2.5 w-px bg-line-2" aria-hidden="true" />
+                <div className="relative flex w-full max-w-[508px] flex-col items-center">
+                  <span
+                    className="pointer-events-none absolute bottom-0 left-1/2 right-1.5 top-0 hidden rounded-r-[8px] border-b border-r border-t border-dashed border-line sm:block"
+                    aria-hidden="true"
+                  />
+                  <span className="relative z-10 h-2.5 w-px bg-line-2" aria-hidden="true" />
+                  <span className="relative z-10 inline-flex items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2 py-0.5 text-micro font-medium text-ink-2">
+                    <span className="size-1.5 rounded-full bg-ok" aria-hidden="true" />
+                    {t("automation.step.then")}
+                  </span>
+                  <FlowStem ctx={ctx} heightClass="h-3" arrow />
+                  <div className="relative z-10 w-full px-0 sm:px-6">
+                    <StepSequence
+                      ctx={ctx}
+                      steps={trueSteps}
+                      parentId={step.id}
+                      container="true"
+                      inLoop={inLoop}
+                      depth={depth + 1}
+                    />
+                  </div>
+                  <span className="relative z-10 h-2.5 w-px bg-line-2" aria-hidden="true" />
+                </div>
+              </div>
+            )
           ) : (
             <div className="flex w-full flex-col items-center">
-              <span className="h-3.5 w-[1.5px] bg-line-2" aria-hidden="true" />
+              <span
+                className="flow-fork-entry h-2.5 w-px bg-line-2"
+                data-compact={depth >= 1 ? "true" : undefined}
+                aria-hidden="true"
+              />
 
               <div className="flow-fork" data-compact={depth >= 1 ? "true" : undefined}>
                 {/* True branch lane */}
-                <div
-                  className="flow-fork-lane"
-                  style={{ "--lane-rail": trueRail } as React.CSSProperties}
-                >
-                  <div className="flow-fork-curve relative h-5 w-full" aria-hidden="true">
+                <div className="flow-fork-lane">
+                  <div className="flow-fork-curve relative h-3.5 w-full" aria-hidden="true">
                     <span
-                      className="absolute inset-y-0 right-0 rounded-tl-[12px] border-l-[1.5px] border-t-[1.5px]"
-                      style={{ left: "calc(50% - 0.75px)", borderColor: trueRail }}
+                      className="absolute inset-y-0 right-0 rounded-tl-[6px] border-l border-t border-line-2"
+                      style={{ left: "calc(50% - 0.5px)" }}
                     />
                   </div>
 
                   <div className="flow-fork-lane-body">
                     <div className="flow-fork-pill-wrap flex w-full items-center justify-center">
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-ok-line bg-ok-bg px-2.5 py-0.5 text-micro font-medium text-ok">
+                      <span className="inline-flex items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2 py-0.5 text-micro font-medium text-ink-2">
                         <span className="size-1.5 rounded-full bg-ok" aria-hidden="true" />
                         {t("automation.step.then")}
                       </span>
@@ -1328,10 +1229,9 @@ function FlowStepNode({
                     {trueSteps.length > 0 || !ctx.readOnly ? (
                       <FlowStem
                         ctx={ctx}
-                        heightClass={trueSteps.length > 0 ? "h-4" : "h-3"}
-                        railColor={trueRail}
-                        beamTone="var(--ok)"
+                        heightClass={trueSteps.length > 0 ? "h-3" : "h-2.5"}
                         arrow={trueSteps.length > 0}
+                        inlineAlign
                         insertTarget={
                           !ctx.readOnly && ctx.draggingId
                             ? {
@@ -1354,7 +1254,6 @@ function FlowStepNode({
                         container="true"
                         inLoop={inLoop}
                         depth={depth + 1}
-                        railColor={trueRail}
                       />
                     ) : null}
 
@@ -1363,9 +1262,8 @@ function FlowStepNode({
                         {trueSteps.length > 0 ? (
                           <FlowStem
                             ctx={ctx}
-                            heightClass="h-5"
-                            railColor={trueRail}
-                            beamTone="var(--ok)"
+                            heightClass="h-4"
+                            inlineAlign
                             insertTarget={
                               ctx.draggingId
                                 ? {
@@ -1391,33 +1289,26 @@ function FlowStepNode({
                       </>
                     ) : null}
 
-                    <span
-                      className="flow-fork-tail min-h-[16px] w-[1.5px] flex-1"
-                      style={{ backgroundColor: trueRail }}
-                      aria-hidden="true"
-                    />
+                    <span className="flow-fork-tail min-h-[10px] w-px flex-1 bg-line-2" aria-hidden="true" />
                   </div>
 
-                  <div className="flow-fork-curve relative h-5 w-full" aria-hidden="true">
+                  <div className="flow-fork-curve relative h-3.5 w-full" aria-hidden="true">
                     <span
-                      className="absolute inset-y-0 right-0 rounded-bl-[12px] border-b-[1.5px] border-l-[1.5px]"
-                      style={{ left: "calc(50% - 0.75px)", borderColor: trueRail }}
+                      className="absolute inset-y-0 right-0 rounded-bl-[6px] border-b border-l border-line-2"
+                      style={{ left: "calc(50% - 0.5px)" }}
                     />
                   </div>
                 </div>
 
                 {/* False branch lane */}
-                <div
-                  className="flow-fork-lane"
-                  style={{ "--lane-rail": falseRail } as React.CSSProperties}
-                >
-                  <div className="flow-fork-curve relative h-5 w-full" aria-hidden="true">
+                <div className="flow-fork-lane">
+                  <div className="flow-fork-curve relative h-3.5 w-full" aria-hidden="true">
                     <span
                       className={cn(
-                        "absolute inset-y-0 left-0 rounded-tr-[12px] border-r-[1.5px] border-t-[1.5px]",
+                        "absolute inset-y-0 left-0 rounded-tr-[6px] border-r border-t border-line-2",
                         falseSteps.length === 0 && "border-dashed",
                       )}
-                      style={{ right: "calc(50% - 0.75px)", borderColor: falseRail }}
+                      style={{ right: "calc(50% - 0.5px)" }}
                     />
                   </div>
 
@@ -1425,16 +1316,16 @@ function FlowStepNode({
                     {falseSteps.length > 0 ? (
                       <>
                         <div className="flow-fork-pill-wrap flex w-full items-center justify-center">
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-3 px-2.5 py-0.5 text-micro font-medium text-ink-3">
+                          <span className="inline-flex items-center gap-1.5 rounded-[5px] border border-line bg-surface px-2 py-0.5 text-micro font-medium text-ink-3">
                             <span className="size-1.5 rounded-full bg-ink-4" aria-hidden="true" />
                             {t("automation.step.else")}
                           </span>
                         </div>
                         <FlowStem
                           ctx={ctx}
-                          heightClass="h-4"
-                          railColor={falseRail}
+                          heightClass="h-3"
                           arrow
+                          inlineAlign
                           insertTarget={
                             !ctx.readOnly && ctx.draggingId
                               ? {
@@ -1458,7 +1349,6 @@ function FlowStepNode({
                         container="false"
                         inLoop={inLoop}
                         depth={depth + 1}
-                        railColor={falseRail}
                       />
                     ) : null}
 
@@ -1467,8 +1357,8 @@ function FlowStepNode({
                         {falseSteps.length > 0 ? (
                           <FlowStem
                             ctx={ctx}
-                            heightClass="h-5"
-                            railColor={falseRail}
+                            heightClass="h-4"
+                            inlineAlign
                             insertTarget={
                               ctx.draggingId
                                 ? {
@@ -1498,21 +1388,22 @@ function FlowStepNode({
 
                     <span
                       className={cn(
-                        "flow-fork-tail min-h-[16px] w-[1.5px] flex-1",
-                        falseSteps.length === 0 ? "border-l-[1.5px] border-dashed border-line-2 bg-transparent" : "",
+                        "flow-fork-tail min-h-[10px] w-px flex-1",
+                        falseSteps.length === 0
+                          ? "border-l border-dashed border-line-2 bg-transparent"
+                          : "bg-line-2",
                       )}
-                      style={falseSteps.length > 0 ? { backgroundColor: falseRail } : undefined}
                       aria-hidden="true"
                     />
                   </div>
 
-                  <div className="flow-fork-curve relative h-5 w-full" aria-hidden="true">
+                  <div className="flow-fork-curve relative h-3.5 w-full" aria-hidden="true">
                     <span
                       className={cn(
-                        "absolute inset-y-0 left-0 rounded-br-[12px] border-b-[1.5px] border-r-[1.5px]",
+                        "absolute inset-y-0 left-0 rounded-br-[6px] border-b border-r border-line-2",
                         falseSteps.length === 0 && "border-dashed",
                       )}
-                      style={{ right: "calc(50% - 0.75px)", borderColor: falseRail }}
+                      style={{ right: "calc(50% - 0.5px)" }}
                     />
                   </div>
                 </div>
@@ -1530,30 +1421,27 @@ function FlowStepNode({
 
   const iconTile =
     usesAgentAvatar && agent ? (
-      <AgentMark
-        agentId={agent.id}
-        name={agent.name}
-        size={isRoot ? 32 : 28}
-        showTitle={false}
-      />
+      <AgentMark agentId={agent.id} name={agent.name} size={24} showTitle={false} />
     ) : (
       <span
-        className={cn(
-          "grid flex-none place-items-center rounded-[10px] border",
-          isRoot ? "size-8" : "size-7",
-        )}
-        style={{
-          color: tone.color,
-          borderColor: `color-mix(in srgb, ${tone.color} 26%, var(--line))`,
-          background: `color-mix(in srgb, ${tone.color} 10%, var(--surface))`,
-        }}
+        className="grid size-6 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
         aria-hidden="true"
       >
-        <Icon className={isRoot ? "h-4 w-4" : "h-3.5 w-3.5"} strokeWidth={1.9} />
+        <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
       </span>
     );
 
   const renderCardBody = () => {
+    if (step.kind === "human_gate") {
+      return (
+        <div className="min-w-0 flex-1">
+          <b className="block text-body font-semibold text-ink">{t("automation.step.human_gate")}</b>
+          <p className="m-0 mt-0.5 line-clamp-2 break-words text-small text-ink-2">
+            {step.gate?.title || t("automation.gate.question")}
+          </p>
+        </div>
+      );
+    }
     if (step.kind === "agent") {
       const targetLabel = ctx.groupScoped
         ? step.target === "fixed"
@@ -1591,7 +1479,7 @@ function FlowStepNode({
                   </span>
                 )}
                 {step.target === "rule" && step.outcome?.trim() ? (
-                  <span className="flex-none rounded-pill bg-surface-3 px-1.5 py-px text-micro text-ink-3">
+                  <span className="flex-none rounded-[5px] border border-line bg-surface-2 px-1.5 py-px text-micro text-ink-3">
                     {step.outcome.trim()}
                   </span>
                 ) : null}
@@ -1622,7 +1510,7 @@ function FlowStepNode({
           {!expanded ? (
             <p
               className={cn(
-                "m-0 mt-1 text-small leading-relaxed line-clamp-2",
+                "m-0 mt-0.5 line-clamp-2 text-small leading-[1.48]",
                 summary ? "text-ink-2" : "text-ink-4",
               )}
             >
@@ -1652,13 +1540,13 @@ function FlowStepNode({
             <span className="truncate text-body text-ink-2">{targetName}</span>
           )}
           {step.outcome?.trim() ? (
-            <span className="flex-none rounded-pill bg-surface-3 px-1.5 py-px text-micro text-ink-3">
+            <span className="flex-none rounded-[5px] border border-line bg-surface-2 px-1.5 py-px text-micro text-ink-3">
               {step.outcome.trim()}
             </span>
           ) : null}
         </div>
         {!expanded && summary ? (
-          <p className="m-0 mt-1 line-clamp-2 text-small leading-relaxed text-ink-2">{summary}</p>
+          <p className="m-0 mt-0.5 line-clamp-2 text-small leading-[1.48] text-ink-2">{summary}</p>
         ) : null}
       </div>
     );
@@ -1674,10 +1562,9 @@ function FlowStepNode({
       data-interactive={!ctx.readOnly || expandable ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
       data-error={errorKey ? "true" : undefined}
-      style={{ "--node-tone": errorKey ? "var(--err)" : tone.color } as React.CSSProperties}
       className={cn(
-        "flow-node-card group/node relative w-full min-w-0 rounded-[14px] px-3.5 py-3",
-        isRoot ? "max-w-[388px]" : "max-w-full",
+        "flow-node-card group/node relative w-full min-w-0 rounded-[8px] px-3 py-2",
+        isRoot ? "max-w-[460px]" : "max-w-full",
         isDragging && "opacity-40",
       )}
     >
@@ -1696,7 +1583,7 @@ function FlowStepNode({
           aria-expanded={expanded}
           aria-label={t(expanded ? "automation.step.collapse" : "automation.step.expand")}
           onClick={() => ctx.toggleExpand(step.id)}
-          className="absolute inset-0 rounded-[14px] focus-visible:outline-none focus-visible:shadow-ring"
+          className="absolute inset-0 rounded-[8px] focus-visible:outline-none focus-visible:shadow-ring"
         />
       ) : null}
 
@@ -1707,7 +1594,7 @@ function FlowStepNode({
           aria-label={ariaLabel}
           onClick={() => ctx.onSelect?.(step.id)}
           onKeyDown={handleKeyDown}
-          className="absolute inset-0 rounded-[14px] focus-visible:outline-none focus-visible:shadow-ring"
+          className="absolute inset-0 rounded-[8px] focus-visible:outline-none focus-visible:shadow-ring"
         />
       ) : null}
 
@@ -1743,8 +1630,8 @@ function FlowStepNode({
       {hoverToolbar}
 
       {expanded ? (
-        <div className="relative z-10 mt-2.5 border-t border-line-soft pt-2.5">
-          <pre className="m-0 whitespace-pre-wrap break-words rounded-[10px] bg-surface-2 px-3 py-2.5 font-sans text-small leading-[1.68] text-ink-2">
+        <div className="relative z-10 mt-2 border-t border-line-soft pt-2">
+          <pre className="m-0 whitespace-pre-wrap break-words rounded-[6px] border border-line-soft bg-surface-2 px-2.5 py-2 font-sans text-small leading-[1.6] text-ink-2">
             <TokenizedText text={fullBody.trim()} />
           </pre>
         </div>
@@ -1796,10 +1683,10 @@ function EmptyLaneSlot({
           if (dragged) ctx.onRelocate?.(dragged, parentId, container, index);
         }}
         className={cn(
-          "flex w-full items-center justify-center rounded-[12px] border border-dashed px-3 py-2.5 text-micro font-medium transition-all duration-150",
+          "flex w-full items-center justify-center rounded-[7px] border border-dashed px-3 py-2 text-micro font-medium transition-colors duration-150",
           activeDrop
-            ? "border-brand-500 bg-sage-50 text-brand-soft shadow-[0_0_0_3px_color-mix(in_srgb,var(--brand-400)_14%,transparent)]"
-            : "border-line-2 bg-surface/70 text-ink-3",
+            ? "border-brand-500 bg-sage-50 text-brand-soft"
+            : "border-line-2 bg-surface/60 text-ink-3",
         )}
       >
         {label}
@@ -1818,10 +1705,10 @@ function EmptyLaneSlot({
         <button
           type="button"
           className={cn(
-            "inline-flex items-center justify-center gap-1.5 border border-dashed border-line-2 bg-surface/80 text-ink-3 transition-all duration-150 hover:border-brand-400 hover:bg-sage-50 hover:text-brand-soft focus-visible:outline-none focus-visible:shadow-ring",
+            "inline-flex items-center justify-center gap-1.5 border border-dashed border-line-2 bg-surface/70 text-ink-3 transition-colors duration-150 hover:border-brand-500 hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:shadow-ring",
             compact
-              ? "h-7 rounded-full px-2.5 text-micro font-medium"
-              : "w-full rounded-[12px] px-3 py-2.5 text-small font-medium",
+              ? "flow-lane-slot-compact h-7 rounded-[6px] px-2.5 text-micro font-medium"
+              : "w-full rounded-[7px] px-3 py-2 text-small font-medium",
           )}
         >
           <Plus className="h-3 w-3 flex-none" aria-hidden="true" />
@@ -1859,6 +1746,7 @@ export function AddStepMenu({
 
   const options: { kind: WorkflowStepKind; title: string; hint: string; enabled: boolean }[] = [
     { kind: "agent", title: t("automation.step.agent"), hint: t("automation.step.agentHint"), enabled: true },
+    { kind: "human_gate", title: t("automation.step.human_gate"), hint: t("automation.step.human_gateHint"), enabled: true },
     {
       kind: "handoff",
       title: t("automation.step.handoff"),
@@ -1878,13 +1766,12 @@ export function AddStepMenu({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent className="w-[244px] p-1.5" align={align}>
+      <PopoverContent className="w-[240px] p-1" align={align}>
         <div className="flex flex-col gap-0.5">
           {options
             .filter((option) => option.enabled)
             .map((option) => {
-              const tone = STEP_TONES[option.kind];
-              const Icon = tone.icon;
+              const Icon = STEP_TONES[option.kind].icon;
               return (
                 <button
                   key={option.kind}
@@ -1893,21 +1780,16 @@ export function AddStepMenu({
                     onAdd(option.kind);
                     setOpen(false);
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-[9px] px-2 py-1.5 text-left transition-colors duration-150 hover:bg-surface-3 focus-visible:outline-none focus-visible:shadow-ring"
+                  className="flex w-full items-center gap-2.5 rounded-[7px] px-2 py-1.5 text-left transition-colors duration-150 hover:bg-surface-3 focus-visible:outline-none focus-visible:shadow-ring"
                 >
                   <span
-                    className="grid size-7 flex-none place-items-center rounded-[7px] border"
-                    style={{
-                      color: tone.color,
-                      borderColor: `color-mix(in srgb, ${tone.color} 24%, var(--line))`,
-                      background: `color-mix(in srgb, ${tone.color} 10%, var(--surface))`,
-                    }}
+                    className="grid size-6 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
                     aria-hidden="true"
                   >
-                    <Icon className="h-3.5 w-3.5" strokeWidth={1.9} />
+                    <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <b className="block truncate text-small font-semibold text-ink">{option.title}</b>
+                    <b className="block truncate text-small font-medium text-ink">{option.title}</b>
                     <span className="block truncate text-micro text-ink-3">{option.hint}</span>
                   </span>
                 </button>

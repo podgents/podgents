@@ -30,6 +30,7 @@ type MessageInteraction struct {
 
 // SubmitInteractionInput is the user payload submitted against an interactive message block.
 type SubmitInteractionInput struct {
+	Delegated       bool           `json:"-"`
 	Payload         map[string]any `json:"payload"`
 	ClientMessageID string         `json:"client_message_id,omitempty"`
 }
@@ -172,6 +173,10 @@ func (s *Service) SubmitInteraction(
 		return SubmitInteractionResult{}, err
 	}
 
+	gate := msg.Meta["type"] == "human_gate"
+	if gate && in.Delegated {
+		return SubmitInteractionResult{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "human_only"})
+	}
 	var mentions []string
 	if msg.AuthorKind == "agent" && msg.AuthorID != "" {
 		ok, err := isParticipant(ctx, tx, workspaceID, topic.ID, "agent", msg.AuthorID)
@@ -200,11 +205,17 @@ func (s *Service) SubmitInteraction(
 		Mentions:        mentions,
 		Meta:            replyMeta,
 		ClientMessageID: strings.TrimSpace(in.ClientMessageID),
-		Trigger:         !draft,
+		Trigger:         !draft && !gate,
 		Draft:           draft,
 	})
 	if err != nil {
 		return SubmitInteractionResult{}, err
+	}
+
+	// A retry on this card was already rejected by the interaction check.
+	// A replay here would attach a different message's receipt to this gate.
+	if gate && replyResult.Replayed {
+		return SubmitInteractionResult{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "client_message_id_reused"})
 	}
 
 	if err := s.addPublicParticipant(ctx, tx, topic, actorUserID); err != nil {
@@ -244,6 +255,18 @@ func (s *Service) SubmitInteraction(
 	}
 	msg.Interactions = interactionsMap[msg.ID]
 
+	var resume func()
+	if gate {
+		if s.workflowEvents == nil {
+			return SubmitInteractionResult{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		resume, err = s.workflowEvents.ResolveGateTx(ctx, tx, workspaceID, msg, MessageInteraction{
+			ID: interactionID, MessageID: msg.ID, BlockID: blockID, Kind: kind, ActorID: actorUserID, Payload: normalizedPayload,
+		})
+		if err != nil {
+			return SubmitInteractionResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return SubmitInteractionResult{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
@@ -265,7 +288,10 @@ func (s *Service) SubmitInteraction(
 		}),
 	})
 	s.emitSilenceIfNeeded(ctx, workspaceID, topic.ID)
-	if !replyResult.Replayed {
+	if resume != nil {
+		resume()
+	}
+	if !gate && !replyResult.Replayed {
 		s.notifyWorkflowEvent(ctx, workspaceID, topic.ID, "message.posted", "message:"+replyResult.Message.ID)
 	}
 

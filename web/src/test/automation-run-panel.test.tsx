@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
@@ -73,6 +73,14 @@ vi.mock("@/lib/workflows", async (importOriginal) => {
   return {
     ...actual,
     listWorkflowRuns: vi.fn(async () => [FAILED, SUCCEEDED]),
+    shadowWorkflowRun: vi.fn(async () => ({
+      before: [{ step_id: "gate", kind: "condition", source: "recorded", input: "包含「失败」", decision: false }],
+      after: [
+        { step_id: "gate", kind: "condition", source: "local", input: "包含「上线」", decision: true, excerpt: "发布已上线", match: "上线" },
+        { step_id: "new", kind: "agent", source: "unknown", input: "通知值班" },
+      ],
+      first_divergence: 1, stopped: "missing_sample", definition_version: 1, current_version: 2,
+    })),
     getWorkflowRun: vi.fn(async (_config, _workspaceId, _workflowId, runId: string) =>
       runId === SUCCEEDED.id ? SUCCEEDED : FAILED,
     ),
@@ -110,6 +118,25 @@ describe("运行记录", () => {
     expect(screen.getAllByText("45m 00s").length).toBeGreaterThan(0);
   });
 
+  it("仅对选中的已完成样本试跑，显示证据和停止点", async () => {
+    const { shadowWorkflowRun } = await import("@/lib/workflows");
+    wrap(
+      <RunPanel
+        open canManage onClose={() => undefined}
+        config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+        workflowId="wf1" workflowName="自动发版"
+      />,
+    );
+    const completed = await screen.findByRole("button", { name: /已完成/ });
+    expect(screen.queryByRole("button", { name: "影子试跑" })).toBeNull();
+    fireEvent.click(completed);
+    fireEvent.click(await screen.findByRole("button", { name: "影子试跑" }));
+    expect(await screen.findByText("第 1 步分叉")).toBeTruthy();
+    expect(screen.getByText("上线").tagName).toBe("MARK");
+    expect(screen.getByText(/没有这一步的历史输出/)).toBeTruthy();
+    expect(shadowWorkflowRun).toHaveBeenCalledWith(expect.anything(), "w1", "wf1", SUCCEEDED.id, undefined, expect.anything());
+  });
+
   it("成功的运行展示 agent 给出的结果", async () => {
     wrap(
       <RunPanel
@@ -126,5 +153,71 @@ describe("运行记录", () => {
     await waitFor(() => expect(screen.getByText("结果")).toBeTruthy());
     expect(screen.getAllByText("发版完成，0.1.2.7 已上线。").length).toBeGreaterThan(0);
     expect(screen.getByText("定时")).toBeTruthy();
+  });
+
+  it("快速切换自动化时，旧请求的迟到响应不会覆盖新自动化的记录", async () => {
+    const { listWorkflowRuns, getWorkflowRun } = await import("@/lib/workflows");
+    const listMock = vi.mocked(listWorkflowRuns);
+    const getMock = vi.mocked(getWorkflowRun);
+
+    let resolveWf1!: (items: WorkflowRun[]) => void;
+    const wf1Promise = new Promise<WorkflowRun[]>((resolve) => {
+      resolveWf1 = resolve;
+    });
+    const wf2Run: WorkflowRun = {
+      ...SUCCEEDED,
+      id: "run-wf2",
+      workflow_id: "wf2",
+      output: "B 自动化最新结果。",
+    };
+
+    listMock.mockImplementation((_config, _workspaceId, workflowId: string) =>
+      workflowId === "wf1" ? wf1Promise : Promise.resolve([wf2Run]),
+    );
+    getMock.mockImplementation(async (_config, _workspaceId, _workflowId, runId: string) =>
+      runId === wf2Run.id ? wf2Run : FAILED,
+    );
+
+    try {
+      const { rerender } = wrap(
+        <RunPanel
+          open
+          onClose={() => undefined}
+          config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+          workflowId="wf1"
+          workflowName="自动化 A"
+        />,
+      );
+
+      rerender(
+        <PreferencesProvider>
+          <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+            <RunPanel
+              open
+              onClose={() => undefined}
+              config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+              workflowId="wf2"
+              workflowName="自动化 B"
+            />
+          </I18nProvider>
+        </PreferencesProvider>,
+      );
+
+      await waitFor(() => expect(screen.getByText("B 自动化最新结果。")).toBeTruthy());
+
+      // Resolve the stale wf1 response after wf2 has already rendered.
+      resolveWf1([FAILED]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(screen.getByText("B 自动化最新结果。")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /已完成/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /失败/ })).toBeNull();
+      expect(screen.queryByText("workflow: run timed out")).toBeNull();
+    } finally {
+      listMock.mockResolvedValue([FAILED, SUCCEEDED]);
+      getMock.mockImplementation(async (_config, _workspaceId, _workflowId, runId: string) =>
+        runId === SUCCEEDED.id ? SUCCEEDED : FAILED,
+      );
+    }
   });
 });

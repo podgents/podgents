@@ -2,9 +2,14 @@ package toolchain
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/podgents/podgents/daemon/internal/tools"
 )
@@ -35,17 +40,21 @@ func TestACPSessionHandshake(t *testing.T) {
 		t.Fatalf("session/new must carry cwd: %v", params)
 	}
 
-	// session/new response → send set_model and prompt
+	// session/new response → send set_model first and wait for confirmation before session/prompt
 	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}`, run)
 	frames = parseACPOutput(t, out.String())
-	if frames[2]["method"] != "session/set_model" {
-		t.Fatalf("third frame must be session/set_model: %v", frames[2])
-	}
-	if frames[3]["method"] != "session/prompt" {
-		t.Fatalf("fourth frame must be session/prompt: %v", frames[3])
+	if len(frames) != 3 || frames[2]["method"] != "session/set_model" {
+		t.Fatalf("third frame must be only session/set_model before confirmation: %v", frames)
 	}
 	if run.SessionID() != "s-1" {
 		t.Fatalf("session id = %q", run.SessionID())
+	}
+
+	// set_model response → send session/prompt
+	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 4 || frames[3]["method"] != "session/prompt" {
+		t.Fatalf("fourth frame must be session/prompt: %v", frames)
 	}
 
 	// prompt response → completion event
@@ -237,8 +246,8 @@ func TestACPConfigOptionsModelAndThinking(t *testing.T) {
 	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-cfg","configOptions":[{"id":"model","category":"model"},{"id":"thinking_effort","category":"thought_level"}]}}`, run)
 
 	frames := parseACPOutput(t, out.String())
-	if len(frames) < 5 {
-		t.Fatalf("expected 5 frames, got %d: %v", len(frames), frames)
+	if len(frames) != 3 {
+		t.Fatalf("expected only model config frame before confirmation, got %d: %v", len(frames), frames)
 	}
 	modelFrame := frames[2]
 	if modelFrame["method"] != "session/set_config_option" {
@@ -248,6 +257,11 @@ func TestACPConfigOptionsModelAndThinking(t *testing.T) {
 	if modelParams["configId"] != "model" || modelParams["value"] != "anthropic/claude-sonnet-4" {
 		t.Fatalf("unexpected model config params: %v", modelParams)
 	}
+	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 4 {
+		t.Fatalf("expected thinking config frame after model confirmation, got %d: %v", len(frames), frames)
+	}
 	thinkFrame := frames[3]
 	if thinkFrame["method"] != "session/set_config_option" {
 		t.Fatalf("expected session/set_config_option for thinking, got %v", thinkFrame)
@@ -255,6 +269,11 @@ func TestACPConfigOptionsModelAndThinking(t *testing.T) {
 	thinkParams, _ := thinkFrame["params"].(map[string]any)
 	if thinkParams["configId"] != "thinking_effort" || thinkParams["value"] != "high" {
 		t.Fatalf("unexpected thinking config params: %v", thinkParams)
+	}
+	adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 5 || frames[4]["method"] != "session/prompt" {
+		t.Fatalf("expected session/prompt after config steps, got %v", frames)
 	}
 }
 
@@ -510,6 +529,513 @@ func TestMistralVibeACPAdapter(t *testing.T) {
 	if u == nil || u.InputTokens != 400 || u.OutputTokens != 100 || u.CacheReadInputTokens != 200 || u.TotalTokens != 500 {
 		t.Fatalf("unexpected usage: %+v", u)
 	}
+}
+
+func TestACPAntigravityFailsWhenSessionHasNoAvailableModels(t *testing.T) {
+	t.Run("new session with only mode configOption", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp", "--dangerously-skip-permissions"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work", Model: "gemini-4-neon-high"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		events := adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-empty","configOptions":[{"id":"mode","category":"mode","currentValue":"code"}]}}`, run)
+
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError when model catalog is missing, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, "acp model catalog unavailable") || !strings.Contains(events[0].Error, "gemini-4-neon-high") {
+			t.Fatalf("unexpected error text: %q", events[0].Error)
+		}
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 2 {
+			t.Fatalf("must not send set_model or session/prompt when no models are available, got %v", frames)
+		}
+		if run.SessionID() != "" {
+			t.Fatalf("broken new session id must not be persisted, got %q", run.SessionID())
+		}
+		if !run.closed {
+			t.Fatal("input must be closed on fatal model catalog failure")
+		}
+	})
+
+	t.Run("new session with default model and explicit empty model options", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		events := adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-empty-opts","configOptions":[{"id":"model","category":"model","options":[]}]}}`, run)
+
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError for empty model options, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, "acp model catalog unavailable") {
+			t.Fatalf("unexpected error text: %q", events[0].Error)
+		}
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 2 {
+			t.Fatalf("must not dispatch session/prompt when model options are empty, got %v", frames)
+		}
+	})
+
+	t.Run("new session with explicit null model options fails as unavailable catalog", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work", Model: "gemini-4-neon-high"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		events := adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-null-opts","configOptions":[{"id":"model","category":"model","options":null}]}}`, run)
+
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError for null model options, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, "acp model catalog unavailable") {
+			t.Fatalf("unexpected error text: %q", events[0].Error)
+		}
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 2 {
+			t.Fatalf("must not dispatch set_config_option or prompt when model options are null, got %v", frames)
+		}
+	})
+
+	t.Run("resume session preserves prior session id when catalog is unavailable", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		run.setSession("conv-existing")
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work", Model: "gemini-4-neon-high"}, "conv-existing", true, run)
+		if err := adapter.writeSessionInitial(run, &out, "continue"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		events := adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-existing","configOptions":[{"id":"mode","category":"mode"}]}}`, run)
+
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError on resume without models, got %+v", events)
+		}
+		if run.SessionID() != "conv-existing" {
+			t.Fatalf("existing resumed session id must be preserved, got %q", run.SessionID())
+		}
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 2 {
+			t.Fatalf("must not send set_model or prompt after empty resume catalog, got %v", frames)
+		}
+	})
+}
+
+func TestACPModelSelectionErrorStopsBeforePrompt(t *testing.T) {
+	t.Run("antigravity set_config_option model error with loaded catalog marks invalid model", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work", Model: "nonexistent-model", ThinkingLevel: "high"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-1","configOptions":[{"id":"model","category":"model","options":[{"value":"gemini-4-neon-high"}]},{"id":"thought_level","category":"thought_level"}]}}`, run)
+
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 3 || frames[2]["method"] != "session/set_config_option" {
+			t.Fatalf("expected model set_config_option frame, got %v", frames)
+		}
+
+		events := adapter.parse(`{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown model ID: nonexistent-model"}}`, run)
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError on model selection failure, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, `acp invalid model "nonexistent-model"`) {
+			t.Fatalf("expected invalid model error message, got %q", events[0].Error)
+		}
+		frames = parseACPOutput(t, out.String())
+		if len(frames) != 3 {
+			t.Fatalf("must not send thought_level or session/prompt after model failure, got %v", frames)
+		}
+		if run.SessionID() != "" {
+			t.Fatalf("new session id must be cleared when model selection fails, got %q", run.SessionID())
+		}
+		if !run.closed {
+			t.Fatal("input must be closed on model selection failure")
+		}
+	})
+
+	t.Run("antigravity set_model error with models catalog fails before prompt", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work", Model: "bad-model"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-2","models":{"availableModels":[{"modelId":"gemini-4-neon-high"}]}}}`, run)
+
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 3 || frames[2]["method"] != "session/set_model" {
+			t.Fatalf("expected session/set_model frame, got %v", frames)
+		}
+
+		events := adapter.parse(`{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown model ID: bad-model"}}`, run)
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError on set_model failure, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, `acp invalid model "bad-model"`) {
+			t.Fatalf("unexpected error: %q", events[0].Error)
+		}
+		frames = parseACPOutput(t, out.String())
+		if len(frames) != 3 {
+			t.Fatalf("must not send session/prompt after set_model error, got %v", frames)
+		}
+	})
+
+	t.Run("non-model config option error remains non-fatal and dispatches prompt", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work", Model: "gemini-4-neon-high", ThinkingLevel: "xhigh"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-3","configOptions":[{"id":"model","category":"model"},{"id":"thought_level","category":"thought_level"}]}}`, run)
+		// Model succeeds -> sends thought_level.
+		adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"configOptions":[]}}`, run)
+		// Thinking level rejected -> non-fatal, continues to session/prompt.
+		events := adapter.parse(`{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"unsupported thought level"}}`, run)
+		if len(events) != 0 {
+			t.Fatalf("thinking option error must remain non-fatal, got %+v", events)
+		}
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 5 || frames[4]["method"] != "session/prompt" {
+			t.Fatalf("expected session/prompt after non-fatal thought_level error, got %v", frames)
+		}
+	})
+
+	t.Run("kimi set_model error stops before sending prompt", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Kimi, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Kimi, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work", Model: "kimi-missing"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"kimi-s1"}}`, run)
+
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 3 || frames[2]["method"] != "session/set_model" {
+			t.Fatalf("expected only session/set_model before model confirmation, got %v", frames)
+		}
+
+		events := adapter.parse(`{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown model ID: kimi-missing"}}`, run)
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError on kimi set_model failure, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, "acp model selection failed") {
+			t.Fatalf("unexpected error: %q", events[0].Error)
+		}
+		frames = parseACPOutput(t, out.String())
+		if len(frames) != 3 {
+			t.Fatalf("must not send session/prompt after kimi set_model failure, got %v", frames)
+		}
+		if run.SessionID() != "" {
+			t.Fatalf("new session id must be cleared after kimi model failure, got %q", run.SessionID())
+		}
+	})
+
+	t.Run("non-antigravity null model options keeps Unknown model ID transient", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Kimi, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Kimi, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work", Model: "kimi-k2"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"kimi-null","configOptions":[{"id":"model","category":"model","options":null}]}}`, run)
+
+		events := adapter.parse(`{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown model ID: kimi-k2"}}`, run)
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError on null-catalog model failure, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, "acp model selection failed") || strings.Contains(events[0].Error, "acp invalid model") {
+			t.Fatalf("null catalog must stay transient instead of invalid model, got %q", events[0].Error)
+		}
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 3 {
+			t.Fatalf("must not send session/prompt after model failure, got %v", frames)
+		}
+	})
+}
+
+func TestACPAntigravityNoModelOutputFallback(t *testing.T) {
+	t.Run("standalone executor construction banner fails turn", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "hello"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-4","configOptions":[{"id":"model","category":"model"}]}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-4","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n"}}}}`, run)
+
+		events := adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`, run)
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError on no-model banner, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, "acp model unavailable") || !strings.Contains(events[0].Error, "plan model not specified") {
+			t.Fatalf("unexpected error text: %q", events[0].Error)
+		}
+		if run.Result() != "" {
+			t.Fatalf("error banner must be cleared from result, got %q", run.Result())
+		}
+		if !run.closed {
+			t.Fatal("input must be closed on fallback no-model error")
+		}
+	})
+
+	t.Run("queued dual prompts emitting repeated banners fail without completing", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "first prompt"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		// Append a second prompt while session initialization is still in flight.
+		if err := adapter.writeSessionAppend(run, &out, "second prompt"); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-dual","configOptions":[{"id":"model","category":"model"}]}}`, run)
+
+		frames := parseACPOutput(t, out.String())
+		if len(frames) != 4 || frames[2]["method"] != "session/prompt" || frames[3]["method"] != "session/prompt" {
+			t.Fatalf("expected two queued session/prompt frames, got %v", frames)
+		}
+
+		// Both prompts emit the no-model banner before responses arrive, producing multiline repeated banners.
+		banner := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-dual","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n"}}}}`
+		adapter.parse(banner, run)
+		adapter.parse(banner, run)
+
+		events := adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`, run)
+		if len(events) != 1 || events[0].Kind != EventError {
+			t.Fatalf("expected EventError on repeated no-model banners, got %+v", events)
+		}
+		if !strings.Contains(events[0].Error, "acp model unavailable") {
+			t.Fatalf("unexpected error text: %q", events[0].Error)
+		}
+		if late := adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}`, run); len(late) != 0 {
+			t.Fatalf("second prompt completion must be ignored after failure, got %+v", late)
+		}
+		if run.Result() != "" {
+			t.Fatalf("result must be cleared after dual-prompt banner failure, got %q", run.Result())
+		}
+	})
+
+	t.Run("normal reply quoting the error message is not misclassified", func(t *testing.T) {
+		var out bytes.Buffer
+		run := &Run{Tool: tools.Antigravity, state: newRunState(), queue: newEventQueue()}
+		adapter := acpAdapter{tool: tools.Antigravity, args: []string{"acp"}}
+		adapter.prepareSession(Request{Dir: "/tmp/work"}, "", false, run)
+		if err := adapter.writeSessionInitial(run, &out, "explain the bug"); err != nil {
+			t.Fatalf("initial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-5","configOptions":[{"id":"model","category":"model"}]}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-5","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Fixed the issue where ACP returned failed to construct executor: plan model not specified."}}}}`, run)
+
+		events := adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`, run)
+		if len(events) != 1 || events[0].Kind != EventTurnCompleted {
+			t.Fatalf("normal reply mentioning the error must complete normally, got %+v", events)
+		}
+	})
+}
+
+func TestACPAntigravityProcessExitsWithErrorOnMissingModels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture uses sh")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-agy.sh")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-broken","configOptions":[{"id":"mode","category":"mode"}]}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-broken","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"SHOULD_NOT_HAPPEN"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatalf("write fake script: %v", err)
+	}
+
+	reg := NewRegistry(map[tools.Tool]string{tools.Antigravity: script})
+	reg.SetLookPath(func(name string) (string, error) { return name, nil })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	run, err := reg.Start(ctx, tools.Antigravity, Request{
+		Prompt: "hi",
+		Dir:    dir,
+		Model:  "gemini-4-neon-high",
+	}, filepath.Join(dir, "logs"))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	sawTurnCompleted := false
+	sawError := false
+	for ev := range run.Events() {
+		if ev.Kind == EventTurnCompleted {
+			sawTurnCompleted = true
+		}
+		if ev.Kind == EventError {
+			sawError = true
+		}
+	}
+	waitErr := run.Wait()
+	if waitErr == nil {
+		t.Fatal("Wait() = nil, want model catalog failure error")
+	}
+	if !strings.Contains(waitErr.Error(), "acp model catalog unavailable") {
+		t.Fatalf("Wait() error = %q, want acp model catalog unavailable", waitErr.Error())
+	}
+	if sawTurnCompleted {
+		t.Fatal("must not emit EventTurnCompleted on model catalog failure")
+	}
+	if !sawError {
+		t.Fatal("expected EventError on model catalog failure")
+	}
+	if run.Result() != "" {
+		t.Fatalf("unexpected assistant result: %q", run.Result())
+	}
+}
+
+func TestACPAntigravityProcessExitsPromptlyOnModelErrorAndFallbackBanner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture uses sh")
+	}
+
+	t.Run("invalid model error stops process without sending prompt", func(t *testing.T) {
+		dir := t.TempDir()
+		script := filepath.Join(dir, "fake-agy-invalid.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-bad","configOptions":[{"id":"model","category":"model","options":[{"value":"gemini-4-neon-high"}]}]}}'
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown model ID: typo-model"}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-bad","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"UNEXPECTED_PROMPT"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatalf("write fake script: %v", err)
+		}
+		reg := NewRegistry(map[tools.Tool]string{tools.Antigravity: script})
+		reg.SetLookPath(func(name string) (string, error) { return name, nil })
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		run, err := reg.Start(ctx, tools.Antigravity, Request{
+			Prompt: "hi",
+			Dir:    dir,
+			Model:  "typo-model",
+		}, filepath.Join(dir, "logs"))
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		for ev := range run.Events() {
+			if ev.Kind == EventTurnCompleted {
+				t.Fatalf("must not complete turn on invalid model error: %+v", ev)
+			}
+		}
+		waitErr := run.Wait()
+		if waitErr == nil || !strings.Contains(waitErr.Error(), `acp invalid model "typo-model"`) {
+			t.Fatalf("Wait() = %v, want acp invalid model error", waitErr)
+		}
+		if run.SessionID() != "" {
+			t.Fatalf("broken session id must not be retained, got %q", run.SessionID())
+		}
+	})
+
+	t.Run("no-model banner during prompt fails run instead of completing", func(t *testing.T) {
+		dir := t.TempDir()
+		script := filepath.Join(dir, "fake-agy-banner.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"conv-banner","configOptions":[{"id":"model","category":"model"}]}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-banner","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatalf("write fake script: %v", err)
+		}
+		reg := NewRegistry(map[tools.Tool]string{tools.Antigravity: script})
+		reg.SetLookPath(func(name string) (string, error) { return name, nil })
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		run, err := reg.Start(ctx, tools.Antigravity, Request{
+			Prompt: "hi",
+			Dir:    dir,
+		}, filepath.Join(dir, "logs"))
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		for ev := range run.Events() {
+			if ev.Kind == EventTurnCompleted {
+				t.Fatalf("must not complete turn on no-model banner: %+v", ev)
+			}
+		}
+		waitErr := run.Wait()
+		if waitErr == nil || !strings.Contains(waitErr.Error(), "acp model unavailable") {
+			t.Fatalf("Wait() = %v, want acp model unavailable error", waitErr)
+		}
+		if run.Result() != "" {
+			t.Fatalf("result must be empty after fallback failure, got %q", run.Result())
+		}
+	})
 }
 
 func parseACPOutput(t *testing.T, raw string) []map[string]any {

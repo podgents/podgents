@@ -25,12 +25,16 @@ type UsageChecker interface {
 	CheckUsage(ctx context.Context, workspaceID, agentID, userID string, arrangedByOwner bool) (authz.Decision, error)
 }
 
+// GateCheckpoint atomically attaches a new interaction card to its run.
+type GateCheckpoint func(context.Context, pgx.Tx, Message) error
+
 // WorkflowEventSink starts automation recipes from collaboration events. The
 // workflow service implements it; the topic service only knows this interface to
 // avoid an import cycle.
 type WorkflowEventSink interface {
 	TopicEvent(ctx context.Context, workspaceID, topicID, event, eventKey string) error
 	StartAutomation(ctx context.Context, workspaceID, topicID, workflowID, decisionID string) (string, error)
+	ResolveGateTx(ctx context.Context, tx pgx.Tx, workspaceID string, msg Message, answer MessageInteraction) (afterCommit func(), err error)
 }
 
 // TextGenerator is the minimal interface for the control plane's helper model, implemented by llm.Client.

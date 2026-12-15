@@ -767,6 +767,11 @@ func TestClassifyToolFailure(t *testing.T) {
 		{"overflow", errors.New("exit status 1"), "prompt is too long: 215432 tokens > 200000 maximum", true, ReasonContextOverflow, "context", true},
 		{"stale_resumed", errors.New("exit status 1"), "No conversation found with session ID abc", true, ReasonStaleSession, "context", true},
 		{"stale_not_resumed", errors.New("exit status 1"), "No conversation found with session ID abc", false, ReasonToolExited, "tool", true},
+		{"acp_model_catalog_unavailable", errors.New("acp model catalog unavailable: antigravity session returned no available models"), "", false, ReasonToolStartFailed, "spawn", true},
+		{"acp_no_model_banner", errors.New("acp model unavailable: failed to construct executor: plan model not specified; you must specify a valid model"), "", false, ReasonToolStartFailed, "spawn", true},
+		{"acp_model_selection_transient", errors.New("acp model selection failed for \"gemini-4-neon-high\" (session/set_model): internal error"), "", false, ReasonToolStartFailed, "spawn", true},
+		{"acp_tls_handshake_timeout", errors.New("Post https://daily-cloudcode-pa.googleapis.com: net/http: TLS handshake timeout"), "", false, ReasonToolStartFailed, "spawn", true},
+		{"acp_invalid_model", errors.New(`acp invalid model "typo-model" (session/set_config_option): Unknown model ID: typo-model`), "", false, ReasonToolStartFailed, "spawn", false},
 		{"plain", errors.New("exit status 2"), "boom", false, ReasonToolExited, "tool", true},
 	}
 	for _, tc := range cases {

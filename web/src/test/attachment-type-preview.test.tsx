@@ -10,6 +10,7 @@ import {
 } from "@/components/topics/AttachmentPreview";
 import { AttachmentPreviewDialog } from "@/components/topics/AttachmentPreviewDialog";
 import { TopicResources } from "@/components/topics/TopicResources";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
 import type { MessageAttachment } from "@/lib/conversation";
@@ -396,5 +397,49 @@ describe("输入区与预览弹层", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "预览 second.png" }));
     expect(onPreview).toHaveBeenCalledWith(second, [image(), second]);
+  });
+
+  it("图片内容尚未就绪时立即按 Escape 只关闭预览，不误关底层侧栏", async () => {
+    fetchFileBlobMock.mockImplementation(() => new Promise(() => {}));
+    const onSheetChange = vi.fn();
+    const onClose = vi.fn();
+    const { rerender } = render(
+      wrap(
+        <Sheet open onOpenChange={onSheetChange}>
+          <SheetContent showClose={false}>
+            <SheetTitle>话题侧栏</SheetTitle>
+          </SheetContent>
+        </Sheet>,
+      ),
+    );
+    await screen.findByRole("dialog", { name: "话题侧栏" });
+
+    rerender(
+      wrap(
+        <>
+          <Sheet open onOpenChange={onSheetChange}>
+            <SheetContent showClose={false}>
+              <SheetTitle>话题侧栏</SheetTitle>
+            </SheetContent>
+          </Sheet>
+          <AttachmentPreviewDialog
+            attachment={image({ file_id: "file-pending-esc" })}
+            config={CONFIG}
+            onClose={onClose}
+            onDownload={vi.fn()}
+          />
+        </>,
+      ),
+    );
+
+    // Wait for the lazy ImagePreviewLightbox chunk to mount while the blob fetch is still pending (<120ms window).
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "关闭" })).toBeNull();
+    });
+    expect(screen.getByRole("dialog", { name: "图片预览" })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSheetChange).not.toHaveBeenCalled();
   });
 });

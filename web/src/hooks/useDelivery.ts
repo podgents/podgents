@@ -361,7 +361,7 @@ export function useRelease(config: ClientConfig, appId: string, releaseId: strin
     ),
     isCatalogReady(config) && Boolean(releaseId),
     2000,
-    (data) => Boolean(data && (data.state === "created" || data.state === "deploying")),
+    (data) => Boolean(data && (data.state === "created" || data.state === "deploying" || data.health_receipt?.status === "observing")),
   );
 }
 

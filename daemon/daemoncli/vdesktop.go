@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/podgents/podgents/daemon/internal/config"
+	"github.com/podgents/podgents/daemon/internal/tools"
 	"github.com/podgents/podgents/daemon/internal/vdesktop"
 	"github.com/podgents/podgents/daemon/internal/x11stage"
 )
@@ -87,6 +88,7 @@ func runX11Stage(args []string) error {
 }
 
 func runVDesktopCommand(args []string) error {
+	tools.DefaultPathResolver().InheritProcessPath()
 	code, err := runVDesktop(args)
 	if err != nil {
 		return err

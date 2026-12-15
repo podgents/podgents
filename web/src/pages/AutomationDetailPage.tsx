@@ -14,6 +14,7 @@ import { Pill, StatusDot } from "@/components/ui/pill";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
 import { useAgents, useWorkGroups } from "@/hooks/useCatalog";
+import { useVisiblePolling } from "@/hooks/usePolling";
 import { ApiFailure } from "@/lib/errors";
 import { useFormat } from "@/lib/useFormat";
 import { useI18n } from "@/lib/i18n";
@@ -33,6 +34,7 @@ const STATUS_TONE: Record<WorkflowRunStatus, "ok" | "err" | "run" | "neutral" | 
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "neutral",
 };
@@ -41,6 +43,7 @@ const STATUS_DOT: Record<WorkflowRunStatus, "ok" | "err" | "run" | "idle" | "war
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "idle",
 };
@@ -64,7 +67,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [revision, setRevision] = useState(0);
-  const [editing, setEditing] = useState(false);
+  const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
@@ -82,6 +85,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
 
   useEffect(() => {
     setExpandedStepIds(new Set());
+    setEditingWorkflow(null);
   }, [workflowId]);
 
   useEffect(() => {
@@ -105,6 +109,13 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
   }, [session.config, workspaceId, workflowId, revision]);
 
   const reload = () => setRevision((value) => value + 1);
+  useVisiblePolling(
+    reload,
+    current?.last_run_status === "queued" ||
+      current?.last_run_status === "running" ||
+      current?.last_run_status === "waiting",
+    3000,
+  );
   const back = () => navigate("automations");
   const canManage = Boolean(
     current && (current.created_by === session.user?.id || session.can("collab.automation.manage")),
@@ -160,6 +171,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
     try {
       await runWorkflow(session.config, workspaceId, current.id);
       toast({ message: t("automation.runQueued") });
+      reload();
       setHistoryOpen(true);
     } catch (error) {
       const api = error instanceof ApiFailure ? error : null;
@@ -265,7 +277,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                           {t("common.duplicate")}
                         </Button>
                       ) : null}
-                      <Button onClick={() => setEditing(true)}>
+                      <Button onClick={() => setEditingWorkflow(current)}>
                         <Pencil className="ic" aria-hidden="true" />
                         {t("common.edit")}
                       </Button>
@@ -320,7 +332,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                     </Button>
                   ) : undefined
                 }
-                bodyClassName="p-2.5 desk:p-3"
+                bodyClassName="p-0"
               >
                 <StepFlow
                   steps={current.steps}
@@ -371,7 +383,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                     ) : (
                       <span className="text-small text-ink-4">{t("automation.neverRun")}</span>
                     )}
-                    {current.last_run_at ? (
+                    {current.last_run_status && current.last_run_at ? (
                       <span className="ml-auto flex-none text-micro text-ink-4">
                         {format.relative(current.last_run_at)}
                       </span>
@@ -389,16 +401,16 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
       </PageScaffold>
 
       <AutomationEditorSheet
-        open={editing}
-        workflow={current}
-        groupId={current.work_group_id}
-        onClose={() => setEditing(false)}
+        open={Boolean(editingWorkflow)}
+        workflow={editingWorkflow}
+        groupId={editingWorkflow?.work_group_id ?? current.work_group_id}
+        onClose={() => setEditingWorkflow(null)}
         onSaved={(saved) => {
-          setEditing(false);
+          setEditingWorkflow(null);
           setWorkflow(saved);
         }}
         onDeleted={() => {
-          setEditing(false);
+          setEditingWorkflow(null);
           navigate("automations");
         }}
       />
@@ -411,6 +423,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
         }}
         config={session.config}
         workflowId={current.id}
+        canManage={canManage}
         workflowName={current.name || t("automation.title")}
       />
     </>

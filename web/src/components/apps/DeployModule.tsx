@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { ReleaseHealthCard } from "@/components/apps/ReleaseHealthCard";
 import { DeployDialog } from "@/components/apps/DeployDialog";
 import { deployToneOf, imageTagOf, releaseToneOf, trunkBranchOf } from "@/components/apps/shared";
 import { buildReleaseTimeline } from "@/components/apps/timeline";
@@ -626,6 +627,7 @@ export function DeployModule({
                         <DeployExpandedDetail
                           appId={app.id}
                           deploy={deploy}
+                          onRollback={onReloadReleases}
                           clusterNames={clusterNames}
                           canRetryFailed={canRetryFailed && !retryableRelease}
                           busy={busyAction !== null}
@@ -635,6 +637,7 @@ export function DeployModule({
                         <ReleaseExpandedDetail
                           appId={app.id}
                           release={release}
+                          onRollback={onReloadReleases}
                           clusterNames={clusterNames}
                         />
                       ) : null
@@ -699,6 +702,7 @@ export function DeployModule({
 }
 
 function DeployExpandedDetail({
+  onRollback,
   appId,
   deploy,
   clusterNames,
@@ -708,6 +712,7 @@ function DeployExpandedDetail({
 }: {
   appId: string;
   deploy: AppDeploy;
+  onRollback: () => void;
   clusterNames: Map<string, string>;
   canRetryFailed: boolean;
   busy: boolean;
@@ -749,6 +754,10 @@ function DeployExpandedDetail({
           </Button>
         ) : null}
       </div>
+
+      {releaseState.data?.health_receipt ? (
+        <ReleaseHealthCard release={releaseState.data} onRollback={() => { releaseState.reload(); onRollback(); }} />
+      ) : null}
 
       {deploy.build_id ? (
         <div className="flex flex-col gap-1.5">
@@ -816,12 +825,14 @@ function TargetPills({
 }
 
 function ReleaseExpandedDetail({
+  onRollback,
   appId,
   release,
   clusterNames,
 }: {
   appId: string;
   release: ReleaseSummary;
+  onRollback: () => void;
   clusterNames: Map<string, string>;
 }) {
   const session = useSession();
@@ -841,6 +852,9 @@ function ReleaseExpandedDetail({
         </div>
       ) : null}
       <TargetPills targets={targets} clusterNames={clusterNames} />
+      {releaseState.data?.health_receipt ? (
+        <ReleaseHealthCard release={releaseState.data} onRollback={() => { releaseState.reload(); onRollback(); }} />
+      ) : null}
     </div>
   );
 }

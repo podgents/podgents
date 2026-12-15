@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Bot, Check, Clock, Copy, Undo2, Zap } from "lucide-react"
+import { BookmarkCheck, BookmarkPlus, Bot, Check, Clock, Copy, Undo2, Zap } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
@@ -54,6 +54,15 @@ export interface MessageItemProps {
   compactLayout?: boolean
   onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>
   onQuickReply?: (text: string, replyToMessage: MessageModel) => Promise<void> | void
+  /** Quick-excerpt this message into the topic's decision ledger. */
+  onRecordDecision?: (message: MessageModel) => void
+  /** Number of recorded decisions anchored to this message. */
+  decisionCount?: number
+  /** Opens the topic's decision ledger when clicking an existing decision badge on this message. */
+  onOpenDecisions?: () => void
+  /** Briefly highlights this message when jumped to from decision provenance. */
+  highlighted?: boolean
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
 }
 
 /**
@@ -83,6 +92,11 @@ export function MessageItem({
   compactLayout = false,
   onSubmitInteraction,
   onQuickReply,
+  onRecordDecision,
+  decisionCount = 0,
+  onOpenDecisions,
+  highlighted = false,
+  onQuoteToDraft,
 }: MessageItemProps) {
   const { t } = useI18n()
   const format = useFormat()
@@ -133,9 +147,13 @@ export function MessageItem({
   return (
     <Message
       align={mine ? "end" : "start"}
-      className={mine ? "py-2 ps-6 desk:ps-10" : isAgent ? "py-3.5" : "py-2.5"}
+      className={cn(
+        mine ? "py-2 ps-6 desk:ps-10" : isAgent ? "py-3.5" : "py-2.5",
+        highlighted && "decision-source-highlight",
+      )}
       data-message={message.id}
       data-sequence={message.sequence}
+      data-highlighted={highlighted ? "true" : undefined}
     >
       {mine ? null : (
         <MessageAvatar>
@@ -178,6 +196,34 @@ export function MessageItem({
           </time>
           {message.meta?.["type"] === "handoff" ? (
             <span className="text-tiny text-ink-3">· {t("run.trigger.group_handoff")}</span>
+          ) : null}
+          {decisionCount > 0 && onOpenDecisions ? (
+            <button
+              type="button"
+              onClick={onOpenDecisions}
+              aria-label={t("decision.linkedCount", { count: decisionCount })}
+              title={t("decision.linkedCount", { count: decisionCount })}
+              className="inline-flex h-5 flex-none items-center gap-0.5 rounded-pill bg-sage-100/80 px-1.5 text-[10px] font-medium text-brand-600 transition-colors hover:bg-sage-100"
+            >
+              <BookmarkCheck className="size-3" aria-hidden="true" />
+              {decisionCount > 1 ? <span className="tabular-nums">{decisionCount}</span> : null}
+            </button>
+          ) : null}
+          {!failure && onRecordDecision ? (
+            <button
+              type="button"
+              data-slot="message-record-decision"
+              onClick={() => onRecordDecision(message)}
+              aria-label={t("decision.record")}
+              title={t("decision.record")}
+              className={cn(
+                "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
+                "opacity-75 transition-[opacity,color,background-color] duration-150 desk:opacity-0",
+                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100",
+              )}
+            >
+              <BookmarkPlus className="size-3.5" aria-hidden="true" />
+            </button>
           ) : null}
           {copyableText ? (
             <button
@@ -224,8 +270,10 @@ export function MessageItem({
               isTopicOwner={isTopicOwner}
               compactLayout={compactLayout}
               hideBody={message.body_format === "attachment_only"}
+              authorName={isAgent ? author.name : undefined}
               onSubmitInteraction={onSubmitInteraction}
               onQuickReply={onQuickReply}
+              onQuoteToDraft={onQuoteToDraft}
             />
           ) : (
             <>
@@ -247,8 +295,10 @@ export function MessageItem({
                     isTopicOwner={isTopicOwner}
                     compactLayout={compactLayout}
                     hideBody
+                    authorName={isAgent ? author.name : undefined}
                     onSubmitInteraction={onSubmitInteraction}
                     onQuickReply={onQuickReply}
+                    onQuoteToDraft={onQuoteToDraft}
                   />
                 </div>
               ) : null}

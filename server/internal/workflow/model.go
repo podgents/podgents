@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/topic"
 )
 
 const (
@@ -19,11 +20,13 @@ const (
 	StepLoop      = "loop"
 	StepBreak     = "break"
 	StepHandoff   = "handoff"
+	StepHumanGate = "human_gate"
 
 	TargetFirst = "first"
 	TargetFixed = "fixed"
 	TargetRule  = "rule"
 
+	StatusWaiting   = "waiting"
 	StatusQueued    = "queued"
 	StatusRunning   = "running"
 	StatusSucceeded = "succeeded"
@@ -43,7 +46,7 @@ const (
 )
 
 var stepKinds = map[string]bool{
-	StepAgent: true, StepCondition: true, StepLoop: true, StepBreak: true, StepHandoff: true,
+	StepAgent: true, StepCondition: true, StepLoop: true, StepBreak: true, StepHandoff: true, StepHumanGate: true,
 }
 
 var iconNames = map[string]bool{
@@ -87,18 +90,19 @@ type Trigger struct {
 // Target selects how an agent step picks its executor; handoff steps always use the
 // work group's routing rules.
 type Step struct {
-	ID            string `json:"id"`
-	Kind          string `json:"kind"`
-	AgentID       string `json:"agent_id,omitempty"`
-	Target        string `json:"target,omitempty"`
-	Instruction   string `json:"instruction,omitempty"`
-	Condition     string `json:"condition,omitempty"`
-	Outcome       string `json:"outcome,omitempty"`
-	Note          string `json:"note,omitempty"`
-	MaxIterations int    `json:"max_iterations,omitempty"`
-	TrueSteps     []Step `json:"true_steps,omitempty"`
-	FalseSteps    []Step `json:"false_steps,omitempty"`
-	Body          []Step `json:"body,omitempty"`
+	ID            string             `json:"id"`
+	Kind          string             `json:"kind"`
+	AgentID       string             `json:"agent_id,omitempty"`
+	Target        string             `json:"target,omitempty"`
+	Instruction   string             `json:"instruction,omitempty"`
+	Gate          topic.MessageBlock `json:"gate,omitempty"`
+	Condition     string             `json:"condition,omitempty"`
+	Outcome       string             `json:"outcome,omitempty"`
+	Note          string             `json:"note,omitempty"`
+	MaxIterations int                `json:"max_iterations,omitempty"`
+	TrueSteps     []Step             `json:"true_steps,omitempty"`
+	FalseSteps    []Step             `json:"false_steps,omitempty"`
+	Body          []Step             `json:"body,omitempty"`
 }
 
 // Workflow is the stored recipe. LastRun is a denormalized summary for list views.
@@ -201,19 +205,22 @@ type Run struct {
 
 // RunStep is the persisted trace of one node, including each loop iteration.
 type RunStep struct {
-	ID           string     `json:"id"`
-	StepID       string     `json:"step_id"`
-	ParentStepID string     `json:"parent_step_id,omitempty"`
-	Kind         string     `json:"kind"`
-	Status       string     `json:"status"`
-	Iteration    int        `json:"iteration,omitempty"`
-	Input        string     `json:"input,omitempty"`
-	Output       string     `json:"output,omitempty"`
-	Error        string     `json:"error,omitempty"`
-	DecisionID   string     `json:"decision_id,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	ID           string      `json:"id"`
+	StepID       string      `json:"step_id"`
+	ParentStepID string      `json:"parent_step_id,omitempty"`
+	Kind         string      `json:"kind"`
+	Status       string      `json:"status"`
+	Iteration    int         `json:"iteration,omitempty"`
+	Input        string      `json:"input,omitempty"`
+	Output       string      `json:"output,omitempty"`
+	Error        string      `json:"error,omitempty"`
+	DecisionID   string      `json:"decision_id,omitempty"`
+	MessageID    string      `json:"message_id,omitempty"`
+	BlockID      string      `json:"block_id,omitempty"`
+	Result       *GateResult `json:"result,omitempty"`
+	CreatedAt    time.Time   `json:"created_at"`
+	StartedAt    *time.Time  `json:"started_at,omitempty"`
+	FinishedAt   *time.Time  `json:"finished_at,omitempty"`
 }
 
 func invalid(field, reason string) error {
@@ -269,25 +276,32 @@ func normalizeWrite(in *Write, now time.Time, hasGroup bool) (*time.Time, error)
 	if (in.Trigger.Kind == TriggerSchedule || in.Trigger.Kind == TriggerEvent) && len(in.Steps) == 0 {
 		return nil, invalid("steps", "steps_required")
 	}
-	seen := map[string]bool{}
-	count := 0
-	if err := normalizeSteps(in.Steps, hasGroup, 0, false, seen, &count); err != nil {
+	if err := normalizeRecipe(in.Steps, hasGroup); err != nil {
 		return nil, err
-	}
-	if len(in.Steps) > 0 {
-		switch in.Steps[0].Kind {
-		case StepHandoff:
-			return nil, invalid("steps", "handoff_first_step")
-		case StepAgent:
-			if in.Steps[0].Target == TargetRule {
-				return nil, invalid("steps", "rule_first_step")
-			}
-		}
 	}
 	if !in.Enabled || in.Trigger.Kind != TriggerSchedule {
 		return nil, nil
 	}
 	return NextRun(in.Trigger, now)
+}
+
+func normalizeRecipe(steps []Step, hasGroup bool) error {
+	seen := map[string]bool{}
+	count := 0
+	if err := normalizeSteps(steps, hasGroup, 0, false, seen, &count); err != nil {
+		return err
+	}
+	if len(steps) > 0 {
+		switch steps[0].Kind {
+		case StepHandoff:
+			return invalid("steps", "handoff_first_step")
+		case StepAgent:
+			if steps[0].Target == TargetRule {
+				return invalid("steps", "rule_first_step")
+			}
+		}
+	}
+	return nil
 }
 
 func normalizeTrigger(trigger *Trigger, now time.Time) error {
@@ -389,6 +403,10 @@ func normalizeSteps(steps []Step, hasGroup bool, depth int, inLoop bool, seen ma
 				return invalid("steps", "instruction_too_long")
 			}
 			if err := normalizeAgentTarget(step, hasGroup); err != nil {
+				return err
+			}
+		case StepHumanGate:
+			if err := normalizeGate(step); err != nil {
 				return err
 			}
 		case StepHandoff:

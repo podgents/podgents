@@ -98,7 +98,7 @@ func isAppScopedEvent(eventType v1.EventType) bool {
 
 // canViewEvent checks whether the caller is authorized to receive an event based on
 // app permissions and private topic membership. When topicCache is non-nil, topic visibility
-// lookups are memoized for the duration of a single replay request.
+// lookups are memoized for one replay or one queued live batch.
 func (s *Server) canViewEvent(ctx context.Context, r *http.Request, workspaceID, viewerID string,
 	envelope v1.EventEnvelope, topicCache map[string]bool) bool {
 	if appID := eventAppID(envelope); appID != "" {
@@ -254,6 +254,11 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	controller := http.NewResponseController(w)
 
+	// Events committed while the journal snapshot is taken are now queued, even
+	// when the snapshot itself is empty and there is nothing to replay.
+	subscription := s.Hub.Subscribe(workspaceID)
+	defer s.Hub.Unsubscribe(subscription)
+
 	latest, err := s.Journal.LatestSequence(r.Context(), workspaceID)
 	if err != nil {
 		s.Logger.Error("stream_latest_failed", "request_id", requestID(r.Context()), "workspace_id", workspaceID)
@@ -313,31 +318,44 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 		after = latest
 	}
 
-	subscription := s.Hub.Subscribe(workspaceID)
-	defer s.Hub.Unsubscribe(subscription)
+	lastScanned := after
+	topicCache := map[string]bool{}
+	send := func(envelope v1.EventEnvelope) error {
+		if envelope.Sequence <= lastScanned {
+			return nil
+		}
+		// Hidden events also advance the cursor, but never reach the client.
+		lastScanned = envelope.Sequence
+		if !s.canViewEvent(r.Context(), r, workspaceID, principal.UserID, envelope, topicCache) {
+			return nil
+		}
+		return writeFrame("event", strconv.FormatInt(envelope.Sequence, 10), envelope)
+	}
 
-	lastSent := after
-	if after < latest {
-		replayed, err := s.Journal.EventsAfter(r.Context(), workspaceID, after, replayMax)
-		if err != nil {
-			s.Logger.Error("stream_replay_failed", "request_id", requestID(r.Context()))
-			_ = reset("replay_failed")
-			return
+	// The store may cap a page below the configured replay limit. Stop at the
+	// snapshot rather than chasing new writes that are already on the hub.
+	catchUp := func(through int64) bool {
+		for lastScanned < through {
+			batch, err := s.Journal.EventsAfter(r.Context(), workspaceID, lastScanned, int(through-lastScanned))
+			if err != nil || len(batch) == 0 {
+				s.Logger.Error("stream_replay_failed", "request_id", requestID(r.Context()))
+				_ = reset("replay_failed")
+				return false
+			}
+			for _, envelope := range batch {
+				if envelope.Sequence != lastScanned+1 {
+					_ = reset("replay_failed")
+					return false
+				}
+				if err := send(envelope); err != nil {
+					return false
+				}
+			}
 		}
-		replayTopicCache := map[string]bool{}
-		for _, envelope := range replayed {
-			if envelope.Sequence <= lastSent {
-				continue
-			}
-			if !s.canViewEvent(r.Context(), r, workspaceID, principal.UserID, envelope, replayTopicCache) {
-				lastSent = envelope.Sequence
-				continue
-			}
-			if err := writeFrame("event", strconv.FormatInt(envelope.Sequence, 10), envelope); err != nil {
-				return
-			}
-			lastSent = envelope.Sequence
-		}
+		return true
+	}
+	if !catchUp(latest) {
+		return
 	}
 
 	// Shares the same effective interval as event_stream_heartbeat_seconds in
@@ -346,7 +364,12 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 
+	queued := 0
 	for {
+		if subscription.Overflowed() {
+			_ = reset("subscriber_overflow")
+			return
+		}
 		select {
 		case <-r.Context().Done():
 			return
@@ -354,27 +377,30 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			if envelope.Sequence <= lastSent {
-				continue
+			// Only this consumer drains the channel. Share visibility checks with
+			// the already queued burst, never with events published afterwards.
+			if queued == 0 {
+				clear(topicCache)
+				queued = 1 + len(subscription.Events)
 			}
-			if !s.canViewEvent(r.Context(), r, workspaceID, principal.UserID, envelope, nil) {
-				lastSent = envelope.Sequence
-				if subscription.Overflowed() {
-					_ = reset("subscriber_overflow")
+			queued--
+			latest = max(latest, envelope.Sequence)
+			// Concurrent publishers may broadcast in a different order than they
+			// committed. Fill the gap before advancing past an unseen event.
+			if envelope.Sequence-lastScanned > 1 {
+				if envelope.Sequence-lastScanned > int64(replayMax) {
+					_ = reset("cursor_expired")
 					return
 				}
-				continue
+				if !catchUp(envelope.Sequence - 1) {
+					return
+				}
 			}
-			if err := writeFrame("event", strconv.FormatInt(envelope.Sequence, 10), envelope); err != nil {
-				return
-			}
-			lastSent = envelope.Sequence
-			if subscription.Overflowed() {
-				_ = reset("subscriber_overflow")
+			if err := send(envelope); err != nil {
 				return
 			}
 		case <-ticker.C:
-			if err := writeFrame("heartbeat", "", map[string]any{"latest_sequence": lastSent}); err != nil {
+			if err := writeFrame("heartbeat", "", map[string]any{"latest_sequence": lastScanned}); err != nil {
 				return
 			}
 		}

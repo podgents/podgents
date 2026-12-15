@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 
 import { resolveAgentCursorAssets, type AgentCursorSession, type AgentCursorStyle } from "./agent-cursor";
 import { bundledPiDir, piScript, readPiVersion } from "./lib/pi-versions";
+import { getCachedUserShellPath, mergeEnvPath, warmUserShellPath } from "./shell-path";
 
 /**
  * Runtime bundled with the desktop app: a Daemon plus the Pi client, both shipped inside the
@@ -145,6 +146,8 @@ export interface LocalRuntimeOptions {
   onAgentDesktopSession?: (sessionId: string | null) => void;
   /** Invoked whenever local runtime state changes (enrollment, disconnect, daemon revocation, exit). */
   onStatus?: (status: LocalRuntimeStatus) => void;
+  /** Resolves the user's login shell PATH; injectable for unit tests. */
+  resolveUserShellPath?: () => string;
 }
 
 const RESTART_DELAY_MS = 5_000;
@@ -241,6 +244,7 @@ export class LocalRuntime {
   async statusWithDeviceId(): Promise<LocalRuntimeStatus> {
     if (this.available() && !this.deviceIdResolved) {
       this.deviceIdResolved = true;
+      await this.prepareShellPath();
       this.cachedDeviceId = await readDaemonDeviceId(this.daemonPath(), this.childEnv());
     }
     return this.status();
@@ -249,11 +253,13 @@ export class LocalRuntime {
   /** Starts the runtime for an existing enrollment; called once when the shell boots. */
   async start(): Promise<void> {
     if (!this.available()) return;
+    await this.prepareShellPath();
     if (!this.deviceIdResolved) {
       this.deviceIdResolved = true;
       this.cachedDeviceId = await readDaemonDeviceId(this.daemonPath(), this.childEnv());
     }
     if (this.registrations().length === 0) return;
+    await this.prepareShellPath();
     await this.prepareAgentCursor();
     this.prepare();
     this.startDaemon();
@@ -326,6 +332,7 @@ export class LocalRuntime {
     if (!serverUrl || !token || !workspaceId || !userId) {
       throw new Error("A server address, connect token, workspace and account are required");
     }
+    await this.prepareShellPath();
     await this.prepareAgentCursor();
     this.prepare();
     // The one-time token goes through the environment, not argv, so it is not visible in `ps`.
@@ -363,10 +370,10 @@ export class LocalRuntime {
    * Disconnects this computer's bundled Daemon from a single workspace locally.
    * Registrations for other workspaces stay intact; if none remain, the Daemon process stops.
    */
-  disable(workspaceId: string): LocalRuntimeStatus {
+  async disable(workspaceId: string): Promise<LocalRuntimeStatus> {
     const trimmed = workspaceId.trim();
     if (trimmed) {
-      this.removeRegistration(trimmed);
+      await this.removeRegistration(trimmed);
       this.removeOwner(trimmed);
     }
     const remaining = this.registrations();
@@ -385,11 +392,11 @@ export class LocalRuntime {
    * Records that this workspace should keep using an existing standalone Daemon instead of
    * enrolling the bundled desktop runtime, and clears any local bundled registration for it.
    */
-  keepStandalone(workspaceId: string): LocalRuntimeStatus {
+  async keepStandalone(workspaceId: string): Promise<LocalRuntimeStatus> {
     const trimmed = workspaceId.trim();
     if (trimmed) {
+      await this.removeRegistration(trimmed);
       this.addStandalonePreference(trimmed);
-      this.removeRegistration(trimmed);
       this.removeOwner(trimmed);
     }
     const remaining = this.registrations();
@@ -412,6 +419,7 @@ export class LocalRuntime {
     const trimmed = workspaceId.trim();
     if (!trimmed || !this.available()) return { outcome: "not_found" };
 
+    await this.prepareShellPath();
     const exec = this.opts.exec ?? defaultCommand;
     const env = this.childEnv();
     const candidates = new Map<string, number>();
@@ -890,23 +898,16 @@ export class LocalRuntime {
     return { matched: false, stillRegistered: false, otherWorkspaces: 0 };
   }
 
-  private removeRegistration(workspaceId: string): void {
+  private async removeRegistration(workspaceId: string): Promise<void> {
     const exists = this.opts.fsExists ?? fs.existsSync;
-    const readFile = this.opts.readFile ?? fs.readFileSync;
-    const writeFile = this.opts.writeFile ?? fs.writeFileSync;
-    const file = path.join(this.dataDir, "registrations.json");
-    if (!exists(file)) return;
-    try {
-      const parsed = JSON.parse(readFile(file, "utf8")) as { registrations?: Registration[] };
-      const items = Array.isArray(parsed.registrations) ? parsed.registrations : [];
-      const filtered = items.filter((item) => item.workspace_id !== workspaceId);
-      if (filtered.length === items.length) return;
-      const temporary = `${file}.tmp`;
-      writeFile(temporary, `${JSON.stringify({ ...parsed, registrations: filtered }, null, 2)}\n`, { mode: 0o600 });
-      fs.renameSync(temporary, file);
-    } catch {
-      /* Leave unreadable file untouched; enrollment will rewrite it. */
-    }
+    if (!exists(path.join(this.dataDir, "registrations.json"))) return;
+    // Use the same locked read-modify-write as enrollment and heartbeats.
+    const exec = this.opts.exec ?? defaultCommand;
+    await exec(
+      this.daemonPath(),
+      ["daemon", "unenroll", "--config", this.configPath(), "--data-dir", this.dataDir, "--workspace", workspaceId],
+      { env: this.childEnv(), timeout: 10_000 },
+    );
   }
 
   private emitStatus(status?: LocalRuntimeStatus): void {
@@ -956,12 +957,26 @@ export class LocalRuntime {
     }
   }
 
+  private async prepareShellPath(): Promise<void> {
+    if (this.platform === "win32" || this.opts.resolveUserShellPath) return;
+    await warmUserShellPath({ platform: this.platform });
+  }
+
   private childEnv(): NodeJS.ProcessEnv {
-    const delimiter = this.platform === "win32" ? ";" : ":";
+    const shellPath =
+      this.platform === "win32"
+        ? ""
+        : (this.opts.resolveUserShellPath?.() ?? getCachedUserShellPath({ platform: this.platform }));
+    const mergedPath = mergeEnvPath({
+      platform: this.platform,
+      prependDirs: [this.binDir],
+      processPath: process.env.PATH,
+      shellPath,
+    });
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PODGENTS_DAEMON_DESKTOP: "1",
-      PATH: [this.binDir, process.env.PATH].filter(Boolean).join(delimiter),
+      PATH: mergedPath,
       // The launcher reuses Electron's own Node to run the pinned bundled Pi build.
       PODGENTS_DESKTOP_NODE: this.nodePath(),
       PODGENTS_DESKTOP_PI_SCRIPT: piScript(bundledPiDir(this.opts.resourcesPath)),
@@ -971,6 +986,11 @@ export class LocalRuntime {
       AGENT_DESKTOP_HOME: path.join(this.dataDir, "agent-desktop"),
       PODGENTS_DESKTOP_CURSOR_OVERLAY: this.desktopCursorOverlay ? "1" : "0",
     };
+    if (this.platform === "win32") {
+      for (const key of Object.keys(env)) {
+        if (key !== "PATH" && key.toLowerCase() === "path") delete env[key];
+      }
+    }
     // Every bundled tool run draws on the session started with the runtime; without one the
     // variable stays off so a shell-level value cannot make runs report to another session.
     if (this.agentCursor) env.AGENT_DESKTOP_SESSION = this.agentCursor.id;

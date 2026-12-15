@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -58,6 +59,41 @@ func TestRelayHubDispatchClaimPayloadAndComplete(t *testing.T) {
 	<-done
 	if gotErr != nil || !gotRes.OK || gotRes.SizeBytes != 7 || !bytes.Equal(gotOut, []byte("out-png")) {
 		t.Fatalf("dispatch outcome mismatch: res=%+v out=%q err=%v", gotRes, gotOut, gotErr)
+	}
+}
+
+func TestRelayHubWaitingClaimFollowsRecreatedQueue(t *testing.T) {
+	for _, cleanup := range []string{"remove", "sweep"} {
+		t.Run(cleanup, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hub := NewRelayHub(time.Now)
+				ctx := t.Context()
+				// Another worker has already claimed the last command.
+				previous := &relayEntry{claimed: true, expiresAt: time.Now().Add(time.Minute)}
+				hub.commands["old"] = previous
+				hub.queueLocked("machine")
+				go func() {
+					cmd, err := hub.Claim(ctx, "ws", "machine", 25*time.Second)
+					if err != nil || cmd == nil {
+						t.Errorf("waiting claim: cmd=%v err=%v", cmd, err)
+						return
+					}
+					if err := hub.Complete("ws", "machine", cmd.ID, v1.VirtualDesktopCommandResult{OK: true}); err != nil {
+						t.Error(err)
+					}
+				}()
+				synctest.Wait()
+				if cleanup == "remove" {
+					hub.removeCommand("old", "machine", previous)
+				} else {
+					hub.SweepExpired()
+				}
+				res, _, err := hub.Dispatch(ctx, "ws", "machine", v1.VirtualDesktopCommand{}, nil, 20*time.Second)
+				if err != nil || !res.OK {
+					t.Fatalf("dispatch after cleanup: result=%+v err=%v", res, err)
+				}
+			})
+		})
 	}
 }
 

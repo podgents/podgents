@@ -57,7 +57,7 @@ export function IngressDialog({
   const [failure, setFailure] = useState<ApiFailure | null>(null);
 
   const usableCertificates = useMemo(
-    () => certificates.filter((certificate) => certificate.state !== "expired" && certificate.state !== "not_yet_valid"),
+    () => certificates.filter((certificate) => certificate.state === "valid" || certificate.state === "expiring"),
     [certificates],
   );
 

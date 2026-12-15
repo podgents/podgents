@@ -111,13 +111,28 @@ func (a acpAdapter) prepareSession(req Request, sessionID string, resume bool, r
 		resumeID:      strings.TrimSpace(sessionID),
 		resume:        resume && strings.TrimSpace(sessionID) != "",
 		mcp:           req.Mcp,
-		inflight:      map[int64]string{},
+		inflight:      map[int64]acpInflightRequest{},
 	})
 }
 
+type acpConfigKind string
+
+const (
+	acpConfigKindNone     acpConfigKind = ""
+	acpConfigKindMode     acpConfigKind = "mode"
+	acpConfigKindModel    acpConfigKind = "model"
+	acpConfigKindThinking acpConfigKind = "thinking"
+)
+
 type acpConfigCall struct {
 	method string
+	kind   acpConfigKind
 	params map[string]any
+}
+
+type acpInflightRequest struct {
+	method string
+	kind   acpConfigKind
 }
 
 // acpSession is the state of one ACP run.
@@ -133,12 +148,13 @@ type acpSession struct {
 	mcp           []McpServer
 
 	nextID   int64
-	inflight map[int64]string
+	inflight map[int64]acpInflightRequest
 	// queue holds pending inputs; once the session exists they are sent in
 	// order as session/prompt.
 	queue            []string
 	pendingConfigs   []acpConfigCall
 	awaitingConfig   bool
+	hasModelCatalog  bool
 	activePrompts    int
 	promptUsageSeen  bool
 	sessionID        string
@@ -185,20 +201,15 @@ func (a acpAdapter) writeSessionAppend(run *Run, w io.Writer, text string) error
 			session.queue = append(session.queue, text)
 			return nil
 		}
-		session.activePrompts++
-		session.nextID++
-		id := session.nextID
-		session.inflight[id] = "session/prompt"
-		frame := map[string]any{
-			"jsonrpc": "2.0",
-			"id":      id,
-			"method":  "session/prompt",
-			"params": map[string]any{
-				"sessionId": session.sessionID,
-				"prompt":    []map[string]any{{"type": "text", "text": text}},
-			},
+		_, err := session.sendWhileLocked("session/prompt", acpConfigKindNone, map[string]any{
+			"sessionId": session.sessionID,
+			"prompt":    []map[string]any{{"type": "text", "text": text}},
+		})
+		if err != nil {
+			return err
 		}
-		return writeJSONLine(session.w, frame)
+		session.activePrompts++
+		return nil
 	}
 	if session.sessionID == "" {
 		return ErrInputClosed
@@ -232,12 +243,16 @@ func (a acpAdapter) writeSessionAppend(run *Run, w io.Writer, text string) error
 func (s *acpSession) send(method string, params map[string]any) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.nextID++
-	id := s.nextID
-	s.inflight[id] = method
+	return s.sendWhileLocked(method, acpConfigKindNone, params)
+}
+
+// sendWhileLocked writes one JSON-RPC request while the caller holds s.mu.
+func (s *acpSession) sendWhileLocked(method string, kind acpConfigKind, params map[string]any) (int64, error) {
 	if s.w == nil {
 		return 0, fmt.Errorf("acp stdin is not ready")
 	}
+	s.nextID++
+	id := s.nextID
 	frame := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
 	if params != nil {
 		frame["params"] = params
@@ -249,15 +264,8 @@ func (s *acpSession) send(method string, params map[string]any) (int64, error) {
 	if _, err := fmt.Fprintf(s.w, "%s\n", data); err != nil {
 		return 0, err
 	}
+	s.inflight[id] = acpInflightRequest{method: method, kind: kind}
 	return id, nil
-}
-
-// sendLocked sends a request on a locked path, releasing the lock before
-// waiting for the response.
-func (s *acpSession) sendLocked(method string, params map[string]any) {
-	s.mu.Unlock()
-	_, _ = s.send(method, params)
-	s.mu.Lock()
 }
 
 type acpFrame struct {
@@ -356,19 +364,35 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 		return nil
 	}
 	session.mu.Lock()
-	method := session.inflight[reqID]
+	inflight := session.inflight[reqID]
 	delete(session.inflight, reqID)
+	hasModelCatalog := session.hasModelCatalog
+	requestedModel := session.model
 	session.mu.Unlock()
+	method := inflight.method
 	if frame.Error != nil {
-		// Non-fatal configuration methods: if an ACP runtime rejects set_mode, set_model, set_config_option,
+		errMsg := strings.TrimSpace(frame.Error.Message)
+		if errMsg == "" {
+			if method != "" {
+				errMsg = fmt.Sprintf("acp %s failed (code %d)", method, frame.Error.Code)
+			} else {
+				errMsg = fmt.Sprintf("acp request failed (code %d)", frame.Error.Code)
+			}
+		}
+		// Model selection errors are fatal: continuing to session/prompt would execute without
+		// a valid model or with the wrong model.
+		if method == "session/set_model" || (method == "session/set_config_option" && inflight.kind == acpConfigKindModel) {
+			msg := formatACPModelSelectionError(a.tool, method, requestedModel, hasModelCatalog, frame.Error.Code, errMsg)
+			return a.failACP(session, run, msg, true, now)
+		}
+		// Non-fatal configuration methods: if an ACP runtime rejects set_mode, non-model config options,
 		// or Kiro's effort command, keep the session alive and continue with the prompt.
-		if method == "session/set_mode" || method == "session/set_model" || method == "session/set_config_option" || method == "_kiro.dev/commands/execute" {
-			a.afterConfigStep(session)
-			return nil
+		if method == "session/set_mode" || method == "session/set_config_option" || method == "_kiro.dev/commands/execute" {
+			return a.afterConfigStep(session, run, now)
 		}
 		// Fallback between session/load and session/resume; if both fail, report the resume failure.
 		if method == "session/load" || method == "session/resume" {
-			return a.onResumeError(session, method, frame.Error.Message, run, now)
+			return a.onResumeError(session, method, errMsg, run, now)
 		}
 		if method == "session/prompt" {
 			session.mu.Lock()
@@ -377,8 +401,7 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 			}
 			session.mu.Unlock()
 		}
-		run.markFailed(frame.Error.Message)
-		return []Event{{At: now, Kind: EventError, RawType: "acp.error", Error: truncate(frame.Error.Message, 400)}}
+		return a.failACP(session, run, errMsg, method == "initialize" || method == "session/new", now)
 	}
 	switch method {
 	case "initialize":
@@ -386,8 +409,7 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 	case "session/new", "session/load", "session/resume":
 		return a.afterSession(session, frame.Result, run, now)
 	case "session/set_mode", "session/set_model", "session/set_config_option", "_kiro.dev/commands/execute":
-		a.afterConfigStep(session)
-		return nil
+		return a.afterConfigStep(session, run, now)
 	case "session/prompt":
 		return a.afterPrompt(frame.Result, run, now)
 	}
@@ -446,9 +468,71 @@ func acpResumeMethod(tool tools.Tool) string {
 	}
 }
 
+// failACP terminates the ACP state machine, records the failure on the run, and closes stdin
+// so persistent ACP servers exit instead of idling until timeout.
+func (a acpAdapter) failACP(session *acpSession, run *Run, msg string, clearNewSession bool, now time.Time) []Event {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		msg = "acp request failed"
+	}
+	if session != nil {
+		session.mu.Lock()
+		session.finished = true
+		session.replayingHistory = false
+		session.awaitingConfig = false
+		session.pendingConfigs = nil
+		session.queue = nil
+		isResume := session.resume
+		session.mu.Unlock()
+		if clearNewSession && !isResume {
+			run.clearSession()
+		}
+	}
+	run.markFailed(msg)
+	_ = run.CloseInput()
+	return []Event{{At: now, Kind: EventError, RawType: "acp.error", Error: truncate(msg, 400)}}
+}
+
+func isACPInvalidModelError(code int, msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	for _, pattern := range []string{
+		"unknown model",
+		"invalid model",
+		"model not found",
+		"unsupported model",
+		"no such model",
+		"model does not exist",
+		"does not support model",
+	} {
+		if strings.Contains(lower, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatACPModelSelectionError(tool tools.Tool, method, model string, hasModelCatalog bool, code int, errMsg string) string {
+	if hasModelCatalog && isACPInvalidModelError(code, errMsg) {
+		if model != "" {
+			return fmt.Sprintf("acp invalid model %q (%s): %s", model, method, errMsg)
+		}
+		return fmt.Sprintf("acp invalid model (%s): %s", method, errMsg)
+	}
+	if tool == tools.Antigravity && !hasModelCatalog {
+		return fmt.Sprintf("acp model catalog unavailable (%s): %s", method, errMsg)
+	}
+	if model != "" {
+		return fmt.Sprintf("acp model selection failed for %q (%s): %s", model, method, errMsg)
+	}
+	return fmt.Sprintf("acp model selection failed (%s): %s", method, errMsg)
+}
+
 func (a acpAdapter) onResumeError(session *acpSession, failedMethod, errMsg string, run *Run, now time.Time) []Event {
 	session.mu.Lock()
-	defer session.mu.Unlock()
+	if session.finished {
+		session.mu.Unlock()
+		return nil
+	}
 	servers := acpMcpServers(a.tool, session.mcp)
 	if !session.triedAltResume && session.resumeID != "" {
 		session.triedAltResume = true
@@ -457,57 +541,150 @@ func (a acpAdapter) onResumeError(session *acpSession, failedMethod, errMsg stri
 			alt = "session/load"
 		}
 		session.replayingHistory = true
-		session.sendLocked(alt, map[string]any{
+		_, err := session.sendWhileLocked(alt, acpConfigKindNone, map[string]any{
 			"cwd": session.dir, "sessionId": session.resumeID, "mcpServers": servers,
 		})
+		session.mu.Unlock()
+		if err != nil {
+			return a.failACP(session, run, fmt.Sprintf("acp %s failed: %v", alt, err), false, now)
+		}
 		return nil
 	}
 	session.replayingHistory = false
+	session.mu.Unlock()
 	if strings.TrimSpace(errMsg) == "" {
 		errMsg = "acp session resume failed"
 	}
-	run.markFailed(errMsg)
-	return []Event{{At: now, Kind: EventError, RawType: "acp.error", Error: truncate(errMsg, 400)}}
+	return a.failACP(session, run, errMsg, false, now)
 }
 
 // afterInitialize creates or resumes the session.
 func (a acpAdapter) afterInitialize(session *acpSession, run *Run, now time.Time) []Event {
 	session.mu.Lock()
-	defer session.mu.Unlock()
+	if session.finished {
+		session.mu.Unlock()
+		return nil
+	}
 	servers := acpMcpServers(a.tool, session.mcp)
 	if session.resume && session.resumeID != "" {
 		session.replayingHistory = true
-		session.sendLocked(acpResumeMethod(a.tool), map[string]any{
+		method := acpResumeMethod(a.tool)
+		_, err := session.sendWhileLocked(method, acpConfigKindNone, map[string]any{
 			"cwd": session.dir, "sessionId": session.resumeID, "mcpServers": servers,
 		})
+		session.mu.Unlock()
+		if err != nil {
+			return a.failACP(session, run, fmt.Sprintf("acp %s failed: %v", method, err), false, now)
+		}
 		return nil
 	}
-	session.sendLocked("session/new", map[string]any{"cwd": session.dir, "mcpServers": servers})
+	_, err := session.sendWhileLocked("session/new", acpConfigKindNone, map[string]any{"cwd": session.dir, "mcpServers": servers})
+	session.mu.Unlock()
+	if err != nil {
+		return a.failACP(session, run, fmt.Sprintf("acp session/new failed: %v", err), true, now)
+	}
 	return nil
+}
+
+type acpSessionResult struct {
+	SessionID string `json:"sessionId"`
+	Models    struct {
+		CurrentModelID  string            `json:"currentModelId"`
+		AvailableModels []json.RawMessage `json:"availableModels"`
+	} `json:"models"`
+	ConfigOptions []struct {
+		ID           string          `json:"id"`
+		Category     string          `json:"category"`
+		CurrentValue string          `json:"currentValue"`
+		Options      json.RawMessage `json:"options"`
+	} `json:"configOptions"`
+}
+
+// inspectACPSessionModels returns the model config option ID (if present) and reports whether
+// the session response advertises any available or active model.
+func inspectACPSessionModels(payload acpSessionResult) (modelConfigID string, hasModelCatalog bool) {
+	hasModelsField := len(payload.Models.AvailableModels) > 0 || strings.TrimSpace(payload.Models.CurrentModelID) != ""
+	modelOptionAvailable := false
+	for _, opt := range payload.ConfigOptions {
+		if strings.EqualFold(strings.TrimSpace(opt.Category), "model") || strings.EqualFold(strings.TrimSpace(opt.ID), "model") {
+			modelConfigID = strings.TrimSpace(opt.ID)
+			modelOptionAvailable = acpModelConfigOptionAvailable(opt.CurrentValue, opt.Options)
+			break
+		}
+	}
+	return modelConfigID, hasModelsField || modelOptionAvailable
+}
+
+func acpModelConfigOptionAvailable(currentValue string, rawOptions json.RawMessage) bool {
+	if strings.TrimSpace(currentValue) != "" {
+		return true
+	}
+	trimmed := strings.TrimSpace(string(rawOptions))
+	if trimmed == "" {
+		// Options field omitted (minimal/legacy ACP response); treat model selection as available.
+		return true
+	}
+	if trimmed == "null" {
+		// Explicit null options with no active model indicates an unloaded/empty catalog.
+		return false
+	}
+	var choices []struct {
+		Value   string `json:"value"`
+		ID      string `json:"id"`
+		Options []struct {
+			Value string `json:"value"`
+			ID    string `json:"id"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(rawOptions, &choices); err != nil {
+		return true
+	}
+	for _, choice := range choices {
+		if len(choice.Options) > 0 {
+			for _, nested := range choice.Options {
+				if strings.TrimSpace(nested.Value) != "" || strings.TrimSpace(nested.ID) != "" {
+					return true
+				}
+			}
+			continue
+		}
+		if strings.TrimSpace(choice.Value) != "" || strings.TrimSpace(choice.ID) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // afterSession records the session id, sets the model and thinking config option, then sends the first
 // queued prompt.
 func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, run *Run, now time.Time) []Event {
-	var payload struct {
-		SessionID string `json:"sessionId"`
-		Models    struct {
-			CurrentModelID string `json:"currentModelId"`
-		} `json:"models"`
-		ConfigOptions []struct {
-			ID       string `json:"id"`
-			Category string `json:"category"`
-		} `json:"configOptions"`
-	}
+	var payload acpSessionResult
 	_ = json.Unmarshal(result, &payload)
+	modelConfigID, hasModelCatalog := inspectACPSessionModels(payload)
+
 	session.mu.Lock()
-	defer session.mu.Unlock()
+	if session.finished {
+		session.mu.Unlock()
+		return nil
+	}
 	session.replayingHistory = false
+	session.hasModelCatalog = hasModelCatalog
 	if payload.SessionID != "" {
 		session.sessionID = payload.SessionID
 	}
 	if session.sessionID == "" && session.resumeID != "" {
 		session.sessionID = session.resumeID
+	}
+	// Antigravity omits model options when its background model catalog fetch fails (e.g. TLS timeout).
+	// Fail immediately rather than dispatching a prompt into a model-less executor.
+	if a.tool == tools.Antigravity && !hasModelCatalog {
+		requestedModel := session.model
+		session.mu.Unlock()
+		msg := "acp model catalog unavailable: antigravity session returned no available models"
+		if requestedModel != "" {
+			msg = fmt.Sprintf("%s (requested model: %s)", msg, requestedModel)
+		}
+		return a.failACP(session, run, msg, true, now)
 	}
 	if session.sessionID != "" {
 		run.setSession(session.sessionID)
@@ -517,6 +694,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		// Command Code ACP starts in "default" approval mode; switch to "bypass" for unattended runs.
 		configCalls = append(configCalls, acpConfigCall{
 			method: "session/set_mode",
+			kind:   acpConfigKindMode,
 			params: map[string]any{
 				"sessionId": session.sessionID,
 				"modeId":    "bypass",
@@ -526,6 +704,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		// Mistral Vibe ACP defaults to interactive approval; switch to "auto-approve" for unattended runs.
 		configCalls = append(configCalls, acpConfigCall{
 			method: "session/set_mode",
+			kind:   acpConfigKindMode,
 			params: map[string]any{
 				"sessionId": session.sessionID,
 				"modeId":    "auto-approve",
@@ -533,16 +712,10 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		})
 	}
 	if session.model != "" && a.supportsSetModel() {
-		modelConfigID := ""
-		for _, opt := range payload.ConfigOptions {
-			if strings.EqualFold(strings.TrimSpace(opt.Category), "model") || strings.EqualFold(strings.TrimSpace(opt.ID), "model") {
-				modelConfigID = strings.TrimSpace(opt.ID)
-				break
-			}
-		}
 		if modelConfigID != "" {
 			configCalls = append(configCalls, acpConfigCall{
 				method: "session/set_config_option",
+				kind:   acpConfigKindModel,
 				params: map[string]any{
 					"sessionId": session.sessionID,
 					"configId":  modelConfigID,
@@ -552,6 +725,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		} else {
 			configCalls = append(configCalls, acpConfigCall{
 				method: "session/set_model",
+				kind:   acpConfigKindModel,
 				params: map[string]any{
 					"sessionId": session.sessionID, "modelId": session.model,
 				},
@@ -575,6 +749,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		if configID != "" {
 			configCalls = append(configCalls, acpConfigCall{
 				method: "session/set_config_option",
+				kind:   acpConfigKindThinking,
 				params: map[string]any{
 					"sessionId": session.sessionID,
 					"configId":  configID,
@@ -584,6 +759,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		} else if a.tool == tools.Kiro {
 			configCalls = append(configCalls, acpConfigCall{
 				method: "_kiro.dev/commands/execute",
+				kind:   acpConfigKindThinking,
 				params: map[string]any{
 					"sessionId": session.sessionID,
 					"command": map[string]any{
@@ -594,52 +770,86 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			})
 		}
 	}
-	// Antigravity, Command Code, and Mistral Vibe process ACP configuration updates sequentially so
-	// mode and model/thinking changes settle before the first prompt is dispatched.
-	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || a.tool == tools.MistralVibe) && len(configCalls) > 0 {
+	// Antigravity, Command Code, and Mistral Vibe serialize config updates so mode/config changes
+	// settle before the first prompt, and any session with a model selection call must finish
+	// model setup before sending session/prompt so a rejected model cannot execute the prompt
+	// or cause duplicate side effects on retry.
+	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || a.tool == tools.MistralVibe || hasACPModelConfigCall(configCalls)) && len(configCalls) > 0 {
 		session.awaitingConfig = true
 		session.pendingConfigs = configCalls[1:]
 		first := configCalls[0]
-		session.sendLocked(first.method, first.params)
+		_, err := session.sendWhileLocked(first.method, first.kind, first.params)
+		session.mu.Unlock()
+		if err != nil {
+			return a.failACP(session, run, fmt.Sprintf("acp %s failed: %v", first.method, err), true, now)
+		}
 		return nil
 	}
 	for _, call := range configCalls {
-		session.sendLocked(call.method, call.params)
+		if _, err := session.sendWhileLocked(call.method, call.kind, call.params); err != nil {
+			session.mu.Unlock()
+			return a.failACP(session, run, fmt.Sprintf("acp %s failed: %v", call.method, err), true, now)
+		}
 	}
-	a.flushQueuedPromptsLocked(session)
+	if err := a.flushQueuedPromptsLocked(session); err != nil {
+		session.mu.Unlock()
+		return a.failACP(session, run, fmt.Sprintf("acp session/prompt failed: %v", err), true, now)
+	}
+	session.mu.Unlock()
 	return nil
 }
 
+func hasACPModelConfigCall(calls []acpConfigCall) bool {
+	for _, call := range calls {
+		if call.kind == acpConfigKindModel {
+			return true
+		}
+	}
+	return false
+}
+
 // afterConfigStep advances serialized ACP configuration calls and sends queued prompts once done.
-func (a acpAdapter) afterConfigStep(session *acpSession) {
+func (a acpAdapter) afterConfigStep(session *acpSession, run *Run, now time.Time) []Event {
 	if session == nil {
-		return
+		return nil
 	}
 	session.mu.Lock()
-	defer session.mu.Unlock()
-	if !session.awaitingConfig {
-		return
+	if session.finished || !session.awaitingConfig {
+		session.mu.Unlock()
+		return nil
 	}
 	if len(session.pendingConfigs) > 0 {
 		next := session.pendingConfigs[0]
 		session.pendingConfigs = session.pendingConfigs[1:]
-		session.sendLocked(next.method, next.params)
-		return
+		_, err := session.sendWhileLocked(next.method, next.kind, next.params)
+		session.mu.Unlock()
+		if err != nil {
+			return a.failACP(session, run, fmt.Sprintf("acp %s failed: %v", next.method, err), true, now)
+		}
+		return nil
 	}
 	session.awaitingConfig = false
-	a.flushQueuedPromptsLocked(session)
+	if err := a.flushQueuedPromptsLocked(session); err != nil {
+		session.mu.Unlock()
+		return a.failACP(session, run, fmt.Sprintf("acp session/prompt failed: %v", err), true, now)
+	}
+	session.mu.Unlock()
+	return nil
 }
 
-func (a acpAdapter) flushQueuedPromptsLocked(session *acpSession) {
+func (a acpAdapter) flushQueuedPromptsLocked(session *acpSession) error {
 	for len(session.queue) > 0 {
 		text := session.queue[0]
 		session.queue = session.queue[1:]
-		session.activePrompts++
-		session.sendLocked("session/prompt", map[string]any{
+		if _, err := session.sendWhileLocked("session/prompt", acpConfigKindNone, map[string]any{
 			"sessionId": session.sessionID,
 			"prompt":    []map[string]any{{"type": "text", "text": text}},
-		})
+		}); err != nil {
+			return err
+		}
+		session.activePrompts++
 	}
+	return nil
 }
 
 func (a acpAdapter) supportsSetModel() bool {
@@ -689,6 +899,12 @@ func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time)
 		}
 		if session.activePrompts > 0 {
 			session.mu.Unlock()
+			if a.tool == tools.Antigravity {
+				if noModelMsg, ok := detectAntigravityNoModelOutput(run.Result(), run.sawToolCalls()); ok {
+					run.setResult("")
+					return a.failACP(session, run, "acp model unavailable: "+noModelMsg, true, now)
+				}
+			}
 			if usageUpdated {
 				return []Event{{At: now, Kind: EventUsage, RawType: "acp.usage", Usage: usagePointer(run.Usage())}}
 			}
@@ -704,8 +920,13 @@ func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time)
 	switch strings.ToLower(strings.TrimSpace(stopPayload.StopReason)) {
 	case "cancelled", "canceled", "refusal", "error":
 		msg := "acp prompt stopped with reason: " + strings.TrimSpace(stopPayload.StopReason)
-		run.markFailed(msg)
-		return []Event{{At: now, Kind: EventError, RawType: "acp.error", Error: msg}}
+		return a.failACP(session, run, msg, false, now)
+	}
+	if a.tool == tools.Antigravity {
+		if noModelMsg, ok := detectAntigravityNoModelOutput(run.Result(), run.sawToolCalls()); ok {
+			run.setResult("")
+			return a.failACP(session, run, "acp model unavailable: "+noModelMsg, true, now)
+		}
 	}
 	if !run.markTurnCompleted() {
 		return nil
@@ -716,13 +937,57 @@ func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time)
 	}}
 }
 
+// detectAntigravityNoModelOutput catches Antigravity's standalone executor construction banner
+// (including repeated banners across queued prompts) when a prompt runs without a valid model
+// and still returns end_turn.
+func detectAntigravityNoModelOutput(output string, sawToolCalls bool) (string, bool) {
+	if sawToolCalls {
+		return "", false
+	}
+	firstBanner := ""
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		cleaned, ok := parseAntigravityNoModelLine(trimmed)
+		if !ok {
+			return "", false
+		}
+		if firstBanner == "" {
+			firstBanner = cleaned
+		}
+	}
+	if firstBanner == "" {
+		return "", false
+	}
+	return firstBanner, true
+}
+
+func parseAntigravityNoModelLine(trimmed string) (string, bool) {
+	if len(trimmed) > 300 {
+		return "", false
+	}
+	cleaned := strings.TrimPrefix(trimmed, "⚠️")
+	cleaned = strings.TrimPrefix(cleaned, "⚠")
+	cleaned = strings.TrimSpace(cleaned)
+	lower := strings.ToLower(cleaned)
+	if !strings.HasPrefix(lower, "failed to construct executor:") {
+		return "", false
+	}
+	if strings.Contains(lower, "plan model not specified") || strings.Contains(lower, "must specify a valid model") {
+		return cleaned, true
+	}
+	return "", false
+}
+
 // sessionUpdates translates session/update notifications into platform events.
 func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, run *Run, now time.Time) []Event {
 	if session != nil {
 		session.mu.Lock()
-		replaying := session.replayingHistory
+		ignore := session.replayingHistory || session.finished
 		session.mu.Unlock()
-		if replaying {
+		if ignore {
 			return nil
 		}
 	}

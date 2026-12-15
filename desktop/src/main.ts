@@ -42,6 +42,7 @@ import { StageWatcher } from "./stage-watcher";
 import { StageWindowController } from "./stage-window";
 import { SystemNotifications, type NotificationInput } from "./system-notifications";
 import { clearLeftoverBundles } from "./update-runner";
+import { warmUserShellPath } from "./shell-path";
 import { UpdateService } from "./updater";
 import {
   DOCKER_DESKTOP_DOWNLOAD_URL,
@@ -92,6 +93,7 @@ if (!singleInstance) {
 }
 
 function boot(): void {
+  void warmUserShellPath();
   messages = messagesForLocale(app.getLocale());
 
   app.setAboutPanelOptions({

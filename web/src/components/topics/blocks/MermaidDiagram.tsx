@@ -1,16 +1,31 @@
 import { useEffect, useId, useState } from "react";
 import { Check, Code2, Copy, Maximize2, Workflow, X } from "lucide-react";
+import mermaidUrl from "mermaid/dist/mermaid.min.js?url";
 
 import { cn } from "@/lib/cn";
 import { useI18nOptional } from "@/lib/i18n";
 import { CodeBlock } from "../CodeBlock";
 
-let mermaidPromise: Promise<typeof import("mermaid")> | null = null;
+// Serve the prebuilt bundle as a local asset. A dynamic import still makes Rollup
+// process every diagram engine during the production build.
+type Mermaid = typeof import("mermaid").default;
+let mermaidPromise: Promise<Mermaid> | undefined;
 
 function loadMermaid() {
-  if (!mermaidPromise) {
-    mermaidPromise = import("mermaid");
-  }
+  mermaidPromise ??= new Promise<Mermaid>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = mermaidUrl;
+    script.onload = () => {
+      const { mermaid } = window as Window & { mermaid?: Mermaid };
+      if (mermaid) resolve(mermaid);
+      else reject(new Error("Mermaid did not initialize"));
+    };
+    script.onerror = () => reject(new Error("Failed to load Mermaid"));
+    document.head.appendChild(script);
+  }).catch((error) => {
+    mermaidPromise = undefined;
+    throw error;
+  });
   return mermaidPromise;
 }
 
@@ -48,8 +63,8 @@ export function MermaidDiagram({ source }: { source: string }) {
     const isDark = theme === "dark";
 
     void loadMermaid()
-      .then(async (mod) => {
-        const mermaid = mod.default;
+      .then(async (mermaid) => {
+        if (!alive) return;
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",

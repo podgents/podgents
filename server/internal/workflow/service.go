@@ -56,7 +56,7 @@ const (
 type BotHook interface {
 	BeforeScheduledRoutine(ctx context.Context, workspaceID, workflowID, agentID, originUserID, prompt string, now time.Time) (effectiveUserID string, allowed bool, deferUntil *time.Time, err error)
 	ResolveRoutineSlot(ctx context.Context, workspaceID, agentID, workflowSlotID string) string
-	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string) (topic.WorkItem, error)
+	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string, link topic.AutomationLink) (topic.WorkItem, error)
 	RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, originUserID, workflowID, prompt, slotID, workItemID string) error
 }
 
@@ -73,6 +73,7 @@ type Service struct {
 	mu             sync.Mutex
 	shuttingDown   bool
 	active         map[string]bool
+	wake           map[string]func()
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 	wg             sync.WaitGroup
@@ -108,6 +109,7 @@ func New(pool *pgxpool.Pool, topics *topic.Service, llm TextGenerator, opts Opti
 		slots:          make(chan struct{}, opts.MaxConcurrentRuns),
 		instanceID:     uuid.NewString(),
 		active:         map[string]bool{},
+		wake:           map[string]func(){},
 		shutdownCtx:    shutdownCtx,
 		shutdownCancel: shutdownCancel,
 	}
@@ -194,7 +196,12 @@ func (s *Service) tryTrackRun(runID string) bool {
 func (s *Service) untrackRun(runID string) {
 	s.mu.Lock()
 	delete(s.active, runID)
+	wake := s.wake[runID]
+	delete(s.wake, runID)
 	s.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
 	s.wg.Done()
 }
 
@@ -399,6 +406,25 @@ const workflowColumns = `
 	w.name, w.description, w.icon, w.color, w.enabled, w.hide_topic, w.trigger, w.steps,
 	w.next_run_at, w.last_run_at, w.created_by::text, w.created_at, w.updated_at, w.version, w.archived_at`
 
+const workflowSummaryColumns = `
+	w.id::text, w.workspace_id::text, coalesce(w.work_group_id::text, ''), coalesce(g.name, ''),
+	coalesce(w.bot_agent_id::text, ''), coalesce(w.target_topic_id::text, ''), w.silent_on_no_reply, w.slot_id,
+	w.name, w.description, w.icon, w.color, w.enabled, w.hide_topic, w.trigger, w.steps,
+	w.next_run_at, r.run_at, w.created_by::text, w.created_at, w.updated_at, w.version, w.archived_at,
+	coalesce(r.status, ''),
+	(SELECT count(*) FROM workflow_runs wr
+	  WHERE wr.workspace_id = w.workspace_id AND wr.workflow_id = w.id)`
+
+const workflowSummaryFrom = `
+	FROM workflows w
+	LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
+	LEFT JOIN LATERAL (
+		SELECT ` + runStatus + ` AS status, coalesce(started_at, created_at) AS run_at
+		FROM workflow_runs
+		WHERE workspace_id = w.workspace_id AND workflow_id = w.id
+		ORDER BY created_at DESC LIMIT 1
+	) r ON true`
+
 const workflowDefinitionJSON = `
 	jsonb_build_object(
 		'name', w.name,
@@ -481,17 +507,7 @@ func (s *Service) ListFiltered(ctx context.Context, workspaceID, viewerID, group
 		filter += ` AND w.archived_at IS NULL`
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT `+workflowColumns+`,
-		       coalesce(r.status, ''),
-		       (SELECT count(*) FROM workflow_runs wr
-		         WHERE wr.workspace_id = w.workspace_id AND wr.workflow_id = w.id)
-		FROM workflows w
-		LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
-		LEFT JOIN LATERAL (
-			SELECT status FROM workflow_runs
-			WHERE workspace_id = w.workspace_id AND workflow_id = w.id
-			ORDER BY created_at DESC LIMIT 1
-		) r ON true
+		SELECT `+workflowSummaryColumns+workflowSummaryFrom+`
 		WHERE w.workspace_id = $1 AND w.deleted_at IS NULL`+filter+`
 		ORDER BY w.created_at DESC`, args...)
 	if err != nil {
@@ -512,7 +528,7 @@ func (s *Service) ListFiltered(ctx context.Context, workspaceID, viewerID, group
 	return items, nil
 }
 
-// scanWorkflowWithStatus reads the list query's two trailing summary columns.
+// scanWorkflowWithStatus reads a workflow row along with its latest run status and total run count.
 func scanWorkflowWithStatus(row rowScanner) (Workflow, error) {
 	var item Workflow
 	var triggerRaw, stepsRaw []byte
@@ -550,10 +566,8 @@ func (s *Service) Get(ctx context.Context, workspaceID, workflowID, viewerID str
 	if _, err := uuid.Parse(workflowID); err != nil {
 		return Workflow{}, notFound()
 	}
-	item, err := scanWorkflow(s.pool.QueryRow(ctx, `
-		SELECT `+workflowColumns+`
-		FROM workflows w
-		LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
+	item, err := scanWorkflowWithStatus(s.pool.QueryRow(ctx, `
+		SELECT `+workflowSummaryColumns+workflowSummaryFrom+`
 		WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL`,
 		workspaceID, workflowID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -737,6 +751,14 @@ func (s *Service) Delete(ctx context.Context, workspaceID, workflowID, userID st
 		workspaceID, workflowID); err != nil {
 		return unavailable()
 	}
+	if _, err := tx.Exec(ctx, `UPDATE workflow_run_steps g
+		SET status = CASE WHEN g.status = 'running' THEN 'skipped' ELSE g.status END,
+		    output = CASE WHEN g.status = 'running' THEN '' ELSE g.output END,
+		    finished_at = r.finished_at
+		FROM workflow_runs r WHERE g.run_id = r.id AND r.workspace_id = $1 AND r.workflow_id = $2
+		  AND r.status = 'cancelled' AND g.finished_at IS NULL AND g.kind = 'human_gate'`, workspaceID, workflowID); err != nil {
+		return unavailable()
+	}
 	// Work the recipe already queued stops with it; otherwise deleting the automation still leaves
 	// its requests waiting for a free machine, and they start hours later as if it had fired again.
 	if _, err := s.topics.CancelWorkflowWorkTx(ctx, tx, workspaceID, workflowID); err != nil {
@@ -887,12 +909,13 @@ func (s *Service) ListRuns(ctx context.Context, workspaceID, workflowID, viewerI
 		limit = 20
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
+		SELECT id::text, workspace_id::text, workflow_id::text, `+runStatus+`, trigger,
 		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
 		       definition_version, '{}'::jsonb, created_at, started_at, finished_at
 		FROM workflow_runs
 		WHERE workspace_id = $1 AND workflow_id = $2
-		ORDER BY created_at DESC LIMIT $3`, workspaceID, workflowID, limit)
+		  AND `+gateVisible+`
+		ORDER BY created_at DESC LIMIT $3`, workspaceID, workflowID, limit, viewerID)
 	if err != nil {
 		return nil, unavailable()
 	}
@@ -913,6 +936,10 @@ func (s *Service) ListRuns(ctx context.Context, workspaceID, workflowID, viewerI
 
 // GetRun returns one execution with its step trace.
 func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, viewerID string) (Run, error) {
+	return s.getRun(ctx, workspaceID, workflowID, runID, viewerID, nil)
+}
+
+func (s *Service) getRun(ctx context.Context, workspaceID, workflowID, runID, viewerID string, limit *int) (Run, error) {
 	if err := s.requireMember(ctx, workspaceID, viewerID); err != nil {
 		return Run{}, err
 	}
@@ -922,24 +949,31 @@ func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, vi
 	if _, err := uuid.Parse(runID); err != nil {
 		return Run{}, notFound()
 	}
-	run, err := scanRun(s.pool.QueryRow(ctx, `
-		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
+	// Read access, status and trace against one snapshot. A card or its answer
+	// can commit between the two queries.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Run{}, unavailable()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	run, err := scanRun(tx.QueryRow(ctx, `
+		SELECT id::text, workspace_id::text, workflow_id::text, `+runStatus+`, trigger,
 		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
-		       definition_version, '{}'::jsonb, created_at, started_at, finished_at
+		       definition_version, CASE WHEN $5 THEN definition ELSE '{}'::jsonb END, created_at, started_at, finished_at
 		FROM workflow_runs
-		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3`, workspaceID, workflowID, runID))
+		WHERE workspace_id = $1 AND workflow_id = $2 AND id = $3 AND `+gateVisible, workspaceID, workflowID, runID, viewerID, limit != nil))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, notFound()
 	}
 	if err != nil {
 		return Run{}, unavailable()
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := tx.Query(ctx, `
 		SELECT id::text, step_id, parent_step_id, kind, status, iteration, input, output, error,
 		       coalesce(decision_id::text, ''), created_at, started_at, finished_at
 		FROM workflow_run_steps
 		WHERE workspace_id = $1 AND run_id = $2
-		ORDER BY created_at`, workspaceID, runID)
+		ORDER BY created_at LIMIT $3`, workspaceID, runID, limit)
 	if err != nil {
 		return Run{}, unavailable()
 	}
@@ -955,6 +989,9 @@ func (s *Service) GetRun(ctx context.Context, workspaceID, workflowID, runID, vi
 		step.CreatedAt = step.CreatedAt.UTC()
 		step.StartedAt = utcPtr(step.StartedAt)
 		step.FinishedAt = utcPtr(step.FinishedAt)
+		if step.Kind == StepHumanGate {
+			step.readGate()
+		}
 		run.Steps = append(run.Steps, step)
 	}
 	if rows.Err() != nil {
@@ -1014,8 +1051,8 @@ func (s *Service) reconcileInterrupted(ctx context.Context) {
 		  AND (
 		      (detached_at IS NOT NULL AND (lease_expires_at IS NULL OR lease_expires_at <= now()))
 		      OR (lease_expires_at IS NOT NULL AND lease_expires_at <= now()
-		          AND coalesce(started_at, created_at) <= now() - make_interval(secs => $1))
-		      OR (lease_expires_at IS NULL AND started_at < now() - make_interval(secs => $2))
+		          AND `+budgetStart+` <= now() - make_interval(secs => $1))
+		      OR (lease_expires_at IS NULL AND NOT `+waitingGate+` AND `+budgetStart+` < now() - make_interval(secs => $2))
 		  )
 		ORDER BY started_at LIMIT 20`, s.opts.RunTimeout.Seconds(), grace.Seconds())
 	if err != nil {
@@ -1041,7 +1078,7 @@ func (s *Service) reconcileInterrupted(ctx context.Context) {
 		UPDATE workflow_runs
 		SET status = 'failed', error = 'run_never_started', finished_at = now(),
 		    lease_owner = '', lease_expires_at = NULL
-		WHERE status = 'queued' AND created_at < now() - interval '1 hour'`); err != nil {
+		WHERE status = 'queued' AND started_at IS NULL AND created_at < now() - interval '1 hour'`); err != nil {
 		s.logger().Error("workflow_queue_recovery_failed", "error", err)
 	}
 	s.resumeOrphanedQueued(ctx)
@@ -1062,7 +1099,7 @@ func (s *Service) resumeOrphanedRuns(ctx context.Context) {
 		  AND detached_at IS NULL
 		  AND lease_expires_at IS NOT NULL
 		  AND lease_expires_at <= now()
-		  AND coalesce(started_at, created_at) > now() - make_interval(secs => $1)
+		  AND `+budgetStart+` > now() - make_interval(secs => $1)
 		ORDER BY started_at LIMIT 20`, s.opts.RunTimeout.Seconds())
 	if err != nil {
 		s.logger().Error("workflow_run_resume_scan_failed", "error", err)
@@ -1120,7 +1157,7 @@ func (s *Service) resumeOrphanedQueued(ctx context.Context) {
 		SELECT workspace_id::text, workflow_id::text, id::text
 		FROM workflow_runs
 		WHERE status = 'queued'
-		  AND created_at < now() - make_interval(secs => $1)
+		  AND (started_at IS NOT NULL OR created_at < now() - make_interval(secs => $1))
 		ORDER BY created_at LIMIT 20`, queuedRecoveryAge.Seconds())
 	if err != nil {
 		s.logger().Error("workflow_queued_resume_scan_failed", "error", err)
@@ -1156,7 +1193,7 @@ func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID stri
 	var startedAt time.Time
 	var detached bool
 	if err := s.pool.QueryRow(ctx, `
-		SELECT coalesce(definition, '{}'::jsonb), coalesce(started_at, created_at), detached_at IS NOT NULL
+		SELECT coalesce(definition, '{}'::jsonb), `+budgetStart+`, detached_at IS NOT NULL
 		FROM workflow_runs
 		WHERE workspace_id = $1 AND id = $2 AND status = 'running'`, workspaceID, runID).
 		Scan(&definition, &startedAt, &detached); err != nil {
@@ -1212,7 +1249,7 @@ func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID stri
 	}
 	if runs == 0 {
 		s.finishStep(step.id, StatusFailed, "", "workflow: no agent was triggered", time.Time{})
-		s.finishRun(ctx, runID, StatusFailed, "", "workflow: no agent was triggered", time.Time{})
+		s.finishRun(ctx, runID, "", StatusFailed, "", "workflow: no agent was triggered", time.Time{})
 		return
 	}
 	// The run ended when the agent stopped working, not when this sweep found it.
@@ -1220,11 +1257,11 @@ func (s *Service) settleInterrupted(ctx context.Context, workspaceID, runID stri
 	output, failure := s.collectRuns(ctx, workspaceID, step.workItemID)
 	if failure != nil {
 		s.finishStep(step.id, StatusFailed, "", errorText(failure), endedAt)
-		s.finishRun(ctx, runID, StatusFailed, "", errorText(failure), endedAt)
+		s.finishRun(ctx, runID, "", StatusFailed, "", errorText(failure), endedAt)
 		return
 	}
 	s.finishStep(step.id, StatusSucceeded, output, "", endedAt)
-	s.finishRun(ctx, runID, StatusSucceeded, output, "", endedAt)
+	s.finishRun(ctx, runID, "", StatusSucceeded, output, "", endedAt)
 }
 
 // interruptRun closes a run whose work cannot be identified: the process died between
@@ -1233,7 +1270,7 @@ func (s *Service) interruptRun(ctx context.Context, runID string, steps []openSt
 	for _, step := range steps {
 		s.finishStep(step.id, StatusFailed, "", reason, time.Time{})
 	}
-	s.finishRun(ctx, runID, StatusFailed, "", reason, time.Time{})
+	s.finishRun(ctx, runID, "", StatusFailed, "", reason, time.Time{})
 	s.logger().Info("workflow_run_interrupted", "run_id", runID, "reason", reason)
 }
 
@@ -1241,17 +1278,11 @@ func (s *Service) interruptRun(ctx context.Context, runID string, steps []openSt
 // run's duration to here keeps the record about the work, not about when the sweep ran.
 func (s *Service) chainEndedAt(ctx context.Context, workspaceID, workID string) time.Time {
 	var endedAt *time.Time
-	err := s.pool.QueryRow(ctx, `
-		WITH RECURSIVE chain AS (
-			SELECT id FROM topic_work_items WHERE workspace_id = $1 AND id = $2
-			UNION
-			SELECT w.id
-			FROM topic_work_items w
-			JOIN topic_handoffs h ON h.id = w.trigger_handoff_id AND h.workspace_id = w.workspace_id
-			JOIN runs r ON r.id = h.source_run_id AND r.workspace_id = h.workspace_id
-			JOIN chain c ON r.work_item_id = c.id
-		)
-		SELECT max(r.updated_at) FROM runs r JOIN chain c ON c.id = r.work_item_id`,
+	err := s.pool.QueryRow(ctx, chainRunsCTE+`
+		SELECT max(r.updated_at)
+		FROM runs r
+		JOIN chain_runs cr ON cr.id = r.id
+		WHERE r.workspace_id = $1`,
 		workspaceID, workID).Scan(&endedAt)
 	if err != nil || endedAt == nil {
 		return time.Time{}
@@ -1369,8 +1400,8 @@ func (s *Service) scanDue(ctx context.Context) error {
 			}
 		}
 		enabled := next != nil
-		if _, err := tx.Exec(ctx, `UPDATE workflows SET next_run_at = $2, enabled = $3, last_run_at = $4
-			WHERE id = $1`, item.id, next, enabled, now); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE workflows SET next_run_at = $2, enabled = $3
+			WHERE id = $1`, item.id, next, enabled); err != nil {
 			return err
 		}
 		if active {
@@ -1386,6 +1417,9 @@ func (s *Service) scanDue(ctx context.Context) error {
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 				continue
 			}
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE workflows SET last_run_at = $2 WHERE id = $1`, item.id, now); err != nil {
 			return err
 		}
 		launch = append(launch, runID+"|"+item.id+"|"+item.workspaceID)

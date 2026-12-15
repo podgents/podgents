@@ -187,8 +187,8 @@
 }
 
 .plaza-live-pill[aria-pressed="true"] {
-  background: var(--terra);
-  border-color: var(--terra);
+  background: var(--terra-solid);
+  border-color: var(--terra-solid);
   color: #fff;
 }
 

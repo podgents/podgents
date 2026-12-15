@@ -202,9 +202,7 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 		return nil, fmt.Errorf("start %s: %w", tool, err)
 	}
 	command.Dir = req.Dir
-	command.Env = tools.PrependPath(tools.EnvWithBinaryPath(binary), req.CLIDir)
-	command.Env = tools.PrependPath(command.Env, req.ToolsDir)
-	command.Env = tools.PrependPath(command.Env, req.ShimDir)
+	command.Env = tools.EnvWithResolvedPath(r.resolver(), binary, req.ShimDir, req.ToolsDir, req.CLIDir)
 	switch tool {
 	case tools.CodeBuddy:
 		command.Env = append(command.Env, "CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS=1")
@@ -526,6 +524,12 @@ func (r *Run) setSession(sessionID string) {
 	r.mu.Unlock()
 }
 
+func (r *Run) clearSession() {
+	r.mu.Lock()
+	r.state.session = ""
+	r.mu.Unlock()
+}
+
 func (r *Run) sessionID() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -666,6 +670,12 @@ func (r *Run) toolName(id string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.state.toolNames[id]
+}
+
+func (r *Run) sawToolCalls() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state.sawToolCall
 }
 
 func (r *Run) markFailed(reason string) {

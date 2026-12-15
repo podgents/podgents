@@ -124,141 +124,105 @@ func containsStepID(steps []Step, target string) bool {
 	return false
 }
 
-// resumeAgentStep reconnects to an in-flight agent work item if one already exists for rec,
-// or starts the step cleanly when the previous process exited before dispatching work.
-func (ex *execution) resumeAgentStep(step Step, rec recordedStep) error {
+// resumeDispatch waits on the existing dispatch, including rule-targeted agent
+// steps and terminal handoffs. Only a confirmed absence permits a new dispatch.
+func (ex *execution) resumeDispatch(step Step, rec recordedStep) (bool, error) {
 	workID := rec.workItemID
 	if workID == "" {
-		workID = ex.findExistingWorkItem(rec)
-	}
-	if workID != "" {
-		output, err := ex.waitForWorkItem(workID, rec.id)
+		prior, err := ex.findDispatch(step, rec)
 		if err != nil {
-			ex.failStep(rec.id, output, err)
-			return err
+			ex.failStep(rec.id, "", err)
+			return false, err
 		}
-		endedAt := ex.service.chainEndedAt(ex.ctx, ex.workflow.WorkspaceID, workID)
-		ex.service.finishStep(rec.id, StatusSucceeded, output, "", endedAt)
-		ex.lastAgent = ex.resolveWorkItemAgent(workID, step.AgentID)
-		ex.keep(output)
-		return nil
-	}
-	output, err := ex.runAgentStep(step, rec.id)
-	if err != nil {
-		ex.failStep(rec.id, output, err)
-		return err
-	}
-	ex.finishStep(rec.id, StatusSucceeded, output, "")
-	return nil
-}
-
-// resumeHandoffStep reconnects to a persisted handoff work item or completes a terminal
-// routing decision without creating a duplicate handoff.
-func (ex *execution) resumeHandoffStep(step Step, rec recordedStep) error {
-	workID := rec.workItemID
-	if workID == "" && rec.decisionID != "" {
-		workID = ex.findDecisionWorkItem(rec.decisionID)
-	}
-	if workID != "" {
-		output, err := ex.waitForWorkItem(workID, rec.id)
+		if prior.topicID == "" {
+			return false, nil
+		}
+		err = pgx.BeginFunc(ex.ctx, ex.service.pool, func(tx pgx.Tx) error {
+			return ex.linkDispatch(rec.id, nil)(tx, prior.topicID, prior.workID, prior.decisionID)
+		})
 		if err != nil {
-			ex.failStep(rec.id, output, err)
-			return err
+			ex.failStep(rec.id, "", err)
+			return false, err
 		}
-		endedAt := ex.service.chainEndedAt(ex.ctx, ex.workflow.WorkspaceID, workID)
-		ex.service.finishStep(rec.id, StatusSucceeded, output, "", endedAt)
-		ex.lastAgent = ex.resolveWorkItemAgent(workID, step.AgentID)
-		ex.keep(output)
-		return nil
-	}
-	if rec.decisionID != "" {
-		var action string
-		if err := ex.service.pool.QueryRow(ex.ctx, `
-			SELECT action FROM topic_routing_decisions
-			WHERE workspace_id = $1 AND id = $2`,
-			ex.workflow.WorkspaceID, rec.decisionID).Scan(&action); err == nil && action == "end" {
+		ex.topicID = prior.topicID
+		workID = prior.workID
+		if workID == "" {
 			ex.finishStep(rec.id, StatusSucceeded, "", "")
-			return nil
+			return true, nil
 		}
 	}
-	output, err := ex.handoffStep(step, ex.renderInstruction(step.Note), rec.id)
+	output, err := ex.waitForWorkItem(workID)
 	if err != nil {
 		ex.failStep(rec.id, output, err)
-		return err
+		return true, err
 	}
+	endedAt := ex.service.chainEndedAt(ex.ctx, ex.workflow.WorkspaceID, workID)
+	ex.service.finishStepWithLease(rec.id, StatusSucceeded, output, "", endedAt, ex.leaseToken)
+	ex.lastAgent = ex.resolveWorkItemAgent(workID, step.AgentID)
 	ex.keep(output)
-	ex.finishStep(rec.id, StatusSucceeded, output, "")
-	return nil
+	return true, nil
 }
 
-// findExistingWorkItem locates a work item already created for rec when the prior process
-// exited before linkStep persisted work_item_id on workflow_run_steps.
-func (ex *execution) findExistingWorkItem(rec recordedStep) string {
-	if rec.decisionID != "" {
-		if workID := ex.findDecisionWorkItem(rec.decisionID); workID != "" {
-			return workID
-		}
-	}
-	if ex.topicID == "" {
-		return ""
-	}
-	var workID string
-	silentKey := fmt.Sprintf("automation_run:%s:step:%s", ex.run.ID, rec.id)
-	if err := ex.service.pool.QueryRow(ex.ctx, `
-		SELECT id::text FROM topic_work_items
-		WHERE workspace_id = $1 AND topic_id = $2 AND source_event_key = $3
-		ORDER BY created_at ASC LIMIT 1`,
-		ex.workflow.WorkspaceID, ex.topicID, silentKey).Scan(&workID); err == nil && workID != "" {
-		return workID
-	}
-	if err := ex.service.pool.QueryRow(ex.ctx, `
-		SELECT w.id::text
-		FROM topic_messages m
-		JOIN topic_work_items w
-		  ON w.workspace_id = m.workspace_id
-		 AND w.topic_id = m.topic_id
-		 AND w.source_event_key = 'message:' || m.id::text
-		WHERE m.workspace_id = $1 AND m.topic_id = $2
-		  AND m.meta->>'automation_run_id' = $3
-		  AND m.meta->>'automation_step_id' = $4
-		ORDER BY w.created_at ASC LIMIT 1`,
-		ex.workflow.WorkspaceID, ex.topicID, ex.run.ID, rec.id).Scan(&workID); err == nil && workID != "" {
-		return workID
-	}
-	if rec.parentStepID == "" && len(ex.workflow.Steps) > 0 && rec.stepID == ex.workflow.Steps[0].ID && ex.workflow.TargetTopicID == "" {
-		if err := ex.service.pool.QueryRow(ex.ctx, `
-			SELECT w.id::text
-			FROM topic_messages m
-			JOIN topic_work_items w
-			  ON w.workspace_id = m.workspace_id
-			 AND w.topic_id = m.topic_id
-			 AND w.source_event_key = 'message:' || m.id::text
-			WHERE m.workspace_id = $1 AND m.topic_id = $2
-			  AND m.sequence = 1
-			  AND m.meta->>'automation_run_id' = $3
-			ORDER BY w.created_at ASC LIMIT 1`,
-			ex.workflow.WorkspaceID, ex.topicID, ex.run.ID).Scan(&workID); err == nil && workID != "" {
-			return workID
-		}
-	}
-	return ""
-}
+type dispatch struct{ topicID, workID, decisionID string }
 
-func (ex *execution) findDecisionWorkItem(decisionID string) string {
-	var workID string
+// Older writers committed the topic, work and step link separately. Look up
+// their provenance even if the first topic never made it onto the run.
+func (ex *execution) findDispatch(step Step, rec recordedStep) (dispatch, error) {
+	var d dispatch
+	if rec.decisionID != "" || step.Kind == StepHandoff || (ex.workflow.WorkGroupID != "" && step.Target == TargetRule) {
+		var action string
+		legacyKey := fmt.Sprintf("workflow:%s:%d", ex.run.ID, ex.stepSeq)
+		err := ex.service.pool.QueryRow(ex.ctx, `
+			SELECT d.topic_id::text, d.id::text, d.action, coalesce(w.id::text, '')
+			FROM topic_routing_decisions d
+			LEFT JOIN topic_handoffs h ON h.workspace_id = d.workspace_id AND h.decision_id = d.id
+			LEFT JOIN topic_work_items w ON w.workspace_id = d.workspace_id AND w.trigger_handoff_id = h.id
+			WHERE d.workspace_id = $1 AND d.topic_id = NULLIF($2, '')::uuid
+			  AND (d.id = NULLIF($3, '')::uuid OR ($3 = '' AND d.dedupe_key IN (
+			    'agent:' || d.from_agent_id::text || ':' || $4, 'agent:' || d.from_agent_id::text || ':' || $5)))
+			ORDER BY d.created_at LIMIT 1`, ex.workflow.WorkspaceID, ex.topicID, rec.decisionID, ex.dispatchKey(rec.id), legacyKey).
+			Scan(&d.topicID, &d.decisionID, &action, &d.workID)
+		if errors.Is(err, pgx.ErrNoRows) && rec.decisionID == "" {
+			return dispatch{}, nil
+		}
+		if err != nil || (d.workID == "" && action != "end") {
+			return dispatch{}, unavailable()
+		}
+		return d, nil
+	}
+	topicID := ex.topicID
+	if topicID == "" {
+		topicID = ex.workflow.TargetTopicID
+	}
+	if topicID != "" {
+		err := ex.service.pool.QueryRow(ex.ctx, `
+			SELECT topic_id::text, id::text FROM topic_work_items
+			WHERE workspace_id = $1 AND topic_id = $2 AND source_event_key = $3
+			ORDER BY created_at LIMIT 1`, ex.workflow.WorkspaceID, topicID, ex.dispatchKey(rec.id)).Scan(&d.topicID, &d.workID)
+		if err == nil {
+			return d, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return dispatch{}, unavailable()
+		}
+	}
+	first := rec.parentStepID == "" && len(ex.workflow.Steps) > 0 && rec.stepID == ex.workflow.Steps[0].ID && ex.workflow.TargetTopicID == ""
 	err := ex.service.pool.QueryRow(ex.ctx, `
-		SELECT w.id::text
-		FROM topic_handoffs h
-		JOIN topic_work_items w
-		  ON w.workspace_id = h.workspace_id
-		 AND w.trigger_handoff_id = h.id
-		WHERE h.workspace_id = $1 AND h.decision_id = $2
-		ORDER BY w.created_at ASC LIMIT 1`,
-		ex.workflow.WorkspaceID, decisionID).Scan(&workID)
-	if err != nil {
-		return ""
+		SELECT m.topic_id::text, w.id::text
+		FROM topic_messages m
+		JOIN topic_work_items w ON w.workspace_id = m.workspace_id AND w.topic_id = m.topic_id
+		  AND w.source_event_key = 'message:' || m.id::text
+		WHERE m.workspace_id = $1 AND ($2 = '' OR m.topic_id = NULLIF($2, '')::uuid)
+		  AND m.meta->>'automation_run_id' = $3
+		  AND (m.meta->>'automation_step_id' = $4 OR ($5 AND m.sequence = 1 AND m.meta->>'automation_step_id' IS NULL))
+		ORDER BY w.created_at LIMIT 1`, ex.workflow.WorkspaceID, topicID, ex.run.ID, rec.id, first).Scan(&d.topicID, &d.workID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dispatch{}, nil
 	}
-	return workID
+	if err != nil {
+		return dispatch{}, unavailable()
+	}
+	return d, nil
 }
 
 func (ex *execution) resolveWorkItemAgent(workID, fallback string) string {

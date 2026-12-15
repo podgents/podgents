@@ -251,9 +251,12 @@ type MessageInput struct {
 	// unavailable file drops only that reference instead of failing the whole message (a body
 	// reference may be a typo or a deleted historical file).
 	BodyRefs []string `json:"-"`
+	// ParkGate persists a workflow wait in the same transaction as its card.
+	ParkGate GateCheckpoint `json:"-"`
 	// Meta is server-only provenance for messages posted by an automation. It is not accepted
 	// from the public message endpoint.
-	Meta map[string]any `json:"-"`
+	Meta           map[string]any `json:"-"`
+	LinkAutomation AutomationLink `json:"-"`
 }
 
 // ParticipantInput is the write representation of a participant.
@@ -358,15 +361,16 @@ type FailWorkInput struct {
 // HandoffInput is a work group handoff request. ToAgentID is only used when
 // the matched rule lets the current agent choose; Outcome selects a fixed rule.
 type HandoffInput struct {
-	TopicID         string `json:"topic_id"`
-	FromAgentID     string `json:"from_agent_id"`
-	ToAgentID       string `json:"to_agent_id"`
-	Outcome         string `json:"outcome"`
-	SourceRunID     string `json:"source_run_id"`
-	Note            string `json:"note"`
-	DedupeKey       string `json:"dedupe_key"`
-	RequestedBy     string `json:"requested_by"`
-	AutomationRunID string `json:"-"`
+	TopicID         string         `json:"topic_id"`
+	FromAgentID     string         `json:"from_agent_id"`
+	ToAgentID       string         `json:"to_agent_id"`
+	Outcome         string         `json:"outcome"`
+	SourceRunID     string         `json:"source_run_id"`
+	Note            string         `json:"note"`
+	DedupeKey       string         `json:"dedupe_key"`
+	RequestedBy     string         `json:"requested_by"`
+	AutomationRunID string         `json:"-"`
+	LinkAutomation  AutomationLink `json:"-"`
 }
 
 // RoutingDecision is the public record of one rule evaluation.

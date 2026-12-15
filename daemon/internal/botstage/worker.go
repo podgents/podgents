@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/sync/errgroup"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/daemon/internal/controlplane"
@@ -100,25 +102,20 @@ func New(client ControlPlane, opts Options) *Worker {
 	return &Worker{client: client, opts: opts}
 }
 
-// Run blocks until ctx is canceled, maintaining MaxSessions long-poll claim loops.
+// Run stops all claim loops on cancellation or a rejected machine credential.
 func (w *Worker) Run(ctx context.Context) error {
-	var wg sync.WaitGroup
-	for i := 0; i < w.opts.MaxSessions; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w.claimLoop(ctx)
-		}()
+	group, ctx := errgroup.WithContext(ctx)
+	for range w.opts.MaxSessions {
+		group.Go(func() error { return w.claimLoop(ctx) })
 	}
-	wg.Wait()
-	return nil
+	return group.Wait()
 }
 
-func (w *Worker) claimLoop(ctx context.Context) {
+func (w *Worker) claimLoop(ctx context.Context) error {
 	var lastErrLog time.Time
 	for {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if w.opts.Gate != nil && w.opts.Gate.Paused() {
 			w.sleep(ctx, 500*time.Millisecond)
@@ -127,10 +124,10 @@ func (w *Worker) claimLoop(ctx context.Context) {
 		claim, err := w.client.ClaimBotStage(ctx, w.opts.ClaimWait)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return nil
 			}
-			if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
-				return
+			if controlplane.IsUnauthorized(err) {
+				return err
 			}
 			now := w.opts.Now()
 			if lastErrLog.IsZero() || now.Sub(lastErrLog) >= 30*time.Second {
@@ -144,7 +141,9 @@ func (w *Worker) claimLoop(ctx context.Context) {
 		if claim == nil || claim.ID == "" {
 			continue
 		}
-		w.serveSession(ctx, *claim)
+		if err := w.serveSession(ctx, *claim); err != nil {
+			return err
+		}
 	}
 }
 
@@ -157,6 +156,7 @@ type sessionRuntime struct {
 	lastSentShot  int64
 	lastDigest    [32]byte
 	hasDigest     bool
+	lastSentURL   string
 	lastSentAt    time.Time
 	lastErrorBeat time.Time
 	activeWS      *websocket.Conn
@@ -274,12 +274,12 @@ func (sr *sessionRuntime) requestFreshFrame() {
 	}
 }
 
-func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStageSession) {
+func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStageSession) error {
 	if !IsValidSessionName(claim.SessionName) {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = w.client.PostBotStageClose(closeCtx, claim.ID, "invalid_session_name", "invalid_session_name", "invalid browser session name")
 		cancel()
-		return
+		return nil
 	}
 
 	w.opts.Logger.Info("bot_stage_session_started",
@@ -311,6 +311,7 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 	}
 
 	// Poll controller input commands, stream parameter updates, screenshot requests, and stop signals.
+	var commandErr error
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -323,7 +324,8 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 				if sessionCtx.Err() != nil {
 					return
 				}
-				if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
+				if controlplane.IsUnauthorized(err) {
+					commandErr = err
 					markRemoteClosed("machine_revoked")
 					return
 				}
@@ -414,6 +416,7 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 		_ = w.client.PostBotStageClose(closeCtx, claim.ID, reason, "", "")
 		closeCancel()
 	}
+	return commandErr
 }
 
 // relayStreamWS attaches to agent-browser's loopback .stream WebSocket, rate-limits and compresses
@@ -466,6 +469,7 @@ func (w *Worker) relayStreamWS(
 	}()
 
 	liveURL := disc.URL
+	var lastDecodeErrLog time.Time
 	for ctx.Err() == nil {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
@@ -475,22 +479,44 @@ func (w *Worker) relayStreamWS(
 			continue
 		}
 		var msg struct {
-			Type     string `json:"type"`
-			Seq      *int64 `json:"seq,omitempty"`
-			Data     string `json:"data,omitempty"`
-			URL      string `json:"url,omitempty"`
+			Type string `json:"type"`
+			Seq  *int64 `json:"seq,omitempty"`
+			Data string `json:"data,omitempty"`
+			URL  string `json:"url,omitempty"`
+			Tabs []struct {
+				Active bool   `json:"active"`
+				URL    string `json:"url,omitempty"`
+			} `json:"tabs,omitempty"`
 			Metadata *struct {
-				DeviceWidth  int `json:"deviceWidth"`
-				DeviceHeight int `json:"deviceHeight"`
+				// CDP screencast metadata serializes viewport dimensions as JSON floats (e.g. 1280.0).
+				DeviceWidth  float64 `json:"deviceWidth"`
+				DeviceHeight float64 `json:"deviceHeight"`
 			} `json:"metadata,omitempty"`
 		}
-		if json.Unmarshal(data, &msg) != nil {
+		if err := json.Unmarshal(data, &msg); err != nil {
+			now := w.opts.Now()
+			if lastDecodeErrLog.IsZero() || now.Sub(lastDecodeErrLog) >= 30*time.Second {
+				w.opts.Logger.Warn("bot_stage_stream_decode_failed",
+					"workspace_id", w.opts.WorkspaceID,
+					"session_id", claim.ID,
+					"session_name", disc.SessionName,
+					"error", err.Error(),
+				)
+				lastDecodeErrLog = now
+			}
 			continue
 		}
 		switch msg.Type {
 		case "url":
 			if strings.TrimSpace(msg.URL) != "" {
 				liveURL = strings.TrimSpace(msg.URL)
+			}
+		case "tabs":
+			for _, tab := range msg.Tabs {
+				if tab.Active && strings.TrimSpace(tab.URL) != "" {
+					liveURL = strings.TrimSpace(tab.URL)
+					break
+				}
 			}
 		case "frame":
 			if msg.Data == "" {
@@ -529,14 +555,18 @@ func (w *Worker) relayStreamWS(
 				continue
 			}
 			frameW, frameH := encoded.Width, encoded.Height
-			if msg.Metadata != nil && msg.Metadata.DeviceWidth > 0 && msg.Metadata.DeviceHeight > 0 {
-				// Preserve logical device viewport coordinates for accurate mouse mapping.
-				frameW = msg.Metadata.DeviceWidth
-				frameH = msg.Metadata.DeviceHeight
+			if msg.Metadata != nil {
+				devW := roundedPositiveInt(msg.Metadata.DeviceWidth)
+				devH := roundedPositiveInt(msg.Metadata.DeviceHeight)
+				if devW > 0 && devH > 0 {
+					// Preserve logical device viewport coordinates for accurate mouse mapping.
+					frameW = devW
+					frameH = devH
+				}
 			}
 			digest := sha256.Sum256(encoded.Data)
 			rt.mu.Lock()
-			unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && now.Sub(rt.lastSentAt) < 10*time.Second
+			unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && rt.lastSentURL == liveURL && now.Sub(rt.lastSentAt) < 10*time.Second
 			rt.mu.Unlock()
 			if unchanged {
 				if msg.Seq != nil {
@@ -546,8 +576,10 @@ func (w *Worker) relayStreamWS(
 			}
 
 			title := disc.Title
-			if title == "" {
+			if liveURL != "" {
 				title = FormatBrowserTitle(liveURL, disc.SessionName)
+			} else if title == "" {
+				title = disc.SessionName
 			}
 			ack, postErr := w.client.PostBotStageFrame(ctx, claim.ID, controlplane.BotStageFrameUpload{
 				Status:      "live",
@@ -571,6 +603,7 @@ func (w *Worker) relayStreamWS(
 			rt.mu.Lock()
 			rt.lastDigest = digest
 			rt.hasDigest = true
+			rt.lastSentURL = liveURL
 			rt.lastSentAt = now
 			if shotSeq > rt.lastSentShot {
 				rt.lastSentShot = shotSeq
@@ -713,7 +746,7 @@ func (w *Worker) pushSingleFallbackScreenshot(
 	digest := sha256.Sum256(encoded.Data)
 	rt.mu.Lock()
 	forceShot := shotSeq > rt.lastSentShot
-	unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && now.Sub(rt.lastSentAt) < 10*time.Second
+	unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && rt.lastSentURL == disc.URL && now.Sub(rt.lastSentAt) < 10*time.Second
 	rt.mu.Unlock()
 	if unchanged {
 		return false, 0
@@ -742,6 +775,7 @@ func (w *Worker) pushSingleFallbackScreenshot(
 	rt.mu.Lock()
 	rt.lastDigest = digest
 	rt.hasDigest = true
+	rt.lastSentURL = disc.URL
 	rt.lastSentAt = now
 	rt.lastErrorBeat = time.Time{}
 	if shotSeq > rt.lastSentShot {
@@ -989,6 +1023,14 @@ func (w *Worker) resolveAgentBrowser() string {
 		return ""
 	}
 	return found
+}
+
+// roundedPositiveInt converts a positive finite float64 pixel dimension to the nearest int.
+func roundedPositiveInt(v float64) int {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1<<20 {
+		return 0
+	}
+	return int(math.Round(v))
 }
 
 func (w *Worker) sleep(ctx context.Context, d time.Duration) {

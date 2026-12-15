@@ -946,6 +946,208 @@ func (s *Server) handleImportCertificate(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, item)
 }
 
+func (s *Server) handleListDNSProviders(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, infra.SupportedDNSProviders())
+}
+
+func (s *Server) handleListDNSCredentials(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	items, err := s.Infra.ListDNSCredentials(r.Context(), pathParam(r, "workspace_id"))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	start, end, ok := s.pageSlice(w, r, len(items))
+	if !ok {
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items[start:end])
+}
+
+func (s *Server) handleGetDNSCredential(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	item, err := s.Infra.GetDNSCredential(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "credential_id"))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleCreateDNSCredential(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermCertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body infra.DNSCredentialInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Infra.CreateDNSCredential(r.Context(), pathParam(r, "workspace_id"),
+		principal.UserID, body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleUpdateDNSCredential(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermCertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body infra.DNSCredentialUpdateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Infra.UpdateDNSCredential(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "credential_id"), principal.UserID, body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteDNSCredential(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermCertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	if err := s.Infra.DeleteDNSCredential(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "credential_id"), principal.UserID, requestMeta(r)); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleIssueCertificate(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermCertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body infra.CertificateIssueInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Infra.IssueCertificate(r.Context(), pathParam(r, "workspace_id"),
+		principal.UserID, body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusAccepted, item)
+}
+
+func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermCertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	var body infra.CertificateUpdateInput
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Infra.UpdateCertificate(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "certificate_id"), principal.UserID, body, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleRenewCertificate(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermCertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Infra.RenewCertificate(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "certificate_id"), principal.UserID, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusAccepted, item)
+}
+
+func (s *Server) handleSyncCertificate(w http.ResponseWriter, r *http.Request) {
+	if !s.infraReady(w, r) {
+		return
+	}
+	if err := s.authorize(r, v1.PermCertManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	item, err := s.Infra.SyncCertificate(r.Context(), pathParam(r, "workspace_id"),
+		pathParam(r, "certificate_id"), principal.UserID, requestMeta(r))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, item)
+}
+
 func (s *Server) handleDeleteCertificate(w http.ResponseWriter, r *http.Request) {
 	if !s.infraReady(w, r) {
 		return

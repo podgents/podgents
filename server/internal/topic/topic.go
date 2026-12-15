@@ -553,10 +553,20 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 		Mentions: in.FirstMessage.Mentions, AttachmentIDs: in.FirstMessage.AttachmentIDs,
 		BodyRefs:        in.FirstMessage.BodyRefs,
 		Meta:            in.FirstMessage.Meta,
-		ClientMessageID: in.FirstMessage.ClientMessageID, Trigger: true,
+		ClientMessageID: in.FirstMessage.ClientMessageID, Trigger: in.FirstMessage.ParkGate == nil,
 	})
 	if err != nil {
 		return Topic{}, err
+	}
+	if link := in.FirstMessage.LinkAutomation; link != nil {
+		if err := s.linkAutomationMessageTx(ctx, tx, workspaceID, result.Message, link); err != nil {
+			return Topic{}, err
+		}
+	}
+	if park := in.FirstMessage.ParkGate; park != nil {
+		if err := park(ctx, tx, result.Message); err != nil {
+			return Topic{}, err
+		}
 	}
 	s.audit(ctx, tx, workspaceID, actor, "topic.created", "topic", topicID, map[string]any{
 		"visibility": item.Visibility, "mode": item.Mode, "project_id": item.ProjectID,
