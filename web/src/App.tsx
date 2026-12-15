@@ -411,7 +411,7 @@ function renderPage(route: Route, plane: Plane): ReactNode {
     case "topic-plaza":
       return <TopicPlazaPage />;
     case "run":
-      return <ConversationPage topicId={route.topicId} runId={route.runId} />;
+      return <ConversationPage topicId={route.topicId} runId={route.runId} forcedLayout={route.layout} />;
     default:
       return <NotFoundPage path="/" />;
   }

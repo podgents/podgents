@@ -418,7 +418,9 @@ export function ConversationPage({
         railOpen={railOpen}
         onOpenRail={() => setRailOpen(true)}
         onSelectTopic={openTopic}
-        onOpenRun={(tId, rId) => navigate(`topics/${tId}/runs/${rId}`)}
+        onOpenRun={(tId, rId) =>
+          navigate(forcedLayout === "split" ? `topics/${tId}/runs/${rId}?view=split` : `topics/${tId}/runs/${rId}`)
+        }
         onPreviewAttachment={openPreview}
         onDownloadAttachment={(attachment) => void download(attachment)}
         onReloadMachines={machinesState.reload}
@@ -481,7 +483,7 @@ export function ConversationPage({
           runId={runId}
           config={session.config}
           participants={runDialogParticipants}
-          onClose={() => navigate(`topics/${topicId}`)}
+          onClose={() => navigate(forcedLayout === "split" ? `topics/${topicId}?view=split` : `topics/${topicId}`)}
         />
       ) : null}
 
