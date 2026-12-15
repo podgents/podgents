@@ -16,7 +16,7 @@
   <a href="https://podgents.com"><img src="https://img.shields.io/badge/自部署-零_Redis_%2F_Kafka-0e2620?style=flat-square" alt="零 Redis / Kafka" /></a>
 </p>
 
-[官方网站](https://podgents.com) · [产品文档](https://podgents.com/docs) · [快速开始](#快速开始) · [系统架构](#系统架构) · [许可协议](LICENSE) · [更新日志](CHANGELOG.md)
+[官方网站](https://podgents.com) · [产品文档](https://podgents.com/docs) · [Discord](https://discord.gg/pbvfu7vTm) · [X (@usepodgents)](https://x.com/usepodgents) · [快速开始](#快速开始) · [系统架构](#系统架构) · [许可协议](LICENSE) · [更新日志](CHANGELOG.md)
 
 [English](README.md) · **简体中文**
 
@@ -208,6 +208,8 @@ make test        # 运行契约与后端测试（前端请在 web/ 下运行 npm
 
 - **官方网站**：[https://podgents.com](https://podgents.com)
 - **产品文档**：[https://podgents.com/docs](https://podgents.com/docs)
+- **Discord**：[discord.gg/pbvfu7vTm](https://discord.gg/pbvfu7vTm)
+- **X**：[@usepodgents](https://x.com/usepodgents)
 - **问题反馈与贡献**：[github.com/podgents/podgents](https://github.com/podgents/podgents)（[贡献指南](CONTRIBUTING.zh-CN.md) · [CLA 协议](CLA.md)）
 - **联系邮箱**：[info@podgents.com](mailto:info@podgents.com)
 

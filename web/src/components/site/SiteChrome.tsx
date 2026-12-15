@@ -18,6 +18,8 @@ export const SITE_DOMAIN = "podgents.com";
 export const SITE_URL = "https://podgents.com";
 export const SITE_EMAIL = "info@podgents.com";
 export const GITHUB_REPO_URL = "https://github.com/podgents/podgents";
+export const DISCORD_INVITE_URL = "https://discord.gg/pbvfu7vTm";
+export const X_PROFILE_URL = "https://x.com/usepodgents";
 export const DEFAULT_DESKTOP_DOWNLOAD_URL = "https://dl.podgents.com/desktop";
 export const DEFAULT_ICP_URL = "https://beian.miit.gov.cn/";
 
@@ -25,6 +27,24 @@ export function GitHubIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" className={cn("size-4 fill-current", className)} aria-hidden="true">
       <path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.3-3.4-1.3-.4-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5a3.9 3.9 0 0 1 1-2.7 3.6 3.6 0 0 1 .1-2.7s.8-.3 2.8 1a9.6 9.6 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7a3.9 3.9 0 0 1 1 2.7c0 3.9-2.3 4.7-4.6 5 .4.3.7.9.7 1.9V21c0 .3.2.6.7.5A10 10 0 0 0 12 2z" />
+    </svg>
+  );
+}
+
+/** Monochrome Discord brand mark matching GitHubIcon weight. */
+export function DiscordIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={cn("size-4 fill-current", className)} aria-hidden="true">
+      <path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
+    </svg>
+  );
+}
+
+/** Monochrome X brand mark optically scaled to match GitHubIcon and DiscordIcon. */
+export function XIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={cn("size-3.5 fill-current", className)} aria-hidden="true">
+      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
     </svg>
   );
 }
@@ -157,7 +177,7 @@ export function SiteHeader({
       }}
     >
       <div className="mx-auto flex h-14 max-w-[1240px] items-center justify-between gap-2 px-3 desk:h-16 desk:gap-3 desk:px-6">
-        <div className="flex min-w-0 items-center gap-1.5 desk:gap-2.5">
+        <div className="flex min-w-0 shrink-0 items-center gap-1.5 desk:gap-2.5">
           {mobileDocsTrigger}
           <button
             type="button"
@@ -168,14 +188,14 @@ export function SiteHeader({
             <span className="truncate text-[16px] font-bold tracking-[-0.02em] text-ink desk:text-[17px]">PodGents</span>
           </button>
           {mode === "docs" ? (
-            <span className="hidden items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-0.5 text-tiny font-medium text-ink-3 desk:inline-flex">
+            <span className="hidden items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-0.5 text-tiny font-medium text-ink-3 xl:inline-flex">
               <BookOpen className="size-3 text-brand-500" aria-hidden="true" />
               {zh ? "文档" : "Docs"}
             </span>
           ) : null}
         </div>
 
-        <nav className="hidden items-center gap-0.5 desk:flex" aria-label={zh ? "主导航" : "Primary"}>
+        <nav className="hidden items-center gap-0.5 lg:flex" aria-label={zh ? "主导航" : "Primary"}>
           <NavLink onClick={() => goSection("features")}>{zh ? "能力" : "Features"}</NavLink>
           <NavLink onClick={() => goSection("runtimes")}>{zh ? "运行时" : "Runtimes"}</NavLink>
           <NavLink onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</NavLink>
@@ -186,17 +206,17 @@ export function SiteHeader({
           </NavLink>
         </nav>
 
-        <div className="flex shrink-0 items-center gap-1 desk:gap-2">
+        <div className="flex shrink-0 items-center gap-1 xl:gap-2">
           {mode === "docs" && onOpenSearch ? (
             <button
               type="button"
               onClick={onOpenSearch}
               aria-label={zh ? "搜索文档" : "Search docs"}
-              className="flex size-8 items-center justify-center gap-2 rounded-pill border border-line-2 bg-surface text-small text-ink-3 transition-colors hover:border-ink-4 hover:text-ink desk:w-auto desk:px-3"
+              className="flex size-8 items-center justify-center gap-2 rounded-pill border border-line-2 bg-surface text-small text-ink-3 transition-colors hover:border-ink-4 hover:text-ink xl:w-auto xl:px-3"
             >
               <Search className="size-3.5" aria-hidden="true" />
-              <span className="hidden desk:inline">{zh ? "搜索文档" : "Search docs"}</span>
-              <kbd className="hidden text-[10px] desk:inline">⌘K</kbd>
+              <span className="hidden xl:inline">{zh ? "搜索文档" : "Search docs"}</span>
+              <kbd className="hidden text-[10px] xl:inline">⌘K</kbd>
             </button>
           ) : null}
 
@@ -205,21 +225,44 @@ export function SiteHeader({
               type="button"
               onClick={onOpenPlayground}
               aria-label={zh ? "打开快捷命令面板" : "Open command palette"}
-              className="hidden h-8 items-center gap-1 rounded-pill border border-line bg-surface px-2.5 font-mono text-[11px] font-medium text-ink-3 transition-colors duration-200 hover:border-brand-400 hover:text-ink desk:inline-flex"
+              className="hidden h-8 items-center gap-1 rounded-pill border border-line bg-surface px-2.5 font-mono text-[11px] font-medium text-ink-3 transition-colors duration-200 hover:border-brand-400 hover:text-ink lg:inline-flex"
             >
               <span>⌘K</span>
             </button>
           ) : null}
 
-          <a
-            href={GITHUB_REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="GitHub"
-            className="hidden size-8 items-center justify-center rounded-pill text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink desk:inline-flex"
-          >
-            <GitHubIcon />
-          </a>
+          <div className="hidden items-center gap-0.5 lg:flex">
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="GitHub"
+              title="GitHub"
+              className="inline-flex size-8 items-center justify-center rounded-pill text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
+            >
+              <GitHubIcon />
+            </a>
+            <a
+              href={DISCORD_INVITE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Discord"
+              title="Discord"
+              className="inline-flex size-8 items-center justify-center rounded-pill text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
+            >
+              <DiscordIcon />
+            </a>
+            <a
+              href={X_PROFILE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="X (@usepodgents)"
+              title="X (@usepodgents)"
+              className="inline-flex size-8 items-center justify-center rounded-pill text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
+            >
+              <XIcon />
+            </a>
+          </div>
 
           <Button
             variant="ghost"
@@ -252,25 +295,25 @@ export function SiteHeader({
 
           {mode === "contact" ? (
             <>
-              <Button variant="ghost" size="sm" className="hidden rounded-pill px-3 desk:inline-flex" onClick={() => navigate("")}>
+              <Button variant="ghost" size="sm" className="hidden rounded-pill px-3 lg:inline-flex" onClick={() => navigate("")}>
                 {zh ? "返回官网" : "Home"}
               </Button>
-              <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 desk:inline-flex" onClick={() => navigate("docs/quickstart")}>
+              <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 lg:inline-flex" onClick={() => navigate("docs/quickstart")}>
                 {zh ? "快速部署" : "Quick Start"}
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Button>
             </>
           ) : isSignedIn ? (
-            <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 desk:inline-flex" onClick={() => navigate("topics")}>
+            <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 lg:inline-flex" onClick={() => navigate("topics")}>
               {zh ? "进入工作空间" : "Workspace"}
               <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           ) : (
             <>
-              <Button variant="ghost" size="sm" className="hidden rounded-pill px-3 desk:inline-flex" onClick={() => navigate("login")}>
+              <Button variant="ghost" size="sm" className="hidden rounded-pill px-3 lg:inline-flex" onClick={() => navigate("login")}>
                 {zh ? "登录" : "Sign in"}
               </Button>
-              <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 desk:inline-flex" onClick={() => navigate("login")}>
+              <Button variant="primary" size="sm" className="hidden rounded-pill px-3.5 lg:inline-flex" onClick={() => navigate("login")}>
                 {zh ? "开始使用" : "Get Started"}
               </Button>
             </>
@@ -278,7 +321,7 @@ export function SiteHeader({
 
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="desk:hidden" aria-label={zh ? "打开菜单" : "Open menu"}>
+              <Button variant="ghost" size="icon" className="lg:hidden" aria-label={zh ? "打开菜单" : "Open menu"}>
                 <Menu className="size-4" />
               </Button>
             </SheetTrigger>
@@ -312,6 +355,30 @@ export function SiteHeader({
                   <span className="flex items-center gap-2">
                     <GitHubIcon />
                     GitHub
+                  </span>
+                  <ExternalLink className="size-3.5 text-ink-4" aria-hidden="true" />
+                </a>
+                <a
+                  href={DISCORD_INVITE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between rounded-sm px-3 py-2.5 text-body font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
+                >
+                  <span className="flex items-center gap-2">
+                    <DiscordIcon />
+                    Discord
+                  </span>
+                  <ExternalLink className="size-3.5 text-ink-4" aria-hidden="true" />
+                </a>
+                <a
+                  href={X_PROFILE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between rounded-sm px-3 py-2.5 text-body font-medium text-ink-2 transition-colors hover:bg-surface-3 hover:text-ink"
+                >
+                  <span className="flex items-center gap-2">
+                    <XIcon className="mx-0.5" />
+                    X (@usepodgents)
                   </span>
                   <ExternalLink className="size-3.5 text-ink-4" aria-hidden="true" />
                 </a>
@@ -404,7 +471,7 @@ function NavLink({
       type="button"
       onClick={onClick}
       className={cn(
-        "rounded-pill px-3.5 py-1.5 text-body font-medium transition-colors",
+        "whitespace-nowrap rounded-pill px-2.5 py-1.5 text-body font-medium transition-colors xl:px-3.5",
         active ? "bg-surface-3 text-ink" : "text-ink-2 hover:bg-surface-3 hover:text-ink",
       )}
     >
@@ -502,6 +569,8 @@ export function SiteFooter({
 
           <FooterCol title={zh ? "源码与联系" : "Source & Contact"}>
             <FooterExternal href={GITHUB_REPO_URL}>GitHub</FooterExternal>
+            <FooterExternal href={DISCORD_INVITE_URL}>Discord</FooterExternal>
+            <FooterExternal href={X_PROFILE_URL}>X (@usepodgents)</FooterExternal>
             <FooterExternal href={`${GITHUB_REPO_URL}/issues`}>Issues</FooterExternal>
             <FooterExternal href={`${GITHUB_REPO_URL}/blob/main/LICENSE`}>PodGents License (Source-Available)</FooterExternal>
             <FooterButton onClick={() => navigate("docs/licensing")}>{zh ? "许可协议与 FAQ" : "Licensing & FAQ"}</FooterButton>

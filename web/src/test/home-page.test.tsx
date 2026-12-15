@@ -128,4 +128,29 @@ describe("Official website HomePage", () => {
     fireEvent.click(within(enSelfHost).getByRole("button", { name: "Desktop App" }));
     expect(within(enSelfHost).getByText(/https:\/\/dl\.podgents\.com\/desktop/)).toBeTruthy();
   });
+
+  it("exposes official Discord and X community links in the site header and footer", () => {
+    renderHome("en");
+
+    const header = document.querySelector("header")!;
+    const footer = document.querySelector("footer")!;
+
+    const headerDiscord = within(header).getByRole("link", { name: "Discord" });
+    const headerX = within(header).getByRole("link", { name: "X (@usepodgents)" });
+    expect(headerDiscord.getAttribute("href")).toBe("https://discord.gg/pbvfu7vTm");
+    expect(headerDiscord.getAttribute("target")).toBe("_blank");
+    expect(headerDiscord.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(headerX.getAttribute("href")).toBe("https://x.com/usepodgents");
+    expect(headerX.getAttribute("target")).toBe("_blank");
+    expect(headerX.getAttribute("rel")).toBe("noopener noreferrer");
+
+    const footerDiscord = within(footer).getByRole("link", { name: "Discord" });
+    const footerX = within(footer).getByRole("link", { name: "X (@usepodgents)" });
+    expect(footerDiscord.getAttribute("href")).toBe("https://discord.gg/pbvfu7vTm");
+    expect(footerDiscord.getAttribute("target")).toBe("_blank");
+    expect(footerDiscord.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(footerX.getAttribute("href")).toBe("https://x.com/usepodgents");
+    expect(footerX.getAttribute("target")).toBe("_blank");
+    expect(footerX.getAttribute("rel")).toBe("noopener noreferrer");
+  });
 });
