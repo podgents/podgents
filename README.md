@@ -208,6 +208,8 @@ Engineering & product documentation:
 
 - **Website**: [https://podgents.com](https://podgents.com)
 - **Documentation**: [https://podgents.com/docs](https://podgents.com/docs)
+- **Discord**: [discord.gg/pbvfu7vTm](https://discord.gg/pbvfu7vTm)
+- **X**: [@usepodgents](https://x.com/usepodgents)
 - **Issues & Pull Requests**: [github.com/podgents/podgents](https://github.com/podgents/podgents) ([Contributing](CONTRIBUTING.md) · [CLA](CLA.md))
 - **Email**: [info@podgents.com](mailto:info@podgents.com)
 
