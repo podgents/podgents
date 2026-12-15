@@ -399,6 +399,25 @@ const workflowColumns = `
 	w.name, w.description, w.icon, w.color, w.enabled, w.hide_topic, w.trigger, w.steps,
 	w.next_run_at, w.last_run_at, w.created_by::text, w.created_at, w.updated_at, w.version, w.archived_at`
 
+const workflowSummaryColumns = `
+	w.id::text, w.workspace_id::text, coalesce(w.work_group_id::text, ''), coalesce(g.name, ''),
+	coalesce(w.bot_agent_id::text, ''), coalesce(w.target_topic_id::text, ''), w.silent_on_no_reply, w.slot_id,
+	w.name, w.description, w.icon, w.color, w.enabled, w.hide_topic, w.trigger, w.steps,
+	w.next_run_at, r.run_at, w.created_by::text, w.created_at, w.updated_at, w.version, w.archived_at,
+	coalesce(r.status, ''),
+	(SELECT count(*) FROM workflow_runs wr
+	  WHERE wr.workspace_id = w.workspace_id AND wr.workflow_id = w.id)`
+
+const workflowSummaryFrom = `
+	FROM workflows w
+	LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
+	LEFT JOIN LATERAL (
+		SELECT status, coalesce(started_at, created_at) AS run_at
+		FROM workflow_runs
+		WHERE workspace_id = w.workspace_id AND workflow_id = w.id
+		ORDER BY created_at DESC LIMIT 1
+	) r ON true`
+
 const workflowDefinitionJSON = `
 	jsonb_build_object(
 		'name', w.name,
@@ -481,17 +500,7 @@ func (s *Service) ListFiltered(ctx context.Context, workspaceID, viewerID, group
 		filter += ` AND w.archived_at IS NULL`
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT `+workflowColumns+`,
-		       coalesce(r.status, ''),
-		       (SELECT count(*) FROM workflow_runs wr
-		         WHERE wr.workspace_id = w.workspace_id AND wr.workflow_id = w.id)
-		FROM workflows w
-		LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
-		LEFT JOIN LATERAL (
-			SELECT status FROM workflow_runs
-			WHERE workspace_id = w.workspace_id AND workflow_id = w.id
-			ORDER BY created_at DESC LIMIT 1
-		) r ON true
+		SELECT `+workflowSummaryColumns+workflowSummaryFrom+`
 		WHERE w.workspace_id = $1 AND w.deleted_at IS NULL`+filter+`
 		ORDER BY w.created_at DESC`, args...)
 	if err != nil {
@@ -512,7 +521,7 @@ func (s *Service) ListFiltered(ctx context.Context, workspaceID, viewerID, group
 	return items, nil
 }
 
-// scanWorkflowWithStatus reads the list query's two trailing summary columns.
+// scanWorkflowWithStatus reads a workflow row along with its latest run status and total run count.
 func scanWorkflowWithStatus(row rowScanner) (Workflow, error) {
 	var item Workflow
 	var triggerRaw, stepsRaw []byte
@@ -550,10 +559,8 @@ func (s *Service) Get(ctx context.Context, workspaceID, workflowID, viewerID str
 	if _, err := uuid.Parse(workflowID); err != nil {
 		return Workflow{}, notFound()
 	}
-	item, err := scanWorkflow(s.pool.QueryRow(ctx, `
-		SELECT `+workflowColumns+`
-		FROM workflows w
-		LEFT JOIN work_groups g ON g.id = w.work_group_id AND g.workspace_id = w.workspace_id
+	item, err := scanWorkflowWithStatus(s.pool.QueryRow(ctx, `
+		SELECT `+workflowSummaryColumns+workflowSummaryFrom+`
 		WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL`,
 		workspaceID, workflowID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1367,8 +1374,8 @@ func (s *Service) scanDue(ctx context.Context) error {
 			}
 		}
 		enabled := next != nil
-		if _, err := tx.Exec(ctx, `UPDATE workflows SET next_run_at = $2, enabled = $3, last_run_at = $4
-			WHERE id = $1`, item.id, next, enabled, now); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE workflows SET next_run_at = $2, enabled = $3
+			WHERE id = $1`, item.id, next, enabled); err != nil {
 			return err
 		}
 		if active {
@@ -1384,6 +1391,9 @@ func (s *Service) scanDue(ctx context.Context) error {
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 				continue
 			}
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE workflows SET last_run_at = $2 WHERE id = $1`, item.id, now); err != nil {
 			return err
 		}
 		launch = append(launch, runID+"|"+item.id+"|"+item.workspaceID)

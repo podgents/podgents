@@ -14,6 +14,7 @@ import { Pill, StatusDot } from "@/components/ui/pill";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
 import { useAgents, useWorkGroups } from "@/hooks/useCatalog";
+import { useVisiblePolling } from "@/hooks/usePolling";
 import { ApiFailure } from "@/lib/errors";
 import { useFormat } from "@/lib/useFormat";
 import { useI18n } from "@/lib/i18n";
@@ -105,6 +106,11 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
   }, [session.config, workspaceId, workflowId, revision]);
 
   const reload = () => setRevision((value) => value + 1);
+  useVisiblePolling(
+    reload,
+    current?.last_run_status === "queued" || current?.last_run_status === "running",
+    3000,
+  );
   const back = () => navigate("automations");
   const canManage = Boolean(
     current && (current.created_by === session.user?.id || session.can("collab.automation.manage")),
@@ -160,6 +166,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
     try {
       await runWorkflow(session.config, workspaceId, current.id);
       toast({ message: t("automation.runQueued") });
+      reload();
       setHistoryOpen(true);
     } catch (error) {
       const api = error instanceof ApiFailure ? error : null;
@@ -371,7 +378,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                     ) : (
                       <span className="text-small text-ink-4">{t("automation.neverRun")}</span>
                     )}
-                    {current.last_run_at ? (
+                    {current.last_run_status && current.last_run_at ? (
                       <span className="ml-auto flex-none text-micro text-ink-4">
                         {format.relative(current.last_run_at)}
                       </span>

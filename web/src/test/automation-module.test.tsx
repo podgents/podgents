@@ -96,6 +96,20 @@ vi.mock("@/lib/workflows", async (importOriginal) => {
     deleteWorkflow: vi.fn(async () => undefined),
     runWorkflow: vi.fn(async () => ({ id: "run-1" })),
     listWorkflowRuns: vi.fn(async () => []),
+    getWorkflowRun: vi.fn(async (_config, _workspaceId, workflowId: string, runId: string) => ({
+      id: runId,
+      workspace_id: "w1",
+      workflow_id: workflowId,
+      status: "succeeded",
+      trigger: "schedule",
+      input: "",
+      output: "巡检无差异。",
+      error: "",
+      created_at: "2026-11-12T01:00:00Z",
+      started_at: "2026-11-12T01:00:00Z",
+      finished_at: "2026-11-12T01:01:00Z",
+      steps: [],
+    })),
     shadowWorkflowRun: vi.fn(async () => ({ before: [], after: [], definition_version: 1 })),
   };
 });
@@ -189,6 +203,52 @@ describe("自动化模块", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[0]!);
     const sheet = await screen.findByRole("dialog");
     expect(within(sheet).getByDisplayValue("每日对账巡检")).toBeTruthy();
+  });
+
+  it("外层卡片与列表视图均可直接打开运行记录弹窗", async () => {
+    const { listWorkflowRuns } = await import("@/lib/workflows");
+    const runsMock = vi.mocked(listWorkflowRuns);
+    runsMock.mockResolvedValue([
+      {
+        id: "run-99",
+        workspace_id: "w1",
+        workflow_id: "wf1",
+        status: "succeeded",
+        trigger: "schedule",
+        input: "",
+        output: "巡检无差异。",
+        error: "",
+        created_at: "2026-11-12T01:00:00Z",
+        started_at: "2026-11-12T01:00:00Z",
+        finished_at: "2026-11-12T01:01:00Z",
+      },
+    ]);
+
+    try {
+      window.localStorage.removeItem("podgents.module.view.automations");
+      wrap(<AutomationsPage id={null} />);
+      await waitFor(() => expect(screen.getByRole("heading", { level: 3, name: "每日对账巡检" })).toBeTruthy());
+
+      // Card mode: clicking the run summary opens the run history sheet directly.
+      fireEvent.click(screen.getAllByRole("button", { name: "运行记录" })[0]!);
+      const cardDialog = await screen.findByRole("dialog");
+      expect(within(cardDialog).getByText("每日对账巡检 · 运行记录")).toBeTruthy();
+      expect(await within(cardDialog).findByText("巡检无差异。")).toBeTruthy();
+      expect(runsMock).toHaveBeenCalledWith(expect.anything(), "w1", "wf1");
+
+      // Close sheet and switch to List view.
+      fireEvent.click(within(cardDialog).getByRole("button", { name: "关闭" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      fireEvent.click(screen.getByRole("radio", { name: "列表" }));
+
+      // List mode: clicking the row's run summary opens the same run history sheet.
+      fireEvent.click(screen.getAllByRole("button", { name: "运行记录" })[0]!);
+      const listDialog = await screen.findByRole("dialog");
+      expect(within(listDialog).getByText("每日对账巡检 · 运行记录")).toBeTruthy();
+    } finally {
+      window.localStorage.removeItem("podgents.module.view.automations");
+      runsMock.mockResolvedValue([]);
+    }
   });
 
   it("搜索同时匹配工作群名称", async () => {
