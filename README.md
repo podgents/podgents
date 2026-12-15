@@ -16,7 +16,7 @@
   <a href="https://podgents.com"><img src="https://img.shields.io/badge/Self--Hosted-Zero_Redis_%2F_Kafka-0e2620?style=flat-square" alt="Zero Redis or Kafka" /></a>
 </p>
 
-[Website](https://podgents.com) · [Documentation](https://podgents.com/docs) · [Quick Start](#quick-start) · [Architecture](#architecture) · [License](LICENSE) · [Changelog](CHANGELOG.md)
+[Website](https://podgents.com) · [Documentation](https://podgents.com/docs) · [Discord](https://discord.gg/pbvfu7vTm) · [X (@usepodgents)](https://x.com/usepodgents) · [Quick Start](#quick-start) · [Architecture](#architecture) · [License](LICENSE) · [Changelog](CHANGELOG.md)
 
 **English** · [简体中文](README.zh-CN.md)
 
