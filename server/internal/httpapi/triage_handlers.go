@@ -47,17 +47,18 @@ type triageCounts struct {
 }
 
 type triageFailureDetail struct {
-	Source        string `json:"source"`
-	RunID         string `json:"run_id,omitempty"`
-	WorkflowID    string `json:"workflow_id,omitempty"`
-	WorkflowName  string `json:"workflow_name,omitempty"`
-	State         string `json:"state,omitempty"`
-	FailureStage  string `json:"failure_stage,omitempty"`
-	FailureReason string `json:"failure_reason,omitempty"`
-	FailureDetail string `json:"failure_detail,omitempty"`
-	Retryable     bool   `json:"retryable,omitempty"`
-	AttemptCount  int    `json:"attempt_count,omitempty"`
-	Trigger       string `json:"trigger,omitempty"`
+	Source         string `json:"source"`
+	RunID          string `json:"run_id,omitempty"`
+	WorkflowID     string `json:"workflow_id,omitempty"`
+	WorkflowName   string `json:"workflow_name,omitempty"`
+	State          string `json:"state,omitempty"`
+	FailureStage   string `json:"failure_stage,omitempty"`
+	FailureReason  string `json:"failure_reason,omitempty"`
+	FailureDetail  string `json:"failure_detail,omitempty"`
+	FailureVersion string `json:"failure_version,omitempty"`
+	Retryable      bool   `json:"retryable,omitempty"`
+	AttemptCount   int    `json:"attempt_count,omitempty"`
+	Trigger        string `json:"trigger,omitempty"`
 }
 
 type triageItem struct {
@@ -555,14 +556,15 @@ func triageRunFailureItem(item run.PendingFailedRun) triageItem {
 		CanAct:      true,
 		CreatedAt:   formatTimeUTC(item.UpdatedAt),
 		Failure: &triageFailureDetail{
-			Source:        "run",
-			RunID:         item.ID,
-			State:         item.State,
-			FailureStage:  item.FailureStage,
-			FailureReason: item.FailureReason,
-			FailureDetail: item.FailureDetail,
-			Retryable:     item.Retryable,
-			AttemptCount:  item.AttemptCount,
+			Source:         "run",
+			RunID:          item.ID,
+			State:          item.State,
+			FailureStage:   item.FailureStage,
+			FailureReason:  item.FailureReason,
+			FailureDetail:  item.FailureDetail,
+			FailureVersion: item.FailureVersion,
+			Retryable:      item.Retryable,
+			AttemptCount:   item.AttemptCount,
 		},
 		sortTier:     3,
 		sortKindRank: 5,
@@ -578,7 +580,7 @@ func triageWorkflowFailureItem(item workflow.PendingFailedRun) triageItem {
 		Title:     firstNonEmpty(item.WorkflowName, item.WorkflowID),
 		Subtitle:  item.Error,
 		Link:      "automations/" + item.WorkflowID,
-		CanAct:    true,
+		CanAct:    item.CanManage,
 		CreatedAt: formatTimeUTC(item.FinishedAt),
 		Failure: &triageFailureDetail{
 			Source:        "automation",
@@ -593,6 +595,82 @@ func triageWorkflowFailureItem(item workflow.PendingFailedRun) triageItem {
 		sortKindRank: 5,
 		sortTime:     item.FinishedAt,
 	}
+}
+
+type dismissTriageFailureRequest struct {
+	Source         string `json:"source"`
+	RunID          string `json:"run_id"`
+	WorkflowID     string `json:"workflow_id,omitempty"`
+	FailureVersion string `json:"failure_version,omitempty"`
+}
+
+// handleDismissTriageFailure clears a pending failed agent run or automation run from the triage inbox
+// without triggering a retry or mutating the underlying execution history.
+func (s *Server) handleDismissTriageFailure(w http.ResponseWriter, r *http.Request) {
+	principal, ok := principalFrom(r.Context())
+	if !ok {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrUnauthorized, nil))
+		return
+	}
+	workspaceID := pathParam(r, "workspace_id")
+
+	var body dismissTriageFailureRequest
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	source := strings.ToLower(strings.TrimSpace(body.Source))
+	runID := strings.TrimSpace(body.RunID)
+	workflowID := strings.TrimSpace(body.WorkflowID)
+	failureVersion := strings.TrimSpace(body.FailureVersion)
+
+	if runID == "" {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "run_id"}))
+		return
+	}
+
+	switch source {
+	case "automation":
+		if s.Workflows == nil {
+			s.failErr(w, r, s.serviceUnavailable())
+			return
+		}
+		if err := s.authorize(r, v1.PermAutomationManage, ""); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+		if workflowID == "" {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "workflow_id"}))
+			return
+		}
+		if err := s.Workflows.DismissFailedRun(r.Context(), workspaceID, workflowID, runID, principal.UserID); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+	case "run":
+		if s.Runs == nil {
+			s.failErr(w, r, s.serviceUnavailable())
+			return
+		}
+		if err := s.authorize(r, v1.PermTopicMessage, ""); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+		if failureVersion == "" {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "failure_version"}))
+			return
+		}
+		if err := s.Runs.DismissFailedRun(r.Context(), workspaceID, runID, failureVersion, principal.UserID); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+	default:
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "source"}))
+		return
+	}
+
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, map[string]any{"dismissed": true})
 }
 
 func interactionBlockTitle(block topic.MessageBlock, fallback string) string {
