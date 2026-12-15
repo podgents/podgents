@@ -304,6 +304,7 @@ func (s *Server) handleSubmitMessageInteraction(w http.ResponseWriter, r *http.R
 		return
 	}
 	principal, _ := principalFrom(r.Context())
+	body.Delegated = principal.Credential != nil
 	result, err := s.Topics.SubmitInteraction(
 		r.Context(),
 		pathParam(r, "workspace_id"),

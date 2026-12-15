@@ -942,7 +942,7 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 		AuthorKind: authorKind(actor), AuthorID: authorID(actor), CausedBy: actorUserID,
 		BodyFormat: in.BodyFormat, Body: in.Body, Blocks: in.Blocks,
 		Mentions: in.Mentions, AttachmentIDs: in.AttachmentIDs, BodyRefs: in.BodyRefs,
-		Meta: in.Meta, ClientMessageID: in.ClientMessageID, Trigger: !draft, Draft: draft, RunID: actor.RunID,
+		Meta: in.Meta, ClientMessageID: in.ClientMessageID, Trigger: !draft && in.ParkGate == nil, Draft: draft, RunID: actor.RunID,
 	})
 	if err != nil {
 		return Message{}, err
@@ -960,6 +960,14 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 			}
 		}
 		return result.Message, nil
+	}
+	if in.ParkGate != nil {
+		if draft {
+			return Message{}, invalid("topic_id", "topic_not_started")
+		}
+		if err := in.ParkGate(ctx, tx, result.Message); err != nil {
+			return Message{}, err
+		}
 	}
 	if actor.Kind == "user" {
 		if err := s.addPublicParticipant(ctx, tx, topic, actorUserID); err != nil {

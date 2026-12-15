@@ -34,6 +34,7 @@ const STATUS_TONE: Record<WorkflowRunStatus, "ok" | "err" | "run" | "neutral" | 
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "neutral",
 };
@@ -42,6 +43,7 @@ const STATUS_DOT: Record<WorkflowRunStatus, "ok" | "err" | "run" | "idle" | "war
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "idle",
 };
@@ -109,7 +111,9 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
   const reload = () => setRevision((value) => value + 1);
   useVisiblePolling(
     reload,
-    current?.last_run_status === "queued" || current?.last_run_status === "running",
+    current?.last_run_status === "queued" ||
+      current?.last_run_status === "running" ||
+      current?.last_run_status === "waiting",
     3000,
   );
   const back = () => navigate("automations");

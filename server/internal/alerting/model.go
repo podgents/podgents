@@ -207,14 +207,15 @@ type EventDetail struct {
 
 // EventFilter filters alert events.
 type EventFilter struct {
-	Status        string // active, history, all, firing, acknowledged, resolved, closed
-	Severity      string
-	ScopeKind     string
-	ScopeID       string
-	RuleID        string
-	Query         string
-	Limit         int
-	AllowedAppIDs []string
+	Status          string // active, history, all, firing, acknowledged, resolved, closed
+	Severity        string
+	ScopeKind       string
+	ScopeID         string
+	RuleID          string
+	Query           string
+	Limit           int
+	AllowedAppIDs   []string
+	ExcludeSilenced bool
 }
 
 // Summary provides live KPI counts for the monitoring overview and alerts workbench.

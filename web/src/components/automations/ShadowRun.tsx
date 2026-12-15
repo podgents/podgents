@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRightLeft, CircleStop, GitBranch, GitCompareArrows, Repeat2, Sparkles } from "lucide-react";
+import { ArrowRightLeft, CircleStop, GitBranch, GitCompareArrows, Repeat2, Sparkles, UserCheck } from "lucide-react";
 
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { Button } from "@/components/ui/button";
@@ -173,7 +173,7 @@ function Comparison({ config, workflowId, runId, draft }: Pick<ShadowProps, "con
   );
 }
 
-const ICONS = { agent: Sparkles, handoff: ArrowRightLeft, loop: Repeat2, condition: GitBranch, break: CircleStop };
+const ICONS = { agent: Sparkles, human_gate: UserCheck, handoff: ArrowRightLeft, loop: Repeat2, condition: GitBranch, break: CircleStop };
 
 function TraceStep({ step, position, label, highlight }: {
   step?: ShadowStep;

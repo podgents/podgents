@@ -16,6 +16,7 @@ const STATUS_DOT = {
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "idle",
 } as const;

@@ -33,6 +33,7 @@ export const RUN_TONE: Record<WorkflowRunStatus, "ok" | "err" | "run" | "warn" |
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "idle",
 };

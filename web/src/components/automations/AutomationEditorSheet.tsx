@@ -130,6 +130,13 @@ function validateDraft(value: WorkflowWrite): ValidationResult {
           recordStep(step.id, "automation.error.instruction");
         }
       }
+      if (step.kind === "human_gate") {
+        const gate = step.gate;
+        if (!gate?.title.trim()) recordStep(step.id, "automation.error.gateTitle");
+        if (gate?.type === "form" && gate.fields.some((field) => !field.label.trim())) {
+          recordStep(step.id, "automation.error.gateField");
+        }
+      }
       if (step.kind === "handoff" && !value.work_group_id) {
         recordStep(step.id, "automation.error.handoffGroup");
       }

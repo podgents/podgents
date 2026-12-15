@@ -109,7 +109,9 @@ function AutomationGallery({ groupId, creating }: { groupId?: string; creating: 
     if (creating) setEditorOpen(true);
   }, [creating]);
 
-  const hasActiveRun = items.some((item) => item.last_run_status === "queued" || item.last_run_status === "running");
+  const hasActiveRun = items.some((item) =>
+    item.last_run_status === "queued" || item.last_run_status === "running" || item.last_run_status === "waiting",
+  );
   useVisiblePolling(load, !showArchived && hasActiveRun, 4000);
 
   const group = groupsState.data?.find((item) => item.id === groupId);
